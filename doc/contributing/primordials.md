@@ -420,7 +420,7 @@ SafePromiseAllReturnVoid([]); // safe
 SafePromiseAllReturnArrayLike([]); // safe
 
 const array = [promise];
-const set = new SafeSet().add(promise);
+const set = new SafeSet(array);
 // When running one of these functions on a non-empty iterable, it will also:
 // 1. Lookup `then` property on `promise` (user-mutable if user-provided).
 // 2. Lookup `then` property on `%Promise.prototype%` (user-mutable).
@@ -472,9 +472,9 @@ Array.prototype[Symbol.iterator] = () => ({
 
 // 1. Lookup %Symbol.iterator% property on %Array.prototype% (user-mutable).
 // 2. Lookup `next` property on %ArrayIteratorPrototype% (user-mutable).
-const set = new SafeSet([1, 2, 3]);
+const map = new SafeMap([[1, 'one'], [2, 'two'], [3, 'three']]);
 
-console.log(set.size); // 0
+console.log(map.size); // 0
 ```
 
 ```js
@@ -484,8 +484,24 @@ Array.prototype[Symbol.iterator] = () => ({
 });
 
 // Core
-const set = new SafeSet();
-set.add(1).add(2).add(3);
+const map = new SafeMap();
+map.set(1, 'one').set(2, 'two').set(3, 'three');
+console.log(map.size); // 3
+```
+
+The `SafeSet` constructor is an exception: when it is passed an array, it does not
+use the array iteration protocol, so it is safe to use with an array. This is not
+the case for `SafeMap`, `SafeWeakMap`, and `SafeWeakSet`, nor for the original
+`Set` constructor.
+
+```js
+// User-land
+Array.prototype[Symbol.iterator] = () => ({
+  next: () => ({ done: true }),
+});
+
+// Core
+const set = new SafeSet([1, 2, 3]);
 console.log(set.size); // 3
 ```
 
