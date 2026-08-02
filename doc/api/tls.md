@@ -691,6 +691,9 @@ server.on('keylog', (line, tlsSocket) => {
 <!-- YAML
 added: v0.9.2
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs-private/node-private/pull/951
+    description: The `sessionData` is now opaque and bound to the SNI.
   - version: v0.11.12
     pr-url: https://github.com/nodejs/node-v0.x-archive/pull/7118
     description: The `callback` argument is now supported.
@@ -706,6 +709,13 @@ The listener callback is passed three arguments when called:
 * `sessionData` {Buffer} The TLS session data
 * `callback` {Function} A callback function taking no arguments that must be
   invoked in order for data to be sent or received over the secure connection.
+
+`sessionData` is an opaque Node.js value, not a DER-encoded TLS session. It is
+bound to the ClientHello SNI and must be stored and returned without
+modification. Session data cached by Node.js versions that predate this binding
+is rejected as a cache miss, and the connection continues with a full
+handshake. Applications sharing a session cache between Node.js versions during
+a rolling upgrade must tolerate temporary cache misses and full handshakes.
 
 Listening for this event will have an effect only on connections established
 after the addition of the event listener.
@@ -762,6 +772,10 @@ An npm module like [asn1.js][] may be used to parse the certificates.
 
 <!-- YAML
 added: v0.9.2
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs-private/node-private/pull/951
+    description: The `sessionData` is now opaque and bound to the SNI.
 -->
 
 The `'resumeSession'` event is emitted when the client requests to resume a
@@ -777,6 +791,7 @@ called:
 The event listener should perform a lookup in external storage for the
 `sessionData` saved by the [`'newSession'`][] event handler using the given
 `sessionId`. If found, call `callback(null, sessionData)` to resume the session.
+The value must be treated as opaque and returned without modification.
 If not found, the session cannot be resumed. `callback()` must be called
 without `sessionData` so that the handshake can continue and a new session can
 be created. It is possible to call `callback(err)` to terminate the incoming
