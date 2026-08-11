@@ -1122,6 +1122,9 @@ stream.write('With ES6');
 <!-- YAML
 added: v0.3.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/65242
+    description: The `maxObjectProperties` option is supported now.
   - version:
     - v25.0.0
     pr-url: https://github.com/nodejs/node/pull/59710
@@ -1234,6 +1237,17 @@ changes:
     {TypedArray}, {Map}, {WeakMap}, and {WeakSet} elements to include when formatting.
     Set to `null` or `Infinity` to show all elements. Set to `0` or
     negative to show no elements. **Default:** `100`.
+  * `maxObjectProperties` {integer} Specifies the maximum number of
+    properties to include for each inspected object. Own string and symbol
+    properties are included before user-defined prototype properties. Entries
+    governed by `maxArrayLength` don't count. Neither do the `[byteLength]`,
+    `[byteOffset]`, `[buffer]`, `[length]`, and `[BYTES_PER_ELEMENT]` entries
+    that `showHidden` adds to {TypedArray}s, {ArrayBuffer}s, and {DataView}s.
+    Other own properties count, even built-in ones, such as the `[length]` of
+    an array or a function, or the `[cause]` of an error. The limit is applied
+    before `sorted`.
+    Set to `null` or `Infinity` to show all properties. Set to `0` or negative
+    to show no properties. **Default:** `Infinity`.
   * `maxStringLength` {integer} Specifies the maximum number of characters to
     include when formatting. Set to `null` or `Infinity` to show all elements.
     Set to `0` or negative to show no characters. **Default:** `10000`.
