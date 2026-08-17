@@ -30,6 +30,65 @@ const env = {
 };
 
 {
+  tmpdir.refresh();
+  const allowed = tmpdir.resolve('allowed');
+  const denied = tmpdir.resolve('denied');
+  fs.mkdirSync(allowed);
+  fs.mkdirSync(denied);
+  const child = spawnSync(process.execPath, [
+    '--permission',
+    '--allow-fs-read=*',
+    `--allow-fs-write=${allowed}`,
+    '--allow-env=limit,TEST_CWD',
+    '--max-old-space-size=50',
+    // Reach the heap limit inside a GC, where V8 does not allow JavaScript.
+    '--single-threaded-gc',
+    fixtures.path('workload', 'grow-and-set-near-heap-limit.js'),
+  ], {
+    cwd: allowed,
+    env: {
+      ...env,
+      limit: 1,
+      TEST_CWD: denied,
+    },
+  });
+  const stderr = child.stderr.toString();
+  assert.strictEqual(child.status, 1);
+  assert.match(stderr, /ERR_ACCESS_DENIED/);
+  assert.deepStrictEqual(fs.readdirSync(denied), []);
+}
+
+{
+  tmpdir.refresh();
+  const allowed = tmpdir.resolve('allowed');
+  const denied = tmpdir.resolve('denied');
+  fs.mkdirSync(allowed);
+  fs.mkdirSync(denied);
+  const child = spawnSync(process.execPath, [
+    '--permission-audit',
+    '--allow-fs-read=*',
+    `--allow-fs-write=${allowed}`,
+    '--max-old-space-size=50',
+    '--max-semi-space-size=1',
+    fixtures.path('workload', 'grow-and-set-near-heap-limit.js'),
+  ], {
+    cwd: allowed,
+    env: {
+      ...env,
+      limit: 1,
+      TEST_CWD: denied,
+    },
+  });
+  const stderr = child.stderr.toString();
+  assert(common.nodeProcessAborted(child.status, child.signal),
+         'process should have aborted, but did not');
+  assert.doesNotMatch(stderr, /ERR_ACCESS_DENIED/);
+  const list = fs.readdirSync(denied)
+    .filter((file) => file.endsWith('.heapsnapshot'));
+  assert.strictEqual(list.length, 1);
+}
+
+{
   console.log('\nTesting set by cmd option and api');
   tmpdir.refresh();
   const child = spawnSync(process.execPath, [
