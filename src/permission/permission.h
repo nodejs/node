@@ -106,6 +106,12 @@ class Permission {
     return is_scope_granted(env, permission, res);
   }
 
+  // Same as is_granted(), but never publishes to the diagnostics channel.
+  // Use it where JavaScript must not run, e.g. inside a V8 GC callback.
+  bool is_granted_quiet(Environment* env,
+                        const PermissionScope permission,
+                        const std::string_view& res = "") const;
+
   FORCE_INLINE bool enabled() const { return enabled_; }
 
   FORCE_INLINE bool warning_only() const { return warning_only_; }

@@ -245,16 +245,25 @@ void Permission::EnableWarningOnly() {
   }
 }
 
-bool Permission::is_scope_granted(Environment* env,
+bool Permission::is_granted_quiet(Environment* env,
                                   const PermissionScope permission,
                                   const std::string_view& res) const {
+  if (!enabled_) [[likely]] {
+    return true;
+  }
   CHECK(permission != PermissionScope::kPermissionsRoot &&
         permission != PermissionScope::kPermissionsCount);
   auto perm_node = nodes_.find(permission);
-  bool result = false;
-  if (perm_node != nodes_.end()) {
-    result = perm_node->second->is_granted(env, permission, res);
+  if (perm_node == nodes_.end()) {
+    return false;
   }
+  return perm_node->second->is_granted(env, permission, res);
+}
+
+bool Permission::is_scope_granted(Environment* env,
+                                  const PermissionScope permission,
+                                  const std::string_view& res) const {
+  const bool result = is_granted_quiet(env, permission, res);
 
   if (!result && !publishing_) {
     auto ch = GetOrCreateChannel(env, permission);
