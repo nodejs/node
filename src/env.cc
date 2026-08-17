@@ -2161,15 +2161,28 @@ size_t Environment::NearHeapLimitCallback(void* data,
     return new_limit;
   }
 
-  // Take the snapshot synchronously.
-  env->is_in_heapsnapshot_heap_limit_callback_ = true;
-
   std::string dir = env->options()->diagnostic_dir;
   if (dir.empty()) {
     dir = Environment::GetCwd(env->exec_path_);
   }
   DiagnosticFilename name(env, "Heap", "heapsnapshot");
   std::string filename = dir + kPathSeparator + (*name);
+
+  // V8 may not allow JavaScript here. The check below does not run any.
+  if (!env->permission()->is_granted(
+          env, permission::PermissionScope::kFileSystemWrite, filename)) {
+    env->RemoveHeapSnapshotNearHeapLimitCallback(0);
+    // Defer throwing to avoid interfering with V8's heap-limit handling.
+    env->SetImmediate([filename = std::move(filename)](Environment* env) {
+      HandleScope handle_scope(env->isolate());
+      permission::Permission::ThrowAccessDenied(
+          env, permission::PermissionScope::kFileSystemWrite, filename);
+    });
+    return new_limit;
+  }
+
+  // Take the snapshot synchronously.
+  env->is_in_heapsnapshot_heap_limit_callback_ = true;
 
   Debug(env, DebugCategory::DIAGNOSTICS, "Start generating %s...\n", *name);
 
