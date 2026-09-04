@@ -94,7 +94,7 @@ jobs:
           EXPECTED="$(
             nix-build \
               -I "nixpkgs=tools/nix/pkgs.nix" \
-              --no-out-link "tools/nix/cross-compile-perfetto.nix"
+              --no-out-link "tools/nix/cross-compile-perfetto-tools.nix"
           )" ACTUAL=./tools/perfetto/trace_processor_shell.json node -e '
           assert.deepStrictEqual(
             require(process.env.ACTUAL),
