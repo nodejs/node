@@ -11,11 +11,16 @@ const net = require('net');
 
 const COUNT = 10;
 
+let handled = 0;
 const server = http
   .createServer(
     common.mustCall((req, res) => {
-      // Close the server, we have only one TCP connection anyway
-      server.close();
+      // Close the server once every request has been dispatched, we have only
+      // one TCP connection anyway. A request that arrives behind a response in
+      // flight after `server.close()` is not processed.
+      if (++handled === COUNT) {
+        server.close();
+      }
       res.writeHead(200);
       res.write('data');
 
