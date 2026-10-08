@@ -1,10 +1,15 @@
 // An HTTP/1.1 server whose JavaScript layer is fed in batches.
 //
-// Sockets and llhttp live here. Every request head and body chunk parsed
+// Sockets, TLS and llhttp live here. Every request head and body chunk parsed
 // during one event loop iteration is appended to a flat little-endian outbox,
 // and a single call into JavaScript delivers the whole batch from a check
-// handle. JavaScript answers with one apply() call carrying every response
-// produced so far, which is written to the sockets before apply() returns.
+// handle. JavaScript answers with one writeResponses() call carrying every
+// response produced so far, which is written to the sockets before the call
+// returns.
+//
+// Pipelined requests are parsed ahead, up to kMaxInflight per connection.
+// Responses are written in request order: a response finished before the
+// ones of earlier requests is buffered until its turn.
 //
 // Request head record (native -> JS):
 //   u32 id, u8 flags, u8 method, u8 http_major, u8 http_minor,
@@ -12,13 +17,25 @@
 //   url bytes, then
 //   header_count times: u16 name (kKnownHeader | index, or the byte length
 //   followed by the name), u32 value_length, value bytes.
-// Request body record (native -> JS):
-//   u32 id, u32 length, data. Length 0 ends the body, kBodyAbort reports that
-//   the exchange was abandoned (client gone or parse error) and has no data.
-//   kConnectionClosed reports, in place of the request id, the connection
-//   id of a connection that carried at least one request and is now gone.
-//   kTrailers is followed by u32 length and the trailer fields of a chunked
-//   body: u16 count, then fields encoded as in the head record.
+// Body stream records (native -> JS): u32 id, u32 length, data.
+//   Length 0 ends a request body. Lengths from kFirstMarker up are markers:
+//   kBodyAbort        the request was abandoned (client gone, parse error).
+//   kConnectionClosed id is a connection id; the connection is gone.
+//   kDrain            id is a connection id; its write queue is empty.
+//   kTimeout          id is a connection id; it was idle for its timeout.
+//   kConnectionOpen   id is a connection id; a new connection.
+//   kRawEnd           id is a connection id; the client ended a raw stream.
+//   kSecureConnection id is a connection id; its TLS handshake completed.
+//   The following markers are followed by u32 length and payload bytes:
+//   kTrailers         trailer fields: u16 count, fields as in head records.
+//   kClientError      id is a connection id; u32 bytes parsed, then
+//                     "code\0reason\0" and the raw packet.
+//   kRawData          id is a connection id; bytes of an upgraded stream.
+//   kServername       id is a connection id; SNI name awaiting a context.
+//   kKeylog           id is a connection id; one NSS key log line.
+//   kTlsError         id is a connection id; "code\0message\0reason".
+//   kDrop             id is 0; "local\0port\0remote\0port" of a connection
+//                     refused because of maxConnections.
 // Response record (JS -> native), padded to a multiple of 4 bytes:
 //   u8 op, u8 flags, u16 status, u32 id, u32 head_length, u32 body_length,
 //   head bytes (status line and user headers, CRLF terminated), body bytes.
@@ -42,6 +59,7 @@
 #include <cerrno>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -52,6 +70,7 @@
 
 #if HAVE_OPENSSL
 #include <openssl/bio.h>
+#include <openssl/err.h>
 #include <openssl/ssl.h>
 #endif
 
@@ -71,6 +90,7 @@ using v8::Integer;
 using v8::Isolate;
 using v8::Local;
 using v8::Null;
+using v8::Number;
 using v8::Object;
 using v8::String;
 using v8::Uint32;
@@ -78,18 +98,36 @@ using v8::Value;
 
 constexpr size_t kSlabSize = 64 * 1024;
 constexpr size_t kMaxPendingInput = 64 * 1024;
+// Reading stops while this much response data waits for the client, like
+// the flood protection of node:http.
+constexpr size_t kMaxWriteBacklog = 64 * 1024;
+constexpr size_t kMaxInflight = 32;
+constexpr size_t kMaxChunkExtensionsSize = 16384;
 constexpr size_t kHeadPrefix = 20;
 constexpr size_t kResponsePrefix = 16;
+constexpr uint16_t kKnownHeader = 0x8000;
+
 constexpr uint32_t kBodyAbort = 0xFFFFFFFF;
 constexpr uint32_t kConnectionClosed = 0xFFFFFFFE;
 constexpr uint32_t kTrailers = 0xFFFFFFFD;
-constexpr uint16_t kKnownHeader = 0x8000;
-constexpr uint64_t kSweepIntervalMs = 1000;
+constexpr uint32_t kDrain = 0xFFFFFFFC;
+constexpr uint32_t kTimeout = 0xFFFFFFFB;
+constexpr uint32_t kConnectionOpen = 0xFFFFFFFA;
+constexpr uint32_t kClientError = 0xFFFFFFF9;
+constexpr uint32_t kRawData = 0xFFFFFFF8;
+constexpr uint32_t kRawEnd = 0xFFFFFFF7;
+constexpr uint32_t kServername = 0xFFFFFFF6;
+constexpr uint32_t kKeylog = 0xFFFFFFF5;
+constexpr uint32_t kTlsError = 0xFFFFFFF4;
+constexpr uint32_t kDrop = 0xFFFFFFF3;
+constexpr uint32_t kSecureConnection = 0xFFFFFFF2;
 
 enum HeadFlags : uint8_t {
   kHasBody = 1 << 0,
   kUpgrade = 1 << 1,
   kKeepAlive = 1 << 2,
+  kExpectContinue = 1 << 3,
+  kHasExpect = 1 << 4,
 };
 
 enum ResponseOp : uint8_t {
@@ -103,6 +141,9 @@ enum ResponseOp : uint8_t {
   // Ends the connection once everything queued before is written. The id
   // field holds a connection id.
   kOpShutdown = 7,
+  // Raw bytes for the connection whose id is in the id field: error replies
+  // and upgraded streams.
+  kOpConnectionRaw = 8,
 };
 
 enum ResponseFlags : uint8_t {
@@ -116,6 +157,35 @@ enum ResponseFlags : uint8_t {
 enum ListenFlags : uint32_t {
   kListenIPv6Only = 1 << 0,
   kListenReusePort = 1 << 1,
+  kListenReadableAll = 1 << 2,
+  kListenWritableAll = 1 << 3,
+};
+
+// configure() flags. The plain batched API leaves them all off; the
+// node:http compatible server delegates these decisions to JavaScript.
+enum ServerFlags : uint32_t {
+  kDelegateContinue = 1 << 0,
+  kDelegateErrors = 1 << 1,
+  kForwardBodyAfterResponse = 1 << 2,
+  kAnnounceConnections = 1 << 3,
+  kNoDelay = 1 << 4,
+  kTcpKeepAlive = 1 << 5,
+  kAnnounceSecure = 1 << 6,
+};
+
+// Same bits as node_http_parser.cc.
+enum LenientFlags : uint32_t {
+  kLenientHeaders = 1 << 0,
+  kLenientChunkedLength = 1 << 1,
+  kLenientKeepAlive = 1 << 2,
+  kLenientTransferEncoding = 1 << 3,
+  kLenientVersion = 1 << 4,
+  kLenientDataAfterClose = 1 << 5,
+  kLenientOptionalLFAfterCR = 1 << 6,
+  kLenientOptionalCRLFAfterChunk = 1 << 7,
+  kLenientOptionalCRBeforeLF = 1 << 8,
+  kLenientSpacesAfterChunkSize = 1 << 9,
+  kLenientHeaderValueRelaxed = 1 << 10,
 };
 
 // Request header names sent as an index instead of bytes. The order is part
@@ -252,24 +322,55 @@ static void AppendHex(std::string* s, uint64_t v) {
   s->append(buf + i, sizeof(buf) - i);
 }
 
+template <typename T>
+static void FreeHandle(T* handle) {
+  delete handle;
+}
+
 class BatchServer;
 
+// One request whose response is not finished yet. The front exchange of a
+// connection is the one being answered; the back one is the one being
+// parsed.
+struct Exchange {
+  uint32_t id = 0;
+  bool keep_alive = true;
+  bool head_method = false;
+  bool http10 = false;
+  bool has_body = false;
+  bool upgrade = false;
+  bool request_complete = false;
+  bool delivered = false;  // JavaScript has seen the head.
+  bool response_started = false;
+  bool response_no_body = false;
+  bool chunked = false;
+  bool response_done = false;
+  bool close_after = false;  // The response ends the connection.
+  std::string out;           // Response bytes waiting for earlier responses.
+};
+
 struct Connection {
-  uv_tcp_t handle;
+  union {
+    uv_tcp_t tcp;
+    uv_pipe_t pipe;
+  } h;
   llhttp_t parser;
   Environment* env;
   BatchServer* server;  // nullptr once the server is gone.
   Connection* prev = nullptr;
   Connection* next = nullptr;
 
+  std::deque<Exchange> exchanges;
   std::string head;           // Request head record being built.
   std::string pending_input;  // Unparsed bytes while the parser is paused.
-  std::string out;            // Response bytes staged during one apply().
+  std::string out;            // Bytes to write, staged during one call.
+  const char* user_error = nullptr;  // "HPE_CODE:Reason" of our callbacks.
+  std::string parse_error;           // "code\0reason\0" once parsing failed.
 
   size_t name_pos = 0;
   size_t value_pos = SIZE_MAX;
+  size_t chunk_extensions = 0;
   int current_header = -1;
-  uint32_t id = 0;
   uint32_t connection_id = 0;
   uint32_t url_length = 0;
   uint32_t header_bytes = 0;
@@ -277,24 +378,34 @@ struct Connection {
   uint32_t writes_in_flight = 0;
   uint64_t last_active = 0;
   uint64_t message_start = 0;
+  uint64_t accepted_at = 0;
+  uint64_t timeout_ms = 0;
+  uv_timer_t* timer = nullptr;
 
+  bool is_pipe = false;
+  bool seen_request = false;  // Bytes of a first request arrived.
   bool in_header_field = false;
   bool in_message = false;
-  bool has_body = false;
+  bool headers_done = false;  // Fields from now on are trailers.
+  bool in_trailers = false;
   bool expect_continue = false;
-  bool keep_alive = true;
-  bool head_method = false;
-  bool http10 = false;
-  bool request_complete = false;
-  bool response_started = false;
-  bool response_done = false;
-  bool response_no_body = false;
-  bool chunked = false;
-  bool close_after_response = false;
+  bool has_expect = false;
   bool paused = false;
+  bool parse_stopped = false;  // Parse error, timeout or upgrade.
   bool reading = false;
   bool touched = false;
   bool shutdown_requested = false;
+  bool closing = false;
+  bool announced = false;    // JavaScript knows this connection.
+  bool user_paused = false;  // JavaScript asked to stop reading.
+  bool read_eof = false;     // The client ended its side.
+  bool eof_grace = false;    // One more iteration to answer after EOF.
+  bool in_eof_list = false;
+  bool raw = false;          // Upgraded: bytes go to JavaScript as they are.
+  bool raw_pending = false;  // Upgrade once the upgrade request completes.
+  bool drain_wanted = false;
+  bool write_paused = false;  // Too much response data queued.
+  bool in_close_list = false;
 
 #if HAVE_OPENSSL
   // TLS runs over memory BIOs: ciphertext read from the socket goes into
@@ -303,39 +414,69 @@ struct Connection {
   BIO* tls_in = nullptr;
   BIO* tls_out = nullptr;
   std::string wire;
+  BaseObjectPtr<crypto::SecureContext> sni_context;
+  uint64_t reneg_window_start = 0;
+  uint32_t renegotiations = 0;
   bool tls_verified = false;
+  bool handshake_done = false;
+  bool sni_pending = false;
+  bool sni_done = false;
+  bool tls_attack = false;
+  bool tls_error_reported = false;
+  bool got_data = false;
 #endif
-  bool closing = false;
-  bool announced = false;    // JavaScript has seen this connection.
-  bool user_paused = false;  // JavaScript asked to stop reading.
-  bool read_eof = false;     // The client ended its side.
-  bool delivered = false;    // JavaScript has seen the current request.
-  bool eof_grace = false;    // One more iteration to answer after EOF.
-  bool in_eof_list = false;
-  bool headers_done = false;  // Fields from now on are trailers.
-  bool in_trailers = false;
 
   inline uv_stream_t* stream() {
-    return reinterpret_cast<uv_stream_t*>(&handle);
+    return reinterpret_cast<uv_stream_t*>(&h);
+  }
+  inline uv_handle_t* handle() {
+    return reinterpret_cast<uv_handle_t*>(&h);
   }
 
-  void ResetExchange();
+  Exchange* Find(uint32_t id) {
+    for (Exchange& ex : exchanges) {
+      if (ex.id == id) return &ex;
+    }
+    return nullptr;
+  }
+
+  // Where the response bytes of `ex` go: straight to the socket for the
+  // front exchange, buffered otherwise.
+  std::string& Target(Exchange* ex) {
+    return ex == &exchanges.front() ? out : ex->out;
+  }
+
+  bool CanParseMore() const;
   void Execute(const char* data, size_t len);
   void Feed(const char* data, size_t len);
-  void FinishExchange();
-  void OnParseError(llhttp_errno_t err);
+  void Advance();
+  void ResumeParsing();
+  void OnParseError(llhttp_errno_t err, const char* data, size_t len);
+  void StopParsing();
+  void SwitchToRaw();
+  void OnData(const char* data, size_t len);
   void StartReading();
   void StopReading();
   void FlushOut();
   void WriteWire(std::string* data);
+  void CheckDrain();
+  void Touch();
+  void SetTimeout(uint64_t ms);
   void OnEof();
-  void OnCiphertext(const char* data, size_t len);
+  void AbortAll();
   void Shutdown();
   void Close(bool notify);
   void FinishValue();
+#if HAVE_OPENSSL
+  void OnCiphertext(const char* data, size_t len);
+  void ReportTlsError(const char* code, const char* message);
+#endif
 
   static Connection* From(llhttp_t* p) {
     return static_cast<Connection*>(p->data);
+  }
+  static Connection* From(uv_handle_t* h) {
+    return static_cast<Connection*>(h->data);
   }
 };
 
@@ -352,6 +493,9 @@ class BatchServer : public BaseObject {
 
   static void New(const FunctionCallbackInfo<Value>& args);
   static void Listen(const FunctionCallbackInfo<Value>& args);
+  static void ListenPipe(const FunctionCallbackInfo<Value>& args);
+  static void ListenFd(const FunctionCallbackInfo<Value>& args);
+  static void Adopt(const FunctionCallbackInfo<Value>& args);
   static void GetSockName(const FunctionCallbackInfo<Value>& args);
   static void Apply(const FunctionCallbackInfo<Value>& args);
   static void Close(const FunctionCallbackInfo<Value>& args);
@@ -359,31 +503,73 @@ class BatchServer : public BaseObject {
   static void CloseAllConnections(const FunctionCallbackInfo<Value>& args);
   static void Ref(const FunctionCallbackInfo<Value>& args);
   static void Unref(const FunctionCallbackInfo<Value>& args);
+  static void Configure(const FunctionCallbackInfo<Value>& args);
   static void SetTimeouts(const FunctionCallbackInfo<Value>& args);
+  static void ConnectionCount(const FunctionCallbackInfo<Value>& args);
   static void Detach(const FunctionCallbackInfo<Value>& args);
+  static void Upgrade(const FunctionCallbackInfo<Value>& args);
   static void CloseConnection(const FunctionCallbackInfo<Value>& args);
   static void PauseConnection(const FunctionCallbackInfo<Value>& args);
   static void ResumeConnection(const FunctionCallbackInfo<Value>& args);
+  static void SetConnectionTimeout(const FunctionCallbackInfo<Value>& args);
+  static void SetNoDelay(const FunctionCallbackInfo<Value>& args);
+  static void SetKeepAlive(const FunctionCallbackInfo<Value>& args);
+  static void WriteQueueSize(const FunctionCallbackInfo<Value>& args);
+  static void WatchDrain(const FunctionCallbackInfo<Value>& args);
   static void ConnectionAddress(const FunctionCallbackInfo<Value>& args);
   static void SetSecureContext(const FunctionCallbackInfo<Value>& args);
+  static void EnableSni(const FunctionCallbackInfo<Value>& args);
+  static void SniDone(const FunctionCallbackInfo<Value>& args);
+  static void EnableKeylog(const FunctionCallbackInfo<Value>& args);
+  static void SetAlpnCallback(const FunctionCallbackInfo<Value>& args);
+  static void SetRenegotiationLimit(const FunctionCallbackInfo<Value>& args);
   static void PeerCertificate(const FunctionCallbackInfo<Value>& args);
   static void PeerVerifyError(const FunctionCallbackInfo<Value>& args);
+  static void TlsInfo(const FunctionCallbackInfo<Value>& args);
 
   void MemoryInfo(MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(BatchServer)
   SET_SELF_SIZE(BatchServer)
 
   uint32_t NextId() {
-    if (++next_id_ == 0) next_id_ = 1;
+    do {
+      if (++next_id_ == 0) next_id_ = 1;
+    } while (ids_.count(next_id_) != 0);
     return next_id_;
   }
 
-  void PushHead(Connection* conn) {
+  void PushHead(Connection* conn, uint32_t id) {
     heads_.append(conn->head);
-    ids_[conn->id] = conn;
-    conn->delivered = false;
-    pushed_.push_back(conn);
+    ids_[id] = conn;
+    pushed_.push_back({conn, id});
     ScheduleFlush();
+  }
+
+  void PushRecord(uint32_t id, uint32_t marker) {
+    AppendU32(&bodies_, id);
+    AppendU32(&bodies_, marker);
+    ScheduleFlush();
+  }
+
+  void PushRecord(uint32_t id, uint32_t marker, const char* data, size_t len) {
+    AppendU32(&bodies_, id);
+    AppendU32(&bodies_, marker);
+    AppendU32(&bodies_, static_cast<uint32_t>(len));
+    bodies_.append(data, len);
+    ScheduleFlush();
+  }
+
+  void PushBody(uint32_t id, const char* data, uint32_t len) {
+    AppendU32(&bodies_, id);
+    AppendU32(&bodies_, len);
+    if (len != 0 && len != kBodyAbort) bodies_.append(data, len);
+    ScheduleFlush();
+  }
+
+  void Announce(Connection* conn) {
+    if (conn->announced) return;
+    conn->announced = true;
+    PushRecord(conn->connection_id, kConnectionOpen);
   }
 
   void AddEof(Connection* conn) {
@@ -405,46 +591,46 @@ class BatchServer : public BaseObject {
     }
   }
 
-  void ForgetPushed(Connection* conn) {
-    for (size_t i = 0; i < pushed_.size(); i++) {
-      if (pushed_[i] == conn) pushed_[i] = nullptr;
+  void CloseLater(Connection* conn) {
+    if (conn->in_close_list) return;
+    conn->in_close_list = true;
+    close_.push_back(conn);
+    ScheduleFlush();
+  }
+
+  void RemoveCloseLater(Connection* conn) {
+    if (!conn->in_close_list) return;
+    conn->in_close_list = false;
+    for (size_t i = 0; i < close_.size(); i++) {
+      if (close_[i] == conn) {
+        close_.erase(close_.begin() + i);
+        break;
+      }
     }
   }
 
-  void PushBody(uint32_t id, const char* data, uint32_t len) {
-    AppendU32(&bodies_, id);
-    AppendU32(&bodies_, len);
-    if (len != 0 && len != kBodyAbort) bodies_.append(data, len);
-    ScheduleFlush();
+  void ForgetPushed(Connection* conn) {
+    for (auto& entry : pushed_) {
+      if (entry.first == conn) entry.first = nullptr;
+    }
   }
 
   void Forget(uint32_t id) { ids_.erase(id); }
-
-  void PushTrailers(uint32_t id, const std::string& fields) {
-    AppendU32(&bodies_, id);
-    AppendU32(&bodies_, kTrailers);
-    AppendU32(&bodies_, static_cast<uint32_t>(fields.size()));
-    bodies_.append(fields);
-    ScheduleFlush();
-  }
-
-  void PushConnectionClosed(uint32_t connection_id) {
-    AppendU32(&bodies_, connection_id);
-    AppendU32(&bodies_, kConnectionClosed);
-    ScheduleFlush();
-  }
 
   Connection* FindConnection(uint32_t connection_id) {
     auto it = connections_by_id_.find(connection_id);
     return it == connections_by_id_.end() ? nullptr : it->second;
   }
+
   void Link(Connection* conn);
   void Unlink(Connection* conn);
+  bool SetupConnection(Connection* conn);
 
-  uint64_t max_header_size() const { return max_header_size_; }
   uv_loop_t* loop() { return env()->event_loop(); }
   char* slab() { return slab_.get(); }
-  const std::string& date() const { return date_; }
+  uint64_t max_header_size() const { return max_header_size_; }
+  uint32_t max_headers() const { return max_headers_; }
+  bool flag(uint32_t f) const { return (flags_ & f) != 0; }
 
  private:
   static void OnConnection(uv_stream_t* listener, int status);
@@ -457,6 +643,7 @@ class BatchServer : public BaseObject {
   void ProcessEof();
   void ApplyResponses(const uint8_t* data, size_t len);
   void WriteHead(Connection* conn,
+                 Exchange* ex,
                  uint8_t flags,
                  uint16_t status,
                  const uint8_t* head,
@@ -464,12 +651,15 @@ class BatchServer : public BaseObject {
                  uint32_t body_length,
                  bool complete);
   void UpdateDate();
+  void StartListening(uv_stream_t* listener);
   void StopListening();
   void MaybeEmitClose();
+  void RestartSweep();
   void Sweep();
+  void Drop(Connection* conn);
 
   std::unique_ptr<char[]> slab_;
-  uv_tcp_t* listener_ = nullptr;
+  uv_stream_t* listener_ = nullptr;
   uv_check_t* check_ = nullptr;
   uv_idle_t* idle_ = nullptr;
   uv_timer_t* sweep_ = nullptr;
@@ -486,24 +676,48 @@ class BatchServer : public BaseObject {
   std::unordered_map<uint32_t, Connection*> ids_;
   std::unordered_map<uint32_t, Connection*> connections_by_id_;
   std::vector<Connection*> touched_;
-  // Connections whose head is in heads_, and connections the client ended.
-  std::vector<Connection*> pushed_;
+  // Heads in heads_, by connection and request id.
+  std::vector<std::pair<Connection*, uint32_t>> pushed_;
+  // Connections whose client ended its side.
   std::vector<Connection*> eof_;
+  // Connections whose writes failed, closed on the next flush.
+  std::vector<Connection*> close_;
   Connection* connections_ = nullptr;
   size_t connection_count_ = 0;
 
+  uint32_t flags_ = 0;
+  uint32_t lenient_flags_ = 0;
+  int64_t max_connections_ = -1;
+  uint32_t keep_alive_delay_ = 0;
+  uint32_t max_headers_ = 2000;
   uint64_t max_header_size_;
   uint64_t keep_alive_timeout_ = 5000;
   uint64_t headers_timeout_ = 60000;
+  uint64_t request_timeout_ = 0;
+  uint64_t checking_interval_ = 1000;
+  uint64_t default_timeout_ = 0;
+  uint64_t handshake_timeout_ = 120000;
   time_t date_time_ = 0;
   std::string date_;
   uint32_t next_id_ = 0;
   uint32_t next_connection_id_ = 0;
+  bool flush_scheduled_ = false;
+  bool closing_ = false;
+  bool close_emitted_ = false;
+  bool refed_ = true;
+  bool listener_is_pipe_ = false;
+
 #if HAVE_OPENSSL
   // Set for HTTPS: every accepted connection gets an SSL from it.
   BaseObjectPtr<crypto::SecureContext> secure_context_;
+  std::string alpn_;  // Wire format, from ALPNProtocols.
   bool request_cert_ = false;
   bool reject_unauthorized_ = false;
+  bool sni_enabled_ = false;
+  bool keylog_enabled_ = false;
+  Global<Function> alpn_callback_;
+  uint32_t reneg_limit_ = 3;
+  uint64_t reneg_window_ms_ = 600 * 1000;
 
  public:
   // With rejectUnauthorized, a client certificate that failed verification
@@ -521,13 +735,24 @@ class BatchServer : public BaseObject {
         X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT);
   }
 
+  const std::string& alpn() const {
+    return alpn_;
+  }
+  int CallAlpnCallback(Connection* conn,
+                       const unsigned char** out,
+                       unsigned char* outlen,
+                       const unsigned char* in,
+                       unsigned int inlen);
+  uint32_t reneg_limit() const {
+    return reneg_limit_;
+  }
+  uint64_t reneg_window_ms() const {
+    return reneg_window_ms_;
+  }
+  void InstallContextCallbacks(SSL_CTX* ctx);
+
  private:
 #endif
-  bool flush_scheduled_ = false;
-  bool listening_ = false;
-  bool closing_ = false;
-  bool close_emitted_ = false;
-  bool refed_ = true;
 
   friend struct Connection;
 };
@@ -547,16 +772,24 @@ static int OnMessageBegin(llhttp_t* p) {
   conn->headers_done = false;
   conn->in_trailers = false;
   conn->expect_continue = false;
+  conn->has_expect = false;
+  conn->seen_request = true;
   conn->message_start = uv_now(conn->server->loop());
   return 0;
 }
 
+// llhttp replaces the reason of failing *_complete callbacks, so the error
+// is kept on the connection too.
+static inline int UserError(Connection* conn, const char* error) {
+  conn->user_error = error;
+  llhttp_set_error_reason(&conn->parser, error);
+  return HPE_USER;
+}
+
 static inline int CountHeaderBytes(Connection* conn, size_t len) {
   conn->header_bytes += static_cast<uint32_t>(len);
-  if (conn->header_bytes > conn->server->max_header_size()) {
-    llhttp_set_error_reason(&conn->parser,
-                            "HPE_HEADER_OVERFLOW:Header overflow");
-    return HPE_USER;
+  if (conn->header_bytes >= conn->server->max_header_size()) {
+    return UserError(conn, "HPE_HEADER_OVERFLOW:Header overflow");
   }
   return 0;
 }
@@ -598,10 +831,25 @@ static int OnHeaderFieldComplete(llhttp_t* p) {
     WriteU16(&conn->head, conn->name_pos, kKnownHeader | index);
   } else {
     if (name_length >= kKnownHeader) {
-      llhttp_set_error_reason(p, "HPE_HEADER_OVERFLOW:Header overflow");
-      return HPE_USER;
+      return UserError(conn, "HPE_HEADER_OVERFLOW:Header overflow");
     }
     WriteU16(&conn->head, conn->name_pos, static_cast<uint16_t>(name_length));
+  }
+  if (index < 0 && name_length == 6) {
+    // Expect in an unusual case still matters.
+    const char* name = conn->head.data() + conn->name_pos + 2;
+    static const char kExpect[] = "expect";
+    bool match = true;
+    for (size_t i = 0; i < 6; i++) {
+      if (ToLower(name[i]) != kExpect[i]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) index = static_cast<int>(kExpectHeader);
+  }
+  if (conn->header_count >= conn->server->max_headers() && !conn->in_trailers) {
+    return UserError(conn, "HPE_HEADER_OVERFLOW:Header overflow");
   }
   conn->current_header = index;
   conn->value_pos = conn->head.size();
@@ -620,17 +868,20 @@ void Connection::FinishValue() {
   if (current_header >= 0 &&
       static_cast<size_t>(current_header) % kKnownHeaderCount ==
           kExpectHeader &&
-      value_length == 12) {
-    const char* v = head.data() + value_pos + 4;
-    static const char kContinue[] = "100-continue";
-    bool match = true;
-    for (size_t i = 0; i < 12; i++) {
-      if (ToLower(v[i]) != kContinue[i]) {
-        match = false;
-        break;
+      !in_trailers) {
+    has_expect = true;
+    if (value_length == 12) {
+      const char* v = head.data() + value_pos + 4;
+      static const char kContinue[] = "100-continue";
+      bool match = true;
+      for (size_t i = 0; i < 12; i++) {
+        if (ToLower(v[i]) != kContinue[i]) {
+          match = false;
+          break;
+        }
       }
+      expect_continue = match;
     }
-    expect_continue = match;
   }
   header_count++;
   value_pos = SIZE_MAX;
@@ -653,21 +904,25 @@ static int OnHeadersComplete(llhttp_t* p) {
   conn->FinishValue();
   conn->in_message = false;
   conn->headers_done = true;
-  conn->id = server->NextId();
-  conn->has_body = (p->flags & F_CHUNKED) ||
-                   ((p->flags & F_CONTENT_LENGTH) && p->content_length > 0);
-  conn->keep_alive = llhttp_should_keep_alive(p);
-  conn->head_method = p->method == HTTP_HEAD;
-  conn->http10 = p->http_major == 1 && p->http_minor == 0;
-  // Upgrades and CONNECT are answered as plain requests, then the
-  // connection is closed.
-  if (p->upgrade) conn->close_after_response = true;
+
+  conn->exchanges.emplace_back();
+  Exchange& ex = conn->exchanges.back();
+  ex.id = server->NextId();
+  // Any Transfer-Encoding means a body, even one llhttp rejects later.
+  ex.has_body = (p->flags & (F_CHUNKED | F_TRANSFER_ENCODING)) ||
+                ((p->flags & F_CONTENT_LENGTH) && p->content_length > 0);
+  ex.keep_alive = llhttp_should_keep_alive(p);
+  ex.head_method = p->method == HTTP_HEAD;
+  ex.http10 = p->http_major == 1 && p->http_minor == 0;
+  ex.upgrade = p->upgrade;
 
   std::string& h = conn->head;
-  WriteU32(&h, 0, conn->id);
-  h[4] = static_cast<char>((conn->has_body ? kHasBody : 0) |
-                           (p->upgrade ? kUpgrade : 0) |
-                           (conn->keep_alive ? kKeepAlive : 0));
+  WriteU32(&h, 0, ex.id);
+  h[4] = static_cast<char>((ex.has_body ? kHasBody : 0) |
+                           (ex.upgrade ? kUpgrade : 0) |
+                           (ex.keep_alive ? kKeepAlive : 0) |
+                           (conn->expect_continue ? kExpectContinue : 0) |
+                           (conn->has_expect ? kHasExpect : 0));
   h[5] = static_cast<char>(p->method);
   h[6] = static_cast<char>(p->http_major);
   h[7] = static_cast<char>(p->http_minor);
@@ -675,46 +930,70 @@ static int OnHeadersComplete(llhttp_t* p) {
   WriteU16(&h, 12, conn->header_count);
   WriteU32(&h, 16, conn->connection_id);
   conn->announced = true;
-  server->PushHead(conn);
+  server->PushHead(conn, ex.id);
 
-  if (conn->expect_continue && conn->has_body && !conn->http10) {
-    conn->out.append("HTTP/1.1 100 Continue\r\n\r\n");
+  if (conn->expect_continue && ex.has_body && !ex.http10 &&
+      !server->flag(kDelegateContinue)) {
+    conn->Target(&ex).append("HTTP/1.1 100 Continue\r\n\r\n");
     conn->FlushOut();
   }
   return 0;
 }
 
+// The exchange whose request is being parsed.
+static inline Exchange* Parsing(Connection* conn) {
+  if (conn->exchanges.empty()) return nullptr;
+  Exchange* ex = &conn->exchanges.back();
+  return ex->request_complete ? nullptr : ex;
+}
+
 static int OnBody(llhttp_t* p, const char* at, size_t len) {
   Connection* conn = Connection::From(p);
-  // An early response ends the exchange for JavaScript; the rest of the
-  // body is read and dropped.
-  if (!conn->response_done)
-    conn->server->PushBody(conn->id, at, static_cast<uint32_t>(len));
+  Exchange* ex = Parsing(conn);
+  // The plain API ends the exchange for JavaScript with the response; the
+  // rest of the body is read and dropped.
+  if (ex != nullptr &&
+      (!ex->response_done || conn->server->flag(kForwardBodyAfterResponse))) {
+    conn->server->PushBody(ex->id, at, static_cast<uint32_t>(len));
+  }
+  return 0;
+}
+
+static int OnChunkHeader(llhttp_t* p) {
+  Connection::From(p)->chunk_extensions = 0;
+  return 0;
+}
+
+static int OnChunkExtension(llhttp_t* p, const char* at, size_t len) {
+  Connection* conn = Connection::From(p);
+  conn->chunk_extensions += len;
+  if (conn->chunk_extensions > kMaxChunkExtensionsSize) {
+    return UserError(conn,
+                     "HPE_CHUNK_EXTENSIONS_OVERFLOW:Chunk extensions overflow");
+  }
   return 0;
 }
 
 static int OnMessageComplete(llhttp_t* p) {
   Connection* conn = Connection::From(p);
-  conn->request_complete = true;
-  conn->last_active = uv_now(conn->server->loop());
-  if (!conn->response_done) {
+  BatchServer* server = conn->server;
+  Exchange* ex = Parsing(conn);
+  if (ex == nullptr) return HPE_PAUSED;
+  ex->request_complete = true;
+  conn->last_active = uv_now(server->loop());
+  const bool forward =
+      !ex->response_done || server->flag(kForwardBodyAfterResponse);
+  if (forward) {
     if (conn->in_trailers) {
       conn->FinishValue();
       WriteU16(&conn->head, 0, conn->header_count);
-      conn->server->PushTrailers(conn->id, conn->head);
+      server->PushRecord(
+          ex->id, kTrailers, conn->head.data(), conn->head.size());
     }
-    if (conn->has_body) conn->server->PushBody(conn->id, nullptr, 0);
-    // Whatever follows an upgrade request may belong to another protocol:
-    // leave it in the kernel until JavaScript takes the connection over.
-    if (p->upgrade) conn->StopReading();
-    return HPE_PAUSED;
+    if (ex->has_body) server->PushBody(ex->id, nullptr, 0);
   }
-  // The response went out before the body was fully read.
-  if (!conn->keep_alive || conn->close_after_response) {
-    return HPE_PAUSED;
-  }
-  conn->ResetExchange();
-  return 0;
+  // Execute() decides whether to go on with the next pipelined request.
+  return HPE_PAUSED;
 }
 
 static const llhttp_settings_t* Settings() {
@@ -729,25 +1008,50 @@ static const llhttp_settings_t* Settings() {
     s.on_header_value_complete = OnHeaderValueComplete;
     s.on_headers_complete = OnHeadersComplete;
     s.on_body = OnBody;
+    s.on_chunk_header = OnChunkHeader;
+    s.on_chunk_extension_name = OnChunkExtension;
+    s.on_chunk_extension_value = OnChunkExtension;
     s.on_message_complete = OnMessageComplete;
     return s;
   }();
   return &settings;
 }
 
+static void ApplyLenientFlags(llhttp_t* parser, uint32_t flags) {
+  if (flags & kLenientHeaders) llhttp_set_lenient_headers(parser, 1);
+  if (flags & kLenientChunkedLength)
+    llhttp_set_lenient_chunked_length(parser, 1);
+  if (flags & kLenientKeepAlive) llhttp_set_lenient_keep_alive(parser, 1);
+  if (flags & kLenientTransferEncoding)
+    llhttp_set_lenient_transfer_encoding(parser, 1);
+  if (flags & kLenientVersion) llhttp_set_lenient_version(parser, 1);
+  if (flags & kLenientDataAfterClose)
+    llhttp_set_lenient_data_after_close(parser, 1);
+  if (flags & kLenientOptionalLFAfterCR)
+    llhttp_set_lenient_optional_lf_after_cr(parser, 1);
+  if (flags & kLenientOptionalCRLFAfterChunk)
+    llhttp_set_lenient_optional_crlf_after_chunk(parser, 1);
+  if (flags & kLenientOptionalCRBeforeLF)
+    llhttp_set_lenient_optional_cr_before_lf(parser, 1);
+  if (flags & kLenientSpacesAfterChunkSize)
+    llhttp_set_lenient_spaces_after_chunk_size(parser, 1);
+#if LLHTTP_VERSION_MAJOR * 1000 + LLHTTP_VERSION_MINOR >= 9004
+  if (flags & kLenientHeaderValueRelaxed)
+    llhttp_set_lenient_header_value_relaxed(parser, 1);
+#endif
+}
+
 // Connection.
 
-void Connection::ResetExchange() {
-  if (id != 0 && server != nullptr) server->Forget(id);
-  id = 0;
-  has_body = false;
-  request_complete = false;
-  response_started = false;
-  response_done = false;
-  response_no_body = false;
-  chunked = false;
-  delivered = false;
-  eof_grace = false;
+bool Connection::CanParseMore() const {
+  // Like node:http, no new requests while their responses would pile up.
+  if (closing || raw || parse_stopped || write_paused ||
+      exchanges.size() >= kMaxInflight)
+    return false;
+  if (exchanges.empty()) return true;
+  const Exchange& last = exchanges.back();
+  // Nothing after a request that ends the connection or changes protocol.
+  return last.keep_alive && !last.upgrade && !last.close_after;
 }
 
 void Connection::Feed(const char* data, size_t len) {
@@ -760,55 +1064,36 @@ void Connection::Feed(const char* data, size_t len) {
 }
 
 void Connection::Execute(const char* data, size_t len) {
-  llhttp_errno_t err = llhttp_execute(&parser, data, len);
-  if (err == HPE_OK) return;
-  if (err == HPE_PAUSED || err == HPE_PAUSED_UPGRADE) {
-    paused = true;
-    if (err == HPE_PAUSED_UPGRADE) {
-      // Bytes after an upgrade request are not HTTP. They are handed over
-      // with the connection by detach(), or dropped with it.
-      close_after_response = true;
-      StopReading();
+  const char* p = data;
+  size_t n = len;
+  for (;;) {
+    llhttp_errno_t err = llhttp_execute(&parser, p, n);
+    if (closing) return;
+    if (err == HPE_OK) break;
+    if (err != HPE_PAUSED && err != HPE_PAUSED_UPGRADE) {
+      OnParseError(err, p, n);
+      return;
     }
     const char* pos = llhttp_get_error_pos(&parser);
-    pending_input.assign(pos, data + len - pos);
-    // Paused after an early response that closes the connection.
-    if (response_done && request_complete) FinishExchange();
-    return;
+    n -= pos - p;
+    p = pos;
+    if (err == HPE_PAUSED_UPGRADE) parse_stopped = true;
+    if (err == HPE_PAUSED && CanParseMore()) {
+      llhttp_resume(&parser);
+      if (n == 0) break;
+      continue;
+    }
+    paused = true;
+    pending_input.assign(p, n);
+    break;
   }
-  OnParseError(err);
+  Advance();
 }
 
-void Connection::OnParseError(llhttp_errno_t err) {
-  const bool overflow =
-      err == HPE_USER &&
-      strncmp(llhttp_get_error_reason(&parser), "HPE_HEADER_OVERFLOW", 19) == 0;
-  if (!response_started) {
-    out.append(overflow ? "HTTP/1.1 431 Request Header Fields Too Large\r\n"
-                        : "HTTP/1.1 400 Bad Request\r\n");
-    out.append("Connection: close\r\n\r\n");
-    FlushOut();
-  }
-  if (id != 0 && !response_done) {
-    server->PushBody(id, nullptr, kBodyAbort);
-    response_done = true;
-  }
-  Shutdown();
-}
-
-void Connection::FinishExchange() {
-  last_active = uv_now(server->loop());
-  // As in node:http, close() does not end busy keep-alive connections; they
-  // stay open until they are idle and time out, or the client leaves.
-  bool close = !keep_alive || close_after_response;
-  ResetExchange();
-  if (close) {
-    Shutdown();
-    return;
-  }
-  if (!paused) return;
-  llhttp_resume(&parser);
+void Connection::ResumeParsing() {
+  if (!paused || !CanParseMore()) return;
   paused = false;
+  llhttp_resume(&parser);
   if (!pending_input.empty()) {
     std::string input;
     input.swap(pending_input);
@@ -819,35 +1104,194 @@ void Connection::FinishExchange() {
       pending_input.swap(input);
     }
   }
-  if (read_eof) {
-    if (id == 0 && !closing) Shutdown();
+}
+
+// Retires the answered exchanges at the front, moves the next buffered
+// response to the socket, and goes on parsing when possible.
+void Connection::Advance() {
+  if (closing || server == nullptr) return;
+  while (!exchanges.empty()) {
+    Exchange& front = exchanges.front();
+    if (!front.response_done || !front.request_complete) break;
+    const bool close = !front.keep_alive || front.close_after || front.upgrade;
+    server->Forget(front.id);
+    exchanges.pop_front();
+    last_active = uv_now(server->loop());
+    if (close) {
+      AbortAll();
+      Shutdown();
+      return;
+    }
+    if (!exchanges.empty() && !exchanges.front().out.empty()) {
+      out.append(exchanges.front().out);
+      exchanges.front().out.clear();
+      FlushOut();
+      if (closing) return;
+    }
+  }
+  if (raw_pending && !exchanges.empty() && exchanges.front().request_complete) {
+    SwitchToRaw();
     return;
   }
-  if (!paused && !closing) StartReading();
+  ResumeParsing();
+  if (closing) return;
+  if (read_eof) {
+    if (exchanges.empty() && (pending_input.empty() || parse_stopped))
+      Shutdown();
+    return;
+  }
+  if (!paused || pending_input.size() <= kMaxPendingInput) StartReading();
+}
+
+void Connection::StopParsing() {
+  parse_stopped = true;
+  paused = true;
+  StopReading();
+}
+
+void Connection::OnParseError(llhttp_errno_t err,
+                              const char* data,
+                              size_t len) {
+  const char* reason =
+      user_error != nullptr ? user_error : llhttp_get_error_reason(&parser);
+  std::string code = llhttp_errno_name(err);
+  std::string text = reason != nullptr ? reason : "";
+  // "HPE_CODE:Reason" from our own callbacks (reported by llhttp as
+  // HPE_USER, or as HPE_CB_* from the *_complete ones).
+  if (text.compare(0, 4, "HPE_") == 0) {
+    size_t colon = text.find(':');
+    if (colon != std::string::npos) {
+      code = text.substr(0, colon);
+      text = text.substr(colon + 1);
+    }
+  }
+  const char* pos = llhttp_get_error_pos(&parser);
+  uint32_t parsed = pos != nullptr && pos >= data && pos <= data + len
+                        ? static_cast<uint32_t>(pos - data)
+                        : 0;
+  parse_stopped = true;
+  paused = true;
+
+  if (server->flag(kDelegateErrors)) {
+    // Reading goes on, to notice the client's end; more bytes report the
+    // same error again, like a failed llhttp parser does in node:http.
+    // JavaScript emits 'clientError' and decides what to send and when to
+    // close, like node:http.
+    server->Announce(this);
+    parse_error = code;
+    parse_error.push_back('\0');
+    parse_error.append(text);
+    parse_error.push_back('\0');
+    std::string payload;
+    AppendU32(&payload, parsed);
+    payload.append(parse_error);
+    payload.append(data, len);
+    server->PushRecord(
+        connection_id, kClientError, payload.data(), payload.size());
+    return;
+  }
+
+  StopReading();
+  const bool started = !exchanges.empty() && exchanges.front().response_started;
+  if (!started) {
+    if (code == "HPE_HEADER_OVERFLOW") {
+      out.append("HTTP/1.1 431 Request Header Fields Too Large\r\n");
+    } else if (code == "HPE_CHUNK_EXTENSIONS_OVERFLOW") {
+      out.append("HTTP/1.1 413 Payload Too Large\r\n");
+    } else {
+      out.append("HTTP/1.1 400 Bad Request\r\n");
+    }
+    out.append("Connection: close\r\n\r\n");
+    FlushOut();
+  }
+  AbortAll();
+  Shutdown();
+}
+
+// Whether JavaScript still waits for something of `ex`: its response, or
+// the rest of its body when bodies outlive responses.
+static inline bool Pending(BatchServer* server, const Exchange& ex) {
+  return !ex.response_done ||
+         (!ex.request_complete && server->flag(kForwardBodyAfterResponse));
+}
+
+// Abandons every exchange JavaScript still waits for.
+void Connection::AbortAll() {
+  for (Exchange& ex : exchanges) {
+    if (server != nullptr) {
+      if (Pending(server, ex)) server->PushBody(ex.id, nullptr, kBodyAbort);
+      server->Forget(ex.id);
+    }
+  }
+  exchanges.clear();
+}
+
+// Upgraded connections pass bytes through as they are, in both directions.
+void Connection::SwitchToRaw() {
+  raw_pending = false;
+  raw = true;
+  parse_stopped = true;
+  for (Exchange& ex : exchanges) server->Forget(ex.id);
+  exchanges.clear();
+  if (!pending_input.empty()) {
+    server->PushRecord(
+        connection_id, kRawData, pending_input.data(), pending_input.size());
+    pending_input.clear();
+  }
+  paused = false;
+  if (read_eof) {
+    server->PushRecord(connection_id, kRawEnd);
+  } else {
+    StartReading();
+  }
+}
+
+void Connection::OnData(const char* data, size_t len) {
+  if (raw) {
+    server->PushRecord(connection_id, kRawData, data, len);
+    return;
+  }
+  if (parse_stopped) {
+    if (!parse_error.empty() && !raw_pending) {
+      std::string payload;
+      AppendU32(&payload, 0);
+      payload.append(parse_error);
+      payload.append(data, len);
+      server->PushRecord(
+          connection_id, kClientError, payload.data(), payload.size());
+    }
+    return;
+  }
+  Feed(data, len);
 }
 
 static void OnAlloc(uv_handle_t* handle, size_t, uv_buf_t* buf) {
-  Connection* conn =
-      ContainerOf(&Connection::handle, reinterpret_cast<uv_tcp_t*>(handle));
-  *buf = uv_buf_init(conn->server->slab(), kSlabSize);
+  *buf = uv_buf_init(Connection::From(handle)->server->slab(), kSlabSize);
 }
 
 static void OnRead(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
-  Connection* conn =
-      ContainerOf(&Connection::handle, reinterpret_cast<uv_tcp_t*>(stream));
+  Connection* conn = Connection::From(reinterpret_cast<uv_handle_t*>(stream));
   if (conn->closing) return;
   if (nread > 0) {
-    conn->last_active = uv_now(conn->server->loop());
+    conn->Touch();
 #if HAVE_OPENSSL
     if (conn->ssl) {
       conn->OnCiphertext(buf->base, static_cast<size_t>(nread));
       return;
     }
 #endif
-    conn->Feed(buf->base, static_cast<size_t>(nread));
+    conn->OnData(buf->base, static_cast<size_t>(nread));
   } else if (nread == UV_EOF) {
+#if HAVE_OPENSSL
+    if (conn->ssl && !conn->handshake_done && conn->got_data)
+      conn->ReportTlsError("ECONNRESET", "socket hang up");
+#endif
     conn->OnEof();
   } else if (nread < 0) {
+#if HAVE_OPENSSL
+    if (conn->ssl && !conn->handshake_done && conn->got_data)
+      conn->ReportTlsError("ECONNRESET", "socket hang up");
+#endif
     conn->Close(true);
   }
 }
@@ -855,14 +1299,27 @@ static void OnRead(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
 void Connection::OnEof() {
   StopReading();
   read_eof = true;
-  if (id != 0 && !request_complete) {
-    // The request body was cut short.
-    if (!response_done) {
-      server->PushBody(id, nullptr, kBodyAbort);
-      response_done = true;
-    }
+  if (raw) {
+    server->PushRecord(connection_id, kRawEnd);
+    return;
+  }
+  if (parse_stopped && !raw_pending) {
+    // Like socketOnEnd() after a client error: end our side too.
     Shutdown();
-  } else if (id == 0 && pending_input.empty()) {
+    return;
+  }
+  if (in_message || Parsing(this) != nullptr) {
+    // A request was cut short.
+    if (server->flag(kDelegateErrors) && !parse_stopped) {
+      // Like socketOnEnd(): the parser's verdict goes to 'clientError'.
+      llhttp_errno_t err = llhttp_finish(&parser);
+      if (err == HPE_OK) err = HPE_INVALID_EOF_STATE;
+      OnParseError(err, nullptr, 0);
+      return;
+    }
+    AbortAll();
+    Shutdown();
+  } else if (exchanges.empty() && (pending_input.empty() || parse_stopped)) {
     Shutdown();
   } else {
     server->AddEof(this);
@@ -870,16 +1327,38 @@ void Connection::OnEof() {
 }
 
 #if HAVE_OPENSSL
-// Decrypts everything the socket delivered. The plaintext goes through the
-// read slab, which is free again once the ciphertext is in tls_in.
+void Connection::ReportTlsError(const char* code, const char* message) {
+  if (tls_error_reported || server == nullptr) return;
+  tls_error_reported = true;
+  server->Announce(this);
+  std::string payload = code;
+  payload.push_back('\0');
+  payload.append(message);
+  payload.push_back('\0');
+  server->PushRecord(connection_id, kTlsError, payload.data(), payload.size());
+}
+
+// Decrypts everything available. The plaintext goes through the read slab,
+// which is free again once the ciphertext is in tls_in.
 void Connection::OnCiphertext(const char* data, size_t len) {
-  if (BIO_write(tls_in, data, static_cast<int>(len)) != static_cast<int>(len)) {
-    Close(true);
-    return;
+  if (len != 0) {
+    got_data = true;
+    if (BIO_write(tls_in, data, static_cast<int>(len)) !=
+        static_cast<int>(len)) {
+      Close(true);
+      return;
+    }
   }
+  if (sni_pending) return;  // The handshake waits for an SNI context.
   char* plain = server->slab();
   for (;;) {
     int n = SSL_read(ssl, plain, kSlabSize);
+    if (tls_attack) {
+      ReportTlsError("ERR_TLS_SESSION_ATTACK",
+                     "TLS session renegotiation attack detected");
+      Close(true);
+      return;
+    }
     if (n > 0) {
       if (!tls_verified) {
         tls_verified = true;
@@ -888,18 +1367,37 @@ void Connection::OnCiphertext(const char* data, size_t len) {
           return;
         }
       }
-      Feed(plain, static_cast<size_t>(n));
+      OnData(plain, static_cast<size_t>(n));
       if (closing) return;
       continue;
     }
     int err = SSL_get_error(ssl, n);
     if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) break;
+    if (err == SSL_ERROR_WANT_X509_LOOKUP) {
+      // The cert callback suspended the handshake for SNI.
+      FlushOut();
+      return;
+    }
     if (err == SSL_ERROR_ZERO_RETURN) {  // close_notify
       FlushOut();
       OnEof();
       return;
     }
-    // Handshake failure or corrupted record: send the alert, if any.
+    // Handshake failure or corrupted record.
+    if (!handshake_done) {
+      unsigned long e = ERR_peek_last_error();  // NOLINT(runtime/int)
+      const char* reason = ERR_reason_error_string(e);
+      std::string code = "ERR_SSL_";
+      for (const char* r = reason != nullptr ? reason : "unknown"; *r != '\0';
+           r++) {
+        code.push_back(*r == ' ' ? '_' : ToUpper(*r));
+      }
+      char message[256];
+      ERR_error_string_n(e, message, sizeof(message));
+      ReportTlsError(code.c_str(), message);
+    }
+    ERR_clear_error();
+    // Send the alert, if any.
     FlushOut();
     Shutdown();
     return;
@@ -910,7 +1408,9 @@ void Connection::OnCiphertext(const char* data, size_t len) {
 #endif
 
 void Connection::StartReading() {
-  if (reading || closing || user_paused) return;
+  if (reading || closing || user_paused || write_paused || (read_eof && !raw))
+    return;
+  if (read_eof) return;
   if (uv_read_start(stream(), OnAlloc, OnRead) == 0) reading = true;
 }
 
@@ -920,18 +1420,74 @@ void Connection::StopReading() {
   reading = false;
 }
 
+static void OnConnectionTimeout(uv_timer_t* timer) {
+  Connection* conn = static_cast<Connection*>(timer->data);
+  if (conn->closing || conn->server == nullptr) return;
+  conn->server->Announce(conn);
+  conn->server->PushRecord(conn->connection_id, kTimeout);
+}
+
+void Connection::SetTimeout(uint64_t ms) {
+  timeout_ms = ms;
+  if (ms == 0) {
+    if (timer != nullptr) uv_timer_stop(timer);
+    return;
+  }
+  if (timer == nullptr) {
+    timer = new uv_timer_t();
+    CHECK_EQ(0, uv_timer_init(server->loop(), timer));
+    timer->data = this;
+    uv_unref(reinterpret_cast<uv_handle_t*>(timer));
+  }
+  uv_timer_start(timer, OnConnectionTimeout, ms, 0);
+}
+
+// Activity restarts the idle timeout, like net.Socket.
+void Connection::Touch() {
+  if (server != nullptr) last_active = uv_now(server->loop());
+  if (timeout_ms != 0 && timer != nullptr)
+    uv_timer_start(timer, OnConnectionTimeout, timeout_ms, 0);
+}
+
+// The connection is kept here rather than taken from handle->data, which
+// Environment::CloseHandle() replaces while the handle closes, when pending
+// writes are cancelled.
 struct WriteReq {
   uv_write_t req;
+  Connection* conn;
   std::string data;
 };
 
+void Connection::CheckDrain() {
+  if (!drain_wanted || server == nullptr || closing) return;
+  if (uv_stream_get_write_queue_size(stream()) != 0 || !out.empty()) return;
+  drain_wanted = false;
+  server->PushRecord(connection_id, kDrain);
+}
+
 static void AfterWrite(uv_write_t* req, int status) {
   WriteReq* w = ContainerOf(&WriteReq::req, req);
-  Connection* conn = ContainerOf(&Connection::handle,
-                                 reinterpret_cast<uv_tcp_t*>(req->handle));
+  Connection* conn = w->conn;
   delete w;
   conn->writes_in_flight--;
-  if (status < 0 && status != UV_ECANCELED) conn->Close(true);
+  if (status < 0 && status != UV_ECANCELED) {
+    // Closing from inside libuv's write callbacks, with other writes still
+    // queued, is left to the next flush.
+    if (conn->server != nullptr && !conn->closing) {
+      conn->StopReading();
+      conn->server->CloseLater(conn);
+    }
+    return;
+  }
+  if (status == 0) {
+    conn->Touch();
+    if (conn->write_paused && uv_stream_get_write_queue_size(conn->stream()) <=
+                                  kMaxWriteBacklog / 2) {
+      conn->write_paused = false;
+      conn->Advance();
+    }
+    conn->CheckDrain();
+  }
 }
 
 void Connection::FlushOut() {
@@ -945,6 +1501,7 @@ void Connection::FlushOut() {
       // Memory BIOs never apply backpressure, so this writes everything.
       if (SSL_write(ssl, out.data(), static_cast<int>(out.size())) <= 0) {
         out.clear();
+        ERR_clear_error();
         Close(true);
         return;
       }
@@ -964,29 +1521,32 @@ void Connection::FlushOut() {
 
 // Writes `data` to the socket now or queues it, and leaves `data` empty.
 void Connection::WriteWire(std::string* data) {
-  std::string& out = *data;
-  if (out.empty()) return;
+  std::string& bytes = *data;
+  if (bytes.empty()) return;
   size_t offset = 0;
   if (writes_in_flight == 0) {
-    uv_buf_t buf = uv_buf_init(out.data(), out.size());
+    uv_buf_t buf = uv_buf_init(bytes.data(), bytes.size());
     int r = uv_try_write(stream(), &buf, 1);
-    if (r == static_cast<int>(out.size())) {
-      out.clear();
+    if (r == static_cast<int>(bytes.size())) {
+      bytes.clear();
+      Touch();
+      CheckDrain();
       return;
     }
     if (r < 0 && r != UV_EAGAIN && r != UV_ENOSYS) {
-      out.clear();
+      bytes.clear();
       Close(true);
       return;
     }
     if (r > 0) offset = r;
   }
   WriteReq* w = new WriteReq();
+  w->conn = this;
   if (offset == 0) {
-    w->data.swap(out);
+    w->data.swap(bytes);
   } else {
-    w->data.assign(out, offset, std::string::npos);
-    out.clear();
+    w->data.assign(bytes, offset, std::string::npos);
+    bytes.clear();
   }
   uv_buf_t buf = uv_buf_init(w->data.data(), w->data.size());
   int err = uv_write(&w->req, stream(), &buf, 1, AfterWrite);
@@ -996,27 +1556,39 @@ void Connection::WriteWire(std::string* data) {
     return;
   }
   writes_in_flight++;
+  if (!write_paused &&
+      uv_stream_get_write_queue_size(stream()) > kMaxWriteBacklog) {
+    write_paused = true;
+    StopReading();
+  }
 }
 
-static void OnConnectionClosed(uv_tcp_t* handle) {
-  Connection* conn = ContainerOf(&Connection::handle, handle);
-  delete conn;
+static void OnConnectionClosed(uv_handle_t* handle) {
+  delete Connection::From(handle);
 }
 
 void Connection::Close(bool notify) {
-  if (uv_is_closing(reinterpret_cast<uv_handle_t*>(&handle))) return;
+  if (uv_is_closing(handle())) return;
   closing = true;
   reading = false;
   if (server != nullptr) {
     server->RemoveEof(this);
+    server->RemoveCloseLater(this);
     server->ForgetPushed(this);
-    if (id != 0 && !response_done && notify)
-      server->PushBody(id, nullptr, kBodyAbort);
-    if (announced) server->PushConnectionClosed(connection_id);
-    ResetExchange();
+    for (Exchange& ex : exchanges) {
+      if (notify && Pending(server, ex))
+        server->PushBody(ex.id, nullptr, kBodyAbort);
+      server->Forget(ex.id);
+    }
+    exchanges.clear();
+    if (announced) server->PushRecord(connection_id, kConnectionClosed);
     server->Unlink(this);
   }
-  env->CloseHandle(&handle, OnConnectionClosed);
+  if (timer != nullptr) {
+    env->CloseHandle(timer, FreeHandle<uv_timer_t>);
+    timer = nullptr;
+  }
+  env->CloseHandle(handle(), OnConnectionClosed);
 }
 
 static void AfterShutdown(uv_shutdown_t* req, int status) {
@@ -1044,6 +1616,91 @@ void Connection::Shutdown() {
     Close(true);
   }
 }
+
+#if HAVE_OPENSSL
+// Only the protocols of ALPNProtocols are served (http/1.1 by default).
+static int SelectALPN(SSL* ssl,
+                      const unsigned char** out,
+                      unsigned char* outlen,
+                      const unsigned char* in,
+                      unsigned int inlen,
+                      void* arg) {
+  Connection* conn = static_cast<Connection*>(SSL_get_app_data(ssl));
+  if (conn == nullptr || conn->server == nullptr) return SSL_TLSEXT_ERR_NOACK;
+  int ret = conn->server->CallAlpnCallback(conn, out, outlen, in, inlen);
+  if (ret != SSL_TLSEXT_ERR_NOACK) return ret;
+  const std::string& alpn = conn->server->alpn();
+  if (alpn.empty()) return SSL_TLSEXT_ERR_NOACK;
+  unsigned char* selected;
+  if (SSL_select_next_proto(&selected,
+                            outlen,
+                            reinterpret_cast<const unsigned char*>(alpn.data()),
+                            static_cast<unsigned int>(alpn.size()),
+                            in,
+                            inlen) != OPENSSL_NPN_NEGOTIATED) {
+    // Like tls.Server: no common protocol is fatal.
+    return SSL_TLSEXT_ERR_ALERT_FATAL;
+  }
+  *out = selected;
+  return SSL_TLSEXT_ERR_OK;
+}
+
+// Suspends the handshake while JavaScript picks a context for the server
+// name (SNICallback, addContext()), like TLSWrap's cert callback.
+static int CertCallback(SSL* ssl, void* arg) {
+  Connection* conn = static_cast<Connection*>(SSL_get_app_data(ssl));
+  if (conn == nullptr || conn->server == nullptr || conn->sni_done) return 1;
+  conn->sni_done = true;
+  const char* servername = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+  if (servername == nullptr || *servername == '\0') return 1;
+  conn->sni_pending = true;
+  conn->server->Announce(conn);
+  conn->server->PushRecord(
+      conn->connection_id, kServername, servername, strlen(servername));
+  return -1;
+}
+
+static void KeylogCallback(const SSL* ssl, const char* line) {
+  Connection* conn = static_cast<Connection*>(SSL_get_app_data(ssl));
+  if (conn == nullptr || conn->server == nullptr) return;
+  std::string payload = line;
+  payload.push_back('\n');
+  conn->server->Announce(conn);
+  conn->server->PushRecord(
+      conn->connection_id, kKeylog, payload.data(), payload.size());
+}
+
+// Counts client initiated renegotiations like TLSSocket: more than
+// tls.CLIENT_RENEG_LIMIT within tls.CLIENT_RENEG_WINDOW ends the connection.
+static void InfoCallback(const SSL* ssl, int where, int ret) {
+  Connection* conn = static_cast<Connection*>(SSL_get_app_data(ssl));
+  if (conn == nullptr || conn->server == nullptr) return;
+  if (where & SSL_CB_HANDSHAKE_START) {
+    if (!conn->handshake_done) return;
+    uint64_t now = uv_now(conn->server->loop());
+    if (now - conn->reneg_window_start >= conn->server->reneg_window_ms()) {
+      conn->reneg_window_start = now;
+      conn->renegotiations = 0;
+    }
+    if (++conn->renegotiations > conn->server->reneg_limit())
+      conn->tls_attack = true;
+  }
+  if ((where & SSL_CB_HANDSHAKE_DONE) && !conn->handshake_done) {
+    conn->handshake_done = true;
+    conn->reneg_window_start = uv_now(conn->server->loop());
+    if (conn->server->flag(kAnnounceSecure)) {
+      conn->server->Announce(conn);
+      conn->server->PushRecord(conn->connection_id, kSecureConnection);
+    }
+  }
+}
+
+void BatchServer::InstallContextCallbacks(SSL_CTX* ctx) {
+  SSL_CTX_set_alpn_select_cb(ctx, SelectALPN, nullptr);
+  if (sni_enabled_) SSL_CTX_set_cert_cb(ctx, CertCallback, nullptr);
+  if (keylog_enabled_) SSL_CTX_set_keylog_callback(ctx, KeylogCallback);
+}
+#endif
 
 // BatchServer.
 
@@ -1075,17 +1732,14 @@ BatchServer::BatchServer(Environment* env,
   CHECK_EQ(0, uv_timer_init(loop(), sweep_));
   sweep_->data = this;
   uv_unref(reinterpret_cast<uv_handle_t*>(sweep_));
-}
-
-template <typename T>
-static void FreeHandle(T* handle) {
-  delete handle;
+  if (env->options()->insecure_http_parser) lenient_flags_ = 0x7ff;
 }
 
 BatchServer::~BatchServer() {
   Environment* env = this->env();
   if (listener_ != nullptr) {
-    env->CloseHandle(listener_, FreeHandle<uv_tcp_t>);
+    env->CloseHandle(reinterpret_cast<uv_handle_t*>(listener_),
+                     [](uv_handle_t* h) { free(h); });
     listener_ = nullptr;
   }
   env->CloseHandle(check_, FreeHandle<uv_check_t>);
@@ -1096,8 +1750,12 @@ BatchServer::~BatchServer() {
     connections_ = conn->next;
     conn->server = nullptr;
     conn->closing = true;
-    if (!uv_is_closing(reinterpret_cast<uv_handle_t*>(&conn->handle)))
-      env->CloseHandle(&conn->handle, OnConnectionClosed);
+    if (conn->timer != nullptr) {
+      env->CloseHandle(conn->timer, FreeHandle<uv_timer_t>);
+      conn->timer = nullptr;
+    }
+    if (!uv_is_closing(conn->handle()))
+      env->CloseHandle(conn->handle(), OnConnectionClosed);
   }
 }
 
@@ -1150,9 +1808,17 @@ void BatchServer::Flush() {
   flush_scheduled_ = false;
   uv_check_stop(check_);
   uv_idle_stop(idle_);
+  while (!close_.empty()) {
+    Connection* conn = close_.back();
+    close_.pop_back();
+    conn->in_close_list = false;
+    conn->Close(true);
+  }
   if (!heads_.empty() || !bodies_.empty()) {
-    for (Connection* conn : pushed_) {
-      if (conn != nullptr) conn->delivered = true;
+    for (auto& entry : pushed_) {
+      if (entry.first == nullptr) continue;
+      Exchange* ex = entry.first->Find(entry.second);
+      if (ex != nullptr) ex->delivered = true;
     }
     pushed_.clear();
     DeliverBatch();
@@ -1166,33 +1832,32 @@ void BatchServer::Flush() {
 // be answered (responses produced from setImmediate() or promises), then the
 // connection closes.
 void BatchServer::ProcessEof() {
-  for (size_t i = 0; i < eof_.size();) {
-    Connection* conn = eof_[i];
-    if (conn->closing) {
-      conn->in_eof_list = false;
-      eof_.erase(eof_.begin() + i);
-      continue;
-    }
-    if (conn->id == 0) {
-      conn->in_eof_list = false;
-      eof_.erase(eof_.begin() + i);
-      conn->Shutdown();
-      continue;
-    }
-    if (conn->delivered && !conn->response_done) {
-      if (!conn->eof_grace) {
-        conn->eof_grace = true;
-        ScheduleFlush();
-      } else {
-        PushBody(conn->id, nullptr, kBodyAbort);
-        conn->response_done = true;
-        conn->in_eof_list = false;
-        eof_.erase(eof_.begin() + i);
+  // Shutdown() and AbortAll() may change eof_, so each connection leaves the
+  // list before anything is done to it.
+  std::vector<Connection*> pending;
+  pending.swap(eof_);
+  for (Connection* conn : pending) conn->in_eof_list = false;
+  for (Connection* conn : pending) {
+    if (conn->closing) continue;
+    if (conn->exchanges.empty()) {
+      if (conn->pending_input.empty() || conn->parse_stopped ||
+          !conn->CanParseMore()) {
         conn->Shutdown();
         continue;
       }
+    } else if (conn->exchanges.front().delivered &&
+               !conn->exchanges.front().response_done) {
+      if (conn->eof_grace) {
+        conn->AbortAll();
+        conn->Shutdown();
+        continue;
+      }
+      conn->eof_grace = true;
+      ScheduleFlush();
     }
-    i++;
+    // Still waiting; no new flush unless something changes.
+    conn->in_eof_list = true;
+    eof_.push_back(conn);
   }
 }
 
@@ -1292,73 +1957,83 @@ void BatchServer::UpdateDate() {
 }
 
 void BatchServer::WriteHead(Connection* conn,
+                            Exchange* ex,
                             uint8_t flags,
                             uint16_t status,
                             const uint8_t* head,
                             uint32_t head_length,
                             uint32_t body_length,
                             bool complete) {
-  std::string& out = conn->out;
-  conn->response_started = true;
+  std::string& out = conn->Target(ex);
+  ex->response_started = true;
   const bool status_no_body =
       status == 204 || status == 304 || (status >= 100 && status < 200);
-  conn->response_no_body = status_no_body || conn->head_method;
+  ex->response_no_body = status_no_body || ex->head_method;
   out.append(reinterpret_cast<const char*>(head), head_length);
   if (!(flags & kUserDate)) out.append(date_);
 
-  if (flags & kUserConnectionClose) conn->close_after_response = true;
-  bool close = conn->close_after_response || !conn->keep_alive;
+  if (flags & kUserConnectionClose) ex->close_after = true;
+  bool close = ex->close_after || !ex->keep_alive || ex->upgrade;
 
   if (complete) {
-    conn->chunked = false;
-    if ((flags & kUserTransferEncoding) && !conn->response_no_body) {
-      conn->chunked = true;
+    ex->chunked = false;
+    if ((flags & kUserTransferEncoding) && !ex->response_no_body) {
+      ex->chunked = true;
     } else if (!(flags & kUserContentLength) && !status_no_body) {
       out.append("Content-Length: ");
       AppendDecimal(&out, body_length);
       out.append("\r\n");
     }
-  } else if ((flags & kUserContentLength) || conn->response_no_body) {
-    conn->chunked = false;
-  } else if (conn->http10) {
+  } else if ((flags & kUserContentLength) || ex->response_no_body) {
+    ex->chunked = false;
+  } else if (ex->http10) {
     // No chunked encoding before HTTP/1.1: the end of the body is the end
     // of the connection.
-    conn->chunked = false;
+    ex->chunked = false;
     close = true;
   } else {
-    conn->chunked = true;
+    ex->chunked = true;
     if (!(flags & kUserTransferEncoding))
       out.append("Transfer-Encoding: chunked\r\n");
   }
 
-  if (close) conn->close_after_response = true;
+  if (close) ex->close_after = true;
   if (!(flags & kUserConnection)) {
     if (close) {
       out.append("Connection: close\r\n");
-    } else if (conn->http10) {
+    } else if (ex->http10) {
       out.append("Connection: keep-alive\r\n");
     }
   }
   out.append("\r\n");
 }
 
-static inline void AppendChunk(Connection* conn,
+static inline void AppendChunk(std::string* out,
+                               Exchange* ex,
                                const uint8_t* data,
                                uint32_t len) {
-  if (conn->response_no_body || len == 0) return;
-  if (conn->chunked) {
-    AppendHex(&conn->out, len);
-    conn->out.append("\r\n");
-    conn->out.append(reinterpret_cast<const char*>(data), len);
-    conn->out.append("\r\n");
+  if (ex->response_no_body || len == 0) return;
+  if (ex->chunked) {
+    AppendHex(out, len);
+    out->append("\r\n");
+    out->append(reinterpret_cast<const char*>(data), len);
+    out->append("\r\n");
   } else {
-    conn->out.append(reinterpret_cast<const char*>(data), len);
+    out->append(reinterpret_cast<const char*>(data), len);
   }
 }
 
-static inline void EndResponse(Connection* conn) {
-  if (conn->chunked && !conn->response_no_body) conn->out.append("0\r\n\r\n");
-  conn->response_done = true;
+static inline void EndResponse(std::string* out, Exchange* ex) {
+  if (ex->chunked && !ex->response_no_body) out->append("0\r\n\r\n");
+  ex->response_done = true;
+}
+
+static inline void MarkTouched(std::vector<Connection*>* touched,
+                               Connection* conn) {
+  if (!conn->touched) {
+    conn->touched = true;
+    touched->push_back(conn);
+  }
 }
 
 void BatchServer::ApplyResponses(const uint8_t* data, size_t len) {
@@ -1379,42 +2054,45 @@ void BatchServer::ApplyResponses(const uint8_t* data, size_t len) {
     p += (record + 3) & ~uint64_t{3};
     if (p > end) p = end;
 
-    if (op == kOpShutdown) {
+    if (op == kOpShutdown || op == kOpConnectionRaw) {
       Connection* conn = FindConnection(id);
       if (conn == nullptr || conn->closing) continue;
-      conn->shutdown_requested = true;
-      if (!conn->touched) {
-        conn->touched = true;
-        touched_.push_back(conn);
+      if (op == kOpShutdown) {
+        conn->shutdown_requested = true;
+      } else {
+        conn->out.append(reinterpret_cast<const char*>(body), body_length);
       }
+      MarkTouched(&touched_, conn);
       continue;
     }
 
     auto it = ids_.find(id);
     if (it == ids_.end()) continue;  // The client went away.
     Connection* conn = it->second;
-    if (conn->closing || conn->response_done) continue;
+    Exchange* ex = conn->Find(id);
+    if (conn->closing || ex == nullptr || ex->response_done) continue;
+    std::string& out = conn->Target(ex);
 
     switch (op) {
       case kOpComplete:
-        WriteHead(conn, flags, status, head, head_length, body_length, true);
-        AppendChunk(conn, body, body_length);
-        EndResponse(conn);
+        WriteHead(
+            conn, ex, flags, status, head, head_length, body_length, true);
+        AppendChunk(&out, ex, body, body_length);
+        EndResponse(&out, ex);
         break;
       case kOpHead:
-        WriteHead(conn, flags, status, head, head_length, 0, false);
+        WriteHead(conn, ex, flags, status, head, head_length, 0, false);
         break;
       case kOpData:
-        AppendChunk(conn, body, body_length);
+        AppendChunk(&out, ex, body, body_length);
         break;
       case kOpEnd:
-        if (flags & kUserConnectionClose) conn->close_after_response = true;
-        EndResponse(conn);
+        if (flags & kUserConnectionClose) ex->close_after = true;
+        EndResponse(&out, ex);
         break;
       case kOpRaw:
-        conn->response_started = true;
-        conn->chunked = false;
-        conn->out.append(reinterpret_cast<const char*>(body), body_length);
+        ex->response_started = true;
+        out.append(reinterpret_cast<const char*>(body), body_length);
         break;
       case kOpDestroy:
         conn->out.clear();
@@ -1423,10 +2101,7 @@ void BatchServer::ApplyResponses(const uint8_t* data, size_t len) {
       default:
         continue;
     }
-    if (!conn->touched) {
-      conn->touched = true;
-      touched_.push_back(conn);
-    }
+    MarkTouched(&touched_, conn);
   }
 
   // Connections are only freed from uv_close callbacks, so every pointer in
@@ -1436,14 +2111,104 @@ void BatchServer::ApplyResponses(const uint8_t* data, size_t len) {
     conn->touched = false;
     if (conn->closing) continue;
     conn->FlushOut();
+    if (conn->closing) continue;
     if (conn->shutdown_requested) {
       conn->Shutdown();
-    } else if (conn->response_done && conn->request_complete &&
-               !conn->closing) {
-      conn->FinishExchange();
+    } else {
+      conn->Advance();
     }
   }
   touched_.clear();
+}
+
+// Settings shared by accepted and adopted connections. Returns false when
+// the connection was dropped.
+bool BatchServer::SetupConnection(Connection* conn) {
+  conn->h.tcp.data = conn;
+  if (!conn->is_pipe) {
+    if (flag(kNoDelay)) uv_tcp_nodelay(&conn->h.tcp, 1);
+    if (flag(kTcpKeepAlive))
+      uv_tcp_keepalive(&conn->h.tcp, 1, keep_alive_delay_);
+  }
+  llhttp_init(&conn->parser, HTTP_REQUEST, Settings());
+  ApplyLenientFlags(&conn->parser, lenient_flags_);
+  conn->parser.data = conn;
+#if HAVE_OPENSSL
+  if (secure_context_) {
+    conn->ssl = secure_context_->CreateSSL();
+    conn->tls_in = BIO_new(BIO_s_mem());
+    conn->tls_out = BIO_new(BIO_s_mem());
+    if (!conn->ssl || conn->tls_in == nullptr || conn->tls_out == nullptr) {
+      BIO_free(conn->tls_in);
+      BIO_free(conn->tls_out);
+      conn->tls_in = conn->tls_out = nullptr;
+      return false;
+    }
+    // An empty input BIO means "wait for more", not end of stream.
+    BIO_set_mem_eof_return(conn->tls_in, -1);
+    SSL_set_bio(conn->ssl, conn->tls_in, conn->tls_out);
+    SSL_set_accept_state(conn->ssl);
+    SSL_set_app_data(conn->ssl, conn);
+    SSL_set_info_callback(conn->ssl, InfoCallback);
+    if (request_cert_) {
+      // Like TLSWrap: the handshake always goes through, and the result of
+      // the verification is checked once it is done.
+      int mode = SSL_VERIFY_PEER;
+      if (reject_unauthorized_) mode |= SSL_VERIFY_FAIL_IF_NO_PEER_CERT;
+      SSL_set_verify(conn->ssl, mode, [](int, X509_STORE_CTX*) { return 1; });
+    }
+  }
+#endif
+  conn->head.reserve(512);
+  conn->out.reserve(512);
+  conn->last_active = conn->accepted_at = conn->message_start = uv_now(loop());
+  Link(conn);
+  if (closing_) {
+    conn->Close(false);
+    return true;
+  }
+  if (max_connections_ >= 0 &&
+      connection_count_ > static_cast<size_t>(max_connections_)) {
+    Drop(conn);
+    return true;
+  }
+  if (default_timeout_ != 0) conn->SetTimeout(default_timeout_);
+  if (flag(kAnnounceConnections)) Announce(conn);
+  conn->StartReading();
+  return true;
+}
+
+// Refuses a connection over maxConnections, and tells JavaScript for the
+// 'drop' event.
+void BatchServer::Drop(Connection* conn) {
+  std::string payload;
+  if (!conn->is_pipe) {
+    sockaddr_storage storage;
+    char ip[INET6_ADDRSTRLEN];
+    for (int remote = 0; remote < 2; remote++) {
+      int len = sizeof(storage);
+      sockaddr* addr = reinterpret_cast<sockaddr*>(&storage);
+      int err = remote ? uv_tcp_getpeername(&conn->h.tcp, addr, &len)
+                       : uv_tcp_getsockname(&conn->h.tcp, addr, &len);
+      int port = 0;
+      ip[0] = '\0';
+      if (err == 0 && addr->sa_family == AF_INET) {
+        auto in = reinterpret_cast<sockaddr_in*>(addr);
+        uv_ip4_name(in, ip, sizeof(ip));
+        port = ntohs(in->sin_port);
+      } else if (err == 0 && addr->sa_family == AF_INET6) {
+        auto in6 = reinterpret_cast<sockaddr_in6*>(addr);
+        uv_ip6_name(in6, ip, sizeof(ip));
+        port = ntohs(in6->sin6_port);
+      }
+      payload.append(ip);
+      payload.push_back('\0');
+      payload.append(std::to_string(port));
+      payload.push_back('\0');
+    }
+  }
+  PushRecord(0, kDrop, payload.data(), payload.size());
+  conn->Close(false);
 }
 
 void BatchServer::OnConnection(uv_stream_t* listener, int status) {
@@ -1452,55 +2217,33 @@ void BatchServer::OnConnection(uv_stream_t* listener, int status) {
   Connection* conn = new Connection();
   conn->env = server->env();
   conn->server = server;
-  CHECK_EQ(0, uv_tcp_init(server->loop(), &conn->handle));
-  if (uv_accept(listener, conn->stream()) != 0) {
+  conn->is_pipe = server->listener_is_pipe_;
+  if (conn->is_pipe) {
+    CHECK_EQ(0, uv_pipe_init(server->loop(), &conn->h.pipe, 0));
+  } else {
+    CHECK_EQ(0, uv_tcp_init(server->loop(), &conn->h.tcp));
+  }
+  conn->h.tcp.data = conn;
+  if (uv_accept(listener, conn->stream()) != 0 ||
+      !server->SetupConnection(conn)) {
     conn->closing = true;
     conn->server = nullptr;
-    server->env()->CloseHandle(&conn->handle, OnConnectionClosed);
-    return;
+    server->env()->CloseHandle(conn->handle(), OnConnectionClosed);
   }
-  uv_tcp_nodelay(&conn->handle, 1);
-  llhttp_init(&conn->parser, HTTP_REQUEST, Settings());
-#if HAVE_OPENSSL
-  if (server->secure_context_) {
-    conn->ssl = server->secure_context_->CreateSSL();
-    conn->tls_in = BIO_new(BIO_s_mem());
-    conn->tls_out = BIO_new(BIO_s_mem());
-    if (!conn->ssl || conn->tls_in == nullptr || conn->tls_out == nullptr) {
-      BIO_free(conn->tls_in);
-      BIO_free(conn->tls_out);
-      conn->closing = true;
-      conn->server = nullptr;
-      server->env()->CloseHandle(&conn->handle, OnConnectionClosed);
-      return;
-    }
-    // An empty input BIO means "wait for more", not end of stream.
-    BIO_set_mem_eof_return(conn->tls_in, -1);
-    SSL_set_bio(conn->ssl, conn->tls_in, conn->tls_out);
-    SSL_set_accept_state(conn->ssl);
-    if (server->request_cert_) {
-      // Like TLSWrap: the handshake always goes through, and the result of
-      // the verification is checked once it is done.
-      int mode = SSL_VERIFY_PEER;
-      if (server->reject_unauthorized_) mode |= SSL_VERIFY_FAIL_IF_NO_PEER_CERT;
-      SSL_set_verify(conn->ssl, mode, [](int, X509_STORE_CTX*) { return 1; });
-    }
-  }
-#endif
-  conn->parser.data = conn;
-  conn->head.reserve(512);
-  conn->out.reserve(512);
-  conn->last_active = uv_now(server->loop());
-  server->Link(conn);
-  if (server->closing_) {
-    conn->Close(false);
-    return;
-  }
-  conn->StartReading();
 }
 
 void BatchServer::OnSweep(uv_timer_t* handle) {
   static_cast<BatchServer*>(handle->data)->Sweep();
+}
+
+void BatchServer::RestartSweep() {
+  if (listener_ == nullptr && connections_ == nullptr) return;
+  // Keep-alive expiry wants about a second of precision, and timeouts as
+  // fine as connectionsCheckingInterval asks.
+  uint64_t period = checking_interval_ == 0 ? 1000 : checking_interval_;
+  if (period > 1000) period = 1000;
+  if (period < 10) period = 10;
+  uv_timer_start(sweep_, OnSweep, period, period);
 }
 
 void BatchServer::Sweep() {
@@ -1508,29 +2251,71 @@ void BatchServer::Sweep() {
   Connection* conn = connections_;
   while (conn != nullptr) {
     Connection* next = conn->next;
-    if (!conn->closing) {
-      if (conn->in_message) {
-        if (headers_timeout_ != 0 &&
-            now - conn->message_start >= headers_timeout_) {
-          conn->out.append(
-              "HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n");
-          conn->FlushOut();
-          conn->Shutdown();
-        }
-      } else if (conn->id == 0 && keep_alive_timeout_ != 0 &&
-                 conn->writes_in_flight == 0 &&
-                 now - conn->last_active >= keep_alive_timeout_) {
-        conn->Close(false);
+    if (conn->closing || conn->raw) {
+      conn = next;
+      continue;
+    }
+#if HAVE_OPENSSL
+    if (conn->ssl && !conn->handshake_done && handshake_timeout_ != 0 &&
+        now - conn->accepted_at >= handshake_timeout_) {
+      conn->ReportTlsError("ERR_TLS_HANDSHAKE_TIMEOUT",
+                           "TLS handshake timeout");
+      conn->Close(true);
+      conn = next;
+      continue;
+    }
+#endif
+    // Like node:http, a new connection waits for its first request head
+    // from the moment it is accepted.
+    const bool awaiting_head =
+        conn->in_message ||
+        (!conn->seen_request && conn->exchanges.empty() && !conn->is_pipe);
+    const bool receiving = awaiting_head || Parsing(conn) != nullptr;
+    const bool headers_expired = awaiting_head && headers_timeout_ != 0 &&
+                                 now - conn->message_start >= headers_timeout_;
+    const bool request_expired = receiving && request_timeout_ != 0 &&
+                                 now - conn->message_start >= request_timeout_;
+    if (!conn->parse_stopped && (headers_expired || request_expired)) {
+      conn->parse_stopped = true;
+      conn->paused = true;
+      if (flag(kDelegateErrors)) {
+        Announce(conn);
+        std::string payload;
+        AppendU32(&payload, 0);
+        payload.append("ERR_HTTP_REQUEST_TIMEOUT");
+        payload.push_back('\0');
+        payload.push_back('\0');
+        PushRecord(
+            conn->connection_id, kClientError, payload.data(), payload.size());
+      } else {
+        conn->StopReading();
+        conn->out.append(
+            "HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n");
+        conn->FlushOut();
+        conn->AbortAll();
+        conn->Shutdown();
       }
+    } else if (conn->exchanges.empty() && !conn->in_message &&
+               !conn->parse_stopped && keep_alive_timeout_ != 0 &&
+               conn->writes_in_flight == 0 &&
+               now - conn->last_active >= keep_alive_timeout_) {
+      conn->Close(false);
     }
     conn = next;
   }
 }
 
+void BatchServer::StartListening(uv_stream_t* listener) {
+  listener->data = this;
+  if (!refed_) uv_unref(reinterpret_cast<uv_handle_t*>(listener));
+  listener_ = listener;
+  RestartSweep();
+}
+
 void BatchServer::StopListening() {
   if (listener_ == nullptr) return;
-  listening_ = false;
-  env()->CloseHandle(listener_, FreeHandle<uv_tcp_t>);
+  env()->CloseHandle(reinterpret_cast<uv_handle_t*>(listener_),
+                     [](uv_handle_t* h) { free(h); });
   listener_ = nullptr;
 }
 
@@ -1538,9 +2323,6 @@ void BatchServer::MaybeEmitClose() {
   if (!closing_ || close_emitted_ || connection_count_ != 0) return;
   close_emitted_ = true;
   uv_timer_stop(sweep_);
-  Isolate* isolate = env()->isolate();
-  HandleScope handle_scope(isolate);
-  Context::Scope context_scope(env()->context());
   BaseObjectPtr<BatchServer> strong_ref{this};
   MakeWeak();
   // Emitted from a native immediate: this may run inside a uv_close
@@ -1600,7 +2382,7 @@ void BatchServer::Listen(const FunctionCallbackInfo<Value>& args) {
   }
   if (err != 0) return args.GetReturnValue().Set(err);
 
-  uv_tcp_t* listener = new uv_tcp_t();
+  uv_tcp_t* listener = static_cast<uv_tcp_t*>(malloc(sizeof(uv_tcp_t)));
   CHECK_EQ(0, uv_tcp_init(server->loop(), listener));
   listener->data = server;
   unsigned int bind_flags = 0;
@@ -1613,30 +2395,171 @@ void BatchServer::Listen(const FunctionCallbackInfo<Value>& args) {
         reinterpret_cast<uv_stream_t*>(listener), backlog, OnConnection);
   }
   if (err != 0) {
-    env->CloseHandle(listener, FreeHandle<uv_tcp_t>);
+    env->CloseHandle(reinterpret_cast<uv_handle_t*>(listener),
+                     [](uv_handle_t* h) { free(h); });
     return args.GetReturnValue().Set(err);
   }
-  if (!server->refed_) uv_unref(reinterpret_cast<uv_handle_t*>(listener));
-  server->listener_ = listener;
-  server->listening_ = true;
-  uv_timer_start(server->sweep_, OnSweep, kSweepIntervalMs, kSweepIntervalMs);
+  server->listener_is_pipe_ = false;
+  server->StartListening(reinterpret_cast<uv_stream_t*>(listener));
   args.GetReturnValue().Set(0);
 }
 
+// listenPipe(path, backlog, flags) listens on a Unix domain socket or a
+// Windows named pipe, and returns a libuv error code.
+void BatchServer::ListenPipe(const FunctionCallbackInfo<Value>& args) {
+  BatchServer* server;
+  ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
+  Environment* env = server->env();
+  CHECK(args[0]->IsString());
+  CHECK(args[1]->IsInt32());
+  CHECK(args[2]->IsUint32());
+  CHECK_NULL(server->listener_);
+  Utf8Value path(env->isolate(), args[0]);
+  int backlog = args[1].As<v8::Int32>()->Value();
+  uint32_t flags = args[2].As<Uint32>()->Value();
+
+  uv_pipe_t* listener = static_cast<uv_pipe_t*>(malloc(sizeof(uv_pipe_t)));
+  CHECK_EQ(0, uv_pipe_init(server->loop(), listener, 0));
+  listener->data = server;
+  int err = uv_pipe_bind2(listener, *path, path.length(), 0);
+  if (err == 0) {
+    int mode = 0;
+    if (flags & kListenReadableAll) mode |= UV_READABLE;
+    if (flags & kListenWritableAll) mode |= UV_WRITABLE;
+    if (mode != 0) err = uv_pipe_chmod(listener, mode);
+  }
+  if (err == 0) {
+    err = uv_listen(
+        reinterpret_cast<uv_stream_t*>(listener), backlog, OnConnection);
+  }
+  if (err != 0) {
+    env->CloseHandle(reinterpret_cast<uv_handle_t*>(listener),
+                     [](uv_handle_t* h) { free(h); });
+    return args.GetReturnValue().Set(err);
+  }
+  server->listener_is_pipe_ = true;
+  server->StartListening(reinterpret_cast<uv_stream_t*>(listener));
+  args.GetReturnValue().Set(0);
+}
+
+// listenFd(fd, backlog, duplicate) listens on an existing descriptor (TCP
+// or pipe), or on a duplicate of it when it belongs to another handle, and
+// returns a libuv error code.
+void BatchServer::ListenFd(const FunctionCallbackInfo<Value>& args) {
+  BatchServer* server;
+  ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
+  Environment* env = server->env();
+  CHECK(args[0]->IsInt32());
+  CHECK(args[1]->IsInt32());
+  CHECK_NULL(server->listener_);
+  int fd = args[0].As<v8::Int32>()->Value();
+  int backlog = args[1].As<v8::Int32>()->Value();
+#ifndef _WIN32
+  if (args[2]->IsTrue()) {
+    fd = dup(fd);
+    if (fd < 0) return args.GetReturnValue().Set(-errno);
+  }
+#endif
+  uv_handle_type type = uv_guess_handle(fd);
+  int err;
+  uv_stream_t* listener;
+  if (type == UV_TCP) {
+    uv_tcp_t* tcp = static_cast<uv_tcp_t*>(malloc(sizeof(uv_tcp_t)));
+    CHECK_EQ(0, uv_tcp_init(server->loop(), tcp));
+    err = uv_tcp_open(tcp, static_cast<uv_os_sock_t>(fd));
+    listener = reinterpret_cast<uv_stream_t*>(tcp);
+  } else if (type == UV_NAMED_PIPE) {
+    uv_pipe_t* pipe = static_cast<uv_pipe_t*>(malloc(sizeof(uv_pipe_t)));
+    CHECK_EQ(0, uv_pipe_init(server->loop(), pipe, 0));
+    err = uv_pipe_open(pipe, fd);
+    listener = reinterpret_cast<uv_stream_t*>(pipe);
+  } else {
+    return args.GetReturnValue().Set(UV_EINVAL);
+  }
+  listener->data = server;
+  if (err == 0) err = uv_listen(listener, backlog, OnConnection);
+  if (err != 0) {
+    env->CloseHandle(reinterpret_cast<uv_handle_t*>(listener),
+                     [](uv_handle_t* h) { free(h); });
+    return args.GetReturnValue().Set(err);
+  }
+  server->listener_is_pipe_ = type == UV_NAMED_PIPE;
+  server->StartListening(listener);
+  args.GetReturnValue().Set(0);
+}
+
+// adopt(fd) serves a connection accepted elsewhere (cluster workers) on a
+// duplicate of `fd`, and returns a libuv error code.
+void BatchServer::Adopt(const FunctionCallbackInfo<Value>& args) {
+  BatchServer* server;
+  ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
+  CHECK(args[0]->IsInt32());
+#ifdef _WIN32
+  return args.GetReturnValue().Set(UV_ENOTSUP);
+#else
+  uv_handle_type type = uv_guess_handle(args[0].As<v8::Int32>()->Value());
+  if (type != UV_TCP && type != UV_NAMED_PIPE)
+    return args.GetReturnValue().Set(UV_EINVAL);
+  int fd = dup(args[0].As<v8::Int32>()->Value());
+  if (fd < 0) return args.GetReturnValue().Set(-errno);
+  Connection* conn = new Connection();
+  conn->env = server->env();
+  conn->server = server;
+  conn->is_pipe = type == UV_NAMED_PIPE;
+  int err;
+  if (conn->is_pipe) {
+    CHECK_EQ(0, uv_pipe_init(server->loop(), &conn->h.pipe, 0));
+    err = uv_pipe_open(&conn->h.pipe, fd);
+  } else {
+    CHECK_EQ(0, uv_tcp_init(server->loop(), &conn->h.tcp));
+    err = uv_tcp_open(&conn->h.tcp, static_cast<uv_os_sock_t>(fd));
+  }
+  conn->h.tcp.data = conn;
+  if (err != 0) close(fd);
+  if (err != 0 || !server->SetupConnection(conn)) {
+    conn->closing = true;
+    conn->server = nullptr;
+    server->env()->CloseHandle(conn->handle(), OnConnectionClosed);
+    return args.GetReturnValue().Set(err != 0 ? err : UV_ENOMEM);
+  }
+  if (server->connections_ != nullptr) server->RestartSweep();
+  args.GetReturnValue().Set(0);
+#endif
+}
+
+// getsockname(out) fills out like net.Server#address() for TCP, and returns
+// the path for pipes, or a libuv error code.
 void BatchServer::GetSockName(const FunctionCallbackInfo<Value>& args) {
   BatchServer* server;
   ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
   CHECK(args[0]->IsObject());
   if (server->listener_ == nullptr) return args.GetReturnValue().Set(UV_EBADF);
+  if (server->listener_is_pipe_) {
+    char path[1024];
+    size_t len = sizeof(path);
+    int err = uv_pipe_getsockname(
+        reinterpret_cast<uv_pipe_t*>(server->listener_), path, &len);
+    if (err != 0) return args.GetReturnValue().Set(err);
+    Local<String> str;
+    if (String::NewFromUtf8(server->env()->isolate(),
+                            path,
+                            v8::NewStringType::kNormal,
+                            static_cast<int>(len))
+            .ToLocal(&str)) {
+      args.GetReturnValue().Set(str);
+    }
+    return;
+  }
   sockaddr_storage storage;
   int len = sizeof(storage);
   sockaddr* addr = reinterpret_cast<sockaddr*>(&storage);
-  int err = uv_tcp_getsockname(server->listener_, addr, &len);
+  int err = uv_tcp_getsockname(
+      reinterpret_cast<uv_tcp_t*>(server->listener_), addr, &len);
   if (err == 0) AddressToJS(server->env(), addr, args[0].As<Object>());
   args.GetReturnValue().Set(err);
 }
 
-// apply(buffer, length)
+// writeResponses(buffer, length)
 void BatchServer::Apply(const FunctionCallbackInfo<Value>& args) {
   BatchServer* server;
   ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
@@ -1648,8 +2571,7 @@ void BatchServer::Apply(const FunctionCallbackInfo<Value>& args) {
   server->ApplyResponses(buffer.data(), length);
 }
 
-// Stops accepting connections. Idle connections close now, busy ones after
-// their current response.
+// Stops accepting connections and closes the idle ones.
 void BatchServer::Close(const FunctionCallbackInfo<Value>& args) {
   BatchServer* server;
   ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
@@ -1659,7 +2581,8 @@ void BatchServer::Close(const FunctionCallbackInfo<Value>& args) {
   Connection* conn = server->connections_;
   while (conn != nullptr) {
     Connection* next = conn->next;
-    if (conn->id == 0 && !conn->in_message) conn->Close(false);
+    if (conn->exchanges.empty() && !conn->in_message && !conn->raw)
+      conn->Close(false);
     conn = next;
   }
   server->MaybeEmitClose();
@@ -1672,7 +2595,8 @@ void BatchServer::CloseIdleConnections(
   Connection* conn = server->connections_;
   while (conn != nullptr) {
     Connection* next = conn->next;
-    if (conn->id == 0 && !conn->in_message) conn->Close(false);
+    if (conn->exchanges.empty() && !conn->in_message && !conn->raw)
+      conn->Close(false);
     conn = next;
   }
 }
@@ -1683,7 +2607,7 @@ void BatchServer::CloseAllConnections(const FunctionCallbackInfo<Value>& args) {
   Connection* conn = server->connections_;
   while (conn != nullptr) {
     Connection* next = conn->next;
-    conn->Close(true);
+    if (!conn->raw) conn->Close(true);
     conn = next;
   }
 }
@@ -1704,20 +2628,50 @@ void BatchServer::Unref(const FunctionCallbackInfo<Value>& args) {
     uv_unref(reinterpret_cast<uv_handle_t*>(server->listener_));
 }
 
-// setTimeouts(keepAliveTimeoutMs, headersTimeoutMs, maxHeaderSize)
+// configure(flags, lenientFlags, maxConnections, keepAliveInitialDelayMs,
+//           maxHeadersCount)
+void BatchServer::Configure(const FunctionCallbackInfo<Value>& args) {
+  BatchServer* server;
+  ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
+  CHECK(args[0]->IsUint32());
+  CHECK(args[1]->IsUint32());
+  CHECK(args[2]->IsNumber());
+  CHECK(args[3]->IsNumber());
+  server->flags_ = args[0].As<Uint32>()->Value();
+  server->lenient_flags_ = args[1].As<Uint32>()->Value();
+  server->max_connections_ =
+      static_cast<int64_t>(args[2].As<Number>()->Value());
+  server->keep_alive_delay_ =
+      static_cast<uint32_t>(args[3].As<Number>()->Value() / 1000);
+  if (args[4]->IsUint32() && args[4].As<Uint32>()->Value() != 0)
+    server->max_headers_ = args[4].As<Uint32>()->Value();
+}
+
+// setTimeouts(keepAliveTimeout, headersTimeout, maxHeaderSize,
+//             requestTimeout, connectionsCheckingInterval, socketTimeout,
+//             handshakeTimeout); all in milliseconds, 0 disables.
 void BatchServer::SetTimeouts(const FunctionCallbackInfo<Value>& args) {
   BatchServer* server;
   ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
-  CHECK(args[0]->IsNumber());
-  CHECK(args[1]->IsNumber());
-  CHECK(args[2]->IsNumber());
-  server->keep_alive_timeout_ =
-      static_cast<uint64_t>(args[0].As<v8::Number>()->Value());
-  server->headers_timeout_ =
-      static_cast<uint64_t>(args[1].As<v8::Number>()->Value());
-  uint64_t max_header_size =
-      static_cast<uint64_t>(args[2].As<v8::Number>()->Value());
-  if (max_header_size != 0) server->max_header_size_ = max_header_size;
+  uint64_t values[7];
+  for (int i = 0; i < 7; i++) {
+    CHECK(args[i]->IsNumber());
+    values[i] = static_cast<uint64_t>(args[i].As<Number>()->Value());
+  }
+  server->keep_alive_timeout_ = values[0];
+  server->headers_timeout_ = values[1];
+  if (values[2] != 0) server->max_header_size_ = values[2];
+  server->request_timeout_ = values[3];
+  server->checking_interval_ = values[4];
+  server->default_timeout_ = values[5];
+  server->handshake_timeout_ = values[6];
+  if (server->listener_ != nullptr) server->RestartSweep();
+}
+
+void BatchServer::ConnectionCount(const FunctionCallbackInfo<Value>& args) {
+  BatchServer* server;
+  ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
+  args.GetReturnValue().Set(static_cast<double>(server->connection_count_));
 }
 
 static Connection* ConnectionFromArgs(const FunctionCallbackInfo<Value>& args) {
@@ -1735,8 +2689,10 @@ static Connection* ConnectionFromArgs(const FunctionCallbackInfo<Value>& args) {
 void BatchServer::Detach(const FunctionCallbackInfo<Value>& args) {
   Connection* conn = ConnectionFromArgs(args);
   if (conn == nullptr) return args.GetReturnValue().Set(UV_EBADF);
-  // Queued writes would be cancelled by the close below.
-  if (conn->writes_in_flight != 0 || !conn->out.empty())
+  // Queued writes would be cancelled by the close below, and a request body
+  // still to read belongs to the request.
+  if (conn->writes_in_flight != 0 || !conn->out.empty() ||
+      conn->exchanges.size() != 1 || !conn->exchanges.front().request_complete)
     return args.GetReturnValue().Set(UV_EBUSY);
 #if HAVE_OPENSSL
   // The TLS session lives here; there is no descriptor to hand over.
@@ -1747,7 +2703,7 @@ void BatchServer::Detach(const FunctionCallbackInfo<Value>& args) {
 #else
   Environment* env = conn->env;
   uv_os_fd_t fd;
-  int err = uv_fileno(reinterpret_cast<uv_handle_t*>(&conn->handle), &fd);
+  int err = uv_fileno(conn->handle(), &fd);
   if (err != 0) return args.GetReturnValue().Set(err);
   Local<Object> head;
   if (!Buffer::Copy(env, conn->pending_input.data(), conn->pending_input.size())
@@ -1758,6 +2714,7 @@ void BatchServer::Detach(const FunctionCallbackInfo<Value>& args) {
   if (duplicate < 0) return args.GetReturnValue().Set(-errno);
   conn->pending_input.clear();
   conn->announced = false;
+  conn->exchanges.front().response_done = true;
   conn->Close(false);
   Local<Value> result[] = {Integer::New(env->isolate(), duplicate), head};
   args.GetReturnValue().Set(
@@ -1765,9 +2722,36 @@ void BatchServer::Detach(const FunctionCallbackInfo<Value>& args) {
 #endif
 }
 
+// upgrade(connectionId) switches the connection to raw mode once the
+// upgrade request is complete: bytes are passed through as kRawData records
+// and kOpConnectionRaw writes.
+void BatchServer::Upgrade(const FunctionCallbackInfo<Value>& args) {
+  Connection* conn = ConnectionFromArgs(args);
+  if (conn == nullptr) return args.GetReturnValue().Set(UV_EBADF);
+  conn->raw_pending = true;
+  conn->StopParsing();
+  if (!conn->exchanges.empty() && conn->exchanges.front().request_complete)
+    conn->SwitchToRaw();
+  args.GetReturnValue().Set(0);
+}
+
+// closeConnection(connectionId, reset): reset sends a TCP RST.
 void BatchServer::CloseConnection(const FunctionCallbackInfo<Value>& args) {
   Connection* conn = ConnectionFromArgs(args);
-  if (conn != nullptr) conn->Close(true);
+  if (conn == nullptr) return;
+  if (args[1]->IsTrue() && !conn->is_pipe) {
+    // A zero linger time turns the close into a reset.
+    uv_os_fd_t fd;
+    if (uv_fileno(conn->handle(), &fd) == 0) {
+      struct linger l = {1, 0};
+      setsockopt(reinterpret_cast<uv_os_sock_t>(fd),
+                 SOL_SOCKET,
+                 SO_LINGER,
+                 reinterpret_cast<const char*>(&l),
+                 sizeof(l));
+    }
+  }
+  conn->Close(true);
 }
 
 void BatchServer::PauseConnection(const FunctionCallbackInfo<Value>& args) {
@@ -1781,7 +2765,51 @@ void BatchServer::ResumeConnection(const FunctionCallbackInfo<Value>& args) {
   Connection* conn = ConnectionFromArgs(args);
   if (conn == nullptr) return;
   conn->user_paused = false;
-  if (conn->pending_input.size() <= kMaxPendingInput) conn->StartReading();
+  if (conn->raw || !conn->parse_stopped) {
+    if (conn->raw || conn->pending_input.size() <= kMaxPendingInput)
+      conn->StartReading();
+  }
+}
+
+void BatchServer::SetConnectionTimeout(
+    const FunctionCallbackInfo<Value>& args) {
+  Connection* conn = ConnectionFromArgs(args);
+  if (conn == nullptr) return;
+  CHECK(args[1]->IsNumber());
+  conn->SetTimeout(static_cast<uint64_t>(args[1].As<Number>()->Value()));
+}
+
+void BatchServer::SetNoDelay(const FunctionCallbackInfo<Value>& args) {
+  Connection* conn = ConnectionFromArgs(args);
+  if (conn == nullptr || conn->is_pipe) return;
+  uv_tcp_nodelay(&conn->h.tcp, args[1]->IsTrue() ? 1 : 0);
+}
+
+void BatchServer::SetKeepAlive(const FunctionCallbackInfo<Value>& args) {
+  Connection* conn = ConnectionFromArgs(args);
+  if (conn == nullptr || conn->is_pipe) return;
+  CHECK(args[2]->IsNumber());
+  uv_tcp_keepalive(
+      &conn->h.tcp,
+      args[1]->IsTrue() ? 1 : 0,
+      static_cast<unsigned int>(args[2].As<Number>()->Value() / 1000));
+}
+
+// writeQueueSize(connectionId): bytes not yet handed to the kernel.
+void BatchServer::WriteQueueSize(const FunctionCallbackInfo<Value>& args) {
+  Connection* conn = ConnectionFromArgs(args);
+  if (conn == nullptr) return args.GetReturnValue().Set(0);
+  args.GetReturnValue().Set(static_cast<double>(
+      uv_stream_get_write_queue_size(conn->stream()) + conn->out.size()));
+}
+
+// watchDrain(connectionId): a kDrain record follows when the write queue is
+// empty.
+void BatchServer::WatchDrain(const FunctionCallbackInfo<Value>& args) {
+  Connection* conn = ConnectionFromArgs(args);
+  if (conn == nullptr) return;
+  conn->drain_wanted = true;
+  conn->CheckDrain();
 }
 
 // connectionAddress(connectionId, remote, out) fills out with the remote or
@@ -1789,42 +2817,20 @@ void BatchServer::ResumeConnection(const FunctionCallbackInfo<Value>& args) {
 void BatchServer::ConnectionAddress(const FunctionCallbackInfo<Value>& args) {
   Connection* conn = ConnectionFromArgs(args);
   if (conn == nullptr) return args.GetReturnValue().Set(UV_EBADF);
+  if (conn->is_pipe) return args.GetReturnValue().Set(UV_ENOTSUP);
   CHECK(args[2]->IsObject());
   sockaddr_storage storage;
   int len = sizeof(storage);
   sockaddr* addr = reinterpret_cast<sockaddr*>(&storage);
-  int err = args[1]->IsTrue() ? uv_tcp_getpeername(&conn->handle, addr, &len)
-                              : uv_tcp_getsockname(&conn->handle, addr, &len);
+  int err = args[1]->IsTrue() ? uv_tcp_getpeername(&conn->h.tcp, addr, &len)
+                              : uv_tcp_getsockname(&conn->h.tcp, addr, &len);
   if (err == 0) AddressToJS(conn->env, addr, args[2].As<Object>());
   args.GetReturnValue().Set(err);
 }
 
-#if HAVE_OPENSSL
-// Only HTTP/1.1 is served. Clients that offer other protocols only get no
-// ALPN answer and may give up.
-static int SelectALPN(SSL* ssl,
-                      const unsigned char** out,
-                      unsigned char* outlen,
-                      const unsigned char* in,
-                      unsigned int inlen,
-                      void* arg) {
-  static const unsigned char kHttp11[] = {
-      8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
-  unsigned char* selected;
-  if (SSL_select_next_proto(
-          &selected, outlen, kHttp11, sizeof(kHttp11), in, inlen) !=
-      OPENSSL_NPN_NEGOTIATED) {
-    return SSL_TLSEXT_ERR_NOACK;
-  }
-  *out = selected;
-  return SSL_TLSEXT_ERR_OK;
-}
-#endif
-
-// setSecureContext(context, requestCert, rejectUnauthorized) makes the
-// server speak TLS. `context` is the
-// native handle of a SecureContext owned by this server alone, since its
-// ALPN callback is replaced.
+// setSecureContext(context, requestCert, rejectUnauthorized, alpn) makes the
+// server speak TLS, or switches the context of new connections. `alpn` is
+// the wire format list of ALPNProtocols.
 void BatchServer::SetSecureContext(const FunctionCallbackInfo<Value>& args) {
   BatchServer* server;
   ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
@@ -1832,12 +2838,124 @@ void BatchServer::SetSecureContext(const FunctionCallbackInfo<Value>& args) {
   CHECK(args[0]->IsObject());
   crypto::SecureContext* context;
   ASSIGN_OR_RETURN_UNWRAP(&context, args[0].As<Object>());
-  SSL_CTX_set_alpn_select_cb(context->ctx().get(), SelectALPN, nullptr);
   server->secure_context_.reset(context);
   server->request_cert_ = args[1]->IsTrue();
   server->reject_unauthorized_ = args[2]->IsTrue();
+  server->alpn_.clear();
+  if (args[3]->IsArrayBufferView()) {
+    ArrayBufferViewContents<char> alpn(args[3]);
+    server->alpn_.assign(alpn.data(), alpn.length());
+  }
+  server->InstallContextCallbacks(context->ctx().get());
 #else
   UNREACHABLE();
+#endif
+}
+
+// enableSni() makes handshakes with a server name wait for a kServername
+// answer through sniDone().
+void BatchServer::EnableSni(const FunctionCallbackInfo<Value>& args) {
+  BatchServer* server;
+  ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
+#if HAVE_OPENSSL
+  server->sni_enabled_ = true;
+  if (server->secure_context_)
+    server->InstallContextCallbacks(server->secure_context_->ctx().get());
+#endif
+}
+
+// sniDone(connectionId, context) resumes a handshake suspended for SNI,
+// with the given SecureContext handle or the default one.
+void BatchServer::SniDone(const FunctionCallbackInfo<Value>& args) {
+#if HAVE_OPENSSL
+  Connection* conn = ConnectionFromArgs(args);
+  if (conn == nullptr || !conn->ssl || !conn->sni_pending) return;
+  if (args[1]->IsObject()) {
+    crypto::SecureContext* context;
+    ASSIGN_OR_RETURN_UNWRAP(&context, args[1].As<Object>());
+    conn->sni_context.reset(context);
+    conn->server->InstallContextCallbacks(context->ctx().get());
+    SSL_set_SSL_CTX(conn->ssl, context->ctx().get());
+  }
+  conn->sni_pending = false;
+  conn->OnCiphertext(nullptr, 0);
+#endif
+}
+
+#if HAVE_OPENSSL
+// Calls the ALPNCallback glue of JavaScript, synchronously like TLSWrap:
+// alpnCallback(connectionId, offeredProtocols) returns the offset of the
+// chosen protocol in the offered list, or undefined to refuse them all.
+int BatchServer::CallAlpnCallback(Connection* conn,
+                                  const unsigned char** out,
+                                  unsigned char* outlen,
+                                  const unsigned char* in,
+                                  unsigned int inlen) {
+  if (alpn_callback_.IsEmpty()) return SSL_TLSEXT_ERR_NOACK;
+  Isolate* isolate = env()->isolate();
+  HandleScope handle_scope(isolate);
+  Context::Scope context_scope(env()->context());
+  Local<Value> argv[2] = {
+      Integer::NewFromUnsigned(isolate, conn->connection_id), Local<Value>()};
+  if (!Buffer::Copy(env(), reinterpret_cast<const char*>(in), inlen)
+           .ToLocal(&argv[1])) {
+    return SSL_TLSEXT_ERR_ALERT_FATAL;
+  }
+  Local<Value> result;
+  if (!InternalMakeCallback(env(),
+                            object(),
+                            object(),
+                            alpn_callback_.Get(isolate),
+                            arraysize(argv),
+                            argv,
+                            {0, 0},
+                            context_frame_.Get(isolate))
+           .ToLocal(&result) ||
+      !result->IsNumber()) {
+    return SSL_TLSEXT_ERR_ALERT_FATAL;
+  }
+  unsigned int offset = static_cast<unsigned int>(result.As<Number>()->Value());
+  if (offset >= inlen || offset + 1 + in[offset] > inlen)
+    return SSL_TLSEXT_ERR_ALERT_FATAL;
+  *out = in + offset + 1;
+  *outlen = in[offset];
+  return SSL_TLSEXT_ERR_OK;
+}
+#endif
+
+// setAlpnCallback(fn), see CallAlpnCallback().
+void BatchServer::SetAlpnCallback(const FunctionCallbackInfo<Value>& args) {
+  BatchServer* server;
+  ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
+#if HAVE_OPENSSL
+  CHECK(args[0]->IsFunction());
+  server->alpn_callback_.Reset(server->env()->isolate(),
+                               args[0].As<Function>());
+#endif
+}
+
+// setRenegotiationLimit(limit, windowSeconds), from tls.CLIENT_RENEG_LIMIT
+// and tls.CLIENT_RENEG_WINDOW.
+void BatchServer::SetRenegotiationLimit(
+    const FunctionCallbackInfo<Value>& args) {
+  BatchServer* server;
+  ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
+#if HAVE_OPENSSL
+  CHECK(args[0]->IsNumber());
+  CHECK(args[1]->IsNumber());
+  server->reneg_limit_ = static_cast<uint32_t>(args[0].As<Number>()->Value());
+  server->reneg_window_ms_ =
+      static_cast<uint64_t>(args[1].As<Number>()->Value() * 1000);
+#endif
+}
+
+void BatchServer::EnableKeylog(const FunctionCallbackInfo<Value>& args) {
+  BatchServer* server;
+  ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
+#if HAVE_OPENSSL
+  server->keylog_enabled_ = true;
+  if (server->secure_context_)
+    server->InstallContextCallbacks(server->secure_context_->ctx().get());
 #endif
 }
 
@@ -1870,6 +2988,41 @@ void BatchServer::PeerVerifyError(const FunctionCallbackInfo<Value>& args) {
 #endif
 }
 
+// tlsInfo(connectionId, out) fills out with servername, alpnProtocol,
+// protocol and cipher name.
+void BatchServer::TlsInfo(const FunctionCallbackInfo<Value>& args) {
+#if HAVE_OPENSSL
+  Connection* conn = ConnectionFromArgs(args);
+  if (conn == nullptr || !conn->ssl) return;
+  CHECK(args[1]->IsObject());
+  Isolate* isolate = conn->env->isolate();
+  Local<Context> context = conn->env->context();
+  Local<Object> out = args[1].As<Object>();
+  auto set = [&](const char* key, const char* value) {
+    Local<Value> v = value == nullptr
+                         ? Local<Value>(v8::False(isolate))
+                         : Local<Value>(OneByteString(isolate, value));
+    out->Set(context, OneByteString(isolate, key), v).Check();
+  };
+  set("servername", SSL_get_servername(conn->ssl, TLSEXT_NAMETYPE_host_name));
+  const unsigned char* alpn;
+  unsigned int alpn_length;
+  SSL_get0_alpn_selected(conn->ssl, &alpn, &alpn_length);
+  std::string selected(reinterpret_cast<const char*>(alpn), alpn_length);
+  set("alpnProtocol", alpn_length == 0 ? nullptr : selected.c_str());
+  set("protocol", SSL_get_version(conn->ssl));
+  set("cipher", SSL_get_cipher_name(conn->ssl));
+  out->Set(context,
+           OneByteString(isolate, "sessionReused"),
+           v8::Boolean::New(isolate, SSL_session_reused(conn->ssl) == 1))
+      .Check();
+  out->Set(context,
+           OneByteString(isolate, "secureEstablished"),
+           v8::Boolean::New(isolate, conn->handshake_done))
+      .Check();
+#endif
+}
+
 static void Initialize(Local<Object> target,
                        Local<Value> unused,
                        Local<Context> context,
@@ -1880,6 +3033,9 @@ static void Initialize(Local<Object> target,
   Local<FunctionTemplate> t = NewFunctionTemplate(isolate, BatchServer::New);
   t->InstanceTemplate()->SetInternalFieldCount(BaseObject::kInternalFieldCount);
   SetProtoMethod(isolate, t, "listen", BatchServer::Listen);
+  SetProtoMethod(isolate, t, "listenPipe", BatchServer::ListenPipe);
+  SetProtoMethod(isolate, t, "listenFd", BatchServer::ListenFd);
+  SetProtoMethod(isolate, t, "adopt", BatchServer::Adopt);
   SetProtoMethod(isolate, t, "getsockname", BatchServer::GetSockName);
   SetProtoMethod(isolate, t, "writeResponses", BatchServer::Apply);
   SetProtoMethod(isolate, t, "close", BatchServer::Close);
@@ -1889,16 +3045,32 @@ static void Initialize(Local<Object> target,
       isolate, t, "closeAllConnections", BatchServer::CloseAllConnections);
   SetProtoMethod(isolate, t, "ref", BatchServer::Ref);
   SetProtoMethod(isolate, t, "unref", BatchServer::Unref);
+  SetProtoMethod(isolate, t, "configure", BatchServer::Configure);
   SetProtoMethod(isolate, t, "setTimeouts", BatchServer::SetTimeouts);
+  SetProtoMethod(isolate, t, "connectionCount", BatchServer::ConnectionCount);
   SetProtoMethod(isolate, t, "detach", BatchServer::Detach);
-  SetProtoMethod(isolate, t, "setSecureContext", BatchServer::SetSecureContext);
-  SetProtoMethod(isolate, t, "peerCertificate", BatchServer::PeerCertificate);
-  SetProtoMethod(isolate, t, "peerVerifyError", BatchServer::PeerVerifyError);
+  SetProtoMethod(isolate, t, "upgrade", BatchServer::Upgrade);
   SetProtoMethod(isolate, t, "closeConnection", BatchServer::CloseConnection);
   SetProtoMethod(isolate, t, "pauseConnection", BatchServer::PauseConnection);
   SetProtoMethod(isolate, t, "resumeConnection", BatchServer::ResumeConnection);
   SetProtoMethod(
+      isolate, t, "setConnectionTimeout", BatchServer::SetConnectionTimeout);
+  SetProtoMethod(isolate, t, "setNoDelay", BatchServer::SetNoDelay);
+  SetProtoMethod(isolate, t, "setKeepAlive", BatchServer::SetKeepAlive);
+  SetProtoMethod(isolate, t, "writeQueueSize", BatchServer::WriteQueueSize);
+  SetProtoMethod(isolate, t, "watchDrain", BatchServer::WatchDrain);
+  SetProtoMethod(
       isolate, t, "connectionAddress", BatchServer::ConnectionAddress);
+  SetProtoMethod(isolate, t, "setSecureContext", BatchServer::SetSecureContext);
+  SetProtoMethod(isolate, t, "enableSni", BatchServer::EnableSni);
+  SetProtoMethod(isolate, t, "sniDone", BatchServer::SniDone);
+  SetProtoMethod(isolate, t, "enableKeylog", BatchServer::EnableKeylog);
+  SetProtoMethod(isolate, t, "setAlpnCallback", BatchServer::SetAlpnCallback);
+  SetProtoMethod(
+      isolate, t, "setRenegotiationLimit", BatchServer::SetRenegotiationLimit);
+  SetProtoMethod(isolate, t, "peerCertificate", BatchServer::PeerCertificate);
+  SetProtoMethod(isolate, t, "peerVerifyError", BatchServer::PeerVerifyError);
+  SetProtoMethod(isolate, t, "tlsInfo", BatchServer::TlsInfo);
   SetConstructorFunction(context, target, "BatchServer", t);
 
   v8::LocalVector<Value> headers(isolate);
@@ -1929,6 +3101,9 @@ static void Initialize(Local<Object> target,
 static void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(BatchServer::New);
   registry->Register(BatchServer::Listen);
+  registry->Register(BatchServer::ListenPipe);
+  registry->Register(BatchServer::ListenFd);
+  registry->Register(BatchServer::Adopt);
   registry->Register(BatchServer::GetSockName);
   registry->Register(BatchServer::Apply);
   registry->Register(BatchServer::Close);
@@ -1936,15 +3111,29 @@ static void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(BatchServer::CloseAllConnections);
   registry->Register(BatchServer::Ref);
   registry->Register(BatchServer::Unref);
+  registry->Register(BatchServer::Configure);
   registry->Register(BatchServer::SetTimeouts);
+  registry->Register(BatchServer::ConnectionCount);
   registry->Register(BatchServer::Detach);
-  registry->Register(BatchServer::SetSecureContext);
-  registry->Register(BatchServer::PeerCertificate);
-  registry->Register(BatchServer::PeerVerifyError);
+  registry->Register(BatchServer::Upgrade);
   registry->Register(BatchServer::CloseConnection);
   registry->Register(BatchServer::PauseConnection);
   registry->Register(BatchServer::ResumeConnection);
+  registry->Register(BatchServer::SetConnectionTimeout);
+  registry->Register(BatchServer::SetNoDelay);
+  registry->Register(BatchServer::SetKeepAlive);
+  registry->Register(BatchServer::WriteQueueSize);
+  registry->Register(BatchServer::WatchDrain);
   registry->Register(BatchServer::ConnectionAddress);
+  registry->Register(BatchServer::SetSecureContext);
+  registry->Register(BatchServer::EnableSni);
+  registry->Register(BatchServer::SniDone);
+  registry->Register(BatchServer::EnableKeylog);
+  registry->Register(BatchServer::SetAlpnCallback);
+  registry->Register(BatchServer::SetRenegotiationLimit);
+  registry->Register(BatchServer::PeerCertificate);
+  registry->Register(BatchServer::PeerVerifyError);
+  registry->Register(BatchServer::TlsInfo);
 }
 
 }  // namespace http_batch
