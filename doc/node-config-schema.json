@@ -54,6 +54,10 @@
               "type": "boolean",
               "description": "launch benchmark runner on startup"
             },
+            "bench-gc": {
+              "type": "string",
+              "description": "run garbage collection before measured benchmark samples"
+            },
             "bench-isolation": {
               "type": "string",
               "description": "configures the type of benchmark isolation used in the benchmark runner"
@@ -194,6 +198,10 @@
             "async-context-frame": {
               "type": "boolean",
               "description": "Improve AsyncLocalStorage performance with AsyncContextFrame"
+            },
+            "bench-gc": {
+              "type": "string",
+              "description": "run garbage collection before measured benchmark samples"
             },
             "bench-isolation": {
               "type": "string",
