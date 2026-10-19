@@ -899,6 +899,12 @@ If `len` is negative then `0` will be used.
 
 <!-- YAML
 added: v10.0.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
 -->
 
 * `atime` {number|string|Date}
@@ -1539,6 +1545,12 @@ Changes the ownership on a symbolic link.
 added:
   - v14.5.0
   - v12.19.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
 -->
 
 * `path` {string|Buffer|URL}
@@ -2279,6 +2291,12 @@ documentation for more detail.
 
 <!-- YAML
 added: v10.0.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
 -->
 
 * `path` {string|Buffer|URL}
@@ -3685,6 +3703,11 @@ If `len` is negative then `0` will be used.
 <!-- YAML
 added: v0.4.2
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
   - version: v18.0.0
     pr-url: https://github.com/nodejs/node/pull/41678
     description: Passing an invalid callback to the `callback` argument
@@ -3869,6 +3892,11 @@ added:
   - v14.5.0
   - v12.19.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
   - version: v18.0.0
     pr-url: https://github.com/nodejs/node/pull/41678
     description: Passing an invalid callback to the `callback` argument
@@ -5404,6 +5432,11 @@ and `fs.unwatchFile()` when possible.
 <!-- YAML
 added: v0.4.2
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
   - version: v18.0.0
     pr-url: https://github.com/nodejs/node/pull/41678
     description: Passing an invalid callback to the `callback` argument
@@ -6426,6 +6459,11 @@ this API: [`fs.ftruncate()`][].
 <!-- YAML
 added: v0.4.2
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
   - version: v4.1.0
     pr-url: https://github.com/nodejs/node/pull/2387
     description: Numeric strings, `NaN`, and `Infinity` are now allowed
@@ -6545,6 +6583,12 @@ See the POSIX lchown(2) documentation for more details.
 added:
   - v14.5.0
   - v12.19.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
 -->
 
 * `path` {string|Buffer|URL}
@@ -7277,6 +7321,11 @@ Synchronous unlink(2). Returns `undefined`.
 <!-- YAML
 added: v0.4.2
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
   - version: v8.0.0
     pr-url: https://github.com/nodejs/node/pull/11919
     description: "`NaN`, `Infinity`, and `-Infinity` are no longer valid time
@@ -8002,6 +8051,13 @@ i.e. before the `'ready'` event is emitted.
 <!-- YAML
 added: v0.1.21
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67716
+    description: Added `Stats.isStats` static method.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: On Windows, negative times are no longer reinterpreted as
+                 times after `2038-01-19T03:14:07Z`.
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/67491
     description: Calling the constructor directly now throws an
