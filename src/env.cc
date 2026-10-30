@@ -687,7 +687,8 @@ IsolateData::~IsolateData() {
 void SetCppgcReference(Isolate* isolate,
                        Local<Object> object,
                        Object::Wrappable* wrappable) {
-  Object::Wrap<CppHeapPointerTag::kDefaultTag>(isolate, object, wrappable);
+  Object::Wrap<ToCppHeapPointerTag(CppgcWrapperTag::kSetCppgcReference)>(
+      isolate, object, wrappable);
 }
 
 void IsolateData::MemoryInfo(MemoryTracker* tracker) const {
