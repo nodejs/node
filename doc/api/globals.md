@@ -1596,10 +1596,14 @@ A browser-compatible implementation of {WebSocket}.
 
 <!-- YAML
 added: v26.9.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/65323
+    description: This feature is now enabled by default.
 -->
 
-> Stability: 1 - Experimental. Enable this API with the
-> [`--experimental-web-worker`][] CLI flag.
+> Stability: 1 - Experimental. Disable this API with the
+> [`--no-experimental-web-worker`][] CLI flag.
 
 A mostly browser-compatible implementation of Web Workers of the [HTML Standard][],
 implemented on top of [`node:worker_threads`][]. Threads created with it
@@ -1763,8 +1767,8 @@ A browser-compatible implementation of [`WritableStreamDefaultWriter`][].
 [XMLHttpRequest Standard]: https://xhr.spec.whatwg.org/#interface-progressevent
 [`--experimental-eventsource`]: cli.md#--experimental-eventsource
 [`--experimental-fileapi`]: cli.md#--experimental-fileapi
-[`--experimental-web-worker`]: cli.md#--experimental-web-worker
 [`--localstorage-file`]: cli.md#--localstorage-filefile
+[`--no-experimental-web-worker`]: cli.md#--no-experimental-web-worker
 [`--no-experimental-webstorage`]: cli.md#--no-experimental-webstorage
 [`--no-global-navigator`]: cli.md#--no-global-navigator
 [`ByteLengthQueuingStrategy`]: webstreams.md#class-bytelengthqueuingstrategy
