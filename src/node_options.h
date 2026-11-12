@@ -220,6 +220,7 @@ class EnvironmentOptions : public Options {
   DEFINE_BOOL_FIELD(experimental_web_worker) = true;
   DEFINE_BOOL_FIELD(experimental_websocket) = true;
   DEFINE_BOOL_FIELD(experimental_stream_iter) = EXPERIMENTALS_DEFAULT_VALUE;
+  DEFINE_BOOL_FIELD(experimental_http_serve) = false;
   DEFINE_BOOL_FIELD(experimental_vfs) = true;
   DEFINE_BOOL_FIELD(experimental_yaml) = EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(vfs_load) = false;
