@@ -879,6 +879,9 @@ Enable exposition of EventSource Web API on the global scope.
 Enable exposition of the File API globals \fBFileReader\fR, \fBFileReaderSync\fR,
 and \fBProgressEvent\fR on the global scope.
 .
+.It Fl -experimental-http-serve
+Enable the experimental Fetch Server API exposed as \fBhttp.fetchServer\fR.
+.
 .It Fl -experimental-import-meta-resolve
 Enable experimental \fBimport.meta.resolve()\fR parent URL support, which allows
 passing a second \fBparentURL\fR argument for contextual resolution.
@@ -2378,6 +2381,8 @@ one is included in the list below.
 \fB--experimental-eventsource\fR
 .It
 \fB--experimental-fileapi\fR
+.It
+\fB--experimental-http-serve\fR
 .It
 \fB--experimental-import-meta-resolve\fR
 .It
