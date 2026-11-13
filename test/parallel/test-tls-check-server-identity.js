@@ -108,6 +108,19 @@ const tests = [
     cert: { subject: {}, subjectaltname: 'IP Address:::1' }
   },
 
+  // Bracketed IPv6 hosts are also matched against IP address SANs.
+  {
+    host: '[::1]',
+    cert: { subject: {}, subjectaltname: 'IP Address:::1' }
+  },
+
+  // A bracketed IPv6 host must not match a DNS name SAN.
+  {
+    host: '[::1]',
+    cert: { subject: {}, subjectaltname: 'DNS:[::1]' },
+    error: 'IP: [::1] is not in the cert\'s list: '
+  },
+
   // IPv6 hosts and SANs are matched canonically.
   {
     host: '2001:db8::1',
@@ -271,6 +284,14 @@ const tests = [
       subject: {}
     },
     error: 'Host: bad.x.example.com. is not in the cert\'s altnames: DNS:bad..example.com'
+  },
+  {
+    host: 'host..',
+    cert: {
+      subjectaltname: 'DNS:host',
+      subject: {}
+    },
+    error: 'Host: host.. is not in the cert\'s altnames: DNS:host'
   },
   {
     host: 'x.example.com',
