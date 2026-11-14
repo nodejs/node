@@ -74,7 +74,7 @@ namespace crypto {
 namespace {
 
 void InjectOpenSSLErrorForTesting(const FunctionCallbackInfo<Value>&) {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   ERR_raise(ERR_LIB_USER, ERR_R_INTERNAL_ERROR);
 #elif NCRYPTO_USE_BORINGSSL || NCRYPTO_USE_LEGACY_OPENSSL
   ERR_put_error(ERR_LIB_USER, 0, ERR_R_INTERNAL_ERROR, __FILE__, __LINE__);
@@ -994,10 +994,12 @@ void TLSWrap::ClearOut() {
             return;
 
           const char* ls = ERR_lib_error_string(ssl_err);
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
           const char* fs = nullptr;
-#else
+#elif NCRYPTO_USE_BORINGSSL || NCRYPTO_USE_LEGACY_OPENSSL
           const char* fs = ERR_func_error_string(ssl_err);
+#else
+#error "Unsupported crypto backend"
 #endif
           const char* rs = ERR_reason_error_string(ssl_err);
           if (!Set(env(), obj, env()->library_string(), ls) ||
@@ -1651,7 +1653,7 @@ int TLSWrap::SetCACerts(SecureContext* sc) {
     return err;
 #ifdef OPENSSL_IS_BORINGSSL
   SecureContext::ClearVerifyCRLs(ssl_.get());
-#elif NCRYPTO_USE_OPENSSL3_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
+#elif NCRYPTO_USE_OPENSSL_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
   verify_store_ = store;
 #else
 #error "Unsupported crypto backend"
@@ -1670,7 +1672,7 @@ int TLSWrap::SetCACerts(SecureContext* sc) {
 int TLSWrap::AddCRLs(SecureContext* sc) {
 #ifdef OPENSSL_IS_BORINGSSL
   return sc->AddVerifyCRLs(ssl_.get());
-#elif NCRYPTO_USE_OPENSSL3_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
+#elif NCRYPTO_USE_OPENSSL_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
   SecureContext* trust = trust_context_ ? trust_context_.get() : sc_.get();
   X509_STORE* current = verify_store_;
   if (current == nullptr)

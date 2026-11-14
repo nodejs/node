@@ -60,7 +60,7 @@ PKCS12ParseResult ParsePKCS12Bundle(const BIOPointer& bio, const char* pass) {
       return PKCS12ParseResult(PKCS12ParseError::NOT_RECOGNIZED, err);
     }
 #endif
-#if OPENSSL_VERSION_MAJOR >= 3
+#if NCRYPTO_USE_OPENSSL_PROVIDER
     // OpenSSL 3 reports algorithms that moved to the legacy provider as a
     // bare "unsupported" error.
     if (ERR_GET_REASON(err) == ERR_R_UNSUPPORTED) {

@@ -1662,9 +1662,11 @@ int CertVerifyCallback(X509_STORE_CTX* ctx, void*) {
   // recorded there.
   (void)depth;
   (void)offender;
-#else
+#elif NCRYPTO_USE_OPENSSL_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
   X509_STORE_CTX_set_error_depth(ctx, depth);
   X509_STORE_CTX_set_current_cert(ctx, offender);
+#else
+#error "Unsupported crypto backend"
 #endif
   // The per-certificate callback is the one carried by the SSL object; it is
   // what the library installs on the store context before calling this hook.
@@ -1784,7 +1786,7 @@ inline void SecureContext::Reset() {
   has_own_crl_ = false;
 #ifdef OPENSSL_IS_BORINGSSL
   own_crls_.reset();
-#elif NCRYPTO_USE_OPENSSL3_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
+#elif NCRYPTO_USE_OPENSSL_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
   cert_store_generation_ = ++next_cert_store_generation;
   crl_store_.reset();
   crl_store_source_.reset();
@@ -1920,7 +1922,7 @@ void SecureContext::Init(const FunctionCallbackInfo<Value>& args) {
   // SSLv3 is disabled because it's susceptible to downgrade attacks (POODLE.)
   SSL_CTX_set_options(sc->ctx_.get(), SSL_OP_NO_SSLv2);
   SSL_CTX_set_options(sc->ctx_.get(), SSL_OP_NO_SSLv3);
-#if OPENSSL_VERSION_MAJOR >= 3
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   SSL_CTX_set_options(sc->ctx_.get(), SSL_OP_ALLOW_CLIENT_RENEGOTIATION);
 #endif
 
@@ -1948,11 +1950,13 @@ void SecureContext::Init(const FunctionCallbackInfo<Value>& args) {
     return THROW_ERR_CRYPTO_OPERATION_FAILED(
         env, "Error generating ticket keys");
   }
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   SSL_CTX_set_tlsext_ticket_key_evp_cb(sc->ctx_.get(),
                                        TicketCompatibilityCallback);
-#else
+#elif NCRYPTO_USE_BORINGSSL || NCRYPTO_USE_LEGACY_OPENSSL
   SSL_CTX_set_tlsext_ticket_key_cb(sc->ctx_.get(), TicketCompatibilityCallback);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -2152,7 +2156,7 @@ void SecureContext::ClearVerifyCRLs(SSL* ssl) {
   CHECK_EQ(1, SSL_set_ex_data(ssl, VerifyCRLsIndex(), nullptr));
   sk_X509_CRL_pop_free(previous, X509_CRL_free);
 }
-#elif NCRYPTO_USE_OPENSSL3_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
+#elif NCRYPTO_USE_OPENSSL_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
 namespace {
 // X509_STORE_get0_objects() is deprecated in favor of
 // X509_STORE_get1_objects(), which OpenSSL 3.3+ provides.
@@ -2276,7 +2280,7 @@ Maybe<void> SecureContext::SetCRL(Environment* env, const BIOPointer& bio) {
     return Nothing<void>();
   }
   crls = own_crls_.get();
-#elif NCRYPTO_USE_OPENSSL3_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
+#elif NCRYPTO_USE_OPENSSL_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
   cert_store_generation_ = ++next_cert_store_generation;
 #else
 #error "Unsupported crypto backend"
@@ -2308,7 +2312,7 @@ void SecureContext::SetRootCerts() {
   has_own_crl_ = false;
   own_crls_.reset();
   own_cert_store_cache_ = nullptr;
-#elif NCRYPTO_USE_OPENSSL3_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
+#elif NCRYPTO_USE_OPENSSL_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
   cert_store_generation_ = ++next_cert_store_generation;
 #else
 #error "Unsupported crypto backend"
@@ -2403,11 +2407,13 @@ void SecureContext::SetDHParam(const FunctionCallbackInfo<Value>& args) {
     if (!bio)
       return;
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
     EVPKeyPointer params(PEM_read_bio_Parameters(bio.get(), nullptr));
     if (params && params.isA(KeyAlgorithm::DH)) dh.reset(params.release());
-#else
+#elif NCRYPTO_USE_BORINGSSL || NCRYPTO_USE_LEGACY_OPENSSL
     dh.reset(PEM_read_bio_DHparams(bio.get(), nullptr, nullptr, nullptr));
+#else
+#error "Unsupported crypto backend"
 #endif
   }
 
@@ -2427,16 +2433,18 @@ void SecureContext::SetDHParam(const FunctionCallbackInfo<Value>& args) {
         env->isolate(), "DH parameter is less than 2048 bits"));
   }
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   EVPKeyPointer dh_pkey(dh.release());
   if (!SSL_CTX_set0_tmp_dh_pkey(sc->ctx_.get(), dh_pkey.get())) {
-#else
+#elif NCRYPTO_USE_BORINGSSL || NCRYPTO_USE_LEGACY_OPENSSL
   if (!SSL_CTX_set_tmp_dh(sc->ctx_.get(), dh.get())) {
+#else
+#error "Unsupported crypto backend"
 #endif
     return THROW_ERR_CRYPTO_OPERATION_FAILED(
         env, "Error setting temp DH parameter");
   }
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   dh_pkey.release();
 #endif
 }
@@ -2652,7 +2660,7 @@ namespace {
 // TODO(@jasnell): Should this use ThrowCryptoError?
 // NOLINTNEXTLINE(runtime/int) -- matches ERR_get_error()
 void ThrowPFXError(Environment* env, unsigned long err) {
-#if OPENSSL_VERSION_MAJOR >= 3
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (ERR_GET_REASON(err) == ERR_R_UNSUPPORTED) {
     return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
         env, "Unsupported PKCS12 PFX data");
@@ -2829,15 +2837,17 @@ void SecureContext::EnableTicketKeyCallback(
   SecureContext* wrap;
   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   SSL_CTX_set_tlsext_ticket_key_evp_cb(wrap->ctx_.get(), TicketKeyCallback);
-#else
+#elif NCRYPTO_USE_BORINGSSL || NCRYPTO_USE_LEGACY_OPENSSL
   SSL_CTX_set_tlsext_ticket_key_cb(wrap->ctx_.get(), TicketKeyCallback);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 namespace {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
 bool InitTicketHmac(EVP_MAC_CTX* hctx,
                     const unsigned char* key,
                     size_t key_len) {
@@ -2850,10 +2860,12 @@ bool InitTicketHmac(EVP_MAC_CTX* hctx,
   };
   return EVP_MAC_init(hctx, key, key_len, params) == 1;
 }
-#else
+#elif NCRYPTO_USE_BORINGSSL || NCRYPTO_USE_LEGACY_OPENSSL
 bool InitTicketHmac(HMAC_CTX* hctx, const unsigned char* key, size_t key_len) {
   return HMAC_Init_ex(hctx, key, key_len, Digest::SHA256, nullptr) == 1;
 }
+#else
+#error "Unsupported crypto backend"
 #endif
 }  // namespace
 
@@ -2861,10 +2873,12 @@ int SecureContext::TicketKeyCallback(SSL* ssl,
                                      unsigned char* name,
                                      unsigned char* iv,
                                      EVP_CIPHER_CTX* ectx,
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
                                      EVP_MAC_CTX* hctx,
-#else
+#elif NCRYPTO_USE_BORINGSSL || NCRYPTO_USE_LEGACY_OPENSSL
                                      HMAC_CTX* hctx,
+#else
+#error "Unsupported crypto backend"
 #endif
                                      int enc) {
   static const int kTicketPartSize = 16;
@@ -2958,10 +2972,12 @@ int SecureContext::TicketCompatibilityCallback(SSL* ssl,
                                                unsigned char* name,
                                                unsigned char* iv,
                                                EVP_CIPHER_CTX* ectx,
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
                                                EVP_MAC_CTX* hctx,
-#else
+#elif NCRYPTO_USE_BORINGSSL || NCRYPTO_USE_LEGACY_OPENSSL
                                                HMAC_CTX* hctx,
+#else
+#error "Unsupported crypto backend"
 #endif
                                                int enc) {
   SecureContext* sc = static_cast<SecureContext*>(

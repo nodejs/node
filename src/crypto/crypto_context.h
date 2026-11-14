@@ -107,7 +107,7 @@ class SecureContext final : public BaseObject {
 #ifdef OPENSSL_IS_BORINGSSL
   bool AddVerifyCRLs(SSL* ssl) const;
   static void ClearVerifyCRLs(SSL* ssl);
-#elif NCRYPTO_USE_OPENSSL3_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
+#elif NCRYPTO_USE_OPENSSL_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
   // Returns a trust store made of the certificates and CRLs of `source`, the
   // trust store of `trust`, and the CRLs of this context. The store is cached
   // until `source`, `trust` or this context change. Returns nullptr on
@@ -184,10 +184,12 @@ class SecureContext final : public BaseObject {
                                unsigned char* name,
                                unsigned char* iv,
                                EVP_CIPHER_CTX* ectx,
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
                                EVP_MAC_CTX* hctx,
-#else
+#elif NCRYPTO_USE_BORINGSSL || NCRYPTO_USE_LEGACY_OPENSSL
                                HMAC_CTX* hctx,
+#else
+#error "Unsupported crypto backend"
 #endif
                                int enc);
 
@@ -195,10 +197,12 @@ class SecureContext final : public BaseObject {
                                          unsigned char* name,
                                          unsigned char* iv,
                                          EVP_CIPHER_CTX* ectx,
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
                                          EVP_MAC_CTX* hctx,
-#else
+#elif NCRYPTO_USE_BORINGSSL || NCRYPTO_USE_LEGACY_OPENSSL
                                          HMAC_CTX* hctx,
+#else
+#error "Unsupported crypto backend"
 #endif
                                          int enc);
 
@@ -220,7 +224,7 @@ class SecureContext final : public BaseObject {
 #ifdef OPENSSL_IS_BORINGSSL
   // BoringSSL stores do not expose CRLs for enumeration.
   bssl::UniquePtr<STACK_OF(X509_CRL)> own_crls_;
-#elif NCRYPTO_USE_OPENSSL3_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
+#elif NCRYPTO_USE_OPENSSL_PROVIDER || NCRYPTO_USE_LEGACY_OPENSSL
   uint64_t cert_store_generation_ = 0;
   // Cache for GetStoreWithCRLs(). `crl_store_source_` holds a reference so
   // that its address cannot be reused while it is part of the cache key.

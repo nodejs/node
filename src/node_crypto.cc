@@ -63,23 +63,27 @@ namespace crypto {
   V(Verify)                                                                    \
   V(X509Certificate)
 
-#if OPENSSL_WITH_ARGON2
+#if defined(OSSL_KDF_PARAM_ARGON2_LANES)
 #define ARGON2_NAMESPACE_LIST(V) V(Argon2)
 #else
 #define ARGON2_NAMESPACE_LIST(V)
-#endif  // OPENSSL_WITH_ARGON2
-
-#if OPENSSL_WITH_KEM
-#define KEM_NAMESPACE_LIST(V) V(KEM)
-#else
-#define KEM_NAMESPACE_LIST(V)
 #endif
 
-#if OPENSSL_WITH_EVP_MAC
-#define KMAC_NAMESPACE_LIST(V) V(Kmac)
+#if NCRYPTO_USE_OPENSSL_PROVIDER || NCRYPTO_USE_BORINGSSL
+#define KEM_NAMESPACE_LIST(V) V(KEM)
+#elif NCRYPTO_USE_LEGACY_OPENSSL
+#define KEM_NAMESPACE_LIST(V)
 #else
+#error "Unsupported crypto backend"
+#endif
+
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+#define KMAC_NAMESPACE_LIST(V) V(Kmac)
+#elif NCRYPTO_USE_BORINGSSL || NCRYPTO_USE_LEGACY_OPENSSL
 #define KMAC_NAMESPACE_LIST(V)
-#endif  // OPENSSL_WITH_EVP_MAC
+#else
+#error "Unsupported crypto backend"
+#endif
 
 #define TURBOSHAKE_NAMESPACE_LIST(V) V(TurboShake)
 

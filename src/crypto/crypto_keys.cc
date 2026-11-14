@@ -654,7 +654,7 @@ static KeyObjectData ImportRawKey(Environment* env,
       throw_invalid();
       return {};
     }
-#if NCRYPTO_USE_LEGACY_KEY_TYPES
+#if NCRYPTO_USE_BORINGSSL || NCRYPTO_USE_LEGACY_OPENSSL
     eckey.release();
 #endif
     return KeyObjectData::CreateAsymmetric(target_type, std::move(pkey));
@@ -1317,10 +1317,12 @@ void KeyObjectHandle::Equals(const FunctionCallbackInfo<Value>& args) {
       ClearErrorOnReturn clear_error_on_return;
       EVP_PKEY* pkey = key.GetAsymmetricKey().get();
       EVP_PKEY* pkey2 = key2.GetAsymmetricKey().get();
-#if OPENSSL_VERSION_MAJOR >= 3
+#if NCRYPTO_USE_OPENSSL_PROVIDER || NCRYPTO_USE_BORINGSSL
       int ok = EVP_PKEY_eq(pkey, pkey2);
-#else
+#elif NCRYPTO_USE_LEGACY_OPENSSL
       int ok = EVP_PKEY_cmp(pkey, pkey2);
+#else
+#error "Unsupported crypto backend"
 #endif
       if (ok == -2) {
         Environment* env = Environment::GetCurrent(args);

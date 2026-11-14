@@ -1,6 +1,6 @@
 #include "crypto/crypto_kem.h"
 
-#if OPENSSL_WITH_KEM
+#if NCRYPTO_USE_OPENSSL_PROVIDER || NCRYPTO_USE_BORINGSSL
 
 #include "async_wrap-inl.h"
 #include "base_object-inl.h"

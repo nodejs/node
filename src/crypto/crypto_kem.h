@@ -10,7 +10,7 @@
 #include "memory_tracker.h"
 #include "node_external_reference.h"
 
-#if OPENSSL_WITH_KEM
+#if NCRYPTO_USE_OPENSSL_PROVIDER || NCRYPTO_USE_BORINGSSL
 
 namespace node {
 namespace crypto {
@@ -110,7 +110,7 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry);
 }  // namespace crypto
 }  // namespace node
 
-#else
+#elif NCRYPTO_USE_LEGACY_OPENSSL
 
 // Provide stub implementations when OpenSSL < 3.0
 namespace node {
@@ -126,6 +126,8 @@ inline void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
 }  // namespace crypto
 }  // namespace node
 
+#else
+#error "Unsupported crypto backend"
 #endif
 #endif  // defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
 #endif  // SRC_CRYPTO_CRYPTO_KEM_H_

@@ -40,6 +40,7 @@
 #include <openssl/ec.h>
 #include <openssl/rsa.h>
 #include <openssl/ssl.h>
+#include "ncrypto.h"
 #if !defined(RSA_PKCS1_PADDING)
 #define RSA_PKCS1_PADDING 1
 #endif
@@ -70,7 +71,7 @@
 #define RSA_PSS_SALTLEN_AUTO -2
 #endif
 
-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_MAJOR >= 3
+#if NCRYPTO_USE_OPENSSL_PROVIDER
 // OpenSSL hides these deprecated DH check constants under
 // OPENSSL_NO_DEPRECATED, but the numeric verifyError values remain public API.
 #if !defined(DH_CHECK_P_NOT_PRIME)
@@ -87,7 +88,7 @@
 #endif
 #endif
 #ifndef OPENSSL_NO_ENGINE
-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_MAJOR >= 3
+#if NCRYPTO_USE_OPENSSL_PROVIDER
 // Engine constants remain public API while engine implementation lives in the
 // dedicated compatibility target.
 #define ENGINE_METHOD_RSA (unsigned int)0x0001
@@ -101,8 +102,10 @@
 #define ENGINE_METHOD_EC (unsigned int)0x0800
 #define ENGINE_METHOD_ALL (unsigned int)0xFFFF
 #define ENGINE_METHOD_NONE (unsigned int)0x0000
-#else
+#elif NCRYPTO_USE_BORINGSSL || NCRYPTO_USE_LEGACY_OPENSSL
 #include <openssl/engine.h>
+#else
+#error "Unsupported crypto backend"
 #endif
 #endif  // !OPENSSL_NO_ENGINE
 #endif  // HAVE_OPENSSL
