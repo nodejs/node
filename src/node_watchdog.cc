@@ -311,7 +311,7 @@ std::string FormatResources(Environment* env, const char* whose) {
   // Running Workers keep the event loop alive through the Environment's own
   // task queue handle rather than through a HandleWrap.
   env->ForEachWorker([&](worker::Worker* worker) {
-    if (worker->is_internal() || !worker->has_ref() || worker->is_stopped()) {
+    if (!worker->has_ref() || worker->is_stopped()) {
       return;
     }
     std::string details = SPrintF("thread %d", worker->thread_id());
