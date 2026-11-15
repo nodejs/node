@@ -688,28 +688,8 @@ void Hash::New(const FunctionCallbackInfo<Value>& args) {
   }
 }
 
-bool Hash::HashInit(const EVP_MD* digest, Maybe<unsigned int> xof_md_len) {
-  mdctx_ = EVPMDCtxPointer::New();
-  if (!mdctx_.digestInit(digest)) [[unlikely]] {
-    mdctx_.reset();
-    return false;
-  }
-
+bool Hash::FinishHashInit(Maybe<unsigned int> xof_md_len) {
   md_len_ = mdctx_.getDigestSize();
-
-  // This is to handle OpenSSL 3.4's breaking change in SHAKE128/256
-  // default lengths
-  // TODO(@panva): remove this behaviour when DEP0198 is End-Of-Life
-  if (mdctx_.hasXofFlag() && !xof_md_len.IsJust() && md_len_ == 0) {
-    const char* name = OBJ_nid2sn(EVP_MD_type(digest));
-    if (name != nullptr) {
-      if (strcmp(name, "SHAKE128") == 0) {
-        md_len_ = 16;
-      } else if (strcmp(name, "SHAKE256") == 0) {
-        md_len_ = 32;
-      }
-    }
-  }
 
   if (xof_md_len.IsJust() && xof_md_len.FromJust() != md_len_) {
     // This is a little hack to cause createHash to fail when an incorrect
@@ -725,6 +705,32 @@ bool Hash::HashInit(const EVP_MD* digest, Maybe<unsigned int> xof_md_len) {
   return true;
 }
 
+bool Hash::HashInit(const EVP_MD* digest, Maybe<unsigned int> xof_md_len) {
+  mdctx_ = EVPMDCtxPointer::New();
+  if (!mdctx_.digestInit(digest)) [[unlikely]] {
+    mdctx_.reset();
+    return false;
+  }
+
+  if (!FinishHashInit(xof_md_len)) return false;
+
+  // This is to handle OpenSSL 3.4's breaking change in SHAKE128/256
+  // default lengths
+  // TODO(@panva): remove this behaviour when DEP0198 is End-Of-Life
+  if (mdctx_.hasXofFlag() && !xof_md_len.IsJust() && md_len_ == 0) {
+    const char* name = OBJ_nid2sn(EVP_MD_type(digest));
+    if (name != nullptr) {
+      if (strcmp(name, "SHAKE128") == 0) {
+        md_len_ = 16;
+      } else if (strcmp(name, "SHAKE256") == 0) {
+        md_len_ = 32;
+      }
+    }
+  }
+
+  return true;
+}
+
 bool Hash::HashInit(const EVP_MD* digest,
                     const CShakeOptions& options,
                     Maybe<unsigned int> xof_md_len) {
@@ -734,19 +740,7 @@ bool Hash::HashInit(const EVP_MD* digest,
     return false;
   }
 
-  md_len_ = mdctx_.getDigestSize();
-  if (xof_md_len.IsJust() && xof_md_len.FromJust() != md_len_) {
-    // This is a little hack to cause createHash to fail when an incorrect
-    // hashSize option was passed for a non-XOF hash function.
-    if (!mdctx_.hasXofFlag()) [[unlikely]] {
-      MarkInvalidXofLength();
-      mdctx_.reset();
-      return false;
-    }
-    md_len_ = xof_md_len.FromJust();
-  }
-
-  return true;
+  return FinishHashInit(xof_md_len);
 }
 
 bool Hash::HashUpdate(const char* data, size_t len) {
