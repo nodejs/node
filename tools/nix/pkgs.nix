@@ -15,9 +15,9 @@ nixpkgs
 
       # Using a pinned version of BoringSSL as we do not support the old version anymore.
       boringssl = nixpkgs.boringssl.overrideAttrs (old: {
-        version = "0.20261020.0";
+        version = "0.20261105.0";
         src = old.src.overrideAttrs {
-          hash = "sha256-PKIXmxdr8DtYuz54vxxrSNy3qNYakFoGByoTTAHCB08=";
+          hash = "sha256-/0V/4R4opWgHOA75IIEAXRFgzHu8QzmmuVrCj/WdJ/w=";
         };
         patches = [ ];
       });
