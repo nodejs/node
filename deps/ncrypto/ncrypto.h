@@ -1968,19 +1968,14 @@ class EVPMDCtxPointer final {
   // Returns the output size of the digest, or std::nullopt if it is not known.
   std::optional<size_t> getExpectedSize() const;
 
-  std::optional<EVP_PKEY_CTX*> signInit(const EVPKeyPointer& key,
-                                        const Digest& digest);
-  std::optional<EVP_PKEY_CTX*> verifyInit(const EVPKeyPointer& key,
-                                          const Digest& digest);
-
-  std::optional<EVP_PKEY_CTX*> signInitWithContext(
+  std::optional<EVP_PKEY_CTX*> signInit(
       const EVPKeyPointer& key,
       const Digest& digest,
-      const Buffer<const unsigned char>& context_string);
-  std::optional<EVP_PKEY_CTX*> verifyInitWithContext(
+      const Buffer<const unsigned char>* context_string = nullptr);
+  std::optional<EVP_PKEY_CTX*> verifyInit(
       const EVPKeyPointer& key,
       const Digest& digest,
-      const Buffer<const unsigned char>& context_string);
+      const Buffer<const unsigned char>* context_string = nullptr);
 
   DataPointer signOneShot(const Buffer<const unsigned char>& buf) const;
   DataPointer sign(const Buffer<const unsigned char>& buf) const;
