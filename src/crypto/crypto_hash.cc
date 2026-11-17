@@ -432,33 +432,26 @@ void OneShotDigestWithMD(Environment* env,
   enum encoding output_enc = ParseEncoding(isolate, args[4], args[5], HEX);
 
   const bool is_xof = (EVP_MD_flags(md) & EVP_MD_FLAG_XOF) != 0;
-  OPENSSL_SIZE_T output_length = EVP_MD_size(md);
+  size_t output_length = EVP_MD_size(md);
 
-  // This is to cause hash() to fail when an incorrect
-  // outputLength option was passed for a non-XOF hash function.
-  if (!is_xof && !args[6]->IsUndefined()) {
-    output_length = args[6].As<Uint32>()->Value();
-    if (output_length != EVP_MD_size(md)) {
-      Utf8Value method(isolate, args[0]);
-      std::string message =
-          "Output length " + std::to_string(output_length) + " is invalid for ";
-      message += method.ToString() + ", which does not support XOF";
-      return ThrowCryptoError(env, ERR_get_error(), message.c_str());
+  if (!args[6]->IsUndefined()) {
+    const auto length = args[6].As<Uint32>()->Value();
+    if (!is_xof && length != output_length) [[unlikely]] {
+      MarkInvalidXofLength();
+      return ThrowCryptoError(
+          env, ERR_get_error(), "Digest method not supported");
     }
-  } else if (is_xof) {
-    if (!args[6]->IsUndefined()) {
-      output_length = args[6].As<Uint32>()->Value();
-    } else if (output_length == 0) {
-      // This is to handle OpenSSL 3.4's breaking change in SHAKE128/256
-      // default lengths
-      // TODO(@panva): remove this behaviour when DEP0198 is End-Of-Life
-      const char* name = OBJ_nid2sn(EVP_MD_type(md));
-      if (name != nullptr) {
-        if (strcmp(name, "SHAKE128") == 0) {
-          output_length = 16;
-        } else if (strcmp(name, "SHAKE256") == 0) {
-          output_length = 32;
-        }
+    output_length = length;
+  } else if (is_xof && output_length == 0) {
+    // This is to handle OpenSSL 3.4's breaking change in SHAKE128/256
+    // default lengths
+    // TODO(@panva): remove this behaviour when DEP0198 is End-Of-Life
+    const char* name = OBJ_nid2sn(EVP_MD_type(md));
+    if (name != nullptr) {
+      if (strcmp(name, "SHAKE128") == 0) {
+        output_length = 16;
+      } else if (strcmp(name, "SHAKE256") == 0) {
+        output_length = 32;
       }
     }
   }
