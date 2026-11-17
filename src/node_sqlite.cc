@@ -630,7 +630,7 @@ class BackupJob : public ThreadPoolWork {
                      std::shared_ptr<SQLitePermissionVFS> permission_vfs,
                      int pages,
                      Local<Function> progressFunc)
-      : ThreadPoolWork(env, "node_sqlite3.BackupJob"),
+      : ThreadPoolWork(env, ThreadPoolWorkType::kSQLiteBackup),
         env_(env),
         source_(source),
         pages_(pages),
