@@ -65,10 +65,13 @@ async function testVersion(version) {
     assert.strictEqual(first.reused, false);
 
     const tagged = first.session;
-    const prefix = Buffer.from('\0nodejs:tls:session:1\0');
+    // Layout: prefix | flags (1 byte) | servername length (2 bytes) |
+    // servername | raw session.
+    const prefix = Buffer.from('\0nodejs:tls:session:2\0');
     assert.deepStrictEqual(tagged.subarray(0, prefix.length), prefix);
+    assert.strictEqual(tagged[prefix.length] & 1, 1);
     const raw = tagged.subarray(
-      prefix.length + 2 + tagged.readUInt16BE(prefix.length));
+      prefix.length + 3 + tagged.readUInt16BE(prefix.length + 1));
 
     const conversions = [
       (session) => session,
