@@ -14,7 +14,7 @@ const { SSL_OP_NO_TICKET } = require('crypto').constants;
 
 const clientSessionPrefix = Buffer.from('\0nodejs:tls:session:1\0');
 const serverSessionPrefix =
-  Buffer.from('\0nodejs:tls:server-session:1\0');
+  Buffer.from('\0nodejs:tls:server-session:2\0');
 
 function load(name) {
   return fixtures.readKey(name);
