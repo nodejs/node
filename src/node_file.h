@@ -311,6 +311,10 @@ class FileHandleReadWrap final : public ReqWrap<uv_fs_t> {
 
  private:
   FileHandle* file_handle_;
+  // Keeps the FileHandle alive while the read is in the thread pool. Without
+  // it the handle can be garbage collected mid-read, which frees this wrap
+  // (and the uv_fs_t libuv still references) through FileHandle::current_read_.
+  BaseObjectPtr<FileHandle> in_flight_handle_;
   uv_buf_t buffer_;
 
   friend class FileHandle;
