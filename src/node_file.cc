@@ -658,6 +658,7 @@ int FileHandle::ReadStart() {
   read_wrap->buffer_ = EmitAlloc(recommended_read);
 
   current_read_ = std::move(read_wrap);
+  current_read_->in_flight_handle_.reset(this);
   FS_ASYNC_TRACE_BEGIN0(UV_FS_READ, current_read_.get())
   current_read_->Dispatch(
       uv_fs_read,
@@ -667,8 +668,12 @@ int FileHandle::ReadStart() {
       read_offset_,
       uv_fs_callback_t{[](uv_fs_t* req) {
         FileHandle* handle;
+        // Keep the handle alive until this callback is done, even if nothing
+        // else references it anymore.
+        BaseObjectPtr<FileHandle> keep_alive;
         {
           FileHandleReadWrap* req_wrap = FileHandleReadWrap::from_req(req);
+          keep_alive = std::move(req_wrap->in_flight_handle_);
           FS_ASYNC_TRACE_END1(
               req->fs_type, req_wrap, "result", static_cast<int>(req->result))
           handle = req_wrap->file_handle_;
