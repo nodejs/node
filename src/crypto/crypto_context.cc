@@ -1314,6 +1314,7 @@ Local<FunctionTemplate> SecureContext::GetConstructorTemplate(
     SetProtoMethod(isolate, tmpl, "setKey", SetKey);
     SetProtoMethod(isolate, tmpl, "setCert", SetCert);
     SetProtoMethod(isolate, tmpl, "addCACert", AddCACert);
+    SetProtoMethod(isolate, tmpl, "useOwnCA", UseOwnCA);
     SetProtoMethod(
         isolate, tmpl, "setAllowPartialTrustChain", SetAllowPartialTrustChain);
     SetProtoMethod(isolate, tmpl, "addCRL", AddCRL);
@@ -1616,6 +1617,7 @@ void SecureContext::RegisterExternalReferences(
   registry->Register(SetKey);
   registry->Register(SetCert);
   registry->Register(AddCACert);
+  registry->Register(UseOwnCA);
   registry->Register(AddCRL);
   registry->Register(AddRootCerts);
   registry->Register(SetAllowPartialTrustChain);
@@ -1978,6 +1980,15 @@ void SecureContext::AddCACert(const FunctionCallbackInfo<Value>& args) {
 
   BIOPointer bio(LoadBIO(env, args[0]));
   sc->SetCACert(bio);
+}
+
+// Marks the context as having its own trust store even when no certificate
+// has been added to it (i.e. an explicit empty `ca` list), so that it does not
+// fall back to the trust store of the default context.
+void SecureContext::UseOwnCA(const FunctionCallbackInfo<Value>& args) {
+  SecureContext* sc;
+  ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+  sc->has_own_ca_ = true;
 }
 
 Maybe<void> SecureContext::SetCRL(Environment* env, const BIOPointer& bio) {
