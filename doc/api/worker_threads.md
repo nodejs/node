@@ -827,6 +827,11 @@ added: v24.5.0
   a promise—when that promise settles.
 * Returns: {Promise} Resolves once the lock has been released.
 
+A pending lock request keeps its environment alive, including the main thread.
+It stops doing so when the request is granted or canceled with `signal`. If a
+request waits for a lock held by the same environment and the holder cannot
+release it, the process can remain running indefinitely.
+
 ```mjs
 import { locks } from 'node:worker_threads';
 
