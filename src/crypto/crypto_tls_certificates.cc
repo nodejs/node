@@ -54,7 +54,8 @@ size_t AddCACertificates(Environment* env,
 bool AddCRL(Environment* env,
             SSL_CTX* ctx,
             const ncrypto::BIOPointer& bio,
-            X509_STORE** cache) {
+            X509_STORE** cache,
+            STACK_OF(X509_CRL) * crls) {
   if (!bio) return false;
 
   using CRLPointer = DeleteFnPtr<X509_CRL, X509_CRL_free>;
@@ -65,8 +66,13 @@ bool AddCRL(Environment* env,
   bool added = false;
   while (CRLPointer crl = CRLPointer(PEM_read_bio_X509_CRL(
              bio.get(), nullptr, NoPasswordCallback, nullptr))) {
+    X509_CRL* entry = crl.get();
+    if (crls != nullptr) {
+      if (!sk_X509_CRL_push(crls, entry)) return false;
+      crl.release();
+    }
     X509_STORE* cert_store = GetOrCreateOwnedCertStore(env, ctx, cache);
-    CHECK_EQ(1, X509_STORE_add_crl(cert_store, crl.get()));
+    CHECK_EQ(1, X509_STORE_add_crl(cert_store, entry));
     CHECK_EQ(
         1,
         X509_STORE_set_flags(
