@@ -286,6 +286,7 @@ class TLSWrap : public AsyncWrap,
   bool write_callback_scheduled_ = false;
   bool servername_pinned_ = false;
   bool resumption_disabled_ = false;
+  bool psk_callback_enabled_ = false;
 
   int cycle_depth_ = 0;
 
