@@ -84,6 +84,11 @@ static std::string extra_root_certs_file;  // NOLINT(runtime/string)
 static std::atomic<bool> has_cached_bundled_root_certs{false};
 static std::atomic<bool> has_cached_system_root_certs{false};
 static std::atomic<bool> has_cached_extra_root_certs{false};
+#ifndef OPENSSL_IS_BORINGSSL
+// Source of SecureContext::cert_store_generation_. Global so that the
+// generations of different contexts never collide.
+static std::atomic<uint64_t> next_cert_store_generation{0};
+#endif
 
 // Used for sets of X509.
 struct X509Less {
@@ -116,6 +121,16 @@ X509_STORE* GetOrCreateRootCertStore(Environment* env) {
   if (!root_certs->store) root_certs->store.reset(NewRootCertStore(env));
   return root_certs->store.get();
 }
+
+#ifndef OPENSSL_IS_BORINGSSL
+// Whether NewRootCertStore() makes the store look certificates up in the
+// default OpenSSL locations, as with --use-openssl-ca.
+static bool RootCertStoreUsesDefaultPaths(Environment* env) {
+  if (GetRootCertStore(env)->certs_from_users) return false;
+  Mutex::ScopedLock cli_lock(node::per_process::cli_options_mutex);
+  return per_process::cli_options->ssl_openssl_cert_store;
+}
+#endif
 
 // Takes a string or buffer and loads it into a BIO.
 // Caller responsible for BIO_free_all-ing the returned object.
@@ -1484,6 +1499,64 @@ SpkiCheck CheckSPKIs(const STACK_OF(X509) * certs,
   return SpkiCheck::kAllowed;
 }
 
+#ifdef OPENSSL_IS_BORINGSSL
+using CRLStack = bssl::UniquePtr<STACK_OF(X509_CRL)>;
+
+int VerifyCRLsIndex() {
+  static const int index = SSL_get_ex_new_index(
+      0,
+      nullptr,
+      nullptr,
+      nullptr,
+      // NOLINTNEXTLINE(runtime/int) -- CRYPTO_EX_free signature.
+      [](void*, void* data, CRYPTO_EX_DATA*, int, long, void*) {
+        sk_X509_CRL_pop_free(static_cast<STACK_OF(X509_CRL)*>(data),
+                             X509_CRL_free);
+      });
+  CHECK_NE(index, -1);
+  return index;
+}
+
+STACK_OF(X509_CRL) * GetVerifyCRLs(SSL* ssl) {
+  if (ssl == nullptr) return nullptr;
+  return static_cast<STACK_OF(X509_CRL)*>(
+      SSL_get_ex_data(ssl, VerifyCRLsIndex()));
+}
+
+CRLStack CollectVerifyCRLs(X509_STORE_CTX* ctx,
+                           const STACK_OF(X509_CRL) * overlay) {
+  CRLStack combined(sk_X509_CRL_new_null());
+  if (!combined) return {};
+
+  // BoringSSL prefers suitable CRLs configured directly on the verification
+  // context over CRLs from its store. Include store CRLs for these issuers so
+  // that all candidates for an issuer are considered together.
+  auto compare = [](const X509_NAME* a, const X509_NAME* b) {
+    return X509_NAME_cmp(a, b) < 0;
+  };
+  std::set<const X509_NAME*, decltype(compare)> issuers;
+  for (const X509_CRL* crl : overlay) {
+    const X509_NAME* issuer = X509_CRL_get_issuer(crl);
+    if (!issuers.insert(issuer).second) continue;
+    MarkPopErrorOnReturn mark_pop_error_on_return;
+    CRLStack existing(X509_STORE_CTX_get1_crls(ctx, issuer));
+    if (!existing) {
+      // A miss is normal when only the overlay has a CRL for this issuer.
+      if (ERR_GET_REASON(ERR_peek_last_error()) == ERR_R_MALLOC_FAILURE)
+        return {};
+      continue;
+    }
+    for (X509_CRL* entry : existing.get()) {
+      if (!bssl::PushToStack(combined.get(), bssl::UpRef(entry))) return {};
+    }
+  }
+  for (X509_CRL* crl : overlay) {
+    if (!bssl::PushToStack(combined.get(), bssl::UpRef(crl))) return {};
+  }
+  return combined;
+}
+#endif
+
 // Installed with SSL_CTX_set_cert_verify_callback on every SSL_CTX Node.js
 // creates. It wraps X509_verify_cert so that a chain through a blocked
 // public key is reported as X509_V_ERR_CERT_REVOKED even when the trust
@@ -1502,6 +1575,21 @@ SpkiCheck CheckSPKIs(const STACK_OF(X509) * certs,
 // This is the only cert-verify callback Node.js installs; keep any other
 // per-chain adjustments here, since a second registration would replace it.
 int CertVerifyCallback(X509_STORE_CTX* ctx, void*) {
+  SSL* ssl = static_cast<SSL*>(
+      X509_STORE_CTX_get_ex_data(ctx, SSL_get_ex_data_X509_STORE_CTX_idx()));
+#ifdef OPENSSL_IS_BORINGSSL
+  CRLStack crls;
+  if (const auto* overlay = GetVerifyCRLs(ssl)) {
+    crls = CollectVerifyCRLs(ctx, overlay);
+    if (!crls) {
+      X509_STORE_CTX_set_error(ctx, X509_V_ERR_OUT_OF_MEM);
+      return 0;
+    }
+    X509_STORE_CTX_set0_crls(ctx, crls.get());
+    X509_STORE_CTX_set_flags(ctx,
+                             X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL);
+  }
+#endif
 #if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(4, 1)
   X509_VERIFY_PARAM* param = X509_STORE_CTX_get0_param(ctx);
   const unsigned int flags = X509_VERIFY_PARAM_get_hostflags(param);
@@ -1530,6 +1618,9 @@ int CertVerifyCallback(X509_STORE_CTX* ctx, void*) {
 #endif
 
   int ok = X509_verify_cert(ctx) > 0 ? 1 : 0;
+#ifdef OPENSSL_IS_BORINGSSL
+  if (crls) X509_STORE_CTX_set0_crls(ctx, nullptr);
+#endif
   const bool verified = ok == 1 && X509_STORE_CTX_get_error(ctx) == X509_V_OK;
 
   // The depth is the offender's index in the built chain (0 = leaf), as
@@ -1570,8 +1661,6 @@ int CertVerifyCallback(X509_STORE_CTX* ctx, void*) {
 #endif
   // The per-certificate callback is the one carried by the SSL object; it is
   // what the library installs on the store context before calling this hook.
-  SSL* ssl = static_cast<SSL*>(
-      X509_STORE_CTX_get_ex_data(ctx, SSL_get_ex_data_X509_STORE_CTX_idx()));
   auto verify_cb = ssl != nullptr ? SSL_get_verify_callback(ssl) : nullptr;
   if (verify_cb == nullptr) return 0;
   return verify_cb(0, ctx) ? 1 : 0;
@@ -1680,6 +1769,16 @@ inline void SecureContext::Reset() {
   cert_.reset();
   issuer_.reset();
   has_own_ca_ = false;
+  has_own_crl_ = false;
+#ifdef OPENSSL_IS_BORINGSSL
+  own_crls_.reset();
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  cert_store_generation_ = ++next_cert_store_generation;
+  crl_store_.reset();
+  crl_store_source_.reset();
+#else
+#error "Unsupported crypto backend"
+#endif
 }
 
 SecureContext::~SecureContext() {
@@ -1787,6 +1886,9 @@ void SecureContext::Init(const FunctionCallbackInfo<Value>& args) {
   if (!sc->ctx_) {
     return ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_new");
   }
+#ifndef OPENSSL_IS_BORINGSSL
+  sc->cert_store_generation_ = ++next_cert_store_generation;
+#endif
 
   env->external_memory_accounter()->Increase(env->isolate(), kExternalSize);
   SSL_CTX_set_app_data(sc->ctx_.get(), sc);
@@ -1956,8 +2058,115 @@ void SecureContext::SetX509StoreFlag(unsigned long flags) {
 }
 
 X509_STORE* SecureContext::GetCertStoreOwnedByThisSecureContext() {
+#ifndef OPENSSL_IS_BORINGSSL
+  // Callers modify the returned store.
+  cert_store_generation_ = ++next_cert_store_generation;
+#endif
   return GetOrCreateOwnedCertStore(env(), ctx_.get(), &own_cert_store_cache_);
 }
+
+#ifdef OPENSSL_IS_BORINGSSL
+bool SecureContext::AddVerifyCRLs(SSL* ssl) const {
+  auto* previous = GetVerifyCRLs(ssl);
+  CRLStack crls(
+      previous != nullptr
+          ? sk_X509_CRL_deep_copy(previous, X509_CRL_dup_ref, X509_CRL_free)
+          : sk_X509_CRL_new_null());
+  if (!crls) return false;
+  for (X509_CRL* crl : own_crls_.get()) {
+    auto* entries = crls.get();
+    if (std::any_of(begin(entries), end(entries), [crl](X509_CRL* entry) {
+          return X509_CRL_match(crl, entry) == 0;
+        })) {
+      continue;
+    }
+    if (!bssl::PushToStack(crls.get(), bssl::UpRef(crl))) return false;
+  }
+  if (!SSL_set_ex_data(ssl, VerifyCRLsIndex(), crls.get())) return false;
+  crls.release();
+  sk_X509_CRL_pop_free(previous, X509_CRL_free);
+  return true;
+}
+
+void SecureContext::ClearVerifyCRLs(SSL* ssl) {
+  auto* previous = GetVerifyCRLs(ssl);
+  if (previous == nullptr) return;
+  CHECK_EQ(1, SSL_set_ex_data(ssl, VerifyCRLsIndex(), nullptr));
+  sk_X509_CRL_pop_free(previous, X509_CRL_free);
+}
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+namespace {
+// X509_STORE_get0_objects() is deprecated in favor of
+// X509_STORE_get1_objects(), which OpenSSL 3.3+ provides.
+
+// Adds the certificates and CRLs of `src`, or only its CRLs, to `dst`.
+bool CopyStoreObjects(X509_STORE* src, X509_STORE* dst, bool crls_only) {
+#if OPENSSL_VERSION_PREREQ(3, 3)
+  STACK_OF(X509_OBJECT)* objs = X509_STORE_get1_objects(src);
+  if (objs == nullptr) return false;
+#else
+  if (X509_STORE_lock(src) != 1) return false;
+  STACK_OF(X509_OBJECT)* objs = X509_STORE_get0_objects(src);
+#endif
+  bool ok = true;
+  for (OPENSSL_SIZE_T i = 0; ok && i < sk_X509_OBJECT_num(objs); i++) {
+    X509_OBJECT* obj = sk_X509_OBJECT_value(objs, i);
+    switch (X509_OBJECT_get_type(obj)) {
+      case X509_LU_X509:
+        if (!crls_only)
+          ok = X509_STORE_add_cert(dst, X509_OBJECT_get0_X509(obj)) == 1;
+        break;
+      case X509_LU_CRL:
+        ok = X509_STORE_add_crl(dst, X509_OBJECT_get0_X509_CRL(obj)) == 1;
+        break;
+      default:
+        break;
+    }
+  }
+#if OPENSSL_VERSION_PREREQ(3, 3)
+  sk_X509_OBJECT_pop_free(objs, X509_OBJECT_free);
+#else
+  X509_STORE_unlock(src);
+#endif
+  return ok;
+}
+}  // namespace
+
+X509_STORE* SecureContext::GetStoreWithCRLs(X509_STORE* source,
+                                            const SecureContext* trust) {
+  if (crl_store_ && crl_store_source_.get() == source &&
+      crl_store_source_generation_ == trust->cert_store_generation_ &&
+      crl_store_generation_ == cert_store_generation_) {
+    return crl_store_.get();
+  }
+
+  ncrypto::DeleteFnPtr<X509_STORE, X509_STORE_free> store(X509_STORE_new());
+  X509_STORE* own = SSL_CTX_get_cert_store(ctx_.get());
+  const unsigned long flags =  // NOLINT(runtime/int)
+      X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL;
+  if (!store || !CopyStoreObjects(source, store.get(), false) ||
+      !CopyStoreObjects(own, store.get(), true) ||
+      X509_STORE_set1_param(store.get(), X509_STORE_get0_param(source)) != 1 ||
+      X509_STORE_set_flags(store.get(), flags) != 1) {
+    return nullptr;
+  }
+  // Certificates that a store looks up on demand, such as the certificate
+  // directory used with --use-openssl-ca, are not copied above.
+  if (!trust->has_own_ca() && RootCertStoreUsesDefaultPaths(env()) &&
+      X509_STORE_set_default_paths(store.get()) != 1) {
+    return nullptr;
+  }
+
+  if (X509_STORE_up_ref(source) != 1) return nullptr;
+  crl_store_source_.reset(source);
+  crl_store_source_generation_ = trust->cert_store_generation_;
+  crl_store_generation_ = cert_store_generation_;
+  crl_store_ = std::move(store);
+  return crl_store_.get();
+}
+#else
+#error "Unsupported crypto backend"
+#endif
 
 void SecureContext::SetAllowPartialTrustChain(
     const FunctionCallbackInfo<Value>& args) {
@@ -1968,6 +2177,9 @@ void SecureContext::SetAllowPartialTrustChain(
 
 void SecureContext::SetCACert(const BIOPointer& bio) {
   ClearErrorOnReturn clear_error_on_return;
+#ifndef OPENSSL_IS_BORINGSSL
+  cert_store_generation_ = ++next_cert_store_generation;
+#endif
   AddCACertificates(env(), ctx_.get(), bio, &own_cert_store_cache_);
   has_own_ca_ = true;
 }
@@ -1998,11 +2210,25 @@ Maybe<void> SecureContext::SetCRL(Environment* env, const BIOPointer& bio) {
   // TODO(tniessen): this should be checked by the caller and not treated as ok
   if (!bio) return JustVoid();
 
-  if (!crypto::AddCRL(env, ctx_.get(), bio, &own_cert_store_cache_)) {
+  STACK_OF(X509_CRL)* crls = nullptr;
+#ifdef OPENSSL_IS_BORINGSSL
+  if (!own_crls_) own_crls_.reset(sk_X509_CRL_new_null());
+  if (!own_crls_) {
+    ThrowCryptoError(env, ERR_get_error(), "Failed to allocate CRL stack");
+    return Nothing<void>();
+  }
+  crls = own_crls_.get();
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  cert_store_generation_ = ++next_cert_store_generation;
+#else
+#error "Unsupported crypto backend"
+#endif
+  if (!crypto::AddCRL(env, ctx_.get(), bio, &own_cert_store_cache_, crls)) {
     THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to parse CRL");
     return Nothing<void>();
   }
 
+  has_own_crl_ = true;
   return JustVoid();
 }
 
@@ -2020,6 +2246,15 @@ void SecureContext::AddCRL(const FunctionCallbackInfo<Value>& args) {
 
 void SecureContext::SetRootCerts() {
   ClearErrorOnReturn clear_error_on_return;
+#ifdef OPENSSL_IS_BORINGSSL
+  has_own_crl_ = false;
+  own_crls_.reset();
+  own_cert_store_cache_ = nullptr;
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  cert_store_generation_ = ++next_cert_store_generation;
+#else
+#error "Unsupported crypto backend"
+#endif
   UseDefaultRootCertStore(env(), ctx_.get());
 }
 

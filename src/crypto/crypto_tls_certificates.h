@@ -31,11 +31,13 @@ size_t AddCACertificates(Environment* env,
                          X509_STORE** cache = nullptr);
 
 // Add every PEM CRL in |bio| to the context's certificate store and enable CRL
-// checking. Returns false unless every CRL in the bundle was read.
+// checking. If provided, |crls| also takes ownership of each parsed CRL.
+// Returns false unless every CRL in the bundle was read.
 bool AddCRL(Environment* env,
             SSL_CTX* ctx,
             const ncrypto::BIOPointer& bio,
-            X509_STORE** cache = nullptr);
+            X509_STORE** cache = nullptr,
+            STACK_OF(X509_CRL) * crls = nullptr);
 
 enum class PrivateKeyResult {
   kSuccess,
