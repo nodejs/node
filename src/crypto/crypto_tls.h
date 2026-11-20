@@ -347,6 +347,8 @@ class TLSWrap : public AsyncWrap,
     bool session_callbacks : 1;
     bool awaiting_new_session : 1;
     bool resumption_disabled : 1;
+    // The connection authenticates its peer with a TLS-PSK callback.
+    bool psk_callback_enabled : 1;
     // 'onclienthello' has been emitted for this connection.
     bool hello_emitted : 1;
     // JS has answered it by calling clientHelloDone().
