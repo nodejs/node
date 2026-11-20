@@ -1636,10 +1636,12 @@ bool TLSWrap::PinServerName(std::string_view servername) {
 }
 
 bool TLSWrap::BindSessionsToServerName(std::string_view servername) {
-  // If we have no session id context and we need to verify peers, we reject
-  // all resumption since we can't do so securely.
+  // If we have no session id context and we need to authenticate peers (with
+  // client certificates or a PSK callback), we reject all resumption since we
+  // can't do so securely.
   if (sc_->session_id_context().empty()) {
-    if (SSL_get_verify_mode(ssl_.get()) & SSL_VERIFY_PEER) {
+    if ((SSL_get_verify_mode(ssl_.get()) & SSL_VERIFY_PEER) ||
+        flags_.psk_callback_enabled) {
       SSL_set_options(ssl_.get(), SSL_OP_NO_TICKET);
       flags_.resumption_disabled = true;
     }
@@ -1699,6 +1701,7 @@ void TLSWrap::EnablePskCallback(const FunctionCallbackInfo<Value>& args) {
   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
   CHECK_NOT_NULL(wrap->ssl_);
 
+  wrap->flags_.psk_callback_enabled = true;
   SSL_set_psk_server_callback(wrap->ssl_.get(), PskServerCallback);
   SSL_set_psk_client_callback(wrap->ssl_.get(), PskClientCallback);
 }
