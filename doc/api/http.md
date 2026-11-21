@@ -4488,7 +4488,9 @@ and the `cause`, if one was provided.
 ## `http.isValidHeaderName(name)`
 
 <!-- YAML
-added: v26.11.0
+added:
+ - v26.11.0
+ - v24.23.0
 -->
 
 * `name` {any}
@@ -4525,7 +4527,9 @@ console.log(isValidHeaderName(42)); // false
 ## `http.isValidHeaderValue(value[, options])`
 
 <!-- YAML
-added: v26.11.0
+added:
+ - v26.11.0
+ - v24.23.0
 -->
 
 * `value` {any}

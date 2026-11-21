@@ -1905,7 +1905,9 @@ equality.
 ## `util.isPartialDeepStrictEqual(val1, val2)`
 
 <!-- YAML
-added: v26.11.0
+added:
+ - v26.11.0
+ - v24.23.0
 -->
 
 * `val1` {any}

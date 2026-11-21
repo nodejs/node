@@ -835,12 +835,16 @@ added:
  - v23.10.0
  - v22.16.0
 changes:
-  - version: v26.12.0
+  - version:
+     - v26.12.0
+     - v24.23.0
     pr-url: https://github.com/nodejs/node/pull/66431
     description: This flag was renamed from `--experimental-config-file` to
                  `--config-file` and is now stable. `--experimental-config-file`
                  and `--experimental-default-config-file` are kept as aliases.
-  - version: v26.7.0
+  - version:
+     - v26.7.0
+     - v24.23.0
     pr-url: https://github.com/nodejs/node/pull/64516
     description: Marked as release candidate.
 -->
@@ -3314,7 +3318,9 @@ files must meet **both** criteria to be included in the coverage report.
 ### `--test-coverage-include-all`
 
 <!-- YAML
-added: v26.7.0
+added:
+ - v26.7.0
+ - v24.23.0
 -->
 
 > Stability: 1 - Experimental
