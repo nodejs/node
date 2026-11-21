@@ -3099,7 +3099,9 @@ or `ERR_CRYPTO_OPERATION_FAILED` if the comparison cannot be completed.
 ### `x509.extensions`
 
 <!-- YAML
-added: v27.0.0-alpha.0.1.0
+added:
+ - v27.0.0-alpha.0.1.0
+ - v26.14.0
 -->
 
 * Type: {Object\[]}
@@ -3240,7 +3242,9 @@ available.
 ### `x509.issuerName`
 
 <!-- YAML
-added: v27.0.0-alpha.0.1.0
+added:
+ - v27.0.0-alpha.0.1.0
+ - v26.14.0
 -->
 
 * Type: {Object}
@@ -3373,7 +3377,9 @@ to handle both possible entry formats.
 ### `x509.subjectName`
 
 <!-- YAML
-added: v27.0.0-alpha.0.1.0
+added:
+ - v27.0.0-alpha.0.1.0
+ - v26.14.0
 -->
 
 * Type: {Object}
@@ -3418,7 +3424,9 @@ subject name cannot be inspected.
 ### `x509.tbs`
 
 <!-- YAML
-added: v27.0.0-alpha.0.1.0
+added:
+ - v27.0.0-alpha.0.1.0
+ - v26.14.0
 -->
 
 * Type: {Buffer}
@@ -3535,7 +3543,9 @@ Throws if the time cannot be converted.
 ### `x509.signature`
 
 <!-- YAML
-added: v27.0.0-alpha.0.1.0
+added:
+ - v27.0.0-alpha.0.1.0
+ - v26.14.0
 -->
 
 * Type: {Object}
@@ -3601,7 +3611,9 @@ Throws if the OID cannot be formatted.
 ### `x509.version`
 
 <!-- YAML
-added: v27.0.0-alpha.0.1.0
+added:
+ - v27.0.0-alpha.0.1.0
+ - v26.14.0
 -->
 
 * Type: {number}

@@ -2320,7 +2320,9 @@ if the child process could not be successfully spawned.
 ### `subprocess.timedOut`
 
 <!-- YAML
-added: v27.0.0-alpha.0.1.0
+added:
+ - v27.0.0-alpha.0.1.0
+ - v26.14.0
 -->
 
 * Type: {boolean} Set to `true` when the child process is killed because the

@@ -1703,7 +1703,9 @@ decrease overall server throughput.
 ### `tlsSocket.socket`
 
 <!-- YAML
-added: v27.0.0-alpha.0.0.0
+added:
+ - v27.0.0-alpha.0.0.0
+ - v26.14.0
 -->
 
 * Type: {net.Socket|stream.Duplex|null}
