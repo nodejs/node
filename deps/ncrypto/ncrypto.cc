@@ -4380,9 +4380,13 @@ EVPKeyPointer::ParseKeyResult TryParsePublicKeyInner(const BIOPointer& bp,
   // This skips surrounding data and decodes PEM to DER.
   {
     MarkPopErrorOnReturn mark_pop_error_on_return;
-    if (PEM_bytes_read_bio(
-            &der_data, &der_len, nullptr, name, bp.get(), nullptr, nullptr) !=
-        1)
+    if (PEM_bytes_read_bio(&der_data,
+                           &der_len,
+                           nullptr,
+                           name,
+                           bp.get(),
+                           PasswordCallback,
+                           nullptr) != 1)
       return EVPKeyPointer::ParseKeyResult(
           EVPKeyPointer::PKParseError::NOT_RECOGNIZED);
   }
