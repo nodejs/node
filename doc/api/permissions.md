@@ -290,6 +290,17 @@ both to the top-level `node:fs` functions and to the equivalent
 In [audit mode](#audit-mode), these operations are not disabled and run normally. No
 diagnostics channel message is published for them.
 
+Creating symbolic links with `fs.symlink()`, `fs.symlinkSync()`, or
+`fsPromises.symlink()` fails with `ERR_ACCESS_DENIED` unless both
+`--allow-fs-read=*` and `--allow-fs-write=*` are granted, because a symbolic
+link can point outside the granted paths. Granting a specific directory to both
+flags is not enough. `fs.symlinkSync()` throws the error, `fs.symlink()` passes
+it to its callback, and `fsPromises.symlink()` rejects with it.
+
+In [audit mode](#audit-mode), this restriction does not apply and symbolic links
+can be created. Accesses outside the granted paths are reported through the
+diagnostics channel instead.
+
 #### Environment variable permissions
 
 When the Permission Model is enforced, the process only has access to the
