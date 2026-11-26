@@ -839,6 +839,7 @@ class Http2Session : public AsyncWrap,
   bool AddPing(const uint8_t* data, v8::Local<v8::Function> callback);
   bool HasPendingData() const;
   bool HasStreamsAbandonedByNghttp2() const;
+  bool IsFlushingBeforeClose() const;
 
   BaseObjectPtr<Http2Settings> PopSettings();
   bool AddSettings(v8::Local<v8::Function> callback);
@@ -1119,7 +1120,10 @@ class Http2Session : public AsyncWrap,
 
   // Flag to indicate that JavaScript has initiated a graceful closure
   bool graceful_close_initiated_ = false;
-  bool goaway_initiated_ = false;
+  // Number of GOAWAY frames queued by Goaway() that have not been sent yet.
+  // Any other GOAWAY sent while the session is not closing was queued by
+  // nghttp2 itself when it terminated the session.
+  size_t pending_goaway_count_ = 0;
   bool internal_goaway_sent_ = false;
 };
 

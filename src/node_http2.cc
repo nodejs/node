@@ -1371,17 +1371,21 @@ int Http2Session::OnFrameSent(nghttp2_session* handle,
   // error like oversized frames, padding errors, or HPACK compression
   // failures), it calls nghttp2_session_terminate_session() directly which
   // queues a GOAWAY but does not invoke any application-level callback.
-  // Detect that case here: a GOAWAY was sent but we never initiated it
-  // (no Close(), no session.close(), no session.goaway()).
+  // Detect that case here: a GOAWAY was sent that was not queued by
+  // Goaway() and the session is not being closed by Close(). This also
+  // covers a termination that happens after session.goaway(),
+  // session.close() or a GOAWAY received from the peer.
   //
   // We set a flag here, and then throw the error at the end of
   // SendPendingData, to wait until the GOAWAY is written before the session
   // is torn down.
-  if (frame->hd.type == NGHTTP2_GOAWAY && !session->is_closing() &&
-      !session->is_destroyed() && !session->IsGracefulCloseInitiated() &&
-      !session->goaway_initiated_) {
-    Debug(session, "nghttp2 session terminated internally");
-    session->internal_goaway_sent_ = true;
+  if (frame->hd.type == NGHTTP2_GOAWAY) {
+    if (session->pending_goaway_count_ > 0) {
+      session->pending_goaway_count_--;
+    } else if (!session->is_closing() && !session->is_destroyed()) {
+      Debug(session, "nghttp2 session terminated internally");
+      session->internal_goaway_sent_ = true;
+    }
   }
 
   return 0;
@@ -1916,12 +1920,7 @@ void Http2Session::OnStreamAfterWrite(WriteWrap* w, int status) {
     return;
   }
 
-  if (is_reading_stopped() &&
-      !is_write_in_progress() &&
-      nghttp2_session_want_read(session_.get())) {
-    set_reading_stopped(false);
-    stream_->ReadStart();
-  }
+  MaybeStartReading();
 
   if (is_destroyed()) {
     HandleScope scope(env()->isolate());
@@ -1974,30 +1973,48 @@ void Http2Session::MaybeScheduleWrite() {
   }
 }
 
+// During a graceful close, once nghttp2 no longer wants to read, the session
+// only has to flush the frames it still has queued, such as its own GOAWAY.
+// Reading is paused until they are written, so that the peer closing the
+// connection does not tear the session down before that.
+bool Http2Session::IsFlushingBeforeClose() const {
+  return IsGracefulCloseInitiated() &&
+         nghttp2_session_want_read(session_.get()) == 0 &&
+         (nghttp2_session_want_write(session_.get()) != 0 ||
+          is_write_in_progress());
+}
+
 void Http2Session::MaybeStopReading() {
+  // The i/o stream may be gone already, for example if the socket was
+  // closed and garbage collected while streams were still held.
+  if (stream_ == nullptr) return;
   // If the session is already closing we don't want to stop reading as we want
   // to detect when the other peer is actually closed.
   if (is_reading_stopped() || is_closing()) return;
-  int want_read = nghttp2_session_want_read(session_.get());
-  Debug(this, "wants read? %d", want_read);
-  // Stop reading if nghttp2 does not want more data, a write is in progress,
-  // or the session is already holding more inbound DATA than its memory budget
-  // allows. The last condition bounds the amount of memory a peer can make the
-  // session retain by sending many small DATA frames on undrained streams.
-  if (want_read == 0 || inbound_queued_data_memory_ >= max_session_memory_) {
+  // Stop reading if the session is still flushing before a graceful close, or
+  // is already holding more inbound DATA than its memory budget allows. The
+  // last condition bounds the amount of memory a peer can make the session
+  // retain by sending many small DATA frames on undrained streams.
+  //
+  // Reading is not stopped otherwise when nghttp2 no longer wants to read, for
+  // example after a GOAWAY was sent and no stream is active: nghttp2 discards
+  // what the peer sends, but the session still has to notice that the peer
+  // closed the connection, even if the application still holds streams.
+  if (IsFlushingBeforeClose() ||
+      inbound_queued_data_memory_ >= max_session_memory_) {
     set_reading_stopped();
     stream_->ReadStop();
   }
 }
 
 void Http2Session::MaybeStartReading() {
-  // Restart reading once the session can make progress: nghttp2 wants more
-  // data, no write is in flight, and the inbound DATA queued while streams
-  // were paused no longer exceeds the session memory budget.
+  if (stream_ == nullptr) return;
+  // Restart reading once the session can make progress: it is not flushing
+  // before a graceful close, no write is in flight, and the inbound DATA
+  // queued while streams were paused no longer exceeds the session memory
+  // budget.
   if (!is_reading_stopped() || is_closing() || is_destroyed()) return;
-  int want_read = nghttp2_session_want_read(session_.get());
-  Debug(this, "want read? %d", want_read);
-  if (want_read != 0 && !is_write_in_progress() &&
+  if (!IsFlushingBeforeClose() && !is_write_in_progress() &&
       inbound_queued_data_memory_ < max_session_memory_) {
     set_reading_stopped(false);
     stream_->ReadStart();
@@ -3262,14 +3279,20 @@ void Http2Session::Goaway(uint32_t code,
   if (is_destroyed())
     return;
 
-  goaway_initiated_ = true;
   Http2Scope h2scope(this);
   // the last proc stream id is the most recently created Http2Stream.
   if (lastStreamID <= 0)
     lastStreamID = nghttp2_session_get_last_proc_stream_id(session_.get());
   Debug(this, "submitting goaway");
-  nghttp2_submit_goaway(session_.get(), NGHTTP2_FLAG_NONE,
-                        lastStreamID, code, data, len);
+  // nghttp2 silently drops the frame if it is already terminating the
+  // session, so only count it if it was actually queued.
+  size_t queued = nghttp2_session_get_outbound_queue_size(session_.get());
+  if (nghttp2_submit_goaway(
+          session_.get(), NGHTTP2_FLAG_NONE, lastStreamID, code, data, len) ==
+          0 &&
+      nghttp2_session_get_outbound_queue_size(session_.get()) > queued) {
+    pending_goaway_count_++;
+  }
 }
 
 // Submits a GOAWAY frame to signal that the Http2Session is in the process
@@ -3957,7 +3980,9 @@ void Http2Session::SetGracefulClose(const FunctionCallbackInfo<Value>& args) {
 void Http2Session::MaybeNotifyGracefulCloseComplete() {
   nghttp2_session* session = session_.get();
 
-  if (!IsGracefulCloseInitiated()) {
+  // If nghttp2 terminated the session on its own, the error is reported at
+  // the end of SendPendingData instead of completing the graceful close.
+  if (!IsGracefulCloseInitiated() || internal_goaway_sent_) {
     return;
   }
 
