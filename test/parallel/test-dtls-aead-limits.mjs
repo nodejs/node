@@ -411,6 +411,57 @@ try {
     await done();
   }
 
+  // ccm8IntegrityLimit raises that limit, on a server (listen()) and on a
+  // client (connect()). 200 forged copies of one message, more than the
+  // default allows, reach each in turn and end nothing.
+  for (const side of ['server', 'client']) {
+    setAeadLimitsForTesting(0, 0);
+    const psk = Buffer.alloc(32, 7);
+    const ciphers = 'PSK-AES128-CCM8:@SECLEVEL=0';
+    const ccm8IntegrityLimit = 1000;
+    let forging = false;
+    const forgeAll = (msg) => {
+      if (!forging || msg.length <= PAYLOAD) return [msg];
+      forging = false;
+      return [...Array(200).fill(forge(msg)), msg];
+    };
+    const { client, server, clientInbox, serverInbox, errors, done } =
+      await pair(V12, {
+        [side === 'server' ? 'toServer' : 'toClient']: forgeAll,
+        server: {
+          psk: { device: psk }, ciphers,
+          ...(side === 'server' && { ccm8IntegrityLimit }),
+        },
+        client: {
+          psk: { identity: 'device', key: psk }, ciphers,
+          ...(side === 'client' && { ccm8IntegrityLimit }),
+        },
+      });
+    assert.strictEqual(server.cipher.name, 'PSK-AES128-CCM8');
+    const [from, to, toInbox] = side === 'server' ?
+      [client, server, serverInbox] : [server, client, clientInbox];
+    forging = true;
+    await pingSend(from, toInbox, 2);
+    assert.strictEqual(forging, false);
+    assert.deepStrictEqual(errors, { client: [], server: [] });
+    assert(to.stats.recordsRejected >= 200n);
+    await done();
+  }
+
+  // The option's bounds: no lower than the default, no higher than AES-CCM's
+  // own limit, 2^23.5.
+  for (const ccm8IntegrityLimit of [127, 11863284, 1.5, 0, -1]) {
+    assert.throws(() => listen(() => {}, {
+      cert, key, host: HOST, port: 0, ccm8IntegrityLimit,
+    }), { code: 'ERR_OUT_OF_RANGE' });
+    assert.throws(() => connect(HOST, 1, {
+      rejectUnauthorized: false, ccm8IntegrityLimit,
+    }), { code: 'ERR_OUT_OF_RANGE' });
+  }
+  assert.throws(() => connect(HOST, 1, {
+    rejectUnauthorized: false, ccm8IntegrityLimit: '1000',
+  }), { code: 'ERR_INVALID_ARG_TYPE' });
+
   // A DTLS 1.3 client updates the keys, requesting the server's, once half
   // the integrity limit's records have been rejected under the server's
   // keys, and the count starts again under the new ones. Twelve forgeries in
