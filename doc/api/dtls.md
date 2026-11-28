@@ -827,6 +827,28 @@ past 16384 bytes, and a Node.js session that receives one fails: its
 [`session.onerror`][] is called with an error whose message includes
 `record layer failure`, and the peer receives the `record_overflow` alert.
 
+### Connection IDs
+
+OpenSSL 4.1 does not support connection IDs ([RFC 9146][] for DTLS 1.2,
+[RFC 9147][] section 9 for DTLS 1.3), and neither does `node:dtls`. A
+Node.js client never offers them, and a Node.js server ignores the offer
+from a client that does, so the session goes ahead without them.
+
+Without connection IDs a session is bound to the address and port of its
+peer: an endpoint finds the session a datagram belongs to by the address it
+came from. If the peer's address changes during a session, for example when
+a NAT rebinds an idle flow to a new port or a client moves to another
+network, its datagrams no longer reach the session and what the session
+sends goes to the old address. Neither side is told, so an application sees
+only silence from the peer. A server drops the datagrams from the new
+address, counting them in [`endpointStats.serverRejectedCount`][], and the
+old session remains, counting against `maxSessions`, until it is closed or
+destroyed.
+
+The client has to connect again; [Session resumption][] makes that cheaper.
+Traffic at intervals shorter than the NAT's binding timeout keeps the
+binding, and so the address, from changing while a session is idle.
+
 ## Class: `DTLSSecureContext`
 
 <!-- YAML
@@ -1492,6 +1514,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [RFC 7301]: https://www.rfc-editor.org/rfc/rfc7301
 [RFC 8446]: https://www.rfc-editor.org/rfc/rfc8446
 [RFC 8996]: https://www.rfc-editor.org/rfc/rfc8996
+[RFC 9146]: https://www.rfc-editor.org/rfc/rfc9146
 [RFC 9147]: https://www.rfc-editor.org/rfc/rfc9147
 [Server Name Indication]: #server-name-indication
 [Session resumption]: #session-resumption
@@ -1503,6 +1526,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [`dtls.listen()`]: #dtlslistencallback-options
 [`endpoint.onerror`]: #endpointonerror
 [`endpointStats.serverRefusedCount`]: #endpointstatsserverrefusedcount
+[`endpointStats.serverRejectedCount`]: #endpointstatsserverrejectedcount
 [`handshakeTimeout`]: #handshake-timeout
 [`session.authorizationError`]: #sessionauthorizationerror
 [`session.authorized`]: #sessionauthorized
