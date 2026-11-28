@@ -459,12 +459,86 @@ void DTLSSession::Receive(const uint8_t* data, size_t len) {
 
   MarkPopErrorOnReturn mark_pop_error_on_return;
 
+  std::vector<uint8_t> kept;
+  if (DropPeerKeyUpdates(data, len, &kept)) {
+    // Nothing else in it.
+    if (kept.empty()) return;
+    data = kept.data();
+    len = kept.size();
+  }
+
   // Write the encrypted datagram into enc_in_ BIO.
   int written = BIO_write(enc_in_, data, len);
   if (written <= 0) return;
 
   // Run the state machine.
   Cycle();
+}
+
+bool DTLSSession::DropPeerKeyUpdates(const uint8_t* data,
+                                     size_t len,
+                                     std::vector<uint8_t>* kept) {
+  // A server that has sent a KeyUpdate accepts nothing but the ACK of it, and
+  // ends the session with unexpected_message if a KeyUpdate from the client
+  // arrives first (the TLS_ST_SW_KEY_UPDATE case of
+  // ossl_statem_server13_read_transition()). A Node.js server only sends one
+  // to answer a client's update_requested, and a Node.js client never sends
+  // another before the server has acknowledged that it has its answer (see
+  // UpdateKey()). A client of another implementation may: RFC 9147 section
+  // 8 only has it wait for the acknowledgement of its own previous
+  // KeyUpdate, which the server sends ahead of its answer, so a new
+  // KeyUpdate can overtake the client's ACK of the answer, or follow an ACK
+  // that is lost.
+  //
+  // Nothing outside a record tells a KeyUpdate from the ACK the server is
+  // waiting for: both are protected with the client's current keys. So the
+  // server opens the client's records itself, with the secret OpenSSL gave
+  // the key log, and leaves out any KeyUpdate before OpenSSL sees it. The
+  // client retransmits a KeyUpdate until it is acknowledged, so it comes
+  // again once the server can take it. The ACK, application data and
+  // anything that does not open go through as they came.
+  if (!is_server_ || !handshake_complete_ || !peer_records_.has_secret() ||
+      SSL_version(ssl_.get()) != DTLS1_3_VERSION ||
+      SSL_get_state(ssl_.get()) != TLS_ST_SW_KEY_UPDATE) {
+    return false;
+  }
+
+  const SSL_CIPHER* suite = SSL_get_current_cipher(ssl_.get());
+  const uint8_t epoch_bits = peer_records_.epoch() & 0x03;
+  std::vector<DTLSRecordSpan> spans = SplitDTLSRecords(data, len);
+  std::vector<uint8_t> plaintext;
+  bool dropped = false;
+  kept->clear();
+  for (const DTLSRecordSpan& span : spans) {
+    const uint8_t* record = data + span.offset;
+    int content_type = 0;
+    if (span.header_len != 0 && (record[0] & 0x03) == epoch_bits &&
+        peer_records_.Open(suite,
+                           record,
+                           span.header_len,
+                           span.length,
+                           records_seen_,
+                           &content_type,
+                           &plaintext) &&
+        content_type == SSL3_RT_HANDSHAKE) {
+      // The handshake messages in the record, each behind a 12-byte header
+      // whose bytes 9 to 11 are its fragment length.
+      bool key_update = false;
+      for (size_t off = 0; off + DTLS1_HM_HEADER_LENGTH <= plaintext.size();) {
+        if (plaintext[off] == SSL3_MT_KEY_UPDATE) key_update = true;
+        off += DTLS1_HM_HEADER_LENGTH + ((plaintext[off + 9] << 16) |
+                                         (plaintext[off + 10] << 8) |
+                                         plaintext[off + 11]);
+      }
+      OPENSSL_cleanse(plaintext.data(), plaintext.size());
+      if (key_update) {
+        dropped = true;
+        continue;
+      }
+    }
+    kept->insert(kept->end(), record, record + span.length);
+  }
+  return dropped;
 }
 
 void DTLSSession::Start() {
@@ -1636,6 +1710,7 @@ void DTLSSession::Destroy() {
   state_->handshaking = 0;
 
   retransmit_timer_.Close();
+  peer_records_.Clear();
 
   // A parked exception is a strong reference to a JS Error, whose stack
   // normally reaches back to this session. Nothing will emit it now.
@@ -1659,6 +1734,11 @@ void DTLSSession::Destroy() {
 void DTLSSession::SSLKeylogCallback(const SSL* ssl, const char* line) {
   DTLSSession* session = static_cast<DTLSSession*>(SSL_get_app_data(ssl));
   if (session == nullptr || session->destroyed_) return;
+
+  // A server keeps the client's application traffic secret for
+  // DropPeerKeyUpdates(). OpenSSL logs it as it starts reading with it:
+  // epoch 3 for the first, one more for each KeyUpdate from the client.
+  if (session->is_server_) session->NotePeerTrafficSecret(line);
 
   // Not announced yet, so there is no wrapper to ask whether anything is
   // listening. Held in C++ until there is; see FlushEarlyKeylog().
@@ -1694,6 +1774,49 @@ void DTLSSession::SSLKeylogCallback(const SSL* ssl, const char* line) {
     try_catch.Reset();
     session->SetPendingError(exception);
   }
+}
+
+void DTLSSession::NotePeerTrafficSecret(const char* line) {
+  // "<label> <client random> <secret>", both in hex (NSS key log format).
+  constexpr std::string_view kFirst = "CLIENT_TRAFFIC_SECRET_0 ";
+  constexpr std::string_view kNext = "CLIENT_TRAFFIC_SECRET_N ";
+  std::string_view view(line);
+  uint64_t epoch;
+  if (view.starts_with(kFirst)) {
+    epoch = 3;
+  } else if (view.starts_with(kNext) && peer_records_.has_secret()) {
+    epoch = peer_records_.epoch() + 1;
+  } else {
+    return;
+  }
+  size_t space = view.rfind(' ');
+  if (space == std::string_view::npos) return;
+  std::string_view hex = view.substr(space + 1);
+
+  auto nibble = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
+  uint8_t secret[EVP_MAX_MD_SIZE];
+  size_t len = hex.size() / 2;
+  if (hex.size() % 2 != 0 || len == 0 || len > sizeof(secret)) {
+    peer_records_.Clear();
+    return;
+  }
+  for (size_t i = 0; i < len; i++) {
+    int hi = nibble(hex[2 * i]);
+    int lo = nibble(hex[2 * i + 1]);
+    if (hi < 0 || lo < 0) {
+      OPENSSL_cleanse(secret, sizeof(secret));
+      peer_records_.Clear();
+      return;
+    }
+    secret[i] = static_cast<uint8_t>((hi << 4) | lo);
+  }
+  peer_records_.SetSecret(epoch, secret, len);
+  OPENSSL_cleanse(secret, sizeof(secret));
 }
 
 void DTLSSession::SSLMsgCallback(int write_p,

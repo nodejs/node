@@ -18,6 +18,7 @@
 #include <openssl/ssl.h>
 
 #include "dtls.h"
+#include "dtls_record.h"
 
 #include <deque>
 #include <string>
@@ -184,6 +185,15 @@ class DTLSSession final : public AsyncWrap {
   //   3. EncOut()   - read enc_out_ BIO -> send via endpoint UDP
   //   4. UpdateTimer() - schedule retransmit timer if needed
   void Cycle();
+  // Server, DTLS 1.3: while OpenSSL waits for the acknowledgement of the
+  // KeyUpdate this session answered the client's request with, the records
+  // of |data| without any KeyUpdate from the client. See the definition.
+  // False if |data| is to be used as it is.
+  bool DropPeerKeyUpdates(const uint8_t* data,
+                          size_t len,
+                          std::vector<uint8_t>* kept);
+  // Keep the client's traffic secret from a key log |line| that has one.
+  void NotePeerTrafficSecret(const char* line);
 
   // Run the first flight. Separate from creation because nothing a session
   // reports has anywhere to go until its JavaScript wrapper is in place: the
@@ -483,6 +493,10 @@ class DTLSSession final : public AsyncWrap {
   // Delivered after the announcement if one was attached, and cleansed
   // either way.
   std::vector<std::string> early_keylog_;
+
+  // Server, DTLS 1.3: the client's current application traffic secret, from
+  // the key log, for DropPeerKeyUpdates().
+  DTLSRecordReader peer_records_;
 
   v8::Global<v8::Value> pending_error_;
 

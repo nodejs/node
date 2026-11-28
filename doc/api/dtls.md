@@ -1050,9 +1050,15 @@ own while the server's is on the way. So:
   peer's last KeyUpdate in front of it in the same way. A copy that the
   peer has already received is discarded as a replay.
 
-A client of another implementation that sends KeyUpdates of its own accord
-can still end a session with a Node.js server in this way only if the
-server is answering one of its earlier requests.
+A client of another implementation does not follow its requests with that
+extra KeyUpdate, and may send a KeyUpdate of its own accord while the server
+waits for the acknowledgement of its answer: [RFC 9147][] section 8 only
+has it wait for the acknowledgement of its own previous KeyUpdate, which the
+server sends first. A Node.js server therefore reads the client's records
+itself while it waits, with the client's traffic secret, and drops any
+KeyUpdate among them before OpenSSL sees it. The client retransmits the
+KeyUpdate until it is acknowledged, and the server takes it once it is
+ready, so that update is delayed by the client's retransmission timeout.
 
 OpenSSL also stops retransmitting whenever it finishes reading a new
 post-handshake message -- a NewSessionTicket or a KeyUpdate -- and stopping
