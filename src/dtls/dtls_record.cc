@@ -71,7 +71,36 @@ bool ExpandLabel(const EVP_MD* md,
   return ok;
 }
 
+// The hash of a DTLS 1.3 cipher suite, which its secrets are derived with.
+const EVP_MD* SuiteDigest(uint16_t id) {
+  switch (id) {
+    case 0x1301:  // TLS_AES_128_GCM_SHA256
+    case 0x1303:  // TLS_CHACHA20_POLY1305_SHA256
+    case 0x1304:  // TLS_AES_128_CCM_SHA256
+      return EVP_sha256();
+    case 0x1302:  // TLS_AES_256_GCM_SHA384
+      return EVP_sha384();
+    default:
+      return nullptr;
+  }
+}
+
 }  // namespace
+
+bool DTLSRecordReader::DeriveNext(const SSL_CIPHER* suite,
+                                  DTLSRecordReader* next) const {
+  if (suite == nullptr || secret_len_ == 0) return false;
+  const EVP_MD* md = SuiteDigest(SSL_CIPHER_get_protocol_id(suite));
+  if (md == nullptr) return false;
+  uint8_t secret[EVP_MAX_MD_SIZE];
+  if (!ExpandLabel(
+          md, secret_, secret_len_, "traffic upd", secret, secret_len_)) {
+    return false;
+  }
+  next->SetSecret(epoch_ + 1, secret, secret_len_);
+  OPENSSL_cleanse(secret, sizeof(secret));
+  return true;
+}
 
 void DTLSRecordReader::SetSecret(uint64_t epoch,
                                  const uint8_t* secret,
@@ -103,7 +132,7 @@ bool DTLSRecordReader::DeriveKeys(const SSL_CIPHER* suite) {
   // does not offer TLS_AES_128_CCM_8_SHA256 for DTLS 1.3. Record numbers are
   // protected with AES-ECB under the suite's AES key size, or with ChaCha20
   // for the ChaCha20-Poly1305 suite (RFC 9147 sections 4.2.3.1 and 4.2.3.2).
-  const EVP_MD* md = EVP_sha256();
+  const EVP_MD* md = SuiteDigest(id);
   ccm_ = false;
   switch (id) {
     case 0x1301:  // TLS_AES_128_GCM_SHA256
@@ -115,7 +144,6 @@ bool DTLSRecordReader::DeriveKeys(const SSL_CIPHER* suite) {
       aead_ = EVP_aes_256_gcm();
       sn_cipher_ = EVP_aes_256_ecb();
       key_len_ = 32;
-      md = EVP_sha384();
       break;
     case 0x1303:  // TLS_CHACHA20_POLY1305_SHA256
       aead_ = EVP_chacha20_poly1305();
@@ -132,7 +160,8 @@ bool DTLSRecordReader::DeriveKeys(const SSL_CIPHER* suite) {
       aead_ = nullptr;
       return false;
   }
-  if (static_cast<size_t>(EVP_MD_get_size(md)) != secret_len_ ||
+  if (md == nullptr ||
+      static_cast<size_t>(EVP_MD_get_size(md)) != secret_len_ ||
       !ExpandLabel(md, secret_, secret_len_, "key", key_, key_len_) ||
       !ExpandLabel(md, secret_, secret_len_, "iv", iv_, sizeof(iv_)) ||
       !ExpandLabel(md, secret_, secret_len_, "sn", sn_key_, key_len_)) {

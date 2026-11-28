@@ -32,6 +32,10 @@ class DTLSRecordReader final {
   bool has_secret() const { return secret_len_ > 0; }
   uint64_t epoch() const { return epoch_; }
 
+  // Sets |*next| to read the epoch after this one: the secret the peer's
+  // next KeyUpdate moves it to (RFC 8446 section 7.2), for |suite|.
+  bool DeriveNext(const SSL_CIPHER* suite, DTLSRecordReader* next) const;
+
   // Opens one record with a unified header: |record| points at its first
   // byte, |header_len| bytes of header followed by the ciphertext. The
   // sequence number is reconstructed as the one nearest |expected_seq|.
