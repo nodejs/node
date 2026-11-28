@@ -418,6 +418,7 @@ void DTLSEndpoint::SetCallbacks(Local<Object> callbacks) {
       "onSessionMessage",
       "onSessionKeylog",
       "onSessionTicket",
+      "onSessionKeyUpdate",
   };
 
   for (int i = 0; i < DTLS_CB_COUNT; i++) {
