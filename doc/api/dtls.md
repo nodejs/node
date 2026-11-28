@@ -1034,8 +1034,9 @@ the two sides' KeyUpdates to cross, and an OpenSSL client accepts one from
 the server while it waits, but nothing can stop a client from sending its
 own while the server's is on the way. So:
 
-* A Node.js server never sends a KeyUpdate it was not asked for, and
-  `session.updateKey()` throws `ERR_INVALID_STATE` on a server.
+* A Node.js server does not send a KeyUpdate it was not asked for, except
+  near the integrity limit on what it receives (see [AEAD usage limits][]),
+  and `session.updateKey()` throws `ERR_INVALID_STATE` on a server.
 * A server also waits in this way after answering a client's
   `requestPeer` with its own KeyUpdate. The client's acknowledgement of the
   answer can be lost, and nothing the server sends afterwards would show the
@@ -1059,6 +1060,22 @@ itself while it waits, with the client's traffic secret, and drops any
 KeyUpdate among them before OpenSSL sees it. The client retransmits the
 KeyUpdate until it is acknowledged, and the server takes it once it is
 ready, so that update is delayed by the client's retransmission timeout.
+
+That is not enough when the server's own KeyUpdate, near the integrity
+limit, crosses one the client started. OpenSSL moves to its new sending
+keys as soon as it has sent a KeyUpdate, without waiting for the
+acknowledgement [RFC 9147][] section 8 requires, so an OpenSSL client --
+a Node.js client included -- acknowledges the server's KeyUpdate with keys
+the server cannot read until it has taken the client's KeyUpdate, which it
+cannot do while it waits for that acknowledgement. The server recognizes
+this, and if its own retransmissions have not brought an acknowledgement
+it can read within two more tries, a few seconds, it fails the session
+with `ERR_INVALID_STATE` and a message naming the crossed key updates,
+rather than keep a session that can no longer read anything. This needs
+the client to start an update within one round trip of the server's,
+which by then has had half the integrity limit's records fail
+authentication: millions of forged records even for AES-CCM, billions for
+the other ciphers.
 
 OpenSSL also stops retransmitting whenever it finishes reading a new
 post-handshake message -- a NewSessionTicket or a KeyUpdate -- and stopping
@@ -1173,8 +1190,8 @@ A DTLS 1.3 client keeps both directions well inside the limits:
   key, or received half that many under the server's key, or seen half the
   integrity limit's records fail authentication, it updates the keys in both
   directions, as [`session.updateKey()`][] with `requestPeer` does. The
-  server cannot start a key update (see [Known issues][]), so the client
-  watches the server's direction for it.
+  server does not start key updates for the confidentiality limit (see
+  [Known issues][]), so the client watches the server's direction for it.
 * Data passed to [`session.send()`][] while the update is in progress is
   held as during any other key update. A burst held for that long is sent
   only up to the point at which the next update is due, and the rest after
@@ -1182,13 +1199,18 @@ A DTLS 1.3 client keeps both directions well inside the limits:
 * [`session.updateKey()`][] called while an automatic update is in progress
   completes with that update rather than throwing.
 
+A DTLS 1.3 server watches the one thing its client cannot: the records that
+fail authentication under the server's receiving keys, which are the
+client's sending keys. Once half the integrity limit's records have failed,
+it updates the keys in both directions, asking the client to update its
+own. That is the only key update a server starts; see [Known issues][].
+
 A session fails with `ERR_INVALID_STATE`, reported to [`session.onerror`][],
 when it reaches a limit:
 
-* At the integrity limit. The session sends `close_notify` first. A DTLS 1.3
-  client's updates normally keep it from getting there, but a server has no
-  way to replace the keys it receives with other than waiting for its
-  client to update them, and neither has a DTLS 1.2 session.
+* At the integrity limit. The session sends `close_notify` first. Under
+  DTLS 1.3 the automatic updates normally keep either side from getting
+  there; a DTLS 1.2 session has no way to replace its keys.
 * At the confidentiality limit, without protecting another record, so no
   `close_notify` is sent. This is where a DTLS 1.2 session ends, as it
   cannot update its keys: at 2<sup>24.5</sup> records for AES-GCM, about 24
@@ -1763,7 +1785,9 @@ promise settles throws `ERR_INVALID_STATE`, as [RFC 9147][] section 8 forbids
 a second KeyUpdate before the first is acknowledged. A call made while an
 automatic update is in progress (see [AEAD usage limits][]) does not throw:
 that update replaces the keys in both directions, and the promise fulfills
-when it completes.
+when it completes. Nor does a call made while the client's answer to the
+server's automatic update is waiting for its acknowledgement: the update
+starts once the acknowledgement arrives.
 
 The promise rejects if the session is closed, destroyed or fails first.
 [`sessionStats.keyUpdatesSent`][] and [`sessionStats.keyUpdatesReceived`][]

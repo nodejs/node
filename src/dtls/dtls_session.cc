@@ -169,6 +169,7 @@ DTLSSession::DTLSSession(Environment* env,
 
                           DTLS_STAT_INCREMENT(DTLSSessionStats,
                                               retransmit_count);
+                          if (FailCrossedKeyUpdates()) return;
                           int ret = DTLSv1_handle_timeout(ssl_.get());
                           if (ret < 0) {
                             // OpenSSL gave up first, having exhausted its own
@@ -460,7 +461,9 @@ void DTLSSession::Receive(const uint8_t* data, size_t len) {
   MarkPopErrorOnReturn mark_pop_error_on_return;
 
   std::vector<uint8_t> kept;
-  if (DropPeerKeyUpdates(data, len, &kept)) {
+  bool dropped = DropPeerKeyUpdates(data, len, &kept);
+  if (FailCrossedKeyUpdates()) return;
+  if (dropped) {
     // Nothing else in it.
     if (kept.empty()) return;
     data = kept.data();
@@ -473,6 +476,34 @@ void DTLSSession::Receive(const uint8_t* data, size_t len) {
 
   // Run the state machine.
   Cycle();
+}
+
+bool DTLSSession::AwaitingKeyUpdateAck() const {
+  return is_server_ && handshake_complete_ && peer_records_.has_secret() &&
+         SSL_version(ssl_.get()) == DTLS1_3_VERSION &&
+         SSL_get_state(ssl_.get()) == TLS_ST_SW_KEY_UPDATE;
+}
+
+bool DTLSSession::KeyUpdatesCrossed() const {
+  // crossing_mark_ is one more than the retransmissions counted when the
+  // first ACK the server cannot read arrived.
+  return crossing_mark_ != 0 && AwaitingKeyUpdateAck() &&
+         stats_.Data()->retransmit_count >= crossing_mark_ + 1;
+}
+
+bool DTLSSession::FailCrossedKeyUpdates() {
+  if (!KeyUpdatesCrossed()) return false;
+  HandleScope handle_scope(env()->isolate());
+  Local<Value> str;
+  if (ToV8Value(env()->context(),
+                "DTLS key updates crossed: the client acknowledged the "
+                "server's KeyUpdate with keys the server cannot read yet")
+          .ToLocal(&str)) {
+    Local<Value> argv[] = {str};
+    EmitCallback(DTLS_CB_SESSION_ERROR, 1, argv);
+  }
+  Destroy();
+  return true;
 }
 
 bool DTLSSession::DropPeerKeyUpdates(const uint8_t* data,
@@ -497,14 +528,16 @@ bool DTLSSession::DropPeerKeyUpdates(const uint8_t* data,
   // client retransmits a KeyUpdate until it is acknowledged, so it comes
   // again once the server can take it. The ACK, application data and
   // anything that does not open go through as they came.
-  if (!is_server_ || !handshake_complete_ || !peer_records_.has_secret() ||
-      SSL_version(ssl_.get()) != DTLS1_3_VERSION ||
-      SSL_get_state(ssl_.get()) != TLS_ST_SW_KEY_UPDATE) {
+  if (!AwaitingKeyUpdateAck()) {
+    crossing_mark_ = 0;
     return false;
   }
 
   const SSL_CIPHER* suite = SSL_get_current_cipher(ssl_.get());
   const uint8_t epoch_bits = peer_records_.epoch() & 0x03;
+  const uint8_t next_bits = (peer_records_.epoch() + 1) & 0x03;
+  DTLSRecordReader next_records;
+  bool have_next = false;
   std::vector<DTLSRecordSpan> spans = SplitDTLSRecords(data, len);
   std::vector<uint8_t> plaintext;
   bool dropped = false;
@@ -512,6 +545,36 @@ bool DTLSSession::DropPeerKeyUpdates(const uint8_t* data,
   for (const DTLSRecordSpan& span : spans) {
     const uint8_t* record = data + span.offset;
     int content_type = 0;
+
+    // An ACK with the client's next keys: the client has sent a KeyUpdate
+    // and moved on to them, as OpenSSL does without waiting for the ACK, and
+    // acknowledged the server's KeyUpdate with them. The server cannot read
+    // it until it has taken that KeyUpdate, and cannot take that while it
+    // waits for the ACK. A client that also resends its KeyUpdate behind a
+    // copy of an ACK it sent earlier, with its current keys, as a Node.js
+    // client does after a lost ACK, still gets the server out of this, so
+    // the session is only failed if that has not happened within two more
+    // of the server's retransmissions; see KeyUpdatesCrossed().
+    if (crossing_mark_ == 0 && span.header_len != 0 &&
+        (record[0] & 0x03) == next_bits) {
+      if (!have_next) {
+        have_next = peer_records_.DeriveNext(suite, &next_records);
+      }
+      if (have_next &&
+          next_records.Open(suite,
+                            record,
+                            span.header_len,
+                            span.length,
+                            0,
+                            &content_type,
+                            &plaintext) &&
+          content_type == SSL3_RT_ACK) {
+        crossing_mark_ = stats_.Data()->retransmit_count + 1;
+      }
+      OPENSSL_cleanse(plaintext.data(), plaintext.size());
+      content_type = 0;
+    }
+
     if (span.header_len != 0 && (record[0] & 0x03) == epoch_bits &&
         peer_records_.Open(suite,
                            record,
@@ -694,6 +757,7 @@ void DTLSSession::CycleInner() {
   if (destroyed_) return;
   AnswerKeyUpdateRequest();
   ConfirmPeerKeyUpdate();
+  StartDeferredKeyUpdate();
   if (!FlushDeferredSends()) return;
   // Flush any pending encrypted output.
   EncOut();
@@ -1352,6 +1416,19 @@ bool DTLSSession::ResendKeyUpdate() {
   return true;
 }
 
+void DTLSSession::StartDeferredKeyUpdate() {
+  if (deferred_key_update_ == SSL_KEY_UPDATE_NONE || destroyed_ ||
+      !SSL_is_init_finished(ssl_.get()) || awaiting_peer_key_update_ ||
+      confirm_due_ || key_update_dropped_ ||
+      SSL_get_key_update_type(ssl_.get()) != SSL_KEY_UPDATE_NONE) {
+    return;
+  }
+  int type = deferred_key_update_;
+  deferred_key_update_ = SSL_KEY_UPDATE_NONE;
+  // As in UpdateKey(): SSL_read() writes the KeyUpdate.
+  if (SSL_key_update(ssl_.get(), type) == 1) ClearOut();
+}
+
 void DTLSSession::ConfirmPeerKeyUpdate() {
   // The server answers an update_requested KeyUpdate with one of its own and
   // then waits for the ACK; until that arrives, a KeyUpdate from the client
@@ -1492,9 +1569,16 @@ bool DTLSSession::UsageLimitDue() const {
   if (!count_records_ || destroyed_) return false;
   uint64_t integrity = integrity_limit_;
   uint64_t confidentiality = confidentiality_limit_;
-  if (!is_server_ && SSL_version(ssl_.get()) == DTLS1_3_VERSION) {
+  if (SSL_version(ssl_.get()) == DTLS1_3_VERSION) {
+    // A server's only automatic update is for the integrity limit on what
+    // it receives, which only it can see. The client updates the server's
+    // sending keys as well as its own, having counted what it received
+    // under them; were the server to update for the confidentiality limit
+    // too, the two would start at the same time, and KeyUpdates that cross
+    // are more than a server can get past (see UpdateKey()). A server whose
+    // client has not updated in time fails at that limit, as before.
     if (integrity != 0) integrity = AutomaticUpdatePoint(integrity);
-    if (confidentiality != 0) {
+    if (confidentiality != 0 && !is_server_) {
       confidentiality = AutomaticUpdatePoint(confidentiality);
       if (records_authenticated_ >= confidentiality) return true;
     }
@@ -1511,10 +1595,11 @@ bool DTLSSession::CheckUsageLimits() {
   // RFC 9147 section 4.5.3: a session SHOULD NOT protect more records with
   // one key than the confidentiality limit allows, and SHOULD close the
   // connection once more records have failed authentication under one key
-  // than the integrity limit allows. A DTLS 1.3 client updates its keys
-  // long before either, below; this is for a DTLS 1.2 session, which has no
-  // way to, and for a DTLS 1.3 server, which never starts a key update (see
-  // UpdateKey()) and relies on its client. The close_notify is sent at the
+  // than the integrity limit allows. A DTLS 1.3 client updates the keys long
+  // before either, and a server before the integrity limit, below; this is
+  // for a DTLS 1.2 session, which has no way to, for a DTLS 1.3 server whose
+  // client has not updated the keys in time, and for an update that has not
+  // completed in time. The close_notify is sent at the
   // integrity limit, which concerns the receiving keys, but not at the
   // confidentiality limit, which would be one record past it.
   std::string error = UsageLimitError();
@@ -1542,13 +1627,16 @@ bool DTLSSession::CheckUsageLimits() {
   // receiving keys and so carry both the confidentiality limit on what the
   // server sends and the integrity limit on what the client receives. RFC
   // 9147 section 4.5.3 asks for update_requested before the integrity limit
-  // for this reason. The server's own receiving keys are the client's
-  // sending keys, which are replaced at the same time. The update waits for
-  // one already in progress, and completes like one from UpdateKey(), the
-  // extra KeyUpdate of ConfirmPeerKeyUpdate() included.
-  if (!is_server_ && SSL_version(ssl_.get()) == DTLS1_3_VERSION &&
-      UsageLimitDue() && SSL_is_init_finished(ssl_.get()) &&
-      !awaiting_peer_key_update_ && !confirm_due_ && !key_update_dropped_ &&
+  // for this reason. A server does the same nearing the integrity limit on
+  // what it receives, the client's sending keys, which only the server can
+  // see being attacked; see UsageLimitDue(). The update waits for one
+  // already in progress, and for OpenSSL to be done with anything else it
+  // waits on, such as the ACK of a server's session tickets; it completes
+  // like one from UpdateKey(), a client's extra KeyUpdate of
+  // ConfirmPeerKeyUpdate() included.
+  if (SSL_version(ssl_.get()) == DTLS1_3_VERSION && UsageLimitDue() &&
+      SSL_is_init_finished(ssl_.get()) && !awaiting_peer_key_update_ &&
+      !confirm_due_ && !key_update_dropped_ &&
       SSL_get_key_update_type(ssl_.get()) == SSL_KEY_UPDATE_NONE) {
     if (SSL_key_update(ssl_.get(), SSL_KEY_UPDATE_REQUESTED) == 1) {
       auto_key_update_ = true;
@@ -1583,18 +1671,22 @@ bool DTLSSession::UpdateKey(bool request_peer) {
     return false;
   }
 
-  // Only the client starts key updates. An OpenSSL 4.1 server that has sent a
-  // KeyUpdate accepts nothing but its ACK until that arrives (the
-  // TLS_ST_SW_KEY_UPDATE case of ossl_statem_server13_read_transition()),
-  // and answers anything else -- a KeyUpdate from the client included --
-  // with unexpected_message. RFC 8446 section 4.6.3 allows KeyUpdates to
-  // cross, and the client's state machine accepts one from the server while
-  // it waits (TLS_ST_CW_KEY_UPDATE in ossl_statem_client13_read_transition()),
-  // but nothing either side can do keeps a client from sending its own
-  // KeyUpdate while one from the server is on the way. So a server never
-  // sends one it was not asked for, and the client asks for the server's
-  // with update_requested. A server's reply to that request leaves it in the
-  // same state; the client protects it as ConfirmPeerKeyUpdate() describes.
+  // Only the client starts key updates on request. An OpenSSL 4.1 server
+  // that has sent a KeyUpdate accepts nothing but its ACK until that arrives
+  // (the TLS_ST_SW_KEY_UPDATE case of
+  // ossl_statem_server13_read_transition()), and answers anything else -- a
+  // KeyUpdate from the client included -- with unexpected_message. A server
+  // drops such a KeyUpdate before OpenSSL sees it (DropPeerKeyUpdates()),
+  // which is enough when the client's KeyUpdate overtakes its ACK of the
+  // server's. It is not when the two KeyUpdates cross: OpenSSL moves to its
+  // new sending keys as soon as it has sent a KeyUpdate, without waiting for
+  // the ACK RFC 9147 section 8 requires (the TLS_ST_CW_KEY_UPDATE case of
+  // ossl_statem_client13_post_work()), so an OpenSSL client acknowledges the
+  // server's KeyUpdate with keys the server cannot read until it has taken
+  // the client's KeyUpdate, which it cannot do while it waits for that ACK.
+  // So a server never sends a KeyUpdate it was not asked for, except near
+  // the AEAD usage limits (CheckUsageLimits()), where the alternative is to
+  // close the session anyway.
   if (is_server_) {
     THROW_ERR_INVALID_STATE(env(),
                             "A DTLS 1.3 server cannot start a key update; "
@@ -1623,15 +1715,21 @@ bool DTLSSession::UpdateKey(bool request_peer) {
   MarkPopErrorOnReturn mark_pop_error_on_return;
 
   // SSL_key_update() refuses with SSL_R_STILL_IN_INIT while a KeyUpdate this
-  // side sent is waiting for its ACK, whether it came from an earlier call
-  // or answered a peer's update_requested. RFC 9147 section 8 forbids
-  // sending another KeyUpdate before the previous one is acknowledged, so
-  // this is the protocol's rule and not only OpenSSL's. It is reported
-  // rather than queued: the promise from the earlier call says when the
-  // next one can be made, and queuing would hide that the first one has not
-  // been acknowledged.
+  // side sent is waiting for its ACK. RFC 9147 section 8 forbids sending
+  // another KeyUpdate before the previous one is acknowledged. A KeyUpdate
+  // from an earlier call is refused above, since the promise for it says
+  // when the next can be made. Any other was not the application's doing --
+  // this side's answer to the server's update_requested, which the server
+  // sends near the AEAD usage limits -- so the update is started once that
+  // is acknowledged, and completes as if it had been started now.
   int type =
       request_peer ? SSL_KEY_UPDATE_REQUESTED : SSL_KEY_UPDATE_NOT_REQUESTED;
+  if (!SSL_is_init_finished(ssl_.get()) || awaiting_peer_key_update_ ||
+      confirm_due_ || key_update_dropped_) {
+    deferred_key_update_ = type;
+    key_update_pending_ = true;
+    return true;
+  }
   if (SSL_key_update(ssl_.get(), type) != 1) {
     if (ERR_GET_REASON(ERR_peek_last_error()) == SSL_R_STILL_IN_INIT) {
       THROW_ERR_INVALID_STATE(env(),
@@ -2025,7 +2123,8 @@ void DTLSSession::EmitKeyUpdate() {
   // can safely be started; see UpdateKey(). A peer may ignore the request
   // only at the RFC 9147 section 8 epoch limit, 2^48 updates away.
   if (destroyed_ || awaiting_peer_key_update_ || confirm_due_ ||
-      key_update_dropped_ || !SSL_is_init_finished(ssl_.get())) {
+      key_update_dropped_ || !SSL_is_init_finished(ssl_.get()) ||
+      deferred_key_update_ != SSL_KEY_UPDATE_NONE) {
     return;
   }
   // The same point completes an automatic key update.
