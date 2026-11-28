@@ -282,6 +282,15 @@ class DTLSSession final : public AsyncWrap {
   // from the client is fatal. See UpdateKey().
   void ConfirmPeerKeyUpdate();
 
+  // Recover from OpenSSL dropping this session's unacknowledged KeyUpdate
+  // from its retransmission queue; see key_update_dropped_.
+  void RecoverDroppedKeyUpdate();
+
+  // Send the datagram that carried the dropped KeyUpdate again, on the
+  // schedule OpenSSL would have retransmitted it on. False if the session
+  // has given up and failed.
+  bool ResendKeyUpdate();
+
   // Send one datagram from EncOut(), adding the ACK this session sent for
   // the peer's latest KeyUpdate in front of it if it carries this session's
   // own KeyUpdate. See anchor_.
@@ -372,6 +381,40 @@ class DTLSSession final : public AsyncWrap {
   bool capture_anchor_ = false;
   std::vector<uint8_t> anchor_;
   uint64_t anchor_epoch_ = 0;
+
+  // This session's latest KeyUpdate has been sent and the peer is not yet
+  // known to have it: no ACK listing a record of its epoch has arrived, nor
+  // (when it requested the peer's) the peer's answer.
+  bool key_update_unproven_ = false;
+  // The datagrams that last carried that KeyUpdate, as sent: the KeyUpdate's
+  // own last, preceded by anchor_datagrams_ if it had any.
+  std::vector<std::vector<uint8_t>> key_update_datagrams_;
+  // Datagrams that go out, each on its own, ahead of every datagram that
+  // carries this session's current KeyUpdate: those that carried a KeyUpdate
+  // OpenSSL dropped, when the current one was sent to recover it. Kept in
+  // separate datagrams because OpenSSL reads only DTLS1_RT_HEADER_LENGTH
+  // bytes of a record before discarding it for an epoch it does not know,
+  // so whatever follows such a record in the same datagram is misparsed and
+  // lost; a peer that already has an old KeyUpdate no longer knows its epoch
+  // once it has moved two past it. Records of one epoch can share a
+  // datagram, which is how anchor_ travels with the KeyUpdate.
+  std::vector<std::vector<uint8_t>> anchor_datagrams_;
+  bool recovering_ = false;
+  // OpenSSL stops its retransmission timer whenever it finishes reading a
+  // new post-handshake message, and stopping it empties the retransmission
+  // queue (dtls1_stop_timer() in d1_lib.c, called from read_state_machine()
+  // in statem.c). A NewSessionTicket or KeyUpdate that arrives while this
+  // session's KeyUpdate awaits its ACK therefore stops OpenSSL resending the
+  // KeyUpdate, and stops it waiting for the ACK (openssl/openssl#32878). If
+  // the KeyUpdate was lost, the peer goes on reading the old epoch and
+  // discards everything this session sends after it. Set when that happens
+  // and the peer is not known to have the KeyUpdate.
+  bool key_update_dropped_ = false;
+  // ResendKeyUpdate()'s schedule: when it is next due (ms, uv_hrtime based,
+  // 0 for not at all), the interval after that, and how often it has run.
+  uint64_t resend_deadline_ = 0;
+  uint64_t resend_interval_ = 0;
+  int resend_count_ = 0;
 
   // Application data accepted by Send() while OpenSSL would not write it,
   // in order, and its total size.
