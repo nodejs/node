@@ -1389,6 +1389,18 @@ void DTLSSession::RecoverDroppedKeyUpdate() {
     return;
   }
 
+  // Reading the message that set key_update_dropped_ is only presumed to
+  // have emptied the retransmission queue. OpenSSL stops its retransmission
+  // timer in the same step (dtls1_stop_timer()), and nothing else this
+  // client had in flight could keep it running, so a timer still running
+  // means OpenSSL is retransmitting the KeyUpdate itself -- an OpenSSL in
+  // which openssl/openssl#32878 is fixed -- and there is nothing to recover.
+  struct timeval timeout;
+  if (DTLSv1_get_timeout(ssl_.get(), &timeout) == 1) {
+    key_update_dropped_ = false;
+    return;
+  }
+
   if (awaiting_peer_key_update_) {
     // The KeyUpdate asked for the server's. If the server has it, it is
     // answering, and until the client acknowledges the answer another
@@ -1434,7 +1446,7 @@ bool DTLSSession::ResendKeyUpdate() {
   if (ep == nullptr || destroyed_) return false;
   // As many times as OpenSSL would have retransmitted it before giving up
   // (DTLS1_TMO_ALERT_COUNT), and then the session fails as it would have.
-  if (resend_count_++ >= 12) {
+  if (resend_count_++ >= DTLS1_TMO_ALERT_COUNT) {
     resend_deadline_ = 0;
     EmitHandshakeTimeout();
     return false;
