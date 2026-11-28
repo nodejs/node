@@ -276,6 +276,17 @@ class DTLSSession final : public AsyncWrap {
   // with the next application data record.
   void AnswerKeyUpdateRequest();
 
+  // Client only: once the server has answered an update_requested KeyUpdate,
+  // send one more KeyUpdate, without update_requested, so that the server's
+  // ACK of it shows that the server has left the state in which a KeyUpdate
+  // from the client is fatal. See UpdateKey().
+  void ConfirmPeerKeyUpdate();
+
+  // Send one datagram from EncOut(), adding the ACK this session sent for
+  // the peer's latest KeyUpdate in front of it if it carries this session's
+  // own KeyUpdate. See anchor_.
+  void SendDatagram(const uint8_t* data, size_t len);
+
   // Write application data held by Send() while a KeyUpdate was awaiting its
   // ACK. False if the session failed and has been torn down.
   bool FlushDeferredSends();
@@ -323,6 +334,44 @@ class DTLSSession final : public AsyncWrap {
   // acknowledged, or it requested the peer's and that has not arrived.
   bool key_update_pending_ = false;
   bool awaiting_peer_key_update_ = false;
+  // ConfirmPeerKeyUpdate() is owed.
+  bool confirm_due_ = false;
+
+  // DTLS 1.3 after the handshake: every record OpenSSL writes is reported
+  // to SSLMsgCallback() before it reaches enc_out_, in the order it reaches
+  // it, so EncOut() can tell which datagram carries which kind of record by
+  // matching each record header in a datagram against the next one queued
+  // here. The header bytes are the ones on the wire, sequence number
+  // encryption included.
+  struct OutRecord {
+    enum class Kind : uint8_t { kOther, kAck, kKeyUpdate };
+    uint8_t header[DTLS1_RT_HEADER_LENGTH];
+    size_t header_len;
+    uint64_t epoch;
+    Kind kind;
+  };
+  bool track_records_ = false;
+  std::deque<OutRecord> out_records_;
+  // The epoch this session's application records are written under, and the
+  // one its latest KeyUpdate went out under (one less, once it is sent).
+  // A retransmitted KeyUpdate is written under the epoch it was first sent
+  // in, whatever write_epoch_ is by then.
+  uint64_t write_epoch_ = 0;
+  uint64_t key_update_epoch_ = 0;
+
+  // The ACK this session sent for the peer's latest KeyUpdate, and the epoch
+  // it was written under. Every datagram carrying a KeyUpdate of this
+  // session's written under the same epoch has it added in front. An
+  // OpenSSL 4.1 server that is waiting for the ACK of its own KeyUpdate ends
+  // the session on any other handshake message, so a KeyUpdate that reached
+  // it ahead of the ACK -- the ACK lost, or overtaken -- would end the
+  // session; carried in the same datagram, ahead of the KeyUpdate, the ACK
+  // is always processed first. If the peer already has it, the copy is
+  // discarded as a replay. capture_anchor_ is set when a peer KeyUpdate has
+  // been processed and the ACK for it is still to be written.
+  bool capture_anchor_ = false;
+  std::vector<uint8_t> anchor_;
+  uint64_t anchor_epoch_ = 0;
 
   // Application data accepted by Send() while OpenSSL would not write it,
   // in order, and its total size.
