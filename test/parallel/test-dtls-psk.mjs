@@ -277,9 +277,9 @@ for (const versions of VERSIONS) {
 }
 
 // A certificate still works alongside PSK, because DEFAULT stays on the end
-// of the implicit cipher list. Under DTLS 1.3 a server holding a certificate
-// does not prefer the SHA-256 suites a PSK is bound to, so this also pins
-// that a PSK client offers only those.
+// of the implicit cipher list. Under DTLS 1.3 this also pins that a server
+// holding a certificate still chooses a suite the client's key can be used
+// with; test-dtls-psk-hash.mjs covers that for both hashes.
 for (const versions of VERSIONS) {
   const endpoint = listen(() => {}, {
     cert: readKey('agent1-cert.pem'),
