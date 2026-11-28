@@ -173,6 +173,9 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
         "internal/webstorage",  // Experimental.
         "internal/inspector/webstorage",
 #endif
+#if !HAVE_TOML
+        "formats/toml", "internal/formats/toml",
+#endif
         "internal/test/binding", "internal/v8_prof_polyfill",
   };
 
