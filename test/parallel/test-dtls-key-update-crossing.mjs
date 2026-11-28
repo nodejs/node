@@ -44,6 +44,13 @@ const V13 = { minVersion: 'DTLSv1.3', maxVersion: 'DTLSv1.3' };
 const PAYLOAD = 200;
 const message = (n) => `${n}`.padEnd(PAYLOAD, '.');
 
+// The server's integrity limit for the test. It starts its update at half
+// of it, so setup() forges one record fewer than that. Until the server
+// notices the crossing it may reject up to the other half before failing at
+// the limit instead; under heavy load it has been seen to reject five.
+const LIMIT = 32;
+const FORGED = LIMIT / 2 - 1;
+
 // A copy of a datagram with the last byte of its tag changed: it reaches
 // decryption, since its record number has not been seen, and fails there.
 function forge(msg) {
@@ -54,9 +61,8 @@ function forge(msg) {
 
 // A client and server through a relay. `relay.toClient` and
 // `relay.toServer`, if set, see each datagram first and return false to
-// keep it from going on. The server's integrity limit is eight, so it
-// starts a key update at its fourth rejected record; three have been
-// forged when this returns.
+// keep it from going on. FORGED records have been forged when this
+// returns, one short of the server's update.
 async function setup() {
   const serverSession = Promise.withResolvers();
   const endpoint = listen(mustCall((session) => {
@@ -109,7 +115,7 @@ async function setup() {
   });
 
   relay.forging = true;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < FORGED; i++) {
     client.send(message(i));
     await until(i + 1);
   }
@@ -124,9 +130,9 @@ async function setup() {
   return { client, server, relay, until, close };
 }
 
-setAeadLimitsForTesting(0, 8);
+setAeadLimitsForTesting(0, LIMIT);
 try {
-  // Crossing. The fourth message and the client's KeyUpdate are held. A
+  // Crossing. The next message and the client's KeyUpdate are held. A
   // forged copy of the message goes first, which makes the server start its
   // update; the held datagrams follow once the server's KeyUpdate is out.
   {
@@ -138,7 +144,7 @@ try {
       if (held.length === 2) heldBoth.resolve();
       return false;
     };
-    client.send(message(3));
+    client.send(message(FORGED));
     client.updateKey().catch(() => {});
     await heldBoth.promise;
     assert(held[0].length > PAYLOAD);
@@ -160,7 +166,7 @@ try {
     await close();
   }
 
-  // Lost ACKs. The fourth message goes with a forged copy ahead of it, and
+  // Lost ACKs. The next message goes with a forged copy ahead of it, and
   // the server starts its update. The client's first two datagrams after
   // that are lost: its ACK, and its answering KeyUpdate behind a copy of the
   // ACK. Retransmission gets the update through, and the server does not
@@ -178,8 +184,8 @@ try {
       };
     };
     relay.forging = true;
-    client.send(message(3));
-    await until(4);
+    client.send(message(FORGED));
+    await until(FORGED + 1);
     relay.forging = false;
     // The client's own update waits until the server has acknowledged the
     // client's answer to the server's, and then completes.
@@ -187,7 +193,7 @@ try {
     assert.strictEqual(server.stats.keyUpdatesSent, 1n);
     assert.strictEqual(server.stats.keyUpdatesReceived, 2n);
     client.send('after');
-    await until(5);
+    await until(FORGED + 2);
     await client.close();
     await close();
   }
