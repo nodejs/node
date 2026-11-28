@@ -78,6 +78,8 @@ void OOMErrorHandler(const char* location, const v8::OOMDetails& details);
   V(ERR_CRYPTO_JOB_INIT_FAILED, Error)                                         \
   V(ERR_DLOPEN_DISABLED, Error)                                                \
   V(ERR_DLOPEN_FAILED, Error)                                                  \
+  V(ERR_DTLS_CONFIDENTIALITY_LIMIT, Error)                                     \
+  V(ERR_DTLS_INTEGRITY_LIMIT, Error)                                           \
   V(ERR_ENCODING_INVALID_ENCODED_DATA, TypeError)                              \
   V(ERR_EXECUTION_ENVIRONMENT_NOT_AVAILABLE, Error)                            \
   V(ERR_FFI_CALL_FAILED, Error)                                                \

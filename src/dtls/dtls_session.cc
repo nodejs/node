@@ -1269,9 +1269,8 @@ int DTLSSession::Send(const uint8_t* data, size_t len) {
   // Normally the session has failed by the time a limit is reached, but a
   // send() from inside a callback that Cycle() is running gets here before
   // Cycle() has checked; the check that follows it fails the session.
-  std::string limit_error = UsageLimitError();
-  if (!limit_error.empty()) {
-    THROW_ERR_INVALID_STATE(env(), limit_error.c_str());
+  if (UsageLimit limit = ReachedUsageLimit(); limit != UsageLimit::kNone) {
+    env()->isolate()->ThrowException(UsageLimitException(limit));
     return -1;
   }
 
@@ -1584,40 +1583,57 @@ uint64_t DTLSSession::CurrentRejections() const {
              : 0;
 }
 
-std::string DTLSSession::UsageLimitError() const {
-  if (!count_records_) return std::string();
+uint64_t DTLSSession::ConfidentialityCutoff() const {
+  return confidentiality_limit_ > 1 ? confidentiality_limit_ - 1
+                                    : confidentiality_limit_;
+}
+
+DTLSSession::UsageLimit DTLSSession::ReachedUsageLimit() const {
+  if (!count_records_) return UsageLimit::kNone;
+  if (integrity_limit_ != 0 && CurrentRejections() >= integrity_limit_) {
+    return UsageLimit::kIntegrity;
+  }
+  if (confidentiality_limit_ != 0 &&
+      records_protected_ >= ConfidentialityCutoff()) {
+    return UsageLimit::kConfidentiality;
+  }
+  return UsageLimit::kNone;
+}
+
+std::string DTLSSession::UsageLimitMessage(UsageLimit limit) const {
   const SSL_CIPHER* cipher = SSL_get_current_cipher(ssl_.get());
   const char* name = cipher != nullptr ? SSL_CIPHER_get_name(cipher) : "?";
-  // Integrity first: a session under attack should say so.
-  uint64_t rejected = CurrentRejections();
-  if (integrity_limit_ != 0 && rejected >= integrity_limit_) {
-    return "DTLS session closed: " + std::to_string(rejected) +
+  if (limit == UsageLimit::kIntegrity) {
+    return "DTLS session closed: " + std::to_string(CurrentRejections()) +
            " records failed authentication under one key, the AEAD "
            "integrity limit for " +
            name;
   }
-  if (confidentiality_limit_ != 0 &&
-      records_protected_ >= confidentiality_limit_) {
-    std::string reason;
-    if (SSL_version(ssl_.get()) != DTLS1_3_VERSION) {
-      reason = "; DTLS 1.2 cannot update its keys";
-    } else if (is_server_) {
-      reason = "; the client did not update the keys in time";
-    } else {
-      reason = "; a key update did not complete in time";
-    }
-    return "DTLS session closed: " + std::to_string(records_protected_) +
-           " records were protected with one key, the AEAD confidentiality "
-           "limit for " +
-           name + reason;
+  std::string reason;
+  if (SSL_version(ssl_.get()) != DTLS1_3_VERSION) {
+    reason = "; DTLS 1.2 cannot update its keys";
+  } else if (is_server_) {
+    reason = "; the client did not update the keys in time";
+  } else {
+    reason = "; a key update did not complete in time";
   }
-  return std::string();
+  return "DTLS session closed: the AEAD confidentiality limit for " +
+         std::string(name) + " allows " +
+         std::to_string(confidentiality_limit_) + " records under one key" +
+         reason;
+}
+
+Local<Object> DTLSSession::UsageLimitException(UsageLimit limit) const {
+  std::string message = UsageLimitMessage(limit);
+  return limit == UsageLimit::kIntegrity
+             ? ERR_DTLS_INTEGRITY_LIMIT(env()->isolate(), message)
+             : ERR_DTLS_CONFIDENTIALITY_LIMIT(env()->isolate(), message);
 }
 
 bool DTLSSession::UsageLimitDue() const {
   if (!count_records_ || destroyed_) return false;
   uint64_t integrity = integrity_limit_;
-  uint64_t confidentiality = confidentiality_limit_;
+  uint64_t confidentiality = ConfidentialityCutoff();
   if (SSL_version(ssl_.get()) == DTLS1_3_VERSION) {
     // A server's only automatic update is for the integrity limit on what
     // it receives, which only it can see. The client updates the server's
@@ -1628,7 +1644,7 @@ bool DTLSSession::UsageLimitDue() const {
     // client has not updated in time fails at that limit, as before.
     if (integrity != 0) integrity = AutomaticUpdatePoint(integrity);
     if (confidentiality != 0 && !is_server_) {
-      confidentiality = AutomaticUpdatePoint(confidentiality);
+      confidentiality = AutomaticUpdatePoint(confidentiality_limit_);
       if (records_authenticated_ >= confidentiality) return true;
     }
   }
@@ -1648,22 +1664,16 @@ bool DTLSSession::CheckUsageLimits() {
   // before either, and a server before the integrity limit, below; this is
   // for a DTLS 1.2 session, which has no way to, for a DTLS 1.3 server whose
   // client has not updated the keys in time, and for an update that has not
-  // completed in time. The close_notify is sent at the
-  // integrity limit, which concerns the receiving keys, but not at the
-  // confidentiality limit, which would be one record past it.
-  std::string error = UsageLimitError();
-  if (!error.empty()) {
-    if (CurrentRejections() >= integrity_limit_ && integrity_limit_ != 0) {
-      closed_ = true;
-      SSL_shutdown(ssl_.get());
-      EncOut();
-    }
+  // completed in time. Either way the peer is told with a close_notify:
+  // the confidentiality limit counts as reached one record short of it, so
+  // the close_notify is the last record it allows.
+  if (UsageLimit limit = ReachedUsageLimit(); limit != UsageLimit::kNone) {
+    closed_ = true;
+    SSL_shutdown(ssl_.get());
+    EncOut();
     HandleScope handle_scope(env()->isolate());
-    Local<Value> str;
-    if (ToV8Value(env()->context(), error).ToLocal(&str)) {
-      Local<Value> argv[] = {str};
-      EmitCallback(DTLS_CB_SESSION_ERROR, 1, argv);
-    }
+    Local<Value> argv[] = {UsageLimitException(limit)};
+    EmitCallback(DTLS_CB_SESSION_ERROR, 1, argv);
     // JavaScript tears the session down on an error. Nothing more may be
     // protected with these keys if it did not.
     Destroy();

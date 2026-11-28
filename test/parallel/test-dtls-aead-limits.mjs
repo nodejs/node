@@ -42,14 +42,15 @@ const V13 = { minVersion: 'DTLSv1.3', maxVersion: 'DTLSv1.3' };
 const PAYLOAD = 200;
 const message = (n) => `${n}`.padEnd(PAYLOAD, '.');
 
-// The errors a session fails with at the limits. Reported to onerror as
-// ERR_INVALID_STATE, whose message has this prefix.
-const confidentialityError = (count, cipher, reason) =>
-  `DTLS session closed: ${count} records were protected with one key, ` +
-  `the AEAD confidentiality limit for ${cipher}; ${reason}`;
+// The messages of the errors a session fails with at the limits,
+// ERR_DTLS_CONFIDENTIALITY_LIMIT and ERR_DTLS_INTEGRITY_LIMIT.
+const confidentialityError = (limit, cipher, reason) =>
+  `DTLS session closed: the AEAD confidentiality limit for ${cipher} ` +
+  `allows ${limit} records under one key; ${reason}`;
 const integrityError = (count, cipher) =>
   `DTLS session closed: ${count} records failed authentication under ` +
   `one key, the AEAD integrity limit for ${cipher}`;
+// The prefix of an ERR_INVALID_STATE message.
 const PREFIX = 'Invalid state: ';
 
 // Collects a session's messages and lets a test wait for the next ones.
@@ -269,7 +270,8 @@ try {
   // A DTLS 1.3 server reaches the confidentiality limit only if its client
   // has not updated the keys in time; a burst of more than the limit, sent
   // before the client has read any of it, is the one way to get there. The
-  // session fails at the limit without protecting another record. Sent from
+  // session fails one record short of the limit and spends that record on a
+  // close_notify, which closes the client normally. Sent from
   // a clean stack, send() fails it as the limit is reached, so the next
   // send() finds it destroyed. Sent from a message handler, while the
   // session is reading, the failure waits for the read to finish, and until
@@ -302,35 +304,43 @@ try {
     const limitError = confidentialityError(
       64, 'TLS_AES_256_GCM_SHA384',
       'the client did not update the keys in time');
-    assert.strictEqual(thrown.code, 'ERR_INVALID_STATE');
+    assert.strictEqual(thrown.code, nested ?
+      'ERR_DTLS_CONFIDENTIALITY_LIMIT' : 'ERR_INVALID_STATE');
     assert.strictEqual(thrown.message,
                        nested ? limitError : `${PREFIX}Session is destroyed`);
-    assert(sent > 32 && sent <= 64, `${sent} sent`);
+    assert(sent > 32 && sent < 64, `${sent} sent`);
     assert.strictEqual(errors.server.length, 1);
-    assert.strictEqual(errors.server[0].code, 'ERR_INVALID_STATE');
-    assert.strictEqual(errors.server[0].message, PREFIX + limitError);
+    assert.strictEqual(errors.server[0].code,
+                       'ERR_DTLS_CONFIDENTIALITY_LIMIT');
+    assert.strictEqual(errors.server[0].message, limitError);
     assert.strictEqual(serverInbox.received.length, 0);
+    await client.closed;
+    assert.deepStrictEqual(errors.client, []);
     await done();
   }
 
   // A DTLS 1.2 session has no way to update its keys, so it fails at the
-  // confidentiality limit, after exactly that many records.
+  // confidentiality limit: after one record fewer, keeping the last for the
+  // close_notify that tells the server, which closes normally.
   {
     setAeadLimitsForTesting(20, 0);
-    const { client, serverInbox, errors, done } = await pair(V12);
+    const { client, server, serverInbox, errors, done } = await pair(V12);
     await new Promise(setImmediate);
     const cipher = client.cipher.name;
     let sent = 0;
     assert.throws(() => {
       for (; sent < 30; sent++) client.send(message(sent));
     }, { code: 'ERR_INVALID_STATE', message: /Session is destroyed$/ });
-    assert.strictEqual(sent, 20);
+    assert.strictEqual(sent, 19);
     assert.strictEqual(errors.client.length, 1);
+    assert.strictEqual(errors.client[0].code, 'ERR_DTLS_CONFIDENTIALITY_LIMIT');
     assert.strictEqual(
       errors.client[0].message,
-      PREFIX + confidentialityError(20, cipher,
-                                    'DTLS 1.2 cannot update its keys'));
-    await serverInbox.until(20);
+      confidentialityError(20, cipher, 'DTLS 1.2 cannot update its keys'));
+    await serverInbox.until(19);
+    await server.closed;
+    assert.deepStrictEqual(errors.server, []);
+    assert.strictEqual(serverInbox.received.length, 19);
     await done();
   }
 
@@ -352,8 +362,8 @@ try {
     client.send(message(7));
     await client.closed;
     assert.strictEqual(errors.server.length, 1);
-    assert.strictEqual(errors.server[0].message,
-                       PREFIX + integrityError(8, cipher));
+    assert.strictEqual(errors.server[0].code, 'ERR_DTLS_INTEGRITY_LIMIT');
+    assert.strictEqual(errors.server[0].message, integrityError(8, cipher));
     assert.strictEqual(server.stats.recordsRejected, 8n);
     // The eighth message went after its forged copy, to a session that had
     // gone.
@@ -406,8 +416,9 @@ try {
     client.send(message(127));
     await client.closed;
     assert.strictEqual(errors.server.length, 1);
+    assert.strictEqual(errors.server[0].code, 'ERR_DTLS_INTEGRITY_LIMIT');
     assert.strictEqual(errors.server[0].message,
-                       PREFIX + integrityError(128, 'PSK-AES128-CCM8'));
+                       integrityError(128, 'PSK-AES128-CCM8'));
     await done();
   }
 
