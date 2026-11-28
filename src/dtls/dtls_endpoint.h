@@ -176,7 +176,23 @@ class DTLSEndpoint final : public HandleWrap {
     BIO* enc_out = nullptr;  // Owned by ssl.
     PendingHandshakeState state;
     uint64_t expires_at = 0;  // Milliseconds, uv_hrtime() based.
+    // The datagrams of the first ClientHello, kept until the cookie flight
+    // is sent when the server has a psk callback, so that the ClientHello
+    // can be processed again; see RetryWithPSK(). first_flight_bytes is
+    // their total size, and stops at kMaxFirstFlightBytes, past which none
+    // are kept.
+    std::vector<std::vector<uint8_t>> first_flight;
+    size_t first_flight_bytes = 0;
   };
+
+  // Make |pending|'s SSL, replacing any it has. False on failure.
+  bool InitPendingSSL(PendingHandshake* pending);
+
+  // A first ClientHello failed while the server's psk callback was left
+  // unasked, for want of a certificate OpenSSL could use with it. Process it
+  // again from its kept datagrams, asking the callback this time, as for a
+  // server with no certificate. True if it was.
+  bool RetryWithPSK(PendingHandshake* pending, const SocketAddress& remote);
 
   // Start a pending handshake for |remote| with its first datagram.
   void AcceptPendingHandshake(const uint8_t* data,
