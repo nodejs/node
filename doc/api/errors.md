@@ -1347,6 +1347,30 @@ because the `node:domain` module has been loaded at an earlier point in time.
 The stack trace is extended to include the point in time at which the
 `node:domain` module had been loaded.
 
+<a id="ERR_DTLS_CONFIDENTIALITY_LIMIT"></a>
+
+### `ERR_DTLS_CONFIDENTIALITY_LIMIT`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A DTLS session protected as many records with one key as the AEAD
+confidentiality limit of its cipher allows, and was closed. See
+[DTLS AEAD usage limits][].
+
+<a id="ERR_DTLS_INTEGRITY_LIMIT"></a>
+
+### `ERR_DTLS_INTEGRITY_LIMIT`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+As many records as the AEAD integrity limit of a DTLS session's cipher
+allows failed authentication under one key, and the session was closed. See
+[DTLS AEAD usage limits][].
+
 <a id="ERR_DUPLICATE_STARTUP_SNAPSHOT_MAIN_FUNCTION"></a>
 
 ### `ERR_DUPLICATE_STARTUP_SNAPSHOT_MAIN_FUNCTION`
@@ -4847,6 +4871,7 @@ The public key in the certificate SubjectPublicKeyInfo could not be read.
 An error occurred trying to allocate memory. This should never happen.
 
 [ABORT_ERR]: #abort_err
+[DTLS AEAD usage limits]: dtls.md#aead-usage-limits
 [ES Module]: esm.md
 [ICU]: intl.md#internationalization-support
 [JSON Web Key Elliptic Curve Registry]: https://www.iana.org/assignments/jose/jose.xhtml#web-key-elliptic-curve
