@@ -395,6 +395,10 @@ What changes under DTLS 1.3:
   `session.opened` alone.
 * [`session.send()`][] accepts at most 16383 bytes, and
   [`session.exportKeyingMaterial()`][] at most 255 hash lengths.
+* A server's handshake fails if the client acknowledges any of the server's
+  first flight before it responds, which a Node.js client never does but a
+  client of another implementation may after packet loss; see
+  [Known issues][].
 * DTLS 1.3 has its own cipher suites, named like TLS 1.3's. As in `node:tls`,
   the names in `ciphers` that begin `TLS_` configure them and the rest
   configure DTLS 1.2. A string without any `TLS_` names leaves the default
@@ -763,6 +767,47 @@ the length expected.
 Ticket keys are long-lived secrets. Anyone holding them can decrypt tickets and
 recover the sessions they protect, so treat them as key material and rotate
 them.
+
+## Known issues
+
+The OpenSSL 4.1 bundled with Node.js has defects and limitations in its DTLS
+support that affect `node:dtls`. Each is described here with what Node.js
+does about it and what remains visible to an application.
+
+### Acknowledgements during a DTLS 1.3 handshake
+
+A DTLS 1.3 server ends the handshake with an `unexpected_message` alert if an
+ACK record arrives from the client after the server has sent its first flight
+(ServerHello through Finished) and before the client's response, whatever the
+ACK covers ([openssl/openssl#33242][]). [RFC 9147][] section 7.1 recommends
+that a client acknowledge the part of a flight it has received when the rest
+is lost or arrives out of order, and allows it to acknowledge a whole flight
+when its response will take a while, as a constrained device signing its
+CertificateVerify may.
+
+A Node.js client never sends such an ACK. OpenSSL acknowledges none of the
+server's handshake messages, only its post-handshake NewSessionTicket and
+KeyUpdate messages, and recovers from a lost part of the server's flight by
+waiting for the server to retransmit it. A Node.js client and a Node.js
+server are therefore not affected.
+
+A Node.js server can still meet such an ACK from a client of another
+implementation. This happens only under DTLS 1.3, and mostly after packet
+loss. The server's first flight spans several datagrams: with the default
+`mtu`, a single 2048-bit RSA certificate and the default key exchange groups
+it takes three, and a longer certificate chain or a smaller `mtu` takes more,
+so there are more ways to lose part of it. The server session's
+`session.opened` rejects with an error whose message includes
+`unexpected message`, and the client receives an `unexpected_message` alert
+and has to start a new handshake. An empty ACK that a client sends before it
+can decrypt the server's flight is not encrypted, and is discarded without
+harm.
+
+Node.js cannot filter the ACKs out: by then the client's records are
+encrypted, and nothing outside them distinguishes an ACK from the rest of
+the client's flight. A server whose clients send such ACKs and do not retry
+a failed handshake can limit them to DTLS 1.2, which has no ACK records, with
+`maxVersion: 'DTLSv1.2'`.
 
 ## Class: `DTLSSecureContext`
 
@@ -1420,6 +1465,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 
 [Denial of service]: #denial-of-service
 [Handshake timeout]: #handshake-timeout
+[Known issues]: #known-issues
 [Permission Model]: permissions.md#permission-model
 [Pre-shared keys]: #pre-shared-keys
 [Protocol versions]: #protocol-versions
@@ -1452,3 +1498,4 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [`tls.TLSSocket.getPeerX509Certificate()`]: tls.md#tlssocketgetpeerx509certificate
 [`tls.createSecureContext()`]: tls.md#tlscreatesecurecontextoptions
 [`tls.createServer()`]: tls.md#tlscreateserveroptions-secureconnectionlistener
+[openssl/openssl#33242]: https://github.com/openssl/openssl/issues/33242
