@@ -2850,8 +2850,11 @@ changes:
     frames retained by undrained streams, and unacknowledged `PING` and
     `SETTINGS` frames are all counted towards the current limit. When the limit
     is exceeded the session stops reading from the socket (applying
-    backpressure) until the application consumes the queued data. **Default:**
-    `10`.
+    backpressure) until the application consumes the queued data.
+    `stream.read(n)` can stall the whole session, including its other streams,
+    when the data it waits for — plus per-chunk overhead and data retained by
+    other streams — reaches `maxSessionMemory`.
+    **Default:** `10`.
   * `maxHeaderListPairs` {number} Sets the maximum number of header entries.
     This is similar to [`server.maxHeadersCount`][] or
     [`request.maxHeadersCount`][] in the `node:http` module. The minimum value
@@ -3043,8 +3046,11 @@ changes:
     frames retained by undrained streams, and unacknowledged `PING`
     and `SETTINGS` frames are all counted towards the current limit. When the
     limit is exceeded the session stops reading from the socket (applying
-    backpressure) until the application consumes the queued data. **Default:**
-    `10`.
+    backpressure) until the application consumes the queued data.
+    `stream.read(n)` can stall the whole session, including its other streams,
+    when the data it waits for — plus per-chunk overhead and data retained by
+    other streams — reaches `maxSessionMemory`.
+    **Default:** `10`.
   * `maxHeaderListPairs` {number} Sets the maximum number of header entries.
     This is similar to [`server.maxHeadersCount`][] or
     [`request.maxHeadersCount`][] in the `node:http` module. The minimum value
@@ -3209,8 +3215,15 @@ changes:
     frames retained by undrained streams, and unacknowledged `PING` and
     `SETTINGS` frames are all counted towards the current limit. When the limit
     is exceeded the session stops reading from the socket (applying
-    backpressure) until the application consumes the queued data. **Default:**
-    `10`.
+    backpressure) until the application consumes the queued data.
+    For received headers on locally initiated streams, including
+    informational responses and trailers, queued outbound data across the session
+    is excluded from the memory check. Retained headers still count towards the
+    limit. This exception does not apply to server push streams.
+    `stream.read(n)` can stall the whole session, including its other streams,
+    when the data it waits for — plus per-chunk overhead and data retained by
+    other streams — reaches `maxSessionMemory`.
+    **Default:** `10`.
   * `maxHeaderListPairs` {number} Sets the maximum number of header entries.
     This is similar to [`server.maxHeadersCount`][] or
     [`request.maxHeadersCount`][] in the `node:http` module. The minimum value
