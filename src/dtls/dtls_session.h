@@ -177,6 +177,8 @@ class DTLSSession final : public AsyncWrap {
   static void GetVerifyError(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void DoStart(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void DoUpdateKey(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void GetMTU(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void SetMTU(const v8::FunctionCallbackInfo<v8::Value>& args);
 
  public:
   // The core state machine pump. Processes pending OpenSSL I/O:
@@ -466,6 +468,9 @@ class DTLSSession final : public AsyncWrap {
   // First retransmission timeout of each flight in microseconds, or 0 to
   // leave OpenSSL's 1 second in place. See RetransmitTimerCallback().
   unsigned int initial_retransmit_us_ = 0;
+
+  // The MTU last given to SSL_set_mtu(). OpenSSL has no getter for it.
+  uint32_t mtu_ = 0;
 
   // The context this session was created from, kept alive for as long as the
   // session is. SSL_new() takes a reference to the SSL_CTX but not to the

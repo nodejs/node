@@ -189,8 +189,9 @@ DTLSSession::DTLSSession(Environment* env,
   // Store this session in SSL app data for callbacks.
   SSL_set_app_data(ssl_.get(), this);
 
-  // Set the MTU on the SSL object.
-  SSL_set_mtu(ssl_.get(), endpoint->mtu());
+  // Set the MTU on the SSL object. session.mtu can change it later.
+  mtu_ = endpoint->mtu();
+  SSL_set_mtu(ssl_.get(), mtu_);
 
   // Only installed when asked for, so that a session without the option runs
   // OpenSSL's schedule untouched rather than a copy of it. Set here, after
@@ -241,6 +242,8 @@ Local<FunctionTemplate> DTLSSession::GetConstructorTemplate(Environment* env) {
     SetProtoMethod(isolate, tmpl, "getVerifyError", GetVerifyError);
     SetProtoMethod(isolate, tmpl, "start", DoStart);
     SetProtoMethod(isolate, tmpl, "updateKey", DoUpdateKey);
+    SetProtoMethod(isolate, tmpl, "getMTU", GetMTU);
+    SetProtoMethod(isolate, tmpl, "setMTU", SetMTU);
 
     env->set_dtls_session_constructor_template(tmpl);
   }
@@ -280,6 +283,8 @@ void DTLSSession::RegisterExternalReferences(
   registry->Register(DoStart);
   registry->Register(DoUpdateKey);
   registry->Register(SetAeadLimitsForTesting);
+  registry->Register(GetMTU);
+  registry->Register(SetMTU);
 }
 
 BaseObjectPtr<DTLSSession> DTLSSession::Create(
@@ -1795,6 +1800,35 @@ void DTLSSession::DoUpdateKey(const FunctionCallbackInfo<Value>& args) {
   DTLSSession* session;
   ASSIGN_OR_RETURN_UNWRAP(&session, args.This());
   session->UpdateKey(args[0]->IsTrue());
+}
+
+void DTLSSession::GetMTU(const FunctionCallbackInfo<Value>& args) {
+  DTLSSession* session;
+  ASSIGN_OR_RETURN_UNWRAP(&session, args.This());
+  args.GetReturnValue().Set(session->mtu_);
+}
+
+void DTLSSession::SetMTU(const FunctionCallbackInfo<Value>& args) {
+  DTLSSession* session;
+  ASSIGN_OR_RETURN_UNWRAP(&session, args.This());
+
+  // Range-checked in JavaScript against the same bounds as the option, all
+  // of which OpenSSL accepts (it refuses only values below 208).
+  CHECK(args[0]->IsUint32());
+  uint32_t mtu = args[0].As<Uint32>()->Value();
+  CHECK(mtu >= 256 && mtu <= 65535);
+  if (session->destroyed_) return;
+
+  // OpenSSL reads the MTU each time it writes a handshake message, fragmenting
+  // against it (dtls1_do_write()), and a retransmission goes back through the
+  // same path from the unfragmented copy it kept, so it is re-fragmented to
+  // whatever the MTU is by then. Nothing already handed to the socket is
+  // affected, and application data records are sized by send() regardless.
+  // Under DTLS 1.3 ACKs track each message's byte ranges across rounds, so a
+  // retransmission split differently from the original is still acknowledged
+  // correctly.
+  SSL_set_mtu(session->ssl_.get(), mtu);
+  session->mtu_ = mtu;
 }
 
 unsigned int DTLSSession::RetransmitTimerCallback(SSL* ssl,

@@ -122,8 +122,9 @@ changes:
     receives a TLS alert. When `false`, the certificate is still requested and
     verified but the handshake completes regardless, leaving the decision to
     the application via [`session.authorized`][]. **Default:** `true`.
-  * `mtu` {number} Maximum size in bytes of a DTLS datagram. **Default:**
-    `1200`.
+  * `mtu` {number} Maximum size in bytes of a DTLS datagram, between `256`
+    and `65535`. [`session.mtu`][] changes it for one session.
+    **Default:** `1200`.
   * `handshakeTimeout` {number} Milliseconds a handshake may take before it is
     abandoned. `0` disables it. **Default:** `60000`. See
     [Handshake timeout][].
@@ -272,8 +273,9 @@ changes:
   * `maxVersion` {string} The newest protocol version to offer, `'DTLSv1.2'`
     or `'DTLSv1.3'`. **Default:** `'DTLSv1.3'`, or `'DTLSv1.2'` when DTLS 1.3
     is not supported. See [Protocol versions][].
-  * `mtu` {number} Maximum size in bytes of a DTLS datagram. **Default:**
-    `1200`.
+  * `mtu` {number} Maximum size in bytes of a DTLS datagram, between `256`
+    and `65535`. [`session.mtu`][] changes it for one session.
+    **Default:** `1200`.
   * `handshakeTimeout` {number} Milliseconds a handshake may take before it is
     abandoned and `session.opened` rejects. `0` disables it. **Default:**
     `60000`. See [Handshake timeout][].
@@ -1800,6 +1802,26 @@ added: v26.9.0
 The statistics collected for this session. Read only. The stats object is
 live and updated as data flows through the session.
 
+### `session.mtu`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number|undefined}
+
+The largest datagram, in bytes, that this session builds handshake records
+to fit. It starts as the `mtu` option of [`dtls.connect()`][], or for a
+server session that of [`dtls.listen()`][]. `undefined` once the session is
+closed or destroyed.
+
+Set it when the path MTU is learned while the session is open, from the
+application's knowledge of the network or a path MTU discovery mechanism of
+its own. It can be set at any point before the session is closed, including
+before the handshake completes, and takes an integer between 256 and 65535,
+like the option. Setting it on a closed or destroyed session throws
+`ERR_INVALID_STATE`. See [MTU considerations][].
+
 ### `session.exportKeyingMaterial(length, label[, context])`
 
 * `length` {number} Number of bytes to export. Must be an integer between
@@ -2102,9 +2124,27 @@ uses a conservative default MTU of 1200 bytes. This value works across
 virtually all network paths but may be suboptimal for local networks.
 
 This bounds the UDP payload, not the application payload: a record carries
-somewhat less once its header and MAC are accounted for. It is fixed when the
-endpoint is created and cannot be changed afterwards. It does not bound
-[`session.send()`][], which is limited by the DTLS record size instead.
+somewhat less once its header and MAC are accounted for. It bounds the
+handshake messages DTLS fragments, including those sent after the handshake
+such as DTLS 1.3 acknowledgements, KeyUpdates and resumption tickets. It
+does not bound [`session.send()`][], which is limited by the DTLS record size
+instead.
+
+Each session takes the MTU of its endpoint when it is created, and
+[`session.mtu`][] changes it for that session from then on. A change applies
+to every handshake record written afterwards, in both protocol versions:
+
+* Records already sent are not affected.
+* A flight retransmitted after the change is fragmented again to the new
+  MTU, since DTLS keeps each message whole and fragments it each time it is
+  sent. So a smaller MTU set because a flight is not getting through also
+  applies to that flight's next retransmission.
+* A server session is announced to the [`dtls.listen()`][] callback before
+  its first flight under DTLS 1.2 but after it under DTLS 1.3, so setting
+  `session.mtu` in the callback shapes that flight under DTLS 1.2 and only
+  its retransmissions under DTLS 1.3.
+* Application data is unaffected: each [`session.send()`][] is one record,
+  however large.
 
 The MTU can be configured via the `mtu` option:
 
@@ -2123,6 +2163,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [Handshake timeout]: #handshake-timeout
 [Key updates]: #key-updates
 [Known issues]: #known-issues
+[MTU considerations]: #mtu-considerations
 [PSK hash]: #psk-hash
 [Permission Model]: permissions.md#permission-model
 [Pre-shared keys]: #pre-shared-keys
@@ -2162,6 +2203,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [`session.closed`]: #sessionclosed
 [`session.destroy()`]: #sessiondestroyerror
 [`session.exportKeyingMaterial()`]: #sessionexportkeyingmateriallength-label-context
+[`session.mtu`]: #sessionmtu
 [`session.onerror`]: #sessiononerror
 [`session.onkeylog`]: #sessiononkeylog
 [`session.onsessionticket`]: #sessiononsessionticket
