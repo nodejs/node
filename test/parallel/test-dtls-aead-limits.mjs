@@ -1,0 +1,420 @@
+// Flags: --experimental-dtls --no-warnings --expose-internals
+
+// Test: the AEAD usage limits of RFC 9147 section 4.5.3. A DTLS 1.3 client
+// updates the keys in both directions before it, or the server, protects
+// too many records with one key, and before too many records fail
+// authentication under its receiving keys. A session that reaches a limit
+// fails: a DTLS 1.2 session, which cannot update its keys, at either limit,
+// and a DTLS 1.3 server at the integrity limit, or at the confidentiality
+// limit if its client has not updated the keys in time. The limits are
+// lowered with a test-only binding so that no test sends millions of
+// records; sessionStats.recordsRejected counts the rejected records.
+
+import { hasCrypto, skip } from '../common/index.mjs';
+import * as fixtures from '../common/fixtures.mjs';
+import assert from 'node:assert';
+import dgram from 'node:dgram';
+import { once } from 'node:events';
+
+if (!hasCrypto) {
+  skip('missing crypto');
+}
+
+if (!process.features.dtls) {
+  skip('DTLS is not enabled');
+}
+
+const { connect, listen } = await import('node:dtls');
+const { internalBinding } = (await import('internal/test/binding')).default;
+const { setAeadLimitsForTesting } = internalBinding('dtls');
+
+const HOST = '127.0.0.1';
+const cert = fixtures.readKey('agent1-cert.pem').toString();
+const key = fixtures.readKey('agent1-key.pem').toString();
+const V12 = { minVersion: 'DTLSv1.2', maxVersion: 'DTLSv1.2' };
+const V13 = { minVersion: 'DTLSv1.3', maxVersion: 'DTLSv1.3' };
+
+// Every message is this long, so a relay can tell a datagram carrying one
+// from the handshake records, ACKs and KeyUpdates around it, all of which
+// are shorter.
+const PAYLOAD = 200;
+const message = (n) => `${n}`.padEnd(PAYLOAD, '.');
+
+// The errors a session fails with at the limits. Reported to onerror as
+// ERR_INVALID_STATE, whose message has this prefix.
+const confidentialityError = (count, cipher, reason) =>
+  `DTLS session closed: ${count} records were protected with one key, ` +
+  `the AEAD confidentiality limit for ${cipher}; ${reason}`;
+const integrityError = (count, cipher) =>
+  `DTLS session closed: ${count} records failed authentication under ` +
+  `one key, the AEAD integrity limit for ${cipher}`;
+const PREFIX = 'Invalid state: ';
+
+// Collects a session's messages and lets a test wait for the next ones.
+function inbox(session) {
+  const received = [];
+  let waiting;
+  session.onmessage = (data) => {
+    received.push(data.toString());
+    waiting?.();
+  };
+  return {
+    received,
+    until(count) {
+      return new Promise((resolve) => {
+        waiting = () => {
+          if (received.length >= count) {
+            waiting = undefined;
+            resolve();
+          }
+        };
+        waiting();
+      });
+    },
+  };
+}
+
+// Connect through a relay, which passes each datagram through `toServer` or
+// `toClient` and forwards what they return, and return both sessions,
+// settled. Under DTLS 1.3 this waits for the server's tickets and their
+// ACKs first, as test-dtls-key-update does.
+// A client that has failed rejects closed, which close() returns, with the
+// error it reported.
+async function closeClient(client, failure) {
+  if (failure === undefined) {
+    await client.close();
+  } else {
+    await assert.rejects(client.close(), (err) => err === failure);
+  }
+}
+
+async function pair(versions, { toServer = (m) => [m],
+                                toClient = (m) => [m],
+                                server: serverOptions = { cert, key },
+                                client: clientOptions = {
+                                  rejectUnauthorized: false,
+                                } } = {}) {
+  const relay = dgram.createSocket('udp4');
+  const back = dgram.createSocket('udp4');
+  const serverSession = Promise.withResolvers();
+  const endpoint = listen((session) => serverSession.resolve(session), {
+    host: HOST, port: 0, ...serverOptions, ...versions,
+  });
+  const { port } = endpoint.address;
+  let clientAddress;
+  relay.on('message', (msg, rinfo) => {
+    clientAddress = rinfo;
+    for (const out of toServer(msg)) {
+      back.send(out, port, HOST);
+    }
+  });
+  back.on('message', (msg) => {
+    for (const out of toClient(msg)) {
+      relay.send(out, clientAddress.port, clientAddress.address);
+    }
+  });
+  relay.bind(0, HOST);
+  back.bind(0, HOST);
+  await Promise.all([once(relay, 'listening'), once(back, 'listening')]);
+
+  const client = connect(HOST, relay.address().port, {
+    ...clientOptions, ...versions,
+  });
+  const tickets = Promise.withResolvers();
+  let ticketCount = 0;
+  client.onsessionticket = () => {
+    if (++ticketCount === 2) tickets.resolve();
+  };
+  await client.opened;
+  const server = await serverSession.promise;
+  await server.opened;
+  const clientInbox = inbox(client);
+  const serverInbox = inbox(server);
+  if (versions === V13) {
+    await tickets.promise;
+    client.send('settle');
+    await serverInbox.until(1);
+    serverInbox.received.length = 0;
+  }
+  const errors = { client: [], server: [] };
+  client.onerror = (error) => errors.client.push(error);
+  server.onerror = (error) => errors.server.push(error);
+  const done = async () => {
+    await closeClient(client, errors.client[0]);
+    await endpoint.close();
+    relay.close();
+    back.close();
+  };
+  return { client, server, clientInbox, serverInbox, errors, done };
+}
+
+// A copy of a datagram carrying one message, with the last byte of its
+// authentication tag changed. It goes to the peer ahead of the original, so
+// its record number has not been seen and it reaches decryption, and fails
+// there. The rest of the record -- the header, and the ciphertext a DTLS
+// 1.3 record number is encrypted with -- is unchanged.
+function forge(msg) {
+  const copy = Buffer.from(msg);
+  copy[copy.length - 1] ^= 0x01;
+  return copy;
+}
+
+// Wait until neither side has a key update in progress, and check that
+// every update was a complete one: the client's KeyUpdate requesting the
+// server's, the server's answer, and the client's extra KeyUpdate. An
+// updateKey() made while an automatic update is in progress completes with
+// it, and otherwise starts and completes one of the same kind.
+async function settleUpdates(client, server) {
+  await client.updateKey();
+  const updates = server.stats.keyUpdatesSent;
+  assert.deepStrictEqual(
+    [client.stats.keyUpdatesSent, client.stats.keyUpdatesReceived,
+     server.stats.keyUpdatesReceived],
+    [2n * updates, updates, 2n * updates]);
+  return updates;
+}
+
+// Send `count` messages from `from` to `to` one at a time, each once the
+// last has arrived.
+async function pingSend(from, toInbox, count) {
+  const start = toInbox.received.length;
+  for (let i = 0; i < count; i++) {
+    from.send(message(i));
+    await toInbox.until(start + i + 1);
+  }
+}
+
+try {
+  // Without the binding the limits are those of the negotiated cipher
+  // (AES-256-GCM by default), far out of reach, and nothing is rejected.
+  for (const versions of [V12, V13]) {
+    const { client, server, clientInbox, serverInbox, errors, done } =
+      await pair(versions);
+    await pingSend(client, serverInbox, 20);
+    await pingSend(server, clientInbox, 20);
+    assert.deepStrictEqual(errors, { client: [], server: [] });
+    assert.strictEqual(client.stats.recordsRejected, 0n);
+    assert.strictEqual(server.stats.recordsRejected, 0n);
+    assert.strictEqual(client.stats.keyUpdatesSent, 0n);
+    assert.strictEqual(client.stats.toJSON().recordsRejected, '0');
+    await done();
+  }
+
+  // A DTLS 1.3 client that has protected half the confidentiality limit's
+  // records with one key updates its keys, requesting the server's, and
+  // sends the extra KeyUpdate that follows the server's answer. Data sent
+  // meanwhile is held and arrives in order. Sent all at once, more than the
+  // limit itself in all.
+  {
+    setAeadLimitsForTesting(64, 0);
+    const { client, server, serverInbox, errors, done } = await pair(V13);
+    const expected = [];
+    for (let i = 0; i < 200; i++) {
+      client.send(message(i));
+      expected.push(message(i));
+    }
+    await serverInbox.until(200);
+    assert.deepStrictEqual(serverInbox.received, expected);
+    assert.deepStrictEqual(errors, { client: [], server: [] });
+    // 200 records need at least three automatic updates at 32 apiece, and
+    // settleUpdates() may add one.
+    const updates = await settleUpdates(client, server);
+    assert(updates >= 4n, `${updates} updates`);
+    await done();
+  }
+
+  // The client updates the keys when it has received half the limit's
+  // records under the server's, since the server cannot start an update.
+  // The server sends a few at a time, as any server below the real limits
+  // would: its client has half the limit, millions of records, to act in.
+  {
+    setAeadLimitsForTesting(64, 0);
+    const { client, server, clientInbox, errors, done } = await pair(V13);
+    const expected = [];
+    for (let batch = 0; batch < 20; batch++) {
+      for (let i = 0; i < 10; i++) {
+        server.send(message(batch * 10 + i));
+        expected.push(message(batch * 10 + i));
+      }
+      await clientInbox.until(expected.length);
+    }
+    assert.deepStrictEqual(clientInbox.received, expected);
+    assert.deepStrictEqual(errors, { client: [], server: [] });
+    const updates = await settleUpdates(client, server);
+    assert(updates >= 4n, `${updates} updates`);
+    await done();
+  }
+
+  // An updateKey() made while an automatic update is in progress completes
+  // with it, rather than throwing because an update is in progress.
+  {
+    setAeadLimitsForTesting(64, 0);
+    const { client, server, serverInbox, errors, done } = await pair(V13);
+    let sent = 0;
+    while (client.stats.keyUpdatesSent === 0n) client.send(message(sent++));
+    assert.strictEqual(client.stats.keyUpdatesSent, 1n);
+    await client.updateKey({ requestPeer: false });
+    assert.deepStrictEqual([client.stats.keyUpdatesSent,
+                            client.stats.keyUpdatesReceived], [2n, 1n]);
+    assert.strictEqual(server.stats.keyUpdatesSent, 1n);
+    client.send('after');
+    await serverInbox.until(sent + 1);
+    assert.strictEqual(serverInbox.received.at(-1), 'after');
+    assert.deepStrictEqual(errors, { client: [], server: [] });
+    await done();
+  }
+
+  // A DTLS 1.3 server reaches the confidentiality limit only if its client
+  // has not updated the keys in time; a burst of more than the limit, sent
+  // before the client has read any of it, is the one way to get there. The
+  // session fails at the limit without protecting another record. Sent from
+  // a clean stack, send() fails it as the limit is reached, so the next
+  // send() finds it destroyed. Sent from a message handler, while the
+  // session is reading, the failure waits for the read to finish, and until
+  // then send() refuses with the same error.
+  for (const nested of [false, true]) {
+    setAeadLimitsForTesting(64, 0);
+    const { client, server, serverInbox, errors, done } = await pair(V13);
+    let sent = 0;
+    let thrown;
+    const burst = () => {
+      try {
+        for (; sent < 100; sent++) server.send(message(sent));
+      } catch (error) {
+        thrown = error;
+      }
+    };
+    const failed = Promise.withResolvers();
+    server.onerror = (error) => {
+      errors.server.push(error);
+      failed.resolve();
+    };
+    if (nested) {
+      server.onmessage = burst;
+      client.send('go');
+    } else {
+      await new Promise(setImmediate);
+      burst();
+    }
+    await failed.promise;
+    const limitError = confidentialityError(
+      64, 'TLS_AES_256_GCM_SHA384',
+      'the client did not update the keys in time');
+    assert.strictEqual(thrown.code, 'ERR_INVALID_STATE');
+    assert.strictEqual(thrown.message,
+                       nested ? limitError : `${PREFIX}Session is destroyed`);
+    assert(sent > 32 && sent <= 64, `${sent} sent`);
+    assert.strictEqual(errors.server.length, 1);
+    assert.strictEqual(errors.server[0].code, 'ERR_INVALID_STATE');
+    assert.strictEqual(errors.server[0].message, PREFIX + limitError);
+    assert.strictEqual(serverInbox.received.length, 0);
+    await done();
+  }
+
+  // A DTLS 1.2 session has no way to update its keys, so it fails at the
+  // confidentiality limit, after exactly that many records.
+  {
+    setAeadLimitsForTesting(20, 0);
+    const { client, serverInbox, errors, done } = await pair(V12);
+    await new Promise(setImmediate);
+    const cipher = client.cipher.name;
+    let sent = 0;
+    assert.throws(() => {
+      for (; sent < 30; sent++) client.send(message(sent));
+    }, { code: 'ERR_INVALID_STATE', message: /Session is destroyed$/ });
+    assert.strictEqual(sent, 20);
+    assert.strictEqual(errors.client.length, 1);
+    assert.strictEqual(
+      errors.client[0].message,
+      PREFIX + confidentialityError(20, cipher,
+                                    'DTLS 1.2 cannot update its keys'));
+    await serverInbox.until(20);
+    await done();
+  }
+
+  // A session that has rejected the integrity limit's records under one key
+  // fails, telling the peer with a close_notify: under DTLS 1.2 either side,
+  // and under DTLS 1.3 the server, whose receiving keys only the client can
+  // replace. The relay puts a forged copy ahead of each message from the
+  // client.
+  for (const versions of [V12, V13]) {
+    setAeadLimitsForTesting(0, 8);
+    let forging = false;
+    const toServer = (msg) =>
+      (forging && msg.length > PAYLOAD ? [forge(msg), msg] : [msg]);
+    const { client, server, serverInbox, errors, done } =
+      await pair(versions, { toServer });
+    const cipher = server.cipher.name;
+    forging = true;
+    await pingSend(client, serverInbox, 7);
+    assert.strictEqual(server.stats.recordsRejected, 7n);
+    assert.deepStrictEqual(errors.server, []);
+    client.send(message(7));
+    await client.closed;
+    assert.strictEqual(errors.server.length, 1);
+    assert.strictEqual(errors.server[0].message,
+                       PREFIX + integrityError(8, cipher));
+    assert.strictEqual(server.stats.recordsRejected, 8n);
+    // The eighth message went after its forged copy, to a session that had
+    // gone.
+    assert.strictEqual(serverInbox.received.length, 7);
+    assert.deepStrictEqual(errors.client, []);
+    await done();
+  }
+
+  // The limits come from the negotiated cipher. AES-CCM-8, whose 64-bit tag
+  // RFC 9147 appendix B.3 allows only 2^7 forgery attempts, is the one whose
+  // integrity limit a test can reach without the binding. OpenSSL only
+  // negotiates it at security level 0.
+  {
+    setAeadLimitsForTesting(0, 0);
+    const psk = Buffer.alloc(32, 7);
+    const ciphers = 'PSK-AES128-CCM8:@SECLEVEL=0';
+    let forging = false;
+    const toServer = (msg) =>
+      (forging && msg.length > PAYLOAD ? [forge(msg), msg] : [msg]);
+    const { client, server, serverInbox, errors, done } = await pair(V12, {
+      toServer,
+      server: { psk: { device: psk }, ciphers },
+      client: { psk: { identity: 'device', key: psk }, ciphers },
+    });
+    assert.strictEqual(server.cipher.name, 'PSK-AES128-CCM8');
+    forging = true;
+    await pingSend(client, serverInbox, 127);
+    assert.deepStrictEqual(errors.server, []);
+    client.send(message(127));
+    await client.closed;
+    assert.strictEqual(errors.server.length, 1);
+    assert.strictEqual(errors.server[0].message,
+                       PREFIX + integrityError(128, 'PSK-AES128-CCM8'));
+    await done();
+  }
+
+  // A DTLS 1.3 client updates the keys, requesting the server's, once half
+  // the integrity limit's records have been rejected under the server's
+  // keys, and the count starts again under the new ones. Twelve forgeries in
+  // all, more than the limit of eight, end nothing.
+  {
+    setAeadLimitsForTesting(0, 8);
+    let forging = false;
+    const toClient = (msg) =>
+      (forging && msg.length > PAYLOAD ? [forge(msg), msg] : [msg]);
+    const { client, server, clientInbox, errors, done } =
+      await pair(V13, { toClient });
+    forging = true;
+    await pingSend(server, clientInbox, 12);
+    assert.deepStrictEqual(errors, { client: [], server: [] });
+    // Updates at the fourth, eighth and twelfth forgery. The last is still
+    // in progress when the twelfth message arrives, right behind its forged
+    // copy, so settleUpdates() completes it rather than adding one.
+    assert.strictEqual(await settleUpdates(client, server), 3n);
+    // The twelve forgeries, and for each update the copy of the server's
+    // ACK that travels in front of its answering KeyUpdate (see
+    // test-dtls-key-update), which the client already has from the ACK's
+    // own datagram and discards as a replay.
+    assert.strictEqual(client.stats.recordsRejected, 15n);
+    await done();
+  }
+} finally {
+  setAeadLimitsForTesting(0, 0);
+}

@@ -52,6 +52,12 @@ void CreatePerContextProperties(Local<Object> target,
   DTLSEndpoint::InitPerContext(target, context, env);
   DTLSSession::InitPerContext(target, context, env);
 
+  // Test-only; reached through internalBinding() under --expose-internals.
+  SetMethod(context,
+            target,
+            "setAeadLimitsForTesting",
+            DTLSSession::SetAeadLimitsForTesting);
+
   // Endpoint state indices
   NODE_DEFINE_CONSTANT(target, IDX_ENDPOINT_STATE_BOUND);
   NODE_DEFINE_CONSTANT(target, IDX_ENDPOINT_STATE_LISTENING);
