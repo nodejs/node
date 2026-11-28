@@ -51,9 +51,20 @@ async function ticketed(port, versions, options = {}) {
   return { session, ticket };
 }
 
+// Listens, and keeps the server's sessions so that a case can wait for them
+// to open. A resumed handshake ends with the client's Finished, so the client
+// is done before the server is, and closing it at once would leave the
+// server's side to be torn down unopened.
+function serve(options) {
+  const sessions = [];
+  const endpoint = listen((session) => sessions.push(session), options);
+  const serverOpened = () => Promise.all(sessions.map((s) => s.opened));
+  return { endpoint, serverOpened };
+}
+
 // A session can be carried from one connection to the next.
 for (const versions of [V12, V13]) {
-  const endpoint = listen(() => {}, { ...serverOptions, ...versions });
+  const { endpoint, serverOpened } = serve({ ...serverOptions, ...versions });
 
   const { session: first, ticket } =
     await ticketed(endpoint.address.port, versions);
@@ -69,6 +80,7 @@ for (const versions of [V12, V13]) {
 
   // A resumed connection can itself be resumed from.
   assert.ok(Buffer.isBuffer(next));
+  await serverOpened();
   await second.close();
 
   await endpoint.close();
@@ -76,7 +88,7 @@ for (const versions of [V12, V13]) {
 
 // Resumption skips the Certificate flight, which is the point of it.
 for (const versions of [V12, V13]) {
-  const endpoint = listen(() => {}, { ...serverOptions, ...versions });
+  const { endpoint, serverOpened } = serve({ ...serverOptions, ...versions });
   const sent = () => Number(endpoint.stats.bytesSent);
 
   const beforeFull = sent();
@@ -100,6 +112,7 @@ for (const versions of [V12, V13]) {
   // Read before closing: like authorized, this reports false once the
   // handle is gone.
   assert.strictEqual(resumed.reused, true);
+  await serverOpened();
   await resumed.close();
 
   if (versions === V12) {
@@ -124,7 +137,7 @@ for (const versions of [V12, V13]) {
 // become a way around the address validation that the endpoint's DoS
 // protection depends on.
 for (const versions of [V12, V13]) {
-  const endpoint = listen(() => {}, { ...serverOptions, ...versions });
+  const { endpoint, serverOpened } = serve({ ...serverOptions, ...versions });
 
   const { session: first, ticket } =
     await ticketed(endpoint.address.port, versions);
@@ -145,6 +158,7 @@ for (const versions of [V12, V13]) {
             'fewer than 2 means the cookie exchange was skipped');
   assert.strictEqual(second.reused, true);
 
+  await serverOpened();
   await second.close();
   await endpoint.close();
 }
@@ -156,7 +170,7 @@ for (const versions of [V12, V13]) {
 // node:tls; the same hazard applies to any API that lets a session travel
 // between connections.
 for (const versions of [V12, V13]) {
-  const endpoint = listen(() => {}, { ...serverOptions, ...versions });
+  const { endpoint, serverOpened } = serve({ ...serverOptions, ...versions });
 
   const { session: first, ticket } = await ticketed(
     endpoint.address.port, versions, { servername: 'host-a' });
@@ -169,6 +183,7 @@ for (const versions of [V12, V13]) {
   });
   await same.opened;
   assert.strictEqual(same.reused, true);
+  await serverOpened();
   await same.close();
 
   // Any other: refused before OpenSSL sees it.
@@ -215,7 +230,8 @@ for (const versions of [V12, V13]) {
   const ticketKeys = randomBytes(80);
 
   const a = listen(() => {}, { ...serverOptions, ticketKeys, ...versions });
-  const b = listen(() => {}, { ...serverOptions, ticketKeys, ...versions });
+  const { endpoint: b, serverOpened } =
+    serve({ ...serverOptions, ticketKeys, ...versions });
 
   const { session: first, ticket } = await ticketed(a.address.port, versions);
   await first.close();
@@ -225,6 +241,7 @@ for (const versions of [V12, V13]) {
   });
   await second.opened;
   assert.strictEqual(second.reused, true);
+  await serverOpened();
   await second.close();
 
   await a.close();

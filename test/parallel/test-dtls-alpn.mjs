@@ -2,7 +2,7 @@
 
 // Test: ALPN negotiation in DTLS.
 
-import { hasCrypto, skip, mustCall } from '../common/index.mjs';
+import { hasCrypto, skip, mustCall, mustNotCall } from '../common/index.mjs';
 import assert from 'node:assert';
 import * as fixtures from '../common/fixtures.mjs';
 
@@ -66,7 +66,17 @@ for (const versions of [V12, V13]) {
 // agreement on what to speak. The callback returned SSL_TLSEXT_ERR_NOACK; it
 // now returns SSL_TLSEXT_ERR_ALERT_FATAL, matching node:tls.
 for (const versions of [V12, V13]) {
-  const server = listen(() => {}, {
+  // The server is the side that finds no overlap. Under DTLS 1.2 the session
+  // is announced once its cookie verifies, and then fails with the error the
+  // client is sent. A DTLS 1.3 server processes the first ClientHello in full
+  // to produce the HelloRetryRequest, so it refuses the offer then, before
+  // the cookie exchange and before there is a session to announce.
+  const onsession = versions === V12 ? mustCall((session) => {
+    session.onerror = mustCall((err) => {
+      assert.match(err.message, /no application protocol/);
+    });
+  }) : mustNotCall();
+  const server = listen(onsession, {
     cert: serverCert.toString(),
     key: serverKey.toString(),
     port: 0,
@@ -89,6 +99,7 @@ for (const versions of [V12, V13]) {
       return true;
     },
     'a client offering no protocol the server supports must be rejected');
+  await assert.rejects(client.closed, /no application protocol/);
 
   await server.close();
 }

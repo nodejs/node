@@ -17,7 +17,7 @@
 // is re-checked once the handshake completes, as node:tls checks
 // verifyError() after a resumption.
 
-import { hasCrypto, skip, mustCall } from '../common/index.mjs';
+import { hasCrypto, skip, mustCall, mustNotCall } from '../common/index.mjs';
 import * as fixtures from '../common/fixtures.mjs';
 import assert from 'node:assert';
 
@@ -57,7 +57,14 @@ async function ticketed(port, versions, options) {
 // are trusted -- and rejectUnauthorized: false is what let the first
 // connection through.
 for (const versions of [V12, V13]) {
-  const server = listen(mustCall(2), { ...serverOptions, ...versions });
+  // The client refuses the resumed handshake without an alert, so the
+  // server's side of it is either completed or torn down unopened by
+  // server.close(), depending on whether it has read the client's Finished
+  // by then. Neither is an error the server reports; the handler marks the
+  // opened rejection of a teardown handled.
+  const server = listen(mustCall((session) => {
+    session.onerror = mustNotCall();
+  }, 2), { ...serverOptions, ...versions });
 
   const { session: first, ticket } = await ticketed(
     server.address.port, versions, { rejectUnauthorized: false });
@@ -78,6 +85,10 @@ for (const versions of [V12, V13]) {
     code: 'ERR_INVALID_STATE',
     message: /Peer certificate verification failed/,
   });
+  await assert.rejects(second.closed, {
+    code: 'ERR_INVALID_STATE',
+    message: /Peer certificate verification failed/,
+  });
 
   await second.endpoint.closed;
   await server.close();
@@ -88,7 +99,9 @@ for (const versions of [V12, V13]) {
 // the first handshake verifies, the recorded result is X509_V_OK, and the
 // resumed handshake inherits it.
 for (const versions of [V12, V13]) {
-  const server = listen(mustCall(2), { ...serverOptions, ...versions });
+  const sessions = [];
+  const server = listen(mustCall((session) => sessions.push(session), 2),
+                        { ...serverOptions, ...versions });
 
   const { session: first, ticket } = await ticketed(
     server.address.port, versions,
@@ -102,6 +115,9 @@ for (const versions of [V12, V13]) {
     ...versions,
   });
   await second.opened;
+  // In a resumed handshake the client finishes first; let the server's side
+  // complete before closing anything under it.
+  await sessions[1].opened;
 
   assert.strictEqual(second.reused, true);
   assert.strictEqual(second.authorized, true);
@@ -115,7 +131,9 @@ for (const versions of [V12, V13]) {
 // still gets told the peer never verified. Resumption does not change that
 // either way.
 for (const versions of [V12, V13]) {
-  const server = listen(mustCall(2), { ...serverOptions, ...versions });
+  const sessions = [];
+  const server = listen(mustCall((session) => sessions.push(session), 2),
+                        { ...serverOptions, ...versions });
 
   const { session: first, ticket } = await ticketed(
     server.address.port, versions, { rejectUnauthorized: false });
@@ -126,6 +144,9 @@ for (const versions of [V12, V13]) {
     rejectUnauthorized: false, session: ticket, ...versions,
   });
   await second.opened;
+  // In a resumed handshake the client finishes first; let the server's side
+  // complete before closing anything under it.
+  await sessions[1].opened;
 
   assert.strictEqual(second.reused, true);
   assert.strictEqual(second.authorized, false);

@@ -228,6 +228,7 @@ async function createProxy(serverPort, { dropFromServer = () => false } = {}) {
     rejectUnauthorized: false, handshakeTimeout: 500, ...V13,
   });
   await assert.rejects(second.opened, /handshake timeout/);
+  await assert.rejects(second.closed, /handshake timeout/);
 
   await first.close();
   await endpoint.close();

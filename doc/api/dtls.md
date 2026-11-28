@@ -155,11 +155,20 @@ Binding failures are thrown with the code the operating system gave, as in
 `net` and `dgram`: an address already in use throws an error whose `code` is
 `'EADDRINUSE'`, with `errno` and `syscall` set.
 
+A remote peer can make a server session fail whenever it likes, so `callback`
+should set [`session.onerror`][] on every session it is given. Without it, the
+rejection of that session's `opened` and `closed` promises is an unhandled
+rejection, which by default ends the process. See [Session failures][].
+
 ```mjs
 import { listen } from 'node:dtls';
 import { readFileSync } from 'node:fs';
 
 const endpoint = listen((session) => {
+  session.onerror = (error) => {
+    console.error('Session failed:', error.message);
+  };
+
   session.onmessage = (data) => {
     console.log('Received:', data.toString());
     session.send('pong');
@@ -356,6 +365,74 @@ const s2 = connect('192.0.2.2', 5684, {
   secureContext: clientContext,
   servername: 'b.example.com',
 });
+```
+
+## Session failures
+
+A session fails when its handshake fails, or when it fails after the
+handshake, for example on a fatal alert from its peer or on a record it
+cannot accept. A failed session is destroyed, and its error is reported in
+three places:
+
+* [`session.onerror`][] is called with it.
+* `session.opened` rejects with it, if the handshake had not completed.
+* `session.closed` rejects with it, whether or not the handshake had
+  completed. It resolves only when the session ends without an error: by
+  [`session.close()`][], a `close_notify` from its peer, its endpoint
+  closing, or [`session.destroy()`][] called without one.
+
+`session.opened` also rejects, with `ERR_INVALID_STATE`, when the session is
+closed or destroyed before its handshake completes. That includes a server
+session whose handshake is still in progress when its endpoint is closed.
+[`session.destroy()`][] called with an error, and [`endpoint.destroy()`][]
+called with one, reject `session.closed` with that error, and
+`session.opened` too if the handshake had not completed.
+
+Setting `session.onerror` to a function marks both promises as handled: an
+application that handles failures there does not also have to observe them.
+Without a handler, a rejection that nothing awaits or catches is an unhandled
+rejection, reported as the [`--unhandled-rejections`][] mode says, which by
+default ends the process. Awaiting `session.opened` alone does not observe
+`session.closed`, which rejects too.
+
+A remote peer can make a server session fail at will: by sending an alert, a
+certificate the server rejects, a pre-shared key identity it does not know,
+or by abandoning the handshake. A server should therefore set `onerror` on
+every session in its [`dtls.listen()`][] callback, before returning from it,
+or observe both promises of every session. Otherwise a single misbehaving
+client can end the process.
+
+The same applies to an endpoint: `endpoint.closed` rejects with the error
+passed to [`endpoint.destroy()`][], and setting [`endpoint.onerror`][] to a
+function marks it as handled.
+
+```mjs
+import { connect, listen } from 'node:dtls';
+import { readFileSync } from 'node:fs';
+
+const endpoint = listen((session) => {
+  // Marks session.opened and session.closed as handled.
+  session.onerror = (error) => {
+    console.error('Session from', session.remoteAddress, 'failed:', error);
+  };
+}, {
+  cert: readFileSync('server-cert.pem'),
+  key: readFileSync('server-key.pem'),
+  port: 4433,
+});
+
+const session = connect('127.0.0.1', 4433, {
+  ca: [readFileSync('ca-cert.pem')],
+});
+try {
+  await session.opened;
+  // ...
+  await session.close();
+} catch (error) {
+  // A failed handshake rejects both promises with the same error. close()
+  // returns session.closed, so it rejects too.
+  console.error('Connection failed:', error);
+}
 ```
 
 ## Protocol versions
@@ -835,7 +912,8 @@ peer from ending the session of any other peer that uses OpenSSL. A peer of
 another implementation can still send a full-length record, or pad a record
 past 16384 bytes, and a Node.js session that receives one fails: its
 [`session.onerror`][] is called with an error whose message includes
-`record layer failure`, and the peer receives the `record_overflow` alert.
+`record layer failure`, its `session.closed` rejects with the same error, and
+the peer receives the `record_overflow` alert.
 
 ### Connection IDs
 
@@ -913,7 +991,14 @@ Gracefully closes the endpoint. All active sessions are closed with
 
 ### `endpoint.destroy([error])`
 
-Immediately destroys the endpoint without sending `close_notify` alerts.
+* `error` {Error}
+
+Immediately destroys the endpoint without sending `close_notify` alerts. Its
+sessions are destroyed too. When `error` is given, `endpoint.closed` rejects
+with it, as do the `closed` promise of each of those sessions and the
+`opened` promise of any whose handshake had not completed. Each is an
+unhandled rejection unless [`endpoint.onerror`][] or [`session.onerror`][]
+respectively is set or the promise is observed. See [Session failures][].
 
 ### `endpoint.destroyed`
 
@@ -921,7 +1006,20 @@ Immediately destroys the endpoint without sending `close_notify` alerts.
 
 ### `endpoint.closed`
 
-* {Promise} Resolves when the endpoint has fully closed.
+<!-- YAML
+added: v26.9.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: A rejection is no longer always treated as handled; setting
+                 `endpoint.onerror` marks it as handled.
+-->
+
+* {Promise} Resolves when the endpoint has fully closed, or rejects with the
+  error passed to [`endpoint.destroy()`][].
+
+Unless [`endpoint.onerror`][] is set, a rejection that nothing awaits or
+catches is an unhandled rejection. See [Session failures][].
 
 ### `endpoint[Symbol.asyncDispose]()`
 
@@ -948,6 +1046,11 @@ session. Neither closes the endpoint. They are:
   each ClientHello it sends, so the handler should be cheap.
 
 Without a handler these errors are discarded.
+
+Setting the handler to a function also marks [`endpoint.closed`][] as
+handled, so a rejection from [`endpoint.destroy()`][] that nothing observes
+is not reported as an unhandled rejection. Removing the handler later does not
+undo that.
 
 ## Class: `DTLSEndpoint.Stats`
 
@@ -1104,9 +1207,12 @@ application data may still be lost in transit.
 
 ### `session.close()`
 
-* Returns: {Promise} Resolves when the session is closed.
+* Returns: {Promise} `session.closed`.
 
-Initiates a graceful DTLS shutdown by sending a `close_notify` alert.
+Initiates a graceful DTLS shutdown by sending a `close_notify` alert. On a
+session that has already failed or been destroyed this does nothing, and the
+promise returned is `session.closed` as that left it: rejected, if the
+session failed.
 
 ### `session.destroy([error])`
 
@@ -1132,6 +1238,15 @@ Immediately destroys the session without sending `close_notify`.
 
 ### `session.opened`
 
+<!-- YAML
+added: v26.9.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: A rejection is no longer always treated as handled; setting
+                 `session.onerror` marks it as handled.
+-->
+
 * {Promise} Resolves with `{ protocol }` when the DTLS handshake completes.
 
 Rejects if the handshake fails, and also if the session is closed or
@@ -1140,12 +1255,32 @@ destroyed before the handshake completes -- in that case with
 [`session.destroy()`][] if one was given. The promise always settles, so
 awaiting it cannot hang.
 
+Unless [`session.onerror`][] is set, a rejection that nothing awaits or
+catches is an unhandled rejection. See [Session failures][].
+
 ### `session.closed`
 
-* {Promise} Settles when the session is fully closed. Resolves when the close
-  was graceful, and rejects with the error when the session was destroyed with
-  one, or when its endpoint was. The promise always settles, so awaiting it
-  cannot hang.
+<!-- YAML
+added: v26.9.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Rejects with the session's error when the session fails,
+                 where it used to resolve. A rejection is no longer always
+                 treated as handled; setting `session.onerror` marks it as
+                 handled.
+-->
+
+* {Promise} Settles when the session is fully closed. Resolves when the
+  session ends without an error: by [`session.close()`][], a `close_notify`
+  from the peer, its endpoint closing, or [`session.destroy()`][] called
+  without one. Rejects with the session's error when the session fails,
+  during the handshake or after it, and with the error passed to
+  [`session.destroy()`][] or [`endpoint.destroy()`][] when it is destroyed
+  with one. The promise always settles, so awaiting it cannot hang.
+
+Unless [`session.onerror`][] is set, a rejection that nothing awaits or
+catches is an unhandled rejection. See [Session failures][].
 
 ### `session.remoteAddress`
 
@@ -1324,10 +1459,29 @@ Set to receive application data from the peer.
 
 #### `session.onerror`
 
+<!-- YAML
+added: v26.9.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Setting a handler marks `session.opened` and
+                 `session.closed` as handled. Without one, their unobserved
+                 rejections are unhandled rejections.
+-->
+
 * {Function}
   * `error` {Error}
 
-Set to receive error notifications.
+Set to be told when the session fails, during the handshake or after it.
+Once the handler returns, the session is destroyed, and `session.closed`, and
+`session.opened` if the handshake had not completed, reject with the same
+error.
+
+Setting the handler to a function also marks [`session.opened`][] and
+[`session.closed`][] as handled, so their rejections are not reported as
+unhandled rejections when nothing observes them. Removing the handler later
+does not undo that. A server should set it on every session; see
+[Session failures][].
 
 #### `session.onhandshake`
 
@@ -1527,23 +1681,30 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [RFC 9146]: https://www.rfc-editor.org/rfc/rfc9146
 [RFC 9147]: https://www.rfc-editor.org/rfc/rfc9147
 [Server Name Indication]: #server-name-indication
+[Session failures]: #session-failures
 [Session resumption]: #session-resumption
+[`--unhandled-rejections`]: cli.md#--unhandled-rejectionsmode
 [`DTLSEndpoint`]: #class-dtlsendpoint
 [`DTLSSecureContext`]: #class-dtlssecurecontext
 [`X509Certificate`]: crypto.md#class-x509certificate
 [`dtls.connect()`]: #dtlsconnecthost-port-options
 [`dtls.createSecureContext()`]: #dtlscreatesecurecontextoptions
 [`dtls.listen()`]: #dtlslistencallback-options
+[`endpoint.closed`]: #endpointclosed
+[`endpoint.destroy()`]: #endpointdestroyerror
 [`endpoint.onerror`]: #endpointonerror
 [`endpointStats.serverRefusedCount`]: #endpointstatsserverrefusedcount
 [`endpointStats.serverRejectedCount`]: #endpointstatsserverrejectedcount
 [`handshakeTimeout`]: #handshake-timeout
 [`session.authorizationError`]: #sessionauthorizationerror
 [`session.authorized`]: #sessionauthorized
+[`session.close()`]: #sessionclose
+[`session.closed`]: #sessionclosed
 [`session.destroy()`]: #sessiondestroyerror
 [`session.exportKeyingMaterial()`]: #sessionexportkeyingmateriallength-label-context
 [`session.onerror`]: #sessiononerror
 [`session.onsessionticket`]: #sessiononsessionticket
+[`session.opened`]: #sessionopened
 [`session.peerX509Certificate`]: #sessionpeerx509certificate
 [`session.reused`]: #sessionreused
 [`session.send()`]: #sessionsenddata
