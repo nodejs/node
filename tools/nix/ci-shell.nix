@@ -13,6 +13,7 @@ args@{
       "--debug-node"
       "--error-on-warn"
     ];
+    withToml = pkgs.stdenv.hostPlatform.isx86_64; # TODO: remove this once TOML is enabled by default
   }
   // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin (
     # Disable optional features on Darwin for coverage and faster CI.

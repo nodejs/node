@@ -17,7 +17,7 @@ const { tag_name } = await res.json();
 console.log(tag_name.replace('v', ''));
 EOF
 )"
-CURRENT_VERSION=$(sed -n 's/^#define POMODORO_VERSION_\(MAJOR|MINOR|PATCH\) \([0-9]*\)$/\2/p' "$DEPS_DIR/pomodoro/include/pomodoro/pomodoro.hpp" | paste -sd.)
+CURRENT_VERSION=$(sed -nE 's/^#define POMODORO_VERSION_(MAJOR|MINOR|PATCH) ([0-9]*)$/\2/p' "$DEPS_DIR/pomodoro/include/pomodoro/pomodoro.hpp" | paste -sd.)
 
 if [ "$NEW_VERSION" = "$CURRENT_VERSION" ]; then
   echo "Skipped because Pomodoro is on the latest version."

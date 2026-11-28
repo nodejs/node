@@ -1098,6 +1098,12 @@ parser.add_argument('--without-sqlite',
     default=None,
     help='build without SQLite (disables SQLite and Web Storage API)')
 
+parser.add_argument('--with-toml',
+    action='store_true',
+    dest='with_toml',
+    default=None,
+    help='build with pomodoro (enables node:formats/toml)')
+
 parser.add_argument('--without-ffi',
     action='store_true',
     dest='without_ffi',
@@ -2541,6 +2547,9 @@ def configure_ffi(o):
 
   configure_library('ffi', o, pkgname='libffi')
 
+def configure_toml(o):
+  o['variables']['node_use_toml'] = b(options.with_toml)
+
 def configure_quic(o):
   if options.experimental_quic and options.without_ssl:
     error('--experimental-quic is incompatible with --without-ssl')
@@ -3091,6 +3100,7 @@ configure_perfetto(output);
 configure_sqlite(output);
 configure_ffi(output);
 configure_library('temporal_capi', output)
+configure_toml(output)
 configure_library('uvwasi', output)
 configure_library('zstd', output, pkgname='libzstd')
 configure_v8(output, configurations)
