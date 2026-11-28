@@ -69,6 +69,9 @@ DTLS is designed for UDP transport and differs from TLS in several key ways:
 <!-- YAML
 added: v26.9.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68553
+    description: Added the `ccm8IntegrityLimit` option.
   - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67837
     description: Added DTLS 1.3, enabled by default, and the `minVersion`
@@ -121,6 +124,10 @@ changes:
   * `handshakeTimeout` {number} Milliseconds a handshake may take before it is
     abandoned. `0` disables it. **Default:** `60000`. See
     [Handshake timeout][].
+  * `ccm8IntegrityLimit` {number} How many records may fail authentication
+    under one key, in a session that negotiated AES-CCM-8, before the session
+    is closed. Between `128` and `11863283`. **Default:** `128`. See
+    [AEAD usage limits][].
   * `ipv6Only` {boolean} When `true`, an IPv6 endpoint serves IPv6 only. When
     `false`, binding `'::'` also accepts IPv4 peers, which arrive with mapped
     addresses such as `'::ffff:203.0.113.1'` -- anything keyed on the peer
@@ -196,6 +203,9 @@ changes:
     pr-url: https://github.com/nodejs/node/pull/68344
     description: A pre-shared key may name the hash it is bound to under
                  DTLS 1.3.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68553
+    description: Added the `ccm8IntegrityLimit` option.
   - version: v27.0.0-alpha.0.4.0
     pr-url: https://github.com/nodejs/node/pull/68039
     description: The handshake starts on the next tick, so handlers set on
@@ -257,6 +267,10 @@ changes:
   * `handshakeTimeout` {number} Milliseconds a handshake may take before it is
     abandoned and `session.opened` rejects. `0` disables it. **Default:**
     `60000`. See [Handshake timeout][].
+  * `ccm8IntegrityLimit` {number} How many records may fail authentication
+    under one key, in a session that negotiated AES-CCM-8, before the session
+    is closed. Between `128` and `11863283`. **Default:** `128`. See
+    [AEAD usage limits][].
 * Returns: {DTLSSession}
 
 Connects to a DTLS server. Returns a `DTLSSession` whose `opened` property
@@ -836,6 +850,9 @@ security level lowered:
 listen(onsession, { port: 5684, psk, ciphers: 'PSK-AES128-CCM8@SECLEVEL=0' });
 ```
 
+The short tag also lets a session using it be ended by 128 forged records;
+see `ccm8IntegrityLimit` under [AEAD usage limits][].
+
 ### Failure modes
 
 Under DTLS 1.3 a wrong key fails the handshake straight away with a
@@ -1190,6 +1207,24 @@ for DTLS 1.2 only if `ciphers` lowers the security level to 0
 2<sup>7</sup> forgery attempts; [RFC 9147][] does not allow it in DTLS
 without further protection against forgery, and anyone able to send 128
 forged records to a session using it can end the session.
+
+That is little for an attacker who can spoof the peer's address, and
+AES-CCM-8 is the suite CoAP requires. The `ccm8IntegrityLimit` option of
+[`dtls.listen()`][] and [`dtls.connect()`][] raises the limit, at most to
+AES-CCM's own, trading a session that is harder to end for a forgery that is
+more likely to succeed. Each attempt succeeds with a probability of about
+2<sup>-64</sup>, so the chance that one of _n_ does is about
+_n_ / 2<sup>64</sup>:
+
+| `ccm8IntegrityLimit`  | Chance of a forgery | Forged records to end a session |
+| --------------------- | ------------------- | ------------------------------- |
+| `128` (default)       | 2<sup>-57</sup>     | 128                             |
+| `65536`               | 2<sup>-48</sup>     | 65,536                          |
+| `11863283` (the most) | 2<sup>-40.5</sup>   | about 12 million                |
+
+The first is the margin the other limits are chosen for.
+[`sessionStats.recordsRejected`][] shows how close a session is to the
+limit.
 
 A DTLS 1.3 client keeps both directions well inside the limits:
 

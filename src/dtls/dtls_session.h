@@ -477,6 +477,9 @@ class DTLSSession final : public AsyncWrap {
   // one key.
   uint64_t confidentiality_limit_ = 0;
   uint64_t integrity_limit_ = 0;
+  // From the endpoint's ccm8IntegrityLimit option, when the session is
+  // created.
+  uint64_t ccm8_integrity_limit_ = 128;
   // Counted from the message callback once the handshake has completed.
   // records_protected_ is the records this session has written under its
   // current sending keys. records_seen_ is the protected records it has
