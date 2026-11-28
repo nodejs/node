@@ -192,6 +192,10 @@ console.log('DTLS server listening on', endpoint.address);
 <!-- YAML
 added: v26.9.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68344
+    description: A pre-shared key may name the hash it is bound to under
+                 DTLS 1.3.
   - version: v27.0.0-alpha.0.4.0
     pr-url: https://github.com/nodejs/node/pull/68039
     description: The handshake starts on the next tick, so handlers set on
@@ -214,8 +218,10 @@ changes:
     credential options below. Must **not** have been created with
     `isServer: true`. Cannot be combined with any option the context already
     carries.
-  * `psk` {Object|Function} A pre-shared key as `{ identity, key }`, or a
-    function returning one. See [Pre-shared keys][].
+  * `psk` {Object|Function} A pre-shared key as `{ identity, key[, hash] }`,
+    or a function returning one. `hash` is `'sha256'` or `'sha384'`, the hash
+    the key is bound to under DTLS 1.3. **Default:** `'sha256'`. See
+    [Pre-shared keys][].
   * `session` {Buffer} A session from [`session.session`][] on an earlier
     connection, to resume rather than handshake in full. See
     [Session resumption][].
@@ -285,6 +291,10 @@ session.onmessage = (data) => {
 <!-- YAML
 added: v26.10.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68344
+    description: A pre-shared key may name the hash it is bound to under
+                 DTLS 1.3.
   - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67837
     description: Added DTLS 1.3, enabled by default, and the `minVersion`
@@ -313,7 +323,10 @@ changes:
   * `sessionIdContext` {string} Session id context. Servers only.
   * `sni` {Object|Function} Server Name Indication. Servers only. See
     [Server Name Indication][].
-  * `psk` {Object|Function} Pre-shared keys. See [Pre-shared keys][].
+  * `psk` {Object|Function} Pre-shared keys. For a server, a map of
+    identities to keys, each a {Buffer|TypedArray|DataView} or
+    `{ key[, hash] }`, or a function returning one. For a client, as for
+    [`dtls.connect()`][]. See [Pre-shared keys][].
   * `pskIdentityHint` {string} Identity hint to advertise, naming which key a
     client should pick. Requires `psk`. Servers only. DTLS 1.3 has no identity
     hint, so it is only sent in a DTLS 1.2 handshake.
@@ -687,9 +700,10 @@ Either side may pass a function instead, for keys that are looked up or
 derived rather than known up front. A server's is called with the identity the
 client offered and returns the key, or nothing to refuse it. A client's is
 called with the server's identity hint, if it sent one, and returns
-`{ identity, key }`. A DTLS 1.3 client offers its key in its first message,
-before the server has said anything, so there the callback is called without
-a hint, once for each ClientHello it sends:
+`{ identity, key }`, with a `hash` if it has one (see [PSK hash][]). A DTLS 1.3
+client offers its key in its first message, before the server has said
+anything, so there the callback is called without a hint, once for each
+ClientHello it sends:
 
 ```mjs
 listen(onsession, {
@@ -708,21 +722,71 @@ using only the map never runs JavaScript inside the handshake.
 
 An exception thrown by the callback fails that handshake and is reported to
 the session's error handler. It does not reach the process as an uncaught
-exception.
+exception. A server's callback that returns an object without a usable `key`
+or `hash` is reported the same way, as a `TypeError`; anything else that is not
+a key, such as `undefined`, refuses the identity.
+
+### PSK hash
+
+Under DTLS 1.3 a pre-shared key is bound to one hash, and can only be used with
+cipher suites using it (RFC 8446 section 4.2.11). A key that does not say is
+bound to SHA-256, which is what RFC 8446 specifies for an external key without
+one. A key bound to SHA-384 says so, and both sides must agree:
+
+```mjs
+listen(onsession, {
+  port: 5684,
+  psk: { 'device-42': { key: deviceKey, hash: 'sha384' } },
+});
+
+connect('192.0.2.1', 5684, {
+  psk: { identity: 'device-42', key: deviceKey, hash: 'sha384' },
+});
+```
+
+In a server's map a key is given either as itself or as `{ key, hash }`, and a
+server's callback may return either. A client gives `hash` beside `identity`
+and `key`, in the option or in what its callback returns. `hash` is
+`'sha256'` or `'sha384'`, the two hashes DTLS 1.3 cipher suites use.
+
+A server looks the client's identity up before it chooses a cipher suite, and
+when it finds a key it chooses among the suites of that key's hash the client
+offered. This holds when the server also has a certificate, which would
+otherwise take the client's first suite. A client that offers no suite of the
+key's hash is not refused at that point, but the key is not used; a server
+with a certificate may still complete the handshake with it.
+
+A key the two sides bind to different hashes cannot be used. If the client
+offered a suite of the server's hash, which a client with a callback does, the
+server checks the client's proof of the key against that hash and fails the
+handshake with a `decode_error` alert, even if it has a certificate. If the
+client offered none, the key is ignored as described above.
+
+DTLS 1.2 binds a key to no hash: its PSK cipher suites each carry their own.
+The hash is accepted and ignored there, so one configuration serves both
+versions.
 
 ### Cipher suites
 
 The default DTLS 1.2 cipher list excludes PSK, so giving `psk` without `ciphers`
-enables the PSK suites. DTLS 1.3 needs no special suites for PSK, but a key
-supplied by a callback or a map can only be used with a SHA-256 suite, so a
-client given `psk` without `ciphers` offers only `TLS_AES_128_GCM_SHA256` and
-`TLS_CHACHA20_POLY1305_SHA256`. Supplying `ciphers` disables both and uses
-exactly what was asked for.
+enables the PSK suites. DTLS 1.3 needs no special suites for PSK, but a key can
+only be used with suites of its hash (see [PSK hash][]), so a client given
+`psk` without `ciphers` offers only those: `TLS_AES_128_GCM_SHA256` and
+`TLS_CHACHA20_POLY1305_SHA256` for a SHA-256 key, `TLS_AES_256_GCM_SHA384` for
+a SHA-384 key. A client with a `psk` callback does not know the hash until the
+callback has run, which is after its suites have been sent, so it offers all
+three, the SHA-256 suites first. Supplying `ciphers` disables all of this and
+uses exactly what was asked for.
 
-A server that also has a certificate takes the client's order of DTLS 1.3
-suites. A client from another implementation that prefers a SHA-384 suite is
-therefore offered one in the HelloRetryRequest, and fails, since its key cannot
-be used with it; such a client has to put the SHA-256 suites first.
+A server chooses a suite of the hash of the client's key whatever order the
+client lists its suites in, so a client from another implementation that
+prefers a SHA-384 suite is still served with a SHA-256 key. A server from
+another implementation may not: one holding a certificate can take the
+client's first suite and commit to it in the HelloRetryRequest. A client does
+not offer a key of another hash in its second ClientHello, and the server may
+then go on with its certificate. Against such a server a client with a
+callback can use SHA-256 keys, which match its first suites, but needs
+`ciphers` for a SHA-384 key.
 
 A server keeps the certificate suites as well, since it may serve both kinds
 of client on one port. A client does not: a client that configured a
@@ -1675,6 +1739,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [Denial of service]: #denial-of-service
 [Handshake timeout]: #handshake-timeout
 [Known issues]: #known-issues
+[PSK hash]: #psk-hash
 [Permission Model]: permissions.md#permission-model
 [Pre-shared keys]: #pre-shared-keys
 [Protocol versions]: #protocol-versions
