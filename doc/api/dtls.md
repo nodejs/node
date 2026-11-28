@@ -1247,16 +1247,18 @@ client's sending keys. Once half the integrity limit's records have failed,
 it updates the keys in both directions, asking the client to update its
 own. That is the only key update a server starts; see [Known issues][].
 
-A session fails with `ERR_INVALID_STATE`, reported to [`session.onerror`][],
-when it reaches a limit:
+A session that reaches a limit sends `close_notify`, so its peer sees the
+session close normally, and fails with an error reported to
+[`session.onerror`][]:
 
-* At the integrity limit. The session sends `close_notify` first. Under
-  DTLS 1.3 the automatic updates normally keep either side from getting
-  there; a DTLS 1.2 session has no way to replace its keys.
-* At the confidentiality limit, without protecting another record, so no
-  `close_notify` is sent. This is where a DTLS 1.2 session ends, as it
-  cannot update its keys: at 2<sup>24.5</sup> records for AES-GCM, about 24
-  million. An application expecting to send that much has to connect again
+* [`ERR_DTLS_INTEGRITY_LIMIT`][] at the integrity limit. Under DTLS 1.3 the
+  automatic updates normally keep either side from getting there; a DTLS
+  1.2 session has no way to replace its keys.
+* [`ERR_DTLS_CONFIDENTIALITY_LIMIT`][] at the confidentiality limit. The
+  `close_notify` is the last record the limit allows, so the session sends
+  one record of data fewer than the limit. This is where a DTLS 1.2 session
+  ends, as it cannot update its keys: at 2<sup>24.5</sup> records for
+  AES-GCM, about 24 million. An application expecting to send that much has to connect again
   before then. A DTLS 1.3 server gets there only if its client has not
   updated the keys in time. A Node.js client starts an update after
   receiving half that many records, so the server would have to send the
@@ -2120,6 +2122,8 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [`--unhandled-rejections`]: cli.md#--unhandled-rejectionsmode
 [`DTLSEndpoint`]: #class-dtlsendpoint
 [`DTLSSecureContext`]: #class-dtlssecurecontext
+[`ERR_DTLS_CONFIDENTIALITY_LIMIT`]: errors.md#err_dtls_confidentiality_limit
+[`ERR_DTLS_INTEGRITY_LIMIT`]: errors.md#err_dtls_integrity_limit
 [`ERR_INVALID_ARG_VALUE`]: errors.md#err_invalid_arg_value
 [`X509Certificate`]: crypto.md#class-x509certificate
 [`dtls.connect()`]: #dtlsconnecthost-port-options

@@ -335,9 +335,18 @@ class DTLSSession final : public AsyncWrap {
   // Records this session has rejected under its current receiving keys.
   uint64_t CurrentRejections() const;
 
-  // The error a session that has reached a usage limit fails with, or an
-  // empty string if it has reached none.
-  std::string UsageLimitError() const;
+  // The usage limit a session has reached, if any; integrity first, since
+  // a session under attack should say so. The confidentiality limit counts
+  // as reached one record short of it, which leaves that record for the
+  // close_notify.
+  enum class UsageLimit { kNone, kIntegrity, kConfidentiality };
+  UsageLimit ReachedUsageLimit() const;
+  uint64_t ConfidentialityCutoff() const;
+
+  // The error a session fails with at a usage limit:
+  // ERR_DTLS_INTEGRITY_LIMIT or ERR_DTLS_CONFIDENTIALITY_LIMIT.
+  std::string UsageLimitMessage(UsageLimit limit) const;
+  v8::Local<v8::Object> UsageLimitException(UsageLimit limit) const;
 
   // Whether a usage limit, or the point at which a client starts an
   // automatic key update, has been reached.
