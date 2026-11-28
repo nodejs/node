@@ -484,6 +484,20 @@ bool DTLSSession::AwaitingKeyUpdateAck() const {
          SSL_get_state(ssl_.get()) == TLS_ST_SW_KEY_UPDATE;
 }
 
+bool DTLSSession::TicketsOutstanding() const {
+  // After the handshake a server's only handshake messages are its session
+  // tickets and its KeyUpdates. With no KeyUpdate in flight -- the state is
+  // TLS_ST_OK, not TLS_ST_SW_KEY_UPDATE -- a running retransmission timer
+  // means tickets that have not been acknowledged.
+  if (!is_server_ || !handshake_complete_ || !peer_records_.has_secret() ||
+      SSL_version(ssl_.get()) != DTLS1_3_VERSION ||
+      SSL_get_state(ssl_.get()) != TLS_ST_OK) {
+    return false;
+  }
+  struct timeval tv;
+  return DTLSv1_get_timeout(ssl_.get(), &tv) == 1;
+}
+
 bool DTLSSession::KeyUpdatesCrossed() const {
   // crossing_mark_ is one more than the retransmissions counted when the
   // first ACK the server cannot read arrived.
@@ -528,10 +542,26 @@ bool DTLSSession::DropPeerKeyUpdates(const uint8_t* data,
   // client retransmits a KeyUpdate until it is acknowledged, so it comes
   // again once the server can take it. The ACK, application data and
   // anything that does not open go through as they came.
-  if (!AwaitingKeyUpdateAck()) {
-    crossing_mark_ = 0;
-    return false;
-  }
+  //
+  // The same goes, for another reason, while the server's session tickets
+  // are unacknowledged. Reading a KeyUpdate makes OpenSSL empty its
+  // retransmission queue, acknowledged or not (openssl/openssl#32878), so
+  // a ticket that was lost would never be resent; and the client takes the
+  // server's handshake messages in order, so it would hold every later one
+  // -- the next ticket, the server's answer to update_requested -- behind
+  // the gap for good. The server cannot wait for the ACK itself: having sent
+  // its KeyUpdate, an OpenSSL client acknowledges the tickets with its next
+  // keys, which the server cannot read until it has taken that KeyUpdate.
+  // So it drops the client's KeyUpdates until it has retransmitted the
+  // tickets once since the first of them, and then lets the next through.
+  const bool waiting = AwaitingKeyUpdateAck();
+  if (!waiting) crossing_mark_ = 0;
+  const bool tickets = !waiting && TicketsOutstanding();
+  if (!tickets) ticket_hold_mark_ = 0;
+  const bool holding =
+      tickets && (ticket_hold_mark_ == 0 ||
+                  stats_.Data()->retransmit_count < ticket_hold_mark_);
+  if (!waiting && !holding) return false;
 
   const SSL_CIPHER* suite = SSL_get_current_cipher(ssl_.get());
   const uint8_t epoch_bits = peer_records_.epoch() & 0x03;
@@ -555,7 +585,7 @@ bool DTLSSession::DropPeerKeyUpdates(const uint8_t* data,
     // client does after a lost ACK, still gets the server out of this, so
     // the session is only failed if that has not happened within two more
     // of the server's retransmissions; see KeyUpdatesCrossed().
-    if (crossing_mark_ == 0 && span.header_len != 0 &&
+    if (waiting && crossing_mark_ == 0 && span.header_len != 0 &&
         (record[0] & 0x03) == next_bits) {
       if (!have_next) {
         have_next = peer_records_.DeriveNext(suite, &next_records);
@@ -596,6 +626,9 @@ bool DTLSSession::DropPeerKeyUpdates(const uint8_t* data,
       OPENSSL_cleanse(plaintext.data(), plaintext.size());
       if (key_update) {
         dropped = true;
+        if (holding && ticket_hold_mark_ == 0) {
+          ticket_hold_mark_ = stats_.Data()->retransmit_count + 1;
+        }
         continue;
       }
     }
@@ -2105,11 +2138,13 @@ void DTLSSession::EmitSendError() {
 }
 
 void DTLSSession::EmitSessionTicket() {
-  if (!ticket_pending_ || destroyed_ || !announced_) return;
-  ticket_pending_ = false;
+  // One call for each ticket, as documented, even when a pass read several.
   HandleScope handle_scope(env()->isolate());
-  Local<Value> argv[] = {};
-  EmitCallback(DTLS_CB_SESSION_TICKET, 0, argv);
+  while (tickets_pending_ > 0 && !destroyed_ && announced_) {
+    tickets_pending_--;
+    Local<Value> argv[] = {};
+    EmitCallback(DTLS_CB_SESSION_TICKET, 0, argv);
+  }
 }
 
 void DTLSSession::EmitKeyUpdate() {

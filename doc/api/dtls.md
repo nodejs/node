@@ -1097,12 +1097,17 @@ this mostly affects a client that updates its keys as soon as
   KeyUpdate could reach the server while that is waiting for its answer to
   be acknowledged. Data passed to [`session.send()`][] meanwhile is held, as
   it would have been while OpenSSL waited.
-* A server that receives the client's KeyUpdate before the client has
-  acknowledged its tickets stops resending them. A ticket that was lost is
-  then never resent, and [`session.onsessionticket`][] is not called for
-  it. A client that wants every ticket can wait until `onsessionticket` has
-  been called for each -- two from a Node.js server, one after a
-  resumption -- before updating keys.
+* A server that reads the client's KeyUpdate before the client has
+  acknowledged its tickets would stop resending them. A lost ticket would
+  then never arrive, and the client, which takes the server's messages in
+  order, would never read anything the server sent after it either: the
+  other tickets, and the server's answer to `requestPeer`. A Node.js server
+  therefore drops a client KeyUpdate that arrives while its tickets are
+  unacknowledged, until it has retransmitted them once. The client
+  retransmits the KeyUpdate, so that update is delayed by the client's
+  retransmission timeout. The server takes it after that one retransmission
+  even if the tickets are still unacknowledged; a client that is still
+  missing a ticket then has lost it twice.
 
 ## Key updates
 
@@ -1118,14 +1123,16 @@ await session.updateKey();                       // Both directions.
 await session.updateKey({ requestPeer: false }); // The client's sending keys.
 ```
 
-Only the client starts key updates. A server's sending keys are replaced
-when the client asks for it with `requestPeer`, and
+Only the client starts key updates, with one exception. A server's sending
+keys are replaced when the client asks for it with `requestPeer`, and
 [`session.updateKey()`][] throws on a server; see [Known issues][] for why.
 A server application that wants new keys has to ask its client, for
 instance with a message of its own protocol.
 
 A DTLS 1.3 client also updates the keys by itself before they reach the
-AEAD usage limits; see [AEAD usage limits][].
+AEAD usage limits. The exception is a server, which starts an update by
+itself only near the integrity limit on what it receives; see
+[AEAD usage limits][].
 
 A session that sends a KeyUpdate waits for the peer to acknowledge it before
 it uses the new keys, as [RFC 9147][] section 8 requires. While it waits:
