@@ -46,17 +46,27 @@ const V13 = { minVersion: 'DTLSv1.3', maxVersion: 'DTLSv1.3' };
 // client answers with the cookie, so the server validates the address and
 // announces the session, and from then on neither side hears from the other.
 // Both retransmit, and nothing but a deadline ends it.
+//
+// The proxy stops passing the client's datagrams too once the server has
+// answered the one with the cookie. The cookie is still good when the client
+// retransmits that datagram, so a server whose session for it had already
+// expired would announce another.
 async function stall(endpoint, options = {}) {
   const front = dgram.createSocket('udp4');
   const back = dgram.createSocket('udp4');
   let client;
   let passed = false;
+  let answered = false;
   front.on('message', (msg, rinfo) => {
+    if (answered) return;
     client = rinfo;
     back.send(msg, endpoint.address.port, HOST);
   });
   back.on('message', (msg) => {
-    if (passed) return;
+    if (passed) {
+      answered = true;
+      return;
+    }
     passed = true;
     front.send(msg, client.port, client.address);
   });
