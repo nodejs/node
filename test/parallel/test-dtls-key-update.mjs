@@ -417,14 +417,103 @@ for (const dropConfirmation of [false, true]) {
 
   stage = 1;
   await client.updateKey();
-  assert.strictEqual(toDrop, 0);
   await client.updateKey();
   client.send('after');
   await serverInbox.until(2);
+  assert.strictEqual(toDrop, 0);
   assert.deepStrictEqual(serverInbox.received, ['settle', 'after']);
   assert.deepStrictEqual(errors, []);
   assert.deepStrictEqual(counts(client), [4n, 2n]);
   assert.deepStrictEqual(counts(server), [2n, 4n]);
+  await client.close();
+  await endpoint.close();
+  relay.close();
+  back.close();
+}
+
+// OpenSSL empties its retransmission queue whenever it finishes reading a
+// new post-handshake message (openssl/openssl#32878). A client that updates
+// its keys as soon as `opened` settles, before the server's tickets have
+// arrived, used to stop resending its KeyUpdate -- and stop waiting for its
+// ACK -- when the first ticket was read; if the KeyUpdate had been lost, the
+// server never read anything the client sent afterwards. The relay holds the
+// server's tickets back and drops the client's KeyUpdate, then lets the
+// tickets through. The client notices that OpenSSL has dropped the
+// KeyUpdate and sends it again: in front of a new one when it did not ask
+// for the server's, and on its own until the server answers when it did.
+// Each ticket drops whatever is outstanding again.
+for (const requestPeer of [false, true]) {
+  const relay = dgram.createSocket('udp4');
+  const back = dgram.createSocket('udp4');
+  const serverSession = Promise.withResolvers();
+  const endpoint = listen((session) => serverSession.resolve(session), {
+    host: HOST, port: 0, cert, key, ...V13,
+  });
+  // The client's Finished is its first datagram under the handshake keys
+  // (a unified header with epoch bits 2). The server's next datagram is its
+  // ACK, which completes the client's handshake; what follows it (the
+  // tickets) is held until the client's next datagram, its KeyUpdate, has
+  // been dropped.
+  let stage = 0;
+  const held = [];
+  let clientAddress;
+  const toClient = (msg) =>
+    relay.send(msg, clientAddress.port, clientAddress.address);
+  relay.on('message', (msg, rinfo) => {
+    clientAddress = rinfo;
+    if (stage === 0 && (msg[0] & 0xe3) === 0x22) stage = 1;
+    if (stage === 3) {
+      stage = 4;
+      for (const m of held) toClient(m);
+      return;
+    }
+    back.send(msg, endpoint.address.port, HOST);
+  });
+  back.on('message', (msg) => {
+    if (stage === 1) {
+      stage = 2;
+    } else if (stage === 2 || stage === 3) {
+      stage = 3;
+      held.push(msg);
+      return;
+    }
+    toClient(msg);
+  });
+  relay.bind(0, HOST);
+  back.bind(0, HOST);
+  await Promise.all([once(relay, 'listening'), once(back, 'listening')]);
+
+  const client = connect(HOST, relay.address().port, {
+    rejectUnauthorized: false, ...V13,
+  });
+  const tickets = Promise.withResolvers();
+  let ticketCount = 0;
+  client.onsessionticket = () => {
+    if (++ticketCount === 2) tickets.resolve();
+  };
+  await client.opened;
+  const promise = client.updateKey({ requestPeer });
+  const server = await serverSession.promise;
+  const serverInbox = inbox(server);
+  const errors = [];
+  client.onerror = server.onerror = (error) => errors.push(error);
+  await promise;
+  // The scenario happened: the KeyUpdate was dropped and both tickets were
+  // read while it was outstanding.
+  assert.strictEqual(stage, 4);
+  assert.strictEqual(held.length, 2);
+  await tickets.promise;
+
+  client.send('after');
+  await serverInbox.until(1);
+  assert.deepStrictEqual(serverInbox.received, ['after']);
+  assert.deepStrictEqual(errors, []);
+  // Without requestPeer: the first KeyUpdate, then one for each ticket that
+  // dropped the one before. With it: the KeyUpdate, sent again until the
+  // server answered, and the confirmation.
+  const [sent, received] = requestPeer ? [2n, 1n] : [3n, 0n];
+  assert.deepStrictEqual(counts(client), [sent, received]);
+  assert.deepStrictEqual(counts(server), [received, sent]);
   await client.close();
   await endpoint.close();
   relay.close();
