@@ -95,6 +95,18 @@ std::string FormatSSLError(int ssl_err) {
       return "DTLS protocol error";
   }
 }
+
+// Discard what the failed operation queued once FormatSSLError() has read
+// it, before the error is reported to JavaScript. Cycle()'s
+// MarkPopErrorOnReturn would discard it too, but only on the way out, and the
+// error callback -- with every promise reaction and microtask it triggers --
+// runs before that, on a thread whose queue still held the spent entries.
+// Popping to Cycle()'s mark and setting a new one leaves that
+// MarkPopErrorOnReturn a mark to unwind to for the rest of the cycle.
+void DiscardReportedErrors() {
+  ERR_pop_to_mark();
+  ERR_set_mark();
+}
 }  // namespace
 
 DTLSSession::DTLSSession(Environment* env,
@@ -504,6 +516,7 @@ void DTLSSession::CycleInner() {
     if (ret <= 0) {
       if (err == SSL_ERROR_SSL) {
         std::string message = FormatSSLError(err);
+        DiscardReportedErrors();
         // Flush any fatal alert OpenSSL queued for the peer before emitting the
         // error, which tears the session down and detaches the endpoint.
         EncOut();
@@ -630,6 +643,7 @@ void DTLSSession::ClearOut() {
     case SSL_ERROR_SSL: {
       // SSL error during handshake or data exchange.
       std::string message = FormatSSLError(err);
+      DiscardReportedErrors();
       // Flush any fatal alert OpenSSL queued for the peer before emitting the
       // error, which tears the session down and detaches the endpoint.
       EncOut();
