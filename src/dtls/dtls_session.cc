@@ -23,6 +23,7 @@
 #include <openssl/x509_vfy.h>
 #include <openssl/x509v3.h>
 
+#include <atomic>
 #include <cstring>
 
 namespace node {
@@ -38,6 +39,7 @@ using v8::HandleScope;
 using v8::Isolate;
 using v8::Local;
 using v8::MaybeLocal;
+using v8::Number;
 using v8::Object;
 using v8::Uint32;
 using v8::Uint8Array;
@@ -277,6 +279,7 @@ void DTLSSession::RegisterExternalReferences(
   registry->Register(WasReused);
   registry->Register(DoStart);
   registry->Register(DoUpdateKey);
+  registry->Register(SetAeadLimitsForTesting);
 }
 
 BaseObjectPtr<DTLSSession> DTLSSession::Create(
@@ -591,6 +594,8 @@ void DTLSSession::CycleInner() {
         track_records_ = true;
         write_epoch_ = 3;
       }
+      count_records_ = true;
+      SetUsageLimits();
       state_->handshaking = 0;
       state_->open = 1;
       DTLS_STAT_RECORD_TIMESTAMP(DTLSSessionStats, handshake_completed_at);
@@ -618,6 +623,7 @@ void DTLSSession::CycleInner() {
   if (!FlushDeferredSends()) return;
   // Flush any pending encrypted output.
   EncOut();
+  if (!CheckUsageLimits()) return;
 
   UpdateTimer();
 }
@@ -633,6 +639,11 @@ void DTLSSession::ClearOut() {
   while ((read = SSL_read(ssl_.get(), buf, sizeof(buf))) > 0) {
     DTLS_STAT_INCREMENT_N(DTLSSessionStats, bytes_received, read);
     DTLS_STAT_INCREMENT(DTLSSessionStats, messages_received);
+    // DTLS 1.2 reports no decrypted record as such; see SSLMsgCallback().
+    // DTLS reads one record per SSL_read().
+    if (count_records_ && SSL_version(ssl_.get()) != DTLS1_3_VERSION) {
+      records_authenticated_++;
+    }
 
     // Only materialise the payload as a JS Buffer if something is listening.
     // JS sets this flag from the onmessage setter; without the check, every
@@ -1083,6 +1094,15 @@ int DTLSSession::Send(const uint8_t* data, size_t len) {
     return DeferSend(data, len) ? static_cast<int>(len) : -1;
   }
 
+  // Normally the session has failed by the time a limit is reached, but a
+  // send() from inside a callback that Cycle() is running gets here before
+  // Cycle() has checked; the check that follows it fails the session.
+  std::string limit_error = UsageLimitError();
+  if (!limit_error.empty()) {
+    THROW_ERR_INVALID_STATE(env(), limit_error.c_str());
+    return -1;
+  }
+
   int written = SSL_write(ssl_.get(), data, len);
   if (written <= 0) {
     int err = SSL_get_error(ssl_.get(), written);
@@ -1114,6 +1134,10 @@ int DTLSSession::Send(const uint8_t* data, size_t len) {
   DTLS_STAT_INCREMENT_N(DTLSSessionStats, bytes_sent, written);
   DTLS_STAT_INCREMENT(DTLSSessionStats, messages_sent);
   EncOut();
+  // Start the automatic key update, or fail the session, now rather than
+  // with the next datagram; see CheckUsageLimits(). Cycle() may tear the
+  // session down, but the record was written within the limit.
+  if (UsageLimitDue()) Cycle();
   return written;
 }
 
@@ -1134,6 +1158,11 @@ bool DTLSSession::DeferSend(const uint8_t* data, size_t len) {
 bool DTLSSession::FlushDeferredSends() {
   if (key_update_dropped_) return !destroyed_;
   while (!deferred_sends_.empty() && !destroyed_) {
+    // A held burst could take the session past a usage limit. Stop at the
+    // point CheckUsageLimits() acts on, so that a DTLS 1.3 client updates
+    // its keys before writing the rest, and anything else fails at the
+    // limit rather than past it.
+    if (UsageLimitDue()) return true;
     const std::vector<uint8_t>& data = deferred_sends_.front();
     int written = SSL_write(ssl_.get(), data.data(), data.size());
     if (written <= 0) {
@@ -1276,6 +1305,188 @@ void DTLSSession::ConfirmPeerKeyUpdate() {
   }
 }
 
+namespace {
+// Replacements for the AEAD usage limits, set by SetAeadLimitsForTesting();
+// 0 for the negotiated cipher's own.
+std::atomic<uint64_t> test_confidentiality_limit{0};
+std::atomic<uint64_t> test_integrity_limit{0};
+
+// The point at which a DTLS 1.3 client starts an automatic key update: half
+// of a limit. A key update takes a round trip, or a few retransmissions on
+// a lossy path, and the other half leaves room for many of them however
+// fast records are sent.
+uint64_t AutomaticUpdatePoint(uint64_t limit) {
+  return limit / 2 > 0 ? limit / 2 : 1;
+}
+}  // namespace
+
+void DTLSSession::SetAeadLimitsForTesting(
+    const FunctionCallbackInfo<Value>& args) {
+  CHECK(args[0]->IsNumber());
+  CHECK(args[1]->IsNumber());
+  test_confidentiality_limit =
+      static_cast<uint64_t>(args[0].As<Number>()->Value());
+  test_integrity_limit = static_cast<uint64_t>(args[1].As<Number>()->Value());
+}
+
+void DTLSSession::SetUsageLimits() {
+  // RFC 8446 section 5.5 and RFC 9147 section 4.5.3 give the limits for the
+  // DTLS 1.3 suites, and RFC 9147 appendix B those for AES-CCM. They are
+  // properties of the AEAD rather than of the protocol version, so they
+  // apply to the DTLS 1.2 suites built on the same AEADs, except that
+  // RFC 9325 section 4.4 gives AES-GCM under DTLS 1.2, with its partly
+  // explicit nonce, an integrity limit of 2^28. A suite that is not an AEAD
+  // -- a DTLS 1.2 CBC suite -- has neither.
+  //
+  // AES-CCM-8's 64-bit tag allows only 2^7 forgery attempts for the same
+  // margin (RFC 9147 appendix B.3), and RFC 9147 forbids it in DTLS without
+  // further safeguards against forgery. It is only negotiated when
+  // configured explicitly, and it gets that limit.
+  confidentiality_limit_ = 0;
+  integrity_limit_ = 0;
+  const SSL_CIPHER* cipher = SSL_get_current_cipher(ssl_.get());
+  if (cipher != nullptr && SSL_CIPHER_is_aead(cipher)) {
+    const bool dtls13 = SSL_version(ssl_.get()) == DTLS1_3_VERSION;
+    const char* name = SSL_CIPHER_get_name(cipher);
+    const bool short_tag =
+        name != nullptr &&
+        (strstr(name, "CCM8") != nullptr || strstr(name, "CCM_8") != nullptr);
+    switch (SSL_CIPHER_get_cipher_nid(cipher)) {
+      case NID_aes_128_gcm:
+      case NID_aes_256_gcm:
+        confidentiality_limit_ = 23726566;  // 2^24.5
+        integrity_limit_ = dtls13 ? uint64_t{1} << 36 : uint64_t{1} << 28;
+        break;
+      case NID_chacha20_poly1305:
+        integrity_limit_ = uint64_t{1} << 36;
+        break;
+      case NID_aes_128_ccm:
+      case NID_aes_256_ccm:
+        confidentiality_limit_ = uint64_t{1} << 23;
+        integrity_limit_ =
+            short_tag ? uint64_t{1} << 7 : uint64_t{11863283};  // 2^23.5
+        break;
+      default:
+        break;
+    }
+  }
+  if (uint64_t limit = test_confidentiality_limit; limit != 0) {
+    confidentiality_limit_ = limit;
+  }
+  if (uint64_t limit = test_integrity_limit; limit != 0) {
+    integrity_limit_ = limit;
+  }
+}
+
+uint64_t DTLSSession::CurrentRejections() const {
+  return records_seen_ > records_authenticated_
+             ? records_seen_ - records_authenticated_
+             : 0;
+}
+
+std::string DTLSSession::UsageLimitError() const {
+  if (!count_records_) return std::string();
+  const SSL_CIPHER* cipher = SSL_get_current_cipher(ssl_.get());
+  const char* name = cipher != nullptr ? SSL_CIPHER_get_name(cipher) : "?";
+  // Integrity first: a session under attack should say so.
+  uint64_t rejected = CurrentRejections();
+  if (integrity_limit_ != 0 && rejected >= integrity_limit_) {
+    return "DTLS session closed: " + std::to_string(rejected) +
+           " records failed authentication under one key, the AEAD "
+           "integrity limit for " +
+           name;
+  }
+  if (confidentiality_limit_ != 0 &&
+      records_protected_ >= confidentiality_limit_) {
+    std::string reason;
+    if (SSL_version(ssl_.get()) != DTLS1_3_VERSION) {
+      reason = "; DTLS 1.2 cannot update its keys";
+    } else if (is_server_) {
+      reason = "; the client did not update the keys in time";
+    } else {
+      reason = "; a key update did not complete in time";
+    }
+    return "DTLS session closed: " + std::to_string(records_protected_) +
+           " records were protected with one key, the AEAD confidentiality "
+           "limit for " +
+           name + reason;
+  }
+  return std::string();
+}
+
+bool DTLSSession::UsageLimitDue() const {
+  if (!count_records_ || destroyed_) return false;
+  uint64_t integrity = integrity_limit_;
+  uint64_t confidentiality = confidentiality_limit_;
+  if (!is_server_ && SSL_version(ssl_.get()) == DTLS1_3_VERSION) {
+    if (integrity != 0) integrity = AutomaticUpdatePoint(integrity);
+    if (confidentiality != 0) {
+      confidentiality = AutomaticUpdatePoint(confidentiality);
+      if (records_authenticated_ >= confidentiality) return true;
+    }
+  }
+  return (integrity != 0 && CurrentRejections() >= integrity) ||
+         (confidentiality != 0 && records_protected_ >= confidentiality);
+}
+
+bool DTLSSession::CheckUsageLimits() {
+  if (destroyed_) return false;
+  if (!count_records_) return true;
+  stats_.Data()->records_rejected = rejected_before_ + CurrentRejections();
+
+  // RFC 9147 section 4.5.3: a session SHOULD NOT protect more records with
+  // one key than the confidentiality limit allows, and SHOULD close the
+  // connection once more records have failed authentication under one key
+  // than the integrity limit allows. A DTLS 1.3 client updates its keys
+  // long before either, below; this is for a DTLS 1.2 session, which has no
+  // way to, and for a DTLS 1.3 server, which never starts a key update (see
+  // UpdateKey()) and relies on its client. The close_notify is sent at the
+  // integrity limit, which concerns the receiving keys, but not at the
+  // confidentiality limit, which would be one record past it.
+  std::string error = UsageLimitError();
+  if (!error.empty()) {
+    if (CurrentRejections() >= integrity_limit_ && integrity_limit_ != 0) {
+      closed_ = true;
+      SSL_shutdown(ssl_.get());
+      EncOut();
+    }
+    HandleScope handle_scope(env()->isolate());
+    Local<Value> str;
+    if (ToV8Value(env()->context(), error).ToLocal(&str)) {
+      Local<Value> argv[] = {str};
+      EmitCallback(DTLS_CB_SESSION_ERROR, 1, argv);
+    }
+    // JavaScript tears the session down on an error. Nothing more may be
+    // protected with these keys if it did not.
+    Destroy();
+    return false;
+  }
+
+  // A DTLS 1.3 client nearing a limit updates the keys in both directions:
+  // its own sending keys for the confidentiality limit on what it sends,
+  // and, with update_requested, the server's, which are the client's
+  // receiving keys and so carry both the confidentiality limit on what the
+  // server sends and the integrity limit on what the client receives. RFC
+  // 9147 section 4.5.3 asks for update_requested before the integrity limit
+  // for this reason. The server's own receiving keys are the client's
+  // sending keys, which are replaced at the same time. The update waits for
+  // one already in progress, and completes like one from UpdateKey(), the
+  // extra KeyUpdate of ConfirmPeerKeyUpdate() included.
+  if (!is_server_ && SSL_version(ssl_.get()) == DTLS1_3_VERSION &&
+      UsageLimitDue() && SSL_is_init_finished(ssl_.get()) &&
+      !awaiting_peer_key_update_ && !confirm_due_ && !key_update_dropped_ &&
+      SSL_get_key_update_type(ssl_.get()) == SSL_KEY_UPDATE_NONE) {
+    if (SSL_key_update(ssl_.get(), SSL_KEY_UPDATE_REQUESTED) == 1) {
+      auto_key_update_ = true;
+      // As in UpdateKey(): SSL_read() writes the KeyUpdate.
+      ClearOut();
+      if (destroyed_) return false;
+      EncOut();
+    }
+  }
+  return !destroyed_;
+}
+
 bool DTLSSession::UpdateKey(bool request_peer) {
   // As in Send(), a guard: JavaScript refuses a destroyed session first.
   if (destroyed_ || closed_) {
@@ -1323,6 +1534,16 @@ bool DTLSSession::UpdateKey(bool request_peer) {
                             "Cannot update keys while a key update is "
                             "awaiting acknowledgement");
     return false;
+  }
+
+  // An automatic key update is in progress. It requested the server's
+  // update, so it replaces everything this call would, and starting
+  // another is not possible until it completes. This call completes with
+  // it.
+  if (auto_key_update_) {
+    key_update_pending_ = true;
+    Cycle();
+    return true;
   }
 
   MarkPopErrorOnReturn mark_pop_error_on_return;
@@ -1486,6 +1707,45 @@ void DTLSSession::SSLMsgCallback(int write_p,
   if (session == nullptr || session->destroyed_) return;
   const uint8_t* msg = static_cast<const uint8_t*>(buf);
 
+  // Count records for the AEAD usage limits; see CheckUsageLimits().
+  //
+  // Every record header is reported as it is written, and every header read
+  // is reported once the record's epoch is known to be one with keys, before
+  // the replay check and before decryption (dtls_get_more_records() in
+  // dtls_meth.c). A protected record is one with a DTLS 1.3 unified header,
+  // or under DTLS 1.2 a non-zero epoch. A DTLS 1.3 record that decrypts is
+  // reported once more with its inner content type
+  // (tls13_common_post_process_record()); OpenSSL discards one that does
+  // not without reporting anything, so the headers read and not followed by
+  // that are the records that failed authentication. DTLS 1.2 reports no
+  // inner content type, so there a record counts as decrypted when its
+  // contents are reported -- an alert, handshake message or
+  // ChangeCipherSpec here, application data in ClearOut(). A record dropped
+  // as a replay, a handshake record that only repeats one already read, or
+  // a DTLS 1.2 handshake message split across records counts as a failure
+  // too, so the count can only err high.
+  if (session->count_records_) {
+    bool dtls13 = SSL_version(ssl) == DTLS1_3_VERSION;
+    if (content_type == SSL3_RT_HEADER && len > 0) {
+      bool is_protected =
+          dtls13 ? (msg[0] & 0xe0) == 0x20
+                 : len >= DTLS1_RT_HEADER_LENGTH && (msg[3] | msg[4]) != 0;
+      if (is_protected) {
+        if (write_p) {
+          session->records_protected_++;
+        } else {
+          session->records_seen_++;
+        }
+      }
+    } else if (!write_p &&
+               (dtls13 ? content_type == SSL3_RT_INNER_CONTENT_TYPE
+                       : content_type == SSL3_RT_ALERT ||
+                             content_type == SSL3_RT_HANDSHAKE ||
+                             content_type == SSL3_RT_CHANGE_CIPHER_SPEC)) {
+      session->records_authenticated_++;
+    }
+  }
+
   // The write path reports every record's header just before the record is
   // written (tls_write_records_default()), then, once a whole message has
   // been written, the message itself (dtls1_do_write()). A KeyUpdate and an
@@ -1564,6 +1824,7 @@ void DTLSSession::SSLMsgCallback(int write_p,
       // everything after it with the next ones.
       session->key_update_epoch_ = session->write_epoch_;
       session->write_epoch_++;
+      session->records_protected_ = 0;
     }
     if (session->track_records_ && !session->out_records_.empty()) {
       OutRecord& rec = session->out_records_.back();
@@ -1596,6 +1857,10 @@ void DTLSSession::SSLMsgCallback(int write_p,
       session->confirm_due_ = true;
     }
     session->awaiting_peer_key_update_ = false;
+    // The records read after this are protected with the peer's next keys.
+    session->rejected_before_ += session->CurrentRejections();
+    session->records_seen_ = 0;
+    session->records_authenticated_ = 0;
     // The ACK OpenSSL writes for this goes in front of this side's next
     // KeyUpdate.
     session->capture_anchor_ = true;
@@ -1636,11 +1901,13 @@ void DTLSSession::EmitKeyUpdate() {
   // on anything from this side when the promise settles and another update
   // can safely be started; see UpdateKey(). A peer may ignore the request
   // only at the RFC 9147 section 8 epoch limit, 2^48 updates away.
-  if (!key_update_pending_ || destroyed_ || awaiting_peer_key_update_ ||
-      confirm_due_ || key_update_dropped_ ||
-      !SSL_is_init_finished(ssl_.get())) {
+  if (destroyed_ || awaiting_peer_key_update_ || confirm_due_ ||
+      key_update_dropped_ || !SSL_is_init_finished(ssl_.get())) {
     return;
   }
+  // The same point completes an automatic key update.
+  auto_key_update_ = false;
+  if (!key_update_pending_) return;
   key_update_pending_ = false;
   HandleScope handle_scope(env()->isolate());
   Local<Value> argv[] = {};

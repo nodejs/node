@@ -86,7 +86,8 @@ constexpr size_t kMaxDeferredSendBytes = 1024 * 1024;
   V(MESSAGES_SENT, messages_sent)                                              \
   V(RETRANSMIT_COUNT, retransmit_count)                                        \
   V(KEY_UPDATES_SENT, key_updates_sent)                                        \
-  V(KEY_UPDATES_RECEIVED, key_updates_received)
+  V(KEY_UPDATES_RECEIVED, key_updates_received)                                \
+  V(RECORDS_REJECTED, records_rejected)
 
 // State "indices" shared between C++ and JS via AliasedStruct/DataView. These
 // are BYTE OFFSETS into the state struct, not sequential indices: session_count

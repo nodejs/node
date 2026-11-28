@@ -57,6 +57,12 @@ class DTLSSession final : public AsyncWrap {
                              Environment* env);
   static void RegisterExternalReferences(ExternalReferenceRegistry* registry);
 
+  // Test-only (--expose-internals): replace the AEAD usage limits of every
+  // session whose handshake completes afterwards. Takes the confidentiality
+  // and integrity limits as numbers; 0 restores the negotiated cipher's own.
+  static void SetAeadLimitsForTesting(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
+
   // Create a new DTLS session.
   // |endpoint| - the owning endpoint (for sending packets)
   // |ssl_ctx| - the SSL_CTX to create the SSL* from
@@ -204,7 +210,9 @@ class DTLSSession final : public AsyncWrap {
   static void SSLKeylogCallback(const SSL* ssl, const char* line);
 
   // OpenSSL message callback, installed on every session's SSL. Counts the
-  // KeyUpdate messages sent and received; nothing reaches JavaScript.
+  // KeyUpdate messages sent and received and the records counted against
+  // the AEAD usage limits, and tracks the records written for the key
+  // update workarounds; nothing reaches JavaScript.
   static void SSLMsgCallback(int write_p,
                              int version,
                              int content_type,
@@ -295,6 +303,26 @@ class DTLSSession final : public AsyncWrap {
   // the peer's latest KeyUpdate in front of it if it carries this session's
   // own KeyUpdate. See anchor_.
   void SendDatagram(const uint8_t* data, size_t len);
+
+  // Set confidentiality_limit_ and integrity_limit_ for the negotiated
+  // cipher once the handshake has completed.
+  void SetUsageLimits();
+
+  // Records this session has rejected under its current receiving keys.
+  uint64_t CurrentRejections() const;
+
+  // The error a session that has reached a usage limit fails with, or an
+  // empty string if it has reached none.
+  std::string UsageLimitError() const;
+
+  // Whether a usage limit, or the point at which a client starts an
+  // automatic key update, has been reached.
+  bool UsageLimitDue() const;
+
+  // Act on the AEAD usage limits: start an automatic key update when a
+  // DTLS 1.3 client nears one, and fail the session when one is reached.
+  // False if the session failed and has been torn down.
+  bool CheckUsageLimits();
 
   // Write application data held by Send() while a KeyUpdate was awaiting its
   // ACK. False if the session failed and has been torn down.
@@ -415,6 +443,29 @@ class DTLSSession final : public AsyncWrap {
   uint64_t resend_deadline_ = 0;
   uint64_t resend_interval_ = 0;
   int resend_count_ = 0;
+
+  // AEAD usage limits (RFC 9147 section 4.5.3), from SetUsageLimits(); 0
+  // for none. The confidentiality limit is on the records protected with one
+  // key, the integrity limit on the records that fail authentication under
+  // one key.
+  uint64_t confidentiality_limit_ = 0;
+  uint64_t integrity_limit_ = 0;
+  // Counted from the message callback once the handshake has completed.
+  // records_protected_ is the records this session has written under its
+  // current sending keys. records_seen_ is the protected records it has
+  // read a header for under its current receiving keys and
+  // records_authenticated_ those of them that decrypted; OpenSSL discards
+  // the rest without reporting them, so the difference is the rejections.
+  // rejected_before_ carries the rejections under earlier receiving keys for
+  // sessionStats.recordsRejected.
+  bool count_records_ = false;
+  uint64_t records_protected_ = 0;
+  uint64_t records_seen_ = 0;
+  uint64_t records_authenticated_ = 0;
+  uint64_t rejected_before_ = 0;
+  // A key update CheckUsageLimits() started that has not completed. An
+  // UpdateKey() made meanwhile completes with it.
+  bool auto_key_update_ = false;
 
   // Application data accepted by Send() while OpenSSL would not write it,
   // in order, and its total size.
