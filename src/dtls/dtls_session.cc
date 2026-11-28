@@ -893,11 +893,18 @@ int DTLSSession::Send(const uint8_t* data, size_t len) {
   // unsendable. Report the limit rather than letting SSL_write fail opaquely.
   //
   // One byte less under DTLS 1.3. RFC 8446 section 5.4 allows the full 2^14
-  // of content, but OpenSSL 4.1 checks a received DTLS 1.3 record against
-  // the maximum fragment length before removing the inner content type byte,
-  // so a full-sized record arrives one byte over and the receiver ends the
-  // association with record_overflow. Every OpenSSL-based peer -- including
-  // another Node.js -- is affected, so staying under it is not optional.
+  // of content, so a TLSInnerPlaintext of up to 2^14 + 1 bytes with its
+  // content type byte. OpenSSL 4.1's dtls_process_record()
+  // (deps/openssl/openssl/ssl/record/methods/dtls_meth.c) compares the
+  // decrypted record with rl->max_frag_len -- 2^14 -- while it still ends in
+  // the content type byte and any padding; tls13_post_process_record()
+  // (ssl/record/methods/tls13_meth.c), which strips them and applies the
+  // correct check, only runs after it. A record carrying 2^14 bytes of data
+  // therefore arrives one byte over, and the receiver ends the association
+  // with record_overflow. Every OpenSSL-based peer -- including another
+  // Node.js -- is affected, so staying under it is not optional. Nothing
+  // raises rl->max_frag_len above 2^14 to compensate: the
+  // max_fragment_length extension, its only other source, can only lower it.
   const size_t max_len = SSL_version(ssl_.get()) == DTLS1_3_VERSION
                              ? SSL3_RT_MAX_PLAIN_LENGTH - 1
                              : SSL3_RT_MAX_PLAIN_LENGTH;
