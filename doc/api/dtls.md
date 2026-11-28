@@ -394,7 +394,8 @@ What changes under DTLS 1.3:
   first ClientHello, so an error it throws is reported through
   `session.opened` alone.
 * [`session.send()`][] accepts at most 16383 bytes, and
-  [`session.exportKeyingMaterial()`][] at most 255 hash lengths.
+  [`session.exportKeyingMaterial()`][] at most 255 hash lengths. The first
+  limit is a byte lower than the protocol allows; see [Known issues][].
 * A server's handshake fails if the client acknowledges any of the server's
   first flight before it responds, which a Node.js client never does but a
   client of another implementation may after packet loss; see
@@ -809,6 +810,23 @@ the client's flight. A server whose clients send such ACKs and do not retry
 a failed handshake can limit them to DTLS 1.2, which has no ACK records, with
 `maxVersion: 'DTLSv1.2'`.
 
+### Records of 16384 bytes under DTLS 1.3
+
+[RFC 8446][] section 5.4 allows a record to carry up to 16384 bytes of data,
+followed by one byte holding its content type and optional padding. On
+receiving a DTLS 1.3 record, OpenSSL checks its size against 16384 before
+removing the content type byte and the padding, so a record carrying 16384
+bytes of data counts as 16385 and the receiver ends the association with a
+`record_overflow` alert.
+
+[`session.send()`][] therefore accepts at most 16383 bytes under DTLS 1.3,
+and 16384 under DTLS 1.2, which is not affected. This also keeps a Node.js
+peer from ending the session of any other peer that uses OpenSSL. A peer of
+another implementation can still send a full-length record, or pad a record
+past 16384 bytes, and a Node.js session that receives one fails: its
+[`session.onerror`][] is called with an error whose message includes
+`record layer failure`, and the peer receives the `record_overflow` alert.
+
 ## Class: `DTLSSecureContext`
 
 <!-- YAML
@@ -1041,9 +1059,9 @@ DTLS carries application data in a single record per datagram and does not
 fragment it, so `data` must fit in one record. Sending more throws
 `ERR_OUT_OF_RANGE`. This limit is independent of the `mtu` option: a record
 larger than the path MTU is still sent, and is fragmented by IP. The DTLS 1.3
-limit is a byte lower than the protocol allows because OpenSSL misjudges the
-size of a full-length DTLS 1.3 record on receipt and ends the association
-with a `record_overflow` alert.
+limit is a byte lower than the protocol allows, because a receiver using
+OpenSSL, Node.js included, would end the association on a record carrying
+16384 bytes; see [Known issues][].
 
 Throws `ERR_INVALID_STATE` if the handshake has not completed, or if the
 session is closed or destroyed.
@@ -1472,6 +1490,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [RFC 5705]: https://www.rfc-editor.org/rfc/rfc5705
 [RFC 6347]: https://www.rfc-editor.org/rfc/rfc6347
 [RFC 7301]: https://www.rfc-editor.org/rfc/rfc7301
+[RFC 8446]: https://www.rfc-editor.org/rfc/rfc8446
 [RFC 8996]: https://www.rfc-editor.org/rfc/rfc8996
 [RFC 9147]: https://www.rfc-editor.org/rfc/rfc9147
 [Server Name Indication]: #server-name-indication
@@ -1489,6 +1508,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [`session.authorized`]: #sessionauthorized
 [`session.destroy()`]: #sessiondestroyerror
 [`session.exportKeyingMaterial()`]: #sessionexportkeyingmateriallength-label-context
+[`session.onerror`]: #sessiononerror
 [`session.onsessionticket`]: #sessiononsessionticket
 [`session.peerX509Certificate`]: #sessionpeerx509certificate
 [`session.reused`]: #sessionreused
