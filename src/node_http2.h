@@ -524,6 +524,7 @@ class Http2Stream : public AsyncWrap,
   static void Priority(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void PushPromise(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void RefreshState(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void ConsumeInbound(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Info(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Trailers(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void DisableAutoTrailers(
@@ -572,17 +573,17 @@ class Http2Stream : public AsyncWrap,
   uint64_t retained_headers_length_ = 0;
   std::vector<Http2Header> current_headers_;
 
-  // This keeps track of the amount of data read from the socket while the
-  // socket was in paused mode. When `ReadStart()` is called (and not before
-  // then), we tell nghttp2 that we consumed that data to get proper
-  // backpressure handling.
-  size_t inbound_consumed_data_while_paused_ = 0;
+  // The amount of data handed to JS that has not been reported as consumed.
+  uint64_t inbound_consumed_data_ = 0;
+  std::queue<uint64_t> inbound_data_chunks_;
 
-  // The amount of memory charged against maxSessionMemory_ for DATA frames
-  // that were handed to JS while the stream was paused and therefore may still
-  // be retained in the readable queue. Released when the stream resumes
-  // reading (ReadStart) or is destroyed.
-  uint64_t inbound_consumed_data_while_paused_memory_ = 0;
+  // DATA delivered while the stream is paused. ReadStart reports this to
+  // nghttp2 to restore flow-control credit independently of JS consumption.
+  uint64_t inbound_consumed_data_while_paused_ = 0;
+
+  // The memory charged against maxSessionMemory_ for DATA handed to JS that
+  // has not been reported as consumed. Released on consumption or destruction.
+  uint64_t inbound_consumed_data_memory_ = 0;
 
   // Outbound Data... This is the data written by the JS layer that is
   // waiting to be written out to the socket.
@@ -853,9 +854,9 @@ class Http2Session : public AsyncWrap,
     current_session_memory_ -= amount;
   }
 
-  // Called by a stream when it stops holding inbound DATA while paused, to
-  // keep inbound_queued_data_memory_ (which drives connection-level
-  // backpressure) in sync. The caller is responsible for also calling
+  // Called by a stream when JS requests more DATA, to keep
+  // inbound_queued_data_memory_ (which drives connection-level backpressure)
+  // in sync. The caller is responsible for also calling
   // DecrementCurrentSessionMemory for the same amount.
   void DecrementInboundQueuedDataMemory(uint64_t amount) {
     inbound_queued_data_memory_ -= amount;

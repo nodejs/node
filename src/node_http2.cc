@@ -16,6 +16,7 @@
 #include "nbytes.h"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <utility>
@@ -979,12 +980,15 @@ BaseObjectPtr<Http2Stream> Http2Session::RemoveStream(int32_t id) {
       DecrementCurrentSessionMemory(stream->retained_headers_length_);
       stream->retained_headers_length_ = 0;
     }
-    if (stream->inbound_consumed_data_while_paused_memory_ > 0) {
-      DecrementCurrentSessionMemory(
-          stream->inbound_consumed_data_while_paused_memory_);
-      inbound_queued_data_memory_ -=
-          stream->inbound_consumed_data_while_paused_memory_;
-      stream->inbound_consumed_data_while_paused_memory_ = 0;
+    if (stream->inbound_consumed_data_memory_ > 0) {
+      DecrementCurrentSessionMemory(stream->inbound_consumed_data_memory_);
+      inbound_queued_data_memory_ -= stream->inbound_consumed_data_memory_;
+      stream->inbound_consumed_data_memory_ = 0;
+    }
+    stream->inbound_consumed_data_ = 0;
+    stream->inbound_consumed_data_while_paused_ = 0;
+    while (!stream->inbound_data_chunks_.empty()) {
+      stream->inbound_data_chunks_.pop();
     }
     DecrementCurrentSessionMemory(sizeof(*stream));
   }
@@ -1503,29 +1507,34 @@ int Http2Session::OnDataChunkReceived(nghttp2_session* handle,
 
     data += avail;
     len -= avail;
+    // Keep the session memory charge below until JS requests more data, while
+    // flow-control credit is handled independently after EmitRead().
+    stream->inbound_consumed_data_ += avail;
+    stream->inbound_data_chunks_.push(avail);
+
+    // The Buffer handed to JS may stay alive in the readable queue for as
+    // long as the application does not consume it, whether or not the stream
+    // is paused. Charge it (including a per-chunk overhead for the Buffer
+    // view) against maxSessionMemory so that a peer cannot make the session
+    // retain an unbounded amount of memory by sending many tiny DATA frames.
+    // The charge is released by Http2Stream::ConsumeInbound().
+    uint64_t memory =
+        static_cast<uint64_t>(avail) + kHttp2SessionDataChunkOverhead;
+    stream->inbound_consumed_data_memory_ += memory;
+    session->inbound_queued_data_memory_ += memory;
+    session->IncrementCurrentSessionMemory(memory);
+
     stream->EmitRead(avail, buf);
 
     // JS may have destroyed the stream from inside onread; stop delivering.
     if (stream->is_destroyed()) break;
 
-    // If the stream owner (e.g. the JS Http2Stream) wants more data, just
-    // tell nghttp2 that all data has been consumed. Otherwise, defer until
-    // more data is being requested.
+    // Flow-control credit tracks delivery to JS, independently of whether the
+    // application has removed the chunk from its readable queue.
     if (stream->is_reading()) {
       nghttp2_session_consume_stream(handle, id, avail);
     } else {
       stream->inbound_consumed_data_while_paused_ += avail;
-
-      // The Buffer handed to JS may stay alive in the readable queue for as
-      // long as the stream remains paused. Charge it (including a per-chunk
-      // overhead for the Buffer view) against maxSessionMemory so that a peer
-      // cannot make the session retain an unbounded amount of memory by
-      // sending many tiny DATA frames.
-      uint64_t memory =
-          static_cast<uint64_t>(avail) + kHttp2SessionDataChunkOverhead;
-      stream->inbound_consumed_data_while_paused_memory_ += memory;
-      session->inbound_queued_data_memory_ += memory;
-      session->IncrementCurrentSessionMemory(memory);
     }
 
     // If we have a gathered a lot of data for output, try sending it now.
@@ -2472,6 +2481,7 @@ Http2Stream::~Http2Stream() {
 
 void Http2Stream::MemoryInfo(MemoryTracker* tracker) const {
   tracker->TrackField("current_headers", current_headers_);
+  tracker->TrackField("inbound_data_chunks", inbound_data_chunks_);
   tracker->TrackField("queue", queue_);
   tracker->TrackField("info_reqs", info_reqs_);
 }
@@ -2854,30 +2864,60 @@ int Http2Stream::ReadStart() {
 
   Debug(this, "reading starting");
 
-  // Tell nghttp2 about our consumption of the data that was handed
-  // off to JS land.
+  // Tell nghttp2 about data delivered while the stream was paused. Session
+  // memory remains charged until JavaScript reports actual consumption.
   nghttp2_session_consume_stream(
-      session_->session(),
-      id_,
-      inbound_consumed_data_while_paused_);
+      session_->session(), id_, inbound_consumed_data_while_paused_);
   inbound_consumed_data_while_paused_ = 0;
 
-  // The data that was queued while paused is now being consumed by the
-  // application, so release the memory charged against maxSessionMemory.
-  if (inbound_consumed_data_while_paused_memory_ > 0) {
-    session_->DecrementCurrentSessionMemory(
-        inbound_consumed_data_while_paused_memory_);
-    session_->DecrementInboundQueuedDataMemory(
-        inbound_consumed_data_while_paused_memory_);
-    inbound_consumed_data_while_paused_memory_ = 0;
-  }
-
   // The session may have stopped reading because the memory limit was
-  // reached; now that the application is consuming data, it may be able to
-  // make progress again.
+  // reached. If the application has consumed data, it may be able to make
+  // progress again.
   session_->MaybeStartReading();
 
   return 0;
+}
+
+void Http2Stream::ConsumeInbound(const FunctionCallbackInfo<Value>& args) {
+  Http2Stream* stream;
+  ASSIGN_OR_RETURN_UNWRAP(&stream, args.This());
+  Http2Session* session = stream->session();
+  if (stream->is_destroyed() || session == nullptr ||
+      session->session() == nullptr) {
+    return;
+  }
+  CHECK(args[0]->IsNumber());
+
+  double value = args[0].As<Number>()->Value();
+  if (!std::isfinite(value) || value < 0 || std::floor(value) != value ||
+      value > kMaxSafeJsInteger) {
+    return;
+  }
+
+  uint64_t remaining = static_cast<uint64_t>(value);
+  if (remaining >= stream->inbound_consumed_data_) return;
+
+  uint64_t consumed = stream->inbound_consumed_data_ - remaining;
+  uint64_t memory = consumed;
+  uint64_t to_consume = consumed;
+  while (to_consume > 0) {
+    CHECK(!stream->inbound_data_chunks_.empty());
+    uint64_t& chunk = stream->inbound_data_chunks_.front();
+    if (to_consume < chunk) {
+      chunk -= to_consume;
+      break;
+    }
+    to_consume -= chunk;
+    stream->inbound_data_chunks_.pop();
+    memory += kHttp2SessionDataChunkOverhead;
+  }
+
+  stream->inbound_consumed_data_ = remaining;
+  CHECK_LE(memory, stream->inbound_consumed_data_memory_);
+  stream->inbound_consumed_data_memory_ -= memory;
+  session->DecrementCurrentSessionMemory(memory);
+  session->DecrementInboundQueuedDataMemory(memory);
+  session->MaybeStartReading();
 }
 
 // Switch the StreamBase into paused mode.
@@ -3866,6 +3906,8 @@ void Initialize(Local<Object> target,
     SetProtoMethod(isolate, stream, "respond", Http2Stream::Respond);
     SetProtoMethod(isolate, stream, "rstStream", Http2Stream::RstStream);
     SetProtoMethod(isolate, stream, "refreshState", Http2Stream::RefreshState);
+    SetProtoMethod(
+        isolate, stream, "consumeInbound", Http2Stream::ConsumeInbound);
     stream->Inherit(AsyncWrap::GetConstructorTemplate(env));
     StreamBase::AddMethods(env, stream);
     stream->InstanceTemplate()->SetInternalFieldCount(
