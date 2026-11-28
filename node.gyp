@@ -407,10 +407,12 @@
       'src/dtls/dtls.cc',
       'src/dtls/dtls_context.cc',
       'src/dtls/dtls_endpoint.cc',
+      'src/dtls/dtls_record.cc',
       'src/dtls/dtls_session.cc',
       'src/dtls/dtls.h',
       'src/dtls/dtls_context.h',
       'src/dtls/dtls_endpoint.h',
+      'src/dtls/dtls_record.h',
       'src/dtls/dtls_session.h',
     ],
     'node_crypto_sources': [
