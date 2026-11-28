@@ -525,7 +525,9 @@ What changes under DTLS 1.3:
   limit is a byte lower than the protocol allows; see [Known issues][].
 * A session can replace its traffic keys with [`session.updateKey()`][]; see
   [Key updates][]. DTLS 1.2 has no KeyUpdate message, and renegotiation is
-  not supported, so a DTLS 1.2 session keeps the keys its handshake made.
+  not supported, so a DTLS 1.2 session keeps the keys its handshake made,
+  and fails once it reaches a limit on their use; see
+  [AEAD usage limits][].
 * DTLS 1.3 has its own cipher suites, named like TLS 1.3's. As in `node:tls`,
   the names in `ciphers` that begin `TLS_` configure them and the rest
   configure DTLS 1.2. A string without any `TLS_` names leaves the default
@@ -1040,24 +1042,8 @@ when the client asks for it with `requestPeer`, and
 A server application that wants new keys has to ask its client, for
 instance with a message of its own protocol.
 
-[`session.updateKey()`][] is the only way an application gets new keys.
-OpenSSL does not update keys automatically, and it does not apply the
-AEAD usage limits of [RFC 9147][] section 4.5.3:
-
-* Confidentiality. [RFC 8446][] section 5.5 limits how many records may be
-  protected under one key: 2<sup>24.5</sup> full-size records for the AES-GCM
-  suites, and 2<sup>23</sup> for AES-128-CCM ([RFC 9147][] appendix B).
-  ChaCha20-Poly1305 has no practical limit. OpenSSL only refuses to go on
-  when the 64-bit record sequence number would wrap, long after these.
-  [`sessionStats.messagesSent`][] counts the records this side has protected.
-* Integrity. DTLS discards a record that fails authentication instead of
-  ending the association, which gives an attacker as many forgery attempts as
-  it can send. [RFC 9147][] section 4.5.3 asks implementations to count them
-  and update keys (with `update_requested`) before 2<sup>36</sup> failures
-  for AES-GCM and ChaCha20-Poly1305, or 2<sup>23.5</sup> for AES-128-CCM.
-  OpenSSL discards these records without counting them, so the count is not
-  available. An application that expects to be a target can update its keys
-  on a schedule, or after an amount of traffic, well inside those numbers.
+A DTLS 1.3 client also updates the keys by itself before they reach the
+AEAD usage limits; see [AEAD usage limits][].
 
 A session that sends a KeyUpdate waits for the peer to acknowledge it before
 it uses the new keys, as [RFC 9147][] section 8 requires. While it waits:
@@ -1083,6 +1069,82 @@ both peers, labelled `CLIENT_TRAFFIC_SECRET_N` or `SERVER_TRAFFIC_SECRET_N`
 with no generation number; generations are in the order logged. The secret
 that keying material is exported from does not change, so
 [`session.exportKeyingMaterial()`][] returns the same as before an update.
+
+### AEAD usage limits
+
+The cipher protecting a session's records limits how they may be used with
+one key ([RFC 9147][] section 4.5.3). Node.js counts both kinds of use for
+every session that negotiated an AEAD cipher, which includes every DTLS 1.3
+suite and the GCM, CCM and ChaCha20-Poly1305 suites of DTLS 1.2:
+
+* Confidentiality: how many records may be protected with one key.
+* Integrity: how many records may fail authentication under one key. TLS
+  ends a connection at the first record that fails, but DTLS discards it and
+  carries on, so without a limit an attacker gets as many attempts at a
+  forgery as it can send.
+
+| Cipher            | Confidentiality  | 1.3 integrity    | 1.2 integrity    |
+| ----------------- | ---------------- | ---------------- | ---------------- |
+| AES-GCM           | 2<sup>24.5</sup> | 2<sup>36</sup>   | 2<sup>28</sup>   |
+| ChaCha20-Poly1305 | none             | 2<sup>36</sup>   | 2<sup>36</sup>   |
+| AES-CCM           | 2<sup>23</sup>   | 2<sup>23.5</sup> | 2<sup>23.5</sup> |
+| AES-CCM-8         | 2<sup>23</sup>   | not negotiated   | 2<sup>7</sup>    |
+
+The last two columns are the integrity limits under DTLS 1.3 and DTLS 1.2.
+The figures are those of [RFC 8446][] section 5.5 and [RFC 9147][] section
+4.5.3 and appendix B, and for AES-GCM under DTLS 1.2 those of [RFC 9325][]
+section 4.4. They concern the cipher rather than the protocol version, so
+the DTLS 1.2 suites built on the same ciphers get the same limits. A DTLS
+1.2 CBC suite has none. OpenSSL does not offer AES-CCM-8 for DTLS 1.3, and
+for DTLS 1.2 only if `ciphers` lowers the security level to 0
+(`'PSK-AES128-CCM8:@SECLEVEL=0'`). Its short tag leaves it only
+2<sup>7</sup> forgery attempts; [RFC 9147][] does not allow it in DTLS
+without further protection against forgery, and anyone able to send 128
+forged records to a session using it can end the session.
+
+A DTLS 1.3 client keeps both directions well inside the limits:
+
+* Once it has protected half the confidentiality limit's records with one
+  key, or received half that many under the server's key, or seen half the
+  integrity limit's records fail authentication, it updates the keys in both
+  directions, as [`session.updateKey()`][] with `requestPeer` does. The
+  server cannot start a key update (see [Known issues][]), so the client
+  watches the server's direction for it.
+* Data passed to [`session.send()`][] while the update is in progress is
+  held as during any other key update. A burst held for that long is sent
+  only up to the point at which the next update is due, and the rest after
+  it.
+* [`session.updateKey()`][] called while an automatic update is in progress
+  completes with that update rather than throwing.
+
+A session fails with `ERR_INVALID_STATE`, reported to [`session.onerror`][],
+when it reaches a limit:
+
+* At the integrity limit. The session sends `close_notify` first. A DTLS 1.3
+  client's updates normally keep it from getting there, but a server has no
+  way to replace the keys it receives with other than waiting for its
+  client to update them, and neither has a DTLS 1.2 session.
+* At the confidentiality limit, without protecting another record, so no
+  `close_notify` is sent. This is where a DTLS 1.2 session ends, as it
+  cannot update its keys: at 2<sup>24.5</sup> records for AES-GCM, about 24
+  million. An application expecting to send that much has to connect again
+  before then. A DTLS 1.3 server gets there only if its client has not
+  updated the keys in time. A Node.js client starts an update after
+  receiving half that many records, so the server would have to send the
+  other half, millions of records, before the update could reach it.
+
+A call to [`session.send()`][] made from inside a callback while the session
+is reading, once the limit has been reached and before the session has
+failed, throws the same error rather than sending.
+
+OpenSSL discards a record that fails authentication without reporting it.
+What it does report is each record it reads under keys it holds, before
+checking it, and each one that it then decrypts, so Node.js counts the
+difference. A record discarded as a duplicate or a replay is counted too, so
+the count errs on the high side: in particular, each key update that a
+Node.js peer answers counts one replayed record, the copy of the
+acknowledgement it puts in front of its KeyUpdate (see [Known issues][]).
+[`sessionStats.recordsRejected`][] gives the count for the whole session.
 
 ### Known issues
 
@@ -1692,7 +1754,10 @@ the promise fulfills once the server has acknowledged the KeyUpdate.
 
 Only one update can be in progress at a time: another call before the
 promise settles throws `ERR_INVALID_STATE`, as [RFC 9147][] section 8 forbids
-a second KeyUpdate before the first is acknowledged.
+a second KeyUpdate before the first is acknowledged. A call made while an
+automatic update is in progress (see [AEAD usage limits][]) does not throw:
+that update replaces the keys in both directions, and the promise fulfills
+when it completes.
 
 The promise rejects if the session is closed, destroyed or fails first.
 [`sessionStats.keyUpdatesSent`][] and [`sessionStats.keyUpdatesReceived`][]
@@ -1876,6 +1941,17 @@ added: REPLACEME
 * Type: {bigint} The number of DTLS 1.3 KeyUpdate messages this session has
   received from its peer. Read only.
 
+### `sessionStats.recordsRejected`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {bigint} The number of protected records this session has read and
+  discarded without authenticating them: forgeries, corrupted records,
+  duplicates and replays. This is the count the integrity limit applies to,
+  totalled over every key; see [AEAD usage limits][]. Read only.
+
 ### `sessionStats.isConnected`
 
 <!-- YAML
@@ -1949,6 +2025,7 @@ const endpoint = listen(callback, {
 
 The minimum allowed MTU is 256 bytes. The maximum is 65535.
 
+[AEAD usage limits]: #aead-usage-limits
 [Denial of service]: #denial-of-service
 [Handshake timeout]: #handshake-timeout
 [Key updates]: #key-updates
@@ -1964,6 +2041,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [RFC 8996]: https://www.rfc-editor.org/rfc/rfc8996
 [RFC 9146]: https://www.rfc-editor.org/rfc/rfc9146
 [RFC 9147]: https://www.rfc-editor.org/rfc/rfc9147
+[RFC 9325]: https://www.rfc-editor.org/rfc/rfc9325
 [Server Name Indication]: #server-name-indication
 [Session failures]: #session-failures
 [Session resumption]: #session-resumption
@@ -1999,7 +2077,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [`session.updateKey()`]: #sessionupdatekeyoptions
 [`sessionStats.keyUpdatesReceived`]: #sessionstatskeyupdatesreceived
 [`sessionStats.keyUpdatesSent`]: #sessionstatskeyupdatessent
-[`sessionStats.messagesSent`]: #sessionstatsmessagessent
+[`sessionStats.recordsRejected`]: #sessionstatsrecordsrejected
 [`sessionStats.retransmitCount`]: #sessionstatsretransmitcount
 [`tls.TLSSocket.getPeerCertificate()`]: tls.md#tlssocketgetpeercertificatedetailed
 [`tls.TLSSocket.getPeerX509Certificate()`]: tls.md#tlssocketgetpeerx509certificate
