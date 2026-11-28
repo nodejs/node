@@ -65,16 +65,18 @@ for (const versions of VERSIONS) {
 
 // A callback on either side, for keys that are looked up or derived rather
 // than known up front. Under DTLS 1.3 the client offers its key in each
-// ClientHello, and the server is asked about each, so both are called twice:
-// once for the first ClientHello and once for the one answering the
-// HelloRetryRequest.
+// ClientHello, so its callback is called twice: once for the first
+// ClientHello and once for the one answering the HelloRetryRequest. The
+// server's is called once a handshake: this server has no certificate, so
+// it needs the key for the first ClientHello, and keeps the answer for the
+// second.
 for (const versions of VERSIONS) {
   const calls = versions === V13 ? 2 : 1;
   const endpoint = listen(() => {}, {
     psk: mustCall((identity) => {
       assert.strictEqual(identity, 'device-42');
       return KEY;
-    }, calls),
+    }),
     host: HOST, port: 0, ...versions,
   });
 

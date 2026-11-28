@@ -832,28 +832,79 @@ void DTLSEndpoint::AcceptPendingHandshake(const uint8_t* data,
   ncrypto::MarkPopErrorOnReturn mark_pop_error_on_return;
 
   auto pending = std::make_unique<PendingHandshake>();
-  pending->ssl.reset(SSL_new(server_context_->ssl_ctx()));
-  if (!pending->ssl) return;
-  SSL* ssl = pending->ssl.get();
+  if (!InitPendingSSL(pending.get())) return;
+  pending->expires_at = uv_hrtime() / 1000000 + kValidationTimeoutMs;
+
+  pending_[remote] = std::move(pending);
+  DrivePendingHandshake(data, len, remote);
+}
+
+bool DTLSEndpoint::InitPendingSSL(PendingHandshake* pending) {
+  ncrypto::SSLPointer ssl(SSL_new(server_context_->ssl_ctx()));
+  if (!ssl) return false;
 
   // These become the session's enc_in_/enc_out_, so both have to preserve
   // datagram boundaries -- see DTLSSession::Create().
   auto in = ncrypto::BIOPointer::New(BIO_s_dgram_mem());
   auto out = ncrypto::BIOPointer::New(BIO_s_dgram_mem());
-  if (!in || !out) return;
+  if (!in || !out) return false;
   pending->enc_in = in.release();
   pending->enc_out = out.release();
-  SSL_set_bio(ssl, pending->enc_in, pending->enc_out);
+  SSL_set_bio(ssl.get(), pending->enc_in, pending->enc_out);
 
-  SSL_set_accept_state(ssl);
-  SSL_set_options(ssl, SSL_OP_COOKIE_EXCHANGE | SSL_OP_NO_QUERY_MTU);
-  SSL_set_mtu(ssl, mtu_);
-  server_context_->BindToSSL(ssl);
-  DTLSContext::SetPendingState(ssl, &pending->state);
-  pending->expires_at = uv_hrtime() / 1000000 + kValidationTimeoutMs;
+  SSL_set_accept_state(ssl.get());
+  SSL_set_options(ssl.get(), SSL_OP_COOKIE_EXCHANGE | SSL_OP_NO_QUERY_MTU);
+  SSL_set_mtu(ssl.get(), mtu_);
+  server_context_->BindToSSL(ssl.get());
+  DTLSContext::SetPendingState(ssl.get(), &pending->state);
+  pending->ssl = std::move(ssl);
+  return true;
+}
 
-  pending_[remote] = std::move(pending);
-  DrivePendingHandshake(data, len, remote);
+// The reasons OpenSSL gives for having no signature algorithm to use with
+// the certificate: the client sent none (final_sig_algs()), or none it sent
+// suits the certificate (tls1_set_server_sigalgs(), tls_choose_sigalg()).
+// A handshake using a pre-shared key needs none.
+static bool FailedForWantOfSigalg(unsigned long err) {  // NOLINT(runtime/int)
+  if (ERR_GET_LIB(err) != ERR_LIB_SSL) return false;
+  switch (ERR_GET_REASON(err)) {
+    case SSL_R_MISSING_SIGALGS_EXTENSION:
+    case SSL_R_NO_SHARED_SIGNATURE_ALGORITHMS:
+    case SSL_R_NO_SUITABLE_SIGNATURE_ALGORITHM:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool DTLSEndpoint::RetryWithPSK(PendingHandshake* pending,
+                                const SocketAddress& remote) {
+  if (!pending->state.psk_deferred || pending->state.psk_now ||
+      pending->first_flight.empty() ||
+      pending->first_flight_bytes > kMaxFirstFlightBytes ||
+      !FailedForWantOfSigalg(ERR_peek_last_error())) {
+    return false;
+  }
+
+  // Nothing of the failed attempt reaches the peer: its alert would end the
+  // handshake the retry may yet complete. Nothing JavaScript threw is
+  // pending either: the callback it would have come from was not asked.
+  std::vector<std::vector<uint8_t>> flight = std::move(pending->first_flight);
+  pending->first_flight.clear();
+  pending->first_flight_bytes = 0;
+  pending->state = PendingHandshakeState();
+  pending->state.psk_now = true;
+  if (!InitPendingSSL(pending)) return false;
+
+  // Fed as they arrived. Each is kept again as it goes in, and the last
+  // takes the handshake wherever this attempt leads -- the cookie flight,
+  // or a failure of its own -- through DrivePendingHandshake() as usual.
+  for (const std::vector<uint8_t>& datagram : flight) {
+    DrivePendingHandshake(datagram.data(), datagram.size(), remote);
+    auto it = pending_.find(remote);
+    if (it == pending_.end() || it->second.get() != pending) break;
+  }
+  return true;
 }
 
 void DTLSEndpoint::DrivePendingHandshake(const uint8_t* data,
@@ -867,10 +918,27 @@ void DTLSEndpoint::DrivePendingHandshake(const uint8_t* data,
 
   if (BIO_write(pending->enc_in, data, len) <= 0) return;
 
+  // Kept in case the first ClientHello has to be processed again.
+  if (!pending->state.cookie_sent && server_context_->has_psk_callback() &&
+      pending->first_flight_bytes <= kMaxFirstFlightBytes) {
+    pending->first_flight_bytes += len;
+    if (pending->first_flight_bytes <= kMaxFirstFlightBytes) {
+      pending->first_flight.emplace_back(data, data + len);
+    } else {
+      pending->first_flight.clear();
+    }
+  }
+
   // The cookie callbacks find the peer here: there is no session yet.
   server_context_->set_cookie_peer(remote);
   int ret = SSL_do_handshake(pending->ssl.get());
   int err = ret <= 0 ? SSL_get_error(pending->ssl.get(), ret) : SSL_ERROR_NONE;
+
+  if (err == SSL_ERROR_SSL && RetryWithPSK(pending, remote)) return;
+  if (pending->state.cookie_sent) {
+    pending->first_flight.clear();
+    pending->first_flight.shrink_to_fit();
+  }
 
   // Whatever OpenSSL produced -- the cookie flight, or a retransmission of
   // it for a retransmitted first ClientHello -- goes out now. Nothing more

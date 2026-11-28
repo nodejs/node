@@ -88,16 +88,20 @@ for (const entry of [KEY, { key: KEY }, { key: KEY, hash: 'sha256' }]) {
 }
 
 // The callback forms. A server's may return the key alone or { key, hash };
-// a client's adds hash to { identity, key }. Both are still asked once per
-// ClientHello. A client callback's hash is not known when its suites are
-// written, so it offers both hashes; the server picks the key's.
+// a client's adds hash to { identity, key }. The client's is asked once per
+// ClientHello, the server's once per handshake: without a certificate for
+// the first ClientHello, its answer then kept for the second, and with one
+// for the second alone, once the client has returned the cookie. A client
+// callback's hash is not known when its suites are written, so it offers
+// both hashes. The server picks the key's -- with a certificate, as the
+// length of the client's binder gives it, the key not being known yet.
 for (const hash of ['sha256', 'sha384']) {
   for (const cert of [{}, CERT]) {
     const endpoint = listen(mustCall(), {
       psk: mustCall((identity) => {
         assert.strictEqual(identity, 'device-42');
         return hash === 'sha256' ? KEY : { key: KEY, hash };
-      }, 2),
+      }),
       host: HOST, port: 0, ...cert, ...V13,
     });
     await expectPSK(endpoint, {

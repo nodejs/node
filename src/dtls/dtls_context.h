@@ -43,6 +43,14 @@ struct PendingHandshakeState {
   // There is no session to report it to, so the endpoint reports it once
   // OpenSSL has returned.
   v8::Global<v8::Value> error;
+  // The server's psk callback and an unvalidated first ClientHello; see
+  // DTLSContext::ResolvePSKOffer(). psk_deferred is set when the callback
+  // was not asked, leaving OpenSSL to answer with the certificate, so that
+  // the endpoint knows a failure for want of one that the key would have
+  // avoided can be retried. psk_now is set on the retry: the callback is
+  // asked for this ClientHello after all.
+  bool psk_deferred = false;
+  bool psk_now = false;
 };
 
 // The hash a pre-shared key is bound to under DTLS 1.3. A TLS 1.3 PSK is
@@ -84,6 +92,7 @@ class DTLSContext final : public BaseObject {
               bool is_server);
 
   SSL_CTX* ssl_ctx() const { return ctx_.get(); }
+  bool has_psk_callback() const { return !psk_callback_.IsEmpty(); }
 
   // Record this context as the one an SSL was created from, so the callbacks
   // OpenSSL invokes without an argument of their own can find it again. Bound
@@ -141,8 +150,8 @@ class DTLSContext final : public BaseObject {
 
   // True while |ssl| belongs to a peer that has not completed the cookie
   // exchange. The JavaScript SNI callback is not run for such a peer: its
-  // source address may be forged. (The PSK callback has to be; see
-  // LookupServerPSK().)
+  // source address may be forged. (Nor, mostly, is the PSK callback; see
+  // ResolvePSKOffer().)
   static bool IsUnvalidatedPeer(SSL* ssl);
 
   // Client: OpenSSL has a new resumable session for the connection. Under
@@ -183,8 +192,16 @@ class DTLSContext final : public BaseObject {
   // offers, keep it for PSKFindSessionCallback(), and narrow the connection's
   // cipher suites to those using the key's hash. OpenSSL chooses the suite
   // before it looks at the pre_shared_key extension, and does not take the
-  // key into account when it does.
+  // key into account when it does. The identity map answers any ClientHello.
+  // The callback is not asked for one whose sender has not shown it receives
+  // at its address, unless OpenSSL cannot answer that ClientHello without
+  // the key.
   static void ResolvePSKOffer(SSL* ssl);
+
+  // Install |key| for |identity| as the ClientHello's pre-shared key.
+  static void InstallPSKOffer(SSL* ssl,
+                              std::string_view identity,
+                              const PSKKey& key);
 
   // The server's key for |identity|: the map, then the callback. nullopt is
   // a refusal; |threw| is set if the callback threw or returned something
@@ -223,6 +240,17 @@ class DTLSContext final : public BaseObject {
                             uint64_t window,
                             unsigned char* out,
                             unsigned int* out_len);
+
+  // True if the DTLS 1.3 ClientHello being processed carries, inside
+  // OpenSSL's HelloRetryRequest cookie, an application cookie minted for
+  // the peer. OpenSSL checks its own wrapper later, after this callback.
+  static bool HelloCookieMatches(SSL* ssl);
+
+  // True if |cookie| is one CookieGenerateCallback() would have produced
+  // for the peer of |ssl| in this time window or the last.
+  static bool CookieMatches(SSL* ssl,
+                            const unsigned char* cookie,
+                            size_t cookie_len);
 
   // Automatic DTLS cookie callbacks
   static int CookieGenerateCallback(SSL* ssl,
