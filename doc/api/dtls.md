@@ -1031,8 +1031,14 @@ are not derivable from the new ones.
 
 ```mjs
 await session.updateKey();                       // Both directions.
-await session.updateKey({ requestPeer: false }); // This side's sending keys.
+await session.updateKey({ requestPeer: false }); // The client's sending keys.
 ```
+
+Only the client starts key updates. A server's sending keys are replaced
+when the client asks for it with `requestPeer`, and
+[`session.updateKey()`][] throws on a server; see [Known issues][] for why.
+A server application that wants new keys has to ask its client, for
+instance with a message of its own protocol.
 
 [`session.updateKey()`][] is the only way an application gets new keys.
 OpenSSL does not update keys automatically, and it does not apply the
@@ -1058,8 +1064,8 @@ it uses the new keys, as [RFC 9147][] section 8 requires. While it waits:
 
 * [`session.send()`][] holds the data and sends it once the acknowledgement
   arrives, in order with anything sent before and after. At most 1 MiB is
-  held; past that `send()` throws `ERR_INVALID_STATE`. A peer answering an
-  update the other side requested waits in the same way.
+  held; past that `send()` throws `ERR_INVALID_STATE`. A server answering an
+  update the client requested waits in the same way.
 * Application data that arrives is delivered once the acknowledgement has
   been processed. OpenSSL holds up to 100 records meanwhile and discards any
   beyond that.
@@ -1080,24 +1086,35 @@ that keying material is exported from does not change, so
 
 ### Known issues
 
-The OpenSSL 4.1 bundled with Node.js has two defects that affect key updates.
-Both are in OpenSSL's DTLS 1.3 state machine and cannot be worked around
-from outside it.
+The OpenSSL 4.1 bundled with Node.js has two defects in its DTLS 1.3 state
+machine that affect key updates. Node.js works around both.
 
-A KeyUpdate that crosses one from the peer ends the session on a server.
-[RFC 8446][] section 4.6.3 allows both sides to send a KeyUpdate at once, and
-an OpenSSL client handles that, but an OpenSSL server that is waiting for the
-acknowledgement of its own KeyUpdate answers any other handshake message with
-an `unexpected_message` alert. Any session whose two sides call
-`session.updateKey()` on their own schedules can hit this, as can a Node.js
-server whose client, of whatever implementation, sends a KeyUpdate while the
-server's own is unacknowledged. Initiate updates from one side only, the
-client for preference, and let `requestPeer` update the other direction.
-`session.updateKey()` waits for the peer's answering KeyUpdate before it
-settles, and refuses another update until it has, so that a session does not
-cause this itself with back-to-back requested updates. A lost acknowledgement
-can still cause it: the server retransmits its answer while the client's next
-KeyUpdate is on the way.
+A server that has sent a KeyUpdate accepts nothing but the acknowledgement
+of it, and ends the session with an `unexpected_message` alert if a
+KeyUpdate from the client arrives first. [RFC 8446][] section 4.6.3 allows
+the two sides' KeyUpdates to cross, and an OpenSSL client accepts one from
+the server while it waits, but nothing can stop a client from sending its
+own while the server's is on the way. So:
+
+* A Node.js server never sends a KeyUpdate it was not asked for, and
+  `session.updateKey()` throws `ERR_INVALID_STATE` on a server.
+* A server also waits in this way after answering a client's
+  `requestPeer` with its own KeyUpdate. The client's acknowledgement of the
+  answer can be lost, and nothing the server sends afterwards would show the
+  client that, so the client's next KeyUpdate could end the session. A
+  Node.js client therefore follows the server's answer with one more
+  KeyUpdate of its own, without `requestPeer`, in the same datagram as its
+  acknowledgement and behind it, and the update is complete once the server
+  has acknowledged that one too. The server reads the acknowledgement first,
+  and its acknowledgement of the extra KeyUpdate shows the client that the
+  server is ready for another. Every KeyUpdate a Node.js session sends,
+  retransmissions included, carries a copy of its acknowledgement of the
+  peer's last KeyUpdate in front of it in the same way. A copy that the
+  peer has already received is discarded as a replay.
+
+A client of another implementation that sends KeyUpdates of its own accord
+can still end a session with a Node.js server in this way only if the
+server is answering one of its earlier requests.
 
 Receiving a KeyUpdate drops every other unacknowledged post-handshake message
 from the receiver's retransmission queue ([openssl/openssl#32878][]).
@@ -1646,35 +1663,33 @@ added: REPLACEME
 -->
 
 * `options` {Object}
-  * `requestPeer` {boolean} Ask the peer to update its sending keys as well.
-    **Default:** `true`.
+  * `requestPeer` {boolean} Ask the server to update its sending keys as
+    well. **Default:** `true`.
 * Returns: {Promise} Fulfills with `undefined` when the update is complete.
 
-Sends a DTLS 1.3 KeyUpdate, replacing this side's sending keys. See
-[Key updates][].
+Sends a DTLS 1.3 KeyUpdate, replacing the client's sending keys. See
+[Key updates][]. Only a client can call it.
 
-With `requestPeer` the KeyUpdate asks the peer to answer with its own, so the
-keys in both directions are replaced, and the promise fulfills once the
-peer's KeyUpdate has arrived. That is the default because the two
-directions' limits are independent, and the integrity limit concerns the
-keys this side receives with, which only the peer can replace. Without it,
-only this side's sending keys change and the promise fulfills once the peer
-has acknowledged the KeyUpdate.
+With `requestPeer` the KeyUpdate asks the server to answer with its own, so
+the keys in both directions are replaced. The client then sends one more
+KeyUpdate, which replaces its sending keys again, and the promise fulfills
+once the server has acknowledged that; see [Known issues][]. That is the
+default because the two directions' limits are independent, and the
+integrity limit concerns the keys the client receives with, which only the
+server can replace. Without it, only the client's sending keys change and
+the promise fulfills once the server has acknowledged the KeyUpdate.
 
 Only one update can be in progress at a time: another call before the
 promise settles throws `ERR_INVALID_STATE`, as [RFC 9147][] section 8 forbids
-a second KeyUpdate before the first is acknowledged. So does a call while
-the session is answering an update the peer requested, which is the case for
-a short time on the peer of a session whose requested update has just
-settled.
+a second KeyUpdate before the first is acknowledged.
 
 The promise rejects if the session is closed, destroyed or fails first.
 [`sessionStats.keyUpdatesSent`][] and [`sessionStats.keyUpdatesReceived`][]
-count the updates in each direction, whichever side started them.
+count the KeyUpdate messages in each direction.
 
-Throws `ERR_INVALID_STATE` before the handshake completes, once the session
-is closed or destroyed, and for a DTLS 1.2 session: DTLS 1.2 has no KeyUpdate
-message, and renegotiation is not supported.
+Throws `ERR_INVALID_STATE` on a server, before the handshake completes, once
+the session is closed or destroyed, and for a DTLS 1.2 session: DTLS 1.2
+has no KeyUpdate message, and renegotiation is not supported.
 
 ### Callback properties
 
@@ -1838,7 +1853,8 @@ added: REPLACEME
 
 * Type: {bigint} The number of DTLS 1.3 KeyUpdate messages this session has
   sent, counting each once however often it was retransmitted. Includes those
-  answering a peer's request. Read only.
+  answering a peer's request and the extra KeyUpdate a client sends after
+  the server answers its request (see [Known issues][]). Read only.
 
 ### `sessionStats.keyUpdatesReceived`
 
