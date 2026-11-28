@@ -266,15 +266,22 @@ for (const [what, records, mode] of ackCases) {
 
   let keys;
   let held;
+  const dropped = [];
   let protectedCount = 0;
   let sent = false;
   // An ACK protected with the client's handshake keys, from a sequence
-  // number the client has not reached.
+  // number the client has not reached. Once it has gone, the rest of the
+  // server's flight is let through to the client, as a network that only
+  // delayed it would: the server answers the ACK with an alert at once, and
+  // a client still missing records of the flight would not act on it. The
+  // ACK still reaches the server ahead of anything the client sends next,
+  // which leaves through the same socket after it.
   const sendAck = (proxy, secret) => {
     if (sent) return;
     sent = true;
     proxy.toServer(protect(secret, 2, 100, CT_ACK, ackBody(records)));
     held?.();
+    for (const forward of dropped.splice(0)) forward();
   };
   const proxy = await relay(server, {
     onServer: (msg, forward) => {
@@ -284,6 +291,7 @@ for (const [what, records, mode] of ackCases) {
         // been sent, so the client holds part of the flight and is still
         // waiting for the rest. The server reads the ACK before anything
         // the client sends once the rest arrives.
+        dropped.push(forward);
         keys.when('CLIENT_HANDSHAKE_TRAFFIC_SECRET',
                   (secret) => sendAck(proxy, secret));
         return;
