@@ -45,6 +45,12 @@ constexpr uint64_t kValidationTimeoutMs = 10000;
 // the oldest is dropped to make room for a new one.
 constexpr size_t kMaxPendingHandshakes = 1024;
 
+// The most of a first ClientHello a pending handshake keeps to process again
+// (see DTLSEndpoint::RetryWithPSK()): several times what one carrying a
+// post-quantum key share needs, and across a full table of pending
+// handshakes a bounded amount.
+constexpr size_t kMaxFirstFlightBytes = 8192;
+
 // ============================================================================
 // Stats X-macros: V(ENUM_NAME, field_name)
 
