@@ -3,7 +3,7 @@
 // Test: the OpenSSL 4.1 DTLS 1.3 defects listed under "Known issues" in
 // doc/api/dtls.md, and that Node.js stays clear of them.
 //
-// They can only be reached by a peer that is not OpenSSL, so a relay between
+// Both can only be reached by a peer that is not OpenSSL, so a relay between
 // a Node.js client and server plays that peer: it takes the client's traffic
 // secrets from its key log and protects records of its own with them (RFC
 // 9147 section 4), which the server cannot tell from the client's.
@@ -12,6 +12,9 @@
 //   unexpected_message on any ACK the client sends before its own flight
 //   (openssl/openssl#33242). A Node.js client never sends one, so losing parts
 //   of the server's first flight only costs a retransmission.
+// * A DTLS 1.3 receiver ends the association with record_overflow on a
+//   record carrying 2^14 bytes of data, because it counts the inner content
+//   type byte against the limit. send() stops a byte short of that.
 
 import { hasCrypto, skip, mustCall } from '../common/index.mjs';
 import assert from 'node:assert';
@@ -44,6 +47,7 @@ const MTU = 400;
 // Pinned so that the relay knows the record protection to apply.
 const SUITE = 'TLS_AES_128_GCM_SHA256';
 
+const CT_APPLICATION_DATA = 23;
 const CT_ACK = 26;
 
 // A DTLS 1.3 record with a unified header (RFC 9147 section 4) carries
@@ -307,6 +311,52 @@ for (const [what, records, mode] of ackCases) {
   await assert.rejects(client.opened, /tls alert unexpected message/);
   assert.ok(sent);
 
+  proxy.close();
+  await server.close();
+}
+
+// Case 3: the DTLS 1.3 record size limit. A record carrying 2^14 bytes of
+// application data is valid (RFC 8446 section 5.4), but OpenSSL ends the
+// association with record_overflow on receiving it, so send() refuses more
+// than 2^14 - 1 under DTLS 1.3. The relay sends the record a peer of another
+// implementation could send, and one a byte shorter, which arrives intact.
+for (const [size, overflows] of [[16383, false], [16384, true]]) {
+  const outcome = Promise.withResolvers();
+  const server = listen(mustCall((session) => {
+    session.onmessage = (data) => outcome.resolve(data.length);
+    // A failure after the handshake reaches onerror alone: the session is
+    // then destroyed, and `closed` resolves.
+    session.onerror = (error) => outcome.resolve(error);
+  }), { cert, key, host: HOST, port: 0, ...V13 });
+
+  const proxy = await relay(server, {
+    onServer: (msg, forward) => forward(),
+    onClient: (msg, forward) => forward(),
+  });
+  const client = connect(HOST, proxy.port, {
+    rejectUnauthorized: false, ciphers: SUITE, ...V13,
+  });
+  const keys = secrets(client);
+  const alert = Promise.withResolvers();
+  client.onerror = alert.resolve;
+  await client.opened;
+  assert.throws(() => client.send(Buffer.alloc(16384)),
+                { code: 'ERR_OUT_OF_RANGE' });
+
+  // A sequence number well past any the client has used in epoch 3.
+  proxy.toServer(protect(keys.get('CLIENT_TRAFFIC_SECRET_0'), 3, 1000,
+                         CT_APPLICATION_DATA, Buffer.alloc(size, 0x61)));
+  const result = await outcome.promise;
+  if (overflows) {
+    // OpenSSL reports the receiving side's failure only as a record layer
+    // failure; the alert it sends names the cause.
+    assert.match(result.message, /record layer failure/);
+    assert.match((await alert.promise).message, /alert record overflow/);
+  } else {
+    assert.strictEqual(result, size);
+  }
+
+  client.destroy();
   proxy.close();
   await server.close();
 }
