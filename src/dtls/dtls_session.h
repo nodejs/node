@@ -19,6 +19,10 @@
 
 #include "dtls.h"
 
+#include <deque>
+#include <string>
+#include <vector>
+
 namespace node::dtls {
 
 class DTLSContext;
@@ -97,6 +101,11 @@ class DTLSSession final : public AsyncWrap {
   // Send application data to the peer.
   int Send(const uint8_t* data, size_t len);
 
+  // Start a DTLS 1.3 KeyUpdate, asking the peer to update its own sending
+  // keys too when |request_peer| is set. Throws and returns false if the
+  // session cannot update its keys now.
+  bool UpdateKey(bool request_peer);
+
   // Initiate a graceful shutdown (sends close_notify).
   void Close();
 
@@ -160,6 +169,7 @@ class DTLSSession final : public AsyncWrap {
   static void WasReused(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetVerifyError(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void DoStart(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void DoUpdateKey(const v8::FunctionCallbackInfo<v8::Value>& args);
 
  public:
   // The core state machine pump. Processes pending OpenSSL I/O:
@@ -192,6 +202,16 @@ class DTLSSession final : public AsyncWrap {
   // resolves the session from the SSL and does nothing unless that session has
   // a keylog listener.
   static void SSLKeylogCallback(const SSL* ssl, const char* line);
+
+  // OpenSSL message callback, installed on every session's SSL. Counts the
+  // KeyUpdate messages sent and received; nothing reaches JavaScript.
+  static void SSLMsgCallback(int write_p,
+                             int version,
+                             int content_type,
+                             const void* buf,
+                             size_t len,
+                             SSL* ssl,
+                             void* arg);
 
   // Hold an exception thrown by a callback that ran inside the handshake, to
   // be emitted once SSL_do_handshake() has returned. Emitting it there and
@@ -249,6 +269,21 @@ class DTLSSession final : public AsyncWrap {
   // Emit a new resumable session reported by OnNewSessionTicket().
   void EmitSessionTicket();
 
+  // Report that the update started by UpdateKey() has completed.
+  void EmitKeyUpdate();
+
+  // Send a KeyUpdate the peer asked for (update_requested) now rather than
+  // with the next application data record.
+  void AnswerKeyUpdateRequest();
+
+  // Write application data held by Send() while a KeyUpdate was awaiting its
+  // ACK. False if the session failed and has been torn down.
+  bool FlushDeferredSends();
+
+  // Hold application data for FlushDeferredSends(). Throws and returns false
+  // if that would exceed kMaxDeferredSendBytes.
+  bool DeferSend(const uint8_t* data, size_t len);
+
   // Hand a newly validated session to the endpoint, which emits it to
   // JavaScript, then deliver the keylog lines derived before that.
   void Announce();
@@ -277,6 +312,22 @@ class DTLSSession final : public AsyncWrap {
   bool address_validated_ = true;
   bool announced_ = true;
   bool ticket_pending_ = false;
+
+  // The handshake message_seq of the last KeyUpdate counted as sent. OpenSSL
+  // reports a retransmission through the message callback exactly as it does
+  // the first transmission, and the sequence number is what tells them apart.
+  bool key_update_sent_ = false;
+  uint16_t key_update_seq_ = 0;
+
+  // An UpdateKey() that has not completed: its KeyUpdate has not been
+  // acknowledged, or it requested the peer's and that has not arrived.
+  bool key_update_pending_ = false;
+  bool awaiting_peer_key_update_ = false;
+
+  // Application data accepted by Send() while OpenSSL would not write it,
+  // in order, and its total size.
+  std::deque<std::vector<uint8_t>> deferred_sends_;
+  size_t deferred_send_bytes_ = 0;
 
   // Absolute time by which an unannounced session must validate its peer, or
   // 0 once it has. Short and separate from the handshake deadline: a session

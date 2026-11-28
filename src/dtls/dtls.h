@@ -51,6 +51,14 @@ constexpr size_t kMaxPendingHandshakes = 1024;
 // handshakes a bounded amount.
 constexpr size_t kMaxFirstFlightBytes = 8192;
 
+// Most application data a DTLS 1.3 session holds while one of its KeyUpdates
+// is waiting to be acknowledged. OpenSSL refuses to write application data
+// in that window, so send() holds it instead; this bounds what a peer that
+// is slow to acknowledge can make a sender accumulate. It is a round trip's
+// worth of data at a high rate, or a few retransmission timeouts' worth at
+// an ordinary one.
+constexpr size_t kMaxDeferredSendBytes = 1024 * 1024;
+
 // ============================================================================
 // Stats X-macros: V(ENUM_NAME, field_name)
 
@@ -76,7 +84,9 @@ constexpr size_t kMaxFirstFlightBytes = 8192;
   V(BYTES_SENT, bytes_sent)                                                    \
   V(MESSAGES_RECEIVED, messages_received)                                      \
   V(MESSAGES_SENT, messages_sent)                                              \
-  V(RETRANSMIT_COUNT, retransmit_count)
+  V(RETRANSMIT_COUNT, retransmit_count)                                        \
+  V(KEY_UPDATES_SENT, key_updates_sent)                                        \
+  V(KEY_UPDATES_RECEIVED, key_updates_received)
 
 // State "indices" shared between C++ and JS via AliasedStruct/DataView. These
 // are BYTE OFFSETS into the state struct, not sequential indices: session_count
@@ -113,6 +123,7 @@ enum DTLSCallbackIndex {
   DTLS_CB_SESSION_MESSAGE,
   DTLS_CB_SESSION_KEYLOG,
   DTLS_CB_SESSION_TICKET,
+  DTLS_CB_SESSION_KEY_UPDATE,
   DTLS_CB_COUNT
 };
 
