@@ -456,17 +456,15 @@ for (const versions of VERSIONS) {
     });
 
     // A DTLS 1.2 client is asked for its key once the server's first flight
-    // arrives, so onerror is attached in time to hear about it. A DTLS 1.3
-    // client offers its key in its first ClientHello, which connect() builds
-    // before returning, so there only opened can carry the error.
-    if (versions === V12) {
-      const seen = Promise.withResolvers();
-      client.onerror = (error) => seen.resolve(error);
+    // arrives. A DTLS 1.3 client offers its key in its first ClientHello,
+    // which is built on the tick after connect() returns, so an onerror set
+    // here hears of the error under either version.
+    const seen = Promise.withResolvers();
+    client.onerror = (error) => seen.resolve(error);
 
-      const error = await seen.promise;
-      // The caller's own error, not "error:0A0000DF:SSL routines".
-      assert.strictEqual(error.message, expected);
-    }
+    const error = await seen.promise;
+    // The caller's own error, not "error:0A0000DF:SSL routines".
+    assert.strictEqual(error.message, expected);
 
     await assert.rejects(client.opened, { message: expected });
   }
