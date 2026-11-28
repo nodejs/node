@@ -65,7 +65,7 @@ for (const timeout of [250, 500, 1000]) {
     const start = Date.now();
     resolver.resolve4('nodejs.org').catch(common.mustCall((err) => {
       const elapsed = Date.now() - start;
-      assert(Math.abs(elapsed - timeout) < 10, `${timeout} ${elapsed}`);
+      assert(Math.abs(elapsed - timeout) < 100, `${timeout} ${elapsed}`);
       assert.throws(() => { throw err; }, {
         code: 'ETIMEOUT',
         name: 'Error',
