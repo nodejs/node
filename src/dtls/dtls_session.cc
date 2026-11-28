@@ -129,6 +129,11 @@ DTLSSession::DTLSSession(Environment* env,
                           // an error or running Cycle() below can synchronously
                           // destroy this session, and this timer lives on it.
                           BaseObjectPtr<DTLSSession> strong_ref{this};
+                          // As for a received datagram (see
+                          // DTLSEndpoint::OnRecv()): drain what JavaScript
+                          // run inside OpenSSL queued once it has returned.
+                          HandleScope handle_scope(this->env()->isolate());
+                          InternalCallbackScope callback_scope(this);
                           MarkPopErrorOnReturn mark_pop_error_on_return;
 
                           // Nothing to report for a peer that never proved
