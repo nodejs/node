@@ -1103,6 +1103,12 @@ parser.add_argument('--without-ffi',
     default=None,
     help='build without FFI (Foreign Function Interface) support')
 
+parser.add_argument('--without-toml',
+    action='store_true',
+    dest='without_toml',
+    default=None,
+    help='build with pomodoro (enables node:formats/toml)')
+
 parser.add_argument('--without-yaml',
     action='store_true',
     dest='without_yaml',
@@ -2560,6 +2566,9 @@ def configure_ffi(o):
 
   configure_library('ffi', o, pkgname='libffi')
 
+def configure_toml(o):
+  o['variables']['node_use_toml'] = b(not options.without_toml)
+
 def configure_quic(o):
   if options.experimental_quic and options.without_ssl:
     error('--experimental-quic is incompatible with --without-ssl')
@@ -3110,6 +3119,7 @@ configure_perfetto(output);
 configure_sqlite(output);
 configure_ffi(output);
 configure_library('temporal_capi', output)
+configure_toml(output)
 configure_library('uvwasi', output)
 configure_library('zstd', output, pkgname='libzstd')
 configure_v8(output, configurations)

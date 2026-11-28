@@ -145,6 +145,12 @@ class ExternalReferenceRegistry {
 #define EXTERNAL_REFERENCE_BINDING_LIST_QUIC(V)
 #endif
 
+#if HAVE_TOML
+#define EXTERNAL_REFERENCE_BINDING_LIST_TOML(V) V(toml)
+#else
+#define EXTERNAL_REFERENCE_BINDING_LIST_TOML(V)
+#endif  // HAVE_TOML
+
 #if HAVE_YAML
 #define EXTERNAL_REFERENCE_BINDING_LIST_YAML(V) V(yaml)
 #else
@@ -157,6 +163,7 @@ class ExternalReferenceRegistry {
   EXTERNAL_REFERENCE_BINDING_LIST_I18N(V)                                      \
   EXTERNAL_REFERENCE_BINDING_LIST_CRYPTO(V)                                    \
   EXTERNAL_REFERENCE_BINDING_LIST_QUIC(V)                                      \
+  EXTERNAL_REFERENCE_BINDING_LIST_TOML(V)                                      \
   EXTERNAL_REFERENCE_BINDING_LIST_YAML(V)
 
 }  // namespace node

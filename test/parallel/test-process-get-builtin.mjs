@@ -42,6 +42,8 @@ publicBuiltins.delete('node:quic');
 publicBuiltins.delete('node:vfs');
 // Remove this once node:formats/jsonc graduates from unflagged.
 publicBuiltins.delete('node:formats/jsonc');
+// Remove this once node:formats/toml graduates from unflagged.
+publicBuiltins.delete('node:formats/toml');
 // Remove this once node:formats/yaml graduates from unflagged.
 publicBuiltins.delete('node:formats/yaml');
 // Remove this once node:logger graduates from unflagged.

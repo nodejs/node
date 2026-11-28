@@ -69,6 +69,7 @@ require(fixtures.path('resolve-paths', 'default', 'verify-paths.js'));
     // Remove once node:logger is no longer flagged
     if (mod === 'node:logger') return;
     if (mod === 'node:sqlite' && !common.hasSQLite) return;
+    if (mod === 'node:formats/toml' && !common.hasTOML) return;
     assert.strictEqual(require.resolve.paths(mod), null);
     if (!mod.startsWith('node:')) {
       assert.strictEqual(require.resolve.paths(`node:${mod}`), null);
