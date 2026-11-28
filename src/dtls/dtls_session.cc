@@ -138,6 +138,9 @@ DTLSSession::DTLSSession(Environment* env,
                           HandleScope handle_scope(this->env()->isolate());
                           InternalCallbackScope callback_scope(this);
                           MarkPopErrorOnReturn mark_pop_error_on_return;
+                          // The timer has fired, so it is no longer running
+                          // for the idle deadline, whatever it was set for.
+                          idle_armed_ = false;
 
                           // Nothing to report for a peer that never proved
                           // it holds its address.
@@ -154,6 +157,15 @@ DTLSSession::DTLSSession(Environment* env,
                             return;
                           }
 
+                          // Nothing authenticated from the peer for the idle
+                          // timeout. Not a failure: the session closes as
+                          // session.close() would, telling the peer in case
+                          // it is still there.
+                          if (IdleDeadlineExpired()) {
+                            Close();
+                            return;
+                          }
+
                           int ret = DTLSv1_handle_timeout(ssl_.get());
                           if (ret < 0) {
                             // OpenSSL gave up first, having exhausted its own
@@ -161,8 +173,10 @@ DTLSSession::DTLSSession(Environment* env,
                             EmitHandshakeTimeout();
                             return;
                           }
-                          // 0 means nothing was due, so nothing was sent;
-                          // Cycle() re-arms the timer for what remains.
+                          // 0 means nothing was due, so nothing was sent, as
+                          // when woken for an idle deadline that the peer's
+                          // records have since pushed back; Cycle() re-arms
+                          // the timer for what remains.
                           if (ret > 0) {
                             DTLS_STAT_INCREMENT(DTLSSessionStats,
                                                 retransmit_count);
@@ -184,6 +198,8 @@ DTLSSession::DTLSSession(Environment* env,
     handshake_deadline_ = uv_hrtime() / 1000000 + endpoint->handshake_timeout();
   }
   ccm8_integrity_limit_ = endpoint->ccm8_integrity_limit();
+  // Read once, like the handshake timeout; counted from the handshake's end.
+  idle_timeout_ = endpoint->idle_timeout();
   retransmit_timer_.Unref();
 
   // Update shared state.
@@ -603,6 +619,8 @@ void DTLSSession::CycleInner() {
       // sends none at all to a client that cannot use them.
       second_ticket_due_ =
           first_ticket_sent_ && SSL_session_reused(ssl_.get()) == 0;
+      // The idle timeout runs from here.
+      last_activity_ = uv_now(env()->event_loop());
       state_->handshaking = 0;
       state_->open = 1;
       DTLS_STAT_RECORD_TIMESTAMP(DTLSSessionStats, handshake_completed_at);
@@ -648,7 +666,7 @@ void DTLSSession::ClearOut() {
     // DTLS 1.2 reports no decrypted record as such; see SSLMsgCallback().
     // DTLS reads one record per SSL_read().
     if (count_records_ && SSL_version(ssl_.get()) != DTLS1_3_VERSION) {
-      records_authenticated_++;
+      NoteAuthenticatedRecord();
     }
 
     // Only materialise the payload as a JS Buffer if something is listening.
@@ -898,8 +916,29 @@ void DTLSSession::EmitHandshakeTimeout() {
   EmitCallback(DTLS_CB_SESSION_ERROR, 1, argv);
 }
 
+void DTLSSession::NoteAuthenticatedRecord() {
+  records_authenticated_++;
+  // The loop's cached time: a load, not a clock read, for every record.
+  last_activity_ = uv_now(env()->event_loop());
+}
+
+uint64_t DTLSSession::IdleDeadline() const {
+  if (idle_timeout_ == 0 || !handshake_complete_ || closed_) return 0;
+  return last_activity_ + idle_timeout_;
+}
+
+bool DTLSSession::IdleDeadlineExpired() const {
+  uint64_t deadline = IdleDeadline();
+  return deadline != 0 && uv_now(env()->event_loop()) >= deadline;
+}
+
 void DTLSSession::UpdateTimer() {
   if (destroyed_) return;
+
+  // Every branch below but the idle one re-arms or stops the timer, which
+  // ends whatever it was running for.
+  bool idle_was_armed = idle_armed_;
+  idle_armed_ = false;
 
   struct timeval tv;
   bool have_timeout = DTLSv1_get_timeout(ssl_.get(), &tv);
@@ -934,8 +973,22 @@ void DTLSSession::UpdateTimer() {
           handshake_deadline_ > now ? handshake_deadline_ - now : 1;
       if (remaining < timeout_ms) timeout_ms = remaining;
     }
+    // Likewise the idle deadline, while a post-handshake flight is
+    // outstanding to a peer that may be gone.
+    if (uint64_t deadline = IdleDeadline()) {
+      uint64_t now = uv_now(env()->event_loop());
+      uint64_t remaining = deadline > now ? deadline - now : 1;
+      if (remaining < timeout_ms) timeout_ms = remaining;
+    }
 
     retransmit_timer_.Update(timeout_ms);
+  } else if (uint64_t deadline = IdleDeadline()) {
+    // Nothing to retransmit, only the idle deadline. Left running if it
+    // already is; see idle_armed_.
+    idle_armed_ = true;
+    if (idle_was_armed) return;
+    uint64_t now = uv_now(env()->event_loop());
+    retransmit_timer_.Update(deadline > now ? deadline - now : 1);
   } else {
     // No timeout needed (handshake complete or not started).
     retransmit_timer_.Stop();
@@ -1642,7 +1695,7 @@ void DTLSSession::SSLMsgCallback(int write_p,
                        : content_type == SSL3_RT_ALERT ||
                              content_type == SSL3_RT_HANDSHAKE ||
                              content_type == SSL3_RT_CHANGE_CIPHER_SPEC)) {
-      session->records_authenticated_++;
+      session->NoteAuthenticatedRecord();
     }
   }
 

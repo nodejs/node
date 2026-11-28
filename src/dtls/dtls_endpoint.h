@@ -106,6 +106,7 @@ class DTLSEndpoint final : public HandleWrap {
   uint32_t initial_retransmit_timeout() const {
     return initial_retransmit_timeout_;
   }
+  uint64_t idle_timeout() const { return idle_timeout_; }
 
   void MemoryInfo(MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(DTLSEndpoint)
@@ -130,6 +131,7 @@ class DTLSEndpoint final : public HandleWrap {
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetInitialRetransmitTimeout(
       const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void SetIdleTimeout(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetSessionLimits(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void DoSetCallbacks(const v8::FunctionCallbackInfo<v8::Value>& args);
 
@@ -292,6 +294,9 @@ class DTLSEndpoint final : public HandleWrap {
   // OpenSSL's own schedule (1 second) in place. Read by DTLSSession when it is
   // created. Pending handshakes never retransmit, so it does not apply there.
   uint32_t initial_retransmit_timeout_ = 0;
+  // Milliseconds an open session may go without hearing from its peer, or 0
+  // for no limit. See DTLSSession::IdleDeadline().
+  uint64_t idle_timeout_ = 0;
 
   // Caps on accepted server sessions. Zero means unlimited.
   uint32_t max_sessions_ = 0;

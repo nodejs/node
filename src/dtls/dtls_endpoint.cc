@@ -103,6 +103,7 @@ Local<FunctionTemplate> DTLSEndpoint::GetConstructorTemplate(Environment* env) {
                    tmpl,
                    "setInitialRetransmitTimeout",
                    SetInitialRetransmitTimeout);
+    SetProtoMethod(isolate, tmpl, "setIdleTimeout", SetIdleTimeout);
     SetProtoMethod(isolate, tmpl, "setSessionLimits", SetSessionLimits);
     SetProtoMethod(isolate, tmpl, "setCallbacks", DoSetCallbacks);
 
@@ -137,6 +138,7 @@ void DTLSEndpoint::RegisterExternalReferences(
   registry->Register(SetHandshakeTimeout);
   registry->Register(SetCcm8IntegrityLimit);
   registry->Register(SetInitialRetransmitTimeout);
+  registry->Register(SetIdleTimeout);
   registry->Register(SetSessionLimits);
   registry->Register(DoSetCallbacks);
 }
@@ -1262,6 +1264,17 @@ void DTLSEndpoint::SetInitialRetransmitTimeout(
   CHECK(timeout >= kMinInitialRetransmitTimeoutMs &&
         timeout <= kMaxInitialRetransmitTimeoutMs);
   endpoint->initial_retransmit_timeout_ = timeout;
+}
+
+void DTLSEndpoint::SetIdleTimeout(const FunctionCallbackInfo<Value>& args) {
+  DTLSEndpoint* endpoint;
+  ASSIGN_OR_RETURN_UNWRAP(&endpoint, args.This());
+
+  // Validated in JavaScript as a non-negative safe integer; read once per
+  // session, like the handshake timeout.
+  CHECK(args[0]->IsNumber());
+  endpoint->idle_timeout_ =
+      static_cast<uint64_t>(args[0].As<Number>()->Value());
 }
 
 void DTLSEndpoint::DoSetCallbacks(const FunctionCallbackInfo<Value>& args) {

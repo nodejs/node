@@ -75,6 +75,9 @@ changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/68731
     description: Added the `initialRetransmitTimeout` option.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68731
+    description: Added the `idleTimeout` option.
   - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67837
     description: Added DTLS 1.3, enabled by default, and the `minVersion`
@@ -136,6 +139,10 @@ changes:
     answer before it first retransmits a flight, between `50` and `60000`.
     Doubles with each retransmission up to 60 seconds. Applies to every
     session the endpoint accepts. **Default:** `1000`. See [Retransmission][].
+  * `idleTimeout` {number} Milliseconds an open session may go without
+    hearing from its peer before it is closed. `0` disables it. Applies to
+    every session the endpoint accepts. **Default:** `0`. See
+    [Idle timeout][].
   * `ipv6Only` {boolean} When `true`, an IPv6 endpoint serves IPv6 only. When
     `false`, binding `'::'` also accepts IPv4 peers, which arrive with mapped
     addresses such as `'::ffff:203.0.113.1'` -- anything keyed on the peer
@@ -213,6 +220,9 @@ changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/68731
     description: Added the `initialRetransmitTimeout` option.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68731
+    description: Added the `idleTimeout` option.
   - version: v27.0.0-alpha.0.6.0
     pr-url: https://github.com/nodejs/node/pull/68344
     description: A pre-shared key may name the hash it is bound to under
@@ -287,6 +297,9 @@ changes:
     answer before it first retransmits a flight, between `50` and `60000`.
     Doubles with each retransmission up to 60 seconds. **Default:** `1000`.
     See [Retransmission][].
+  * `idleTimeout` {number} Milliseconds the open session may go without
+    hearing from the server before it is closed. `0` disables it.
+    **Default:** `0`. See [Idle timeout][].
 * Returns: {DTLSSession}
 
 Connects to a DTLS server. Returns a `DTLSSession` whose `opened` property
@@ -682,6 +695,11 @@ admitted once there is room. Refusals are counted by
 Deployments serving many clients behind a single NAT may need to raise
 `maxSessionsPerHost`.
 
+A session also holds its place once its handshake is done, until it is
+closed, and a UDP peer can go away without saying so: a client that
+crashes, loses its network, or moves to a new address keeps its session on
+the server indefinitely. `idleTimeout` closes those; see [Idle timeout][].
+
 ## Handshake timeout
 
 A handshake that never finishes is abandoned after `handshakeTimeout`
@@ -703,7 +721,8 @@ round trip time is known, use `initialRetransmitTimeout`; see
 [Retransmission][].
 
 The timeout covers resumed and PSK handshakes as well, and stops applying once
-the handshake completes; it is not an idle timeout.
+the handshake completes. For a session that goes quiet after that, see
+[Idle timeout][].
 
 A handshake can stall without either peer being at fault or aware.
 DTLS discards records it cannot authenticate rather than answering them
@@ -759,6 +778,45 @@ It is honoured to within about 15 milliseconds. A server's value applies to
 the sessions it accepts once their peers' addresses are validated. Before
 that, nothing is retransmitted to a peer: a server only answers the datagrams
 the peer sends (see [Denial of service][]).
+
+## Idle timeout
+
+An open session that has heard nothing from its peer for `idleTimeout`
+milliseconds is closed. The session sends a close\_notify in case the peer
+is still there, as [`session.close()`][] does, and [`session.closed`][]
+resolves: a peer going quiet is not a failure, and `onerror` is not called.
+A server session's place against `maxSessions` is freed with it. The timeout
+is off by default.
+
+What resets the timer is a record from the peer that authenticates: one that
+decrypts under the session's keys and is not a replay. Application data
+counts, and so do the alerts, acknowledgements, key updates and resumption
+tickets the peer sends after the handshake. Nothing else does:
+
+* What this side sends does not. A server writing to a client that has gone
+  away still closes the session, and a client that only ever sends closes
+  its own session unless the server answers. node:dtls has no keepalive of
+  its own; an application that needs a quiet session to stay open sends
+  something itself, more often than the peer's `idleTimeout`.
+* A datagram that fails to decrypt, or repeats a record already received,
+  does not. These come from anyone who can send to the endpoint's port and
+  claim the peer's address, so counting them would let an off-path sender
+  keep a session open.
+
+The timer starts when the handshake completes; until then
+[`handshakeTimeout`][] applies instead. It costs nothing per session beyond
+the retransmission timer each session already has, and the peer's records do
+not restart it: it wakes at the deadline as it stood when it was set, and if
+the peer has been heard from since, waits out the remainder.
+
+```mjs
+import { listen } from 'node:dtls';
+
+// Sensors report every 30 seconds; give up on one after missing three.
+const endpoint = listen((session) => {
+  session.onmessage = (data) => record(session.remoteAddress, data);
+}, { cert, key, port: 5684, idleTimeout: 100_000 });
+```
 
 ## Pre-shared keys
 
@@ -2161,6 +2219,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [AEAD usage limits]: #aead-usage-limits
 [Denial of service]: #denial-of-service
 [Handshake timeout]: #handshake-timeout
+[Idle timeout]: #idle-timeout
 [Key updates]: #key-updates
 [Known issues]: #known-issues
 [MTU considerations]: #mtu-considerations

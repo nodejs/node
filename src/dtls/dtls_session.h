@@ -249,6 +249,18 @@ class DTLSSession final : public AsyncWrap {
   bool HandshakeDeadlineExpired() const;
   void EmitHandshakeTimeout();
 
+  // The idle timeout. A record from the peer that authenticates once the
+  // handshake has completed is activity, and NoteAuthenticatedRecord() is
+  // called for each; nothing else is -- not what this side sends, and not a
+  // datagram that fails to decrypt or is dropped as a replay, which anyone
+  // who can send to this port could produce. IdleDeadline() is when the
+  // session closes without more, in loop time (uv_now()), or 0 when no idle
+  // timeout applies: none was set, the handshake has not completed, or the
+  // session is closing.
+  void NoteAuthenticatedRecord();
+  uint64_t IdleDeadline() const;
+  bool IdleDeadlineExpired() const;
+
   // The peer's chain verification result, with "no certificate, and none was
   // needed" (PSK) told apart from "a certificate that verified". Shared by
   // session.authorizationError and the gate below so the two agree.
@@ -464,6 +476,18 @@ class DTLSSession final : public AsyncWrap {
   // spurious retransmits on exactly the lossy links DTLS is for. Whichever
   // limit trips first ends the handshake.
   uint64_t handshake_deadline_ = 0;
+
+  // The endpoint's idleTimeout in milliseconds, or 0 for none, and the loop
+  // time of the last activity (see IdleDeadline()). The idle deadline wakes
+  // the retransmission timer, which is armed for it once and then left
+  // alone: the peer's records only push the deadline later, so a timer set
+  // for the deadline as it stood fires early, if at all, and re-arms for what
+  // remains. idle_armed_ is whether the timer is running for that reason, so
+  // that UpdateTimer(), which runs after every datagram, does not restart it
+  // each time.
+  uint64_t idle_timeout_ = 0;
+  uint64_t last_activity_ = 0;
+  bool idle_armed_ = false;
 
   // First retransmission timeout of each flight in microseconds, or 0 to
   // leave OpenSSL's 1 second in place. See RetransmitTimerCallback().
