@@ -72,6 +72,9 @@ changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/68553
     description: Added the `ccm8IntegrityLimit` option.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68731
+    description: Added the `initialRetransmitTimeout` option.
   - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67837
     description: Added DTLS 1.3, enabled by default, and the `minVersion`
@@ -128,6 +131,10 @@ changes:
     under one key, in a session that negotiated AES-CCM-8, before the session
     is closed. Between `128` and `11863283`. **Default:** `128`. See
     [AEAD usage limits][].
+  * `initialRetransmitTimeout` {number} Milliseconds a session waits for an
+    answer before it first retransmits a flight, between `50` and `60000`.
+    Doubles with each retransmission up to 60 seconds. Applies to every
+    session the endpoint accepts. **Default:** `1000`. See [Retransmission][].
   * `ipv6Only` {boolean} When `true`, an IPv6 endpoint serves IPv6 only. When
     `false`, binding `'::'` also accepts IPv4 peers, which arrive with mapped
     addresses such as `'::ffff:203.0.113.1'` -- anything keyed on the peer
@@ -202,6 +209,9 @@ changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/68553
     description: Added the `ccm8IntegrityLimit` option.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68731
+    description: Added the `initialRetransmitTimeout` option.
   - version: v27.0.0-alpha.0.6.0
     pr-url: https://github.com/nodejs/node/pull/68344
     description: A pre-shared key may name the hash it is bound to under
@@ -271,6 +281,10 @@ changes:
     under one key, in a session that negotiated AES-CCM-8, before the session
     is closed. Between `128` and `11863283`. **Default:** `128`. See
     [AEAD usage limits][].
+  * `initialRetransmitTimeout` {number} Milliseconds the session waits for an
+    answer before it first retransmits a flight, between `50` and `60000`.
+    Doubles with each retransmission up to 60 seconds. **Default:** `1000`.
+    See [Retransmission][].
 * Returns: {DTLSSession}
 
 Connects to a DTLS server. Returns a `DTLSSession` whose `opened` property
@@ -682,7 +696,9 @@ exchange and then simply stops.
 The two limits coexist and whichever comes first ends the handshake. The
 retransmit schedule itself is untouched, deliberately -- compressing it to
 force earlier failure would cause spurious retransmissions on exactly the
-lossy links DTLS is meant for.
+lossy links DTLS is meant for. To change the schedule because the link's
+round trip time is known, use `initialRetransmitTimeout`; see
+[Retransmission][].
 
 The timeout covers resumed and PSK handshakes as well, and stops applying once
 the handshake completes; it is not an idle timeout.
@@ -692,6 +708,55 @@ DTLS discards records it cannot authenticate rather than answering them
 (RFC 6347 section 4.1.2.1), so under DTLS 1.2 a mismatched pre-shared key or a
 cipher list with nothing in common produces silence rather than an alert. This
 timeout is what ends those.
+
+## Retransmission
+
+DTLS runs over UDP, so a lost handshake message is recovered by sending it
+again. Each flight of handshake messages starts a timer when it is sent, and
+if the peer's answer has not arrived when it fires the flight is sent again
+and the timer doubled. By default the timer starts at one second and backs
+off to at most 60 seconds, the values [RFC 6347][] section 4.2.4.1 and
+[RFC 9147][] section 5.8.2 recommend. After twelve retransmissions of one
+flight the handshake fails, unless [`handshakeTimeout`][] has ended it first.
+Each retransmission is counted in [`sessionStats.retransmitCount`][].
+
+`initialRetransmitTimeout` replaces the one second starting value. The
+doubling and the 60 second cap stay, as both RFCs require. RFC 9147 lets a
+deployment that knows its round trip time use a different value -- 1.5 times
+that round trip time when it is known, and 400 milliseconds for DTLS-SRTP --
+and lets constrained networks, such as multi-hop IoT meshes, use a longer one.
+
+```mjs
+import { connect } from 'node:dtls';
+
+// A WebRTC-style peer on a path known to be fast.
+const session = connect('192.0.2.1', 5004, {
+  ca,
+  srtp: 'SRTP_AEAD_AES_128_GCM',
+  initialRetransmitTimeout: 400,
+});
+```
+
+The timer restarts from the initial value with each flight: it is reset
+whenever a flight completes, by the peer's answer or, under DTLS 1.3, by an
+acknowledgement covering every message in it. OpenSSL does not measure round
+trip times, so the timer does not adapt to the path as RFC 9147 suggests.
+
+Under DTLS 1.3 the peer acknowledges handshake records as they arrive, and a
+retransmission resends only the messages it has not acknowledged; a partial
+acknowledgement does not reset the timer. The same timer, and the same
+starting value, applies to the messages sent after the handshake: a
+[KeyUpdate][Key updates] and a resumption ticket are retransmitted until
+acknowledged. Under DTLS 1.2 the whole flight is resent, and a session runs
+no retransmission timer once its handshake is complete.
+
+A starting value shorter than the round trip time retransmits every flight
+at least once, and too short a value across many sessions adds load at the
+moment a link is congested, which is why it cannot go below 50 milliseconds.
+It is honoured to within about 15 milliseconds. A server's value applies to
+the sessions it accepts once their peers' addresses are validated. Before
+that, nothing is retransmitted to a peer: a server only answers the datagrams
+the peer sends (see [Denial of service][]).
 
 ## Pre-shared keys
 
@@ -2070,6 +2135,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [RFC 9146]: https://www.rfc-editor.org/rfc/rfc9146
 [RFC 9147]: https://www.rfc-editor.org/rfc/rfc9147
 [RFC 9325]: https://www.rfc-editor.org/rfc/rfc9325
+[Retransmission]: #retransmission
 [Server Name Indication]: #server-name-indication
 [Session failures]: #session-failures
 [Session resumption]: #session-resumption

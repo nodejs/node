@@ -210,6 +210,14 @@ class DTLSSession final : public AsyncWrap {
   // a keylog listener.
   static void SSLKeylogCallback(const SSL* ssl, const char* line);
 
+  // OpenSSL retransmission timer callback, installed only when the endpoint
+  // was given an initialRetransmitTimeout. |previous_us| is the timeout that
+  // just expired, or 0 when a flight starts a fresh timer; the return value
+  // is the next timeout. Runs inside OpenSSL and touches nothing but the
+  // session's configured value.
+  static unsigned int RetransmitTimerCallback(SSL* ssl,
+                                              unsigned int previous_us);
+
   // OpenSSL message callback, installed on every session's SSL. Counts the
   // KeyUpdate messages sent and received and the records counted against
   // the AEAD usage limits; nothing reaches JavaScript.
@@ -447,12 +455,17 @@ class DTLSSession final : public AsyncWrap {
   //
   // OpenSSL already gives up on its own, but only after DTLS1_TMO_ALERT_COUNT
   // retransmits on a doubling backoff capped at 60s -- measured at roughly
-  // eight minutes, which is a long time to hold a slot against maxSessions.
+  // eight minutes with the default 1s start, which is a long time to hold a
+  // slot against maxSessions.
   // This bounds it without touching the retransmission schedule, which has to
   // stay as it is: compressing it to force earlier failure would cause
   // spurious retransmits on exactly the lossy links DTLS is for. Whichever
   // limit trips first ends the handshake.
   uint64_t handshake_deadline_ = 0;
+
+  // First retransmission timeout of each flight in microseconds, or 0 to
+  // leave OpenSSL's 1 second in place. See RetransmitTimerCallback().
+  unsigned int initial_retransmit_us_ = 0;
 
   // The context this session was created from, kept alive for as long as the
   // session is. SSL_new() takes a reference to the SSL_CTX but not to the

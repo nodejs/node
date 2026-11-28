@@ -103,6 +103,9 @@ class DTLSEndpoint final : public HandleWrap {
   uint32_t mtu() const { return mtu_; }
   uint64_t handshake_timeout() const { return handshake_timeout_; }
   uint32_t ccm8_integrity_limit() const { return ccm8_integrity_limit_; }
+  uint32_t initial_retransmit_timeout() const {
+    return initial_retransmit_timeout_;
+  }
 
   void MemoryInfo(MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(DTLSEndpoint)
@@ -124,6 +127,8 @@ class DTLSEndpoint final : public HandleWrap {
   static void SetHandshakeTimeout(
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetCcm8IntegrityLimit(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void SetInitialRetransmitTimeout(
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetSessionLimits(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void DoSetCallbacks(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -282,6 +287,11 @@ class DTLSEndpoint final : public HandleWrap {
   // The AEAD integrity limit for sessions that negotiate AES-CCM-8; see
   // DTLSSession::SetUsageLimits(). JavaScript keeps it within bounds.
   uint32_t ccm8_integrity_limit_ = 128;
+
+  // Milliseconds before the first retransmission of a flight, or 0 to leave
+  // OpenSSL's own schedule (1 second) in place. Read by DTLSSession when it is
+  // created. Pending handshakes never retransmit, so it does not apply there.
+  uint32_t initial_retransmit_timeout_ = 0;
 
   // Caps on accepted server sessions. Zero means unlimited.
   uint32_t max_sessions_ = 0;

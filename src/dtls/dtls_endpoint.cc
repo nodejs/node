@@ -99,6 +99,10 @@ Local<FunctionTemplate> DTLSEndpoint::GetConstructorTemplate(Environment* env) {
     SetProtoMethod(isolate, tmpl, "setHandshakeTimeout", SetHandshakeTimeout);
     SetProtoMethod(
         isolate, tmpl, "setCcm8IntegrityLimit", SetCcm8IntegrityLimit);
+    SetProtoMethod(isolate,
+                   tmpl,
+                   "setInitialRetransmitTimeout",
+                   SetInitialRetransmitTimeout);
     SetProtoMethod(isolate, tmpl, "setSessionLimits", SetSessionLimits);
     SetProtoMethod(isolate, tmpl, "setCallbacks", DoSetCallbacks);
 
@@ -132,6 +136,7 @@ void DTLSEndpoint::RegisterExternalReferences(
   registry->Register(SetSocketOptions);
   registry->Register(SetHandshakeTimeout);
   registry->Register(SetCcm8IntegrityLimit);
+  registry->Register(SetInitialRetransmitTimeout);
   registry->Register(SetSessionLimits);
   registry->Register(DoSetCallbacks);
 }
@@ -1244,6 +1249,19 @@ void DTLSEndpoint::SetCcm8IntegrityLimit(
   CHECK(args[0]->IsUint32());
   // Read once per session, when it is created, like the MTU above.
   endpoint->ccm8_integrity_limit_ = args[0].As<Uint32>()->Value();
+}
+
+void DTLSEndpoint::SetInitialRetransmitTimeout(
+    const FunctionCallbackInfo<Value>& args) {
+  DTLSEndpoint* endpoint;
+  ASSIGN_OR_RETURN_UNWRAP(&endpoint, args.This());
+
+  // Range-checked in JavaScript; read once per session, like the MTU.
+  CHECK(args[0]->IsUint32());
+  uint32_t timeout = args[0].As<Uint32>()->Value();
+  CHECK(timeout >= kMinInitialRetransmitTimeoutMs &&
+        timeout <= kMaxInitialRetransmitTimeoutMs);
+  endpoint->initial_retransmit_timeout_ = timeout;
 }
 
 void DTLSEndpoint::DoSetCallbacks(const FunctionCallbackInfo<Value>& args) {

@@ -23,6 +23,7 @@
 #include <openssl/x509_vfy.h>
 #include <openssl/x509v3.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 
@@ -190,6 +191,18 @@ DTLSSession::DTLSSession(Environment* env,
 
   // Set the MTU on the SSL object.
   SSL_set_mtu(ssl_.get(), endpoint->mtu());
+
+  // Only installed when asked for, so that a session without the option runs
+  // OpenSSL's schedule untouched rather than a copy of it. Set here, after
+  // SSL_set_app_data(), because the callback finds the session through it. A
+  // server session promoted from a pending handshake may still have a timer
+  // running from its HelloRetryRequest, but OpenSSL stops it once the
+  // cookie-bearing ClientHello has been read, so its own first flight starts
+  // a fresh timer through the callback like every other.
+  if (endpoint->initial_retransmit_timeout() > 0) {
+    initial_retransmit_us_ = endpoint->initial_retransmit_timeout() * 1000;
+    DTLS_set_timer_cb(ssl_.get(), RetransmitTimerCallback);
+  }
 
   // Set on the SSL rather than the SSL_CTX so that it holds for every session
   // whichever way the SSL was made, and survives an SNI callback swapping the
@@ -903,9 +916,9 @@ void DTLSSession::UpdateTimer() {
     if (timeout_ms == 0) timeout_ms = 1;  // Minimum 1ms.
 
     // Wake at the deadline if it falls first. The retransmit schedule doubles
-    // -- 1s, 3s, 7s, 15s, 31s -- so without this a 60s limit would not be
-    // noticed until 63s, and a shorter one could be out by almost its own
-    // length.
+    // -- by default 1s, 3s, 7s, 15s, 31s -- so without this a 60s limit
+    // would not be noticed until 63s, and a shorter one could be out by
+    // almost its own length.
     if (handshake_deadline_ > 0 && !handshake_complete_) {
       uint64_t now = uv_hrtime() / 1000000;
       uint64_t remaining =
@@ -1782,6 +1795,28 @@ void DTLSSession::DoUpdateKey(const FunctionCallbackInfo<Value>& args) {
   DTLSSession* session;
   ASSIGN_OR_RETURN_UNWRAP(&session, args.This());
   session->UpdateKey(args[0]->IsTrue());
+}
+
+unsigned int DTLSSession::RetransmitTimerCallback(SSL* ssl,
+                                                  unsigned int previous_us) {
+  auto* session = static_cast<DTLSSession*>(SSL_get_app_data(ssl));
+  // Installed only after the app data is set and never cleared, so this
+  // always finds the session; a fallback keeps a broken invariant harmless.
+  unsigned int initial =
+      session != nullptr ? session->initial_retransmit_us_ : 1000000;
+  // 0 is a flight starting a fresh timer: OpenSSL stops the timer, which
+  // resets this, whenever a flight is complete -- the peer's answer arrived
+  // or, under DTLS 1.3, every message was acknowledged -- so each flight
+  // starts again from the initial value. That is RFC 6347 section 4.2.4.1's
+  // "reset to the initial value" after a loss-free transmission; OpenSSL does
+  // not measure round trips, so RFC 9147 section 5.8.2's 1.5 x RTT is not on
+  // offer. A partial DTLS 1.3 ACK does not stop the timer, so the backoff
+  // carries on for the messages still unacknowledged.
+  if (previous_us == 0) return initial;
+  // Otherwise the timer expired and the flight is about to be retransmitted:
+  // double, as OpenSSL does without a callback, up to the same cap.
+  // previous_us is at most the cap, so doubling cannot overflow.
+  return std::min(previous_us * 2, kMaxRetransmitTimeoutUs);
 }
 
 void DTLSSession::DoClose(const FunctionCallbackInfo<Value>& args) {
