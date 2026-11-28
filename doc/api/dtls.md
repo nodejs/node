@@ -2198,9 +2198,8 @@ to every handshake record written afterwards, in both protocol versions:
   sent. So a smaller MTU set because a flight is not getting through also
   applies to that flight's next retransmission.
 * A server session is announced to the [`dtls.listen()`][] callback before
-  its first flight under DTLS 1.2 but after it under DTLS 1.3, so setting
-  `session.mtu` in the callback shapes that flight under DTLS 1.2 and only
-  its retransmissions under DTLS 1.3.
+  it writes its first flight, so setting `session.mtu` in the callback
+  shapes that flight.
 * Application data is unaffected: each [`session.send()`][] is one record,
   however large.
 

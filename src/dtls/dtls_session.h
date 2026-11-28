@@ -196,6 +196,15 @@ class DTLSSession final : public AsyncWrap {
   // built. Repeat calls do nothing.
   void Start();
 
+  // Start() for a server session promoted from a pending handshake, which is
+  // suspended at the ClientHello that should carry the cookie back. Under
+  // DTLS 1.3 the cookie is in that ClientHello, so the session can be
+  // announced before the handshake resumes and OpenSSL writes the server's
+  // first flight. The listen() callback then runs before that flight, as it
+  // does under DTLS 1.2, and anything it sets, such as session.mtu, applies
+  // to it.
+  void StartPromoted();
+
  private:
   // Read decrypted application data from OpenSSL and emit to JS.
   void ClearOut();

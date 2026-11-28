@@ -177,9 +177,7 @@ for (const versions of [V12, V13]) {
   // the one the original went out under. The relay drops the server's first
   // ServerHello and lowers the server session's MTU at that moment; the rest
   // of that flight was already written at 1200, and everything from the
-  // retransmitted ServerHello on must fit 300. Under DTLS 1.3 the flight has
-  // gone out before the session is announced, so the retransmission is the
-  // only way a change made in the listen() callback reaches it.
+  // retransmitted ServerHello on must fit 300.
   {
     let serverSession;
     const endpoint = server(versions, (session) => {
@@ -214,10 +212,10 @@ for (const versions of [V12, V13]) {
     socket.close();
   }
 
-  // Set in the listen() callback. A DTLS 1.2 session is announced before it
-  // writes its first flight, so the whole flight fits; a DTLS 1.3 session is
-  // announced once the cookie-bearing ClientHello has been processed, by
-  // which time its flight has gone out at the endpoint's MTU.
+  // Set in the listen() callback. A session is announced before it writes
+  // its first flight in both versions, so the whole flight fits. Under DTLS
+  // 1.3 that takes checking the cookie in the ClientHello before OpenSSL
+  // processes it, which then writes the flight in the same pass.
   {
     const sizes = [];
     const endpoint = server(versions, (session) => { session.mtu = 300; });
@@ -226,12 +224,8 @@ for (const versions of [V12, V13]) {
     });
     const c = client(socket.address().port, versions);
     await c.opened;
-    const over = sizes.filter((n) => n > 300);
-    if (versions === V12) {
-      assert.deepStrictEqual(over, [], `${v}: sent [${sizes}]`);
-    } else {
-      assert.notDeepStrictEqual(over, [], `${v}: sent [${sizes}]`);
-    }
+    assert.deepStrictEqual(sizes.filter((n) => n > 300), [],
+                           `${v}: sent [${sizes}]`);
     await c.close();
     await endpoint.close();
     socket.close();

@@ -502,6 +502,18 @@ void DTLSSession::Start() {
   Cycle();
 }
 
+void DTLSSession::StartPromoted() {
+  if (!started_ && !destroyed_ && !announced_ &&
+      DTLSContext::HelloCookieMatches(ssl_.get())) {
+    // The new-session handler may destroy the session.
+    BaseObjectPtr<DTLSSession> strong_ref{this};
+    OnAddressValidated();
+    Announce();
+    if (destroyed_) return;
+  }
+  Start();
+}
+
 void DTLSSession::Cycle() {
   if (destroyed_) return;
 

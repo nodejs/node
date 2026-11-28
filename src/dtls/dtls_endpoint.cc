@@ -1030,9 +1030,10 @@ void DTLSEndpoint::DrivePendingHandshake(const uint8_t* data,
   validating_[remote] = session;
 
   // Resumes the handshake at the suspended ClientHello. The session
-  // announces itself from inside if the cookie verifies, and destroys itself
-  // silently if it does not.
-  session->Start();
+  // announces itself first if the cookie can be checked there (DTLS 1.3),
+  // or from inside the handshake once OpenSSL has verified it (DTLS 1.2),
+  // and destroys itself silently if it does not verify.
+  session->StartPromoted();
 }
 
 void DTLSEndpoint::AnnounceSession(DTLSSession* session_ptr) {
