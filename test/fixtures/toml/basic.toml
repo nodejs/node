@@ -1,0 +1,16 @@
+# comment
+title = "TOML Example" # trailing
+"quoted key" = 'literal \n'
+a.b.c = 1
+
+[owner]
+name = "Tom"
+enabled = true
+ratio = 0.5
+
+[[products]]
+name = "Hammer"
+
+[[products]]
+name = "Nail"
+sku = 0x1F

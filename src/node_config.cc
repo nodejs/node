@@ -87,6 +87,12 @@ static void InitConfig(Local<Object> target,
   READONLY_FALSE_PROPERTY(target, "hasInspector");
 #endif
 
+#if HAVE_TOML
+  READONLY_TRUE_PROPERTY(target, "hasTOML");
+#else
+  READONLY_FALSE_PROPERTY(target, "hasTOML");
+#endif
+
 #if HAVE_YAML
   READONLY_TRUE_PROPERTY(target, "hasYAML");
 #else

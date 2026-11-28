@@ -21,6 +21,7 @@
   withSSL ? true,
   withTemporal ? true,
   withYAML ? true,
+  withTOML ? true,
   sharedLibDeps ? (
     import ./tools/nix/sharedLibDeps.nix {
       inherit
@@ -141,12 +142,13 @@ pkgs.mkShell {
       ++ pkgs.lib.optional (ninja != null) "--ninja"
       ++ pkgs.lib.optional coverage "--coverage"
       ++ pkgs.lib.optional (!withAmaro) "--without-amaro"
-      ++ pkgs.lib.optional (!withLief) "--without-lief"
-      ++ pkgs.lib.optional withQuic "--experimental-quic"
-      ++ pkgs.lib.optional (!withSQLite) "--without-sqlite"
       ++ pkgs.lib.optional (!withFFI) "--without-ffi"
-      ++ pkgs.lib.optional (!withYAML) "--without-yaml"
+      ++ pkgs.lib.optional (!withLief) "--without-lief"
+      ++ pkgs.lib.optional (!withSQLite) "--without-sqlite"
       ++ pkgs.lib.optional (!withSSL) "--without-ssl"
+      ++ pkgs.lib.optional (!withTOML) "--without-toml"
+      ++ pkgs.lib.optional (!withYAML) "--without-yaml"
+      ++ pkgs.lib.optional withQuic "--experimental-quic"
       ++ pkgs.lib.optional loadJSBuiltinsDynamically "--node-builtin-modules-path=${builtins.toString ./.}"
       ++ pkgs.lib.optional (useSeparateDerivationForV8 != false) "--without-bundled-v8"
       ++ builtins.map (name: "--shared-${name}") (
