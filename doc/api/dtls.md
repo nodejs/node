@@ -523,6 +523,9 @@ What changes under DTLS 1.3:
 * [`session.send()`][] accepts at most 16383 bytes, and
   [`session.exportKeyingMaterial()`][] at most 255 hash lengths. The first
   limit is a byte lower than the protocol allows; see [Known issues][].
+* A session can replace its traffic keys with [`session.updateKey()`][]; see
+  [Key updates][]. DTLS 1.2 has no KeyUpdate message, and renegotiation is
+  not supported, so a DTLS 1.2 session keeps the keys its handshake made.
 * DTLS 1.3 has its own cipher suites, named like TLS 1.3's. As in `node:tls`,
   the names in `ciphers` that begin `TLS_` configure them and the rest
   configure DTLS 1.2. A string without any `TLS_` names leaves the default
@@ -1017,6 +1020,101 @@ The client has to connect again; [Session resumption][] makes that cheaper.
 Traffic at intervals shorter than the NAT's binding timeout keeps the
 binding, and so the address, from changing while a session is idle.
 
+## Key updates
+
+A DTLS 1.3 session can replace its traffic keys without a new handshake by
+sending a KeyUpdate ([RFC 9147][] section 8, [RFC 8446][] section 4.6.3).
+Each side derives the next generation of its sending keys from the current
+traffic secret, so records sent after the update cannot be decrypted with
+keys recovered for earlier ones, and the keys protecting earlier records
+are not derivable from the new ones.
+
+```mjs
+await session.updateKey();                       // Both directions.
+await session.updateKey({ requestPeer: false }); // This side's sending keys.
+```
+
+[`session.updateKey()`][] is the only way an application gets new keys.
+OpenSSL does not update keys automatically, and it does not apply the
+AEAD usage limits of [RFC 9147][] section 4.5.3:
+
+* Confidentiality. [RFC 8446][] section 5.5 limits how many records may be
+  protected under one key: 2<sup>24.5</sup> full-size records for the AES-GCM
+  suites, and 2<sup>23</sup> for AES-128-CCM ([RFC 9147][] appendix B).
+  ChaCha20-Poly1305 has no practical limit. OpenSSL only refuses to go on
+  when the 64-bit record sequence number would wrap, long after these.
+  [`sessionStats.messagesSent`][] counts the records this side has protected.
+* Integrity. DTLS discards a record that fails authentication instead of
+  ending the association, which gives an attacker as many forgery attempts as
+  it can send. [RFC 9147][] section 4.5.3 asks implementations to count them
+  and update keys (with `update_requested`) before 2<sup>36</sup> failures
+  for AES-GCM and ChaCha20-Poly1305, or 2<sup>23.5</sup> for AES-128-CCM.
+  OpenSSL discards these records without counting them, so the count is not
+  available. An application that expects to be a target can update its keys
+  on a schedule, or after an amount of traffic, well inside those numbers.
+
+A session that sends a KeyUpdate waits for the peer to acknowledge it before
+it uses the new keys, as [RFC 9147][] section 8 requires. While it waits:
+
+* [`session.send()`][] holds the data and sends it once the acknowledgement
+  arrives, in order with anything sent before and after. At most 1 MiB is
+  held; past that `send()` throws `ERR_INVALID_STATE`. A peer answering an
+  update the other side requested waits in the same way.
+* Application data that arrives is delivered once the acknowledgement has
+  been processed. OpenSSL holds up to 100 records meanwhile and discards any
+  beyond that.
+* [`session.close()`][] cannot send its `close_notify`, since OpenSSL refuses
+  to shut down mid-exchange. The session is still closed locally, but the
+  peer is not told; data still held is discarded.
+
+A lost KeyUpdate is retransmitted on the same timer as the handshake, and
+counted in [`sessionStats.retransmitCount`][]. If it is never acknowledged
+the session fails with `DTLS retransmission timeout` after OpenSSL's twelve
+retransmits, about eight minutes.
+
+The secret for each new generation is reported to [`session.onkeylog`][] by
+both peers, labelled `CLIENT_TRAFFIC_SECRET_N` or `SERVER_TRAFFIC_SECRET_N`
+with no generation number; generations are in the order logged. The secret
+that keying material is exported from does not change, so
+[`session.exportKeyingMaterial()`][] returns the same as before an update.
+
+### Known issues
+
+The OpenSSL 4.1 bundled with Node.js has two defects that affect key updates.
+Both are in OpenSSL's DTLS 1.3 state machine and cannot be worked around
+from outside it.
+
+A KeyUpdate that crosses one from the peer ends the session on a server.
+[RFC 8446][] section 4.6.3 allows both sides to send a KeyUpdate at once, and
+an OpenSSL client handles that, but an OpenSSL server that is waiting for the
+acknowledgement of its own KeyUpdate answers any other handshake message with
+an `unexpected_message` alert. Any session whose two sides call
+`session.updateKey()` on their own schedules can hit this, as can a Node.js
+server whose client, of whatever implementation, sends a KeyUpdate while the
+server's own is unacknowledged. Initiate updates from one side only, the
+client for preference, and let `requestPeer` update the other direction.
+`session.updateKey()` waits for the peer's answering KeyUpdate before it
+settles, and refuses another update until it has, so that a session does not
+cause this itself with back-to-back requested updates. A lost acknowledgement
+can still cause it: the server retransmits its answer while the client's next
+KeyUpdate is on the way.
+
+Receiving a KeyUpdate drops every other unacknowledged post-handshake message
+from the receiver's retransmission queue ([openssl/openssl#32878][]).
+OpenSSL stops its retransmission timer whenever it finishes reading a
+post-handshake message, and that clears the queue. The message most at risk is
+a server's NewSessionTicket: if a client sends a KeyUpdate before it has
+acknowledged the server's tickets and a ticket was lost, it is never resent,
+and [`session.onsessionticket`][] is not called for it. The same happens to
+a client that receives a NewSessionTicket while its own KeyUpdate awaits
+acknowledgement, with worse effect: it stops retransmitting the KeyUpdate and
+stops waiting for it, so `session.updateKey()` settles, and if the KeyUpdate
+was lost the server cannot decrypt anything the client sends afterwards. The
+tickets follow the handshake closely, so a client that updates its keys as
+soon as `session.opened` settles is exposed to both. Wait until
+`onsessionticket` has been called for each ticket -- two from a Node.js
+server -- before updating keys.
+
 ## Class: `DTLSSecureContext`
 
 <!-- YAML
@@ -1288,7 +1386,9 @@ session is closed or destroyed.
 
 A successful return means the data was handed to the DTLS layer and written
 to the socket, not that the peer received it. DTLS runs over UDP, so
-application data may still be lost in transit.
+application data may still be lost in transit. While a DTLS 1.3 key update is
+waiting to be acknowledged the data is held and written afterwards instead;
+see [Key updates][].
 
 ### `session.close()`
 
@@ -1539,6 +1639,43 @@ Under DTLS 1.3 the exporter is HKDF based and cannot produce more than 255
 times the cipher suite's hash length: 8160 bytes with a SHA-256 suite, 12240
 with SHA-384. A larger `length` throws `ERR_OUT_OF_RANGE`.
 
+### `session.updateKey([options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `requestPeer` {boolean} Ask the peer to update its sending keys as well.
+    **Default:** `true`.
+* Returns: {Promise} Fulfills with `undefined` when the update is complete.
+
+Sends a DTLS 1.3 KeyUpdate, replacing this side's sending keys. See
+[Key updates][].
+
+With `requestPeer` the KeyUpdate asks the peer to answer with its own, so the
+keys in both directions are replaced, and the promise fulfills once the
+peer's KeyUpdate has arrived. That is the default because the two
+directions' limits are independent, and the integrity limit concerns the
+keys this side receives with, which only the peer can replace. Without it,
+only this side's sending keys change and the promise fulfills once the peer
+has acknowledged the KeyUpdate.
+
+Only one update can be in progress at a time: another call before the
+promise settles throws `ERR_INVALID_STATE`, as [RFC 9147][] section 8 forbids
+a second KeyUpdate before the first is acknowledged. So does a call while
+the session is answering an update the peer requested, which is the case for
+a short time on the peer of a session whose requested update has just
+settled.
+
+The promise rejects if the session is closed, destroyed or fails first.
+[`sessionStats.keyUpdatesSent`][] and [`sessionStats.keyUpdatesReceived`][]
+count the updates in each direction, whichever side started them.
+
+Throws `ERR_INVALID_STATE` before the handshake completes, once the session
+is closed or destroyed, and for a DTLS 1.2 session: DTLS 1.2 has no KeyUpdate
+message, and renegotiation is not supported.
+
 ### Callback properties
 
 #### `session.onmessage`
@@ -1683,9 +1820,34 @@ added: v26.9.0
 
 <!-- YAML
 added: v26.9.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68553
+    description: Also counts retransmissions of DTLS 1.3 KeyUpdate messages.
 -->
 
-* Type: {bigint} The total number of DTLS handshake retransmissions. Read only.
+* Type: {bigint} The total number of DTLS handshake retransmissions, and
+  under DTLS 1.3 of KeyUpdate messages awaiting acknowledgement (see
+  [`session.updateKey()`][]). Read only.
+
+### `sessionStats.keyUpdatesSent`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {bigint} The number of DTLS 1.3 KeyUpdate messages this session has
+  sent, counting each once however often it was retransmitted. Includes those
+  answering a peer's request. Read only.
+
+### `sessionStats.keyUpdatesReceived`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {bigint} The number of DTLS 1.3 KeyUpdate messages this session has
+  received from its peer. Read only.
 
 ### `sessionStats.isConnected`
 
@@ -1762,6 +1924,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 
 [Denial of service]: #denial-of-service
 [Handshake timeout]: #handshake-timeout
+[Key updates]: #key-updates
 [Known issues]: #known-issues
 [PSK hash]: #psk-hash
 [Permission Model]: permissions.md#permission-model
@@ -1799,13 +1962,20 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [`session.destroy()`]: #sessiondestroyerror
 [`session.exportKeyingMaterial()`]: #sessionexportkeyingmateriallength-label-context
 [`session.onerror`]: #sessiononerror
+[`session.onkeylog`]: #sessiononkeylog
 [`session.onsessionticket`]: #sessiononsessionticket
 [`session.opened`]: #sessionopened
 [`session.peerX509Certificate`]: #sessionpeerx509certificate
 [`session.reused`]: #sessionreused
 [`session.send()`]: #sessionsenddata
 [`session.session`]: #sessionsession
+[`session.updateKey()`]: #sessionupdatekeyoptions
+[`sessionStats.keyUpdatesReceived`]: #sessionstatskeyupdatesreceived
+[`sessionStats.keyUpdatesSent`]: #sessionstatskeyupdatessent
+[`sessionStats.messagesSent`]: #sessionstatsmessagessent
+[`sessionStats.retransmitCount`]: #sessionstatsretransmitcount
 [`tls.TLSSocket.getPeerCertificate()`]: tls.md#tlssocketgetpeercertificatedetailed
 [`tls.TLSSocket.getPeerX509Certificate()`]: tls.md#tlssocketgetpeerx509certificate
 [`tls.createSecureContext()`]: tls.md#tlscreatesecurecontextoptions
 [`tls.createServer()`]: tls.md#tlscreateserveroptions-secureconnectionlistener
+[openssl/openssl#32878]: https://github.com/openssl/openssl/issues/32878

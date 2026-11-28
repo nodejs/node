@@ -187,6 +187,11 @@ DTLSSession::DTLSSession(Environment* env,
 
   // Set the MTU on the SSL object.
   SSL_set_mtu(ssl_.get(), endpoint->mtu());
+
+  // Set on the SSL rather than the SSL_CTX so that it holds for every session
+  // whichever way the SSL was made, and survives an SNI callback swapping the
+  // SSL_CTX.
+  SSL_set_msg_callback(ssl_.get(), SSLMsgCallback);
 }
 
 DTLSSession::~DTLSSession() = default;
@@ -219,6 +224,7 @@ Local<FunctionTemplate> DTLSSession::GetConstructorTemplate(Environment* env) {
     SetProtoMethod(isolate, tmpl, "wasReused", WasReused);
     SetProtoMethod(isolate, tmpl, "getVerifyError", GetVerifyError);
     SetProtoMethod(isolate, tmpl, "start", DoStart);
+    SetProtoMethod(isolate, tmpl, "updateKey", DoUpdateKey);
 
     env->set_dtls_session_constructor_template(tmpl);
   }
@@ -256,6 +262,7 @@ void DTLSSession::RegisterExternalReferences(
   registry->Register(GetSession);
   registry->Register(WasReused);
   registry->Register(DoStart);
+  registry->Register(DoUpdateKey);
 }
 
 BaseObjectPtr<DTLSSession> DTLSSession::Create(
@@ -486,6 +493,7 @@ void DTLSSession::Cycle() {
   EmitPendingError();
   EmitSendError();
   EmitSessionTicket();
+  EmitKeyUpdate();
 }
 
 void DTLSSession::CycleInner() {
@@ -580,6 +588,11 @@ void DTLSSession::CycleInner() {
 
   // Read any decrypted application data.
   ClearOut();
+  // Then anything that has to follow from what was read: a KeyUpdate the
+  // peer asked for, and application data held while a KeyUpdate of ours
+  // awaited the ACK that has now arrived.
+  AnswerKeyUpdateRequest();
+  if (!FlushDeferredSends()) return;
   // Flush any pending encrypted output.
   EncOut();
 
@@ -832,7 +845,12 @@ void DTLSSession::EmitHandshakeTimeout() {
   HandleScope hs(env()->isolate());
   Context::Scope cs(env()->context());
   Local<Value> message;
-  if (!ToV8Value(env()->context(), "DTLS handshake timeout")
+  // After the handshake the only thing retransmitted is a post-handshake
+  // message -- a KeyUpdate or NewSessionTicket -- that the peer never
+  // acknowledged, and calling that a handshake timeout would mislead.
+  if (!ToV8Value(env()->context(),
+                 handshake_complete_ ? "DTLS retransmission timeout"
+                                     : "DTLS handshake timeout")
            .ToLocal(&message)) {
     return;
   }
@@ -939,9 +957,35 @@ int DTLSSession::Send(const uint8_t* data, size_t len) {
 
   MarkPopErrorOnReturn mark_pop_error_on_return;
 
+  // Anything sent while earlier data is still held goes behind it, so the
+  // peer receives what is sent in the order it was sent.
+  if (!deferred_sends_.empty()) {
+    return DeferSend(data, len) ? static_cast<int>(len) : -1;
+  }
+
   int written = SSL_write(ssl_.get(), data, len);
   if (written <= 0) {
     int err = SSL_get_error(ssl_.get(), written);
+    // OpenSSL installs its new sending keys as soon as it has written a
+    // KeyUpdate, and RFC 9147 section 8 forbids using them before the
+    // KeyUpdate is acknowledged, so until the ACK arrives SSL_write() enters
+    // the state machine, finds it waiting, and reports a want-read. That is
+    // a round trip, or a retransmission timeout if the KeyUpdate or its ACK
+    // is lost, and it happens to a session that did not ask for it too: one
+    // that answers a peer's update_requested waits in the same way. The data
+    // is held and written once the ACK has been processed rather than
+    // refused, which would make every send() fallible for as long as a
+    // KeyUpdate is in flight.
+    //
+    // The SSL_write() that hits this may itself have written a KeyUpdate
+    // owed to the peer, so flush and arm the retransmission timer first.
+    if ((err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) &&
+        SSL_version(ssl_.get()) == DTLS1_3_VERSION &&
+        !SSL_is_init_finished(ssl_.get())) {
+      EncOut();
+      UpdateTimer();
+      return DeferSend(data, len) ? static_cast<int>(len) : -1;
+    }
     std::string message = FormatSSLError(err);
     THROW_ERR_CRYPTO_OPERATION_FAILED(env(), message.c_str());
     return -1;
@@ -951,6 +995,139 @@ int DTLSSession::Send(const uint8_t* data, size_t len) {
   DTLS_STAT_INCREMENT(DTLSSessionStats, messages_sent);
   EncOut();
   return written;
+}
+
+bool DTLSSession::DeferSend(const uint8_t* data, size_t len) {
+  if (deferred_send_bytes_ + len > kMaxDeferredSendBytes) {
+    THROW_ERR_INVALID_STATE(env(),
+                            "Cannot hold more than %zu bytes of application "
+                            "data while a key update is awaiting "
+                            "acknowledgement",
+                            kMaxDeferredSendBytes);
+    return false;
+  }
+  deferred_sends_.emplace_back(data, data + len);
+  deferred_send_bytes_ += len;
+  return true;
+}
+
+bool DTLSSession::FlushDeferredSends() {
+  while (!deferred_sends_.empty() && !destroyed_) {
+    const std::vector<uint8_t>& data = deferred_sends_.front();
+    int written = SSL_write(ssl_.get(), data.data(), data.size());
+    if (written <= 0) {
+      int err = SSL_get_error(ssl_.get(), written);
+      // Still waiting -- or waiting again, for a KeyUpdate answering one the
+      // peer sent meanwhile. Keep the rest for the next pass.
+      if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
+        return true;
+      }
+      std::string message = FormatSSLError(err);
+      EncOut();
+      Local<Value> str;
+      if (ToV8Value(env()->context(), message).ToLocal(&str)) {
+        Local<Value> argv[] = {str};
+        EmitCallback(DTLS_CB_SESSION_ERROR, 1, argv);
+      }
+      return false;
+    }
+    DTLS_STAT_INCREMENT_N(DTLSSessionStats, bytes_sent, written);
+    DTLS_STAT_INCREMENT(DTLSSessionStats, messages_sent);
+    deferred_send_bytes_ -= data.size();
+    deferred_sends_.pop_front();
+  }
+  return !destroyed_;
+}
+
+void DTLSSession::AnswerKeyUpdateRequest() {
+  // A peer's update_requested leaves SSL_get_key_update_type() set to the
+  // update_not_requested KeyUpdate owed in reply. OpenSSL's server sends it
+  // straight away, but its client finishes processing the request and then
+  // leaves the reply for the next SSL_write(), as RFC 8446 section 4.6.3
+  // permits ("prior to sending its next Application Data record"). A session
+  // that only receives would never send it, so the peer's receiving keys
+  // would never change, and one that does send would have that send held
+  // for the round trip. Start the reply now instead: SSL_key_update() with
+  // the type already pending puts the connection back into init, and the
+  // SSL_read() in ClearOut() writes it.
+  if (!handshake_complete_ || destroyed_ ||
+      SSL_get_key_update_type(ssl_.get()) == SSL_KEY_UPDATE_NONE ||
+      !SSL_is_init_finished(ssl_.get())) {
+    return;
+  }
+  if (SSL_key_update(ssl_.get(), SSL_get_key_update_type(ssl_.get())) == 1) {
+    ClearOut();
+  }
+}
+
+bool DTLSSession::UpdateKey(bool request_peer) {
+  // As in Send(), a guard: JavaScript refuses a destroyed session first.
+  if (destroyed_ || closed_) {
+    THROW_ERR_INVALID_STATE(env(), "Session is closed");
+    return false;
+  }
+
+  if (!handshake_complete_) {
+    THROW_ERR_INVALID_STATE(
+        env(), "Cannot update keys before the handshake completes");
+    return false;
+  }
+
+  // DTLS 1.2 has no KeyUpdate message. Its only way to new keys is
+  // renegotiation, which this module does not support.
+  if (SSL_version(ssl_.get()) != DTLS1_3_VERSION) {
+    THROW_ERR_INVALID_STATE(env(),
+                            "Key updates require DTLS 1.3; a DTLS 1.2 "
+                            "session cannot update its keys");
+    return false;
+  }
+
+  // One update at a time, until the promise for the last one settles.
+  // OpenSSL would accept a new one as soon as the last was acknowledged, but
+  // when that one requested the peer's, the peer's KeyUpdate is still to
+  // come, and sending another of ours across it is fatal when the peer is an
+  // OpenSSL 4.1 server: one waiting for the ACK of its own KeyUpdate
+  // answers any other handshake message with unexpected_message.
+  if (key_update_pending_) {
+    THROW_ERR_INVALID_STATE(env(),
+                            "Cannot update keys while a key update is "
+                            "awaiting acknowledgement");
+    return false;
+  }
+
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+
+  // SSL_key_update() refuses with SSL_R_STILL_IN_INIT while a KeyUpdate this
+  // side sent is waiting for its ACK, whether it came from an earlier call
+  // or answered a peer's update_requested. RFC 9147 section 8 forbids
+  // sending another KeyUpdate before the previous one is acknowledged, so
+  // this is the protocol's rule and not only OpenSSL's. It is reported
+  // rather than queued: the promise from the earlier call says when the
+  // next one can be made, and queuing would hide that the first one has not
+  // been acknowledged.
+  int type =
+      request_peer ? SSL_KEY_UPDATE_REQUESTED : SSL_KEY_UPDATE_NOT_REQUESTED;
+  if (SSL_key_update(ssl_.get(), type) != 1) {
+    if (ERR_GET_REASON(ERR_peek_last_error()) == SSL_R_STILL_IN_INIT) {
+      THROW_ERR_INVALID_STATE(env(),
+                              "Cannot update keys while a key update is "
+                              "awaiting acknowledgement");
+    } else {
+      std::string message = FormatSSLError(SSL_ERROR_SSL);
+      THROW_ERR_CRYPTO_OPERATION_FAILED(env(), message.c_str());
+    }
+    return false;
+  }
+  key_update_pending_ = true;
+
+  // SSL_key_update() only marks the update as due; the KeyUpdate is written
+  // the next time the state machine runs. Run it now rather than leaving it
+  // for the next datagram or send(): SSL_read() in ClearOut() enters the
+  // handshake while the connection is in init, which writes the KeyUpdate,
+  // EncOut() puts it on the wire, and UpdateTimer() arms the retransmission
+  // timer that resends it until the peer's ACK arrives.
+  Cycle();
+  return true;
 }
 
 void DTLSSession::Close() {
@@ -1013,6 +1190,8 @@ void DTLSSession::Destroy() {
   // normally reaches back to this session. Nothing will emit it now.
   pending_error_.Reset();
   DiscardEarlyKeylog();
+  deferred_sends_.clear();
+  deferred_send_bytes_ = 0;
 
   // Promote to strong ref to keep endpoint alive during removal,
   // then release our weak pointer.
@@ -1061,6 +1240,45 @@ void DTLSSession::SSLKeylogCallback(const SSL* ssl, const char* line) {
   }
 }
 
+void DTLSSession::SSLMsgCallback(int write_p,
+                                 int version,
+                                 int content_type,
+                                 const void* buf,
+                                 size_t len,
+                                 SSL* ssl,
+                                 void* arg) {
+  if (content_type != SSL3_RT_HANDSHAKE || len < DTLS1_HM_HEADER_LENGTH) return;
+  const uint8_t* msg = static_cast<const uint8_t*>(buf);
+  if (msg[0] != SSL3_MT_KEY_UPDATE) return;
+
+  DTLSSession* session = static_cast<DTLSSession*>(SSL_get_app_data(ssl));
+  if (session == nullptr || session->destroyed_) return;
+
+  if (write_p) {
+    // A retransmission is reported again, with the message_seq it was first
+    // sent with (bytes 4 and 5 of the handshake header). A new KeyUpdate
+    // always carries a new one.
+    uint16_t seq = static_cast<uint16_t>((msg[4] << 8) | msg[5]);
+    if (session->key_update_sent_ && seq == session->key_update_seq_) return;
+    session->key_update_sent_ = true;
+    session->key_update_seq_ = seq;
+    if (len > DTLS1_HM_HEADER_LENGTH &&
+        msg[DTLS1_HM_HEADER_LENGTH] == SSL_KEY_UPDATE_REQUESTED) {
+      session->awaiting_peer_key_update_ = true;
+    }
+    IncrementStat<DTLSSessionStats, &DTLSSessionStats::key_updates_sent>(
+        session->stats_.Data());
+  } else {
+    // Reported once per message: OpenSSL calls this for a received handshake
+    // message only after it has been accepted in sequence, so a
+    // retransmitted KeyUpdate that has already been processed is not counted
+    // again.
+    session->awaiting_peer_key_update_ = false;
+    IncrementStat<DTLSSessionStats, &DTLSSessionStats::key_updates_received>(
+        session->stats_.Data());
+  }
+}
+
 void DTLSSession::EmitSendError() {
   if (send_error_ == 0 || destroyed_) return;
   int err = send_error_;
@@ -1081,6 +1299,26 @@ void DTLSSession::EmitSessionTicket() {
   HandleScope handle_scope(env()->isolate());
   Local<Value> argv[] = {};
   EmitCallback(DTLS_CB_SESSION_TICKET, 0, argv);
+}
+
+void DTLSSession::EmitKeyUpdate() {
+  // The ACK has been processed once the connection is out of init. Waiting
+  // for that rather than watching for the ACK itself also covers a peer's
+  // KeyUpdate crossing ours, after which OpenSSL no longer waits for it.
+  //
+  // An update that requested the peer's also waits for that to arrive. The
+  // ACK for it goes out in the same pass, so the peer is no longer waiting
+  // on anything from this side when the promise settles and another update
+  // can safely be started; see UpdateKey(). A peer may ignore the request
+  // only at the RFC 9147 section 8 epoch limit, 2^48 updates away.
+  if (!key_update_pending_ || destroyed_ || awaiting_peer_key_update_ ||
+      !SSL_is_init_finished(ssl_.get())) {
+    return;
+  }
+  key_update_pending_ = false;
+  HandleScope handle_scope(env()->isolate());
+  Local<Value> argv[] = {};
+  EmitCallback(DTLS_CB_SESSION_KEY_UPDATE, 0, argv);
 }
 
 void DTLSSession::EmitPendingError() {
@@ -1140,6 +1378,12 @@ void DTLSSession::DoSend(const FunctionCallbackInfo<Value>& args) {
   int written = session->Send(data, len);
   if (written < 0) return;  // Send() has thrown.
   args.GetReturnValue().Set(written);
+}
+
+void DTLSSession::DoUpdateKey(const FunctionCallbackInfo<Value>& args) {
+  DTLSSession* session;
+  ASSIGN_OR_RETURN_UNWRAP(&session, args.This());
+  session->UpdateKey(args[0]->IsTrue());
 }
 
 void DTLSSession::DoClose(const FunctionCallbackInfo<Value>& args) {
@@ -1451,6 +1695,7 @@ void DTLSSession::MemoryInfo(MemoryTracker* tracker) const {
   tracker->TrackField("remote_address", remote_address_);
   tracker->TrackField("context", context_);
   tracker->TrackField("sni_context", sni_context_);
+  tracker->TrackFieldWithSize("deferred_sends", deferred_send_bytes_);
 }
 
 }  // namespace dtls
