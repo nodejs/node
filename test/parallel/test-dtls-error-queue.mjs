@@ -12,7 +12,7 @@
 // crypto.createPrivateKey(), and passed with DTLS's draining removed -- so the
 // queue is examined directly.
 
-import { hasCrypto, skip } from '../common/index.mjs';
+import { hasCrypto, mustCall, skip } from '../common/index.mjs';
 import * as fixtures from '../common/fixtures.mjs';
 import assert from 'node:assert';
 import { default as binding } from 'internal/test/binding';
@@ -66,8 +66,14 @@ for (const versions of [V12, V13]) {
   assert.strictEqual(peekErrorForTesting(), undefined);
 
   // The server accepts each session (cookie exchange completes) and only the
-  // client rejects, so sessions do arrive here; nothing needs doing with them.
-  const endpoint = listen(() => {}, {
+  // client rejects, so sessions do arrive here. Each then fails on the alert
+  // the client sends, which the server has read by the time it has read the
+  // garbage sent after it below.
+  const endpoint = listen(mustCall((session) => {
+    session.onerror = mustCall((err) => {
+      assert.match(err.message, /alert unknown ca/);
+    });
+  }, 3), {
     cert, key, ca: [ca1], host: '127.0.0.1', port: 0, ...versions,
   });
   const { port } = endpoint.address;
@@ -80,6 +86,7 @@ for (const versions of [V12, V13]) {
       ...versions,
     });
     await assert.rejects(client.opened, /certificate verify failed/);
+    await assert.rejects(client.closed, /certificate verify failed/);
   }
   assert.strictEqual(peekErrorForTesting(), undefined);
 

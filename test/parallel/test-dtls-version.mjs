@@ -47,6 +47,10 @@ async function negotiate(serverVersions, clientVersions) {
     assert.strictEqual(await echoed.promise, 'ping');
     await client.close();
     return protocol;
+  } catch (err) {
+    // A handshake that fails rejects closed with the error opened got.
+    await assert.rejects(client.closed, (e) => e === err);
+    throw err;
   } finally {
     client.destroy();
     await endpoint.close();

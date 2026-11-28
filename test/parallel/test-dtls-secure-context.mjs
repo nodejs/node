@@ -7,7 +7,7 @@
 // client opening many connections paid for a duplicate of all of it every
 // time. This exposes the context and accepts it on both calls.
 
-import { hasCrypto, mustNotCall, skip } from '../common/index.mjs';
+import { hasCrypto, mustCall, mustNotCall, skip } from '../common/index.mjs';
 import * as fixtures from '../common/fixtures.mjs';
 import assert from 'node:assert';
 
@@ -89,7 +89,18 @@ for (const versions of [V12, V13]) {
   });
   const clientContext = createSecureContext({ ca: [ca], ...versions });
 
-  const endpoint = listen(() => {}, {
+  // The second session is the bad one, which fails on the client's
+  // bad_certificate alert. That is waited for, so that the session is not
+  // torn down by endpoint.close() instead.
+  const badOnServer = Promise.withResolvers();
+  let sessions = 0;
+  const endpoint = listen(mustCall((session) => {
+    if (++sessions === 1) return;
+    session.onerror = mustCall((err) => {
+      assert.match(err.message, /alert bad certificate/);
+      badOnServer.resolve();
+    });
+  }, 2), {
     secureContext: serverContext, host: '127.0.0.1', port: 0,
   });
 
@@ -105,7 +116,9 @@ for (const versions of [V12, V13]) {
     secureContext: clientContext, servername: 'not-agent1',
   });
   await assert.rejects(bad.opened, { name: 'Error' });
+  await assert.rejects(bad.closed, { name: 'Error' });
 
+  await badOnServer.promise;
   await endpoint.close();
 }
 

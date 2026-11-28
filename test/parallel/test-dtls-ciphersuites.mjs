@@ -44,6 +44,10 @@ async function handshake(serverOptions, clientOptions) {
     assert.strictEqual(await serverCipher.promise, cipher);
     await client.close();
     return { protocol, cipher };
+  } catch (err) {
+    // A handshake that fails rejects closed with the error opened got.
+    await assert.rejects(client.closed, (e) => e === err);
+    throw err;
   } finally {
     client.destroy();
     await endpoint.close();
