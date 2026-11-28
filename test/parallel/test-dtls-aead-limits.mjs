@@ -3,10 +3,12 @@
 // Test: the AEAD usage limits of RFC 9147 section 4.5.3. A DTLS 1.3 client
 // updates the keys in both directions before it, or the server, protects
 // too many records with one key, and before too many records fail
-// authentication under its receiving keys. A session that reaches a limit
-// fails: a DTLS 1.2 session, which cannot update its keys, at either limit,
-// and a DTLS 1.3 server at the integrity limit, or at the confidentiality
-// limit if its client has not updated the keys in time. The limits are
+// authentication under its receiving keys. A DTLS 1.3 server updates them
+// before too many records fail authentication under its own receiving keys,
+// which only it can see. A session that reaches a limit fails: a DTLS 1.2
+// session, which cannot update its keys, at either limit, and a DTLS 1.3
+// server at the confidentiality limit if its client has not updated the
+// keys in time. The limits are
 // lowered with a test-only binding so that no test sends millions of
 // records; sessionStats.recordsRejected counts the rejected records.
 
@@ -332,12 +334,10 @@ try {
     await done();
   }
 
-  // A session that has rejected the integrity limit's records under one key
-  // fails, telling the peer with a close_notify: under DTLS 1.2 either side,
-  // and under DTLS 1.3 the server, whose receiving keys only the client can
-  // replace. The relay puts a forged copy ahead of each message from the
-  // client.
-  for (const versions of [V12, V13]) {
+  // A DTLS 1.2 session that has rejected the integrity limit's records under
+  // one key fails, telling the peer with a close_notify. The relay puts a
+  // forged copy ahead of each message from the client.
+  for (const versions of [V12]) {
     setAeadLimitsForTesting(0, 8);
     let forging = false;
     const toServer = (msg) =>
@@ -359,6 +359,27 @@ try {
     // gone.
     assert.strictEqual(serverInbox.received.length, 7);
     assert.deepStrictEqual(errors.client, []);
+    await done();
+  }
+
+  // A DTLS 1.3 server whose receiving keys -- the client's sending keys --
+  // have had half the integrity limit's records rejected updates the keys,
+  // requesting the client's, and the count starts again under the new ones.
+  // Twelve forgeries in all, more than the limit of eight, end nothing.
+  {
+    setAeadLimitsForTesting(0, 8);
+    let forging = false;
+    const toServer = (msg) =>
+      (forging && msg.length > PAYLOAD ? [forge(msg), msg] : [msg]);
+    const { client, server, serverInbox, errors, done } =
+      await pair(V13, { toServer });
+    forging = true;
+    await pingSend(client, serverInbox, 12);
+    assert.deepStrictEqual(errors, { client: [], server: [] });
+    // Updates at the fourth, eighth and twelfth forgery.
+    assert.strictEqual(server.stats.keyUpdatesSent, 3n);
+    assert.strictEqual(client.stats.keyUpdatesReceived, 3n);
+    assert(server.stats.recordsRejected >= 12n);
     await done();
   }
 

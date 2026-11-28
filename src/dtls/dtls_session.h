@@ -192,6 +192,13 @@ class DTLSSession final : public AsyncWrap {
   bool DropPeerKeyUpdates(const uint8_t* data,
                           size_t len,
                           std::vector<uint8_t>* kept);
+  // Server, DTLS 1.3: OpenSSL waits for the ACK of a KeyUpdate it sent.
+  bool AwaitingKeyUpdateAck() const;
+  // Server: the client's KeyUpdate crossed one the server started, and the
+  // server cannot get past it; see DropPeerKeyUpdates(). Fails the session
+  // and returns true if so.
+  bool KeyUpdatesCrossed() const;
+  bool FailCrossedKeyUpdates();
   // Keep the client's traffic secret from a key log |line| that has one.
   void NotePeerTrafficSecret(const char* line);
 
@@ -299,6 +306,9 @@ class DTLSSession final : public AsyncWrap {
   // ACK of it shows that the server has left the state in which a KeyUpdate
   // from the client is fatal. See UpdateKey().
   void ConfirmPeerKeyUpdate();
+  // Start the KeyUpdate an UpdateKey() made while OpenSSL was busy left for
+  // later, once OpenSSL is done.
+  void StartDeferredKeyUpdate();
 
   // Recover from OpenSSL dropping this session's unacknowledged KeyUpdate
   // from its retransmission queue; see key_update_dropped_.
@@ -380,6 +390,9 @@ class DTLSSession final : public AsyncWrap {
   // An UpdateKey() that has not completed: its KeyUpdate has not been
   // acknowledged, or it requested the peer's and that has not arrived.
   bool key_update_pending_ = false;
+  // The KeyUpdate type (SSL_KEY_UPDATE_*) that UpdateKey() could not start
+  // yet, or SSL_KEY_UPDATE_NONE; see StartDeferredKeyUpdate().
+  int deferred_key_update_ = SSL_KEY_UPDATE_NONE;
   bool awaiting_peer_key_update_ = false;
   // ConfirmPeerKeyUpdate() is owed.
   bool confirm_due_ = false;
@@ -497,6 +510,10 @@ class DTLSSession final : public AsyncWrap {
   // Server, DTLS 1.3: the client's current application traffic secret, from
   // the key log, for DropPeerKeyUpdates().
   DTLSRecordReader peer_records_;
+  // One more than sessionStats.retransmitCount when, while the server waited
+  // for the ACK of its KeyUpdate, an ACK arrived with the client's next
+  // keys; 0 if none has. See KeyUpdatesCrossed().
+  uint64_t crossing_mark_ = 0;
 
   v8::Global<v8::Value> pending_error_;
 
