@@ -102,6 +102,7 @@ class DTLSEndpoint final : public HandleWrap {
   bool is_listening() const { return listening_; }
   uint32_t mtu() const { return mtu_; }
   uint64_t handshake_timeout() const { return handshake_timeout_; }
+  uint32_t ccm8_integrity_limit() const { return ccm8_integrity_limit_; }
 
   void MemoryInfo(MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(DTLSEndpoint)
@@ -121,6 +122,8 @@ class DTLSEndpoint final : public HandleWrap {
   static void SetMTU(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetSocketOptions(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetHandshakeTimeout(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void SetCcm8IntegrityLimit(
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetSessionLimits(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void DoSetCallbacks(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -275,6 +278,10 @@ class DTLSEndpoint final : public HandleWrap {
 
   // Milliseconds a handshake may take before it is abandoned; 0 disables it.
   uint64_t handshake_timeout_ = 60000;
+
+  // The AEAD integrity limit for sessions that negotiate AES-CCM-8; see
+  // DTLSSession::SetUsageLimits(). JavaScript keeps it within bounds.
+  uint32_t ccm8_integrity_limit_ = 128;
 
   // Caps on accepted server sessions. Zero means unlimited.
   uint32_t max_sessions_ = 0;

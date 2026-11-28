@@ -193,6 +193,7 @@ DTLSSession::DTLSSession(Environment* env,
   if (endpoint->handshake_timeout() > 0) {
     handshake_deadline_ = uv_hrtime() / 1000000 + endpoint->handshake_timeout();
   }
+  ccm8_integrity_limit_ = endpoint->ccm8_integrity_limit();
   retransmit_timer_.Unref();
 
   // Update shared state.
@@ -1537,7 +1538,10 @@ void DTLSSession::SetUsageLimits() {
   // AES-CCM-8's 64-bit tag allows only 2^7 forgery attempts for the same
   // margin (RFC 9147 appendix B.3), and RFC 9147 forbids it in DTLS without
   // further safeguards against forgery. It is only negotiated when
-  // configured explicitly, and it gets that limit.
+  // configured explicitly -- under DTLS 1.2, which cannot update its keys,
+  // so anyone able to send that many forged records could end the session.
+  // It gets that limit unless the ccm8IntegrityLimit option raises it, at
+  // most to AES-CCM's own.
   confidentiality_limit_ = 0;
   integrity_limit_ = 0;
   const SSL_CIPHER* cipher = SSL_get_current_cipher(ssl_.get());
@@ -1560,7 +1564,7 @@ void DTLSSession::SetUsageLimits() {
       case NID_aes_256_ccm:
         confidentiality_limit_ = uint64_t{1} << 23;
         integrity_limit_ =
-            short_tag ? uint64_t{1} << 7 : uint64_t{11863283};  // 2^23.5
+            short_tag ? ccm8_integrity_limit_ : uint64_t{11863283};  // 2^23.5
         break;
       default:
         break;
