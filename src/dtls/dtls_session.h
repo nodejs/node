@@ -221,11 +221,11 @@ class DTLSSession final : public AsyncWrap {
   // a keylog listener.
   static void SSLKeylogCallback(const SSL* ssl, const char* line);
 
-  // OpenSSL retransmission timer callback, installed only when the endpoint
-  // was given an initialRetransmitTimeout. |previous_us| is the timeout that
-  // just expired, or 0 when a flight starts a fresh timer; the return value
-  // is the next timeout. Runs inside OpenSSL and touches nothing but the
-  // session's configured value.
+  // OpenSSL retransmission timer callback, installed on every session's SSL.
+  // |previous_us| is the timeout that just expired, or 0 when a flight starts
+  // a fresh timer; the return value is the next timeout. Runs inside OpenSSL
+  // and touches nothing but the session's record of the current flight and
+  // the timeout the next one starts at.
   static unsigned int RetransmitTimerCallback(SSL* ssl,
                                               unsigned int previous_us);
 
@@ -498,9 +498,29 @@ class DTLSSession final : public AsyncWrap {
   uint64_t last_activity_ = 0;
   bool idle_armed_ = false;
 
-  // First retransmission timeout of each flight in microseconds, or 0 to
-  // leave OpenSSL's 1 second in place. See RetransmitTimerCallback().
-  unsigned int initial_retransmit_us_ = 0;
+  // First retransmission timeout of a flight in microseconds until a round
+  // trip has been measured: the initialRetransmitTimeout option, or 1 second.
+  // See RetransmitTimerCallback().
+  unsigned int initial_retransmit_us_ = 1000000;
+  // What the next flight's timer starts at once a flight has completed (RFC
+  // 9147 section 5.8.2): 1.5 times the round trip of a flight that completed
+  // without being retransmitted, or the backed-off timeout of one that was.
+  // 0 until then.
+  unsigned int next_retransmit_us_ = 0;
+  // The flight whose timer is running: when it started (uv_hrtime()), or 0
+  // if none is or it can no longer be measured; whether it has been
+  // retransmitted; and its current timeout.
+  uint64_t flight_started_ns_ = 0;
+  bool flight_retransmitted_ = false;
+  unsigned int flight_timeout_us_ = 0;
+  // The timeout a new flight's timer starts at.
+  unsigned int FlightStartTimeout() const {
+    return next_retransmit_us_ != 0 ? next_retransmit_us_
+                                    : initial_retransmit_us_;
+  }
+  // The flight whose timer was running is complete: learn from it what the
+  // next one starts at.
+  void FlightCompleted();
 
   // The MTU last given to SSL_set_mtu(). OpenSSL has no getter for it.
   uint32_t mtu_ = 0;

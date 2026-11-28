@@ -136,9 +136,10 @@ changes:
     is closed. Between `128` and `11863283`. **Default:** `128`. See
     [AEAD usage limits][].
   * `initialRetransmitTimeout` {number} Milliseconds a session waits for an
-    answer before it first retransmits a flight, between `50` and `60000`.
-    Doubles with each retransmission up to 60 seconds. Applies to every
-    session the endpoint accepts. **Default:** `1000`. See [Retransmission][].
+    answer before it first retransmits a flight, until it has measured the
+    round trip, between `50` and `60000`. Doubles with each retransmission up
+    to 60 seconds. Applies to every session the endpoint accepts.
+    **Default:** `1000`. See [Retransmission][].
   * `idleTimeout` {number} Milliseconds an open session may go without
     hearing from its peer before it is closed. `0` disables it. Applies to
     every session the endpoint accepts. **Default:** `0`. See
@@ -294,9 +295,9 @@ changes:
     is closed. Between `128` and `11863283`. **Default:** `128`. See
     [AEAD usage limits][].
   * `initialRetransmitTimeout` {number} Milliseconds the session waits for an
-    answer before it first retransmits a flight, between `50` and `60000`.
-    Doubles with each retransmission up to 60 seconds. **Default:** `1000`.
-    See [Retransmission][].
+    answer before it first retransmits a flight, until it has measured the
+    round trip, between `50` and `60000`. Doubles with each retransmission up
+    to 60 seconds. **Default:** `1000`. See [Retransmission][].
   * `idleTimeout` {number} Milliseconds the open session may go without
     hearing from the server before it is closed. `0` disables it.
     **Default:** `0`. See [Idle timeout][].
@@ -741,8 +742,9 @@ off to at most 60 seconds, the values [RFC 6347][] section 4.2.4.1 and
 flight the handshake fails, unless [`handshakeTimeout`][] has ended it first.
 Each retransmission is counted in [`sessionStats.retransmitCount`][].
 
-`initialRetransmitTimeout` replaces the one second starting value. The
-doubling and the 60 second cap stay, as both RFCs require. RFC 9147 lets a
+`initialRetransmitTimeout` replaces the one second starting value, which a
+session uses until it has measured the round trip (see below). The doubling
+and the 60 second cap stay, as both RFCs require. RFC 9147 lets a
 deployment that knows its round trip time use a different value -- 1.5 times
 that round trip time when it is known, and 400 milliseconds for DTLS-SRTP --
 and lets constrained networks, such as multi-hop IoT meshes, use a longer one.
@@ -758,10 +760,23 @@ const session = connect('192.0.2.1', 5004, {
 });
 ```
 
-The timer restarts from the initial value with each flight: it is reset
-whenever a flight completes, by the peer's answer or, under DTLS 1.3, by an
-acknowledgement covering every message in it. OpenSSL does not measure round
-trip times, so the timer does not adapt to the path as RFC 9147 suggests.
+A flight is complete when the peer's answer arrives or, under DTLS 1.3, an
+acknowledgement covering every message in it. Each flight after the first
+then starts its timer from what the last one showed, as [RFC 9147][] section
+5.8.2 recommends:
+
+* After a flight that was not retransmitted, at 1.5 times the round trip
+  measured for it, from sending the flight to its completion, and at least
+  50 milliseconds. A client measures the round trip on its first flight, so
+  everything after that adapts to the path.
+* After a flight that was retransmitted, at the timeout it had backed off
+  to, until a flight completes without being retransmitted.
+
+The round trip includes the time the peer took to answer, so on a path
+where the peer is slow to answer it errs long, which only makes a
+retransmission later than it need be. A flight that is merely answered
+late, after the timer has fired, is retransmitted once more than necessary;
+the peer discards the copy.
 
 Under DTLS 1.3 the peer acknowledges handshake records as they arrive, and a
 retransmission resends only the messages it has not acknowledged; a partial

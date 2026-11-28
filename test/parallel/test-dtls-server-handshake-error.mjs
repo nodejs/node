@@ -9,6 +9,8 @@
 
 import { hasCrypto, mustCall, mustNotCall, skip } from '../common/index.mjs';
 import { setTimeout } from 'node:timers/promises';
+import dgram from 'node:dgram';
+import { once } from 'node:events';
 import * as fixtures from '../common/fixtures.mjs';
 import assert from 'node:assert';
 
@@ -166,13 +168,21 @@ for (const { versions, server, client: clientOptions } of FAILURES) {
 
 // Destroying a session from onsession, now that it runs first, must not let
 // the handshake proceed on a session that is already gone.
+//
+// The client goes through a relay that stops passing its datagrams once
+// that session is gone. It keeps retransmitting the ClientHello that
+// carried the cookie, within a few tens of milliseconds once it has
+// measured the round trip, and the cookie is still good, so the server
+// would otherwise start another session for it.
 for (const versions of [V12, V13]) {
   let first = true;
   let destroyedOpened;
+  let cut = false;
   const endpoint = listen(mustCall((session) => {
     // Only the first: the probe below has to be left alone.
     if (first) {
       first = false;
+      cut = true;
       session.destroy();
       // Destroyed before its handshake, so its opened rejects.
       destroyedOpened = assert.rejects(session.opened,
@@ -180,7 +190,20 @@ for (const versions of [V12, V13]) {
     }
   }, 2), { cert, key: privateKey, host: HOST, port: 0, ...versions });
 
-  const client = connect(HOST, endpoint.address.port, {
+  const relay = dgram.createSocket('udp4');
+  let clientAddress;
+  relay.on('message', (msg, rinfo) => {
+    if (rinfo.port === endpoint.address.port) {
+      relay.send(msg, clientAddress.port, clientAddress.address);
+    } else if (!cut) {
+      clientAddress = rinfo;
+      relay.send(msg, endpoint.address.port, HOST);
+    }
+  });
+  relay.bind(0, HOST);
+  await once(relay, 'listening');
+
+  const client = connect(HOST, relay.address().port, {
     rejectUnauthorized: false, ...versions,
   });
 
@@ -206,6 +229,7 @@ for (const versions of [V12, V13]) {
 
   client.destroy();
   good.destroy();
+  relay.close();
   await endpoint.close();
   await destroyedOpened;
 }

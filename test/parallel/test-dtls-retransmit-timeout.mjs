@@ -11,8 +11,13 @@
 // effect, and one arriving after it shows the default is unchanged. The bounds
 // are deliberately loose: the point is which side of a second it lands.
 //
-// Also checks that handshakeTimeout still ends a handshake on time when the
-// retransmissions come quickly, and the option's validation.
+// The option only sets where a session starts. Once a flight has been
+// answered without being retransmitted, the next starts at 1.5 times the
+// round trip measured for it (RFC 9147 section 5.8.2), at least 50ms; a
+// relay that delays every datagram shows that. Also checks that a DTLS 1.3
+// client's lost KeyUpdate is retransmitted on the same schedule, that
+// handshakeTimeout still ends a handshake on time when the retransmissions
+// come quickly, and the option's validation.
 
 import { hasCrypto, skip } from '../common/index.mjs';
 import * as fixtures from '../common/fixtures.mjs';
@@ -56,6 +61,7 @@ function handshakeOf(msg) {
   return {
     type: hrr ? 'hrr' : type,
     length: msg.readUIntBE(14, 3),
+    seq: msg.readUInt16BE(17),
     offset: msg.readUIntBE(19, 3),
     fragmentLength: msg.readUIntBE(22, 3),
   };
@@ -147,11 +153,11 @@ for (const versions of [V12, V13]) {
 
 // The server's ServerHello flight. Under DTLS 1.3 the HelloRetryRequest
 // before it is sent from a pending handshake, which never retransmits, so the
-// ServerHello itself is what is dropped in both versions. The client's
-// timer is set well beyond either of the server's, so the retransmission
-// is the server's own: with both at the default, the client's could fire
-// first under load, and the server would answer the client's retransmitted
-// flight instead of retransmitting on its timer.
+// ServerHello itself is what is dropped in both versions. The relay also
+// drops every ClientHello the client retransmits, so the retransmission is
+// the server's own: nothing the client sends can prompt it. A longer timeout on
+// the client would not do: its second ClientHello starts from the round trip
+// measured for its first, at the 50ms floor here, whatever the option says.
 for (const versions of [V12, V13]) {
   for (const initialRetransmitTimeout of [100, undefined]) {
     let serverSession;
@@ -159,12 +165,23 @@ for (const versions of [V12, V13]) {
       cert, key, host: HOST, port: 0, initialRetransmitTimeout, ...versions,
     });
     const drop = dropFirstTransmission('s2c', kServerHello);
-    const socket = await relay(endpoint.address.port, drop.filter);
+    const seen = new Set();
+    const socket = await relay(endpoint.address.port, (direction, msg) => {
+      if (direction === 'c2s') {
+        const hs = handshakeOf(msg);
+        if (hs?.type === kClientHello) {
+          // A retransmission repeats the message sequence number.
+          const fragment = `${hs.seq}:${hs.offset}`;
+          if (seen.has(fragment)) return false;
+          seen.add(fragment);
+        }
+      }
+      return drop.filter(direction, msg);
+    });
 
     const client = connect(HOST, socket.address().port, {
       servername: 'agent1',
       ca: [ca],
-      initialRetransmitTimeout: 30000,
       ...versions,
     });
 
@@ -184,6 +201,127 @@ for (const versions of [V12, V13]) {
     await endpoint.close();
     socket.close();
   }
+}
+
+// A DTLS 1.3 client's KeyUpdate that is lost while the client reads the
+// server's tickets is retransmitted on the same schedule. The relay holds the
+// server's tickets until the client's KeyUpdate has gone out, drops that,
+// lets the tickets through, and times the retransmission: the next datagram
+// from the client of the same size, as the client's ACKs of the tickets are
+// larger. The handshake measured the round trip, a millisecond or so here, so
+// the retransmission starts at the 50ms floor rather than at a second.
+{
+  const endpoint = listen(() => {}, {
+    cert, key, host: HOST, port: 0, ...V13,
+  });
+  const front = dgram.createSocket('udp4');
+  const back = dgram.createSocket('udp4');
+  const { promise: elapsed, resolve } = Promise.withResolvers();
+  let clientAddr;
+  let stage = 0;
+  const held = [];
+  let keyUpdate;
+  let droppedAt;
+  const toClient = (msg) => front.send(msg, clientAddr.port, clientAddr.address);
+  front.on('message', (msg, rinfo) => {
+    clientAddr = rinfo;
+    // The client's Finished: its first record under the handshake keys, a
+    // unified header with epoch bits 2.
+    if (stage === 0 && (msg[0] & 0xe3) === 0x22) stage = 1;
+    if (stage === 3) {
+      stage = 4;
+      keyUpdate = msg;
+      droppedAt = performance.now();
+      for (const m of held) toClient(m);
+      return;
+    }
+    if (stage === 4 && msg.length === keyUpdate.length) {
+      stage = 5;
+      resolve(performance.now() - droppedAt);
+    }
+    back.send(msg, endpoint.address.port, HOST);
+  });
+  back.on('message', (msg) => {
+    // The server's ACK of the Finished goes through; the tickets after it
+    // wait for the client's KeyUpdate.
+    if (stage === 1) {
+      stage = 2;
+    } else if (stage === 2 || stage === 3) {
+      stage = 3;
+      held.push(msg);
+      return;
+    }
+    toClient(msg);
+  });
+  front.bind(0, HOST);
+  back.bind(0, HOST);
+  await Promise.all([
+    new Promise((resolve) => front.once('listening', resolve)),
+    new Promise((resolve) => back.once('listening', resolve)),
+  ]);
+
+  const client = connect(HOST, front.address().port, {
+    rejectUnauthorized: false, ...V13,
+  });
+  await client.opened;
+  const update = client.updateKey({ requestPeer: true });
+  const ms = await elapsed;
+  await update;
+  assert.ok(ms >= 45 && ms < 900, `KeyUpdate retransmitted after ${ms}ms`);
+
+  await client.close();
+  await endpoint.close();
+  front.close();
+  back.close();
+}
+
+// The client's second ClientHello, the one carrying the cookie, starts its
+// timer at 1.5 times the round trip its first took. The relay delays every
+// datagram by 100ms each way and drops the first transmission of the second
+// ClientHello, so the retransmission comes about 300ms after it rather than
+// a second.
+for (const versions of [V12, V13]) {
+  const DELAY = 100;
+  const endpoint = listen(() => {}, {
+    cert, key, host: HOST, port: 0, ...versions,
+  });
+  const serverPort = endpoint.address.port;
+  const { promise: elapsed, resolve } = Promise.withResolvers();
+  let hellos = 0;
+  let droppedAt;
+  const socket = dgram.createSocket('udp4');
+  let clientAddr;
+  socket.on('message', (msg, rinfo) => {
+    if (rinfo.port === serverPort) {
+      setTimeout(() => socket.send(msg, clientAddr.port, clientAddr.address),
+                 DELAY);
+      return;
+    }
+    clientAddr = rinfo;
+    const hs = handshakeOf(msg);
+    if (hs?.type === kClientHello && hs.offset === 0) {
+      hellos++;
+      if (hellos === 2) {
+        droppedAt = performance.now();
+        return;
+      }
+      if (hellos === 3) resolve(performance.now() - droppedAt);
+    }
+    setTimeout(() => socket.send(msg, serverPort, HOST), DELAY);
+  });
+  await new Promise((resolve) => socket.bind(0, HOST, resolve));
+
+  const client = connect(HOST, socket.address().port, {
+    servername: 'agent1', ca: [ca], ...versions,
+  });
+  const ms = await elapsed;
+  await client.opened;
+  const label = `${versions.maxVersion} measured round trip`;
+  assert.ok(ms >= 250 && ms < 800, `${label}: retransmitted after ${ms}ms`);
+
+  await client.close();
+  await endpoint.close();
+  socket.close();
 }
 
 // handshakeTimeout still ends the handshake on time. Nothing gets through,

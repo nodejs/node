@@ -213,17 +213,16 @@ DTLSSession::DTLSSession(Environment* env,
   mtu_ = endpoint->mtu();
   SSL_set_mtu(ssl_.get(), mtu_);
 
-  // Only installed when asked for, so that a session without the option runs
-  // OpenSSL's schedule untouched rather than a copy of it. Set here, after
-  // SSL_set_app_data(), because the callback finds the session through it. A
-  // server session promoted from a pending handshake may still have a timer
-  // running from its HelloRetryRequest, but OpenSSL stops it once the
-  // cookie-bearing ClientHello has been read, so its own first flight starts
-  // a fresh timer through the callback like every other.
+  // Set here, after SSL_set_app_data(), because the callback finds the
+  // session through it. A server session promoted from a pending handshake
+  // may still have a timer running from its HelloRetryRequest, but OpenSSL
+  // stops it once the cookie-bearing ClientHello has been read, so its own
+  // first flight starts a fresh timer through the callback like every other;
+  // the one running meanwhile was not started here, so it is not measured.
   if (endpoint->initial_retransmit_timeout() > 0) {
     initial_retransmit_us_ = endpoint->initial_retransmit_timeout() * 1000;
-    DTLS_set_timer_cb(ssl_.get(), RetransmitTimerCallback);
   }
+  DTLS_set_timer_cb(ssl_.get(), RetransmitTimerCallback);
 
   // Set on the SSL rather than the SSL_CTX so that it holds for every session
   // whichever way the SSL was made, and survives an SNI callback swapping the
@@ -954,6 +953,7 @@ void DTLSSession::UpdateTimer() {
 
   struct timeval tv;
   bool have_timeout = DTLSv1_get_timeout(ssl_.get(), &tv);
+  if (!have_timeout) FlightCompleted();
 
   // An unannounced session has to wake at its validation deadline whether or
   // not OpenSSL wants to retransmit anything: a peer that sent the one
@@ -1900,26 +1900,57 @@ void DTLSSession::SetMTU(const FunctionCallbackInfo<Value>& args) {
   session->mtu_ = mtu;
 }
 
+void DTLSSession::FlightCompleted() {
+  if (flight_started_ns_ == 0) return;
+  uint64_t elapsed_us = (uv_hrtime() - flight_started_ns_) / 1000;
+  flight_started_ns_ = 0;
+  // RFC 9147 section 5.8.2: keep the current timeout until a message is
+  // acknowledged without having been retransmitted, then use 1.5 times the
+  // round trip measured for it. The round trip includes the time the peer
+  // took to answer, so it errs long, which only delays a retransmission. The
+  // floor is the initialRetransmitTimeout option's, so that a fast path
+  // does not retransmit on scheduling jitter.
+  if (flight_retransmitted_) {
+    next_retransmit_us_ = flight_timeout_us_;
+    return;
+  }
+  next_retransmit_us_ = static_cast<unsigned int>(
+      std::clamp<uint64_t>(elapsed_us + elapsed_us / 2,
+                           uint64_t{kMinInitialRetransmitTimeoutMs} * 1000,
+                           kMaxRetransmitTimeoutUs));
+}
+
 unsigned int DTLSSession::RetransmitTimerCallback(SSL* ssl,
                                                   unsigned int previous_us) {
   auto* session = static_cast<DTLSSession*>(SSL_get_app_data(ssl));
   // Installed only after the app data is set and never cleared, so this
   // always finds the session; a fallback keeps a broken invariant harmless.
-  unsigned int initial =
-      session != nullptr ? session->initial_retransmit_us_ : 1000000;
-  // 0 is a flight starting a fresh timer: OpenSSL stops the timer, which
-  // resets this, whenever a flight is complete -- the peer's answer arrived
-  // or, under DTLS 1.3, every message was acknowledged -- so each flight
-  // starts again from the initial value. That is RFC 6347 section 4.2.4.1's
-  // "reset to the initial value" after a loss-free transmission; OpenSSL does
-  // not measure round trips, so RFC 9147 section 5.8.2's 1.5 x RTT is not on
-  // offer. A partial DTLS 1.3 ACK does not stop the timer, so the backoff
-  // carries on for the messages still unacknowledged.
-  if (previous_us == 0) return initial;
+  if (session == nullptr) {
+    return previous_us == 0
+               ? 1000000
+               : std::min(previous_us * 2, kMaxRetransmitTimeoutUs);
+  }
+  // 0 is a flight starting a fresh timer. OpenSSL stops the timer whenever a
+  // flight is complete -- the peer's answer arrived or, under DTLS 1.3,
+  // every message was acknowledged -- and UpdateTimer() notices that after
+  // the read that did it; when the next flight is written in the same pass,
+  // as a DTLS 1.2 peer's answer makes it, this is where the completed one
+  // is noticed instead. A partial DTLS 1.3 ACK does not stop the timer, so
+  // the backoff carries on for the messages still unacknowledged.
+  if (previous_us == 0) {
+    session->FlightCompleted();
+    session->flight_started_ns_ = uv_hrtime();
+    session->flight_retransmitted_ = false;
+    session->flight_timeout_us_ = session->FlightStartTimeout();
+    return session->flight_timeout_us_;
+  }
   // Otherwise the timer expired and the flight is about to be retransmitted:
   // double, as OpenSSL does without a callback, up to the same cap.
   // previous_us is at most the cap, so doubling cannot overflow.
-  return std::min(previous_us * 2, kMaxRetransmitTimeoutUs);
+  session->flight_retransmitted_ = true;
+  session->flight_timeout_us_ =
+      std::min(previous_us * 2, kMaxRetransmitTimeoutUs);
+  return session->flight_timeout_us_;
 }
 
 void DTLSSession::DoClose(const FunctionCallbackInfo<Value>& args) {

@@ -290,9 +290,10 @@ class DTLSEndpoint final : public HandleWrap {
   // DTLSSession::SetUsageLimits(). JavaScript keeps it within bounds.
   uint32_t ccm8_integrity_limit_ = 128;
 
-  // Milliseconds before the first retransmission of a flight, or 0 to leave
-  // OpenSSL's own schedule (1 second) in place. Read by DTLSSession when it is
-  // created. Pending handshakes never retransmit, so it does not apply there.
+  // Milliseconds before the first retransmission of a flight, until the
+  // session has measured a round trip, or 0 for the default of 1 second. Read
+  // by DTLSSession when it is created. Pending handshakes never retransmit, so
+  // it does not apply there.
   uint32_t initial_retransmit_timeout_ = 0;
   // Milliseconds an open session may go without hearing from its peer, or 0
   // for no limit. See DTLSSession::IdleDeadline().
