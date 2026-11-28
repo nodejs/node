@@ -137,7 +137,8 @@ class DTLSSession final : public AsyncWrap {
 
   // A new resumable session is available; reported once Cycle() is done,
   // since OpenSSL calls this from inside SSL_read() or SSL_do_handshake().
-  void OnNewSessionTicket() { ticket_pending_ = true; }
+  // Several can arrive in one pass, as retransmitted tickets do.
+  void OnNewSessionTicket() { tickets_pending_++; }
 
   void MemoryInfo(MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(DTLSSession)
@@ -198,6 +199,9 @@ class DTLSSession final : public AsyncWrap {
   // server cannot get past it; see DropPeerKeyUpdates(). Fails the session
   // and returns true if so.
   bool KeyUpdatesCrossed() const;
+  // Server, DTLS 1.3: session tickets that have not been acknowledged; see
+  // DropPeerKeyUpdates().
+  bool TicketsOutstanding() const;
   bool FailCrossedKeyUpdates();
   // Keep the client's traffic secret from a key log |line| that has one.
   void NotePeerTrafficSecret(const char* line);
@@ -379,7 +383,7 @@ class DTLSSession final : public AsyncWrap {
   int cycle_depth_ = 0;
   bool address_validated_ = true;
   bool announced_ = true;
-  bool ticket_pending_ = false;
+  uint32_t tickets_pending_ = 0;
 
   // The handshake message_seq of the last KeyUpdate counted as sent. OpenSSL
   // reports a retransmission through the message callback exactly as it does
@@ -514,6 +518,10 @@ class DTLSSession final : public AsyncWrap {
   // for the ACK of its KeyUpdate, an ACK arrived with the client's next
   // keys; 0 if none has. See KeyUpdatesCrossed().
   uint64_t crossing_mark_ = 0;
+  // One more than sessionStats.retransmitCount when the server first dropped
+  // a client KeyUpdate because its tickets were unacknowledged; 0 if it has
+  // not. KeyUpdates are let through once a retransmission has passed it.
+  uint64_t ticket_hold_mark_ = 0;
 
   v8::Global<v8::Value> pending_error_;
 
