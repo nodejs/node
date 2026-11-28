@@ -1022,6 +1022,65 @@ The client has to connect again; [Session resumption][] makes that cheaper.
 Traffic at intervals shorter than the NAT's binding timeout keeps the
 binding, and so the address, from changing while a session is idle.
 
+### Key updates under DTLS 1.3
+
+The OpenSSL 4.1 bundled with Node.js has two defects in its DTLS 1.3 state
+machine that affect key updates. Node.js works around both.
+
+A server that has sent a KeyUpdate accepts nothing but the acknowledgement
+of it, and ends the session with an `unexpected_message` alert if a
+KeyUpdate from the client arrives first. [RFC 8446][] section 4.6.3 allows
+the two sides' KeyUpdates to cross, and an OpenSSL client accepts one from
+the server while it waits, but nothing can stop a client from sending its
+own while the server's is on the way. So:
+
+* A Node.js server never sends a KeyUpdate it was not asked for, and
+  `session.updateKey()` throws `ERR_INVALID_STATE` on a server.
+* A server also waits in this way after answering a client's
+  `requestPeer` with its own KeyUpdate. The client's acknowledgement of the
+  answer can be lost, and nothing the server sends afterwards would show the
+  client that, so the client's next KeyUpdate could end the session. A
+  Node.js client therefore follows the server's answer with one more
+  KeyUpdate of its own, without `requestPeer`, in the same datagram as its
+  acknowledgement and behind it, and the update is complete once the server
+  has acknowledged that one too. The server reads the acknowledgement first,
+  and its acknowledgement of the extra KeyUpdate shows the client that the
+  server is ready for another. Every KeyUpdate a Node.js session sends,
+  retransmissions included, carries a copy of its acknowledgement of the
+  peer's last KeyUpdate in front of it in the same way. A copy that the
+  peer has already received is discarded as a replay.
+
+A client of another implementation that sends KeyUpdates of its own accord
+can still end a session with a Node.js server in this way only if the
+server is answering one of its earlier requests.
+
+OpenSSL also stops retransmitting whenever it finishes reading a new
+post-handshake message -- a NewSessionTicket or a KeyUpdate -- and stopping
+empties its whole retransmission queue, acknowledged or not
+([openssl/openssl#32878][]). The tickets follow the handshake closely, so
+this mostly affects a client that updates its keys as soon as
+`session.opened` settles:
+
+* A client whose KeyUpdate is still unacknowledged when a ticket arrives
+  stops resending it and stops waiting for its acknowledgement. If the
+  KeyUpdate was lost, the server would never read anything the client sent
+  afterwards. A Node.js client notices this and sends the KeyUpdate again
+  itself. If it did not ask for the server's update, it sends a new
+  KeyUpdate, preceded by the datagram that carried the dropped one, so the
+  server reads both in order and OpenSSL waits for the new one's
+  acknowledgement; [`sessionStats.keyUpdatesSent`][] counts the extra
+  KeyUpdate. If it did ask, it resends the same datagram on the usual
+  retransmission schedule until the server's answer arrives, since a new
+  KeyUpdate could reach the server while that is waiting for its answer to
+  be acknowledged. Data passed to [`session.send()`][] meanwhile is held, as
+  it would have been while OpenSSL waited.
+* A server that receives the client's KeyUpdate before the client has
+  acknowledged its tickets stops resending them. A ticket that was lost is
+  then never resent, and [`session.onsessionticket`][] is not called for
+  it. A client that wants every ticket can wait until `onsessionticket` has
+  been called for each -- two from a Node.js server, one after a
+  resumption -- before updating keys.
+
 ## Key updates
 
 A DTLS 1.3 session can replace its traffic keys without a new handshake by
@@ -1145,65 +1204,6 @@ the count errs on the high side: in particular, each key update that a
 Node.js peer answers counts one replayed record, the copy of the
 acknowledgement it puts in front of its KeyUpdate (see [Known issues][]).
 [`sessionStats.recordsRejected`][] gives the count for the whole session.
-
-### Known issues
-
-The OpenSSL 4.1 bundled with Node.js has two defects in its DTLS 1.3 state
-machine that affect key updates. Node.js works around both.
-
-A server that has sent a KeyUpdate accepts nothing but the acknowledgement
-of it, and ends the session with an `unexpected_message` alert if a
-KeyUpdate from the client arrives first. [RFC 8446][] section 4.6.3 allows
-the two sides' KeyUpdates to cross, and an OpenSSL client accepts one from
-the server while it waits, but nothing can stop a client from sending its
-own while the server's is on the way. So:
-
-* A Node.js server never sends a KeyUpdate it was not asked for, and
-  `session.updateKey()` throws `ERR_INVALID_STATE` on a server.
-* A server also waits in this way after answering a client's
-  `requestPeer` with its own KeyUpdate. The client's acknowledgement of the
-  answer can be lost, and nothing the server sends afterwards would show the
-  client that, so the client's next KeyUpdate could end the session. A
-  Node.js client therefore follows the server's answer with one more
-  KeyUpdate of its own, without `requestPeer`, in the same datagram as its
-  acknowledgement and behind it, and the update is complete once the server
-  has acknowledged that one too. The server reads the acknowledgement first,
-  and its acknowledgement of the extra KeyUpdate shows the client that the
-  server is ready for another. Every KeyUpdate a Node.js session sends,
-  retransmissions included, carries a copy of its acknowledgement of the
-  peer's last KeyUpdate in front of it in the same way. A copy that the
-  peer has already received is discarded as a replay.
-
-A client of another implementation that sends KeyUpdates of its own accord
-can still end a session with a Node.js server in this way only if the
-server is answering one of its earlier requests.
-
-OpenSSL also stops retransmitting whenever it finishes reading a new
-post-handshake message -- a NewSessionTicket or a KeyUpdate -- and stopping
-empties its whole retransmission queue, acknowledged or not
-([openssl/openssl#32878][]). The tickets follow the handshake closely, so
-this mostly affects a client that updates its keys as soon as
-`session.opened` settles:
-
-* A client whose KeyUpdate is still unacknowledged when a ticket arrives
-  stops resending it and stops waiting for its acknowledgement. If the
-  KeyUpdate was lost, the server would never read anything the client sent
-  afterwards. A Node.js client notices this and sends the KeyUpdate again
-  itself. If it did not ask for the server's update, it sends a new
-  KeyUpdate, preceded by the datagram that carried the dropped one, so the
-  server reads both in order and OpenSSL waits for the new one's
-  acknowledgement; [`sessionStats.keyUpdatesSent`][] counts the extra
-  KeyUpdate. If it did ask, it resends the same datagram on the usual
-  retransmission schedule until the server's answer arrives, since a new
-  KeyUpdate could reach the server while that is waiting for its answer to
-  be acknowledged. Data passed to [`session.send()`][] meanwhile is held, as
-  it would have been while OpenSSL waited.
-* A server that receives the client's KeyUpdate before the client has
-  acknowledged its tickets stops resending them. A ticket that was lost is
-  then never resent, and [`session.onsessionticket`][] is not called for
-  it. A client that wants every ticket can wait until `onsessionticket` has
-  been called for each -- two from a Node.js server, one after a
-  resumption -- before updating keys.
 
 ## Class: `DTLSSecureContext`
 
