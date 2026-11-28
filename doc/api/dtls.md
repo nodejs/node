@@ -183,6 +183,10 @@ console.log('DTLS server listening on', endpoint.address);
 added: v26.9.0
 changes:
   - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: The handshake starts on the next tick, so handlers set on
+                 the returned session see errors from the first flight.
+  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/67837
     description: Added DTLS 1.3, enabled by default, and the `minVersion`
                  and `maxVersion` options.
@@ -240,6 +244,11 @@ changes:
 
 Connects to a DTLS server. Returns a `DTLSSession` whose `opened` property
 is a `Promise` that resolves when the handshake completes.
+
+The handshake starts on the next tick, not inside `connect()`, so handlers
+set on the returned session in the same tick -- [`session.onerror`][] in
+particular -- are in place for anything that goes wrong while the first
+flight is built or sent.
 
 ```mjs
 import { connect } from 'node:dtls';
@@ -390,9 +399,10 @@ What changes under DTLS 1.3:
   server to acknowledge that flight, so its `session.opened` still rejects.
 * A wrong pre-shared key is rejected at once with a `decrypt_error` alert,
   rather than stalling; see [Pre-shared keys][]. There is no identity hint,
-  and a client's `psk` callback is called while `dtls.connect()` builds the
-  first ClientHello, so an error it throws is reported through
-  `session.opened` alone.
+  and a client's `psk` callback is called when the first ClientHello is
+  built, on the tick after `dtls.connect()` returns. An `onerror` handler
+  set on the returned session in the same tick therefore hears of an error
+  it throws, as `session.opened` does.
 * [`session.send()`][] accepts at most 16383 bytes, and
   [`session.exportKeyingMaterial()`][] at most 255 hash lengths. The first
   limit is a byte lower than the protocol allows; see [Known issues][].
