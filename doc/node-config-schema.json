@@ -395,6 +395,10 @@
               "type": "boolean",
               "description": "Type-stripping for TypeScript files under node_modules belonging to packages marked \"private\": true"
             },
+            "experimental-toml": {
+              "type": "boolean",
+              "description": "experimental node:formats/toml module"
+            },
             "experimental-vfs": {
               "type": "boolean",
               "description": "experimental node:vfs module"

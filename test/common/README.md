@@ -286,6 +286,12 @@ Indicates whether V8 was built with its sandbox enabled, in which case
 
 Indicates whether SQLite is available.
 
+### `hasTOML`
+
+* [\<boolean>][<boolean>]
+
+Indicates whether TOML support (`node:formats/toml` / pomodoro) is available.
+
 ### `inFreeBSDJail`
 
 * [\<boolean>][<boolean>]
@@ -514,6 +520,11 @@ was disabled at compile time.
 
 Skip the rest of the tests in the current file when the SQLite
 was disabled at compile time.
+
+### `skipIfTOMLMissing()`
+
+Skip the rest of the tests in the current file when TOML support was
+disabled at compile time.
 
 ### `skipIf32Bits()`
 

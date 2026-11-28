@@ -970,6 +970,9 @@ with AND, so a test must satisfy every expression to run.
 A malformed expression causes the test runner to exit with a non-zero status
 before running any tests.
 .
+.It Fl -experimental-toml
+Enable the experimental \fBnode:formats/toml\fR module.
+.
 .It Fl -experimental-vm-modules
 Enable experimental ES Module support in the \fBnode:vm\fR module.
 .
@@ -2396,6 +2399,8 @@ one is included in the list below.
 \fB--experimental-strip-private-modules\fR
 .It
 \fB--experimental-test-isolation\fR
+.It
+\fB--experimental-toml\fR
 .It
 \fB--experimental-top-level-await\fR
 .It

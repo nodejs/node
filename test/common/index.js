@@ -69,11 +69,12 @@ const usesSharedLibrary = process.config.variables.node_shared;
 const hasCrypto = Boolean(process.versions.openssl) &&
                   !process.env.NODE_SKIP_CRYPTO;
 
-const hasInspector = Boolean(process.features.inspector);
-const hasSQLite = Boolean(process.versions.sqlite);
 const hasFFI = Boolean(process.config.variables.node_use_ffi);
-const hasYAML = Boolean(process.versions.igname);
+const hasInspector = Boolean(process.features.inspector);
 const hasPerfetto = Boolean(process.config.variables.v8_use_perfetto);
+const hasSQLite = Boolean(process.versions.sqlite);
+const hasTOML = Boolean(process.config.variables.node_use_toml);
+const hasYAML = Boolean(process.versions.igname);
 
 const hasDtls = hasCrypto && !!process.features.dtls;
 const hasQuic = hasCrypto && !!process.features.quic;
@@ -772,6 +773,12 @@ function skipIfFFIMissing() {
   }
 }
 
+function skipIfTOMLMissing() {
+  if (!hasTOML) {
+    skip('missing pomodoro');
+  }
+}
+
 function skipIfPerfettoEnabled() {
   if (hasPerfetto) {
     skip('Perfetto is enabled');
@@ -1029,6 +1036,7 @@ const common = {
   hasInspector,
   hasSQLite,
   hasFFI,
+  hasTOML,
   hasYAML,
   hasLocalStorage,
   hasPerfetto,
@@ -1065,6 +1073,7 @@ const common = {
   skipIfEslintMissing,
   skipIfInspectorDisabled,
   skipIfFFIMissing,
+  skipIfTOMLMissing,
   skipIfSQLiteMissing,
   skipIfPerfettoEnabled,
   skipIfPerfettoDisabled,
