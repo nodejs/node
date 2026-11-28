@@ -67,6 +67,7 @@ for (const versions of [V12, V13]) {
   });
 
   await assert.rejects(client.opened, { code: 'ERR_INVALID_STATE' });
+  await assert.rejects(client.closed, { code: 'ERR_INVALID_STATE' });
   client.destroy();
   await server.close();
 }

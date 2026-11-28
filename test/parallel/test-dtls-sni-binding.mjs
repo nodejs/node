@@ -9,7 +9,7 @@
 // were bugs then. They are tested against the binding directly, because the
 // binding is what has to stay correct if the option ever moves back.
 
-import { hasCrypto, skip } from '../common/index.mjs';
+import { hasCrypto, mustCall, skip } from '../common/index.mjs';
 import * as fixtures from '../common/fixtures.mjs';
 import assert from 'node:assert';
 
@@ -90,9 +90,21 @@ for (const versions of [V12, V13]) {
                                   undefined);
 
   const { connect, listen } = await import('node:dtls');
-  const server = listen(() => {}, {
+  // Under DTLS 1.2 the unmatched name's session is announced, the first of
+  // two, and then fails. A DTLS 1.3 server refuses the name on the first
+  // ClientHello, before the cookie exchange, so only the matched one is.
+  const refusedOnServer = Promise.withResolvers();
+  let sessions = 0;
+  const server = listen(mustCall((session) => {
+    if (versions === V13 || ++sessions > 1) return;
+    session.onerror = mustCall((err) => {
+      assert.match(err.message, /callback failed/);
+      refusedOnServer.resolve();
+    });
+  }, versions === V12 ? 2 : 1), {
     secureContext: context, host: '127.0.0.1', port: 0,
   });
+  if (versions === V13) refusedOnServer.resolve();
 
   const unmatched = connect('127.0.0.1', server.address.port, {
     servername: 'unknown.example',
@@ -100,6 +112,7 @@ for (const versions of [V12, V13]) {
     ...versions,
   });
   await assert.rejects(unmatched.opened, { name: 'Error' });
+  await assert.rejects(unmatched.closed, { name: 'Error' });
   assert.strictEqual(calls, 0);
 
   const matched = connect('127.0.0.1', server.address.port, {
@@ -110,5 +123,6 @@ for (const versions of [V12, V13]) {
   await matched.opened;
   await matched.close();
 
+  await refusedOnServer.promise;
   await server.close();
 }

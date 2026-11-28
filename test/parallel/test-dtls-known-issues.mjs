@@ -313,10 +313,13 @@ for (const [what, records, mode] of ackCases) {
   });
   keys = secrets(client);
 
-  await assert.rejects((await serverSession.promise).opened,
+  const session = await serverSession.promise;
+  await assert.rejects(session.opened,
                        /unexpected message/,
                        `the ${what} ACK did not end the handshake`);
+  await assert.rejects(session.closed, /unexpected message/);
   await assert.rejects(client.opened, /tls alert unexpected message/);
+  await assert.rejects(client.closed, /tls alert unexpected message/);
   assert.ok(sent);
 
   proxy.close();
@@ -330,10 +333,12 @@ for (const [what, records, mode] of ackCases) {
 // implementation could send, and one a byte shorter, which arrives intact.
 for (const [size, overflows] of [[16383, false], [16384, true]]) {
   const outcome = Promise.withResolvers();
+  let serverSession;
   const server = listen(mustCall((session) => {
+    serverSession = session;
     session.onmessage = (data) => outcome.resolve(data.length);
-    // A failure after the handshake reaches onerror alone: the session is
-    // then destroyed, and `closed` resolves.
+    // A failure after the handshake reaches onerror, and the session is then
+    // destroyed: `closed` rejects with the same error.
     session.onerror = (error) => outcome.resolve(error);
   }), { cert, key, host: HOST, port: 0, ...V13 });
 
@@ -359,7 +364,10 @@ for (const [size, overflows] of [[16383, false], [16384, true]]) {
     // OpenSSL reports the receiving side's failure only as a record layer
     // failure; the alert it sends names the cause.
     assert.match(result.message, /record layer failure/);
-    assert.match((await alert.promise).message, /alert record overflow/);
+    await assert.rejects(serverSession.closed, (error) => error === result);
+    const alerted = await alert.promise;
+    assert.match(alerted.message, /alert record overflow/);
+    await assert.rejects(client.closed, (error) => error === alerted);
   } else {
     assert.strictEqual(result, size);
   }

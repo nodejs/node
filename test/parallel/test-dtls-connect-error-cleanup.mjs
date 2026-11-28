@@ -26,9 +26,17 @@ const V12 = { minVersion: 'DTLSv1.2', maxVersion: 'DTLSv1.2' };
 const V13 = { minVersion: 'DTLSv1.3', maxVersion: 'DTLSv1.3' };
 
 for (const versions of [V12, V13]) {
-  // The client rejects the certificate mid-handshake, so this server session
-  // never opens; its opened rejection is handled internally by the library.
-  const server = listen(mustCall(), {
+  // The client rejects the certificate mid-handshake and tells the server so
+  // with a bad_certificate alert, which fails this server session. Waiting
+  // for that before closing the server keeps the session from being torn
+  // down by the close instead, depending on which the server reads first.
+  const serverFailed = Promise.withResolvers();
+  const server = listen(mustCall((serverSession) => {
+    serverSession.onerror = mustCall((err) => {
+      assert.match(err.message, /alert bad certificate/);
+      serverFailed.resolve();
+    });
+  }), {
     cert, key, port: 0, host: '127.0.0.1', ...versions,
   });
 
@@ -42,10 +50,12 @@ for (const versions of [V12, V13]) {
   });
 
   await assert.rejects(session.opened, /certificate verify failed/i);
+  await assert.rejects(session.closed, /certificate verify failed/i);
 
   // The failed connect must have closed its internally-owned endpoint. Without
   // that, this await never settles and the test times out.
   await session.endpoint.closed;
 
+  await serverFailed.promise;
   await server.close();
 }
