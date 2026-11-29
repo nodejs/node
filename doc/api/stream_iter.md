@@ -946,7 +946,11 @@ until the returned iterable is consumed. Transforms are applied in order.
 When `signal` aborts, the pending read (or the next one) rejects with
 `signal.reason`, and so does every later read. If `signal` is already aborted,
 `pull()` still returns an iterable; reading from it rejects with
-`signal.reason` without reading from `source`.
+`signal.reason` without reading from `source`. Once the iterator's `return()`
+or `throw()` has been called, reads fulfill with
+`{ done: true, value: undefined }` instead. The same applies to the consumers
+that [`broadcast.push()`][] and [`share.pull()`][] create with a `signal` that
+is already aborted.
 
 If the iterator's `return()` is called while a read is pending, the
 transforms' `signal` is aborted, the pending read (and any read queued after
@@ -1594,6 +1598,11 @@ Merge multiple async iterables by yielding batches in temporal order
 (whichever source produces data first). All sources are consumed
 concurrently, with at most one pending `next()` call per source.
 
+If `signal` is already aborted when `merge()` is called, no source is
+converted or read, so `merge()` does not throw for an invalid source: every
+`next()` call on the returned iterable rejects with `signal.reason` until the
+iterator's `return()` or `throw()` is called, as for [`pull()`][].
+
 If a source fails, the returned iterable rejects with its error. `merge()`
 calls `return()` on the other sources but does not wait for it to settle: an
 async generator source that is suspended in an `await` only runs its cleanup
@@ -1880,6 +1889,12 @@ consumers make room in the buffer. Cancelling the broadcast (including by
 aborting `options.signal`) stops reading the source and closes it. If reading
 the source fails, the consumers reject with the error.
 
+`options` are converted before `input` is normalized. If `options.signal` is
+already aborted, the returned broadcast is already cancelled with
+`signal.reason`, and `input` is not normalized, so an invalid `input` does not
+throw: every consumer rejects with `signal.reason`. The same applies to
+[`Broadcast.from()`][], whose writer is then already failed.
+
 ```mjs
 import { broadcastFrom, text } from 'node:stream/iter';
 
@@ -1926,6 +1941,11 @@ buffer.
 If `source` implements `Symbol.for('Stream.shareProtocol')`, that method is
 called with `options`, before they are validated, and its result is returned;
 it must be an object.
+
+Otherwise, `options` are converted before `source` is normalized. If
+`options.signal` is already aborted, the returned share is already cancelled
+with `signal.reason`, and `source` is not normalized, so an invalid `source`
+does not throw: every consumer rejects with `signal.reason`.
 
 A consumer created with `share.pull()` starts reading at the oldest entry still
 in the buffer. Entries are released once every consumer has read them. When
@@ -2837,6 +2857,7 @@ console.log(textSync(stream)); // 'hello world'
 [`arrayBuffer()`]: #arraybuffersource-options
 [`broadcast()`]: #broadcastoptions
 [`broadcast.cancel()`]: #broadcastcancelreason
+[`broadcast.push()`]: #broadcastpushtransforms-options
 [`bytes()`]: #bytessource-options
 [`channel.abort()`]: #channelabortreason
 [`dump()`]: #drainsource-options
@@ -2854,6 +2875,7 @@ console.log(textSync(stream)); // 'hello world'
 [`pullSync()`]: #pullsyncsource-transforms
 [`push()`]: #pushtransforms-options
 [`share()`]: #sharesource-options
+[`share.pull()`]: #sharepulltransforms-options
 [`stream.Readable`]: stream.md#class-streamreadable
 [`stream.Writable`]: stream.md#class-streamwritable
 [`stream.writer`]: quic.md#streamwriter
