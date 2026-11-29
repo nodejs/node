@@ -228,7 +228,9 @@ async function testTransformReasons() {
   await rejectsWith(next, null);
 }
 
-async function testIteratorThrowReasonReachesTransforms() {
+// throw() rejects with its argument, even undefined. It stops the pipeline
+// as return() does, so the transforms' signal aborts with an AbortError.
+async function testIteratorThrowReason() {
   const reason = undefined;
   let observedReason;
   const transformed = pull(from('data'), (batch, { signal }) => {
@@ -241,7 +243,7 @@ async function testIteratorThrowReasonReachesTransforms() {
 
   await iterator.next();
   await rejectsWith(iterator.throw(reason), reason);
-  assert.strictEqual(observedReason, reason);
+  assert.strictEqual(observedReason.name, 'AbortError');
 }
 
 async function testErroredWriterPrecedesOperationSignal() {
@@ -281,7 +283,7 @@ Promise.all([
   testExplicitUndefinedCancellation(),
   testPendingWriteAbortReasons(),
   testTransformReasons(),
-  testIteratorThrowReasonReachesTransforms(),
+  testIteratorThrowReason(),
   testErroredWriterPrecedesOperationSignal(),
   testCompletedBroadcastConsumerStaysCompleted(),
 ]).then(common.mustCall());
