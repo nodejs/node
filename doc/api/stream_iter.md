@@ -440,8 +440,11 @@ const { writer, readable } = push({
 A writer is any object conforming to the Writer interface. Only `write()` is
 required; all other methods are optional.
 
-Writer arguments use Web IDL conversion semantics. A non-`Uint8Array` chunk is
-converted to a `USVString` and then UTF-8 encoded. `writev()` and
+Writer arguments use Web IDL conversion semantics. A chunk is a string, which
+is UTF-8 encoded, or an {ArrayBuffer}, {SharedArrayBuffer}, or
+{ArrayBufferView} (such as a {Buffer}, {DataView}, or any typed array), which
+is written as its bytes (see [Byte streams][]). Any other value is converted to
+a `USVString` and then UTF-8 encoded. `writev()` and
 `writevSync()` accept any iterable object whose values can be converted to
 chunks. Writer option dictionaries treat `null` as an empty dictionary and
 ignore unknown members.
@@ -533,7 +536,7 @@ already closed or errored, resolves immediately.
 
 #### `writer.write(chunk[, options])`
 
-* `chunk` {Uint8Array|string}
+* `chunk` {string|ArrayBuffer|SharedArrayBuffer|ArrayBufferView}
 * `options` {Object}
   * `signal` {AbortSignal} Cancel just this write operation. The signal cancels
     only the pending `write()` call; it does not fail the writer itself.
@@ -543,7 +546,7 @@ Write a chunk.
 
 #### `writer.writeSync(chunk)`
 
-* `chunk` {Uint8Array|string}
+* `chunk` {string|ArrayBuffer|SharedArrayBuffer|ArrayBufferView}
 * Returns: {boolean} `true` if the write was accepted, `false` if the
   buffer is full.
 
@@ -551,7 +554,8 @@ Synchronous write. Does not block; returns `false` if backpressure is active.
 
 #### `writer.writev(chunks[, options])`
 
-* `chunks` {Iterable} of {Uint8Array|string} values
+* `chunks` {Iterable} of {string|ArrayBuffer|SharedArrayBuffer|ArrayBufferView}
+  values
 * `options` {Object}
   * `signal` {AbortSignal} Cancel just this write operation. The signal cancels
     only the pending `writev()` call; it does not fail the writer itself.
@@ -561,7 +565,8 @@ Write multiple chunks as a single batch.
 
 #### `writer.writevSync(chunks)`
 
-* `chunks` {Iterable} of {Uint8Array|string} values
+* `chunks` {Iterable} of {string|ArrayBuffer|SharedArrayBuffer|ArrayBufferView}
+  values
 * Returns: {boolean} `true` if the write was accepted, `false` if the
   buffer is full.
 
