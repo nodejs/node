@@ -460,7 +460,7 @@ async function testMergeMultiSourceBreakWithCleanupError() {
 // merge() of a single source behaves as an async generator reading it:
 // an abort rejects the pending read, closes the source and ends the
 // iteration; an abort before the first read does not open the source;
-// return() is queued behind pending reads.
+// return() with reads pending ends them at once and closes the source.
 async function testMergeSingleSourceProtocol() {
   const log = [];
   function source(name, values, { hang = false } = {}) {
@@ -521,8 +521,8 @@ async function testMergeSingleSourceProtocol() {
   assert.deepStrictEqual(log, [
     'a 1: AbortError', 'a 2: done',
     'b iterator', 'b next 0', 'b 1: 1', 'b next 1', 'b return',
-    'b 2: AbortError', 'b 3: done',
-    'c iterator', 'c next 0', 'c next 1', 'c 0: 1', 'c 1: 120', 'c return',
+    'b 2: AbortError', 'b 3: AbortError',
+    'c iterator', 'c next 0', 'c return', 'c 0: done', 'c 1: done',
     'c 2: done', 'c 3: done',
     'd return: done',
   ]);
