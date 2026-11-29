@@ -765,8 +765,11 @@ added:
 Synchronous version of [`from()`][]. Returns a sync iterable. Cannot accept
 async iterables or promises. Objects implementing
 `Symbol.for('Stream.toStreamable')` are converted via that protocol (takes
-precedence over `Symbol.iterator`). The `toAsyncStreamable` protocol is
-ignored entirely.
+precedence over `Symbol.iterator`). The `toAsyncStreamable` protocol is not
+used: an object that implements only `Symbol.for('Stream.toAsyncStreamable')`
+is rejected with a `TypeError`, and an object that also implements
+`Symbol.for('Stream.toStreamable')` or `Symbol.iterator` is converted through
+those.
 
 ```mjs
 import { fromSync, textSync } from 'node:stream/iter';
@@ -2711,7 +2714,10 @@ text(stream).then(console.log); // 'hello world'
 The value must be a function that synchronously converts the object into a
 streamable value. When the object is passed to `fromSync()`, this method is
 called to produce the actual data. It must synchronously return a streamable
-value: a string, `Uint8Array`, or `Iterable`.
+value: a string, `Uint8Array`, or `Iterable`. It must not return a promise:
+[`from()`][] rejects a promise returned by this method with a `TypeError`,
+including for a nested value or the output of a transform. Use
+`Stream.toAsyncStreamable` to convert an object asynchronously.
 
 ```mjs
 import { fromSync, textSync } from 'node:stream/iter';
