@@ -144,13 +144,30 @@ Transforms come in two forms:
 
 * **Stateless** -- a function `(chunks, options) => result` called once per
   batch. Receives `Uint8Array[]` (or `null` as the flush signal) and an
-  `options` object. Returns {Uint8Array\[]|null|Iterable}.
+  `options` object. Returns `null` (no output) or any value [`from()`][]
+  accepts, such as a `Uint8Array[]` batch, a {Uint8Array}, or a string; in an
+  async pipeline, it may also return a {Promise} of one.
 
 * **Stateful** -- an object `{ transform(source, options) }` where `transform`
   is a generator (sync or async) that receives the entire upstream iterable
   and an `options` object, and yields output. This form is used for
   compression, encryption, and any transform that needs to buffer across
-  batches.
+  batches. Each value it yields is handled like the return value of a
+  stateless transform, and `null` values are skipped.
+
+The output of a transform is normalized into a batch as [`from()`][] normalizes
+a value in an async pipeline, and as [`fromSync()`][] does in a sync pipeline
+([`pullSync()`][] and [`pipeToSync()`][]). Arrays and iterables are flattened,
+strings are UTF-8 encoded, shared and resizable memory is copied (see
+[Byte streams][]), and objects implementing
+`Symbol.for('Stream.toAsyncStreamable')` or `Symbol.for('Stream.toStreamable')`
+are converted via those protocols, with the same limit of 100 conversions one
+after the other. In an async pipeline, nested promises (for example,
+`[Promise.resolve('a')]`) are awaited and nested async iterables are read. In a
+sync pipeline, promises, async iterables, and objects that implement only
+`toAsyncStreamable` are rejected with a {TypeError}. Output that contains no
+chunks produces no batch. How the chunks of the output are divided into
+batches is not specified.
 
 Both forms receive an `options` parameter with the following property:
 
@@ -2690,6 +2707,7 @@ console.log(textSync(stream)); // 'hello world'
 [`node:zlib/iter`]: zlib.md#iterable-compression
 [`ondrain()`]: #ondraindrainable
 [`pipeTo()`]: #pipetosource-transforms-writer-options
+[`pipeToSync()`]: #pipetosyncsource-transforms-writer-options
 [`pull()`]: #pullsource-transforms-options
 [`pullSync()`]: #pullsyncsource-transforms
 [`push()`]: #pushtransforms-options
