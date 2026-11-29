@@ -1556,6 +1556,49 @@ added:
 Create a {BroadcastChannel} from an existing source. The source is consumed
 automatically and pushed to all subscribers.
 
+### `broadcastFrom(input[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `input` {AsyncIterable|Iterable|BroadcastChannel|string|ArrayBuffer|ArrayBufferView|Object}
+* `options` {Object} Same as `broadcast()`.
+* Returns: {BroadcastChannel}
+
+Create a {BroadcastChannel} fed from `input`, and return it. Unlike
+[`Broadcast.from()`][], no writer is returned: the data comes from `input`.
+
+If `input` implements `Symbol.for('Stream.broadcastProtocol')`, that method is
+called with `options` and its result is returned; it must be an object.
+Otherwise, `input` is normalized with [`from()`][] and written to a new
+[`broadcast()`][] channel created with `options`. The source is read as the
+consumers make room in the buffer. Cancelling the broadcast (including by
+aborting `options.signal`) stops reading the source and closes it. If reading
+the source fails, the consumers reject with the error.
+
+```mjs
+import { broadcastFrom, text } from 'node:stream/iter';
+
+const bc = broadcastFrom(['hello', ' ', 'world']);
+const [a, b] = await Promise.all([text(bc.push()), text(bc.push())]);
+console.log(a); // 'hello world'
+console.log(b); // 'hello world'
+```
+
+```cjs
+const { broadcastFrom, text } = require('node:stream/iter');
+
+async function run() {
+  const bc = broadcastFrom(['hello', ' ', 'world']);
+  const [a, b] = await Promise.all([text(bc.push()), text(bc.push())]);
+  console.log(a); // 'hello world'
+  console.log(b); // 'hello world'
+}
+
+run().catch(console.error);
+```
+
 ### `share(source[, options])`
 
 <!-- YAML
@@ -2437,6 +2480,7 @@ console.log(textSync(stream)); // 'hello world'
 [`SyncShare.fromSync()`]: #static-method-syncsharefromsyncinput-options
 [`array()`]: #arraysource-options
 [`arrayBuffer()`]: #arraybuffersource-options
+[`broadcast()`]: #broadcastoptions
 [`bytes()`]: #bytessource-options
 [`dump()`]: #drainsource-options
 [`from()`]: #frominput
