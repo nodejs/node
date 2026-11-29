@@ -299,6 +299,8 @@ void BindingData::EncodeInto(const FunctionCallbackInfo<Value>& args) {
 
 // Encode a single string to a UTF-8 Uint8Array (not Buffer).
 // Used in TextEncoder.prototype.encode.
+// If a scratch Uint8Array is passed and the output fits in it, the bytes are
+// written there and the byte count is returned instead.
 void BindingData::EncodeUtf8String(const FunctionCallbackInfo<Value>& args) {
   Isolate* isolate = args.GetIsolate();
   CHECK_GE(args.Length(), 1);
@@ -306,9 +308,21 @@ void BindingData::EncodeUtf8String(const FunctionCallbackInfo<Value>& args) {
 
   Local<String> source = args[0].As<String>();
 
+  char* scratch = nullptr;
+  size_t scratch_length = 0;
+  if (args.Length() > 1) {
+    CHECK(args[1]->IsUint8Array());
+    Local<Uint8Array> dest = args[1].As<Uint8Array>();
+    Local<ArrayBufferBase> buf = dest->GetBuffer();
+    if (buf->Data() != nullptr) {
+      scratch = static_cast<char*>(buf->Data()) + dest->ByteOffset();
+      scratch_length = dest->ByteLength();
+    }
+  }
+
   // For small strings, use the V8 path
   static constexpr int kSmallStringThreshold = 32;
-  if (source->Length() <= kSmallStringThreshold) {
+  if (scratch == nullptr && source->Length() <= kSmallStringThreshold) {
     size_t length = source->Utf8LengthV2(isolate);
     std::unique_ptr<BackingStore> bs = ArrayBuffer::NewBackingStore(
         isolate,
@@ -371,6 +385,13 @@ void BindingData::EncodeUtf8String(const FunctionCallbackInfo<Value>& args) {
     simdutf::to_well_formed_utf16(data, length, data);
 
     utf8_length = simdutf::utf8_length_from_utf16(data, length);
+    if (scratch != nullptr && utf8_length <= scratch_length) {
+      [[maybe_unused]] size_t written =
+          simdutf::convert_utf16_to_utf8(data, length, scratch);
+      DCHECK_EQ(written, utf8_length);
+      args.GetReturnValue().Set(static_cast<uint32_t>(utf8_length));
+      return;
+    }
     std::unique_ptr<BackingStore> bs = ArrayBuffer::NewBackingStore(
         isolate, utf8_length, BackingStoreInitializationMode::kUninitialized);
     CHECK(bs);
@@ -384,10 +405,15 @@ void BindingData::EncodeUtf8String(const FunctionCallbackInfo<Value>& args) {
 
   // Common path: allocate the exact-size output, then re-acquire the flat
   // content and encode directly into the backing store.
-  std::unique_ptr<BackingStore> bs = ArrayBuffer::NewBackingStore(
-      isolate, utf8_length, BackingStoreInitializationMode::kUninitialized);
-  CHECK(bs);
-  char* out = static_cast<char*>(bs->Data());
+  const bool use_scratch = scratch != nullptr && utf8_length <= scratch_length;
+  std::unique_ptr<BackingStore> bs;
+  char* out = scratch;
+  if (!use_scratch) {
+    bs = ArrayBuffer::NewBackingStore(
+        isolate, utf8_length, BackingStoreInitializationMode::kUninitialized);
+    CHECK(bs);
+    out = static_cast<char*>(bs->Data());
+  }
   {
     v8::String::ValueView view(isolate, source);
     if (is_one_byte) {
@@ -405,6 +431,10 @@ void BindingData::EncodeUtf8String(const FunctionCallbackInfo<Value>& args) {
           simdutf::convert_utf16_to_utf8(data, length, out);
       DCHECK_EQ(written, utf8_length);
     }
+  }
+  if (use_scratch) {
+    args.GetReturnValue().Set(static_cast<uint32_t>(utf8_length));
+    return;
   }
   Local<ArrayBuffer> ab = ArrayBuffer::New(isolate, std::move(bs));
   args.GetReturnValue().Set(Uint8Array::New(ab, 0, utf8_length));
@@ -511,7 +541,7 @@ void BindingData::CreatePerIsolateProperties(IsolateData* isolate_data,
                                              Local<ObjectTemplate> target) {
   Isolate* isolate = isolate_data->isolate();
   SetMethod(isolate, target, "encodeInto", EncodeInto);
-  SetMethodNoSideEffect(isolate, target, "encodeUtf8String", EncodeUtf8String);
+  SetMethod(isolate, target, "encodeUtf8String", EncodeUtf8String);
   SetMethodNoSideEffect(isolate, target, "decodeUTF8", DecodeUTF8);
   SetMethodNoSideEffect(isolate, target, "toASCII", ToASCII);
   SetMethodNoSideEffect(isolate, target, "toUnicode", ToUnicode);
