@@ -5194,8 +5194,8 @@ The following members are accepted by both `serve()` and
     **Default:** `30000`.
   * `receive` {integer}
   * `send` {integer}
-* `quic`, `datagrams`, `webTransport` {boolean} Not supported. Setting `quic`
-  or `webTransport` to `true` throws a `NotSupportedError` {DOMException}.
+* `quic`, `datagrams`, `webTransport` {boolean} Not supported. Setting any of
+  them to `true` throws an error with the code `ERR_HTTP_UNSUPPORTED_FEATURE`.
 
 A member given to `listen()` overrides the same member given to `serve()`. The
 `limits` and `timeouts` objects are merged member by member.
@@ -5222,8 +5222,8 @@ bound. Rejected if binding fails.
 * `options` {Object} [Fetch Server listen options][].
 * Returns: {Promise} Fulfills with a {fetchServer.Listener}.
 
-Binds a new listener. Rejects with an `InvalidStateError` {DOMException} once
-the server is closing or closed.
+Binds a new listener. Rejects with an error with the code `ERR_INVALID_STATE`
+once the server is closing or closed.
 
 #### `server.busy`
 
@@ -5250,7 +5250,7 @@ returned promise settles as `server.closed` does.
 * `error` {any}
 
 Terminates every listener and in-flight exchange immediately. `server.closed`
-is rejected with `error`, or with an `AbortError` {DOMException}.
+is rejected with `error`, or with an `AbortError` with the code `'ABORT_ERR'`.
 
 #### `server.closed`
 
@@ -5474,8 +5474,8 @@ aborted.
 
 Sends an informational response, such as `103 (Early Hints)`, before the final
 response. Status 100 can be sent only when the request expects it and
-`autoContinue` has not sent it already. Throws an `InvalidStateError`
-{DOMException} once a final response has been committed. Informational
+`autoContinue` has not sent it already. Throws an error with the code
+`ERR_INVALID_STATE` once a final response has been committed. Informational
 responses are not sent to HTTP/1.0 clients.
 
 #### `ctx.deny([error])`
@@ -5587,8 +5587,9 @@ Its `close([code[, reason]])` method accepts the close codes that a server can
 send: 1000 to 1003, 1007 to 1009, 1011 to 1014, and 3000 to 4999. Messages
 passed to `send()` before `close()` are still sent.
 
-Throws an `InvalidStateError` {DOMException} if `ctx.connectProtocol` is not
-`'websocket'`, or the exchange has already been accepted, answered, or denied.
+Throws an error with the code `ERR_INVALID_STATE` if `ctx.connectProtocol` is
+not `'websocket'`, or the exchange has already been accepted, answered, or
+denied.
 Throws a `TypeError` if the request is not a valid opening handshake; the
 handler can then still respond, for example with status 426 and
 `Sec-WebSocket-Version: 13`. If the client has already gone away, the returned
@@ -5622,8 +5623,8 @@ streams with backpressure.
 
 * Returns: {Promise}
 
-WebTransport is not supported. The promise is rejected with a
-`NotSupportedError` {DOMException}.
+WebTransport is not supported. The promise is rejected with an error with the
+code `ERR_HTTP_UNSUPPORTED_FEATURE`.
 
 ### Class: `ServerWebSocketStream`
 
@@ -5690,8 +5691,8 @@ times out. See [Fetch Server errors][].
     **Default:** `''`.
 
 Starts the closing handshake. Messages written to the writable stream that have
-not been sent yet are discarded, and their writes are rejected with an
-`InvalidStateError` {DOMException}. To close after every written message has
+not been sent yet are discarded, and their writes are rejected with an error
+with the code `ERR_INVALID_STATE`. To close after every written message has
 been sent, close the writable stream instead.
 
 #### `wss.destroy([error])`
