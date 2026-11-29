@@ -130,7 +130,8 @@ function assertAbortError(reason) {
   assert.strictEqual(signal.aborted, true);
 })().then(common.mustCall());
 
-// Consumer throw() aborts the signal with the thrown error.
+// Consumer throw() stops the consumer as return() does: the signal aborts
+// with the same reason as for return(), not with the thrown error.
 (async () => {
   const { writer, readable } = push();
   const signal = writer.signal;
@@ -138,7 +139,9 @@ function assertAbortError(reason) {
   const iterator = readable[Symbol.asyncIterator]();
   await assert.rejects(iterator.throw(error), error);
   assert.strictEqual(signal.aborted, true);
-  assert.strictEqual(signal.reason, error);
+  assert.notStrictEqual(signal.reason, error);
+  assert.strictEqual(signal.reason.code, 'ERR_INVALID_STATE');
+  assert.strictEqual(signal.reason.name, 'TypeError');
 })().then(common.mustCall());
 
 // The consumer stopping after the writer already failed keeps the reason.
