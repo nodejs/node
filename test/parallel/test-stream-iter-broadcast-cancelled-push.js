@@ -44,9 +44,10 @@ async function testCancelDiscardsBuffer() {
   writer.writeSync('abcd');
   assert.strictEqual(writer.canWrite, false);
   bc.cancel();
-  // The writer was closed with the bytes written.
+  // The writer was closed and stopped: end() rejects with the stop reason.
   assert.strictEqual(writer.canWrite, null);
-  assert.strictEqual(await writer.end(), 4);
+  await assert.rejects(writer.end(), writer.signal.reason);
+  assert.strictEqual(writer.endSync(), -1);
   for await (const batch of bc.push()) {
     assert.fail(`unexpected ${batch}`);
   }
