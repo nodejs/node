@@ -17,6 +17,13 @@ const {
   decompressGzip, decompressBrotli, decompressZstd,
 } = require('zlib/iter');
 
+// Promise-returning Writer methods reject on argument conversion errors
+// rather than throwing synchronously.
+function assertRejects(promise, error) {
+  assert(promise instanceof Promise);
+  assert.rejects(promise, error).then(common.mustCall());
+}
+
 // =============================================================================
 // push() validation
 // =============================================================================
@@ -80,11 +87,11 @@ assert.throws(() => push('bad', {}), { code: 'ERR_INVALID_ARG_TYPE' });
 {
   const { writer } = push();
   const badOptions = { signal: 'bad' };
-  assert.throws(() => writer.write('a', badOptions),
+  assertRejects(writer.write('a', badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.writev(['b'], badOptions),
+  assertRejects(writer.writev(['b'], badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.end(badOptions),
+  assertRejects(writer.end(badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
   writer.endSync();
 }
@@ -92,10 +99,25 @@ assert.throws(() => push('bad', {}), { code: 'ERR_INVALID_ARG_TYPE' });
 // Writer.writev requires array
 {
   const { writer } = push();
-  assert.throws(() => writer.writev('bad'), { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.writev(42), { code: 'ERR_INVALID_ARG_TYPE' });
+  assertRejects(writer.writev('bad'), { code: 'ERR_INVALID_ARG_TYPE' });
+  assertRejects(writer.writev(42), { code: 'ERR_INVALID_ARG_TYPE' });
   assert.throws(() => writer.writevSync('bad'), { code: 'ERR_INVALID_ARG_TYPE' });
   writer.endSync();
+}
+
+// Conversion errors of the promise-returning Writer methods reject the
+// returned promise; the sync methods keep throwing.
+for (const writer of [push().writer, broadcast().writer]) {
+  assertRejects(writer.write(Symbol('bad')), { name: 'TypeError' });
+  assertRejects(writer.write('a', { signal: 1 }), { name: 'TypeError' });
+  assertRejects(writer.writev(5), { name: 'TypeError' });
+  assertRejects(writer.writev([Symbol('bad')]), { name: 'TypeError' });
+  assertRejects(writer.end({ signal: 1 }), { name: 'TypeError' });
+  assert.throws(() => writer.writeSync(Symbol('bad')), { name: 'TypeError' });
+  assert.throws(() => writer.writevSync(5), { name: 'TypeError' });
+  // The writer is still open.
+  assert.strictEqual(writer.canWrite, true);
+  assert.strictEqual(writer.endSync(), 0);
 }
 
 // Writer chunks use the Web IDL (Uint8Array or USVString) conversion.
@@ -197,11 +219,11 @@ assert.throws(() => broadcast({ backpressure: 'bad' }), { code: 'ERR_INVALID_ARG
 {
   const { writer } = broadcast();
   const badOptions = { signal: 'bad' };
-  assert.throws(() => writer.write('a', badOptions),
+  assertRejects(writer.write('a', badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.writev(['b'], badOptions),
+  assertRejects(writer.writev(['b'], badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.end(badOptions),
+  assertRejects(writer.end(badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
   writer.endSync();
 }
@@ -209,8 +231,8 @@ assert.throws(() => broadcast({ backpressure: 'bad' }), { code: 'ERR_INVALID_ARG
 // BroadcastWriter.writev requires array
 {
   const { writer } = broadcast();
-  assert.throws(() => writer.writev('bad'), { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.writev(42), { code: 'ERR_INVALID_ARG_TYPE' });
+  assertRejects(writer.writev('bad'), { code: 'ERR_INVALID_ARG_TYPE' });
+  assertRejects(writer.writev(42), { code: 'ERR_INVALID_ARG_TYPE' });
   assert.throws(() => writer.writevSync('bad'), { code: 'ERR_INVALID_ARG_TYPE' });
   assert.throws(() => writer.writevSync(42), { code: 'ERR_INVALID_ARG_TYPE' });
   writer.endSync();
@@ -249,11 +271,11 @@ assert.throws(
   });
   const writer = fromWritable(writable);
   const badOptions = { signal: 'bad' };
-  assert.throws(() => writer.write('a', badOptions),
+  assertRejects(writer.write('a', badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.writev(['b'], badOptions),
+  assertRejects(writer.writev(['b'], badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.end(badOptions),
+  assertRejects(writer.end(badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
   writable.destroy();
 }
