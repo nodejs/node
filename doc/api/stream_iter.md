@@ -1273,7 +1273,8 @@ added:
  - v24.20.0
 -->
 
-* `drainable` {Object} An object implementing the drainable protocol.
+* `drainable` {Object|Function} An object (or function) implementing the
+  drainable protocol.
 * Returns: {Promise|null}
 
 Wait for a drainable writer to regain physical buffer capacity. Returns `null`
