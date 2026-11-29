@@ -1505,8 +1505,9 @@ run().catch(console.error);
 
 * `reason` {any}
 
-Cancel the broadcast. If `reason` is provided, all consumers reject with that
-exact reason. If it is omitted, consumers complete normally.
+Cancel the broadcast. If `reason` is provided and is not `undefined`, all
+consumers reject with that exact reason. If it is omitted or `undefined`,
+consumers complete normally.
 
 Cancelling also closes the paired writer: afterwards its `canWrite` is `null`
 and `write()` rejects with a `TypeError`. This lets a [`Broadcast.from()`][]
@@ -1651,8 +1652,9 @@ Create a {Share} from an existing source.
 
 * `reason` {any}
 
-Cancel the share. If `reason` is provided, all consumers reject with that exact
-reason. If it is omitted, consumers complete normally.
+Cancel the share. If `reason` is provided and is not `undefined`, all consumers
+reject with that exact reason. If it is omitted or `undefined`, consumers
+complete normally.
 
 #### `share.consumerCount`
 
@@ -1728,8 +1730,9 @@ added:
 
 * `reason` {any}
 
-Cancel the share. If `reason` is provided, all consumers throw that exact
-reason. If it is omitted, consumers complete normally.
+Cancel the share. If `reason` is provided and is not `undefined`, all consumers
+throw that exact reason. If it is omitted or `undefined`, consumers complete
+normally.
 
 #### `share.consumerCount`
 

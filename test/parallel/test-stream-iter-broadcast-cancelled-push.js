@@ -32,11 +32,11 @@ async function testCancelWithReason() {
   assert.strictEqual(bc.consumerCount, 0);
   await assert.rejects(consumer[Symbol.asyncIterator]().next(), reason);
   assert.strictEqual(bc.consumerCount, 0);
-  // An undefined reason is still a reason.
+  // An undefined reason is treated as no reason.
   const { broadcast: bc2 } = broadcast();
   bc2.cancel(undefined);
-  await assert.rejects(bc2.push()[Symbol.asyncIterator]().next(),
-                       (error) => error === undefined);
+  assert.deepStrictEqual({ ...await bc2.push()[Symbol.asyncIterator]().next() },
+                         { done: true, value: undefined });
 }
 
 async function testCancelDiscardsBuffer() {
