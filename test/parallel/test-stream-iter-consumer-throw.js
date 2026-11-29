@@ -3,8 +3,8 @@
 
 // throw(error) on the iterators of push(), pull(), Broadcast.push(),
 // Share.pull() and merge() stops them as return() does and rejects with
-// the error. Later next() calls report the end. SyncShare.pull() consumers
-// stop and throw the error.
+// the error, once a pending next() has settled. Later next() calls report
+// the end. SyncShare.pull() consumers stop and throw the error.
 
 const common = require('../common');
 const assert = require('assert');
@@ -13,35 +13,54 @@ const {
   broadcast, merge, pull, push, share, shareSync,
 } = require('stream/iter');
 
+// Each gives an iterable and its writer, which ends it.
+function withPush(create) {
+  return () => {
+    const { writer, readable } = push();
+    return { iterable: create(readable), writer };
+  };
+}
+
 const factories = {
-  'push': () => push().readable,
-  'push with transforms': () => push((c) => c).readable,
-  'pull': () => pull(push().readable, (c) => c),
-  'broadcast': () => broadcast().broadcast.push(),
-  'broadcast with transforms': () => broadcast().broadcast.push((c) => c),
-  'share': () => share(push().readable).pull(),
-  'share with transforms': () => share(push().readable).pull((c) => c),
-  'merge': () => merge(push().readable),
+  'push': () => push(),
+  'push with transforms': () => push((c) => c),
+  'pull': withPush((readable) => pull(readable, (c) => c)),
+  'broadcast': () => {
+    const { writer, broadcast: bc } = broadcast();
+    return { iterable: bc.push(), writer };
+  },
+  'broadcast with transforms': () => {
+    const { writer, broadcast: bc } = broadcast();
+    return { iterable: bc.push((c) => c), writer };
+  },
+  'share': withPush((readable) => share(readable).pull()),
+  'share with transforms': withPush((readable) => share(readable).pull((c) => c)),
+  'merge': withPush((readable) => merge(readable)),
 };
 
 async function testThrow() {
   for (const [name, create] of Object.entries(factories)) {
     for (const withPending of [false, true]) {
-      const it = create()[Symbol.asyncIterator]();
+      const { iterable, readable, writer } = create();
+      const it = (iterable ?? readable)[Symbol.asyncIterator]();
       let pending;
       if (withPending) {
         pending = it.next();
-        pending.catch(() => {});
         await setImmediate();
       }
       const error = new Error('thrown');
-      await assert.rejects(it.throw(error), (e) => e === error, name);
+      const thrown = it.throw(error);
       if (pending !== undefined) {
-        // A pending next() is settled.
-        await pending.then(
-          (result) => assert.strictEqual(result.done, true, name),
-          (e) => assert.strictEqual(e, error, name));
+        // throw() waits for the pending next(), which settles as it would
+        // have: with the end, once the writer ends.
+        let settled = false;
+        thrown.catch(() => { settled = true; });
+        await setImmediate();
+        assert.strictEqual(settled, false, name);
+        writer.endSync();
+        assert.strictEqual((await pending).done, true, name);
       }
+      await assert.rejects(thrown, (e) => e === error, name);
       assert.strictEqual((await it.next()).done, true, name);
     }
   }
@@ -100,13 +119,14 @@ function testSync() {
                 (e) => e === error);
 }
 
-// A push() writer sees the thrown error.
+// A push() writer sees the consumer stop as by return(), not the thrown
+// error.
 async function testPushWriter() {
   const { writer, readable } = push();
   const error = new Error('thrown');
   await assert.rejects(readable[Symbol.asyncIterator]().throw(error), error);
-  await assert.rejects(writer.write('a'), error);
-  assert.strictEqual(writer.signal.reason, error);
+  await assert.rejects(writer.write('a'), { code: 'ERR_INVALID_STATE' });
+  assert.strictEqual(writer.signal.reason.code, 'ERR_INVALID_STATE');
 }
 
 testSync();
