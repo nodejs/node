@@ -182,7 +182,7 @@ async function testOndrainResolvesFalseOnConsumerBreak() {
   await pendingWrite.catch(() => {}); // Ignore write rejection
 }
 
-async function testOndrainRejectsOnConsumerThrow() {
+async function testOndrainResolvesFalseOnConsumerThrow() {
   const kChunk = new Uint8Array(16384);
   const { writer, readable } = push({ budget: 16384 });
 
@@ -197,18 +197,19 @@ async function testOndrainRejectsOnConsumerThrow() {
   const drainPromise = ondrain(writer);
 
   // Consumer throws via iterator.throw() before draining enough
-  // to clear backpressure. The drain should reject.
+  // to clear backpressure. It stops as by return(): the drain resolves
+  // with false, and the pending write rejects.
   const iter = readable[Symbol.asyncIterator]();
   const err = new Error('consumer error');
-  const drainRejects = assert.rejects(drainPromise, (e) => e === err);
-  const pendingWriteRejects = pendingWrite.catch(() => {});
+  const pendingWriteRejects = assert.rejects(pendingWrite,
+                                             { code: 'ERR_INVALID_STATE' });
   await assert.rejects(
     () => iter.throw(err),
     (e) => e === err,
   );
 
-  await drainRejects;
-  await pendingWriteRejects; // Ignore write rejection
+  assert.strictEqual(await drainPromise, false);
+  await pendingWriteRejects;
 }
 
 async function testWritev() {
@@ -402,7 +403,7 @@ async function testOndrainWaitsForDrain() {
   writer.endSync();
 }
 
-// Consumer throw causes subsequent writes to reject with consumer's error
+// Consumer throw causes subsequent writes to reject, as after return()
 async function testConsumerThrowRejectsWrites() {
   const kChunk = new Uint8Array(16384);
   const { writer, readable } = push({ budget: 16384 });
@@ -415,10 +416,11 @@ async function testConsumerThrowRejectsWrites() {
     (e) => e === err,
   );
 
-  // Subsequent async writes should reject with the consumer's error
+  // Subsequent async writes reject as after return(), not with the
+  // consumer's error
   await assert.rejects(
     () => writer.write('x'),
-    { message: 'consumer boom' },
+    { code: 'ERR_INVALID_STATE', name: 'TypeError' },
   );
 }
 
@@ -499,9 +501,10 @@ async function testEndRejectsAfterConsumerReturn() {
   assert.strictEqual((await iter.next()).done, true);
 }
 
-// iterator.throw() rejects a pending read with the thrown error
-async function testConsumerThrowRejectsPendingRead() {
-  const { readable } = push();
+// iterator.throw() waits for a pending read, which gets the data written,
+// and then rejects with the thrown error
+async function testConsumerThrowWaitsForPendingRead() {
+  const { writer, readable } = push();
 
   const iter = readable[Symbol.asyncIterator]();
   const readPromise = iter.next();
@@ -509,16 +512,13 @@ async function testConsumerThrowRejectsPendingRead() {
   await setImmediate();
 
   const err = new Error('consumer read boom');
-  const readRejects = assert.rejects(
-    () => readPromise,
-    (e) => e === err,
-  );
-  await assert.rejects(
-    () => iter.throw(err),
-    (e) => e === err,
-  );
-
-  await readRejects;
+  const thrown = iter.throw(err);
+  writer.writeSync('a');
+  const result = await readPromise;
+  assert.strictEqual(result.done, false);
+  assert.deepStrictEqual(result.value, [new TextEncoder().encode('a')]);
+  await assert.rejects(thrown, (e) => e === err);
+  assert.strictEqual(writer.canWrite, null);
 }
 
 // end() drains writes that were already pending, then waits for EOF to be read.
@@ -715,7 +715,7 @@ Promise.all([
   testWriteWithPreAbortedSignal(),
   testCancelledWriteRemovedFromQueue(),
   testOndrainResolvesFalseOnConsumerBreak(),
-  testOndrainRejectsOnConsumerThrow(),
+  testOndrainResolvesFalseOnConsumerThrow(),
   testWritev(),
   testWritevSync(),
   testWritevSyncInvalidChunkDoesNotQueue(),
@@ -740,7 +740,7 @@ Promise.all([
   testFailRejectsPendingReadWithFalsyReason(),
   testConsumerReturnResolvesPendingRead(),
   testEndRejectsAfterConsumerReturn(),
-  testConsumerThrowRejectsPendingRead(),
+  testConsumerThrowWaitsForPendingRead(),
   testEndDrainsPendingWrites(),
   testEndWaitsForEofPull(),
   testEndIdempotentWhenClosed(),

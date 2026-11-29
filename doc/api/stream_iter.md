@@ -573,8 +573,10 @@ The writers created by [`push()`][], [`broadcast()`][], and [`duplex()`][]
 have it. Their signal aborts:
 
 * when the consumer stops reading (for example, it breaks out of a
-  `for await` loop, or its iterator's `throw()` is called). The reason is the
-  error that later writes reject with.
+  `for await` loop, or its iterator's `return()` or `throw()` is called). The
+  reason is the error that later writes reject with: an `ERR_INVALID_STATE`
+  `TypeError` when the consumer stopped with `return()` or `throw()`, or the
+  error of a transform that threw.
 * when `writer.fail()` is called, including by an aborted `signal` option of
   `push()`, `broadcast()`, or `duplex()`. The reason is the `fail()` reason:
   if `fail()` was called with no argument, the `AbortError` {DOMException}
@@ -736,11 +738,19 @@ yield normalized batches, so `from()` returns them unchanged.
 Calls to the iterator's `next()` and `throw()` are handled in order: a call
 made while an earlier one is pending (for example, while a promise in `input`
 is awaited) waits for it. `return()` does not wait: every `next()` call still
-pending fulfills with `{ done: true, value: undefined }` at once, `return()`
-fulfills at once, and the iterator of `input` (and of any nested iterable being
-read) is closed by calling its `return()` without waiting for it to settle.
-Results that arrive later are discarded, and later `next()` calls fulfill with
+pending fulfills with `{ done: true, value: undefined }` at once, every
+`throw()` call still waiting rejects with its argument, `return()` fulfills at
+once, and the iterator of `input` (and of any nested iterable being read) is
+closed by calling its `return()` without waiting for it to settle. Results
+that arrive later are discarded, and later `next()` calls fulfill with
 `{ done: true, value: undefined }`.
+
+A `throw(error)` call therefore waits until the `next()` calls made before it
+have settled: they fulfill or reject as they would have, not with `error`.
+It then closes the iterator of `input` as `return()` would, ignoring an error
+from closing it, and rejects with `error`. If the pending `next()` never
+settles, for example because `input` never produces another value, neither
+does `throw()`: call `return()` to stop reading at once.
 
 ```mjs
 import { Buffer } from 'node:buffer';
@@ -947,7 +957,7 @@ When `signal` aborts, the pending read (or the next one) rejects with
 `signal.reason`, and so does every later read. If `signal` is already aborted,
 `pull()` still returns an iterable; reading from it rejects with
 `signal.reason` without reading from `source`. Once the iterator's `return()`
-or `throw()` has been called, reads fulfill with
+has been called, or a `throw()` has run (see below), reads fulfill with
 `{ done: true, value: undefined }` instead. The same applies to the consumers
 that [`broadcast.push()`][] and [`share.pull()`][] create with a `signal` that
 is already aborted.
@@ -962,6 +972,17 @@ read is pending. A result that
 arrives later is discarded, and later reads fulfill with
 `{ done: true, value: undefined }`. No transform receives the flush signal
 (`null`) once `return()` has been called, even if the source ends afterwards.
+
+The iterator's `throw(error)` is handled in order with `next()`, as for
+[`from()`][]: it waits until the reads made before it have settled, which
+fulfill or reject as they would have, not with `error`. It then stops the
+pipeline as a `return()` made at that time would (the transforms' `signal`
+aborts with an `AbortError` {DOMException}, and the transforms and the source
+are closed, errors from closing them ignored), and rejects with `error`. Later
+reads fulfill with `{ done: true, value: undefined }`. A `return()` made while
+a `throw()` waits stops the pipeline at once: the pending reads fulfill with
+`{ done: true, value: undefined }`, and the `throw()` rejects with its
+argument.
 
 ```mjs
 import { from, pull, text } from 'node:stream/iter';
@@ -1106,10 +1127,16 @@ Zero-length chunks are accepted without being buffered: they are not delivered
 to the consumer, and `writeSync()` and `write()` report success for them even
 when backpressure is active.
 
-Calling `throw(error)` on the readable's iterator stops the consumer: a pending
-read rejects with `error`, the writer's pending and later writes reject with
-`error`, `throw()` rejects with `error`, and later reads fulfill with
-`{ done: true, value: undefined }`.
+Calling `throw(error)` on the readable's iterator waits until the reads made
+before it have settled: they get the data written, the end, or the writer's
+error, as they would have. It then stops the consumer as `return()` does, and
+rejects with `error`. The writer sees the consumer stop as after `return()`,
+not `error`: its pending and later writes reject with an `ERR_INVALID_STATE`
+`TypeError`, `writer.signal` aborts with that error, and drain waiters resolve
+with `false`. Later reads fulfill with `{ done: true, value: undefined }`. With
+no read pending, `throw()` acts at once; a `return()` made while it waits
+settles the pending reads with `{ done: true, value: undefined }`, and the
+`throw()` then rejects with `error`.
 
 When `readable` has transforms, its iterator's `return()` stops them as
 [`pull()`][]'s `return()` does: their `signal` is aborted, a pending read
@@ -1608,10 +1635,16 @@ calls `return()` on the other sources but does not wait for it to settle: an
 async generator source that is suspended in an `await` only runs its cleanup
 once that `await` completes.
 
-If the iterator's `return()` or `throw()` is called while a `next()` call is
-pending, the pending call fulfills with `{ done: true, value: undefined }` at
-once, and `merge()` calls `return()` on the sources without waiting for it
-to settle.
+If the iterator's `return()` is called while a `next()` call is pending, the
+pending call fulfills with `{ done: true, value: undefined }` at once, and
+`merge()` calls `return()` on the sources without waiting for it to settle.
+
+The iterator's `throw(error)` waits until the `next()` calls made before it
+have settled, as they would have, not with `error`. It then stops the merge
+as a `return()` made at that time would, and rejects with `error`. Later
+`next()` calls fulfill with `{ done: true, value: undefined }`. A `return()`
+made while a `throw()` waits stops the merge at once, and the `throw()` then
+rejects with its argument.
 
 Calls to `next()` are settled in order. If `signal` aborts while `next()`
 calls are pending, they all reject with `signal.reason`, as do later calls,
@@ -1844,9 +1877,13 @@ pending: that read, and any read queued after it, fulfills with
 stopped as by [`pull()`][]'s `return()`: no transform receives the flush
 signal (`null`).
 
-Calling `throw(error)` on the consumer's iterator stops the consumer as
-`return()` does, and then rejects with `error`. Later reads fulfill with
-`{ done: true, value: undefined }`.
+Calling `throw(error)` on the consumer's iterator waits until the reads made
+before it have settled: they get their data, the end, or their own error, as
+they would have. It then stops the consumer as `return()` does, and rejects
+with `error`. Later reads fulfill with `{ done: true, value: undefined }`.
+With no read pending, `throw()` acts at once. A `return()` made while it
+waits detaches the consumer at once, and the `throw()` then rejects with
+`error`.
 
 #### `broadcast[Symbol.dispose]()`
 
@@ -2059,9 +2096,13 @@ source still completes: its result is buffered as any other, for the other
 consumers and for consumers that attach later (unless the share has been
 cancelled by then), and an error it reports is stored.
 
-Calling `throw(error)` on the consumer's iterator stops the consumer as
-`return()` does, and then rejects with `error`. Later reads fulfill with
-`{ done: true, value: undefined }`.
+Calling `throw(error)` on the consumer's iterator waits until the reads made
+before it have settled: they get their data, the end, or their own error, as
+they would have. It then stops the consumer as `return()` does, and rejects
+with `error`. Later reads fulfill with `{ done: true, value: undefined }`.
+With no read pending, `throw()` acts at once. A `return()` made while it
+waits detaches the consumer at once, and the `throw()` then rejects with
+`error`.
 
 #### `share[Symbol.dispose]()`
 
