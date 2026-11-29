@@ -140,9 +140,9 @@ test('upgradeWebSocket() with the WHATWG WebSocket client', async () => {
     assert.strictEqual(ws.extensions, 'permessage-deflate');
     assert.strictEqual(ws.binaryType, 'blob');
     assert.strictEqual(Object.prototype.toString.call(ws), '[object WebSocket]');
-    assert.throws(() => ctx.upgradeWebSocket(), { name: 'InvalidStateError' });
-    assert.throws(() => ws.close(1005), { name: 'InvalidAccessError' });
-    assert.throws(() => ws.close(1000, 'x'.repeat(124)), { name: 'SyntaxError' });
+    assert.throws(() => ctx.upgradeWebSocket(), { code: 'ERR_INVALID_STATE' });
+    assert.throws(() => ws.close(1005), { code: 'ERR_INVALID_ARG_VALUE' });
+    assert.throws(() => ws.close(1000, 'x'.repeat(124)), { code: 'ERR_INVALID_ARG_VALUE' });
     ws.binaryType = 'arraybuffer';
     ws.onmessage = common.mustCall(async (event) => {
       if (event.data === 'bye') {
@@ -233,9 +233,9 @@ test('upgradeWebSocketStream() echo with backpressure', async () => {
 test('handshake validation', async () => {
   const { server, port } = await start(common.mustCall((ctx) => {
     if (ctx.connectProtocol !== 'websocket') {
-      assert.throws(() => ctx.upgradeWebSocket(), { name: 'InvalidStateError' });
+      assert.throws(() => ctx.upgradeWebSocket(), { code: 'ERR_INVALID_STATE' });
       assert.throws(() => ctx.upgradeWebSocketStream(),
-                    { name: 'InvalidStateError' });
+                    { code: 'ERR_INVALID_STATE' });
       return new ServerResponse(null, { status: 501 });
     }
     assert.throws(() => ctx.upgradeWebSocket({ pingInterval: -1 }), TypeError);
@@ -280,7 +280,7 @@ test('raw protocol: fragmentation, ping, and close', async () => {
     const end = await reader.read();
     assert.strictEqual(end.done, true);
     done.resolve(await wss.closed);
-    await assert.rejects(writer.write('late'), { name: 'InvalidStateError' });
+    await assert.rejects(writer.write('late'), { code: 'ERR_INVALID_STATE' });
   }));
   try {
     const { head, client } = await rawUpgrade(port, '/');

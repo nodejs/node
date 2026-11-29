@@ -30,7 +30,7 @@ const handler = {
     const proto = ctx.connectProtocol;
     if (proto === 'fall') {
       ctx.deny(kFallThrough);
-      assert.throws(() => ctx.deny(), { name: 'InvalidStateError' });
+      assert.throws(() => ctx.deny(), { code: 'ERR_INVALID_STATE' });
       return;
     }
     if (proto === 'refuse') {
@@ -43,8 +43,8 @@ const handler = {
     if (proto === 'connect-udp') {
       const tunnel = await ctx.accept();
       const capsules = tunnel.capsules();
-      assert.throws(() => tunnel.readable, { name: 'InvalidStateError' });
-      assert.throws(() => tunnel.capsules(), { name: 'InvalidStateError' });
+      assert.throws(() => tunnel.readable, { code: 'ERR_INVALID_STATE' });
+      assert.throws(() => tunnel.capsules(), { code: 'ERR_INVALID_STATE' });
       const { readable, writer, unreliable } = tunnel.datagrams();
       assert.strictEqual(unreliable, false);
       (async () => {
@@ -61,9 +61,9 @@ const handler = {
     if (proto === null) {
       // Plain CONNECT.
       assert.match(request.url, /^http:\/\/(example\.com|denied):\d+\/$/);
-      await assert.rejects(request.trailers, { name: 'InvalidStateError' });
+      await assert.rejects(request.trailers, { code: 'ERR_INVALID_STATE' });
       await assert.rejects(request[Symbol.asyncIterator]().next(),
-                           { name: 'InvalidStateError' });
+                           { code: 'ERR_INVALID_STATE' });
       if (request.headers.get('host') === 'denied') {
         ctx.deny();
         return;
@@ -74,10 +74,10 @@ const handler = {
     }
     const tunnel = await ctx.accept({ headers: { 'x-tunnel': 'yes' } });
     if (proto === null) {
-      assert.throws(() => tunnel.capsules(), { name: 'InvalidStateError' });
-      assert.throws(() => tunnel.datagrams(), { name: 'InvalidStateError' });
+      assert.throws(() => tunnel.capsules(), { code: 'ERR_INVALID_STATE' });
+      assert.throws(() => tunnel.datagrams(), { code: 'ERR_INVALID_STATE' });
     }
-    await assert.rejects(ctx.accept(), { name: 'InvalidStateError' });
+    await assert.rejects(ctx.accept(), { code: 'ERR_INVALID_STATE' });
     await echoTunnel(tunnel);
     await tunnel.closed;
   }),

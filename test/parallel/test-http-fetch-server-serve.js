@@ -57,12 +57,12 @@ const handler = {
         ctx.sendInformational(103, { link: '</style.css>; rel=preload' });
         assert.throws(() => ctx.sendInformational(101), RangeError);
         assert.throws(() => ctx.sendInformational(100),
-                      { name: 'InvalidStateError' });
-        assert.throws(() => ctx.deny(), { name: 'InvalidStateError' });
+                      { code: 'ERR_INVALID_STATE' });
+        assert.throws(() => ctx.deny(), { code: 'ERR_INVALID_STATE' });
         return new ServerResponse('after hints');
       case '/deny':
         ctx.deny();
-        assert.throws(() => ctx.deny(), { name: 'InvalidStateError' });
+        assert.throws(() => ctx.deny(), { code: 'ERR_INVALID_STATE' });
         return;
       case '/throw':
         throw new Error('boom');
@@ -172,7 +172,7 @@ test('handler conversion', () => {
   assert.throws(() => serve({ fetch() {} }, { port: 0, quic: true }), TypeError);
   assert.throws(() => serve({ fetch() {} }, {
     port: 0, quic: true, tls: { key, cert },
-  }), { name: 'NotSupportedError' });
+  }), { code: 'ERR_HTTP_UNSUPPORTED_FEATURE' });
 });
 
 test('HTTP/1.1', async () => {
@@ -317,7 +317,7 @@ test('two-step listen and multiple listeners', async () => {
   await a.close();
   assert.deepStrictEqual([...server], [b]);
   await server.close();
-  await assert.rejects(server.listen({ port: 0 }), { name: 'InvalidStateError' });
+  await assert.rejects(server.listen({ port: 0 }), { code: 'ERR_INVALID_STATE' });
 });
 
 test('binding failure rejects ready', async () => {
@@ -353,7 +353,7 @@ test('destroy and signal', async () => {
 
   const { server: other } = await startServer();
   other.destroy();
-  await assert.rejects(other.closed, { name: 'AbortError' });
+  await assert.rejects(other.closed, { code: 'ABORT_ERR', name: 'AbortError' });
 });
 
 test('await using closes the server', async () => {
