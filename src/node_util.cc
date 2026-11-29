@@ -1,5 +1,6 @@
 #include "base_object-inl.h"
 #include "json_utils.h"
+#include "node_debug.h"
 #include "node_dotenv.h"
 #include "node_errors.h"
 #include "node_external_reference.h"
@@ -190,6 +191,16 @@ void ArrayBufferViewHasBuffer(const FunctionCallbackInfo<Value>& args) {
   CHECK(args[0]->IsArrayBufferView());
   args.GetReturnValue().Set(args[0].As<ArrayBufferView>()->HasBuffer());
 }
+
+static bool FastArrayBufferViewHasBuffer(Local<Value> receiver,
+                                         Local<Value> value) {
+  TRACK_V8_FAST_API_CALL("util.arrayBufferViewHasBuffer");
+  CHECK(value->IsArrayBufferView());
+  return value.As<ArrayBufferView>()->HasBuffer();
+}
+
+static CFunction fast_array_buffer_view_has_buffer(
+    CFunction::Make(FastArrayBufferViewHasBuffer));
 
 static uint32_t GetUVHandleTypeCode(const uv_handle_type type) {
   // TODO(anonrig): We can use an enum here and then create the array in the
@@ -572,6 +583,7 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(GetExternalValue);
   registry->Register(Sleep);
   registry->Register(ArrayBufferViewHasBuffer);
+  registry->Register(fast_array_buffer_view_has_buffer);
   registry->Register(GuessHandleType);
   registry->Register(fast_guess_handle_type_);
   registry->Register(ParseEnv);
@@ -704,8 +716,11 @@ void Initialize(Local<Object> target,
   SetMethodNoSideEffect(
       context, target, "stripJsonComments", StripJsonComments);
   SetMethod(context, target, "parseJsonc", ParseJsonc);
-  SetMethod(
-      context, target, "arrayBufferViewHasBuffer", ArrayBufferViewHasBuffer);
+  SetFastMethodNoSideEffect(context,
+                            target,
+                            "arrayBufferViewHasBuffer",
+                            ArrayBufferViewHasBuffer,
+                            &fast_array_buffer_view_has_buffer);
   SetMethod(context,
             target,
             "constructSharedArrayBuffer",
