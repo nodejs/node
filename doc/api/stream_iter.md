@@ -191,6 +191,9 @@ transform of the pipeline. Transforms passed to [`pullSync()`][] receive no
 
 The flush signal (`null`) is sent after the source ends, giving transforms
 a chance to emit trailing data (e.g., compression footers).
+It is not sent to the transforms of a consumer of a [`broadcast()`][] or
+[`share()`][] that is cancelled without a reason: the consumer ends as if its
+iterator's `return()` had been called.
 
 ```js
 // Stateless: uppercase transform
@@ -730,6 +733,15 @@ The readable of a [`push()`][] stream without transforms, the iterables
 returned by [`fromReadable()`][], and the results of `from()` itself already
 yield normalized batches, so `from()` returns them unchanged.
 
+Calls to the iterator's `next()` and `throw()` are handled in order: a call
+made while an earlier one is pending (for example, while a promise in `input`
+is awaited) waits for it. `return()` does not wait: every `next()` call still
+pending fulfills with `{ done: true, value: undefined }` at once, `return()`
+fulfills at once, and the iterator of `input` (and of any nested iterable being
+read) is closed by calling its `return()` without waiting for it to settle.
+Results that arrive later are discarded, and later `next()` calls fulfill with
+`{ done: true, value: undefined }`.
+
 ```mjs
 import { Buffer } from 'node:buffer';
 import { from, text } from 'node:stream/iter';
@@ -936,6 +948,17 @@ When `signal` aborts, the pending read (or the next one) rejects with
 `pull()` still returns an iterable; reading from it rejects with
 `signal.reason` without reading from `source`.
 
+If the iterator's `return()` is called while a read is pending, the
+transforms' `signal` is aborted, the pending read (and any read queued after
+it) fulfills with `{ done: true, value: undefined }` at once, as does
+`return()`, and the iterators of the stateful transforms and then the
+source's are closed, outermost first, by calling their `return()` without
+waiting for it to settle. The same order is used when `signal` aborts while a
+read is pending. A result that
+arrives later is discarded, and later reads fulfill with
+`{ done: true, value: undefined }`. No transform receives the flush signal
+(`null`) once `return()` has been called, even if the source ends afterwards.
+
 ```mjs
 import { from, pull, text } from 'node:stream/iter';
 
@@ -1078,6 +1101,17 @@ The writer returned by `push()` conforms to the \[Writer interface]\[].
 Zero-length chunks are accepted without being buffered: they are not delivered
 to the consumer, and `writeSync()` and `write()` report success for them even
 when backpressure is active.
+
+Calling `throw(error)` on the readable's iterator stops the consumer: a pending
+read rejects with `error`, the writer's pending and later writes reject with
+`error`, `throw()` rejects with `error`, and later reads fulfill with
+`{ done: true, value: undefined }`.
+
+When `readable` has transforms, its iterator's `return()` stops them as
+[`pull()`][]'s `return()` does: their `signal` is aborted, a pending read
+fulfills with `{ done: true, value: undefined }` at once, later reads report
+the end, and no transform receives the flush signal (`null`). The writer is
+then cancelled, as when a consumer without transforms stops reading.
 
 ## Duplex channels
 
@@ -1744,8 +1778,13 @@ run().catch(console.error);
 * `reason` {any}
 
 Cancel the broadcast. If `reason` is provided and is not `undefined`, all
-consumers reject with that exact reason. If it is omitted or `undefined`,
-consumers complete normally.
+consumers reject with that exact reason. A consumer with transforms is then
+stopped as when its `signal` aborts: the transforms' `signal` aborts with
+`reason`, the stateful transforms' iterators are closed, and its pending and
+later reads reject with `reason`. If it is omitted or `undefined`,
+consumers complete normally, as if their iterator's `return()` had been
+called: a pending read fulfills with `{ done: true, value: undefined }`, and
+no transform receives the flush signal (`null`).
 
 Cancelling also closes the paired writer: afterwards its `canWrite` is `null`.
 This lets a [`Broadcast.from()`][] pump stop pulling from its source. Writes
@@ -1788,6 +1827,17 @@ The number of active consumers.
 
 Create a new consumer. Optional transforms are applied to this consumer's view
 of the data.
+
+Calling `return()` on the consumer's iterator detaches it at once, so it no
+longer counts in `consumerCount` or for backpressure, even while a read is
+pending: that read, and any read queued after it, fulfills with
+`{ done: true, value: undefined }` at once. With transforms, the pipeline is
+stopped as by [`pull()`][]'s `return()`: no transform receives the flush
+signal (`null`).
+
+Calling `throw(error)` on the consumer's iterator stops the consumer as
+`return()` does, and then rejects with `error`. Later reads fulfill with
+`{ done: true, value: undefined }`.
 
 #### `broadcast[Symbol.dispose]()`
 
@@ -1951,8 +2001,9 @@ Create a {Share} from an existing source.
 * `reason` {any}
 
 Cancel the share. If `reason` is provided and is not `undefined`, all consumers
-reject with that exact reason. If it is omitted or `undefined`, consumers
-complete normally.
+reject with that exact reason; a consumer with transforms is stopped as for
+[`broadcast.cancel()`][]. If it is omitted or `undefined`, consumers complete
+normally.
 
 Consumers created with `share.pull()` after cancelling are not registered:
 their first read rejects with `reason` if one was provided, or with the error
@@ -1977,6 +2028,20 @@ The number of active consumers.
 * Returns: {AsyncIterable} whose chunks fulfill with {Uint8Array\[]}
 
 Create a new consumer of the shared source.
+
+Calling `return()` on the consumer's iterator detaches it at once, so it no
+longer counts in `consumerCount` or for backpressure, even while a read is
+pending: that read, and any read queued after it, fulfills with
+`{ done: true, value: undefined }` at once. With transforms, the pipeline is
+stopped as by [`pull()`][]'s `return()`: no transform receives the flush
+signal (`null`). If the read was waiting for the source, that read of the
+source still completes: its result is buffered as any other, for the other
+consumers and for consumers that attach later (unless the share has been
+cancelled by then), and an error it reports is stored.
+
+Calling `throw(error)` on the consumer's iterator stops the consumer as
+`return()` does, and then rejects with `error`. Later reads fulfill with
+`{ done: true, value: undefined }`.
 
 #### `share[Symbol.dispose]()`
 
@@ -2065,6 +2130,10 @@ The number of active consumers.
 * Returns: {Iterable} whose chunks return {Uint8Array\[]}
 
 Create a new consumer of the shared source.
+
+Calling `return()` on the consumer's iterator detaches the consumer. Calling
+`throw(error)` detaches it the same way, then throws `error`. Later reads
+return `{ done: true, value: undefined }`.
 
 #### `share[Symbol.dispose]()`
 
