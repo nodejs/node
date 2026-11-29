@@ -515,7 +515,10 @@ the write. Use [`ondrain()`][] to wait for capacity rather than polling.
 Signals that no more data will be written. Writes already waiting for buffer
 space remain ordered before the end of the stream, while later writes fail. If
 data is outstanding, the returned promise fulfills after the consumer pulls
-`done: true` beyond the final batch. If no data is buffered or pending, the
+`done: true` beyond the final batch, or once the consumer has read the final
+batch and then stops reading (for example, it breaks out of a `for await`
+loop): all the data has been delivered. If the consumer stops before reading
+all the data, the promise rejects. If no data is buffered or pending, the
 writer closes immediately.
 
 #### `writer.endSync()`
@@ -1173,7 +1176,10 @@ Close this end of the duplex channel at once with an error. `abort()` fails
 this end's `writer` with `reason`, and stops this end's `readable`: it yields
 no more data, and the peer's writer is errored with `reason`, so the peer's
 pending and later writes and its [`ondrain()`][] waiters reject with `reason`.
-If either writer has already closed, it is not affected. Data already written
+If either writer has already closed, it is not affected. If the peer's writer
+is closing and this end has already read all of its data, the peer's writer
+closes instead, as when a consumer stops reading after the final batch (see
+[`writer.end()`][]). Data already written
 to this end's `writer` is still delivered to the peer before it observes
 `reason`, as for `writer.fail()`.
 
@@ -2727,4 +2733,5 @@ console.log(textSync(stream)); // 'hello world'
 [`toReadable()`]: #toreadablesource-options
 [`toReadableSync()`]: #toreadablesyncsource-options
 [`toWritable()`]: #towritablewriter
+[`writer.end()`]: #writerendoptions
 [`writer.signal`]: #writersignal
