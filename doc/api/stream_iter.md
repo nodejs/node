@@ -528,6 +528,75 @@ unconditionally synchronous because failing a writer is a pure state
 transition with no async work to perform. The reason is stored and propagated
 without modification. If omitted, the reason is `undefined`.
 
+#### `writer.signal`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* {AbortSignal}
+
+An {AbortSignal} that aborts when the writer stops accepting data for any
+reason other than `end()` or `endSync()`. It lets a producer that is not
+currently writing learn that it should stop. This property is optional: a
+writer that is not created by this module may not have it.
+
+The writers created by [`push()`][], [`broadcast()`][], and [`duplex()`][]
+have it. Their signal aborts:
+
+* when the consumer stops reading (for example, it breaks out of a
+  `for await` loop, or its iterator's `throw()` is called). The reason is the
+  error that later writes reject with.
+* when `writer.fail()` is called, including by an aborted `signal` option of
+  `push()`, `broadcast()`, or `duplex()`. The reason is the `fail()` reason. If
+  `fail()` was called with no argument, the reason is an `AbortError`
+  {DOMException}, as for `abortController.abort()` with no argument.
+* for a `broadcast()` writer that is open or closing, when
+  [`broadcast.cancel()`][] is called. The reason is the cancel reason, or an
+  `ERR_INVALID_STATE` `TypeError` if none is given: the same value that the
+  pending writes reject with.
+
+The signal is aborted once the writer's state, pending writes, `end()` promise,
+and drain waiters are updated, so abort listeners observe the stopped writer.
+A writer that closes normally never aborts its signal.
+
+Every access returns the same {AbortSignal}. It is created on first access, so
+a writer whose `signal` is never read does not create one. If the writer has
+already stopped when `signal` is first read, the signal is created already
+aborted, with the same reason.
+
+```mjs
+import { push } from 'node:stream/iter';
+
+const { writer, readable } = push();
+
+// Stop producing when the writer stops, e.g. because the consumer did.
+const timer = setInterval(() => writer.writeSync('tick'), 100);
+writer.signal.addEventListener('abort', () => clearInterval(timer));
+
+for await (const batch of readable) {
+  break; // Aborts writer.signal, which clears the interval.
+}
+```
+
+```cjs
+const { push } = require('node:stream/iter');
+
+async function run() {
+  const { writer, readable } = push();
+
+  // Stop producing when the writer stops, e.g. because the consumer did.
+  const timer = setInterval(() => writer.writeSync('tick'), 100);
+  writer.signal.addEventListener('abort', () => clearInterval(timer));
+
+  for await (const batch of readable) {
+    break; // Aborts writer.signal, which clears the interval.
+  }
+}
+
+run().catch(console.error);
+```
+
 #### `writer[Symbol.asyncDispose]()`
 
 If the writer is open, calls `writer.fail()`. If the writer is closing after
@@ -1533,7 +1602,9 @@ exact reason. If it is omitted, consumers complete normally.
 
 Cancelling also closes the paired writer: afterwards its `canWrite` is `null`
 and `write()` rejects with a `TypeError`. This lets a [`Broadcast.from()`][]
-pump stop pulling from its source.
+pump stop pulling from its source. Writes still pending are not written: they
+reject with `reason`, or if none is given with an `ERR_INVALID_STATE`
+`TypeError`, the same object that [`writer.signal`][]'s `reason` is.
 
 The buffered data is discarded. Consumers created with `broadcast.push()`
 after cancelling are not registered and read none of the buffered data: their
@@ -2508,8 +2579,10 @@ console.log(textSync(stream)); // 'hello world'
 [`array()`]: #arraysource-options
 [`arrayBuffer()`]: #arraybuffersource-options
 [`broadcast()`]: #broadcastoptions
+[`broadcast.cancel()`]: #broadcastcancelreason
 [`bytes()`]: #bytessource-options
 [`dump()`]: #drainsource-options
+[`duplex()`]: #duplexoptions
 [`from()`]: #frominput
 [`fromReadable()`]: #fromreadablereadable
 [`fromSync()`]: #fromsyncinput
