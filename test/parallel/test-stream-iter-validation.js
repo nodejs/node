@@ -120,7 +120,7 @@ for (const writer of [push().writer, broadcast().writer]) {
   assert.strictEqual(writer.endSync(), 0);
 }
 
-// Writer chunks use the Web IDL (Uint8Array or USVString) conversion.
+// Writer chunks use the Web IDL (BufferSource or USVString) conversion.
 {
   const { writer } = push();
   assert.throws(() => writer.writeSync(Symbol()),

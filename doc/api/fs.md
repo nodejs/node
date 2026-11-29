@@ -1093,15 +1093,16 @@ added:
     performance. **Default:** `131072` (128 KB).
 * Returns: {Object}
   * `write(chunk[, options])` {Function} Returns {Promise}.
-    Accepts `Uint8Array`, `Buffer`, or string (UTF-8 encoded).
-    * `chunk` {Buffer|TypedArray|DataView|string}
+    Accepts any `ArrayBuffer`, `SharedArrayBuffer`, `TypedArray`, `DataView`,
+    or `Buffer`, or a string (UTF-8 encoded).
+    * `chunk` {Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer|string}
     * `options` {Object}
       * `signal` {AbortSignal} If the signal is already aborted, the write
         rejects with `AbortError` without performing I/O.
   * `writev(chunks[, options])` {Function} Returns {Promise}. Uses
     scatter/gather I/O via a single `writev()` syscall. Accepts mixed
-    `Uint8Array`/string arrays.
-    * `chunks` {Buffer\[]|TypedArray\[]|DataView\[]|string\[]}
+    arrays of the same chunk types as `write()`.
+    * `chunks` {Buffer\[]|TypedArray\[]|DataView\[]|ArrayBuffer\[]|SharedArrayBuffer\[]|string\[]}
     * `options` {Object}
       * `signal` {AbortSignal} If the signal is already aborted, the write
         rejects with `AbortError` without performing I/O.
@@ -1110,10 +1111,10 @@ added:
     should fall back to async `write()`. Returns `false` when: the writer
     is closed/errored, an async operation is in flight, the chunk exceeds
     `chunkSize`, or the write would exceed `limit`.
-    * `chunk` {Buffer|TypedArray|DataView|string}
+    * `chunk` {Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer|string}
   * `writevSync(chunks)` {Function} Returns {boolean}. Synchronous batch
     write. Same fallback semantics as `writeSync()`.
-    * `chunks` {Buffer\[]|TypedArray\[]|DataView\[]|string\[]}
+    * `chunks` {Buffer\[]|TypedArray\[]|DataView\[]|ArrayBuffer\[]|SharedArrayBuffer\[]|string\[]}
   * `end([options])` {Function} Returns {Promise}, fulfills with the total
     number of bytes written. Idempotent: returns `totalBytesWritten` if already
     closed, returns the pending promise if already closing. Rejects if the writer
