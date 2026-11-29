@@ -1562,6 +1562,15 @@ calls `return()` on the other sources but does not wait for it to settle: an
 async generator source that is suspended in an `await` only runs its cleanup
 once that `await` completes.
 
+If the iterator's `return()` or `throw()` is called while a `next()` call is
+pending, the pending call fulfills with `{ done: true, value: undefined }` at
+once, and `merge()` calls `return()` on the sources without waiting for it
+to settle.
+
+Calls to `next()` are settled in order. If `signal` aborts while `next()`
+calls are pending, they all reject with `signal.reason`, as do later calls,
+unless the merge had already finished.
+
 ```mjs
 import { from, merge, text } from 'node:stream/iter';
 
