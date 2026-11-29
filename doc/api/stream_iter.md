@@ -1451,6 +1451,11 @@ Create a push-model multi-consumer broadcast channel. A single writer pushes
 data to multiple consumers. Each consumer has an independent cursor into a
 shared buffer.
 
+Aborting `signal` fails the writer and then cancels the broadcast, both with
+the abort reason: pending writes and a pending `writer.end()` reject with the
+reason, as do later writes (`writeSync()` and `writevSync()` return `false`),
+and every consumer rejects with the reason.
+
 ```mjs
 import { broadcast, text } from 'node:stream/iter';
 
