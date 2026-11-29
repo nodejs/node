@@ -2,5 +2,5 @@
 // Refer to tools/dep_updaters/update-zlib.sh
 #ifndef SRC_ZLIB_VERSION_H_
 #define SRC_ZLIB_VERSION_H_
-#define ZLIB_VERSION "1.4-401d185"
+#define ZLIB_VERSION "1.4-02826db"
 #endif  // SRC_ZLIB_VERSION_H_
