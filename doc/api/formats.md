@@ -47,7 +47,7 @@ added: REPLACEME
   * `throwIfInvalid` {boolean} Whether invalid YAML throws. When `false`,
     `parse()` returns `undefined` instead. **Default:** `true`.
 * Returns: {any} The value of the document, or an array with the value of each
-  document when the stream holds more than one. An empty stream yields `null`.
+  document when `input` holds more than one. An empty `input` yields `null`.
 
 `parse()` uses the YAML 1.2 [core schema][]. Plain scalars resolve to null,
 booleans, numbers or strings. For example, `yes` and `no` are strings. Quoted
