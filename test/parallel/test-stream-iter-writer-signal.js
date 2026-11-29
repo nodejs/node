@@ -115,14 +115,17 @@ function assertAbortError(reason) {
   await assert.rejects(writer.write('c'), signal.reason);
 })().then(common.mustCall());
 
-// A consumer break aborts the signal of a writer that is closing.
+// A consumer break aborts the signal of a writer that is closing with data
+// left to deliver.
 (async () => {
-  const { writer, readable } = push();
+  const { writer, readable } = push({ budget: 1 });
   const signal = writer.signal;
   writer.writeSync('a');
-  writer.writeSync('b');
+  // Waits for buffer space: it is not read before the break.
+  const writing = writer.write('b');
   const ending = writer.end();
   for await (const _ of readable) break;
+  await writing;
   await assert.rejects(ending, signal.reason);
   assert.strictEqual(signal.aborted, true);
 })().then(common.mustCall());
