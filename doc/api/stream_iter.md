@@ -98,6 +98,17 @@ Like [`Buffer.from()`][] for strings, small strings are encoded into a shared
 pool: the resulting {Uint8Array} is a view of a larger {ArrayBuffer}, which
 cannot be transferred.
 
+{ArrayBuffer} and {ArrayBufferView} values are used without copying: the
+resulting {Uint8Array} is a view of the same memory, so changing that memory
+afterwards changes the data in the stream. Memory that another thread or the
+owner of the buffer could change or resize is copied instead when it is
+received: a {SharedArrayBuffer}, a resizable {ArrayBuffer}, and any view of
+one (including a length-tracking view) are copied into a new fixed-length
+{ArrayBuffer}, holding the bytes the value covers at that time. Bytes are
+received when `from()` or `fromSync()` is called with them, when a value
+yielded by a source or a transform is normalized, and when they are passed to
+a writer. Receiving bytes from a detached {ArrayBuffer} throws a {TypeError}.
+
 ### Batching
 
 Each iteration yields a **batch** -- an {Array} of {Uint8Array} chunks
@@ -603,7 +614,8 @@ added:
 * Returns: {AsyncIterable} whose chunks fulfill with {Uint8Array\[]}.
 
 Create an async byte stream from the given input. Strings are UTF-8 encoded.
-`ArrayBuffer` and `ArrayBufferView` values are wrapped as `Uint8Array`. Arrays
+`ArrayBuffer` and `ArrayBufferView` values are wrapped as `Uint8Array`, or
+copied if they are shared or resizable (see [Byte streams][]). Arrays
 and iterables in `input` are recursively flattened and normalized. Flattened
 values may be split across implementation-defined bounded batches.
 
@@ -2481,6 +2493,7 @@ const stream = fromSync(new Greeting('world'));
 console.log(textSync(stream)); // 'hello world'
 ```
 
+[Byte streams]: #byte-streams
 [Iterable Streams API]: https://iter-streams.proposal.wintertc.org/
 [`--experimental-stream-iter`]: cli.md#--experimental-stream-iter
 [`Broadcast.from()`]: #broadcastfrominput-options
