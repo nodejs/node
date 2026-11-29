@@ -306,7 +306,7 @@ async function testPullReturnWhileSourceNextPending() {
   };
 
   const iter = pull(source)[Symbol.asyncIterator]();
-  const next = assert.rejects(iter.next(), { name: 'AbortError' });
+  const next = iter.next();
   await nextStarted;
 
   const timeout = {};
@@ -317,7 +317,7 @@ async function testPullReturnWhileSourceNextPending() {
 
   assert.notStrictEqual(result, timeout);
   assert.deepStrictEqual({ ...result }, { value: undefined, done: true });
-  await next;
+  assert.deepStrictEqual({ ...await next }, { value: undefined, done: true });
 }
 
 async function testTransformedConsumerReturnBeforeNext() {
