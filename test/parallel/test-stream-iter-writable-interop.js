@@ -963,7 +963,8 @@ async function testDisposeRejectsPendingWaiters() {
 
   writer[Symbol.dispose]();
 
-  await assert.rejects(writePromise, (reason) => reason === undefined);
+  // Dispose fails the writer without a reason: an AbortError.
+  await assert.rejects(writePromise, { name: 'AbortError' });
 }
 
 // =============================================================================
