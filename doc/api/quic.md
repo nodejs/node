@@ -325,9 +325,9 @@ There are two ways to write data to a stream:
   (`write()`, `writev()`, `end()`). The asynchronous `write()` and `writev()`
   methods use the stream/iter strict backpressure policy: when the write buffer
   is full, they reject with `ERR_INVALID_STATE` instead of waiting for capacity.
-  If a drain is already pending, `end()` waits for it before closing. Check
-  `writer.canWrite` before writing. To wait for capacity, use `ondrain()` from
-  `node:stream/iter`, then retry the write. The stream's `onblocked` callback
+  If a write is waiting for capacity, `end()` waits for it before closing.
+  Check `writer.canWrite` before writing. To wait for capacity, use
+  `ondrain()` from `node:stream/iter`, then retry the write. The stream's `onblocked` callback
   reports that transport flow control has blocked progress, but does not
   signal that writer capacity is available again.
   `writeSync()` returns `false` when the write buffer is full; the caller
@@ -2508,8 +2508,8 @@ The Writer has the following methods:
   `ERR_INVALID_STATE` when the stream is flow-controlled rather than waiting
   for capacity.
 * `endSync()` — Synchronous close. Returns total bytes or `-1`.
-* `end([options])` — Async close. If a drain is already pending, waits for it
-  before closing.
+* `end([options])` — Async close. If a write is waiting for capacity, waits
+  for it before closing. Pending `ondrain()` promises resolve with `false`.
 * `fail(reason)` — Errors the stream (sends `RESET_STREAM` to peer).
   Later writes and `end()` reject with `reason`, or with an `AbortError`
   {DOMException} if `reason` is omitted or `undefined`.
@@ -2521,18 +2521,23 @@ The Writer has the following methods:
   See [`stream.destroy()`][] for a full-stream abort that also resets
   the readable side via `STOP_SENDING`.
 * `canWrite` — `true` if writes will be accepted, `false` if at capacity,
-  or `null` if closed/errored. When `writeSync()` returns `false`, use
-  `ondrain()` from `node:stream/iter` to wait before retrying. If `ondrain()`
-  returns `null`, no drain wait is available and the write should not be
-  retried.
+  or `null` if closing, closed or errored. When `writeSync()` returns
+  `false`, use `ondrain()` from `node:stream/iter` to wait before retrying.
+
+The Writer implements the drainable protocol used by `ondrain()`, as the
+writers of `node:stream/iter` do. `ondrain(writer)` returns `null` when
+`writer.canWrite` is `null`: no drain wait is available and the write should
+not be retried. Otherwise it returns a promise that resolves with `true`
+once the stream has capacity (at once if it has capacity already), resolves
+with `false` if the writer is ended first, and rejects if the writer fails
+first, by `fail()` or because the peer sent `STOP_SENDING`.
 
 ```mjs
 import { ondrain } from 'node:stream/iter';
 
 while (!writer.writeSync(chunk)) {
-  const drain = ondrain(writer);
-  if (drain === null) break;
-  await drain;
+  // Null once the writer is closed or errored, false once it is ended.
+  if (!await ondrain(writer)) break;
 }
 ```
 
