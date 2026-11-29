@@ -611,7 +611,9 @@ Objects implementing `Symbol.for('Stream.toAsyncStreamable')` or
 `Symbol.for('Stream.toStreamable')` are converted via those protocols. The
 `toAsyncStreamable` protocol takes precedence over `toStreamable`, which takes
 precedence over the iteration protocols (`Symbol.asyncIterator`,
-`Symbol.iterator`).
+`Symbol.iterator`). A value that needs more than 100 of these conversions one
+after the other (for example, an object whose conversion returns the object
+itself) is rejected with a `RangeError` whose code is `ERR_INVALID_ARG_VALUE`.
 
 The readable of a [`push()`][] stream without transforms, the iterables
 returned by [`fromReadable()`][], and the results of `from()` itself already
