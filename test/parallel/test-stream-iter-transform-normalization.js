@@ -158,8 +158,6 @@ const asyncValues = {
     ['x', (async function*() { yield 'y'; yield Promise.resolve('z'); })()],
   'async generator': () =>
     (async function*() { yield 'x'; yield ['y', Promise.resolve('z')]; })(),
-  'toStreamable returning a promise': () =>
-    ({ [toStreamable]() { return Promise.resolve('xyz'); } }),
   'promise': () => Promise.resolve(['x', 'y', 'z']),
   '100 async conversions': () => [chain(100, toAsyncStreamable), 'yz'],
 };
@@ -170,8 +168,6 @@ const asyncOnlyValues = {
   'nested promise': asyncValues['nested promise'],
   'nested async generator': asyncValues['nested async generator'],
   'promise in a generator': asyncValues['promise in a generator'],
-  'toStreamable returning a promise':
-    asyncValues['toStreamable returning a promise'],
   'promise': () => Promise.resolve('xyz'),
   'async generator': asyncValues['async generator'],
 };
@@ -185,6 +181,9 @@ const invalidValues = {
   'toStreamable returning null': () => ({ [toStreamable]() { return null; } }),
   'toStreamable returning undefined': () => ({ [toStreamable]() {} }),
   'non-callable toStreamable': () => ({ [toStreamable]: 'xyz' }),
+  // toStreamable converts synchronously, also in async pipelines.
+  'toStreamable returning a promise': () =>
+    ({ [toStreamable]() { return Promise.resolve('xyz'); } }),
 };
 
 async function testAsyncValues() {
