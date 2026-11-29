@@ -72,7 +72,8 @@ async function testPull(transforms) {
   });
 }
 
-// pull() without a signal, stopped with return() while a pull is pending.
+// pull() without a signal, stopped with return() while a pull is pending:
+// the pending pull reports the end.
 async function testPullReturn() {
   const { source, log, release } = pendingSource();
   const it = pull(from(source), (c) => c)[Symbol.asyncIterator]();
@@ -80,7 +81,7 @@ async function testPullReturn() {
   const pending = it.next();
   await tick();
   const returned = it.return();
-  await assert.rejects(pending, { name: 'AbortError' });
+  assert.deepStrictEqual({ ...await pending }, { done: true, value: undefined });
   await returned;
   assert.deepStrictEqual(log, ['next', 'next', 'return']);
   release();
