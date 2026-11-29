@@ -102,16 +102,16 @@ async function testWriterConversion() {
     { toString: () => 'object' },
   ])), true);
 
-  assert.throws(
-    () => writer.write(Symbol('invalid')),
+  await assert.rejects(
+    writer.write(Symbol('invalid')),
     { code: 'ERR_INVALID_ARG_TYPE' },
   );
-  assert.throws(
-    () => writer.writev('not a sequence object'),
+  await assert.rejects(
+    writer.writev('not a sequence object'),
     { code: 'ERR_INVALID_ARG_TYPE' },
   );
-  assert.throws(
-    () => writer.write('invalid options', 1),
+  await assert.rejects(
+    writer.write('invalid options', 1),
     { code: 'ERR_INVALID_ARG_TYPE' },
   );
 
