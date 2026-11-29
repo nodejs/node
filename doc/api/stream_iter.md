@@ -1515,6 +1515,11 @@ Cancelling also closes the paired writer: afterwards its `canWrite` is `null`
 and `write()` rejects with a `TypeError`. This lets a [`Broadcast.from()`][]
 pump stop pulling from its source.
 
+The buffered data is discarded. Consumers created with `broadcast.push()`
+after cancelling are not registered and read none of the buffered data: their
+first read rejects with `reason` if one was provided, and otherwise completes
+with `{ done: true }`.
+
 #### `broadcast.consumerCount`
 
 * {number}
