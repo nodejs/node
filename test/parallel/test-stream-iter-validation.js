@@ -22,7 +22,7 @@ const {
 // =============================================================================
 
 // Budget must be an integer >= 1
-assert.throws(() => push({ budget: 'bad' }), { code: 'ERR_OUT_OF_RANGE' });
+assert.throws(() => push({ budget: 'bad' }), { code: 'ERR_INVALID_ARG_TYPE' });
 // WebIDL conversion truncates fractions: 0.5 becomes 0, 1.5 becomes 1.
 assert.throws(() => push({ budget: 0.5 }), { code: 'ERR_OUT_OF_RANGE' });
 assert.strictEqual(push({ budget: 1.5 }).writer.canWrite, true);
@@ -40,6 +40,33 @@ assert.strictEqual(push({ budget: Number.MAX_SAFE_INTEGER }).writer.canWrite,
 // Values above MAX_SAFE_INTEGER are rejected by validateInteger
 assert.throws(() => push({ budget: Number.MAX_SAFE_INTEGER + 1 }),
               { code: 'ERR_OUT_OF_RANGE' });
+
+// The budget is an [EnforceRange] unsigned long long: negative, non-finite and
+// out of range values throw a TypeError. A budget of 0 is a RangeError.
+{
+  const factories = [
+    ['push', (options) => push(options)],
+    ['duplex', (options) => duplex(options)],
+    ['duplex a', (options) => duplex({ a: options })],
+    ['duplex b', (options) => duplex({ b: options })],
+    ['broadcast', (options) => broadcast(options)],
+    ['share', (options) => share(from('a'), options)],
+    ['shareSync', (options) => shareSync(fromSync('a'), options)],
+  ];
+  for (const [name, factory] of factories) {
+    for (const budget of [-1, -0.5 - 1, Infinity, -Infinity, NaN, 2 ** 60,
+                          Number.MAX_SAFE_INTEGER + 1]) {
+      assert.throws(() => factory({ budget }), { name: 'TypeError' },
+                    `${name} budget ${budget}`);
+    }
+    assert.throws(() => factory({ budget: 0 }),
+                  { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' }, name);
+    // -0.5 is truncated to -0, which converts to 0.
+    assert.throws(() => factory({ budget: -0.5 }),
+                  { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' }, name);
+    factory({ budget: 1 });
+  }
+}
 
 // Signal must be AbortSignal
 assert.throws(() => push({ signal: 'bad' }), { code: 'ERR_INVALID_ARG_TYPE' });
@@ -89,7 +116,7 @@ assert.throws(() => duplex({ a: 42 }), { code: 'ERR_INVALID_ARG_TYPE' });
 assert.throws(() => duplex({ b: 'bad' }), { code: 'ERR_INVALID_ARG_TYPE' });
 
 // Budget validation (cascades through to push())
-assert.throws(() => duplex({ budget: 'bad' }), { code: 'ERR_OUT_OF_RANGE' });
+assert.throws(() => duplex({ budget: 'bad' }), { code: 'ERR_INVALID_ARG_TYPE' });
 assert.throws(() => duplex({ budget: 0.5 }), { code: 'ERR_OUT_OF_RANGE' });
 assert.throws(() => duplex({ budget: Number.MAX_SAFE_INTEGER + 1 }),
               { code: 'ERR_OUT_OF_RANGE' });
@@ -131,7 +158,7 @@ assert.throws(() => pullSync(fromSync('a'), 42), { code: 'ERR_INVALID_ARG_TYPE' 
 // broadcast() validation
 // =============================================================================
 
-assert.throws(() => broadcast({ budget: 'bad' }), { code: 'ERR_OUT_OF_RANGE' });
+assert.throws(() => broadcast({ budget: 'bad' }), { code: 'ERR_INVALID_ARG_TYPE' });
 assert.throws(() => broadcast({ budget: 0.5 }), { code: 'ERR_OUT_OF_RANGE' });
 assert.throws(() => broadcast({ budget: Number.MAX_SAFE_INTEGER + 1 }),
               { code: 'ERR_OUT_OF_RANGE' });
@@ -236,7 +263,7 @@ assert.throws(
 // =============================================================================
 
 assert.throws(() => share(42), { code: 'ERR_INVALID_ARG_TYPE' });
-assert.throws(() => share(from('a'), { budget: 'bad' }), { code: 'ERR_OUT_OF_RANGE' });
+assert.throws(() => share(from('a'), { budget: 'bad' }), { code: 'ERR_INVALID_ARG_TYPE' });
 assert.throws(() => share(from('a'), { budget: 0.5 }), { code: 'ERR_OUT_OF_RANGE' });
 assert.throws(() => share(from('a'), { budget: Number.MAX_SAFE_INTEGER + 1 }),
               { code: 'ERR_OUT_OF_RANGE' });
@@ -261,7 +288,7 @@ share(from('a'), { budget: Number.MAX_SAFE_INTEGER }).cancel();
 
 assert.throws(() => shareSync(42), { code: 'ERR_INVALID_ARG_TYPE' });
 assert.throws(() => shareSync(fromSync('a'), { budget: 'bad' }),
-              { code: 'ERR_OUT_OF_RANGE' });
+              { code: 'ERR_INVALID_ARG_TYPE' });
 assert.throws(() => shareSync(fromSync('a'), { budget: 0.5 }),
               { code: 'ERR_OUT_OF_RANGE' });
 assert.throws(() => shareSync(fromSync('a'), { budget: Number.MAX_SAFE_INTEGER + 1 }),
