@@ -1,0 +1,74 @@
+// Flags: --experimental-stream-iter
+'use strict';
+
+// throw(error) on the iterators of push(), pull(), Broadcast.push(),
+// Share.pull() and merge() stops them as return() does and rejects with
+// the error. Later next() calls report the end.
+
+const common = require('../common');
+const assert = require('assert');
+const { setImmediate } = require('timers/promises');
+const { broadcast, merge, pull, push, share } = require('stream/iter');
+
+const factories = {
+  'push': () => push().readable,
+  'push with transforms': () => push((c) => c).readable,
+  'pull': () => pull(push().readable, (c) => c),
+  'broadcast': () => broadcast().broadcast.push(),
+  'broadcast with transforms': () => broadcast().broadcast.push((c) => c),
+  'share': () => share(push().readable).pull(),
+  'share with transforms': () => share(push().readable).pull((c) => c),
+  'merge': () => merge(push().readable),
+};
+
+async function testThrow() {
+  for (const [name, create] of Object.entries(factories)) {
+    for (const withPending of [false, true]) {
+      const it = create()[Symbol.asyncIterator]();
+      let pending;
+      if (withPending) {
+        pending = it.next();
+        pending.catch(() => {});
+        await setImmediate();
+      }
+      const error = new Error('thrown');
+      await assert.rejects(it.throw(error), (e) => e === error, name);
+      if (pending !== undefined) {
+        // A pending next() is settled.
+        await pending.then(
+          (result) => assert.strictEqual(result.done, true, name),
+          (e) => assert.strictEqual(e, error, name));
+      }
+      assert.strictEqual((await it.next()).done, true, name);
+    }
+  }
+}
+
+// Consumers of a cancelled broadcast or share are not registered, and their
+// throw() rejects with the error too.
+async function testCancelled() {
+  const { broadcast: bc } = broadcast();
+  bc.cancel();
+  const sh = share(push().readable);
+  sh.cancel();
+  for (const consumer of [bc.push(), sh.pull()]) {
+    const error = new Error('thrown');
+    await assert.rejects(consumer[Symbol.asyncIterator]().throw(error),
+                         (e) => e === error);
+  }
+}
+
+// A push() writer sees the thrown error.
+async function testPushWriter() {
+  const { writer, readable } = push();
+  const error = new Error('thrown');
+  await assert.rejects(readable[Symbol.asyncIterator]().throw(error), error);
+  await assert.rejects(writer.write('a'), error);
+  assert.strictEqual(writer.signal.reason, error);
+}
+
+Promise.all([
+  testThrow(),
+  testCancelled(),
+  testPushWriter(),
+]).then(common.mustCall());

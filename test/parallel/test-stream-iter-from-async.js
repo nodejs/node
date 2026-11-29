@@ -401,9 +401,9 @@ async function testFromReturnCancelsPendingPromises() {
     const read = iterator.next();
     await setImmediate();
 
-    const rejected = assert.rejects(read, { name: 'AbortError' });
     const closed = iterator.return();
-    const [, result] = await Promise.all([rejected, closed]);
+    const [readResult, result] = await Promise.all([read, closed]);
+    assert.deepStrictEqual({ ...readResult }, { done: true, value: undefined });
     assert.strictEqual(result.done, true);
     deferred.resolve('late value');
   }
@@ -449,9 +449,9 @@ async function testFromReturnClosesPendingNestedIterator() {
   const read = iterator.next();
   await fixture.started;
 
-  const rejected = assert.rejects(read, { name: 'AbortError' });
   const closed = iterator.return();
-  await Promise.all([rejected, closed]);
+  const [readResult] = await Promise.all([read, closed]);
+  assert.deepStrictEqual({ ...readResult }, { done: true, value: undefined });
   assert.strictEqual(fixture.wasReturned(), true);
   fixture.resolve({ done: true });
 }
@@ -478,8 +478,8 @@ async function testFromCancellationHandlesCleanupRejection() {
   const read = iterator.next();
   await fixture.started;
 
-  const rejected = assert.rejects(read, { name: 'AbortError' });
-  await Promise.all([rejected, iterator.return()]);
+  const [readResult] = await Promise.all([read, iterator.return()]);
+  assert.deepStrictEqual({ ...readResult }, { done: true, value: undefined });
   await setImmediate();
   assert.strictEqual(fixture.wasReturned(), true);
   fixture.resolve({ done: true });
@@ -858,7 +858,9 @@ async function testFromSyncSourceReturnAndThrow() {
 
 async function testFromSyncSourceCallOrder() {
   // A next() made synchronously after another that finished synchronously
-  // runs at once, before a return() made after it.
+  // runs at once, before a return() made after it. It is still pending,
+  // normalizing 'a' asynchronously, when return() is called, and so return()
+  // settles it with the end at once and closes the source.
   let log = [];
   let iterator = from(createLoggedSyncSource(log, [
     [Uint8Array.of(1)], 'a', [Uint8Array.of(2)],
@@ -868,12 +870,13 @@ async function testFromSyncSourceCallOrder() {
     await settle(log, `result ${i}`, results[i]);
   }
   assert.deepStrictEqual(log, [
-    'iterator', 'next 0', 'next 1', 'result 0: 1', 'result 1: 1', 'return',
+    'iterator', 'next 0', 'next 1', 'return', 'result 0: 1', 'result 1: done',
     'result 2: done',
   ]);
 
-  // A call made while a value is normalized asynchronously is queued
-  // behind it, and so a return() made then cancels it.
+  // A next() made while a value is normalized asynchronously is queued
+  // behind it, and a return() made then does not wait: the pending calls
+  // report the end at once.
   log = [];
   iterator = from(createLoggedSyncSource(log, [
     [Uint8Array.of(1)], Promise.resolve(Uint8Array.of(2)), [Uint8Array.of(3)],
@@ -884,8 +887,8 @@ async function testFromSyncSourceCallOrder() {
     await settle(log, `result ${i}`, results[i]);
   }
   assert.deepStrictEqual(log, [
-    'iterator', 'next 0', 'next 1', 'result 0: 1', 'return',
-    'result 1: AbortError', 'result 2: done', 'result 3: done',
+    'iterator', 'next 0', 'next 1', 'return', 'result 0: 1',
+    'result 1: done', 'result 2: done', 'result 3: done',
   ]);
 
   // A next() made synchronously after another reads the source at once.
