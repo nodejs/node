@@ -148,6 +148,10 @@ Both forms receive an `options` parameter with the following property:
   can check `signal.aborted` or listen for the `'abort'` event to perform
   early cleanup.
 
+A stateless transform is called as a plain function, with `this` undefined.
+The `transform` method of a stateful transform is called as a method of its
+object.
+
 Each transform of a pipeline receives its own `options` object, the same one
 for every call of a stateless transform, so a transform can modify its
 `options` without affecting other transforms. The object does not inherit
