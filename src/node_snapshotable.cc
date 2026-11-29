@@ -789,7 +789,7 @@ void WriteByteVectorLiteral(std::ostream* ss,
     for (size_t i = 0; i < size; i++) {
       *ss << std::to_string(vec[i]) << (i == size - 1 ? '\n' : ',');
       if (i % 64 == 63) {
-        // Print a newline every 64 units and a offset to improve
+        // Print a newline every 64 units and an offset to improve
         // readability.
         *ss << "  // " << (i / 64) << "\n";
       }
@@ -1115,7 +1115,7 @@ ExitCode BuildSnapshotWithoutCodeCache(
     // Drain the loop and platform tasks before creating a snapshot. This is
     // necessary to ensure that the no roots are held by the the platform
     // tasks, which may reference objects associated with a context. For
-    // example, a WeakRef may schedule an per-isolate platform task as a GC
+    // example, a WeakRef may schedule a per-isolate platform task as a GC
     // root, and referencing an object in a context, causing an assertion in
     // the snapshot creator.
     ExitCode exit_code =
