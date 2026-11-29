@@ -543,7 +543,12 @@ Put the writer into a terminal error state. If the writer is already closed
 or errored, this is a no-op. Unlike `write()` and `end()`, `fail()` is
 unconditionally synchronous because failing a writer is a pure state
 transition with no async work to perform. The reason is stored and propagated
-without modification. If omitted, the reason is `undefined`.
+without modification. For the writers created by [`push()`][],
+[`broadcast()`][], [`duplex()`][], [`fromWritable()`][],
+[`filehandle.writer()`][], and a QUIC [`stream.writer`][], if `reason` is
+omitted or `undefined`, the reason is an `AbortError` {DOMException}: later
+writes, `end()`, consumers, and `writer.signal` all see that error. Other
+falsy reasons, such as `null`, are kept as given.
 
 #### `writer.signal`
 
@@ -565,9 +570,9 @@ have it. Their signal aborts:
   `for await` loop, or its iterator's `throw()` is called). The reason is the
   error that later writes reject with.
 * when `writer.fail()` is called, including by an aborted `signal` option of
-  `push()`, `broadcast()`, or `duplex()`. The reason is the `fail()` reason. If
-  `fail()` was called with no argument, the reason is an `AbortError`
-  {DOMException}, as for `abortController.abort()` with no argument.
+  `push()`, `broadcast()`, or `duplex()`. The reason is the `fail()` reason:
+  if `fail()` was called with no argument, the `AbortError` {DOMException}
+  that the writer was failed with.
 * for a `broadcast()` writer that is open or closing, when
   [`broadcast.cancel()`][] is called. The reason is the cancel reason, or an
   `ERR_INVALID_STATE` `TypeError` if none is given: the same value that the
@@ -2700,6 +2705,7 @@ console.log(textSync(stream)); // 'hello world'
 [`channel.abort()`]: #channelabortreason
 [`dump()`]: #drainsource-options
 [`duplex()`]: #duplexoptions
+[`filehandle.writer()`]: fs.md#filehandlewriteroptions
 [`from()`]: #frominput
 [`fromReadable()`]: #fromreadablereadable
 [`fromSync()`]: #fromsyncinput
@@ -2714,6 +2720,7 @@ console.log(textSync(stream)); // 'hello world'
 [`share()`]: #sharesource-options
 [`stream.Readable`]: stream.md#class-streamreadable
 [`stream.Writable`]: stream.md#class-streamwritable
+[`stream.writer`]: quic.md#streamwriter
 [`tap()`]: #tapcallback
 [`text()`]: #textsource-options
 [`toAsyncStreamable`]: #streamtoasyncstreamable

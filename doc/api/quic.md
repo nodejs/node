@@ -2511,6 +2511,8 @@ The Writer has the following methods:
 * `end([options])` — Async close. If a drain is already pending, waits for it
   before closing.
 * `fail(reason)` — Errors the stream (sends `RESET_STREAM` to peer).
+  Later writes and `end()` reject with `reason`, or with an `AbortError`
+  {DOMException} if `reason` is omitted or `undefined`.
   When `reason` is a [`QuicError`][], its [`error.errorCode`][] is used
   as the wire code on the resulting `RESET_STREAM` frame; otherwise
   the wire code falls back to the negotiated application protocol's
