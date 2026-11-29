@@ -52,7 +52,7 @@ trap cleanup INT TERM EXIT
 echo "Fetching libffi source archive..."
 curl -fsSLo "$WORKSPACE/$LIBFFI_TARBALL" "$NEW_VERSION_URL"
 log_and_verify_sha256sum "libffi" "$WORKSPACE/$LIBFFI_TARBALL"
-tar -C "$WORKSPACE" -xzf "$WORKSPACE/$LIBFFI_TARBALL"
+tar -C "$WORKSPACE" -xzf "$WORKSPACE/$LIBFFI_TARBALL" --exclude='*/testsuite/*' --exclude='*/doc/*'
 LIBFFI_STAGING=$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)
 
 echo "Copying existing Node.js-specific files"
