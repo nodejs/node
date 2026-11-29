@@ -1128,6 +1128,8 @@ added:
   * `fail(reason)` {Function} Puts the writer into a terminal error state.
     Synchronous. If the writer is already closed or errored, this is a
     no-op. If `autoClose` is true, closes the file handle synchronously.
+    Pending and later writes, and `end()`, reject with `reason`. If `reason`
+    is omitted or `undefined`, it is an `AbortError` {DOMException}.
 
 Return a [`node:stream/iter`][] writer backed by this file handle.
 
