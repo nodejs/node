@@ -74,7 +74,8 @@ async function testStopLastAndNoPromotion() {
   assert.strictEqual((await read).done, true);
   await assert.rejects(write, { name: 'TypeError' });
   assert.strictEqual(await drain, false);
-  assert.strictEqual(await end, 4);
+  // The pending write was not delivered: end() rejects as it does.
+  await assert.rejects(end, writer.signal.reason);
   assert.strictEqual((await holding.next()).done, true);
 }
 
