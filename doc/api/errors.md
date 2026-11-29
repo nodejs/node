@@ -3664,12 +3664,6 @@ the following reasons:
 
 The `cachedData` option passed to a module constructor is invalid.
 
-<a id="ERR_VM_MODULE_CANNOT_CREATE_CACHED_DATA"></a>
-
-### `ERR_VM_MODULE_CANNOT_CREATE_CACHED_DATA`
-
-Cached data cannot be created for modules which have already been evaluated.
-
 <a id="ERR_VM_MODULE_DIFFERENT_CONTEXT"></a>
 
 ### `ERR_VM_MODULE_DIFFERENT_CONTEXT`
@@ -4547,6 +4541,16 @@ removed: v10.0.0
 -->
 
 Used when a given value is out of the accepted range.
+
+<a id="ERR_VM_MODULE_CANNOT_CREATE_CACHED_DATA"></a>
+
+### `ERR_VM_MODULE_CANNOT_CREATE_CACHED_DATA`
+
+<!-- YAML
+removed: REPLACEME
+-->
+
+Cached data cannot be created for modules which have already been evaluated.
 
 <a id="ERR_VM_MODULE_LINKING_ERRORED"></a>
 
