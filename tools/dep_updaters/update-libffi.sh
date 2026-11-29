@@ -32,7 +32,7 @@ IFS=' ' read -r NEW_VERSION NEW_VERSION_URL LIBFFI_TARBALL <<EOF
 $NEW_VERSION_METADATA
 EOF
 
-CURRENT_VERSION=$(sed -n 's/.*AC_INIT(\[libffi\],\[\([^]]*\)\].*/\1/p' "$DEPS_DIR/libffi/configure.ac")
+CURRENT_VERSION=$(sed -n 's/^AC_INIT(\[libffi\], *\[\([^]]*\)\].*/\1/p' "$DEPS_DIR/libffi/configure.ac")
 
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "libffi" "$NEW_VERSION" "$CURRENT_VERSION"
