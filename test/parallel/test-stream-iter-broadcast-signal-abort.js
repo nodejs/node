@@ -76,9 +76,11 @@ async function testAbortAfterCancelHasNoEffect() {
   const { writer, broadcast: bc } = broadcast({ signal: ac.signal });
   bc.cancel();
   ac.abort(new Error('ignored'));
-  // The writer was closed by cancel().
+  // The writer was closed by cancel(): end() rejects with the reason it
+  // stopped, not the abort reason.
   assert.strictEqual(writer.canWrite, null);
-  assert.strictEqual(await writer.end(), 0);
+  await assert.rejects(writer.end(), writer.signal.reason);
+  assert.strictEqual(writer.signal.reason.code, 'ERR_INVALID_STATE');
   const result = await bc.push()[Symbol.asyncIterator]().next();
   assert.strictEqual(result.done, true);
   assert.strictEqual(result.value, undefined);
