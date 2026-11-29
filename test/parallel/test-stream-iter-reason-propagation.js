@@ -138,18 +138,22 @@ async function testExplicitUndefinedCancellation() {
   const broadcasted = broadcast();
   const broadcastNext = broadcasted.broadcast
     .push()[Symbol.asyncIterator]().next();
+  // An undefined reason is treated as no reason: consumers finish.
   broadcasted.broadcast.cancel(undefined);
-  await rejectsWith(broadcastNext, undefined);
+  assert.deepStrictEqual({ ...await broadcastNext },
+                         { done: true, value: undefined });
 
   const shared = share(from('data'));
   const shareIterator = shared.pull()[Symbol.asyncIterator]();
   shared.cancel(undefined);
-  await rejectsWith(shareIterator.next(), undefined);
+  assert.deepStrictEqual({ ...await shareIterator.next() },
+                         { done: true, value: undefined });
 
   const syncShared = shareSync(fromSync('data'));
   const syncIterator = syncShared.pull()[Symbol.iterator]();
   syncShared.cancel(undefined);
-  throwsWith(() => syncIterator.next(), undefined);
+  assert.deepStrictEqual({ ...syncIterator.next() },
+                         { done: true, value: undefined });
 }
 
 async function testPendingWriteAbortReasons() {
