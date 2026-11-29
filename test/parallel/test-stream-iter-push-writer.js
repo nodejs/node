@@ -3,7 +3,9 @@
 
 const common = require('../common');
 const assert = require('assert');
-const { dump, push, ondrain, text, array } = require('stream/iter');
+const {
+  array, drainableProtocol, dump, ondrain, push, text,
+} = require('stream/iter');
 const { setImmediate } = require('timers/promises');
 
 async function testOndrain() {
@@ -55,6 +57,20 @@ async function testOndrainNonDrainable() {
   assert.strictEqual(ondrain(null), null);
   assert.strictEqual(ondrain({}), null);
   assert.strictEqual(ondrain('string'), null);
+}
+
+async function testOndrainFunctionDrainable() {
+  // A function carrying the protocol method is a drainable too.
+  const result = Promise.resolve(true);
+  const drainable = () => {};
+  drainable[drainableProtocol] = common.mustCall(function() {
+    assert.strictEqual(this, drainable);
+    return result;
+  });
+  assert.strictEqual(ondrain(drainable), result);
+  assert.strictEqual(ondrain(() => {}), null);
+  assert.strictEqual(ondrain(undefined), null);
+  assert.strictEqual(ondrain(42), null);
 }
 
 async function testOndrainProtocolErrorPropagates() {
@@ -706,6 +722,7 @@ Promise.all([
   testWritevMixedTypes(),
   testWriteAfterEnd(),
   testWriteAfterFail(),
+  testOndrainFunctionDrainable(),
   testOndrainProtocolErrorPropagates(),
   testFail(),
   testEndAsyncReturnValue(),
