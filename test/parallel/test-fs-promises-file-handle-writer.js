@@ -1115,12 +1115,12 @@ async function testWriterWebIDLConversion() {
 
   await w.write(42, null);
   await w.writev(new Set([true, { toString: () => 'object' }]));
-  assert.throws(
-    () => w.write(Symbol('invalid')),
+  await assert.rejects(
+    w.write(Symbol('invalid')),
     { code: 'ERR_INVALID_ARG_TYPE' },
   );
-  assert.throws(
-    () => w.write('invalid options', 1),
+  await assert.rejects(
+    w.write('invalid options', 1),
     { code: 'ERR_INVALID_ARG_TYPE' },
   );
   assert.strictEqual(await w.end(null), 12);
