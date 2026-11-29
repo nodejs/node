@@ -1620,6 +1620,10 @@ Create a pull-model multi-consumer shared stream. Unlike `broadcast()`, the
 source is only read when a consumer pulls. Multiple consumers share a single
 buffer.
 
+If `source` implements `Symbol.for('Stream.shareProtocol')`, that method is
+called with `options`, before they are validated, and its result is returned;
+it must be an object.
+
 A consumer created with `share.pull()` starts reading at the oldest entry still
 in the buffer. Entries are released once every consumer has read them. When
 every consumer has detached, the buffered data is kept for consumers that
@@ -1743,7 +1747,9 @@ added:
     **Default:** `'strict'`.
 * Returns: {SyncShare}
 
-Synchronous version of [`share()`][].
+Synchronous version of [`share()`][]. If `source` implements
+`Symbol.for('Stream.shareSyncProtocol')`, that method is called with `options`
+and its result is returned; it must be an object.
 
 A synchronous consumer cannot wait for the slowest consumer to release budget,
 and the slowest consumer cannot advance while another consumer's read is
