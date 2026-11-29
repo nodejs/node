@@ -1664,6 +1664,16 @@ Create a push-model multi-consumer broadcast channel. A single writer pushes
 data to multiple consumers. Each consumer has an independent cursor into a
 shared buffer.
 
+After `writer.fail()`, each consumer, including one added later, still reads
+the data buffered for it, then rejects with the `fail()` reason.
+
+`writer.end()` with no consumers completes at once if no write is pending;
+consumers added later read the buffered data and then the end. If a write is
+pending, the writer is closing instead: `end()` fulfills once no write is
+pending and every consumer registered while the writer is closing, including
+ones added after `end()` was called, has read past the end or detached. Until
+a consumer is added, `end()` and the pending write stay pending.
+
 Aborting `signal` fails the writer and then cancels the broadcast, both with
 the abort reason: pending writes and a pending `writer.end()` reject with the
 reason, as do later writes (`writeSync()` and `writevSync()` return `false`),
@@ -1725,16 +1735,31 @@ Cancel the broadcast. If `reason` is provided and is not `undefined`, all
 consumers reject with that exact reason. If it is omitted or `undefined`,
 consumers complete normally.
 
-Cancelling also closes the paired writer: afterwards its `canWrite` is `null`
-and `write()` rejects with a `TypeError`. This lets a [`Broadcast.from()`][]
-pump stop pulling from its source. Writes still pending are not written: they
-reject with `reason`, or if none is given with an `ERR_INVALID_STATE`
-`TypeError`, the same object that [`writer.signal`][]'s `reason` is.
+Cancelling also closes the paired writer: afterwards its `canWrite` is `null`.
+This lets a [`Broadcast.from()`][] pump stop pulling from its source. Writes
+still pending are not written: they reject with `reason`, or if none is given
+with an `ERR_INVALID_STATE` `TypeError`, the same object that
+[`writer.signal`][]'s `reason` is. Later `write()`, `writev()`, and `end()`
+calls reject with that same value, and `endSync()` returns `-1`, so
+[`pipeTo()`][] and [`pipeToSync()`][] into the cancelled writer both report
+it.
 
 The buffered data is discarded. Consumers created with `broadcast.push()`
 after cancelling are not registered and read none of the buffered data: their
-first read rejects with `reason` if one was provided, and otherwise completes
-with `{ done: true }`.
+first read rejects with `reason` if one was provided, or with the error
+described below, and otherwise completes with `{ done: true }`.
+
+If `writer.end()` had been called and the data written has not all been
+delivered to every consumer, that data is discarded, and the promise that
+`end()` returned rejects with the value that the pending writes reject with.
+If all of it had been delivered, the promise fulfills with the number of
+bytes written.
+
+If the writer had already failed when `cancel()` is called without a reason
+(including by `broadcast[Symbol.dispose]()`), the error is kept: the consumers
+still read the data buffered for them, then reject with the `fail()` reason,
+and consumers created later reject with it too. Such consumers stay counted in
+`consumerCount` until they detach.
 
 #### `broadcast.consumerCount`
 
@@ -1917,6 +1942,15 @@ Cancel the share. If `reason` is provided and is not `undefined`, all consumers
 reject with that exact reason. If it is omitted or `undefined`, consumers
 complete normally.
 
+Consumers created with `share.pull()` after cancelling are not registered:
+their first read rejects with `reason` if one was provided, or with the error
+described below, and otherwise completes with `{ done: true }`.
+
+If the source had already failed when `cancel()` is called without a reason
+(including by `share[Symbol.dispose]()`), the error is kept: the consumers
+still read the data buffered for them, then reject with the source's error,
+and consumers created later reject with it too.
+
 #### `share.consumerCount`
 
 * {number}
@@ -1973,6 +2007,9 @@ and the slowest consumer cannot advance while another consumer's read is
 running. `'unbounded'` and `'drop-newest'` are therefore not supported and
 throw `ERR_INVALID_ARG_VALUE`.
 
+When the source throws, each consumer still reads the data buffered for it
+first, and then throws the source's error.
+
 ### Class: `SyncShare`
 
 #### Static method: `SyncShare.fromSync(input[, options])`
@@ -1994,6 +2031,15 @@ added:
 Cancel the share. If `reason` is provided and is not `undefined`, all consumers
 throw that exact reason. If it is omitted or `undefined`, consumers complete
 normally.
+
+Consumers created with `share.pull()` after cancelling are not registered:
+their first read throws `reason` if one was provided, or the error described
+below, and otherwise completes with `{ done: true }`.
+
+If the source had already failed when `cancel()` is called without a reason
+(including by `share[Symbol.dispose]()`), the error is kept: the consumers
+still read the data buffered for them, then throw the source's error, and
+consumers created later throw it too.
 
 #### `share.consumerCount`
 
