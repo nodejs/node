@@ -90,7 +90,8 @@ async function testPullReturn() {
   assert.deepStrictEqual(log, ['next', 'next', 'return']);
 }
 
-// The same, stopped with throw().
+// throw() while a pull is pending waits for it: the pull settles with the
+// source's batch, and the source is then closed.
 async function testPullThrow() {
   const { source, log, release } = pendingSource();
   const it = pull(from(source), (c) => c)[Symbol.asyncIterator]();
@@ -99,12 +100,12 @@ async function testPullThrow() {
   await tick();
   const error = new Error('thrown');
   const thrown = it.throw(error);
-  await assert.rejects(pending, error);
-  await assert.rejects(thrown, error);
-  assert.deepStrictEqual(log, ['next', 'next', 'return']);
+  await tick();
+  assert.deepStrictEqual(log, ['next', 'next']);
   release();
-  await tick();
-  await tick();
+  assert.deepStrictEqual({ ...await pending },
+                         { done: false, value: [new Uint8Array([2])] });
+  await assert.rejects(thrown, error);
   assert.deepStrictEqual(log, ['next', 'next', 'return']);
 }
 

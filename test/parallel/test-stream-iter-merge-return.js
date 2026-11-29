@@ -1,10 +1,12 @@
 // Flags: --experimental-stream-iter
 'use strict';
 
-// return() or throw() on a merge() iterator while a next() is pending
-// fulfills the pending next() with { done: true, value: undefined } at once,
-// and calls return() on the sources without waiting for it to settle, also
-// for a source suspended in an await.
+// return() on a merge() iterator while a next() is pending fulfills the
+// pending next() with { done: true, value: undefined } at once, and calls
+// return() on the sources without waiting for it to settle, also for a
+// source suspended in an await. throw() waits for the pending next(), so a
+// return() made while it waits does the same, and the throw() then rejects
+// with its argument.
 
 const common = require('../common');
 const assert = require('assert');
@@ -86,8 +88,18 @@ async function testThrowWithPendingNext() {
     await setImmediate();
     const error = new Error('thrown');
     const thrown = iterator.throw(error);
+    let settled = false;
+    for (const promise of [pending, thrown]) {
+      Promise.allSettled([promise]).then(common.mustCall(() => {
+        settled = true;
+      }));
+    }
+    await setImmediate();
+    assert.strictEqual(settled, false, name);
+    const returned = iterator.return();
     assert.deepStrictEqual({ ...await pending }, done, name);
     await assert.rejects(thrown, error, name);
+    assert.deepStrictEqual({ ...await returned }, done, name);
     assert.deepStrictEqual({ ...await iterator.next() }, done, name);
   }
 }
