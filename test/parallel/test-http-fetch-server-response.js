@@ -60,6 +60,9 @@ test('string body and content type', async () => {
 test('body types', async () => {
   assert.strictEqual(await text(new ServerResponse(new Uint8Array([104, 105]))), 'hi');
   assert.strictEqual(await text(new ServerResponse(new Uint8Array([104, 105]).buffer)), 'hi');
+  const shared = new SharedArrayBuffer(2);
+  new Uint8Array(shared).set([104, 105]);
+  assert.strictEqual(await text(new ServerResponse(shared)), 'hi');
   assert.strictEqual(await text(new ServerResponse(new Blob(['blob']))), 'blob');
   const params = new ServerResponse(new URLSearchParams({ a: 'b c' }));
   assert.strictEqual(params.headers.get('content-type'),

@@ -8,6 +8,7 @@ const assert = require('assert');
 const http = require('http');
 const http2 = require('http2');
 const net = require('net');
+const zlib = require('zlib');
 const { once } = require('events');
 const { test } = require('node:test');
 const { serve, ServerResponse } = http.fetchServer;
@@ -305,6 +306,51 @@ test('raw protocol: fragmentation, ping, and close', async () => {
                            { closeCode: 4002, reason: 'bye' });
     client.socket.destroy();
   } finally {
+    await server.close();
+  }
+});
+
+test('compressed binary messages are exact ArrayBuffers', async () => {
+  const received = Promise.withResolvers();
+  const { server, port } = await start(common.mustCall((ctx) => {
+    const ws = ctx.upgradeWebSocket({ compression: true });
+    ws.binaryType = 'arraybuffer';
+    const messages = [];
+    ws.onmessage = common.mustCall((event) => {
+      messages.push(event.data);
+      if (messages.length === 2) received.resolve(messages);
+    }, 2);
+  }));
+  let client;
+  try {
+    let head;
+    ({ head, client } = await rawUpgrade(port, '/', {
+      'Sec-WebSocket-Extensions': 'permessage-deflate',
+    }));
+    assert.match(head, /Sec-WebSocket-Extensions: permessage-deflate/i);
+    const deflater = zlib.createDeflateRaw();
+    const deflate = (data) => new Promise((resolve) => {
+      const chunks = [];
+      const onData = (chunk) => chunks.push(chunk);
+      deflater.on('data', onData);
+      deflater.write(data);
+      deflater.flush(zlib.constants.Z_SYNC_FLUSH, () => {
+        deflater.removeListener('data', onData);
+        const out = Buffer.concat(chunks);
+        resolve(out.subarray(0, out.length - 4));
+      });
+    });
+    // The second message shares the inflater with the first.
+    client.send(frame(0x2, await deflate('first message'), { rsv1: true }));
+    client.send(frame(0x2, await deflate('hello'), { rsv1: true }));
+    const [first, second] = await received.promise;
+    assert.ok(first instanceof ArrayBuffer);
+    assert.strictEqual(Buffer.from(first).toString(), 'first message');
+    assert.ok(second instanceof ArrayBuffer);
+    assert.strictEqual(second.byteLength, 5);
+    assert.strictEqual(Buffer.from(second).toString(), 'hello');
+  } finally {
+    client?.socket.destroy();
     await server.close();
   }
 });
