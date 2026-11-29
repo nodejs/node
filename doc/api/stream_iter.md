@@ -789,6 +789,15 @@ first as a fast path, and fall back to the async versions only when the sync
 methods indicate they cannot complete (e.g., backpressure or waiting for the
 next tick). `fail()` is always called synchronously.
 
+When the pipe fails, `writer.fail()` is called with the error (unless
+`preventFail` is `true`) only if the writer is still open. A writer whose
+`canWrite` is `null` because it is closing (for example, because another
+producer called `writer.end()`), closed, or errored is left as it is, so that
+a closing writer can still deliver its data. The returned promise rejects with
+the error either way. A writer that was open when `pipeTo()` called its
+`endSync()` or `end()` is closing because of the pipe, so an error after that,
+for example `signal` aborting while `end()` is pending, still fails it.
+
 ```mjs
 import { from, pipeTo } from 'node:stream/iter';
 import { compressGzip } from 'node:zlib/iter';
@@ -856,6 +865,25 @@ by then, so by default the writer is not failed: it can still be closed, for
 example with `await writer.end()`. If the writer cannot be closed any other
 way (for example, it has no `end()` method), or the caller will not close it,
 set `failOnIncompleteClose` to fail it with the thrown error instead.
+
+If `writeSync()` or `writevSync()` returns `false`, `pipeToSync()` throws an
+`ERR_OUT_OF_RANGE` `RangeError`, since the writer's byte budget is exhausted.
+When a write is refused, or `endSync()` returns `-1`, because the writer has
+stopped (for example, it was failed, or its consumer stopped reading),
+`pipeToSync()` instead throws the reason the writer stopped: if
+[`writer.signal`][] is an aborted {AbortSignal}, its `reason` is thrown in place
+of the `RangeError` or `TypeError`. `writer.signal` is read only in these cases,
+so a writer that creates it lazily does not create it for a pipe that succeeds.
+
+If a write is refused by a writer that has not stopped but whose `canWrite` is
+`null` because it is closed or closing, `pipeToSync()` throws an
+`ERR_INVALID_STATE` `TypeError` saying that the writer is closed, instead of
+the `RangeError`. `canWrite` is read only once a write was refused.
+
+As for [`pipeTo()`][], only a writer that is still open is failed when the
+pipe fails: a writer that is closing, closed, or errored is left as it is, and
+`pipeToSync()` throws the error. `failOnIncompleteClose` is an explicit
+request, so it still fails a writer that `endSync()` left closing.
 
 ### `pull(source[, ...transforms][, options])`
 
@@ -2602,3 +2630,4 @@ console.log(textSync(stream)); // 'hello world'
 [`toReadable()`]: #toreadablesource-options
 [`toReadableSync()`]: #toreadablesyncsource-options
 [`toWritable()`]: #towritablewriter
+[`writer.signal`]: #writersignal
