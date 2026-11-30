@@ -1,4 +1,4 @@
-// Flags: --experimental-stream-iter
+// Flags: --experimental-stream-iter --expose-internals
 'use strict';
 
 // Tests for pipeTo with live (non-pre-aborted) AbortSignal,
@@ -7,7 +7,7 @@
 const common = require('../common');
 const assert = require('assert');
 const { setTimeout } = require('timers/promises');
-const { getEventListeners } = require('events');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 const { bytes, pipeTo, pull, from } = require('stream/iter');
 
 async function testPipeToPreAbortedSignalFailsWriter() {
@@ -283,7 +283,7 @@ async function testSignalListenersRemoved() {
     yield 'a';
     throw new Error('source failed');
   })(), { signal: ac.signal }), /source failed/);
-  assert.strictEqual(getEventListeners(ac.signal, 'abort').length, 0);
+  assert.strictEqual(getAbortAlgorithmCount(ac.signal), 0);
 
   const aborting = new AbortController();
   await assert.rejects(bytes((async function*() {
@@ -291,7 +291,7 @@ async function testSignalListenersRemoved() {
     aborting.abort();
     yield 'b';
   })(), { signal: aborting.signal }), { name: 'AbortError' });
-  assert.strictEqual(getEventListeners(aborting.signal, 'abort').length, 0);
+  assert.strictEqual(getAbortAlgorithmCount(aborting.signal), 0);
 }
 
 Promise.all([

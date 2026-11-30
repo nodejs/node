@@ -1,7 +1,8 @@
+// Flags: --expose-internals
 'use strict';
 const common = require('../common');
 const assert = require('assert');
-const { getEventListeners } = require('events');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 const net = require('net');
 
 {
@@ -45,7 +46,7 @@ const net = require('net');
   const server = net.createServer();
   server.once('error', common.mustCall((err) => {
     assert.strictEqual(err, lookupError);
-    assert.strictEqual(getEventListeners(signal, 'abort').length, 0);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 0);
   }));
   server.listen({ port: 0, host: 'example.test', signal });
 }
@@ -59,8 +60,7 @@ const net = require('net');
     const controller = new AbortController();
     server.once('error', common.mustCall((err) => {
       assert.strictEqual(err.code, 'EADDRINUSE');
-      assert.strictEqual(
-        getEventListeners(controller.signal, 'abort').length, 0);
+      assert.strictEqual(getAbortAlgorithmCount(controller.signal), 0);
       blocker.close();
 
       server.listen(0, common.mustCall(() => {
@@ -105,8 +105,7 @@ const net = require('net');
     { code: 'ERR_SOCKET_BAD_PORT' });
 
   server.listen(0, common.mustCall(() => {
-    assert.strictEqual(
-      getEventListeners(controller.signal, 'abort').length, 0);
+    assert.strictEqual(getAbortAlgorithmCount(controller.signal), 0);
     controller.abort();
     assert.strictEqual(server.listening, true);
     server.close();
@@ -146,7 +145,7 @@ const net = require('net');
   assert.throws(
     () => server.listen({ port: -1, signal: controller.signal }),
     { code: 'ERR_SOCKET_BAD_PORT' });
-  assert.strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
+  assert.strictEqual(getAbortAlgorithmCount(controller.signal), 0);
   controller.abort();
 
   assert.throws(

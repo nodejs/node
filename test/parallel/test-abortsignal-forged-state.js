@@ -73,6 +73,40 @@ function forge(signal) {
     });
   }
 
+  // Internal code uses neither the public AbortController API, nor the
+  // public throwIfAborted() method, of the controllers and signals it uses.
+  {
+    const { pipeline } = require('stream/promises');
+    const { Readable, Writable } = require('stream');
+    const desc = {
+      signal: Object.getOwnPropertyDescriptor(AbortController.prototype, 'signal'),
+      abort: Object.getOwnPropertyDescriptor(AbortController.prototype, 'abort'),
+      throwIfAborted: Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'throwIfAborted'),
+    };
+    Object.defineProperties(AbortController.prototype, {
+      signal: { get: common.mustNotCall('signal getter') },
+      abort: { value: common.mustNotCall('abort()') },
+    });
+    Object.defineProperty(AbortSignal.prototype, 'throwIfAborted', {
+      value: common.mustNotCall('throwIfAborted()'),
+    });
+    try {
+      await pipeline(Readable.from([1, 2, 3]),
+                     new Writable({ objectMode: true, write(c, e, cb) { cb(); } }));
+      const reason = new Error('real reason');
+      await assert.rejects(
+        navigator.locks.request('forged', { signal: AbortSignal.abort(reason) },
+                                common.mustNotCall()),
+        reason);
+    } finally {
+      Object.defineProperties(AbortController.prototype, {
+        signal: desc.signal,
+        abort: desc.abort,
+      });
+      Object.defineProperty(AbortSignal.prototype, 'throwIfAborted', desc.throwIfAborted);
+    }
+  }
+
   // The state of an AbortSignal is not reachable through a Proxy.
   {
     const proxy = new Proxy(AbortSignal.abort(), {});
