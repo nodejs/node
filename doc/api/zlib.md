@@ -2613,22 +2613,25 @@ factory is named after. The available factories are `createDeflateSync`,
 `createBrotliCompressSync`, `createBrotliDecompressSync`,
 `createZstdCompressSync`, and `createZstdDecompressSync`.
 
-### `codec.process(input, output[, options])`
+### `codec.process(input[, output][, options])`
 
 <!-- YAML
 added: v28.0.0
 -->
 
 * `input` {Buffer|TypedArray|DataView|ArrayBuffer|string} The data to process.
-* `output` {Buffer|TypedArray|DataView|ArrayBuffer} A buffer to write into.
+* `output` {Buffer|TypedArray|DataView|ArrayBuffer} A buffer to write into. If
+  omitted, the codec allocates its own (pooled) output buffer and returns the
+  produced bytes in the `buffer` property of the result.
 * `options` {Object}
   * `flush` {integer} The flush flag. Defaults to the algorithm default
     (`Z_NO_FLUSH`, `BROTLI_OPERATION_PROCESS`, or `ZSTD_e_continue`).
   * `offset` {integer} The byte offset into `output` at which to start writing.
     Default: `0`. This lets a caller append output into a shared, pooled buffer
-    across calls instead of handing in a fresh buffer each time.
+    across calls instead of handing in a fresh buffer each time. Only used when
+    `output` is provided.
 * Returns: {Object} An object with `bytesRead`, `bytesWritten`, and `finished`
-  properties.
+  properties, plus a `buffer` property when `output` is omitted.
 
 Processes `input`, writing as much output as fits in `output` (starting at
 `options.offset`). The returned `bytesRead` is how many input bytes were
@@ -2638,17 +2641,24 @@ and the caller should call `process()` again with the remaining input and a
 fresh output buffer (or a new `offset`). `finished` is `true` once the end of
 the compressed stream (or frame) has been reached.
 
-### `codec.end(output)`
+When `output` is omitted, the codec writes into internally allocated pooled
+buffers and returns the bytes produced by this call in `buffer`. In that case
+`buffer.length` equals `bytesWritten`.
+
+### `codec.end([output][, options])`
 
 <!-- YAML
 added: v28.0.0
 -->
 
-* `output` {Buffer|TypedArray|DataView|ArrayBuffer} A buffer to write into.
+* `output` {Buffer|TypedArray|DataView|ArrayBuffer} A buffer to write into. If
+  omitted, the codec allocates its own (pooled) output buffer and returns the
+  produced bytes in the `buffer` property of the result.
 * `options` {Object}
   * `offset` {integer} The byte offset into `output` at which to start writing.
-    Default: `0`.
-* Returns: {Object} An object with `bytesWritten` and `finished` properties.
+    Default: `0`. Only used when `output` is provided.
+* Returns: {Object} An object with `bytesWritten` and `finished` properties,
+  plus a `buffer` property when `output` is omitted.
 
 Performs the final flush (the finish flush) with no new input, writing any
 remaining output into `output`. After `end()` returns with `finished` set to
@@ -3738,7 +3748,7 @@ Create a Zstandard decompression transform.
 [`zlib.ZstdCompressSync`]: #synchronous-incremental-codecs
 [`zlib.ZstdDecompressSync`]: #synchronous-incremental-codecs
 [`codec.process()`]: #codecprocessinput-output-options
-[`codec.end()`]: #codecendoutput
+[`codec.end()`]: #codecendoutput-options
 [`codec.reset()`]: #codecreset
 [`codec.close()`]: #codecclose
 [`zlib.createZipArchive()`]: #zlibcreateziparchiveentries-options

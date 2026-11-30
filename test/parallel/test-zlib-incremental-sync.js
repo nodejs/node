@@ -81,6 +81,73 @@ for (const [name, Compress, Decompress] of [
                      `round trip failed for ${name}`);
 }
 
+// Same round trip, but without caller-provided output buffers: the codec
+// allocates its own (pooled) output and returns it in the `buffer` property.
+// The second argument is the options object when no output buffer is given.
+function driveAlloc(Compress, input) {
+  const codec = new Compress();
+  const output = [];
+  let inBuf = input;
+  let finished = false;
+
+  while (!finished) {
+    const { bytesRead, bytesWritten, buffer, finished: done } = codec.process(
+      inBuf, { flush: zlib.constants.Z_NO_FLUSH });
+    assert.strictEqual(buffer.length, bytesWritten);
+    if (bytesWritten > 0)
+      output.push(buffer);
+    inBuf = inBuf.subarray(bytesRead);
+    finished = done;
+
+    if (inBuf.length === 0 && !finished) {
+      while (true) {
+        const { bytesWritten: w, buffer: tail, finished: done2 } = codec.end();
+        assert.strictEqual(tail.length, w);
+        if (w > 0)
+          output.push(tail);
+        if (done2)
+          break;
+      }
+      finished = true;
+    }
+  }
+
+  return Buffer.concat(output);
+}
+
+for (const [name, Compress, Decompress] of [
+  ['deflate', zlib.DeflateSync, zlib.InflateSync],
+  ['gzip', zlib.GzipSync, zlib.GunzipSync],
+  ['deflateRaw', zlib.DeflateRawSync, zlib.InflateRawSync],
+  ['unzip', zlib.DeflateSync, zlib.UnzipSync],
+  ['brotli', zlib.BrotliCompressSync, zlib.BrotliDecompressSync],
+  ['zstd', zlib.ZstdCompressSync, zlib.ZstdDecompressSync],
+]) {
+  const compressed = driveAlloc(Compress, input);
+  const decompressed = driveAlloc(Decompress, compressed);
+  assert.strictEqual(decompressed.toString(), inputString,
+                     `alloc round trip failed for ${name}`);
+}
+
+// Calling process(input) with no second argument at all also allocates output.
+{
+  const codec = new zlib.DeflateSync();
+  const r = codec.process(input);
+  assert.strictEqual(r.buffer.length, r.bytesWritten);
+  const e = codec.end();
+  assert.strictEqual(e.buffer.length, e.bytesWritten);
+  const back = zlib.inflateSync(Buffer.concat([r.buffer, e.buffer]));
+  assert.strictEqual(back.toString(), inputString);
+}
+
+// Passing a non-buffer second argument that is not an object is rejected.
+{
+  const codec = new zlib.DeflateSync();
+  assert.throws(() => codec.process(input, 42), {
+    code: 'ERR_INVALID_ARG_TYPE',
+  });
+}
+
 // The factory functions and the classes are exported.
 for (const [name, Ctor] of [
   ['createDeflateSync', zlib.DeflateSync],
