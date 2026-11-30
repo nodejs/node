@@ -57,7 +57,7 @@ writeFileSync(testfile5, '');
   stream = blob.stream();
 
   const read = async () => {
-    // eslint-disable-next-line no-unused-vars, no-empty
+    // eslint-disable-next-line no-empty
     for await (const _ of stream) {}
   };
 
@@ -98,7 +98,6 @@ writeFileSync(testfile5, '');
   const blob = await openAsBlob(testfile3);
   const stream = blob.stream();
   const read = async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream) {
       writeFileSync(testfile3, data + 'abc');
     }

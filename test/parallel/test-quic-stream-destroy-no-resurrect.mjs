@@ -66,7 +66,6 @@ for (let i = 0; i < kStreams; i++) {
 
   // Read a little, then abandon the rest and destroy. Breaking out of the
   // loop leaves the server mid-send, so frames keep arriving after destroy.
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of stream) break;
 
   stream.destroy();

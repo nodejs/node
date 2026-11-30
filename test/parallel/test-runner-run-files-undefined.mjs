@@ -17,7 +17,6 @@ async function runTests(run, reporters) {
       throw new Error('Received test:pass with ' + reporterName);
     });
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   }
 }

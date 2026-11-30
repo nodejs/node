@@ -9,7 +9,6 @@ const { watch } = await import('node:fs/promises');
 await assert.rejects(
   async () => {
     const watcher = watch('.', { ignore: 123 });
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of watcher) {
       // Will throw before yielding
     }
@@ -23,7 +22,6 @@ await assert.rejects(
 await assert.rejects(
   async () => {
     const watcher = watch('.', { ignore: '' });
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of watcher) {
       // Will throw before yielding
     }

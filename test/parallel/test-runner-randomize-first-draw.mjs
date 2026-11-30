@@ -29,7 +29,6 @@ test('randomizes the first subtest draw deterministically', async () => {
       }
     });
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
 
     assert.deepStrictEqual(actual, expected, `seed ${seed}`);

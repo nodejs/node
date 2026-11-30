@@ -42,7 +42,6 @@ test('test:log is emitted immediately with the expected payload', async () => {
     events.push(`pass:${data.name}`);
   });
 
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of stream);
 
   assert.strictEqual(logs.length, 3);
