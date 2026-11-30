@@ -15,7 +15,7 @@ const options = {
   cert: fixtures.readKey('agent1-cert.pem'),
 };
 
-// Connections that are still active when the timeout expires are closed.
+// Active connections are closed when the timeout expires.
 const server = createServer(options, common.mustCall((req, res) => {
   // Never send a response.
   res.on('close', common.mustCall());
