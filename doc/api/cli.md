@@ -3094,8 +3094,7 @@ dumps core (such as `SIGSEGV` or `SIGABRT`), `node --run` instead exits with
 code 128 plus the signal number.
 
 On POSIX, `node --run` forwards `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT`
-to the script and waits for it to exit. In a terminal,
-<kbd>Ctrl</kbd>+<kbd>C</kbd> already reaches the script, so `node --run` does
+to the script and waits for it to exit. In a terminal, <kbd>Ctrl</kbd>+<kbd>C</kbd> already reaches the script, so `node --run` does
 not forward it a second time.
 
 The script runs in a shell, which forwarded signals reach. For a compound
