@@ -18,6 +18,7 @@ namespace internal {
 class JavaScriptFrame;
 class CommonFrame;
 class WasmFrame;
+class DebugInfo;
 
 class V8_EXPORT_PRIVATE FrameInspector {
  public:
@@ -39,12 +40,13 @@ class V8_EXPORT_PRIVATE FrameInspector {
   DirectHandle<String> GetFunctionName();
 
 #if V8_ENABLE_WEBASSEMBLY
-  bool IsWasm();
+  bool IsWasm() const;
+  bool IsWasmInlined() const { return is_wasm_inlined_; }
 #if V8_ENABLE_DRUMBRAKE
-  bool IsWasmInterpreter();
+  bool IsWasmInterpreter() const;
 #endif  // V8_ENABLE_DRUMBRAKE
 #endif  // V8_ENABLE_WEBASSEMBLY
-  bool IsJavaScript();
+  bool IsJavaScript() const;
 
   JavaScriptFrame* javascript_frame();
 
@@ -64,6 +66,9 @@ class V8_EXPORT_PRIVATE FrameInspector {
   int source_position_ = -1;
   bool is_optimized_ = false;
   bool is_constructor_ = false;
+#if V8_ENABLE_WEBASSEMBLY
+  bool is_wasm_inlined_ = false;
+#endif  // V8_ENABLE_WEBASSEMBLY
 };
 
 class RedirectActiveFunctions : public ThreadVisitor {
@@ -73,13 +78,13 @@ class RedirectActiveFunctions : public ThreadVisitor {
     kUseDebugBytecode,
   };
 
-  RedirectActiveFunctions(Isolate* isolate, Tagged<SharedFunctionInfo> shared,
+  RedirectActiveFunctions(Isolate* isolate, Tagged<DebugInfo> debug_info,
                           Mode mode);
 
   void VisitThread(Isolate* isolate, ThreadLocalTop* top) override;
 
  private:
-  Tagged<SharedFunctionInfo> shared_;
+  Tagged<DebugInfo> debug_info_;
   Mode mode_;
   DISALLOW_GARBAGE_COLLECTION(no_gc_)
 };

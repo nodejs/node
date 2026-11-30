@@ -33,14 +33,37 @@ When proposing a fix, ensure the code adheres to V8 standards:
 - **Fail Fast Over Defensive Workarounds**: Never introduce defensive
   programming patterns to paper over unexpected compiler states or invariant
   violations (e.g., silent early returns, fallback dummy values, defensive
-  clamping, or non-exhaustive switch `default: break;`). If an invariant is
-  expected to hold, assert it via `DCHECK` or `CHECK` so that violations are
-  caught immediately by debug builds and fuzzers rather than masked.
+  clamping, or non-exhaustive switch `default: break;`). Assert expected
+  invariants: default to `DCHECK` (also for trusted inputs, accesses confined to
+  the sandbox, and invariants release-checked downstream); reserve `SBXCHECK`
+  (`src/sandbox/check.h`) for out-of-sandbox memory-safety invariants on
+  untrusted in-sandbox data (rarely as defense in depth); use `CHECK` for other
+  invariants that must hold in release builds. Apply the same criteria when
+  choosing casts (`src/objects/casting.h`).
 - **Encapsulation**: Encapsulate data-structure mutations as methods on the
   owning class rather than duplicating low-level steps across callers.
-- **Mandatory Reproducer Rule**: Unless explicitly specified otherwise by the
-  user, **every single bug fix in V8 MUST be uploaded with a working reproducer
-  (regression test)**. Uploading just the fix alone is NEVER acceptable.
+- **Mandatory Reproducer Rule**: Unless waived by the user, every bug fix
+  (crash, correctness, or security) MUST include a regression test where every
+  test case exercises the modified path and fails without the fix (for Maglev
+  `%OptimizeFunctionOnNextCall` tests, omit
+  `--optimize-on-next-call-optimizes-to-maglev` from `// Flags:` and verify
+  failure under `--variants=stress_maglev`). Also add concise tests (preferring
+  `mjsunit`, including `%` runtime functions) for new features, cleanly testable
+  behavior/optimization effects, or touched/added paths that lack existing
+  coverage and can be tested. Do NOT add new tests (or bloated C++ `unittests` /
+  brittle change-detector checks) for refactorings or optimizations without such
+  testable effects when existing tests already cover the affected paths.
+- **Documentation and Comments Explain Why**: In code you add or change, add a
+  brief rationale comment for local decisions (tuned constants, fast-path vs.
+  slow-path splits, non-obvious caps and invariants), linking
+  `See docs/<path>.md` (file path only) when deeper rationale lives there. When
+  a CL changes a design decision, trade-off, or cross-component invariant
+  covered by an existing `docs/` file, or contradicts one (search with
+  `git --no-pager grep` or run `doc-invalidation-checker`), update that file in
+  the same CL with the smallest diff describing the new design per "Writing
+  Guidelines" in `docs/README.md`. Most refactorings and bug fixes need no
+  `docs/` change. Keep `docs/security/triaging.md` unchanged unless explicitly
+  requested.
 
 ## Technical Guardrails & Guidelines
 
@@ -55,10 +78,12 @@ When proposing a fix, ensure the code adheres to V8 standards:
   `namespace {}` in the `.cc` file rather than as private class methods.
 - **Pre-Upload Diff Self-Review**: Inspect `git diff` before uploading to ensure
   minimal diff noise, tight local variable scopes (declaring variables at first
-  use), and clean regression tests.
-- **Cleanup Constraint**: Keep diffs small by changing only the code intended
-  for the task. Propose cleanups to nearby code as a separate patch to keep the
-  current change focused.
+  use), clean regression tests, brief "why" comments on local trade-offs, and
+  focused `docs/` updates when a design decision, invariant, or documented claim
+  changed.
+- **Cleanup Constraint**: Keep diffs small by changing only the code and `docs/`
+  documentation intended for the task. Propose cleanups to nearby unrelated code
+  as a separate patch to keep the current change focused.
 - **Supported Architectures**: For most changes and bug fixes, it is fine to
   omit not officially supported architectures and only implement or fix the main
   four: `ia32`, `x64`, `arm`, and `arm64`. Architectures without official Google
@@ -76,6 +101,13 @@ When proposing a fix, ensure the code adheres to V8 standards:
 - **Match test configuration to build:** Ensure you are running tests against
   the correct build type (e.g., run mjsunit from out/x64.debug if you built
   x64.debug).
+- **Relocating or copying `d8` binaries (`icudtl.dat` and
+  `snapshot_blob.bin`):** `d8` resolves `icudtl.dat` and `snapshot_blob.bin`
+  relative to the executable directory. When comparing baseline vs. modified
+  `d8` across commits, either use a separate build directory (e.g.,
+  `out/x64.release-baseline`) or, if copying `out/<config>/d8` to a scratch
+  directory, also copy (do not symlink) `icudtl.dat` and `snapshot_blob.bin`
+  alongside the copied binary.
 - **Check surrounding code for conventions:** Before adding new code, always
   study the existing patterns, naming conventions, and architectural choices in
   the file and directory you are working in.
@@ -86,3 +118,33 @@ When proposing a fix, ensure the code adheres to V8 standards:
   instead.
 - **Be careful with forward declarations:** Many types are forward declared; if
   you want to use them, you'll need to find the definition.
+
+## Inspector & Debugger Invariants
+
+- **Side-effect check mode is non-reentrant and per-call:**
+  `Debug::StartSideEffectCheckMode()` asserts
+  `DCHECK_EQ(isolate_->debug_execution_mode(), DebugInfo::kBreakpoints)` and is
+  not re-entrant. `DebugEvaluate::Global`, `DebugEvaluate::Evaluate`, and
+  `v8::debug::CallFunctionOn` enable it only around the single user-code
+  `Execution::Call`. Inspector post-processing that touches JS objects (such as
+  `InjectedScript::wrapEvaluateResult`, `createExceptionDetails`, or
+  `.repl_result` lookup) must run inside an explicit
+  `v8::debug::SideEffectCheckScope` when `throwOnSideEffect` is enabled; never
+  nest `StartSideEffectCheckMode()` or `SideEffectCheckScope` inside an already
+  active side-effect check mode.
+- **Execution termination vs. `v8::TryCatch` and `PrepareForExecutionScope`:**
+  `v8::TryCatch::HasCaught()` returns `true` even on execution termination
+  (while `TryCatch::Exception()` returns `v8::Null()`), and
+  `PrepareForExecutionScope` calls `i_isolate->clear_internal_exception()` on
+  entry. Always check `tryCatch.HasTerminated() || !tryCatch.CanContinue()`
+  before `tryCatch.HasCaught()`, and stop making V8 API calls once
+  `isolate->IsExecutionTerminating()` is true unless explicitly propagating or
+  recovering termination.
+- **Avoid `toStringView("literal")` dangling pointers:**
+  `v8_inspector::toStringView` (`src/inspector/string-util.h`) only provides
+  overloads for `const String16&` and `const char* str[N]` (array of pointers,
+  not a string literal reference). Passing a string literal decays to
+  `const char*`, constructs a temporary `String16`, and returns a `StringView`
+  pointing to freed memory. Use
+  `StringView(reinterpret_cast<const uint8_t*>(lit), sizeof(lit) - 1)` or bind a
+  local `String16` variable that outlives the `StringView` consumer.

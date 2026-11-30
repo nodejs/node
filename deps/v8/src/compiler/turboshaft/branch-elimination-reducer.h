@@ -372,6 +372,57 @@ class BranchEliminationReducer : public Next {
       goto no_change;
     }
 
+    // Cloning an M-predecessor merge block duplicates its operations M times,
+    // performs O(M^2) steps in GetPredecessorIndex, and (when redirecting
+    // incoming edges into a downstream merge with K Phis) turns M + K edges
+    // into M * K Phi inputs, inflating zone memory and slowing down downstream
+    // passes (register allocation, instruction selection, and DCE):
+    //
+    //   Before folding M_1..M_3:
+    //
+    //                          B_top
+    //             /              |              \
+    //            v               v               v
+    //           S_1             S_2             S_3
+    //         /  |  \         /  |  \         /  |  \
+    //        v   v   v       v   v   v       v   v   v
+    //       E1  E2  E3      E4  E5  E6      E7  E8  E9
+    //        \   |   /       \   |   /       \   |   /
+    //         v  v  v         v  v  v         v  v  v
+    //           M_1             M_2             M_3
+    //             \              |              /
+    //              \             |             /
+    //               v            v            v
+    //                         B_outer
+    //                [ p_1 = Phi(v1, v2, v3) ]
+    //                [ ...                   ]
+    //                [ p_K = Phi(u1, u2, u3) ]
+    //
+    //   After folding M_1..M_3 into split-edge blocks E1..E9:
+    //
+    //                          B_top
+    //             /              |              \
+    //            v               v               v
+    //           S_1             S_2             S_3
+    //         /  |  \         /  |  \         /  |  \
+    //        v   v   v       v   v   v       v   v   v
+    //       E1  E2  E3      E4  E5  E6      E7  E8  E9
+    //        \   \   \       \   |   /       /   /   /
+    //         \   \   \_______\  |  /_______/   /   /
+    //          \   \___________\ | /___________/   /
+    //           \_______________\|/_______________/
+    //                          v v v
+    //                         B_outer
+    //       [ p_1 = Phi(v1,v1,v1, v2,v2,v2, v3,v3,v3) ]
+    //       [ ...       \___M__/  \___M__/  \___M__/  ]
+    //       [ p_K = Phi(u1,u1,u1, u2,u2,u2, u3,u3,u3) ]
+    //
+    // Only clone small merge blocks and bound the fan-in of downstream merges
+    // in both the input and output graphs.
+    if (destination_origin->PredecessorCount() > kMaxPredecessorsForCloning) {
+      goto no_change;
+    }
+
     if (!__ CanCreateNVariables(destination_origin->OpCountUpperBound())) {
       goto no_change;
     }
@@ -390,6 +441,10 @@ class BranchEliminationReducer : public Next {
     }
 
     if (const BranchOp* branch = last_op.template TryCast<BranchOp>()) {
+      if (DestinationHasTooManyPredecessors(branch->if_true) ||
+          DestinationHasTooManyPredecessors(branch->if_false)) {
+        goto no_change;
+      }
       V<Word32> condition =
           __ template MapToNewGraph<true>(branch->condition());
       if (condition.valid()) {
@@ -415,7 +470,8 @@ class BranchEliminationReducer : public Next {
           if (__ input_graph().Get(branch->condition()).template Is<PhiOp>()) {
             __ CloneBlockAndGoto(destination_origin);
             return {};
-          } else if (CanBeConstantFolded(branch->condition(),
+          } else if (!IsUnlikelyBranchTarget(__ current_block()) &&
+                     CanBeConstantFolded(branch->condition(),
                                          destination_origin)) {
             // If the {cond} only uses constant Phis that come from the current
             // block, it's probably worth it to clone the block in order to
@@ -454,6 +510,21 @@ class BranchEliminationReducer : public Next {
       // The destination block in the old graph ends with a Return
       // and the old destination is a merge block, so we can directly
       // inline the destination block in place of the Goto.
+      Asm().CloneAndInlineBlock(destination_origin);
+      return {};
+    } else if (const GotoOp* goto_op = last_op.template TryCast<GotoOp>()) {
+      if (DestinationHasTooManyPredecessors(goto_op->destination)) {
+        goto no_change;
+      }
+      if (!goto_op->destination->IsMerge() ||
+          goto_op->destination->PredecessorCount() <= 1 ||
+          !ContainsOnlyPhisAndGoto(destination_origin)) {
+        goto no_change;
+      }
+      // The destination block in the old graph is a merge block that only
+      // merges Phis (or forwards to another merge block) and immediately
+      // jumps to another merge block, so we can inline it into the current
+      // block and jump directly to the outer merge block.
       Asm().CloneAndInlineBlock(destination_origin);
       return {};
     }
@@ -511,8 +582,7 @@ class BranchEliminationReducer : public Next {
       goto no_change;
     }
 
-    V<Word32> static_condition =
-        __ Word32Constant(condition_value->IsZero() ? 0 : 1);
+    uint32_t static_condition = condition_value->IsZero() ? 0 : 1;
     if (negated) {
       __ TrapIfNot(static_condition, frame_state, trap_id);
     } else {
@@ -650,32 +720,47 @@ class BranchEliminationReducer : public Next {
     }
   }
 
+  bool IsUnlikelyBranchTarget(const Block* block) {
+    if (!block->IsBranchTarget()) return false;
+    const Block* pred = block->LastPredecessor();
+    return pred && IsUnlikelySuccessor(pred, block, __ output_graph());
+  }
+
   // Checks that {idx} only depends on only on Constants or on Phi whose input
   // from the current block is a Constant, and on a least one Phi (whose input
   // from the current block is a Constant). If it is the case and {idx} is used
   // in a Branch, then the Branch's block could be cloned in the current block,
   // and {idx} could then be constant-folded away such that the Branch becomes a
   // Goto.
-  bool CanBeConstantFolded(OpIndex idx, const Block* cond_input_block,
-                           bool has_phi = false, int depth = 0) {
+  bool CanBeConstantFolded(OpIndex idx, const Block* cond_input_block) {
+    bool has_phi = false;
+    return CanBeConstantFoldedImpl(idx, cond_input_block, &has_phi, 0) &&
+           has_phi;
+  }
+
+  bool CanBeConstantFoldedImpl(OpIndex idx, const Block* cond_input_block,
+                               bool* has_phi, int depth) {
     // We limit the depth of the search to {kMaxDepth} in order to avoid
     // potentially visiting a lot of nodes.
     static constexpr int kMaxDepth = 4;
     if (depth > kMaxDepth) return false;
     const Operation& op = __ input_graph().Get(idx);
     if (!cond_input_block->Contains(idx)) {
-      // If we reach a ConstantOp without having gone through a Phi, then the
-      // condition can be constant-folded without performing block cloning.
-      return has_phi && op.Is<ConstantOp>();
+      if (op.Is<ConstantOp>()) return true;
+      OpIndex mapped = __ template MapToNewGraph<true>(idx);
+      return mapped.valid() &&
+             __ output_graph().Get(mapped).template Is<ConstantOp>();
     }
     if (op.Is<PhiOp>()) {
       int curr_block_pred_idx = cond_input_block->GetPredecessorIndex(
           __ current_block()->OriginForBlockEnd());
+      DCHECK_NE(curr_block_pred_idx, Block::kInvalidPredecessorIndex);
+      *has_phi = true;
       // There is no need to increment {depth} on this recursive call, because
       // it will anyways exit early because {idx} won't be in
       // {cond_input_block}.
-      return CanBeConstantFolded(op.input(curr_block_pred_idx),
-                                 cond_input_block, /*has_phi*/ true, depth);
+      return CanBeConstantFoldedImpl(op.input(curr_block_pred_idx),
+                                     cond_input_block, has_phi, depth);
     } else if (op.Is<ConstantOp>()) {
       return true;
     } else if (op.input_count == 0) {
@@ -688,13 +773,36 @@ class BranchEliminationReducer : public Next {
     }
 
     for (int i = 0; i < op.input_count; i++) {
-      if (!CanBeConstantFolded(op.input(i), cond_input_block, has_phi,
-                               depth + 1)) {
+      if (!CanBeConstantFoldedImpl(op.input(i), cond_input_block, has_phi,
+                                   depth + 1)) {
         return false;
       }
     }
 
-    return has_phi;
+    return true;
+  }
+
+  // Limit cloning to small merges to avoid duplicating too much code (even when
+  // all paths clone) and because bypassing larger merges from only a few
+  // predecessors leaves the merge alive and can cause the register allocator to
+  // duplicate spills on the other paths.
+  static constexpr int kMaxPredecessorsForCloning = 5;
+  static constexpr int kMaxDestinationPredecessorsForCloning = 32;
+
+  bool DestinationHasTooManyPredecessors(const Block* destination) {
+    return destination->PredecessorCount() >
+               kMaxDestinationPredecessorsForCloning ||
+           __ MapToNewGraph(destination)->PredecessorCount() >
+               kMaxDestinationPredecessorsForCloning;
+  }
+
+  bool ContainsOnlyPhisAndGoto(const Block* block) {
+    for (const Operation& op :
+         base::IterateWithoutLast(__ input_graph().operations(*block))) {
+      if (!op.Is<PhiOp>()) return false;
+    }
+    DCHECK(block->LastOperation(__ input_graph()).template Is<GotoOp>());
+    return true;
   }
 
   std::optional<int> GetExact(OpIndex index) {

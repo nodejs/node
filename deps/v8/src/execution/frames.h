@@ -354,13 +354,6 @@ class StackFrame {
   // Get the type of this frame.
   virtual Type type() const = 0;
 
-  // Get the code associated with this frame. The result might be a Code object
-  // or an empty value.
-  // This method is used by Isolate::PushStackTraceAndDie() for collecting a
-  // stack trace on fatal error and thus it might be called in the middle of GC
-  // and should be as safe as possible.
-  virtual Tagged<HeapObject> unchecked_code() const = 0;
-
   // Search for the code associated with this frame.
   V8_EXPORT_PRIVATE Tagged<Code> LookupCode() const;
   V8_EXPORT_PRIVATE std::pair<Tagged<Code>, int> LookupCodeAndOffset() const;
@@ -398,6 +391,10 @@ class StackFrame {
 
   // Compute the stack pointer for the calling frame.
   virtual Address GetCallerStackPointer() const = 0;
+
+  // Notify the owning wasm stack (if any) that a tagged value was written into
+  // a slot of this frame, so minor GC does not skip scanning this stack.
+  void NotifyStackSlotWritten(Tagged<Object> value) const;
 
   const StackFrameIteratorBase* const iterator_;
 
@@ -658,7 +655,7 @@ class CommonFrame : public StackFrame {
 
   // Access the expressions in the stack frame including locals.
   inline Tagged<Object> GetExpression(int index) const;
-  inline void SetExpression(int index, Tagged<Object> value);
+  void SetExpression(int index, Tagged<Object> value);
   int ComputeExpressionsCount() const;
 
   Address GetCallerStackPointer() const override;
@@ -701,7 +698,6 @@ class TurbofanStubWithContextFrame : public CommonFrame {
  public:
   Type type() const override { return TURBOFAN_STUB_WITH_CONTEXT; }
 
-  Tagged<HeapObject> unchecked_code() const override;
   void Iterate(RootVisitor* v) const override;
 
  protected:
@@ -714,7 +710,6 @@ class TurbofanStubWithContextFrame : public CommonFrame {
 
 class TypedFrame : public CommonFrame {
  public:
-  Tagged<HeapObject> unchecked_code() const override { return {}; }
   void Iterate(RootVisitor* v) const override;
 
   void IterateParamsOfGenericWasmToJSWrapper(RootVisitor* v) const;
@@ -722,6 +717,7 @@ class TypedFrame : public CommonFrame {
  protected:
   inline explicit TypedFrame(StackFrameIteratorBase* iterator);
 #if V8_ENABLE_WEBASSEMBLY
+  void ComputeCallerState(State* state) const override;
   void UnwindWasmReturnFromSegment(State* state) const;
 #endif
 };
@@ -736,8 +732,6 @@ class CommonFrameWithJSLinkage : public CommonFrame {
   virtual Tagged<Object> GetParameter(int index) const;
   virtual uint32_t ComputeParametersCount() const;
   virtual uint32_t GetActualArgumentCount() const;
-
-  Tagged<HeapObject> unchecked_code() const override;
 
   // Lookup exception handler for current {pc}, returns -1 if none found. Also
   // returns data associated with the handler site specific to the frame type:
@@ -776,12 +770,13 @@ class JavaScriptFrame : public CommonFrameWithJSLinkage {
 
   // Accessors.
   Tagged<JSFunction> function() const override;
-  Tagged<Object> unchecked_function() const;
+  V8_EXPORT_PRIVATE Tagged<UnionOf<JSFunction, ArgumentsMarker>>
+  unchecked_function() const;
   Tagged<Script> script() const;
   Tagged<Object> context() const override;
   uint32_t GetActualArgumentCount() const override;
 
-  inline void set_receiver(Tagged<Object> value);
+  void set_receiver(Tagged<Object> value);
 
   // Debugger access.
   void SetParameterValue(int index, Tagged<Object> value) const;
@@ -867,8 +862,6 @@ class EntryFrame : public TypedFrame {
  public:
   Type type() const override { return ENTRY; }
 
-  Tagged<HeapObject> unchecked_code() const override;
-
   // Garbage collection support.
   void Iterate(RootVisitor* v) const override;
 
@@ -895,8 +888,6 @@ class EntryFrame : public TypedFrame {
 class ConstructEntryFrame : public EntryFrame {
  public:
   Type type() const override { return CONSTRUCT_ENTRY; }
-
-  Tagged<HeapObject> unchecked_code() const override;
 
   static ConstructEntryFrame* cast(StackFrame* frame) {
     DCHECK(frame->is_construct_entry());
@@ -1154,8 +1145,6 @@ class StubFrame : public TypedFrame {
  public:
   Type type() const override { return STUB; }
 
-  Tagged<HeapObject> unchecked_code() const override;
-
   // Lookup exception handler for current {pc}, returns -1 if none found. Only
   // TurboFan stub frames are supported.
   int LookupExceptionHandlerInTable();
@@ -1227,10 +1216,15 @@ class UnoptimizedJSFrame : public JavaScriptFrame {
   // Returns the frame's current bytecode array.
   Tagged<BytecodeArray> GetBytecodeArray() const;
 
+  // Returns the original (non-debug) BytecodeArray associated with this frame's
+  // SharedFunctionInfo after verifying that the frame's current BytecodeArray
+  // is consistent with it.
+  Tagged<BytecodeArray> GetOriginalBytecodeArray() const;
+
   // Access to the interpreter register file for this frame.
   Tagged<Object> ReadInterpreterRegister(int register_index) const;
 
-  inline void SetFeedbackVector(Tagged<FeedbackVector> feedback_vector);
+  void SetFeedbackVector(Tagged<FeedbackVector> feedback_vector);
 
   // Build a list with summaries for this frame including all inlined frames.
   FrameSummaries Summarize(AllowAllocation allow_allocation = AllowAllocation{
@@ -1268,11 +1262,6 @@ class InterpretedFrame : public UnoptimizedJSFrame {
   // Updates the frame's BytecodeArray with |bytecode_array|. Used by the
   // debugger to swap execution onto a BytecodeArray patched with breakpoints.
   void PatchBytecodeArray(Tagged<BytecodeArray> bytecode_array);
-
-  // Returns the original (non-debug) BytecodeArray associated with this frame's
-  // SharedFunctionInfo after verifying that the frame's current BytecodeArray
-  // is consistent with it.
-  Tagged<BytecodeArray> GetOriginalBytecodeArray() const;
 
   static InterpretedFrame* cast(StackFrame* frame) {
     DCHECK(frame->is_interpreted());
@@ -1432,8 +1421,6 @@ class WasmFrame : public TypedFrame {
  protected:
   inline explicit WasmFrame(StackFrameIteratorBase* iterator);
 
-  void ComputeCallerState(State* state) const override;
-
  private:
   friend class StackFrameIteratorBase;
   Tagged<WasmModuleObject> module_object() const;
@@ -1469,9 +1456,6 @@ class WasmInterpreterEntryFrame final : public WasmFrame {
 
   FrameSummaries Summarize(AllowAllocation allow_allocation = AllowAllocation{
                                true}) const override;
-
-  // Determine the code for the frame.
-  Tagged<HeapObject> unchecked_code() const override;
 
   // Accessors.
   V8_EXPORT_PRIVATE Tagged<WasmInstanceObject> wasm_instance() const override;
@@ -1614,7 +1598,7 @@ class WasmLiftoffSetupFrame : public TypedFrame {
   FullObjectSlot wasm_instance_data_slot() const;
 
   Address CallingPC() const;
-  int GetDeclaredFunctionIndex() const;
+  int GetDefinedFunctionIndex() const;
 
   wasm::NativeModule* GetNativeModule() const;
 
@@ -1969,6 +1953,7 @@ class StackFrameIteratorForProfiler : public StackFrameIteratorBase {
   bool IsValidStackAddress(Address addr) const {
     return low_bound_ <= addr && addr <= high_bound_;
   }
+  bool IsValidFramePointer(Address fp) const;
   bool IsValidState(const StackFrame::State& frame) const;
   bool HasValidExitIfEntryFrame(const StackFrame* frame) const;
   bool IsValidExitFrame(Address fp) const;
@@ -1993,7 +1978,7 @@ class StackFrameIteratorForProfiler : public StackFrameIteratorBase {
   Address top_link_register_;
 };
 
-// We cannot export 'StackFrameIteratorForProfiler' for cctests since the
+// We cannot export 'StackFrameIteratorForProfiler' for unittests since the
 // linker inserted symbol stub may cause a stack overflow
 // (https://crbug.com/1449195).
 // We subclass it and export the subclass instead.

@@ -37,7 +37,6 @@
 #include "src/objects/js-array-buffer-inl.h"
 #include "src/objects/js-array-inl.h"
 #include "src/objects/js-proxy-inl.h"
-#include "src/objects/megadom-handler.h"
 #include "src/objects/object-conversions-inl.h"
 #include "src/objects/property-descriptor.h"
 #include "src/objects/prototype.h"
@@ -76,8 +75,6 @@ char IC::TransitionMarkFromState(IC::State state) {
       return 'H';
     case MEGAMORPHIC:
       return 'N';
-    case MEGADOM:
-      return 'D';
     case GENERIC:
       return 'G';
   }
@@ -131,7 +128,7 @@ void IC::TraceIC(const char* type, DirectHandle<Object> name) {
   if (V8_LIKELY(!TracingFlags::is_ic_stats_enabled())) return;
   State new_state =
       (state() == NO_FEEDBACK) ? NO_FEEDBACK : nexus()->ic_state();
-  TraceIC(type, name, state(), new_state);
+  TraceIC(type, name, state_, new_state);
 }
 
 void IC::TraceIC(const char* type, DirectHandle<Object> name, State old_state,
@@ -212,7 +209,6 @@ IC::IC(Isolate* isolate, Handle<FeedbackVector> vector, FeedbackSlot slot,
       nexus_(isolate, vector, slot) {
   DCHECK_IMPLIES(!vector.is_null(), kind_ == nexus_.kind());
   state_ = (vector.is_null()) ? NO_FEEDBACK : nexus_.ic_state();
-  old_state_ = state_;
   caller_frame_type_ = caller_frame_type;
 }
 
@@ -253,9 +249,10 @@ static void LookupForRead(LookupIterator* it, bool is_has_property) {
           return;
         }
         JSModuleNamespace::MaybeCountMissingDefaultWithStarExport(it);
-        // Once a deferred module is evaluated, we will fallback to perform IC
-        // as an ordinary module namespace. This way it can be either ACCESSOR
-        // or NOT_FOUND state.
+        // Once a deferred module and its whole strongly connected component
+        // are evaluated successfully, we will fallback to perform IC as an
+        // ordinary module namespace. This way it can be either ACCESSOR or
+        // NOT_FOUND state. That state is final, so the handlers stay valid.
         continue;
       }
       case LookupIterator::ACCESSOR:
@@ -324,6 +321,12 @@ void IC::UpdateState(DirectHandle<Object> lookup_start_object,
   }
 }
 
+bool IC::CanUpdateElementIC() const {
+  return state() == UNINITIALIZED ||
+         ((state() == MONOMORPHIC || state() == POLYMORPHIC) &&
+          nexus()->GetKeyType() == IcCheckType::kElement);
+}
+
 MaybeDirectHandle<Object> IC::TypeError(MessageTemplate index,
                                         Handle<Object> object,
                                         Handle<Object> key) {
@@ -371,8 +374,12 @@ bool MigrateDeprecated(Isolate* isolate, DirectHandle<Object> object) {
 bool IC::ConfigureVectorState(IC::State new_state, DirectHandle<Object> key) {
   DCHECK_EQ(MEGAMORPHIC, new_state);
   DCHECK_IMPLIES(!is_keyed(), IsName(*key));
-  bool changed = nexus()->ConfigureMegamorphic(
-      IsName(*key) ? IcCheckType::kProperty : IcCheckType::kElement);
+  IcCheckType check_type =
+      IsName(*key) && (!is_keyed() || state() == UNINITIALIZED ||
+                       nexus()->GetKeyType() == IcCheckType::kProperty)
+          ? IcCheckType::kProperty
+          : IcCheckType::kElement;
+  bool changed = nexus()->ConfigureMegamorphic(check_type);
   if (changed) {
     OnFeedbackChanged("Megamorphic");
   }
@@ -649,65 +656,6 @@ bool IC::UpdateHomomorphicIC(const MaybeObjectDirectHandle& new_handler,
 
   nexus()->ConfigureHomomorphic(array, new_handler);
   OnFeedbackChanged("Homomorphic");
-  return true;
-}
-
-bool IC::UpdateMegaDOMIC(const MaybeObjectDirectHandle& handler,
-                         DirectHandle<Name> name) {
-  if (!v8_flags.mega_dom_ic) return false;
-
-  // TODO(gsathya): Enable fuzzing once this feature is more stable.
-  if (v8_flags.fuzzing) return false;
-
-  // TODO(gsathya): Support KeyedLoadIC, StoreIC and KeyedStoreIC.
-  if (!IsLoadIC()) return false;
-
-  // Check if DOM protector cell is valid.
-  if (!Protectors::IsMegaDOMIntact(isolate())) return false;
-
-  // Check if current lookup object is an API object
-  DirectHandle<Map> map = lookup_start_object_map();
-  if (!InstanceTypeChecker::IsJSApiObject(map->instance_type())) return false;
-
-  Handle<Object> accessor_obj;
-  // TODO(gsathya): Check if there are overloads possible for this accessor and
-  // transition only if it isn't possible.
-  if (!accessor().ToHandle(&accessor_obj)) return false;
-
-  // TODO(gsathya): This is also created in IC::ComputeHandler, find a way to
-  // reuse it here.
-  CallOptimization call_optimization(isolate(), accessor_obj);
-
-  // Check if accessor is an API function
-  if (!call_optimization.is_simple_api_call()) return false;
-
-  // Check if accessor requires access checks
-  if (call_optimization.accept_any_receiver()) return false;
-
-  // Check if accessor requires signature checks
-  if (!call_optimization.requires_signature_check()) return false;
-
-  // Check if the receiver is the holder
-  CallOptimization::HolderLookup holder_lookup;
-  call_optimization.LookupHolderOfExpectedType(isolate(), map, &holder_lookup);
-  if (holder_lookup != CallOptimization::kHolderIsReceiver) return false;
-
-  DirectHandle<NativeContext> accessor_context =
-      GetAccessorContext(call_optimization, *map, isolate());
-
-  DirectHandle<FunctionTemplateInfo> fti;
-  if (IsJSFunction(*accessor_obj)) {
-    fti = direct_handle(
-        Cast<JSFunction>(*accessor_obj)->shared()->api_func_data(), isolate());
-  } else {
-    fti = Cast<FunctionTemplateInfo>(accessor_obj);
-  }
-
-  DirectHandle<MegaDomHandler> new_handler =
-      isolate()->factory()->NewMegaDomHandler(
-          MaybeObjectDirectHandle::Weak(fti),
-          MaybeObjectDirectHandle::Weak(accessor_context));
-  nexus()->ConfigureMegaDOM(MaybeObjectDirectHandle(new_handler));
   return true;
 }
 
@@ -1036,7 +984,6 @@ void IC::SetCache(DirectHandle<Name> name, const MaybeObjectHandle& handler) {
         }
         break;
       }
-      if (UpdateMegaDOMIC(handler, name)) break;
       [[fallthrough]];
     case HOMOMORPHIC:
       if (UpdateHomomorphicIC(handler, name)) {
@@ -1048,8 +995,6 @@ void IC::SetCache(DirectHandle<Name> name, const MaybeObjectHandle& handler) {
       if (!is_keyed() || state() == RECOMPUTE_HANDLER) {
         CopyICToMegamorphicCache(name);
       }
-      [[fallthrough]];
-    case MEGADOM:
       ConfigureVectorState(MEGAMORPHIC, name);
       [[fallthrough]];
     case MEGAMORPHIC:
@@ -1083,15 +1028,18 @@ void LoadIC::UpdateCaches(LookupIterator* lookup) {
     // handle this case.
     handler = MaybeObjectHandle(LoadHandler::LoadSlow(isolate()));
   } else if (lookup->state() == LookupIterator::MODULE_NAMESPACE) {
-    // We only hit this state for a non-evaluated deferred module state and we
-    // keep trying to cache later. Once this deferred module gets evaluated
-    // (likely this call), the access for this namespace object can be NOT_FOUND
-    // or ACCESSOR, which will allow them to be cached as ordinary module
-    // namespace access.
+    // We only hit this state for a deferred module whose strongly connected
+    // component is not evaluated successfully (yet), and we keep trying to
+    // cache later. Once it is (likely by this call), the access for this
+    // namespace object can be NOT_FOUND or ACCESSOR, which will allow them to
+    // be cached as ordinary module namespace access. A handler must not be
+    // cached before, even if the module itself is already kEvaluated: the
+    // access has to throw while its cycle root is still evaluating
+    // asynchronously, and forever if the root failed.
 #ifdef DEBUG
     DirectHandle<JSModuleNamespace> ns = lookup->GetHolder<JSModuleNamespace>();
     DCHECK(IsJSDeferredModuleNamespace(*ns));
-    DCHECK_NE(ns->module()->status(), Module::kEvaluated);
+    DCHECK(!ns->module()->IsSCCEvaluatedSuccessfully());
 #endif
     return;
   } else {
@@ -1192,6 +1140,18 @@ MaybeObjectHandle LoadIC::ComputeHandler(LookupIterator* lookup) {
       TRACE_HANDLER_STATS(isolate(), LoadIC_FunctionPrototypeStub);
       return MaybeObjectHandle(
           BUILTIN_CODE(isolate(), LoadIC_FunctionPrototype));
+    }
+
+    // Use specialized code for getting the name of functions.
+    if (IsJSFunction(*lookup_start_object) &&
+        *lookup->name() == roots.name_string() &&
+        lookup->state() == LookupIterator::ACCESSOR &&
+        lookup_start_object.is_identical_to(lookup->GetHolder<JSReceiver>()) &&
+        Cast<JSFunction>(*lookup_start_object)->HasFastProperties() &&
+        *lookup->GetAccessors() ==
+            *isolate()->factory()->function_name_accessor()) {
+      TRACE_HANDLER_STATS(isolate(), LoadIC_FunctionNameStub);
+      return MaybeObjectHandle(BUILTIN_CODE(isolate(), LoadIC_FunctionName));
     }
   }
 
@@ -1421,10 +1381,8 @@ MaybeObjectHandle LoadIC::ComputeHandler(LookupIterator* lookup) {
         TRACE_HANDLER_STATS(isolate(), LoadIC_LoadFieldFromPrototypeDH);
       }
       if (lookup->constness() == PropertyConstness::kConst &&
-          !holder_is_lookup_start_object) {
-        DCHECK_IMPLIES(!V8_DICT_PROPERTY_CONST_TRACKING_BOOL,
-                       !lookup->is_dictionary_holder());
-
+          !holder_is_lookup_start_object &&
+          (V8_DICT_PROTOTYPES_BOOL || !lookup->is_dictionary_holder())) {
         DirectHandle<Object> value = lookup->GetDataValue();
 
         if (IsThinString(*value)) {
@@ -1568,6 +1526,8 @@ bool AllowedHandlerChange(KeyedAccessLoadMode old_mode,
 
 void KeyedLoadIC::UpdateLoadElement(DirectHandle<HeapObject> receiver,
                                     const KeyedAccessLoadMode new_load_mode) {
+  if (!CanUpdateElementIC()) return;
+
   Handle<Map> receiver_map(receiver->map(), isolate());
   DCHECK(receiver_map->instance_type() !=
          JS_PRIMITIVE_WRAPPER_TYPE);  // Checked by caller.
@@ -2249,8 +2209,17 @@ Maybe<bool> DefineOwnDataProperty(LookupIterator* it,
                                         it->GetName(), &new_desc, should_throw);
     }
     case LookupIterator::WASM_OBJECT:
+#if V8_ENABLE_WEBASSEMBLY
+      if (v8_flags.wasm_custom_descriptors) {
+        RETURN_FAILURE(
+            it->isolate(), GetShouldThrow(it->isolate(), should_throw),
+            NewTypeError(MessageTemplate::kDefineDisallowed, it->GetName()));
+      }
       RETURN_FAILURE(it->isolate(), kThrowOnError,
                      NewTypeError(MessageTemplate::kWasmObjectsAreOpaque));
+#else
+      UNREACHABLE();
+#endif  // V8_ENABLE_WEBASSEMBLY
     // When lazy feedback is disabled, the original state could be different
     // while the object is already prepared for TRANSITION.
     case LookupIterator::TRANSITION: {
@@ -2716,10 +2685,6 @@ MaybeObjectHandle StoreIC::ComputeHandler(LookupIterator* lookup) {
         TRACE_HANDLER_STATS(isolate(), StoreIC_StoreFieldDH);
         InternalIndex descriptor = lookup->GetFieldDescriptorIndex();
         FieldIndex index = lookup->GetFieldIndex();
-        if (V8_UNLIKELY(IsJSSharedStruct(*holder))) {
-          return MaybeObjectHandle(StoreHandler::StoreSharedStructField(
-              isolate(), descriptor, index, lookup->representation()));
-        }
         return MaybeObjectHandle(StoreHandler::StoreField(
             isolate(), descriptor, index, lookup->constness(),
             lookup->representation()));
@@ -2765,6 +2730,8 @@ MaybeObjectHandle StoreIC::ComputeHandler(LookupIterator* lookup) {
 void KeyedStoreIC::UpdateStoreElement(Handle<Map> receiver_map,
                                       KeyedAccessStoreMode store_mode,
                                       Handle<Map> new_receiver_map) {
+  if (!CanUpdateElementIC()) return;
+
   MapsAndHandlers target_maps_and_handlers(isolate());
   nexus()->ExtractMapsAndHandlers(
       &target_maps_and_handlers,
@@ -2989,7 +2956,7 @@ Handle<Object> KeyedStoreIC::StoreElementHandler(
 void KeyedStoreIC::StoreElementPolymorphicHandlers(
     MapsAndHandlers* receiver_maps_and_handlers,
     KeyedAccessStoreMode store_mode) {
-  DirectHandleVector<Map> receiver_maps(isolate());
+  MapHandles receiver_maps(isolate());
   receiver_maps.reserve(receiver_maps_and_handlers->size());
   for (DirectHandle<Map> map : receiver_maps_and_handlers->maps()) {
     receiver_maps.push_back(map);

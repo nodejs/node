@@ -604,13 +604,15 @@ class V8_EXPORT Isolate {
     kWasmBulkMemory = 109,
     kWasmMultiValue = 110,
     kWasmExceptionHandling = 111,
-    kInvalidatedMegaDOMProtector = 112,
+    kInvalidatedMegaDOMProtector V8_DEPRECATE_SOON(
+        "The MegaDOMProtector has been removed") = 112,
     kFunctionPrototypeArguments = 113,
     kFunctionPrototypeCaller = 114,
     kTurboFanOsrCompileStarted = 115,
     kAsyncStackTaggingCreateTaskCall = 116,
     kDurationFormat = 117,
-    kInvalidatedNumberStringNotRegexpLikeProtector = 118,
+    kInvalidatedNumberStringNotRegexpLikeProtector V8_DEPRECATE_SOON(
+        "The NumberStringNotRegexpLikeProtector has been removed") = 118,
     kOBSOLETE_RegExpUnicodeSetIncompatibilitiesWithUnicodeMode = 119,
     kOBSOLETE_ImportAssertionDeprecatedSyntax = 120,
     kLocaleInfoObsoletedGetters = 121,
@@ -684,6 +686,7 @@ class V8_EXPORT Isolate {
     kRegExpCustomSpecies = 189,
     kWasmWideArithmetic = 190,
     kBigInt = 191,
+    kExtendingNonExtensibleWithPrivateProxyTrap = 192,
 
     // If you add new values here, you'll also need to update Chromium's:
     // web_feature.mojom, use_counter_callback.cc, and enums.xml. V8 changes to
@@ -1403,9 +1406,16 @@ class V8_EXPORT Isolate {
   void RemoveCallCompletedCallback(CallCompletedCallback callback);
 
   /**
-   * Set the PromiseHook callback for various promise lifecycle
-   * events.
+   * Set the PromiseHook callback for various promise lifecycle events.
+   * Passing a non-null hook requires building V8 with
+   * v8_enable_promise_hooks = true. Changing the default for
+   * v8_enable_promise_hooks to false is planned for Chrome M164 / V8 16.4
+   * (branching Feb 8, 2027).
    */
+  V8_DEPRECATE_SOON(
+      "v8_enable_promise_hooks is planned to default to false in Chrome M164 / "
+      "V8 16.4 (branching Feb 8, 2027); build with v8_enable_promise_hooks = "
+      "true if needed.")
   void SetPromiseHook(PromiseHook hook);
 
   /**
@@ -1512,12 +1522,14 @@ class V8_EXPORT Isolate {
    * predefined set of data as crash keys to be used in postmortem debugging in
    * case of a crash.
    */
+  V8_DEPRECATED("Use V8::SetCrashKeyCallbacks instead")
   void SetAddCrashKeyCallback(AddCrashKeyCallback);
 
   /**
    * Enables the host application to provide a mechanism for allocating a new
    * crash key and setting/updating values for them.
    */
+  V8_DEPRECATED("Use V8::SetCrashKeyCallbacks instead")
   void SetCrashKeyStringCallbacks(AllocateCrashKeyStringCallback,
                                   SetCrashKeyStringCallback);
 
@@ -1766,11 +1778,7 @@ class V8_EXPORT Isolate {
    * is that the embedder sets them at most once.
    */
   void SetWasmModuleCallback(WasmModuleCallback callback);
-  V8_DEPRECATE_SOON("Use the WasmModuleCallback overload instead")
-  void SetWasmModuleCallback(ExtensionCallback callback);
   void SetWasmInstanceCallback(WasmInstanceCallback callback);
-  V8_DEPRECATE_SOON("Use the WasmInstanceCallback overload instead")
-  void SetWasmInstanceCallback(ExtensionCallback callback);
 
   void SetWasmStreamingCallback(WasmStreamingCallback callback);
 

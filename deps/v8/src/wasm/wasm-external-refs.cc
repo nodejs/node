@@ -26,7 +26,7 @@
 #include "src/roots/roots-inl.h"
 #include "src/utils/memcopy.h"
 #include "src/wasm/canonical-types.h"
-#include "src/wasm/leb-helper.h"
+#include "src/wasm/effect-handler.h"
 #include "src/wasm/signature-hashing.h"
 #include "src/wasm/wasm-code-manager.h"
 #include "src/wasm/wasm-engine-globals.h"
@@ -55,10 +55,6 @@
 #include "src/wasm/wasm-external-refs.h"
 
 namespace v8::internal::wasm {
-
-#if V8_OS_WIN
-thread_local uintptr_t central_stack_limit = 0;
-#endif
 
 using base::ReadUnalignedValue;
 using base::WriteUnalignedValue;
@@ -792,13 +788,6 @@ inline uint8_t* EffectiveAddress(Tagged<WasmTrustedInstanceData> trusted_data,
   return trusted_data->memory_base(mem_index) + index;
 }
 
-template <typename V>
-V ReadAndIncrementOffset(Address data, size_t* offset) {
-  V result = ReadUnalignedValue<V>(data + *offset);
-  *offset += sizeof(V);
-  return result;
-}
-
 constexpr int32_t kMemOpSuccess = 1;
 constexpr int32_t kOutOfBounds = 0;
 }  // namespace
@@ -985,17 +974,15 @@ DISABLE_TSAN void array_fill_wrapper(Address raw_array, uint32_t index,
     }
     case kRefNull:
     case kRef: {
-      intptr_t uncompressed_pointer =
-          base::ReadUnalignedValue<intptr_t>(initial_value_addr);
-      if constexpr (kTaggedSize == 4) {
-        int32_t* base = reinterpret_cast<int32_t*>(initial_element_address);
-        base[0] = base[1] = static_cast<int32_t>(uncompressed_pointer);
-      } else {
-        base::WriteUnalignedValue(
-            reinterpret_cast<Address>(initial_element_address),
-            uncompressed_pointer);
+      Tagged<Object> initial_value(
+          base::ReadUnalignedValue<Address>(initial_value_addr));
+      ObjectSlot start = array->ElementSlot(index);
+      Relaxed_MemsetTagged(start, initial_value, length);
+      if (emit_write_barrier) {
+        WriteBarrier::ForRange(Isolate::Current()->heap(), array, start,
+                               start + length);
       }
-      break;
+      return;
     }
     case kS128:
       // S128 can only be filled with zeros.
@@ -1021,14 +1008,7 @@ DISABLE_TSAN void array_fill_wrapper(Address raw_array, uint32_t index,
                 initial_element_address, bytes_to_set - bytes_already_set);
   }
 
-  if (emit_write_barrier) {
-    DCHECK(type.is_ref());
-    Isolate* isolate = Isolate::Current();
-    ObjectSlot start(reinterpret_cast<Address>(initial_element_address));
-    ObjectSlot end(
-        reinterpret_cast<Address>(initial_element_address + bytes_to_set));
-    WriteBarrier::ForRange(isolate->heap(), array, start, end);
-  }
+  DCHECK(!emit_write_barrier);
 }
 
 double flat_string_to_f64(Address string_address) {
@@ -1044,12 +1024,11 @@ V8_INLINE void ResumeStack(Isolate* isolate, wasm::StackMemory* from,
   isolate->SwitchStacks<JumpBuffer::Inactive, JumpBuffer::Suspended>(
       from, to, sp, fp, pc);
   DCHECK(!to->jmpbuf()->is_on_central_stack);
-#if V8_OS_WIN
   if (from->jmpbuf()->is_on_central_stack) {
-    central_stack_limit = base::Stack::GetCommittedStackLimit();
+    to->SwitchStackBoundsFromCentral();
+  } else {
+    to->SetCurrentThreadStackBounds();
   }
-  base::Stack::SetCurrentThreadStackBounds(to->limit(), to->base());
-#endif
 }
 
 V8_INLINE void SuspendStack(Isolate* isolate, wasm::StackMemory* from,
@@ -1058,28 +1037,22 @@ V8_INLINE void SuspendStack(Isolate* isolate, wasm::StackMemory* from,
   isolate->SwitchStacks<JumpBuffer::Suspended, JumpBuffer::Inactive>(
       from, to, sp, fp, pc);
   DCHECK(!from->jmpbuf()->is_on_central_stack);
-#if V8_OS_WIN
   if (to->jmpbuf()->is_on_central_stack) {
-    base::Stack::SetCurrentThreadStackBounds(central_stack_limit,
-                                             base::Stack::GetStackStart());
+    wasm::StackMemory::RestoreCentralStackBounds();
   } else {
-    base::Stack::SetCurrentThreadStackBounds(to->limit(), to->base());
+    to->SetCurrentThreadStackBounds();
   }
-#endif
 }
 
 V8_INLINE void ReturnStack(Isolate* isolate, wasm::StackMemory* from,
                            wasm::StackMemory* to) {
   isolate->SwitchStacks<JumpBuffer::Retired, JumpBuffer::Inactive>(
       from, to, kNullAddress, kNullAddress, kNullAddress);
-#if V8_OS_WIN
   if (to->jmpbuf()->is_on_central_stack) {
-    base::Stack::SetCurrentThreadStackBounds(central_stack_limit,
-                                             base::Stack::GetStackStart());
+    wasm::StackMemory::RestoreCentralStackBounds();
   } else {
-    base::Stack::SetCurrentThreadStackBounds(to->limit(), to->base());
+    to->SetCurrentThreadStackBounds();
   }
-#endif
 }
 }  // namespace
 
@@ -1160,15 +1133,13 @@ void resume_wasmfx_stack(Isolate* isolate, wasm::StackMemory* to, Address sp,
 }
 
 namespace {
-wasm::StackMemory* find_wasmfx_handler_stack(Isolate* isolate,
+wasm::StackMemory* find_wasmfx_handler_stack(wasm::StackMemory* from,
                                              Address wanted_tag_raw,
-                                             bool is_switch, Address& target_sp,
-                                             Address& target_fp,
-                                             Address& target_pc,
+                                             bool is_switch,
                                              CanonicalTypeIndex* sig) {
+  DCHECK_EQ(is_switch, sig == nullptr);
   Tagged<Object> tag_obj(wanted_tag_raw);
-  auto wanted_tag = Cast<WasmExceptionTag>(tag_obj);
-  wasm::StackMemory* from = isolate->isolate_data()->active_stack();
+  Tagged<WasmExceptionTag> wanted_tag = Cast<WasmExceptionTag>(tag_obj);
   wasm::StackMemory* to = from->jmpbuf()->parent;
   // Search the innermost effect handler with a matching tag.
   // Unlike exception handling, we don't need to look at each frame. Only the
@@ -1176,10 +1147,10 @@ wasm::StackMemory* find_wasmfx_handler_stack(Isolate* isolate,
   while (true) {
     // The first frame must be the WasmFXResume, WasmFXResumeThrow or
     // WasmFXResumeThrowRef builtin with type WASM_STACK_EXIT.
-    target_fp = to->jmpbuf()->fp;
+    Address exit_fp = to->jmpbuf()->fp;
     StackFrame::Type type = StackFrame::MarkerToType(base::Memory<intptr_t>(
-        target_fp + CommonFrameConstants::kContextOrFrameTypeOffset));
-    if (type != StackFrame::WASM_STACK_EXIT) {
+        exit_fp + CommonFrameConstants::kContextOrFrameTypeOffset));
+    if (V8_UNLIKELY(type != StackFrame::WASM_STACK_EXIT)) {
       // Only a WasmFX or JSPI builtin frame can appear at the top of a stack.
       // If this is a JSPI frame, we are about to suspend past JS frames which
       // is not allowed, stop the search.
@@ -1188,11 +1159,11 @@ wasm::StackMemory* find_wasmfx_handler_stack(Isolate* isolate,
     }
 
     // The caller frame is the WASM frame that contains the handler table.
-    target_pc = StackFrame::ReadPC(reinterpret_cast<Address*>(
-        target_fp + CommonFrameConstants::kCallerPCOffset));
-    target_sp = target_fp + CommonFrameConstants::kCallerSPOffset;
-    target_fp = base::Memory<Address>(target_fp +
-                                      CommonFrameConstants::kCallerFPOffset);
+    Address target_pc = StackFrame::ReadPC(reinterpret_cast<Address*>(
+        exit_fp + CommonFrameConstants::kCallerPCOffset));
+    Address target_sp = exit_fp + CommonFrameConstants::kCallerSPOffset;
+    Address target_fp =
+        base::Memory<Address>(exit_fp + CommonFrameConstants::kCallerFPOffset);
     type = StackFrame::MarkerToType(base::Memory<intptr_t>(
         target_fp + CommonFrameConstants::kContextOrFrameTypeOffset));
     CHECK_EQ(type, StackFrame::WASM);
@@ -1207,33 +1178,31 @@ wasm::StackMemory* find_wasmfx_handler_stack(Isolate* isolate,
     // understand this JIT-to-C++ data flow and report a false positive data
     // race.
     TSAN_ACQUIRE(wasm_code);
-    base::Vector<const uint8_t> effect_handlers = wasm_code->effect_handlers();
-    Tagged<Object> trusted_instance_data_obj(base::Memory<Address>(
-        target_fp + WasmFrameConstants::kWasmInstanceDataOffset));
-    auto trusted_instance_data =
-        TrustedCast<WasmTrustedInstanceData>(trusted_instance_data_obj);
-    const uint8_t* effect_handlers_ptr = effect_handlers.data();
-    while (effect_handlers_ptr != effect_handlers.end()) {
-      uint32_t call_offset = LEBHelper::read_u32v(&effect_handlers_ptr);
-      EffectHandlerTagIndex tag_index{
-          LEBHelper::read_u32v(&effect_handlers_ptr)};
-      if (!tag_index.is_switch()) {
-        uint32_t handler_offset = LEBHelper::read_u32v(&effect_handlers_ptr);
-        CanonicalTypeIndex sig_index{
-            LEBHelper::read_u32v(&effect_handlers_ptr)};
-        auto tag = trusted_instance_data->tags_table()->get(tag_index.index());
-        if (wasm_code->instruction_start() + call_offset == target_pc &&
-            tag == wanted_tag && !is_switch) {
-          to->jmpbuf()->pc = wasm_code->instruction_start() + handler_offset;
-          to->jmpbuf()->sp = target_sp;
-          to->jmpbuf()->fp = target_fp;
-          *sig = sig_index;
-          return to;
-        }
-      } else if (tag_index.is_switch() && is_switch) {
-        auto tag = trusted_instance_data->tags_table()->get(tag_index.index());
-        if (wasm_code->instruction_start() + call_offset == target_pc &&
-            tag == wanted_tag) {
+    base::Vector<const wasm::EffectHandlerEntry> effect_handlers =
+        wasm_code->effect_handlers();
+    if (!effect_handlers.empty()) {
+      Address instruction_start = wasm_code->instruction_start();
+      DCHECK_GE(target_pc, instruction_start);
+      uintptr_t target_pc_offset = target_pc - instruction_start;
+      DCHECK_LE(target_pc_offset, wasm_code->instructions_size());
+
+      // Load {tags_table} outside the loop so the trusted-instance load chain
+      // overlaps with reading {effect_handlers}.
+      Tagged<Object> trusted_instance_data_obj(base::Memory<Address>(
+          target_fp + WasmFrameConstants::kWasmInstanceDataOffset));
+      Tagged<TrustedFixedArray> tags_table =
+          TrustedCast<WasmTrustedInstanceData>(trusted_instance_data_obj)
+              ->tags_table();
+      for (const wasm::EffectHandlerEntry& entry : effect_handlers) {
+        if (entry.pc_offset != target_pc_offset) continue;
+        if (entry.tag_and_kind.is_switch() != is_switch) continue;
+        if (tags_table->get(entry.tag_and_kind.index()) == wanted_tag) {
+          if (!is_switch) {
+            to->jmpbuf()->pc = instruction_start + entry.handler_offset;
+            to->jmpbuf()->sp = target_sp;
+            to->jmpbuf()->fp = target_fp;
+            *sig = entry.sig;
+          }
           return to;
         }
       }
@@ -1250,36 +1219,21 @@ wasm::StackMemory* find_wasmfx_handler_stack(Isolate* isolate,
 
 Address suspend_wasmfx_stack(Isolate* isolate, Address sp, Address fp,
                              Address pc, Address wanted_tag_raw,
-                             Address cont_raw, Address arg_buffer,
-                             const uint32_t tag_sig_index) {
-  Address target_sp, target_fp, target_pc;
+                             Address cont_raw, Address arg_buffer) {
   Tagged<Object> cont_obj(cont_raw);
   auto cont = Cast<WasmContinuationObject>(cont_obj);
   wasm::StackMemory* from = isolate->isolate_data()->active_stack();
   cont->set_stack_obj(from->stack_obj());
   CanonicalTypeIndex cont_sig_index;
   wasm::StackMemory* to =
-      find_wasmfx_handler_stack(isolate, wanted_tag_raw, false, target_sp,
-                                target_fp, target_pc, &cont_sig_index);
+      find_wasmfx_handler_stack(from, wanted_tag_raw, false, &cont_sig_index);
   if (to == nullptr) return kNullAddress;
 
   DCHECK(from->Contains(arg_buffer));
+  DCHECK_EQ(from->num_bound_args(), 0);
+  DCHECK(from->param_types().empty());
   from->set_arg_buffer(arg_buffer);
   from->set_current_continuation(cont);
-
-  const CanonicalSig* tag_sig = GetTypeCanonicalizer()->LookupFunctionSignature(
-      CanonicalTypeIndex{tag_sig_index});
-
-  from->set_param_types(tag_sig->returns());
-#ifdef DEBUG
-  const CanonicalSig* cont_sig =
-      GetTypeCanonicalizer()->LookupFunctionSignature(
-          CanonicalTypeIndex{cont_sig_index});
-  DCHECK_EQ(tag_sig->return_count(), cont_sig->parameter_count());
-  for (size_t i = 0; i < tag_sig->return_count(); ++i) {
-    DCHECK(IsSubtypeOf(cont_sig->GetParam(i), tag_sig->GetReturn(i)));
-  }
-#endif
   from->set_signature_id(cont_sig_index);
   to->set_wasm_code(nullptr);
 
@@ -1294,14 +1248,13 @@ Address switch_wasmfx_stack(Isolate* isolate, Address sp, Address fp,
                             Address pc, Address wanted_tag_raw,
                             Address cont_raw, wasm::StackMemory* target_stack,
                             Address arg_buffer, const uint32_t sig_index) {
-  Address target_sp, target_fp, target_pc;
   Tagged<Object> cont_obj(cont_raw);
   auto cont = Cast<WasmContinuationObject>(cont_obj);
   wasm::StackMemory* from = isolate->isolate_data()->active_stack();
 
   cont->set_stack_obj(from->stack_obj());
-  wasm::StackMemory* parent = find_wasmfx_handler_stack(
-      isolate, wanted_tag_raw, true, target_sp, target_fp, target_pc, nullptr);
+  wasm::StackMemory* parent =
+      find_wasmfx_handler_stack(from, wanted_tag_raw, true, nullptr);
   if (!parent) return kNullAddress;
 
   if (v8_flags.trace_wasm_stack_switching) {
@@ -1309,17 +1262,14 @@ Address switch_wasmfx_stack(Isolate* isolate, Address sp, Address fp,
            target_stack->id(), parent->id());
   }
 
-  const CanonicalSig* return_sig =
-      GetTypeCanonicalizer()->LookupFunctionSignature(
-          CanonicalTypeIndex{sig_index});
-
   target_stack->set_current_continuation({});
   target_stack->clear_bound_args();
 
+  DCHECK_EQ(from->num_bound_args(), 0);
+  DCHECK(from->param_types().empty());
   from->set_arg_buffer(arg_buffer);
   from->set_current_continuation(cont);
-  from->set_param_types(return_sig->parameters());
-  from->set_signature_id(return_sig->index());
+  from->set_signature_id(CanonicalTypeIndex{sig_index});
   SuspendStack(isolate, from, parent, sp, fp, pc);
   ResumeStack(isolate, parent, target_stack, parent->jmpbuf()->sp,
               parent->jmpbuf()->fp, parent->jmpbuf()->pc);
@@ -1360,6 +1310,11 @@ void wasmfx_set_wasm_code(wasm::StackMemory* stack, WasmCode* code) {
 void cont_bind(Address cont_raw, wasm::StackMemory* stack, int num_args,
                uint32_t new_sig) {
   auto cont = Cast<WasmContinuationObject>(Tagged<Object>(cont_raw));
+  if (num_args > 0 && stack->param_types().empty()) {
+    const CanonicalSig* orig_sig =
+        GetTypeCanonicalizer()->LookupFunctionSignature(stack->signature_id());
+    stack->set_param_types(orig_sig->parameters());
+  }
   stack->bind_arguments(num_args);
   stack->set_signature_id(CanonicalTypeIndex{new_sig});
   stack->set_current_continuation(cont);
@@ -1372,10 +1327,7 @@ intptr_t switch_to_the_central_stack(Isolate* isolate, uintptr_t current_sp) {
 
   stack_guard->SetStackLimitForStackSwitching(
       thread_local_top->central_stack_limit_);
-#if V8_OS_WIN
-  base::Stack::SetCurrentThreadStackBounds(central_stack_limit,
-                                           base::Stack::GetStackStart());
-#endif
+  wasm::StackMemory::RestoreCentralStackBounds();
 
   thread_local_top->is_on_central_stack_flag_ = true;
 
@@ -1397,13 +1349,7 @@ void switch_from_the_central_stack(Isolate* isolate) {
 
   StackGuard* stack_guard = isolate->stack_guard();
   stack_guard->SetStackLimitForStackSwitching(secondary_stack_limit);
-#if V8_OS_WIN
-  // The Windows stack limit may have changed after running on the central
-  // stack, record it.
-  central_stack_limit = base::Stack::GetCommittedStackLimit();
-  base::Stack::SetCurrentThreadStackBounds(active_stack->limit(),
-                                           active_stack->base());
-#endif
+  active_stack->SwitchStackBoundsFromCentral();
 }
 
 intptr_t switch_to_the_central_stack_for_js(Isolate* isolate, Address fp) {
@@ -1415,10 +1361,7 @@ intptr_t switch_to_the_central_stack_for_js(Isolate* isolate, Address fp) {
   stack->set_stack_switch_info(fp, central_stack_sp);
   stack_guard->SetStackLimitForStackSwitching(
       thread_local_top->central_stack_limit_);
-#if V8_OS_WIN
-  base::Stack::SetCurrentThreadStackBounds(central_stack_limit,
-                                           base::Stack::GetStackStart());
-#endif
+  wasm::StackMemory::RestoreCentralStackBounds();
   thread_local_top->is_on_central_stack_flag_ = true;
   return central_stack_sp;
 }
@@ -1432,12 +1375,7 @@ void switch_from_the_central_stack_for_js(Isolate* isolate) {
   StackGuard* stack_guard = isolate->stack_guard();
   stack_guard->SetStackLimitForStackSwitching(
       reinterpret_cast<uintptr_t>(stack->jslimit()));
-#if V8_OS_WIN
-  // The Windows stack limit may have changed after running on the central
-  // stack, record it.
-  central_stack_limit = base::Stack::GetCommittedStackLimit();
-  base::Stack::SetCurrentThreadStackBounds(stack->limit(), stack->base());
-#endif
+  stack->SwitchStackBoundsFromCentral();
 }
 
 // frame_size includes param slots area, return values and frame size.

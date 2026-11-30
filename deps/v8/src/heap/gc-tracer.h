@@ -5,17 +5,16 @@
 #ifndef V8_HEAP_GC_TRACER_H_
 #define V8_HEAP_GC_TRACER_H_
 
+#include <memory>
 #include <optional>
 
 #include "include/v8-metrics.h"
 #include "src/base/compiler-specific.h"
 #include "src/base/macros.h"
-#include "src/base/ring-buffer.h"
 #include "src/common/globals.h"
 #include "src/heap/base/bytes.h"
 #include "src/init/heap-symbols.h"
 #include "src/logging/counters.h"
-#include "src/tracing/trace-event.h"
 #include "testing/gtest/include/gtest/gtest_prod.h"  // nogncheck
 
 namespace v8 {
@@ -218,6 +217,9 @@ class V8_EXPORT_PRIVATE GCTracer {
     // Memory reduction flag set.
     bool reduce_memory = false;
 
+    // Whether the GC had to consider stacks (main thread or background).
+    bool gc_with_stack = false;
+
     // Currently in loading state.
     bool is_loading = false;
 
@@ -292,10 +294,6 @@ class V8_EXPORT_PRIVATE GCTracer {
 
     base::TimeTicks incremental_marking_start_time;
 
-    // Start/end of atomic/safepoint pause.
-    base::TimeTicks start_atomic_pause_time;
-    base::TimeTicks end_atomic_pause_time;
-
     // Amounts of time spent in different scopes during GC.
     base::TimeDelta scopes[Scope::NUMBER_OF_SCOPES];
 
@@ -340,8 +338,6 @@ class V8_EXPORT_PRIVATE GCTracer {
   GCTracer(const GCTracer&) = delete;
   GCTracer& operator=(const GCTracer&) = delete;
 
-  perfetto::NamedTrack tracing_track() const { return parent_track_; }
-
   V8_INLINE CollectionEpoch CurrentEpoch() const;
 
   // Start and stop an observable pause.
@@ -360,13 +356,11 @@ class V8_EXPORT_PRIVATE GCTracer {
   void StopYoungCycleIfFinished();
   void StopFullCycleIfFinished();
 
-  void UpdateMemoryBalancerGCSpeed();
-
   // Start and stop a cycle's atomic pause.
   void StartAtomicPause();
   void StopAtomicPause();
 
-  void StartInSafepoint(base::TimeTicks time);
+  void StartInSafepoint();
   void StopInSafepoint(base::TimeTicks time);
 
   // Notify the GC tracer that full/young sweeping is completed. A cycle cannot
@@ -404,8 +398,6 @@ class V8_EXPORT_PRIVATE GCTracer {
                         uint64_t external_counter_bytes);
 
   void AddCompactionEvent(double duration, size_t live_bytes_compacted);
-
-  void AddSurvivalRatio(double survival_ratio);
 
   void SampleConcurrencyEsimate(size_t concurrency);
 
@@ -472,17 +464,6 @@ class V8_EXPORT_PRIVATE GCTracer {
   // milliseconds.
   // Returns 0 if no allocation events have been recorded.
   double AllocationThroughputInBytesPerMillisecond() const;
-
-  // Computes the average survival ratio based on the last recorded survival
-  // events.
-  // Returns 0 if no events have been recorded.
-  double AverageSurvivalRatio() const;
-
-  // Returns true if at least one survival event was recorded.
-  bool SurvivalEventsRecorded() const;
-
-  // Discard all recorded survival events.
-  void ResetSurvivalEvents();
 
   void NotifyIncrementalMarkingStart();
 
@@ -652,7 +633,6 @@ class V8_EXPORT_PRIVATE GCTracer {
   // estimates.
   BytesAndDurationBuffer recorded_minor_gc_per_thread_;
   BytesAndDurationBuffer recorded_minor_gc_atomic_pause_;
-  base::RingBuffer<double> recorded_survival_ratios_;
 
   // A full GC cycle stops only when both v8 and cppgc (if available) GCs have
   // finished sweeping.
@@ -681,10 +661,8 @@ class V8_EXPORT_PRIVATE GCTracer {
   mutable base::Mutex background_scopes_mutex_;
   base::TimeDelta background_scopes_[Scope::NUMBER_OF_SCOPES];
 
-  perfetto::NamedTrack parent_track_;
-  perfetto::NamedTrack phase_track_;
-  perfetto::NamedTrack state_track_;
-  perfetto::NamedTrack priority_track_;
+  struct NamedTracks;
+  std::unique_ptr<NamedTracks> named_tracks_;
 
   FRIEND_TEST(GCTracerTest, AllocationThroughput);
   FRIEND_TEST(GCTracerTest, BackgroundScavengerScope);

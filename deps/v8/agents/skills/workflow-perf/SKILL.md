@@ -151,6 +151,21 @@ better:
 
 - Propose a V8 change to improve performance (e.g., specialized builtin,
   improved optimization pass).
+- **Tests**: Add or update concise tests (preferring `mjsunit`, including `%`
+  runtime functions) only when the optimization's effect is cleanly testable or
+  touched/added paths (e.g., a fast/slow-path split) lack coverage; do not add
+  redundant tests when existing tests already cover the affected paths, and
+  avoid bloated C++ `unittests` scaffolding or brittle change-detector checks.
+- **Document Trade-offs (Comments & `docs/`)**: Record local optimization
+  trade-offs (tuned constants, fast-path vs. slow-path splits, non-obvious caps)
+  as brief "why" comments at the code site, linking `See docs/<path>.md` (file
+  path only) when deeper rationale lives there. Before committing or uploading,
+  search `docs/` (`git --no-pager grep` across `docs/`) and update affected
+  `.md` files in the same CL only when the CL contradicts an existing `docs/`
+  file or changes a design-level trade-off, cost model, or cross-component
+  invariant covered by one (following "Writing Guidelines" in `docs/README.md`).
+  Put benchmark scores and percentages in the commit message, keeping `docs/` in
+  present tense.
 - **Verification on Pinpoint (Preferred)**:
   - Commit changes to a local branch.
   - Use the automation script to upload a CL and start a Pinpoint job:

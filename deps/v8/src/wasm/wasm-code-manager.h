@@ -268,19 +268,26 @@ class V8_EXPORT_PRIVATE WasmCode final {
   // (otherwise debug side table positions would not match up).
   bool is_inspectable() const { return is_liftoff() && for_debugging(); }
 
+  base::Vector<const EffectHandlerEntry> effect_handlers() const
+      V8_LIFETIME_BOUND {
+    if (effect_handlers_size_ == 0) return {};
+    return base::Vector<const EffectHandlerEntry>::cast(
+        base::VectorOf(meta_data_.get(), effect_handlers_size_));
+  }
+
   base::Vector<const uint8_t> trapping_instructions_data() const
       V8_LIFETIME_BOUND {
-    return {meta_data_.get(), trapping_instructions_size_};
+    static_assert(sizeof(EffectHandlerEntry) %
+                      alignof(trap_handler::TrappingInstructionData) ==
+                  0);
+    return {meta_data_.get() + effect_handlers_size_,
+            trapping_instructions_size_};
   }
 
   base::Vector<const trap_handler::TrappingInstructionData>
   trapping_instructions() const V8_LIFETIME_BOUND {
     return base::Vector<const trap_handler::TrappingInstructionData>::cast(
         trapping_instructions_data());
-  }
-
-  base::Vector<const uint8_t> effect_handlers() const V8_LIFETIME_BOUND {
-    return {deopt_data().end(), effect_handlers_size_};
   }
 
   bool IsTrappingInstruction(Address pc);
@@ -379,7 +386,6 @@ class V8_EXPORT_PRIVATE WasmCode final {
 
   // Returns the last source position before {offset}.
   SourcePosition GetSourcePositionBefore(int code_offset);
-  int GetSourceOffsetBefore(int code_offset);
 
   std::tuple<int, bool, SourcePosition> GetInliningPosition(
       int inlining_id) const;
@@ -408,8 +414,6 @@ class V8_EXPORT_PRIVATE WasmCode final {
     return FrameHasFeedbackSlotField::decode(flags_);
   }
 
-  enum FlushICache : bool { kFlushICache = true, kNoFlushICache = false };
-
   size_t EstimateCurrentMemoryConsumption() const;
 
   // Tries to get a reasonable name. Lazily looks up the name section, and falls
@@ -433,14 +437,16 @@ class V8_EXPORT_PRIVATE WasmCode final {
            base::Vector<const uint8_t> inlining_positions,
            base::Vector<const uint8_t> deopt_data, Kind kind,
            ExecutionTier tier, ForDebugging for_debugging,
-           uint64_t signature_hash, base::Vector<const uint8_t> effect_handlers,
+           uint64_t signature_hash,
+           base::Vector<const EffectHandlerEntry> effect_handlers,
            bool frame_has_feedback_slot = false)
       : native_module_(native_module),
         instructions_(instructions.begin()),
         signature_hash_(signature_hash),
-        meta_data_(ConcatenateBytes({trapping_instructions_data, reloc_info,
-                                     source_position_table, inlining_positions,
-                                     deopt_data, effect_handlers})),
+        meta_data_(ConcatenateBytes(
+            {base::Vector<const uint8_t>::cast(effect_handlers),
+             trapping_instructions_data, reloc_info, source_position_table,
+             inlining_positions, deopt_data})),
         instructions_size_(static_cast<uint32_t>(instructions.size())),
         reloc_info_size_(static_cast<uint32_t>(reloc_info.size())),
         source_positions_size_(
@@ -460,7 +466,8 @@ class V8_EXPORT_PRIVATE WasmCode final {
         code_comments_offset_(code_comments_offset),
         jump_table_info_offset_(jump_table_info_offset),
         unpadded_binary_size_(unpadded_binary_size),
-        effect_handlers_size_(static_cast<uint32_t>(effect_handlers.size())),
+        effect_handlers_size_(static_cast<uint32_t>(
+            effect_handlers.size() * sizeof(EffectHandlerEntry))),
         flags_(KindField::encode(kind) | ExecutionTierField::encode(tier) |
                ForDebuggingField::encode(for_debugging) |
                FrameHasFeedbackSlotField::encode(frame_has_feedback_slot)) {
@@ -469,6 +476,12 @@ class V8_EXPORT_PRIVATE WasmCode final {
     DCHECK_LE(code_comments_offset, unpadded_binary_size);
     DCHECK_LE(constant_pool_offset, unpadded_binary_size);
     DCHECK_LE(jump_table_info_offset, unpadded_binary_size);
+    DCHECK_IMPLIES(effect_handlers_size_ > 0,
+                   reinterpret_cast<uintptr_t>(meta_data_.get()) %
+                           alignof(EffectHandlerEntry) ==
+                       0);
+    DCHECK_EQ(effect_handlers_size_ / sizeof(EffectHandlerEntry),
+              effect_handlers.size());
   }
 
   std::unique_ptr<const uint8_t[]> ConcatenateBytes(
@@ -499,11 +512,14 @@ class V8_EXPORT_PRIVATE WasmCode final {
   uint8_t* const instructions_;
   const uint64_t signature_hash_;
   // {meta_data_} contains several byte vectors concatenated into one:
+  //  - effect handlers of size {effect_handlers_size_}
   //  - trapping instructions data of size {trapping_instructions_size_}
   //  - relocation info of size {reloc_info_size_}
   //  - source positions of size {source_positions_size_}
+  //  - inlining positions of size {inlining_positions_size_}
   //  - deopt data of size {deopt_data_size_}
-  // Note that the trapping instructions come first to ensure alignment.
+  // Note that effect handlers and trapping instructions come first to ensure
+  // alignment.
   std::unique_ptr<const uint8_t[]> meta_data_;
   const uint32_t instructions_size_;
   const uint32_t reloc_info_size_;
@@ -705,7 +721,8 @@ class V8_EXPORT_PRIVATE NativeModule final {
       base::Vector<const uint8_t> source_position_table,
       base::Vector<const uint8_t> inlining_positions,
       base::Vector<const uint8_t> deopt_data, WasmCode::Kind kind,
-      ExecutionTier tier, base::Vector<const uint8_t> effect_handlers);
+      ExecutionTier tier,
+      base::Vector<const EffectHandlerEntry> effect_handlers);
 
   // Adds anonymous code for testing purposes. Requires an active
   // {WasmCodeRefScope} and a successful {result} without assumptions.
@@ -716,7 +733,7 @@ class V8_EXPORT_PRIVATE NativeModule final {
   // first jump table with jumps to the {lazy_compile_table_}.
   void InitializeJumpTableForLazyCompilation(uint32_t num_wasm_functions);
 
-  // Initialize/Free the code pointer table handles for declared functions.
+  // Initialize/Free the code pointer table handles for defined functions.
   void InitializeCodePointerTableHandles(uint32_t num_wasm_functions);
   void FreeCodePointerTableHandles();
 
@@ -774,13 +791,13 @@ class V8_EXPORT_PRIVATE NativeModule final {
   }
 
   uint32_t num_functions() const {
-    return module_->num_declared_functions + module_->num_imported_functions;
+    return module_->num_defined_functions + module_->num_imported_functions;
   }
   uint32_t num_imported_functions() const {
     return module_->num_imported_functions;
   }
-  uint32_t num_declared_functions() const {
-    return module_->num_declared_functions;
+  uint32_t num_defined_functions() const {
+    return module_->num_defined_functions;
   }
   void set_lazy_compile_frozen(bool frozen) { lazy_compile_frozen_ = frozen; }
   bool lazy_compile_frozen() const { return lazy_compile_frozen_; }
@@ -989,8 +1006,9 @@ class V8_EXPORT_PRIVATE NativeModule final {
       base::Vector<const uint8_t> inlining_positions,
       base::Vector<const uint8_t> deopt_data, WasmCode::Kind kind,
       ExecutionTier tier, ForDebugging for_debugging,
-      base::Vector<const uint8_t> effect_handlers, bool frame_has_feedback_slot,
-      base::Vector<uint8_t> code_space, const JumpTablesRef& jump_tables_ref);
+      base::Vector<const EffectHandlerEntry> effect_handlers,
+      bool frame_has_feedback_slot, base::Vector<uint8_t> code_space,
+      const JumpTablesRef& jump_tables_ref);
 
   WasmCode* CreateEmptyJumpTableLocked(int jump_table_size, JumpTableType type);
 
@@ -1005,7 +1023,7 @@ class V8_EXPORT_PRIVATE NativeModule final {
   JumpTablesRef FindJumpTablesForRegionLocked(base::AddressRegion) const;
 
   // Hold the {allocation_mutex_} when calling one of these methods.
-  // {slot_index} is the index in the declared functions, i.e. function index
+  // {slot_index} is the index in the defined functions, i.e. function index
   // minus the number of imported functions.
   // The {code_pointer_table_target} will be used to update the code pointer
   // table. It should usually be the same as target, except for jump to the lazy
@@ -1120,15 +1138,15 @@ class V8_EXPORT_PRIVATE NativeModule final {
 
   // Table of the latest code object per function, updated on initial
   // compilation and tier up. The number of entries is
-  // {WasmModule::num_declared_functions}, i.e. there are no entries for
+  // {WasmModule::num_defined_functions}, i.e. there are no entries for
   // imported functions.
   std::unique_ptr<WasmCode*[]> code_table_;
 
-  // CodePointerTable handles for all declared functions. The entries are
+  // CodePointerTable handles for all defined functions. The entries are
   // initialized to point to the lazy compile table and will later be updated to
   // point to the compiled code.
   std::unique_ptr<WasmCodePointer[]> code_pointer_handles_;
-  // The size will usually be num_declared_functions, except that we sometimes
+  // The size will usually be num_defined_functions, except that we sometimes
   // allocate larger arrays for testing.
   size_t code_pointer_handles_size_ = 0;
 

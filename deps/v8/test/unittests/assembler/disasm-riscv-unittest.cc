@@ -250,6 +250,7 @@ TEST_F(DisasmRiscvTest, MISC) {
   // Memory fences
   COMPARE(fence(PSO | PSR, PSW | PSI), "0690000f       fence or, iw");
   COMPARE(fence_tso(), "8330000f       fence rw, rw");
+  COMPARE(pause(), "0100000f       pause");
 
   // Environment call / break
   COMPARE(ecall(), "00000073       ecall");

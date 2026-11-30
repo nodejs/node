@@ -6,12 +6,14 @@
 #define V8_D8_D8_H_
 
 #include <atomic>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
 #include <queue>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -28,7 +30,9 @@
 #include "src/base/platform/time.h"
 #include "src/base/platform/wrappers.h"
 #include "src/base/unique-array.h"
+#ifdef V8_ENABLE_PROMISE_HOOKS
 #include "src/d8/async-hooks-wrapper.h"
+#endif
 // For V8_ENABLE_HARDWARE_WATCHPOINT_SUPPORT.
 #include "src/d8/hardware-watchpoints.h"
 #include "src/handles/global-handles.h"
@@ -43,11 +47,26 @@ inline Local<Value> ThrowError(Isolate* isolate, const char (&message)[N]) {
   return isolate->ThrowError(message);
 }
 
+inline std::string_view TruncateForError(std::string_view message) {
+  constexpr size_t kMaxErrorMessageLength = 1024;
+  return message.substr(0, kMaxErrorMessageLength);
+}
+
+inline std::string_view TruncateForError(const char* message) {
+  constexpr size_t kMaxErrorMessageLength = 1024;
+  const char* end =
+      std::char_traits<char>::find(message, kMaxErrorMessageLength, '\0');
+  size_t length =
+      end ? static_cast<size_t>(end - message) : kMaxErrorMessageLength;
+  return std::string_view(message, length);
+}
+
 inline Local<Value> ThrowError(Isolate* isolate, std::string_view message) {
   if (isolate->IsExecutionTerminating()) return v8::Undefined(isolate);
+  message = TruncateForError(message);
   Local<String> exception =
-      String::NewFromUtf8(
-          isolate, std::string(message.substr(0, String::kMaxLength)).c_str())
+      String::NewFromUtf8(isolate, message.data(), NewStringType::kNormal,
+                          static_cast<int>(message.length()))
           .ToLocalChecked();
   return isolate->ThrowError(exception);
 }
@@ -72,9 +91,8 @@ class SafeUtf8Value {
 
   SafeUtf8Value(Isolate* isolate, Local<Context> context, Local<Value> value) {
     if (value.IsEmpty()) return;
-    Local<String> str;
-    if (value->ToString(context).ToLocal(&str)) {
-      utf8_.emplace(isolate, str);
+    if (value->ToString(context).ToLocal(&str_)) {
+      utf8_.emplace(isolate, str_);
     }
   }
 
@@ -87,8 +105,10 @@ class SafeUtf8Value {
   std::string_view as_view() const {
     return is_valid() ? utf8_->as_view() : std::string_view();
   }
+  Local<String> string() const { return str_; }
 
  private:
+  Local<String> str_;
   std::optional<v8::String::Utf8Value> utf8_;
 };
 
@@ -178,6 +198,11 @@ class SourceGroup {
 
   // Returns true on success, false if an uncaught exception was thrown.
   bool Execute(Isolate* isolate);
+
+  // For --bundle-reprl: reads the script parts of the bundle file of this
+  // group. Returns false and prints an error if the group does not have
+  // exactly one bundle file with only script parts.
+  bool ReadBundleReprlScripts(std::vector<std::string>* scripts);
 
   void StartExecuteInThread();
   void WaitForThread(const i::ParkedScope& parked);
@@ -413,7 +438,9 @@ class PerIsolateData {
     int previous_index_;
   };
 
+#ifdef V8_ENABLE_PROMISE_HOOKS
   AsyncHooks* GetAsyncHooks() { return async_hooks_wrapper_; }
+#endif
 
   void RemoveUnhandledPromise(Local<Promise> promise);
   void AddUnhandledPromise(Local<Promise> promise, Local<Message> message,
@@ -441,6 +468,17 @@ class PerIsolateData {
       const std::shared_ptr<Worker>& worker) const;
   void UnregisterWorker(const std::shared_ptr<Worker>& worker);
 
+  // Timers (setTimeout, setInterval, requestAnimationFrame) that are scheduled
+  // and have not been cleared, by id.
+  int AddTimer() {
+    active_timers_.insert(++last_timer_id_);
+    return last_timer_id_;
+  }
+  // Returns false if the timer was not active.
+  bool RemoveTimer(int id) { return active_timers_.erase(id) > 0; }
+  bool IsTimerActive(int id) const { return active_timers_.contains(id); }
+  bool HasActiveTimers() const { return !active_timers_.empty(); }
+
  private:
   friend class Shell;
   friend class RealmScope;
@@ -453,7 +491,9 @@ class PerIsolateData {
   std::vector<std::tuple<Global<Promise>, Global<Message>, Global<Value>>>
       unhandled_promises_;
   std::vector<int> realm_stack_;
+#ifdef V8_ENABLE_PROMISE_HOOKS
   AsyncHooks* async_hooks_wrapper_;
+#endif
   std::unordered_set<DynamicImportData*> import_data_;
   Global<FunctionTemplate> test_api_object_ctor_;
   Global<FunctionTemplate> dom_node_ctor_;
@@ -470,6 +510,9 @@ class PerIsolateData {
   std::map<std::shared_ptr<Worker>,
            std::pair<Global<Context>, Global<Function>>>
       worker_message_callbacks_;
+
+  std::set<int> active_timers_;
+  int last_timer_id_ = 0;
 
   PerformanceMarkMap performance_mark_map_;
 
@@ -580,10 +623,7 @@ class ShellOptions {
       "dump-system-memory-stats", false};
   DisallowReassignment<bool> ignore_unhandled_promises = {
       "ignore-unhandled-promises", false};
-  // This flag enables a bare-bones InspectorClient implementation in the shell.
-  // It is only a harness for basic tests in `test/debugger`, and not shipped
-  // in production. `test/inspector` uses the `inspector-test` binary instead.
-  DisallowReassignment<bool> enable_inspector = {"enable-inspector", false};
+  DisallowReassignment<bool> mock_dom = {"experimental-mock-dom", false};
   int num_isolates = 1;
   DisallowReassignment<v8::ScriptCompiler::CompileOptions, true>
       compile_options = {"cache", v8::ScriptCompiler::kNoCompileOptions};
@@ -617,7 +657,6 @@ class ShellOptions {
       "disable-in-process-stack-traces", false};
   DisallowReassignment<int> read_from_tcp_port = {"read-from-tcp-port", -1};
   DisallowReassignment<bool> enable_os_system = {"enable-os-system", false};
-  DisallowReassignment<bool> quiet_load = {"quiet-load", false};
   DisallowReassignment<bool> apply_priority = {"apply-priority", true};
   DisallowReassignment<int> thread_pool_size = {"thread-pool-size", 0};
   DisallowReassignment<bool> stress_delay_tasks = {"stress-delay-tasks", false};
@@ -642,6 +681,7 @@ class ShellOptions {
   DisallowReassignment<size_t> max_serializer_memory = {"max-serializer-memory",
                                                         1 * i::MB};
   DisallowReassignment<bool> bundle = {"bundle", false};
+  DisallowReassignment<bool> bundle_reprl = {"bundle-reprl", false};
 };
 
 class Shell : public i::AllStatic {
@@ -683,7 +723,8 @@ class Shell : public i::AllStatic {
 
   // Boolean return values (for any method below) typically denote "success".
   // We return `false` on uncaught exceptions, except for termination
-  // exceptions.
+  // exceptions. For `ExecuteSource`, `kReportExceptions` reports and clears
+  // caught exceptions, whereas `kNoReportExceptions` rethrows them.
   static bool ExecuteSource(Isolate* isolate, const Source& source,
                             Local<String> name,
                             ReportExceptions report_exceptions,
@@ -695,12 +736,20 @@ class Shell : public i::AllStatic {
   static void ReportException(Isolate* isolate, const TryCatch& try_catch);
   static MaybeLocal<String> ReadFile(Isolate* isolate, const char* name,
                                      bool should_throw = true);
-  static std::unique_ptr<base::OS::MemoryMappedFile> ReadFileData(
-      Isolate* isolate, const char* name, bool should_throw = true);
+  static std::optional<std::string> ReadFileData(
+      Isolate* isolate, const char* name, bool should_throw = true,
+      std::optional<size_t> max_size = std::nullopt);
+  // Returns std::nullopt if the file cannot be read.
+  static std::optional<std::string> ReadFileToString(const char* name);
   static Local<String> WasmLoadSourceMapCallback(Isolate* isolate,
                                                  const char* name);
   static MaybeLocal<Context> CreateEvaluationContext(Isolate* isolate);
-  static int RunMain(Isolate* isolate, bool last_run);
+  // With `reprl_script`, runs that script instead of the source group of the
+  // main isolate (--bundle-reprl).
+  static int RunMain(
+      Isolate* isolate, bool last_run,
+      std::optional<std::string_view> reprl_script = std::nullopt);
+  static int RunBundleReprl(Isolate* isolate);
   static int Main(int argc, char* argv[]);
   static void InitializeDefaultCounters(Isolate* isolate);
   static void Exit(int exit_code);
@@ -799,6 +848,10 @@ class Shell : public i::AllStatic {
 
   static void ResetOnProfileEndListener(Isolate* isolate);
 
+  // Best-effort undo of state leaked by previous REPRL executions. Also used by
+  // --bundle-reprl, which is available in all builds.
+  static void ResetIsolateStateForReprl(Isolate* isolate);
+
   static void Print(const v8::FunctionCallbackInfo<v8::Value>& info);
   static void PrintErr(const v8::FunctionCallbackInfo<v8::Value>& info);
   static void WriteStdout(const v8::FunctionCallbackInfo<v8::Value>& info);
@@ -828,6 +881,21 @@ class Shell : public i::AllStatic {
   static void FreeUnicodeFilenameArgs();
 #endif
   static void SetTimeout(const v8::FunctionCallbackInfo<v8::Value>& info);
+  static void SetInterval(const v8::FunctionCallbackInfo<v8::Value>& info);
+  static void RequestAnimationFrame(
+      const v8::FunctionCallbackInfo<v8::Value>& info);
+  // The clock behind performance.now(), for timestamps handed to callbacks.
+  static double MillisecondsSinceStart() {
+    return (base::TimeTicks::Now() - kInitialTicks).InMillisecondsF();
+  }
+  static void ClearTimeout(const v8::FunctionCallbackInfo<v8::Value>& info);
+  // --experimental-mock-dom support, see
+  // experimental/d8/mock-dom/mock-dom.h.
+  static bool UseMockDOM();
+  static void PostMockDOMTask(Isolate* isolate, std::function<void()> task,
+                              double delay_in_seconds);
+  // Whether timers or mock DOM tasks are still to run.
+  static bool HasPendingMockDOMWork(Isolate* isolate);
   // Returns false if any exception occurred. Otherwise returns true.
   static bool ReadCodeTypeAndArguments(
       const v8::FunctionCallbackInfo<v8::Value>& info, int index,
@@ -912,9 +980,9 @@ class Shell : public i::AllStatic {
   static MaybeLocal<Context> HostCreateShadowRealmContext(
       Local<Context> initiator_context);
 
-#ifdef V8_FUZZILLI
+#if defined(V8_FUZZILLI) || defined(V8_REDLINE)
   static void Fuzzilli(const v8::FunctionCallbackInfo<v8::Value>& info);
-#endif  // V8_FUZZILLI
+#endif  // defined(V8_FUZZILLI) || defined(V8_REDLINE)
 
   // Data is of type DynamicImportData* wrapped in v8::External.
   static void DoHostImportModuleDynamically(v8::Local<v8::Data> data);
@@ -946,7 +1014,7 @@ class Shell : public i::AllStatic {
 
   static void WaitForRunningWorkers(const i::ParkedScope& parked);
   static void AddRunningWorker(std::shared_ptr<Worker> worker);
-  static void RemoveRunningWorker(const std::shared_ptr<Worker>& worker);
+  static void RemoveRunningWorker(std::shared_ptr<Worker> worker);
 
   static void Initialize(Isolate* isolate, D8Console* console,
                          bool isOnMainThread = true);
@@ -995,7 +1063,9 @@ class Shell : public i::AllStatic {
   static Counter* GetCounter(const char* name, bool is_histogram);
   static Local<String> Stringify(Isolate* isolate, Local<Value> value);
   static void RunShell(Isolate* isolate);
-  static bool RunMainIsolate(Isolate* isolate, bool keep_context_alive);
+  static bool RunMainIsolate(Isolate* isolate, bool keep_context_alive,
+                             std::optional<std::string_view> reprl_script);
+  static bool ExecuteReprlScript(Isolate* isolate, std::string_view script);
   static bool SetOptions(int argc, char* argv[]);
 
   static void NodeTypeCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
@@ -1074,20 +1144,6 @@ class Shell : public i::AllStatic {
   static base::LazyMutex cached_code_mutex_;
   static CodeCacheMap cached_code_map_;
   static std::atomic<int> unhandled_promise_rejections_;
-
-#if V8_ENABLE_WEBASSEMBLY
-  // The `d8.wasm.serializeModule` and `d8.wasm.deserializeModule` APIs are
-  // constrained to only allow deserializing bytes that were previously produced
-  // via serialization. This is how embedders will use the API as well, and
-  // deserialization can not safely handle manipulated bytes.
-  // This check prevents fuzzers from creating all kinds of crashes by
-  // manipulating serialized bytes.
-  // Note that this is prone to hash collisions; if we get occasional (maybe
-  // external) reports here, this is fine. It's not a vulnerability.
-  static base::LazyMutex wasm_serialized_bytes_mutex_;
-  // Stores a hash of concatenated wire bytes plus serialized bytes.
-  static std::unordered_set<size_t> wasm_serialized_bytes_hashes_;
-#endif  // V8_ENABLE_WEBASSEMBLY
 };
 
 class FuzzerMonitor : public i::AllStatic {

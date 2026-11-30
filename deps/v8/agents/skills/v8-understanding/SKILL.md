@@ -50,10 +50,14 @@ To understand complex V8 behavior, follow a scientific approach:
     is a corresponding subdirectory in `docs/` (e.g., `docs/compiler/`,
     `docs/heap/`). Do not assume a strict 1:1 directory mapping between `src/`
     and `docs/`.
-  - **Global Docs Search**: As a first step, always run a local search (e.g.
-    `grep` or find tools) across the entire `docs/` directory to find all files
-    mentioning the key classes, APIs, or optimization concepts you are
-    investigating (e.g. search for `BytecodeGenerator` in all `.md` files).
+  - **Global Docs Search**: As a first step, always run a local search (e.g.,
+    `git --no-pager grep` across `docs/`) to find all files mentioning the key
+    classes, APIs, bytecodes, IR nodes, or optimization concepts you are
+    investigating (e.g., search for `BytecodeGenerator` in all `.md` files).
+  - **Continuous Verification (`docs/` \<-> `src/`)**: Treat `docs/` as a living
+    engineering reference for design decisions and cross-component invariants.
+    Always cross-check claims, entry-point symbols, and invariants in `docs/`
+    against the actual C++ implementation in `src/`.
 
 ## Workflow
 
@@ -64,7 +68,16 @@ To understand complex V8 behavior, follow a scientific approach:
      in a subsystem subfolder.
    - Read the discovered documentation files to build a high-level mental model
      *before* reading complex C++ code.
-   - Read code in `src/` to fill in details.
+   - Read code in `src/` to fill in details and verify every documented
+     assumption against the implementation.
+   - **Fix Incorrect Documentation**: If you read a doc in `docs/` during
+     investigation and discover while reading `src/` that a statement, symbol,
+     flag, pipeline step, or invariant in `docs/` is factually wrong or stale,
+     fix it with a minimal edit following "Writing Guidelines" in
+     `docs/README.md`. Add new text only for design-level trade-offs or
+     cross-component invariants covered by the existing doc (leaving local
+     mechanics in `src/`), and keep `docs/security/triaging.md` unchanged unless
+     explicitly requested by the user.
 2. **Dynamic Verification**: Use small tests and tracing flags to confirm the
    model.
 3. **Red/Blue Team Analysis**: Have one agent/subagent propose an explanation

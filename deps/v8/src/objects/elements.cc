@@ -4,6 +4,8 @@
 
 #include "src/objects/elements.h"
 
+#include <cstring>
+
 #include "src/base/atomicops.h"
 #include "src/base/numerics/safe_conversions.h"
 #include "src/common/globals.h"
@@ -21,7 +23,6 @@
 #include "src/objects/hash-table-inl.h"
 #include "src/objects/js-array-buffer-inl.h"
 #include "src/objects/js-array-inl.h"
-#include "src/objects/js-shared-array.h"
 #include "src/objects/keys.h"
 #include "src/objects/object-conversions-inl.h"
 #include "src/objects/objects-inl.h"
@@ -130,7 +131,6 @@ enum Where { AT_START, AT_END };
   V(FastPackedFrozenObjectElementsAccessor, PACKED_FROZEN_ELEMENTS,           \
     FixedArray)                                                               \
   V(FastHoleyFrozenObjectElementsAccessor, HOLEY_FROZEN_ELEMENTS, FixedArray) \
-  V(SharedArrayElementsAccessor, SHARED_ARRAY_ELEMENTS, FixedArray)           \
   V(DictionaryElementsAccessor, DICTIONARY_ELEMENTS, NumberDictionary)        \
   V(FastSloppyArgumentsElementsAccessor, FAST_SLOPPY_ARGUMENTS_ELEMENTS,      \
     FixedArray)                                                               \
@@ -593,10 +593,9 @@ void SortIndices(Isolate* isolate, DirectHandle<FixedArray> indices,
                          ObjectSlot(end));
 }
 
-Maybe<bool> IncludesValueSlowPath(Isolate* isolate,
-                                  DirectHandle<JSObject> receiver,
-                                  DirectHandle<Object> value, size_t start_from,
-                                  size_t length) {
+V8_WARN_UNUSED_RESULT Maybe<bool> IncludesValueSlowPath(
+    Isolate* isolate, DirectHandle<JSObject> receiver,
+    DirectHandle<Object> value, size_t start_from, size_t length) {
   bool search_for_hole = IsUndefined(*value);
   for (size_t k = start_from; k < length; ++k) {
     LookupIterator it(isolate, receiver, k);
@@ -613,10 +612,9 @@ Maybe<bool> IncludesValueSlowPath(Isolate* isolate,
   return Just(false);
 }
 
-Maybe<int64_t> IndexOfValueSlowPath(Isolate* isolate,
-                                    DirectHandle<JSObject> receiver,
-                                    DirectHandle<Object> value,
-                                    size_t start_from, size_t length) {
+V8_WARN_UNUSED_RESULT Maybe<int64_t> IndexOfValueSlowPath(
+    Isolate* isolate, DirectHandle<JSObject> receiver,
+    DirectHandle<Object> value, size_t start_from, size_t length) {
   for (size_t k = start_from; k < length; ++k) {
     LookupIterator it(isolate, receiver, k);
     if (!it.IsFound()) {
@@ -764,64 +762,6 @@ class ElementsAccessorBase : public InternalElementsAccessor {
                   isolate);
   }
 
-  Handle<Object> GetAtomic(Isolate* isolate, DirectHandle<JSObject> holder,
-                           InternalIndex entry, SeqCstAccessTag tag) final {
-    return Subclass::GetAtomicInternalImpl(isolate, holder->elements(), entry,
-                                           tag);
-  }
-
-  static Handle<Object> GetAtomicInternalImpl(
-      Isolate* isolate, Tagged<FixedArrayBase> backing_store,
-      InternalIndex entry, SeqCstAccessTag tag) {
-    UNREACHABLE();
-  }
-
-  void SetAtomic(DirectHandle<JSObject> holder, InternalIndex entry,
-                 Tagged<Object> value, SeqCstAccessTag tag) final {
-    Subclass::SetAtomicInternalImpl(holder->elements(), entry, value, tag);
-  }
-
-  static void SetAtomicInternalImpl(Tagged<FixedArrayBase> backing_store,
-                                    InternalIndex entry, Tagged<Object> value,
-                                    SeqCstAccessTag tag) {
-    UNREACHABLE();
-  }
-
-  Handle<Object> SwapAtomic(Isolate* isolate, DirectHandle<JSObject> holder,
-                            InternalIndex entry, Tagged<Object> value,
-                            SeqCstAccessTag tag) final {
-    return Subclass::SwapAtomicInternalImpl(isolate, holder->elements(), entry,
-                                            value, tag);
-  }
-
-  static Handle<Object> SwapAtomicInternalImpl(
-      Isolate* isolate, Tagged<FixedArrayBase> backing_store,
-      InternalIndex entry, Tagged<Object> value, SeqCstAccessTag tag) {
-    UNREACHABLE();
-  }
-
-  Handle<Object> CompareAndSwapAtomic(Isolate* isolate,
-                                      DirectHandle<JSObject> holder,
-                                      InternalIndex entry,
-                                      Tagged<Object> expected,
-                                      Tagged<Object> value,
-                                      SeqCstAccessTag tag) final {
-    return handle(
-        HeapObject::SeqCst_CompareAndSwapField(
-            expected, value,
-            [=](Tagged<Object> expected_value, Tagged<Object> new_value) {
-              return Subclass::CompareAndSwapAtomicInternalImpl(
-                  holder->elements(), entry, expected_value, new_value, tag);
-            }),
-        isolate);
-  }
-
-  static Tagged<Object> CompareAndSwapAtomicInternalImpl(
-      Tagged<FixedArrayBase> backing_store, InternalIndex entry,
-      Tagged<Object> expected, Tagged<Object> value, SeqCstAccessTag tag) {
-    UNREACHABLE();
-  }
-
   void Set(DirectHandle<JSObject> holder, InternalIndex entry,
            Tagged<Object> value) final {
     Subclass::SetImpl(holder, entry, value);
@@ -848,10 +788,10 @@ class ElementsAccessorBase : public InternalElementsAccessor {
                              new_capacity);
   }
 
-  static Maybe<bool> AddImpl(Isolate* isolate, DirectHandle<JSObject> object,
-                             uint32_t index, DirectHandle<Object> value,
-                             PropertyAttributes attributes,
-                             uint32_t new_capacity) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> AddImpl(
+      Isolate* isolate, DirectHandle<JSObject> object, uint32_t index,
+      DirectHandle<Object> value, PropertyAttributes attributes,
+      uint32_t new_capacity) {
     UNREACHABLE();
   }
 
@@ -860,9 +800,9 @@ class ElementsAccessorBase : public InternalElementsAccessor {
     return Subclass::PushImpl(isolate, receiver, args, push_size);
   }
 
-  static Maybe<uint32_t> PushImpl(Isolate* isolate,
-                                  DirectHandle<JSArray> receiver,
-                                  BuiltinArguments* args, uint32_t push_sized) {
+  V8_WARN_UNUSED_RESULT static Maybe<uint32_t> PushImpl(
+      Isolate* isolate, DirectHandle<JSArray> receiver, BuiltinArguments* args,
+      uint32_t push_sized) {
     UNREACHABLE();
   }
 
@@ -871,10 +811,9 @@ class ElementsAccessorBase : public InternalElementsAccessor {
     return Subclass::UnshiftImpl(isolate, receiver, args, unshift_size);
   }
 
-  static Maybe<uint32_t> UnshiftImpl(Isolate* isolate,
-                                     DirectHandle<JSArray> receiver,
-                                     BuiltinArguments* args,
-                                     uint32_t unshift_size) {
+  V8_WARN_UNUSED_RESULT static Maybe<uint32_t> UnshiftImpl(
+      Isolate* isolate, DirectHandle<JSArray> receiver, BuiltinArguments* args,
+      uint32_t unshift_size) {
     UNREACHABLE();
   }
 
@@ -921,9 +860,9 @@ class ElementsAccessorBase : public InternalElementsAccessor {
     }
   }
 
-  static Maybe<bool> SetLengthImpl(Isolate* isolate,
-                                   DirectHandle<JSArray> array, uint32_t length,
-                                   DirectHandle<FixedArrayBase> backing_store) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> SetLengthImpl(
+      Isolate* isolate, DirectHandle<JSArray> array, uint32_t length,
+      DirectHandle<FixedArrayBase> backing_store) {
     DCHECK(!array->SetLengthWouldNormalize(length));
     DCHECK(IsFastElementsKind(array->GetElementsKind()));
     uint32_t old_length = 0;
@@ -1014,18 +953,19 @@ class ElementsAccessorBase : public InternalElementsAccessor {
     return Subclass::GetMaxIndex(receiver, elements);
   }
 
-  static MaybeDirectHandle<FixedArrayBase> ConvertElementsWithCapacity(
-      Isolate* isolate, DirectHandle<JSObject> object,
-      DirectHandle<FixedArrayBase> old_elements, ElementsKind from_kind,
-      uint32_t capacity) {
+  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<FixedArrayBase>
+  ConvertElementsWithCapacity(Isolate* isolate, DirectHandle<JSObject> object,
+                              DirectHandle<FixedArrayBase> old_elements,
+                              ElementsKind from_kind, uint32_t capacity) {
     return ConvertElementsWithCapacity(isolate, object, old_elements, from_kind,
                                        capacity, 0, 0);
   }
 
-  static MaybeDirectHandle<FixedArrayBase> ConvertElementsWithCapacity(
-      Isolate* isolate, DirectHandle<JSObject> object,
-      DirectHandle<FixedArrayBase> old_elements, ElementsKind from_kind,
-      uint32_t capacity, uint32_t src_index, uint32_t dst_index) {
+  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<FixedArrayBase>
+  ConvertElementsWithCapacity(Isolate* isolate, DirectHandle<JSObject> object,
+                              DirectHandle<FixedArrayBase> old_elements,
+                              ElementsKind from_kind, uint32_t capacity,
+                              uint32_t src_index, uint32_t dst_index) {
     DirectHandle<FixedArrayBase> new_elements;
     // TODO(victorgomes): Retrieve native context in optimized code
     // and remove the check isolate->context().is_null().
@@ -1102,9 +1042,8 @@ class ElementsAccessorBase : public InternalElementsAccessor {
     }
   }
 
-  static Maybe<bool> GrowCapacityAndConvertImpl(Isolate* isolate,
-                                                DirectHandle<JSObject> object,
-                                                uint32_t capacity) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> GrowCapacityAndConvertImpl(
+      Isolate* isolate, DirectHandle<JSObject> object, uint32_t capacity) {
     ElementsKind from_kind = object->GetElementsKind();
     if (IsSmiOrObjectElementsKind(from_kind)) {
       // Array optimizations rely on the prototype lookups of Array objects
@@ -1122,7 +1061,7 @@ class ElementsAccessorBase : public InternalElementsAccessor {
         isolate, object, old_elements, from_kind, kind(), capacity);
   }
 
-  static Maybe<bool> BasicGrowCapacityAndConvertImpl(
+  V8_WARN_UNUSED_RESULT static Maybe<bool> BasicGrowCapacityAndConvertImpl(
       Isolate* isolate, DirectHandle<JSObject> object,
       DirectHandle<FixedArrayBase> old_elements, ElementsKind from_kind,
       ElementsKind to_kind, uint32_t capacity) {
@@ -1291,7 +1230,7 @@ class ElementsAccessorBase : public InternalElementsAccessor {
     return to_return;
   }
 
-  static Maybe<bool> CollectValuesOrEntriesImpl(
+  V8_WARN_UNUSED_RESULT static Maybe<bool> CollectValuesOrEntriesImpl(
       Isolate* isolate, DirectHandle<JSObject> object,
       DirectHandle<FixedArray> values_or_entries, uint32_t max_nof_items,
       bool get_entries, uint32_t* nof_items, PropertyFilter filter) {
@@ -1426,10 +1365,11 @@ class ElementsAccessorBase : public InternalElementsAccessor {
                                                keys, convert, filter);
   }
 
-  static MaybeHandle<FixedArray> PrependElementIndicesImpl(
-      Isolate* isolate, DirectHandle<JSObject> object,
-      DirectHandle<FixedArrayBase> backing_store, DirectHandle<FixedArray> keys,
-      GetKeysConversion convert, PropertyFilter filter) {
+  V8_WARN_UNUSED_RESULT static MaybeHandle<FixedArray>
+  PrependElementIndicesImpl(Isolate* isolate, DirectHandle<JSObject> object,
+                            DirectHandle<FixedArrayBase> backing_store,
+                            DirectHandle<FixedArray> keys,
+                            GetKeysConversion convert, PropertyFilter filter) {
     uint32_t nof_property_keys = keys->ulength().value();
     size_t nof_elements_szt =
         Subclass::GetMaxNumberOfEntries(isolate, *object, *backing_store);
@@ -1521,10 +1461,9 @@ class ElementsAccessorBase : public InternalElementsAccessor {
     return Subclass::GetCapacityImpl(holder, backing_store);
   }
 
-  static MaybeDirectHandle<Object> FillImpl(Isolate* isolate,
-                                            DirectHandle<JSObject> receiver,
-                                            DirectHandle<Object> obj_value,
-                                            size_t start, size_t end) {
+  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<Object> FillImpl(
+      Isolate* isolate, DirectHandle<JSObject> receiver,
+      DirectHandle<Object> obj_value, size_t start, size_t end) {
     UNREACHABLE();
   }
 
@@ -1535,10 +1474,9 @@ class ElementsAccessorBase : public InternalElementsAccessor {
     return Subclass::FillImpl(isolate, receiver, obj_value, start, end);
   }
 
-  static Maybe<bool> IncludesValueImpl(Isolate* isolate,
-                                       DirectHandle<JSObject> receiver,
-                                       DirectHandle<Object> value,
-                                       size_t start_from, size_t length) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> IncludesValueImpl(
+      Isolate* isolate, DirectHandle<JSObject> receiver,
+      DirectHandle<Object> value, size_t start_from, size_t length) {
     return IncludesValueSlowPath(isolate, receiver, value, start_from, length);
   }
 
@@ -1549,10 +1487,9 @@ class ElementsAccessorBase : public InternalElementsAccessor {
                                        length);
   }
 
-  static Maybe<int64_t> IndexOfValueImpl(Isolate* isolate,
-                                         DirectHandle<JSObject> receiver,
-                                         DirectHandle<Object> value,
-                                         size_t start_from, size_t length) {
+  V8_WARN_UNUSED_RESULT static Maybe<int64_t> IndexOfValueImpl(
+      Isolate* isolate, DirectHandle<JSObject> receiver,
+      DirectHandle<Object> value, size_t start_from, size_t length) {
     return IndexOfValueSlowPath(isolate, receiver, value, start_from, length);
   }
 
@@ -1563,9 +1500,9 @@ class ElementsAccessorBase : public InternalElementsAccessor {
                                       length);
   }
 
-  static Maybe<int64_t> LastIndexOfValueImpl(DirectHandle<JSObject> receiver,
-                                             DirectHandle<Object> value,
-                                             size_t start_from) {
+  V8_WARN_UNUSED_RESULT static Maybe<int64_t> LastIndexOfValueImpl(
+      DirectHandle<JSObject> receiver, DirectHandle<Object> value,
+      size_t start_from) {
     UNREACHABLE();
   }
 
@@ -1661,9 +1598,9 @@ class DictionaryElementsAccessor
     return dict->NumberOfElements();
   }
 
-  static Maybe<bool> SetLengthImpl(Isolate* isolate,
-                                   DirectHandle<JSArray> array, uint32_t length,
-                                   DirectHandle<FixedArrayBase> backing_store) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> SetLengthImpl(
+      Isolate* isolate, DirectHandle<JSArray> array, uint32_t length,
+      DirectHandle<FixedArrayBase> backing_store) {
     auto dict = Cast<NumberDictionary>(backing_store);
     uint32_t old_length = 0;
     CHECK(Object::ToArrayLength(array->length(), &old_length));
@@ -1676,7 +1613,7 @@ class DictionaryElementsAccessor
           // deleted and adjust range accordingly.
           for (InternalIndex entry : dict->IterateEntries()) {
             Tagged<Object> index = dict->KeyAt(entry);
-            if (dict->IsKey(roots, index)) {
+            if (NumberDictionary::IsKey(roots, index)) {
               uint32_t number =
                   static_cast<uint32_t>(Object::NumberValue(index));
               if (length <= number && number < old_length) {
@@ -1695,7 +1632,7 @@ class DictionaryElementsAccessor
           int removed_entries = 0;
           for (InternalIndex entry : dict->IterateEntries()) {
             Tagged<Object> index = dict->KeyAt(entry);
-            if (dict->IsKey(roots, index)) {
+            if (NumberDictionary::IsKey(roots, index)) {
               uint32_t number =
                   static_cast<uint32_t>(Object::NumberValue(index));
               if (length <= number && number < old_length) {
@@ -1742,7 +1679,7 @@ class DictionaryElementsAccessor
     ReadOnlyRoots roots = GetReadOnlyRoots();
     for (InternalIndex i : dict->IterateEntries()) {
       Tagged<Object> key = dict->KeyAt(i);
-      if (!dict->IsKey(roots, key)) continue;
+      if (!NumberDictionary::IsKey(roots, key)) continue;
       PropertyDetails details = dict->DetailsAt(i);
       if (details.kind() == PropertyKind::kAccessor) return true;
     }
@@ -1761,13 +1698,6 @@ class DictionaryElementsAccessor
     return handle(GetRaw(backing_store, entry), isolate);
   }
 
-  static Handle<Object> GetAtomicInternalImpl(
-      Isolate* isolate, Tagged<FixedArrayBase> backing_store,
-      InternalIndex entry, SeqCstAccessTag tag) {
-    return handle(Cast<NumberDictionary>(backing_store)->ValueAt(entry, tag),
-                  isolate);
-  }
-
   static inline void SetImpl(DirectHandle<JSObject> holder, InternalIndex entry,
                              Tagged<Object> value) {
     SetImpl(holder->elements(), entry, value);
@@ -1776,27 +1706,6 @@ class DictionaryElementsAccessor
   static inline void SetImpl(Tagged<FixedArrayBase> backing_store,
                              InternalIndex entry, Tagged<Object> value) {
     Cast<NumberDictionary>(backing_store)->ValueAtPut(entry, value);
-  }
-
-  static void SetAtomicInternalImpl(Tagged<FixedArrayBase> backing_store,
-                                    InternalIndex entry, Tagged<Object> value,
-                                    SeqCstAccessTag tag) {
-    Cast<NumberDictionary>(backing_store)->ValueAtPut(entry, value, tag);
-  }
-
-  static Handle<Object> SwapAtomicInternalImpl(
-      Isolate* isolate, Tagged<FixedArrayBase> backing_store,
-      InternalIndex entry, Tagged<Object> value, SeqCstAccessTag tag) {
-    return handle(
-        Cast<NumberDictionary>(backing_store)->ValueAtSwap(entry, value, tag),
-        isolate);
-  }
-
-  static Tagged<Object> CompareAndSwapAtomicInternalImpl(
-      Tagged<FixedArrayBase> backing_store, InternalIndex entry,
-      Tagged<Object> expected, Tagged<Object> value, SeqCstAccessTag tag) {
-    return Cast<NumberDictionary>(backing_store)
-        ->ValueAtCompareAndSwap(entry, expected, value, tag);
   }
 
   static void ReconfigureImpl(Isolate* isolate, DirectHandle<JSObject> object,
@@ -1814,10 +1723,10 @@ class DictionaryElementsAccessor
     dictionary->DetailsAtPut(entry, details);
   }
 
-  static Maybe<bool> AddImpl(Isolate* isolate, DirectHandle<JSObject> object,
-                             uint32_t index, DirectHandle<Object> value,
-                             PropertyAttributes attributes,
-                             uint32_t new_capacity) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> AddImpl(
+      Isolate* isolate, DirectHandle<JSObject> object, uint32_t index,
+      DirectHandle<Object> value, PropertyAttributes attributes,
+      uint32_t new_capacity) {
     PropertyDetails details(PropertyKind::kData, attributes,
                             PropertyCellType::kNoCell);
     DirectHandle<NumberDictionary> dictionary =
@@ -1905,7 +1814,9 @@ class DictionaryElementsAccessor
                                      PropertyFilter filter) {
     DisallowGarbageCollection no_gc;
     Tagged<Object> raw_key = dictionary->KeyAt(entry);
-    if (!dictionary->IsKey(ReadOnlyRoots(isolate), raw_key)) return kMaxUInt32;
+    if (!NumberDictionary::IsKey(ReadOnlyRoots(isolate), raw_key)) {
+      return kMaxUInt32;
+    }
     return FilterKey(dictionary, entry, raw_key, filter);
   }
 
@@ -1923,7 +1834,7 @@ class DictionaryElementsAccessor
     for (InternalIndex i : dictionary->IterateEntries()) {
       AllowGarbageCollection allow_gc;
       Tagged<Object> raw_key = dictionary->KeyAt(i);
-      if (!dictionary->IsKey(roots, raw_key)) continue;
+      if (!NumberDictionary::IsKey(roots, raw_key)) continue;
       uint32_t key = FilterKey(dictionary, i, raw_key, filter);
       if (key == kMaxUInt32) {
         // This might allocate, but {raw_key} is not used afterwards.
@@ -1969,7 +1880,7 @@ class DictionaryElementsAccessor
     ReadOnlyRoots roots(isolate);
     for (InternalIndex i : dictionary->IterateEntries()) {
       Tagged<Object> k = dictionary->KeyAt(i);
-      if (!dictionary->IsKey(roots, k)) continue;
+      if (!NumberDictionary::IsKey(roots, k)) continue;
       Tagged<Object> value = dictionary->ValueAt(i);
       DCHECK(!IsTheHole(value));
       DCHECK(!IsAccessorPair(value));
@@ -2018,10 +1929,9 @@ class DictionaryElementsAccessor
     return true;
   }
 
-  static Maybe<bool> IncludesValueImpl(Isolate* isolate,
-                                       DirectHandle<JSObject> receiver,
-                                       DirectHandle<Object> value,
-                                       size_t start_from, size_t length) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> IncludesValueImpl(
+      Isolate* isolate, DirectHandle<JSObject> receiver,
+      DirectHandle<Object> value, size_t start_from, size_t length) {
     DCHECK(JSObject::PrototypeHasNoElements(isolate, *receiver));
     bool search_for_hole = IsUndefined(*value);
 
@@ -2148,10 +2058,9 @@ class DictionaryElementsAccessor
     return true;
   }
 
-  static Maybe<int64_t> IndexOfValueImpl(Isolate* isolate,
-                                         DirectHandle<JSObject> receiver,
-                                         DirectHandle<Object> value,
-                                         size_t start_from, size_t length) {
+  V8_WARN_UNUSED_RESULT static Maybe<int64_t> IndexOfValueImpl(
+      Isolate* isolate, DirectHandle<JSObject> receiver,
+      DirectHandle<Object> value, size_t start_from, size_t length) {
     DCHECK(JSObject::PrototypeHasNoElements(isolate, *receiver));
 
     Maybe<int64_t> fast_result = Nothing<int64_t>();
@@ -2402,10 +2311,10 @@ class FastElementsAccessor : public ElementsAccessorBase<Subclass, KindTraits> {
         attributes);
   }
 
-  static Maybe<bool> AddImpl(Isolate* isolate, DirectHandle<JSObject> object,
-                             uint32_t index, DirectHandle<Object> value,
-                             PropertyAttributes attributes,
-                             uint32_t new_capacity) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> AddImpl(
+      Isolate* isolate, DirectHandle<JSObject> object, uint32_t index,
+      DirectHandle<Object> value, PropertyAttributes attributes,
+      uint32_t new_capacity) {
     DCHECK_EQ(NONE, attributes);
     ElementsKind from_kind = object->GetElementsKind();
     ElementsKind to_kind = Subclass::kind();
@@ -2542,26 +2451,25 @@ class FastElementsAccessor : public ElementsAccessorBase<Subclass, KindTraits> {
     return Subclass::RemoveElement(isolate, receiver, AT_START);
   }
 
-  static Maybe<uint32_t> PushImpl(Isolate* isolate,
-                                  DirectHandle<JSArray> receiver,
-                                  BuiltinArguments* args, uint32_t push_size) {
+  V8_WARN_UNUSED_RESULT static Maybe<uint32_t> PushImpl(
+      Isolate* isolate, DirectHandle<JSArray> receiver, BuiltinArguments* args,
+      uint32_t push_size) {
     DirectHandle<FixedArrayBase> backing_store(receiver->elements(), isolate);
     return Subclass::AddArguments(isolate, receiver, backing_store, args,
                                   push_size, AT_END);
   }
 
-  static Maybe<uint32_t> UnshiftImpl(Isolate* isolate,
-                                     DirectHandle<JSArray> receiver,
-                                     BuiltinArguments* args,
-                                     uint32_t unshift_size) {
+  V8_WARN_UNUSED_RESULT static Maybe<uint32_t> UnshiftImpl(
+      Isolate* isolate, DirectHandle<JSArray> receiver, BuiltinArguments* args,
+      uint32_t unshift_size) {
     DirectHandle<FixedArrayBase> backing_store(receiver->elements(), isolate);
     return Subclass::AddArguments(isolate, receiver, backing_store, args,
                                   unshift_size, AT_START);
   }
 
-  static Maybe<bool> EnsureFillRangeCapacity(Isolate* isolate,
-                                             DirectHandle<JSObject> receiver,
-                                             size_t start, size_t end) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> EnsureFillRangeCapacity(
+      Isolate* isolate, DirectHandle<JSObject> receiver, size_t start,
+      size_t end) {
     // Ensure indexes are within array bounds
     DCHECK_LE(0, start);
     DCHECK_LE(start, end);
@@ -2578,10 +2486,9 @@ class FastElementsAccessor : public ElementsAccessorBase<Subclass, KindTraits> {
     return Just(true);
   }
 
-  static Maybe<bool> IncludesValueImpl(Isolate* isolate,
-                                       DirectHandle<JSObject> receiver,
-                                       DirectHandle<Object> search_value,
-                                       size_t start_from, size_t length) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> IncludesValueImpl(
+      Isolate* isolate, DirectHandle<JSObject> receiver,
+      DirectHandle<Object> search_value, size_t start_from, size_t length) {
     DCHECK(JSObject::PrototypeHasNoElements(isolate, *receiver));
     DisallowGarbageCollection no_gc;
     Tagged<FixedArrayBase> elements_base = receiver->elements();
@@ -2814,7 +2721,7 @@ class FastElementsAccessor : public ElementsAccessorBase<Subclass, KindTraits> {
     return result;
   }
 
-  static Maybe<uint32_t> AddArguments(
+  V8_WARN_UNUSED_RESULT static Maybe<uint32_t> AddArguments(
       Isolate* isolate, DirectHandle<JSArray> receiver,
       DirectHandle<FixedArrayBase> backing_store, BuiltinArguments* args,
       uint32_t add_size, Where add_position) {
@@ -2897,10 +2804,9 @@ class FastSmiOrObjectElementsAccessor
     return backing_store->get(entry.as_uint32());
   }
 
-  static MaybeDirectHandle<Object> FillImpl(Isolate* isolate,
-                                            DirectHandle<JSObject> receiver,
-                                            DirectHandle<Object> obj_value,
-                                            size_t start, size_t end) {
+  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<Object> FillImpl(
+      Isolate* isolate, DirectHandle<JSObject> receiver,
+      DirectHandle<Object> obj_value, size_t start, size_t end) {
     // Make sure COW arrays are copied.
     JSObject::EnsureWritableFastElements(isolate, receiver);
 
@@ -2943,7 +2849,6 @@ class FastSmiOrObjectElementsAccessor
       case HOLEY_FROZEN_ELEMENTS:
       case HOLEY_SEALED_ELEMENTS:
       case HOLEY_NONEXTENSIBLE_ELEMENTS:
-      case SHARED_ARRAY_ELEMENTS:
         CopyObjectToObjectElements(isolate, from, from_kind, from_start, to,
                                    to_kind, to_start, copy_size);
         break;
@@ -2976,7 +2881,7 @@ class FastSmiOrObjectElementsAccessor
     }
   }
 
-  static Maybe<bool> CollectValuesOrEntriesImpl(
+  V8_WARN_UNUSED_RESULT static Maybe<bool> CollectValuesOrEntriesImpl(
       Isolate* isolate, DirectHandle<JSObject> object,
       DirectHandle<FixedArray> values_or_entries, uint32_t max_nof_items,
       bool get_entries, uint32_t* nof_items, PropertyFilter filter) {
@@ -3010,10 +2915,9 @@ class FastSmiOrObjectElementsAccessor
     return Just(true);
   }
 
-  static Maybe<int64_t> IndexOfValueImpl(Isolate* isolate,
-                                         DirectHandle<JSObject> receiver,
-                                         DirectHandle<Object> search_value,
-                                         size_t start_from, size_t length) {
+  V8_WARN_UNUSED_RESULT static Maybe<int64_t> IndexOfValueImpl(
+      Isolate* isolate, DirectHandle<JSObject> receiver,
+      DirectHandle<Object> search_value, size_t start_from, size_t length) {
     DCHECK(JSObject::PrototypeHasNoElements(isolate, *receiver));
     DisallowGarbageCollection no_gc;
     Tagged<FixedArrayBase> elements_base = receiver->elements();
@@ -3069,9 +2973,9 @@ class FastNonextensibleObjectElementsAccessor
  public:
   using BackingStore = typename KindTraits::BackingStore;
 
-  static Maybe<uint32_t> PushImpl(Isolate* isolate,
-                                  DirectHandle<JSArray> receiver,
-                                  BuiltinArguments* args, uint32_t push_size) {
+  V8_WARN_UNUSED_RESULT static Maybe<uint32_t> PushImpl(
+      Isolate* isolate, DirectHandle<JSArray> receiver, BuiltinArguments* args,
+      uint32_t push_size) {
     UNREACHABLE();
   }
 
@@ -3085,19 +2989,19 @@ class FastNonextensibleObjectElementsAccessor
     UNREACHABLE();
   }
 
-  static Maybe<bool> AddImpl(Isolate* isolate, DirectHandle<JSObject> object,
-                             uint32_t index, DirectHandle<Object> value,
-                             PropertyAttributes attributes,
-                             uint32_t new_capacity) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> AddImpl(
+      Isolate* isolate, DirectHandle<JSObject> object, uint32_t index,
+      DirectHandle<Object> value, PropertyAttributes attributes,
+      uint32_t new_capacity) {
     UNREACHABLE();
   }
 
   // TODO(duongn): refactor this due to code duplication of sealed version.
   // Consider using JSObject::NormalizeElements(). Also consider follow the fast
   // element logic instead of changing to dictionary mode.
-  static Maybe<bool> SetLengthImpl(Isolate* isolate,
-                                   DirectHandle<JSArray> array, uint32_t length,
-                                   DirectHandle<FixedArrayBase> backing_store) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> SetLengthImpl(
+      Isolate* isolate, DirectHandle<JSArray> array, uint32_t length,
+      DirectHandle<FixedArrayBase> backing_store) {
     uint32_t old_length = 0;
     CHECK(Object::ToArrayIndex(array->length(), &old_length));
     if (length == old_length) {
@@ -3185,25 +3089,25 @@ class FastSealedObjectElementsAccessor
     UNREACHABLE();
   }
 
-  static Maybe<uint32_t> PushImpl(Isolate* isolate,
-                                  DirectHandle<JSArray> receiver,
-                                  BuiltinArguments* args, uint32_t push_size) {
+  V8_WARN_UNUSED_RESULT static Maybe<uint32_t> PushImpl(
+      Isolate* isolate, DirectHandle<JSArray> receiver, BuiltinArguments* args,
+      uint32_t push_size) {
     UNREACHABLE();
   }
 
-  static Maybe<bool> AddImpl(Isolate* isolate, DirectHandle<JSObject> object,
-                             uint32_t index, DirectHandle<Object> value,
-                             PropertyAttributes attributes,
-                             uint32_t new_capacity) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> AddImpl(
+      Isolate* isolate, DirectHandle<JSObject> object, uint32_t index,
+      DirectHandle<Object> value, PropertyAttributes attributes,
+      uint32_t new_capacity) {
     UNREACHABLE();
   }
 
   // TODO(duongn): refactor this due to code duplication of nonextensible
   // version. Consider using JSObject::NormalizeElements(). Also consider follow
   // the fast element logic instead of changing to dictionary mode.
-  static Maybe<bool> SetLengthImpl(Isolate* isolate,
-                                   DirectHandle<JSArray> array, uint32_t length,
-                                   DirectHandle<FixedArrayBase> backing_store) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> SetLengthImpl(
+      Isolate* isolate, DirectHandle<JSArray> array, uint32_t length,
+      DirectHandle<FixedArrayBase> backing_store) {
     uint32_t old_length = 0;
     CHECK(Object::ToArrayIndex(array->length(), &old_length));
     if (length == old_length) {
@@ -3252,41 +3156,6 @@ class FastPackedSealedObjectElementsAccessor
     : public FastSealedObjectElementsAccessor<
           FastPackedSealedObjectElementsAccessor,
           ElementsKindTraits<PACKED_SEALED_ELEMENTS>> {};
-
-class SharedArrayElementsAccessor
-    : public FastSealedObjectElementsAccessor<
-          SharedArrayElementsAccessor,
-          ElementsKindTraits<SHARED_ARRAY_ELEMENTS>> {
- public:
-  static Handle<Object> GetAtomicInternalImpl(
-      Isolate* isolate, Tagged<FixedArrayBase> backing_store,
-      InternalIndex entry, SeqCstAccessTag tag) {
-    return handle(
-        Cast<BackingStore>(backing_store)->get(entry.as_uint32(), tag),
-        isolate);
-  }
-
-  static void SetAtomicInternalImpl(Tagged<FixedArrayBase> backing_store,
-                                    InternalIndex entry, Tagged<Object> value,
-                                    SeqCstAccessTag tag) {
-    Cast<BackingStore>(backing_store)->set(entry.as_uint32(), value, tag);
-  }
-
-  static Handle<Object> SwapAtomicInternalImpl(
-      Isolate* isolate, Tagged<FixedArrayBase> backing_store,
-      InternalIndex entry, Tagged<Object> value, SeqCstAccessTag tag) {
-    return handle(
-        Cast<BackingStore>(backing_store)->swap(entry.as_uint32(), value, tag),
-        isolate);
-  }
-
-  static Tagged<Object> CompareAndSwapAtomicInternalImpl(
-      Tagged<FixedArrayBase> backing_store, InternalIndex entry,
-      Tagged<Object> expected, Tagged<Object> value, SeqCstAccessTag tag) {
-    return Cast<BackingStore>(backing_store)
-        ->compare_and_swap(entry.as_uint32(), expected, value, tag);
-  }
-};
 
 class FastHoleySealedObjectElementsAccessor
     : public FastSealedObjectElementsAccessor<
@@ -3342,22 +3211,22 @@ class FastFrozenObjectElementsAccessor
     UNREACHABLE();
   }
 
-  static Maybe<uint32_t> PushImpl(Isolate* isolate,
-                                  DirectHandle<JSArray> receiver,
-                                  BuiltinArguments* args, uint32_t push_size) {
+  V8_WARN_UNUSED_RESULT static Maybe<uint32_t> PushImpl(
+      Isolate* isolate, DirectHandle<JSArray> receiver, BuiltinArguments* args,
+      uint32_t push_size) {
     UNREACHABLE();
   }
 
-  static Maybe<bool> AddImpl(Isolate* isolate, DirectHandle<JSObject> object,
-                             uint32_t index, DirectHandle<Object> value,
-                             PropertyAttributes attributes,
-                             uint32_t new_capacity) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> AddImpl(
+      Isolate* isolate, DirectHandle<JSObject> object, uint32_t index,
+      DirectHandle<Object> value, PropertyAttributes attributes,
+      uint32_t new_capacity) {
     UNREACHABLE();
   }
 
-  static Maybe<bool> SetLengthImpl(Isolate* isolate,
-                                   DirectHandle<JSArray> array, uint32_t length,
-                                   DirectHandle<FixedArrayBase> backing_store) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> SetLengthImpl(
+      Isolate* isolate, DirectHandle<JSArray> array, uint32_t length,
+      DirectHandle<FixedArrayBase> backing_store) {
     UNREACHABLE();
   }
 
@@ -3424,10 +3293,9 @@ class FastDoubleElementsAccessor
         ->set(entry.as_uint32(), Object::NumberValue(value));
   }
 
-  static MaybeDirectHandle<Object> FillImpl(Isolate* isolate,
-                                            DirectHandle<JSObject> receiver,
-                                            DirectHandle<Object> obj_value,
-                                            size_t start, size_t end) {
+  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<Object> FillImpl(
+      Isolate* isolate, DirectHandle<JSObject> receiver,
+      DirectHandle<Object> obj_value, size_t start, size_t end) {
     MAYBE_RETURN_NULL(
         Subclass::EnsureFillRangeCapacity(isolate, receiver, start, end));
 
@@ -3477,7 +3345,6 @@ class FastDoubleElementsAccessor
       case HOLEY_FROZEN_ELEMENTS:
       case HOLEY_SEALED_ELEMENTS:
       case HOLEY_NONEXTENSIBLE_ELEMENTS:
-      case SHARED_ARRAY_ELEMENTS:
         CopyObjectToDoubleElements(from, from_start, to, to_start, copy_size);
         break;
       case DICTIONARY_ELEMENTS:
@@ -3500,7 +3367,7 @@ class FastDoubleElementsAccessor
     }
   }
 
-  static Maybe<bool> CollectValuesOrEntriesImpl(
+  V8_WARN_UNUSED_RESULT static Maybe<bool> CollectValuesOrEntriesImpl(
       Isolate* isolate, DirectHandle<JSObject> object,
       DirectHandle<FixedArray> values_or_entries, uint32_t max_nof_items,
       bool get_entries, uint32_t* nof_items, PropertyFilter filter) {
@@ -3521,11 +3388,10 @@ class FastDoubleElementsAccessor
     return Just(true);
   }
 
-  static Maybe<int64_t> IndexOfValueImpl(Isolate* isolate,
-                                         DirectHandle<JSObject> receiver,
-                                         DirectHandle<Object> search_value,
-                                         size_t start_from_szt,
-                                         size_t length_szt) {
+  V8_WARN_UNUSED_RESULT static Maybe<int64_t> IndexOfValueImpl(
+      Isolate* isolate, DirectHandle<JSObject> receiver,
+      DirectHandle<Object> search_value, size_t start_from_szt,
+      size_t length_szt) {
     DCHECK(JSObject::PrototypeHasNoElements(isolate, *receiver));
     DisallowGarbageCollection no_gc;
     Tagged<FixedArrayBase> elements_base = receiver->elements();
@@ -3803,9 +3669,9 @@ class TypedElementsAccessor
     return false;
   }
 
-  static Maybe<bool> SetLengthImpl(Isolate* isolate,
-                                   DirectHandle<JSArray> array, uint32_t length,
-                                   DirectHandle<FixedArrayBase> backing_store) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> SetLengthImpl(
+      Isolate* isolate, DirectHandle<JSArray> array, uint32_t length,
+      DirectHandle<FixedArrayBase> backing_store) {
     // External arrays do not support changing their length.
     UNREACHABLE();
   }
@@ -3853,7 +3719,7 @@ class TypedElementsAccessor
     return ExceptionStatus::kSuccess;
   }
 
-  static Maybe<bool> CollectValuesOrEntriesImpl(
+  V8_WARN_UNUSED_RESULT static Maybe<bool> CollectValuesOrEntriesImpl(
       Isolate* isolate, DirectHandle<JSObject> object,
       DirectHandle<FixedArray> values_or_entries, uint32_t max_nof_items,
       bool get_entries, uint32_t* nof_items, PropertyFilter filter) {
@@ -3899,10 +3765,9 @@ class TypedElementsAccessor
            search_value;  // Loss of precision.
   }
 
-  static MaybeDirectHandle<Object> FillImpl(Isolate* isolate,
-                                            DirectHandle<JSObject> receiver,
-                                            DirectHandle<Object> value,
-                                            size_t start, size_t end) {
+  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<Object> FillImpl(
+      Isolate* isolate, DirectHandle<JSObject> receiver,
+      DirectHandle<Object> value, size_t start, size_t end) {
     DirectHandle<JSTypedArray> typed_array = Cast<JSTypedArray>(receiver);
     DCHECK(!typed_array->IsDetachedOrOutOfBounds());
     DCHECK_LE(start, end);
@@ -3944,10 +3809,26 @@ class TypedElementsAccessor
     return MaybeDirectHandle<Object>(typed_array);
   }
 
-  static Maybe<bool> IncludesValueImpl(Isolate* isolate,
-                                       DirectHandle<JSObject> receiver,
-                                       DirectHandle<Object> value,
-                                       size_t start_from, size_t length) {
+  // Returns the index of the first element in [start_from, length) that is
+  // equal to {value}, or -1 if there is none. Only for buffers that are not
+  // shared, because memchr does not use atomic loads (see GetImpl).
+  static int64_t FindFirstOneByte(ElementType* data_ptr, size_t start_from,
+                                  size_t length, ElementType value) {
+    static_assert(sizeof(ElementType) == 1);
+    // Also keeps {length - start_from} below from wrapping around when the
+    // array shrank during the conversion of fromIndex.
+    if (start_from >= length) return -1;
+    const uint8_t* start = reinterpret_cast<const uint8_t*>(data_ptr);
+    const void* found =
+        memchr(start + start_from, static_cast<unsigned char>(value),
+               length - start_from);
+    if (found == nullptr) return -1;
+    return static_cast<int64_t>(static_cast<const uint8_t*>(found) - start);
+  }
+
+  V8_WARN_UNUSED_RESULT static Maybe<bool> IncludesValueImpl(
+      Isolate* isolate, DirectHandle<JSObject> receiver,
+      DirectHandle<Object> value, size_t start_from, size_t length) {
     DisallowGarbageCollection no_gc;
     Tagged<JSTypedArray> typed_array = Cast<JSTypedArray>(*receiver);
 
@@ -4016,6 +3897,12 @@ class TypedElementsAccessor
       }
     }
 
+    if constexpr (sizeof(ElementType) == 1) {
+      if (!is_shared) {
+        return Just(FindFirstOneByte(data_ptr, start_from, length,
+                                     typed_search_value) != -1);
+      }
+    }
     for (size_t k = start_from; k < length; ++k) {
       ElementType elem_k = AccessorClass::GetImpl(data_ptr + k, is_shared);
       if (elem_k == typed_search_value) return Just(true);
@@ -4023,10 +3910,9 @@ class TypedElementsAccessor
     return Just(false);
   }
 
-  static Maybe<int64_t> IndexOfValueImpl(Isolate* isolate,
-                                         DirectHandle<JSObject> receiver,
-                                         DirectHandle<Object> value,
-                                         size_t start_from, size_t length) {
+  V8_WARN_UNUSED_RESULT static Maybe<int64_t> IndexOfValueImpl(
+      Isolate* isolate, DirectHandle<JSObject> receiver,
+      DirectHandle<Object> value, size_t start_from, size_t length) {
     DisallowGarbageCollection no_gc;
     Tagged<JSTypedArray> typed_array = Cast<JSTypedArray>(*receiver);
 
@@ -4086,6 +3972,12 @@ class TypedElementsAccessor
       }
     }
 
+    if constexpr (sizeof(ElementType) == 1) {
+      if (!is_shared) {
+        return Just<int64_t>(
+            FindFirstOneByte(data_ptr, start_from, length, typed_search_value));
+      }
+    }
     for (size_t k = start_from; k < length; ++k) {
       ElementType elem_k = AccessorClass::GetImpl(data_ptr + k, is_shared);
       if (elem_k == typed_search_value) {
@@ -4095,9 +3987,9 @@ class TypedElementsAccessor
     return Just<int64_t>(-1);
   }
 
-  static Maybe<int64_t> LastIndexOfValueImpl(DirectHandle<JSObject> receiver,
-                                             DirectHandle<Object> value,
-                                             size_t start_from) {
+  V8_WARN_UNUSED_RESULT static Maybe<int64_t> LastIndexOfValueImpl(
+      DirectHandle<JSObject> receiver, DirectHandle<Object> value,
+      size_t start_from) {
     DisallowGarbageCollection no_gc;
     Tagged<JSTypedArray> typed_array = Cast<JSTypedArray>(*receiver);
     auto is_shared = typed_array->buffer()->is_shared() ? kShared : kUnshared;
@@ -5176,9 +5068,8 @@ class SloppyArgumentsElementsAccessor
     UNREACHABLE();
   }
 
-  static Maybe<bool> GrowCapacityAndConvertImpl(Isolate* isolate,
-                                                DirectHandle<JSObject> object,
-                                                uint32_t capacity) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> GrowCapacityAndConvertImpl(
+      Isolate* isolate, DirectHandle<JSObject> object, uint32_t capacity) {
     UNREACHABLE();
   }
 
@@ -5220,9 +5111,9 @@ class SloppyArgumentsElementsAccessor
     }
   }
 
-  static Maybe<bool> SetLengthImpl(Isolate* isolate,
-                                   DirectHandle<JSArray> array, uint32_t length,
-                                   DirectHandle<FixedArrayBase> parameter_map) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> SetLengthImpl(
+      Isolate* isolate, DirectHandle<JSArray> array, uint32_t length,
+      DirectHandle<FixedArrayBase> parameter_map) {
     // Sloppy arguments objects are not arrays.
     UNREACHABLE();
   }
@@ -5413,10 +5304,9 @@ class SloppyArgumentsElementsAccessor
         nof_indices, insertion_index);
   }
 
-  static Maybe<bool> IncludesValueImpl(Isolate* isolate,
-                                       DirectHandle<JSObject> object,
-                                       DirectHandle<Object> value,
-                                       size_t start_from, size_t length) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> IncludesValueImpl(
+      Isolate* isolate, DirectHandle<JSObject> object,
+      DirectHandle<Object> value, size_t start_from, size_t length) {
     DCHECK(JSObject::PrototypeHasNoElements(isolate, *object));
     DirectHandle<Map> original_map(object->map(), isolate);
     DirectHandle<SloppyArgumentsElements> elements(
@@ -5455,10 +5345,9 @@ class SloppyArgumentsElementsAccessor
     return Just(false);
   }
 
-  static Maybe<int64_t> IndexOfValueImpl(Isolate* isolate,
-                                         DirectHandle<JSObject> object,
-                                         DirectHandle<Object> value,
-                                         size_t start_from, size_t length) {
+  V8_WARN_UNUSED_RESULT static Maybe<int64_t> IndexOfValueImpl(
+      Isolate* isolate, DirectHandle<JSObject> object,
+      DirectHandle<Object> value, size_t start_from, size_t length) {
     DCHECK(JSObject::PrototypeHasNoElements(isolate, *object));
     DirectHandle<Map> original_map(object->map(), isolate);
     DirectHandle<SloppyArgumentsElements> elements(
@@ -5530,10 +5419,10 @@ class SlowSloppyArgumentsElementsAccessor
         NumberDictionary::DeleteEntry(isolate, dict, entry.adjust_down(length));
     elements->set_arguments(*dict);
   }
-  static Maybe<bool> AddImpl(Isolate* isolate, DirectHandle<JSObject> object,
-                             uint32_t index, DirectHandle<Object> value,
-                             PropertyAttributes attributes,
-                             uint32_t new_capacity) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> AddImpl(
+      Isolate* isolate, DirectHandle<JSObject> object, uint32_t index,
+      DirectHandle<Object> value, PropertyAttributes attributes,
+      uint32_t new_capacity) {
     DirectHandle<SloppyArgumentsElements> elements(
         Cast<SloppyArgumentsElements>(object->elements()), isolate);
     DirectHandle<FixedArrayBase> old_arguments(elements->arguments(), isolate);
@@ -5648,10 +5537,10 @@ class FastSloppyArgumentsElementsAccessor
                                                           elements, entry);
   }
 
-  static Maybe<bool> AddImpl(Isolate* isolate, DirectHandle<JSObject> object,
-                             uint32_t index, DirectHandle<Object> value,
-                             PropertyAttributes attributes,
-                             uint32_t new_capacity) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> AddImpl(
+      Isolate* isolate, DirectHandle<JSObject> object, uint32_t index,
+      DirectHandle<Object> value, PropertyAttributes attributes,
+      uint32_t new_capacity) {
     DCHECK_EQ(NONE, attributes);
     DirectHandle<SloppyArgumentsElements> elements(
         Cast<SloppyArgumentsElements>(object->elements()), isolate);
@@ -5699,9 +5588,8 @@ class FastSloppyArgumentsElementsAccessor
     }
   }
 
-  static Maybe<bool> GrowCapacityAndConvertImpl(Isolate* isolate,
-                                                DirectHandle<JSObject> object,
-                                                uint32_t capacity) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> GrowCapacityAndConvertImpl(
+      Isolate* isolate, DirectHandle<JSObject> object, uint32_t capacity) {
     DirectHandle<SloppyArgumentsElements> elements(
         Cast<SloppyArgumentsElements>(object->elements()), isolate);
     DirectHandle<FixedArray> old_arguments(
@@ -5799,10 +5687,10 @@ class StringWrapperElementsAccessor
                                   value);
   }
 
-  static Maybe<bool> AddImpl(Isolate* isolate, DirectHandle<JSObject> object,
-                             uint32_t index, DirectHandle<Object> value,
-                             PropertyAttributes attributes,
-                             uint32_t new_capacity) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> AddImpl(
+      Isolate* isolate, DirectHandle<JSObject> object, uint32_t index,
+      DirectHandle<Object> value, PropertyAttributes attributes,
+      uint32_t new_capacity) {
     DCHECK_GE(index, GetString(*object)->length());
     // Explicitly grow fast backing stores if needed. Dictionaries know how to
     // extend their capacity themselves.
@@ -5813,9 +5701,8 @@ class StringWrapperElementsAccessor
       MAYBE_RETURN(GrowCapacityAndConvertImpl(isolate, object, new_capacity),
                    Nothing<bool>());
     }
-    BackingStoreAccessor::AddImpl(isolate, object, index, value, attributes,
-                                  new_capacity);
-    return Just(true);
+    return BackingStoreAccessor::AddImpl(isolate, object, index, value,
+                                         attributes, new_capacity);
   }
 
   static void ReconfigureImpl(Isolate* isolate, DirectHandle<JSObject> object,
@@ -5860,9 +5747,8 @@ class StringWrapperElementsAccessor
                                                            backing_store, keys);
   }
 
-  static Maybe<bool> GrowCapacityAndConvertImpl(Isolate* isolate,
-                                                DirectHandle<JSObject> object,
-                                                uint32_t capacity) {
+  V8_WARN_UNUSED_RESULT static Maybe<bool> GrowCapacityAndConvertImpl(
+      Isolate* isolate, DirectHandle<JSObject> object, uint32_t capacity) {
     DirectHandle<FixedArrayBase> old_elements(object->elements(), isolate);
     ElementsKind from_kind = object->GetElementsKind();
     if (from_kind == FAST_STRING_WRAPPER_ELEMENTS) {
@@ -6013,21 +5899,23 @@ MaybeDirectHandle<Object> ArrayConstructInitializeElements(
       }
       break;
     }
-    case HOLEY_DOUBLE_ELEMENTS:
-#ifdef V8_ENABLE_UNDEFINED_DOUBLE
-    {
+    case HOLEY_DOUBLE_ELEMENTS: {
       auto double_elms = Cast<FixedDoubleArray>(elms);
+      Tagged<Object> the_hole = ReadOnlyRoots(isolate).the_hole_value();
       for (uint32_t entry = 0; entry < number_of_elements; entry++) {
         Tagged<Object> obj = (*args)[static_cast<int>(entry)];
-        if (Is<Undefined>(obj)) {
+        if (obj == the_hole) {
+          double_elms->set_the_hole(entry);
+#ifdef V8_ENABLE_UNDEFINED_DOUBLE
+        } else if (Is<Undefined>(obj)) {
           double_elms->set_undefined(entry);
+#endif  // V8_ENABLE_UNDEFINED_DOUBLE
         } else {
           double_elms->set(entry, Object::NumberValue(obj));
         }
       }
       break;
     }
-#endif  // V8_ENABLE_UNDEFINED_DOUBLE
     case PACKED_DOUBLE_ELEMENTS: {
       auto double_elms = Cast<FixedDoubleArray>(elms);
       for (uint32_t entry = 0; entry < number_of_elements; entry++) {
