@@ -136,6 +136,10 @@ for await (const dirent of await fs.opendir(new URL('../../out/doc/api/', import
 
   const jsonPath = path.join(dirent.parentPath, dirent.name.slice(0, -2) + 'json');
   const expectedSource = `doc/api/${dirent.name}`;
+  if (dirent.name === 'formats.md') {
+    assert.ok(!existsSync(jsonPath)); // TOML is disabled by default, so are its docs
+    continue;
+  }
   if (dirent.name === 'quic.md') {
     assert.ok(!existsSync(jsonPath)); // QUIC documentation is not public yet
     continue;
