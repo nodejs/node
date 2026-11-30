@@ -841,6 +841,9 @@ class Http2Session : public AsyncWrap,
   void DecrefHeaders(const nghttp2_frame* frame);
 
   // nghttp2 callbacks
+  static int OnBeginFrame(nghttp2_session* session,
+                          const nghttp2_frame_hd* hd,
+                          void* user_data);
   static int OnBeginHeadersCallback(
       nghttp2_session* session,
       const nghttp2_frame* frame,
@@ -998,6 +1001,9 @@ class Http2Session : public AsyncWrap,
   bool graceful_close_initiated_ = false;
   bool goaway_initiated_ = false;
   bool internal_goaway_sent_ = false;
+
+  // Set if a receive is aborted part-way through (and so should stop early)
+  bool receive_aborted_ = false;
 };
 
 struct Http2SessionPerformanceEntryTraits {
