@@ -41,7 +41,9 @@
 /src/node_dir.* @nodejs/fs
 /src/node_file* @nodejs/fs
 /src/node_stat_watcher.* @nodejs/fs
-/test/parallel/test-fs-* @nodejs/fs
+/test/*/test-file-* @nodejs/fs
+/test/*/test-filehandle-* @nodejs/fs
+/test/*/test-fs-* @nodejs/fs
 
 # net
 
