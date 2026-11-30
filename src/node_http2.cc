@@ -522,6 +522,8 @@ Http2Session::Callbacks::Callbacks(bool kHasGetPaddingCallback) {
   CHECK_EQ(nghttp2_session_callbacks_new(&callbacks_), 0);
   callbacks.reset(callbacks_);
 
+  nghttp2_session_callbacks_set_on_begin_frame_callback(callbacks_,
+                                                        OnBeginFrame);
   nghttp2_session_callbacks_set_on_begin_headers_callback(
     callbacks_, OnBeginHeadersCallback);
   nghttp2_session_callbacks_set_on_header_callback2(
@@ -1058,6 +1060,8 @@ void Http2Session::ConsumeHTTP2Data() {
   // not written after pending RST_STREAM frames.
   MaybeFinishPendingClose();
 
+  if (receive_aborted_) return;
+
   // Send any data that was queued up while processing the received data.
   if (ret >= 0 && !is_destroyed()) {
     SendPendingData();
@@ -1095,6 +1099,21 @@ int32_t GetFrameID(const nghttp2_frame* frame) {
       frame->hd.stream_id;
 }
 
+// Called by nghttp2 before each frame. If the socket been destroyed (e.g. by
+// a callback on a previous frame) then don't process more input.
+int Http2Session::OnBeginFrame(nghttp2_session* handle,
+                               const nghttp2_frame_hd* hd,
+                               void* user_data) {
+  Http2Session* session = static_cast<Http2Session*>(user_data);
+  StreamBase* stream = session->underlying_stream();
+
+  if (stream == nullptr || stream->IsClosing()) {
+    Debug(session, "i/o stream is closing, no longer receiving");
+    session->receive_aborted_ = true;
+    return NGHTTP2_ERR_CALLBACK_FAILURE;
+  }
+  return 0;
+}
 
 // Called by nghttp2 at the start of receiving a HEADERS frame. We use this
 // callback to determine if a new stream is being created or if we are simply
@@ -2337,6 +2356,8 @@ void Http2Session::OnStreamRead(ssize_t nread, const uv_buf_t& buf_) {
   }
 
   CHECK_LE(static_cast<size_t>(nread), bs->ByteLength());
+
+  if (receive_aborted_ || underlying_stream()->IsClosing()) return;
 
   statistics_.data_received += nread;
 
