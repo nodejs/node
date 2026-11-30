@@ -1,3 +1,4 @@
+// Flags: --expose-internals
 // Copyright Joyent, Inc. and other Node contributors.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a
@@ -22,6 +23,7 @@
 // Flags: --expose-internals
 'use strict';
 const common = require('../common');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 
 if (process.env.TERM === 'dumb') {
   common.skip('skipping - dumb terminal');
@@ -34,7 +36,7 @@ const {
   getStringWidth,
   stripVTControlCharacters
 } = require('internal/util/inspect');
-const { EventEmitter, listenerCount } = require('events');
+const { EventEmitter } = require('events');
 const { Writable, Readable } = require('stream');
 
 class FakeInput extends EventEmitter {
@@ -937,20 +939,20 @@ for (let i = 0; i < 12; i++) {
     fi.emit('data', 'asdf\n');
   }
 
-  // Ensure that options.signal.removeEventListener was called
+  // Ensure that the abort algorithm added to options.signal is removed once
+  // the question is answered, without going through the public
+  // removeEventListener().
   {
     const ac = new AbortController();
     const signal = ac.signal;
     const [rli] = getInterface({ terminal });
-    signal.removeEventListener = common.mustCall(
-      (event, onAbortFn) => {
-        assert.strictEqual(event, 'abort');
-        assert.strictEqual(onAbortFn.name, 'onAbort');
-      });
+    signal.removeEventListener = common.mustNotCall();
 
     rli.question('hello?', { signal }, common.mustCall());
+    assert.strictEqual(getAbortAlgorithmCount(signal), 1);
 
     rli.write('bar\n');
+    assert.strictEqual(getAbortAlgorithmCount(signal), 0);
     ac.abort();
     rli.close();
   }
@@ -1439,7 +1441,7 @@ for (let i = 0; i < 12; i++) {
     signal,
   });
   rl.on('close', common.mustCall());
-  assert.strictEqual(listenerCount(signal, 'abort'), 0);
+  assert.strictEqual(getAbortAlgorithmCount(signal), 0);
 }
 
 {
@@ -1451,10 +1453,10 @@ for (let i = 0; i < 12; i++) {
     output: fi,
     signal,
   });
-  assert.strictEqual(listenerCount(signal, 'abort'), 1);
+  assert.strictEqual(getAbortAlgorithmCount(signal), 1);
   rl.on('close', common.mustCall());
   ac.abort();
-  assert.strictEqual(listenerCount(signal, 'abort'), 0);
+  assert.strictEqual(getAbortAlgorithmCount(signal), 0);
 }
 
 {
@@ -1466,9 +1468,9 @@ for (let i = 0; i < 12; i++) {
     output: fi,
     signal,
   });
-  assert.strictEqual(listenerCount(signal, 'abort'), 1);
+  assert.strictEqual(getAbortAlgorithmCount(signal), 1);
   rl.close();
-  assert.strictEqual(listenerCount(signal, 'abort'), 0);
+  assert.strictEqual(getAbortAlgorithmCount(signal), 0);
 }
 
 {
