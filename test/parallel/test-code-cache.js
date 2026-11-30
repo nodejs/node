@@ -8,6 +8,7 @@
 require('../common');
 const { isMainThread } = require('worker_threads');
 const assert = require('assert');
+const { getOptionValue } = require('internal/options');
 const {
   internalBinding
 } = require('internal/test/binding');
@@ -34,17 +35,19 @@ function extractModules(list) {
 
 const loadedModules = extractModules(process.moduleLoadList);
 
-// Cross-compiled binaries do not have code cache, verifies that the builtins
-// are all compiled without cache and we are doing the bookkeeping right.
+// Without a builtin code cache, modules can still come from the snapshot.
 if (!process.features.cached_builtins) {
   assert(!process.config.variables.node_use_node_code_cache ||
-         process.execArgv.includes('--no-node-snapshot'));
+         !getOptionValue('--node-snapshot'));
 
   if (isMainThread) {
     assert.deepStrictEqual(compiledWithCache, new Set());
+    const usesSnapshot = process.config.variables.node_use_node_snapshot &&
+      getOptionValue('--node-snapshot');
+    assert.strictEqual(compiledInSnapshot.length > 0, usesSnapshot);
     for (const key of loadedModules) {
-      assert(compiledWithoutCache.has(key),
-             `"${key}" should've been compiled without code cache`);
+      assert(compiledWithoutCache.has(key) || compiledInSnapshot.includes(key),
+             `"${key}" did not come from the snapshot or compile without cache`);
     }
   } else {
     // TODO(joyeecheung): create a list of modules whose cache can be shared
@@ -52,7 +55,7 @@ if (!process.features.cached_builtins) {
     // cache are hit
     assert.notDeepStrictEqual(compiledWithCache, new Set());
   }
-} else {  // Native compiled
+} else {
   assert(process.config.variables.node_use_node_code_cache);
 
   const wrong = [];
