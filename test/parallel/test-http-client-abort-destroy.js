@@ -1,8 +1,9 @@
+// Flags: --expose-internals
 'use strict';
 const common = require('../common');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 const http = require('http');
 const assert = require('assert');
-const { listenerCount } = require('events');
 
 {
   // abort
@@ -85,7 +86,7 @@ const { listenerCount } = require('events');
       assert.strictEqual(err.name, 'AbortError');
       server.close();
     }));
-    assert.strictEqual(listenerCount(signal, 'abort'), 1);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 1);
     assert.strictEqual(req.aborted, false);
     assert.strictEqual(req.destroyed, false);
     controller.abort();
@@ -113,7 +114,7 @@ const { listenerCount } = require('events');
       server.close();
     }));
 
-    assert.strictEqual(listenerCount(signal, 'abort'), 1);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 1);
     process.nextTick(() => controller.abort());
   }));
 }
@@ -127,7 +128,7 @@ const { listenerCount } = require('events');
     controller.abort();
     const options = { port: server.address().port, signal };
     const req = http.get(options, common.mustNotCall());
-    assert.strictEqual(listenerCount(signal, 'abort'), 0);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 0);
     req.on('error', common.mustCall((err) => {
       assert.strictEqual(err.code, 'ABORT_ERR');
       assert.strictEqual(err.name, 'AbortError');

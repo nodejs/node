@@ -1,9 +1,9 @@
-// Flags: --experimental-stream-iter
+// Flags: --expose-internals --experimental-stream-iter
 'use strict';
 
 const common = require('../common');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 const assert = require('assert');
-const { getEventListeners } = require('events');
 const {
   broadcast,
   duplex,
@@ -13,7 +13,7 @@ const {
 } = require('stream/iter');
 
 function abortListenerCount(signal) {
-  return getEventListeners(signal, 'abort').length;
+  return getAbortAlgorithmCount(signal);
 }
 
 async function testPushSignalLifetime() {
