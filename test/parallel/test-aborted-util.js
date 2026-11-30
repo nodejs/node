@@ -1,10 +1,10 @@
-// Flags: --expose-gc
+// Flags: --expose-gc --expose-internals
 'use strict';
 
 const common = require('../common');
 const { aborted } = require('util');
 const assert = require('assert');
-const { listenerCount } = require('events');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 const { inspect } = require('util');
 
 const {
@@ -14,10 +14,11 @@ const {
 test('Aborted works when provided a resource', async () => {
   const ac = new AbortController();
   const promise = aborted(ac.signal, {});
+  assert.strictEqual(getAbortAlgorithmCount(ac.signal), 1);
   ac.abort();
   await promise;
   assert.strictEqual(ac.signal.aborted, true);
-  assert.strictEqual(listenerCount(ac.signal, 'abort'), 0);
+  assert.strictEqual(getAbortAlgorithmCount(ac.signal), 0);
 });
 
 test('Aborted with gc cleanup', async () => {
@@ -31,7 +32,7 @@ test('Aborted with gc cleanup', async () => {
     globalThis.gc();
     ac.abort();
     assert.strictEqual(ac.signal.aborted, true);
-    assert.strictEqual(listenerCount(ac.signal, 'abort'), 0);
+    assert.strictEqual(getAbortAlgorithmCount(ac.signal), 0);
     resolve();
   }));
 

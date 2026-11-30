@@ -1,12 +1,14 @@
+// Flags: --expose-internals
 'use strict';
 const common = require('../common');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 if (!common.hasCrypto)
   common.skip('missing crypto');
 
 const tls = require('tls');
 const assert = require('assert');
 const fixtures = require('../common/fixtures');
-const { listenerCount, once } = require('events');
+const { once } = require('events');
 
 const serverOptions = {
   key: fixtures.readKey('agent1-key.pem'),
@@ -33,7 +35,7 @@ server.listen(0, common.mustCall(async () => {
     const ac = new AbortController();
     const { signal } = ac;
     const socket = tls.connect(connectOptions(signal));
-    assert.strictEqual(listenerCount(signal, 'abort'), 1);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 1);
     ac.abort();
     await assertAbort(socket, 'postAbort');
   }
@@ -43,7 +45,7 @@ server.listen(0, common.mustCall(async () => {
     const { signal } = ac;
     ac.abort();
     const socket = tls.connect(connectOptions(signal));
-    assert.strictEqual(listenerCount(signal, 'abort'), 0);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 0);
     await assertAbort(socket, 'preAbort');
   }
 
@@ -52,7 +54,7 @@ server.listen(0, common.mustCall(async () => {
     const { signal } = ac;
     const socket = tls.connect(connectOptions(signal));
     setImmediate(() => ac.abort());
-    assert.strictEqual(listenerCount(signal, 'abort'), 1);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 1);
     await assertAbort(socket, 'tickAbort');
   }
 
@@ -61,7 +63,7 @@ server.listen(0, common.mustCall(async () => {
     const { signal } = ac;
     ac.abort();
     const socket = new tls.TLSSocket(undefined, connectOptions(signal));
-    assert.strictEqual(listenerCount(signal, 'abort'), 0);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 0);
     await assertAbort(socket, 'testConstructor');
   }
 
@@ -69,7 +71,7 @@ server.listen(0, common.mustCall(async () => {
     const ac = new AbortController();
     const { signal } = ac;
     const socket = new tls.TLSSocket(undefined, connectOptions(signal));
-    assert.strictEqual(listenerCount(signal, 'abort'), 1);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 1);
     ac.abort();
     await assertAbort(socket, 'testConstructorPost');
   }
@@ -79,7 +81,7 @@ server.listen(0, common.mustCall(async () => {
     const { signal } = ac;
     const socket = new tls.TLSSocket(undefined, connectOptions(signal));
     setImmediate(() => ac.abort());
-    assert.strictEqual(listenerCount(signal, 'abort'), 1);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 1);
     await assertAbort(socket, 'testConstructorPostTick');
   }
 

@@ -2,15 +2,15 @@
 'use strict';
 
 const common = require('../common');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 const assert = require('node:assert');
 const { createHook } = require('node:async_hooks');
-const { getEventListeners } = require('node:events');
 const { setTimeout } = require('node:timers/promises');
 const { debounce } = require('node:util');
 const { TIMEOUT_MAX } = require('internal/timers');
 
 function abortListenerCount(signal) {
-  return getEventListeners(signal, 'abort').length;
+  return getAbortAlgorithmCount(signal);
 }
 
 for (const value of [undefined, null, true, 0, 'fn', {}, [], Symbol()]) {
