@@ -38,6 +38,14 @@ so that when it fails, other contributors can fix it with the full context
 of its intention, and be able to modify it in good confidence when the context
 changes.
 
+A good test should avoid using flags such as `--expose-internals` to access internals
+that are not part of the public API unless there's a strong justification for doing so.
+If it's absolutely necessary to use internals, try to make the test flexible enough to
+not test more than what it really tries to verify, so that when irrelevant changes
+are made to the internals, the test still passes. Be especially cautious if the flag
+comes from V8 as V8 internal behaviors can change frequently during V8 upgrades and
+are out of our control.
+
 ## Test structure
 
 Let's analyze this basic test from the Node.js test suite:
