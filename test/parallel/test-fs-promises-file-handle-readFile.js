@@ -50,6 +50,8 @@ async function validateReadFileProc() {
 }
 
 async function doReadAndCancel() {
+  // The options are frozen rather than wrapped with mustNotMutateObjectDeep(),
+  // since the state of an AbortSignal is not reachable through a Proxy.
   // Signal aborted from the start
   {
     const filePathForHandle = path.resolve(tmpDir, 'dogs-running.txt');
@@ -57,7 +59,7 @@ async function doReadAndCancel() {
     const buffer = Buffer.from('Dogs running'.repeat(10000), 'utf8');
     fs.writeFileSync(filePathForHandle, buffer);
     const signal = AbortSignal.abort();
-    await assert.rejects(readFile(fileHandle, common.mustNotMutateObjectDeep({ signal })), {
+    await assert.rejects(readFile(fileHandle, Object.freeze({ signal })), {
       name: 'AbortError'
     });
   }
@@ -71,7 +73,7 @@ async function doReadAndCancel() {
     const controller = new AbortController();
     const { signal } = controller;
     process.nextTick(() => controller.abort());
-    await assert.rejects(readFile(fileHandle, common.mustNotMutateObjectDeep({ signal })), {
+    await assert.rejects(readFile(fileHandle, Object.freeze({ signal })), {
       name: 'AbortError'
     }, 'tick-0');
   }
@@ -87,7 +89,7 @@ async function doReadAndCancel() {
     const { signal } = controller;
     tick(1, () => controller.abort());
     await assert.rejects(fileHandle.readFile(
-      common.mustNotMutateObjectDeep({ signal, encoding: 'utf8' })), {
+      Object.freeze({ signal, encoding: 'utf8' })), {
       name: 'AbortError'
     }, 'tick-1');
   }
