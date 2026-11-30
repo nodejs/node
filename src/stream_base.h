@@ -98,6 +98,8 @@ class WriteWrap : public StreamReq {
   inline void SetBackingStore(std::unique_ptr<v8::BackingStore> bs);
   // Keeps `bs` alive until the write completes, even if it gets detached.
   inline void RetainBackingStore(std::shared_ptr<v8::BackingStore> bs);
+  inline void ReserveRetainedBackingStores(size_t count);
+  inline void TrackBackingStores(MemoryTracker* tracker) const;
 
   inline WriteWrap(
       StreamBase* stream,
@@ -494,7 +496,9 @@ class SimpleWriteWrap : public WriteWrap, public OtherBase {
 
   AsyncWrap* GetAsyncWrap() override { return this; }
 
-  SET_NO_MEMORY_INFO()
+  void MemoryInfo(MemoryTracker* tracker) const override {
+    WriteWrap::TrackBackingStores(tracker);
+  }
   SET_MEMORY_INFO_NAME(SimpleWriteWrap)
   SET_SELF_SIZE(SimpleWriteWrap)
 

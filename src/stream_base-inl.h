@@ -5,6 +5,7 @@
 
 #include "async_wrap-inl.h"
 #include "base_object-inl.h"
+#include "memory_tracker-inl.h"
 #include "node.h"
 #include "stream_base.h"
 #include "v8.h"
@@ -156,6 +157,21 @@ void WriteWrap::SetBackingStore(std::unique_ptr<v8::BackingStore> bs) {
 
 void WriteWrap::RetainBackingStore(std::shared_ptr<v8::BackingStore> bs) {
   if (bs) retained_backing_stores_.push_back(std::move(bs));
+}
+
+void WriteWrap::ReserveRetainedBackingStores(size_t count) {
+  retained_backing_stores_.reserve(count);
+}
+
+void WriteWrap::TrackBackingStores(MemoryTracker* tracker) const {
+  tracker->TrackField("backing_store", backing_store_);
+  size_t retained_size = 0;
+  for (const auto& bs : retained_backing_stores_)
+    retained_size += bs->ByteLength();
+  if (retained_size > 0) {
+    tracker->TrackFieldWithSize(
+        "retained_backing_stores", retained_size, "BackingStore");
+  }
 }
 
 void StreamReq::ResetObject(v8::Local<v8::Object> obj) {
