@@ -1,6 +1,6 @@
 'use strict';
 
-require('../common');
+const common = require('../common');
 const assert = require('node:assert');
 
 assert.throws(
@@ -26,3 +26,28 @@ function functionIterator() {}
 ReadableStream.from({
   [Symbol.iterator]: () => functionIterator,
 });
+
+const nextResult = Object.assign(() => {}, { done: false, value: 'chunk' });
+const returnResult = Object.assign(() => {}, { done: true });
+const callableResults = [
+  {
+    [Symbol.iterator]: () => ({
+      next: () => nextResult,
+      return: () => returnResult,
+    }),
+  },
+  {
+    [Symbol.asyncIterator]: () => ({
+      async next() { return nextResult; },
+      async return() { return returnResult; },
+    }),
+  },
+];
+
+for (const iterable of callableResults) {
+  const reader = ReadableStream.from(iterable).getReader();
+  reader.read().then(common.mustCall((result) => {
+    assert.deepStrictEqual(result, { done: false, value: 'chunk' });
+  }));
+  ReadableStream.from(iterable).cancel().then(common.mustCall());
+}
