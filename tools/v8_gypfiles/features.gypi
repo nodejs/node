@@ -257,7 +257,11 @@
     # Sets -DV8_DICT_PROPERTY_CONST_TRACKING
     'v8_dict_property_const_tracking%': 0,
 
+    # Enable C++ PromiseHooks.
+    'v8_enable_promise_hooks%': 1,
+
     # Allow for JS promise hooks (instead of just C++).
+    # Requires v8_enable_promise_hooks.
     'v8_enable_javascript_promise_hooks%': 0,
 
     # Allow for JS promise hooks (instead of just C++).
@@ -553,6 +557,9 @@
       }],
       ['v8_dict_property_const_tracking==1', {
         'defines': ['V8_DICT_PROPERTY_CONST_TRACKING',],
+      }],
+      ['v8_enable_promise_hooks==1', {
+        'defines': ['V8_ENABLE_PROMISE_HOOKS',],
       }],
       ['v8_enable_javascript_promise_hooks==1', {
         'defines': ['V8_ENABLE_JAVASCRIPT_PROMISE_HOOKS',],
