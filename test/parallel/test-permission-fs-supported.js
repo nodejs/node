@@ -28,6 +28,8 @@ const supportedApis = [
   ...syncAndAsyncAPI('cp'),
   'createReadStream',
   'createWriteStream',
+  'createWebReadable',
+  'createWebWritable',
   ...syncAndAsyncAPI('exists'),
   ...syncAndAsyncAPI('lchown'),
   ...syncAndAsyncAPI('lchmod'),
