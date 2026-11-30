@@ -154,6 +154,10 @@ void WriteWrap::SetBackingStore(std::unique_ptr<v8::BackingStore> bs) {
   backing_store_ = std::move(bs);
 }
 
+void WriteWrap::RetainBackingStore(std::shared_ptr<v8::BackingStore> bs) {
+  if (bs) retained_backing_stores_.push_back(std::move(bs));
+}
+
 void StreamReq::ResetObject(v8::Local<v8::Object> obj) {
   DCHECK_GT(obj->InternalFieldCount(), StreamReq::kStreamReqField);
 

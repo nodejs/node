@@ -340,8 +340,18 @@ int StreamBase::Writev(const FunctionCallbackInfo<Value>& args) {
   }
 
   StreamWriteResult res = Write(*bufs, count, nullptr, req_wrap_obj);
-  if (res.wrap != nullptr && storage_size > 0)
-    res.wrap->SetBackingStore(std::move(bs));
+  if (res.wrap != nullptr) {
+    if (storage_size > 0) res.wrap->SetBackingStore(std::move(bs));
+    // `bufs` points into the buffer chunks.
+    const size_t step = all_buffers ? 1 : 2;
+    for (size_t i = 0; i < count; i++) {
+      Local<Value> chunk;
+      if (!chunks->Get(context, i * step).ToLocal(&chunk)) return -1;
+      if (!Buffer::HasInstance(chunk)) continue;
+      res.wrap->RetainBackingStore(
+          chunk.As<ArrayBufferView>()->GetBuffer()->GetBackingStore());
+    }
+  }
   return FinishWrite(args, res, lazy_req);
 }
 
@@ -396,6 +406,10 @@ int StreamBase::WriteBuffer(const FunctionCallbackInfo<Value>& args) {
   }
 
   StreamWriteResult res = Write(&buf, 1, send_handle, req_wrap_obj);
+  if (res.wrap != nullptr) {
+    res.wrap->RetainBackingStore(
+        args[1].As<ArrayBufferView>()->GetBuffer()->GetBackingStore());
+  }
   return FinishWrite(args, res, lazy_req);
 }
 
