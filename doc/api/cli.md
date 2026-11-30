@@ -3093,14 +3093,14 @@ terminated it. If the script was terminated by a signal whose default action
 dumps core (such as `SIGSEGV` or `SIGABRT`), `node --run` instead exits with
 code 128 plus the signal number.
 
-On POSIX, `SIGINT` and `SIGTERM` are forwarded to the script. If the shell
-stays running (e.g. `build && start`), the signal reaches the shell instead;
-use `exec` to avoid this.
+On POSIX, `node --run` forwards `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT`
+to the script and waits for it to exit. In a terminal,
+<kbd>Ctrl</kbd>+<kbd>C</kbd> already reaches the script, so `node --run` does
+not forward it a second time.
 
-In an interactive terminal, <kbd>Ctrl</kbd>+<kbd>C</kbd> sends `SIGINT` to
-every process in the foreground process group, including the script. The script
-therefore receives `SIGINT` twice: once from the terminal and once forwarded by
-`node --run`.
+The script runs in a shell, which forwarded signals reach. For a compound
+command such as `build && start`, the signal may not reach `start`. Use `exec`
+(`build && exec start`) so that it does.
 
 ### `--secure-heap-min=n`
 

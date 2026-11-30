@@ -51,8 +51,9 @@ class ProcessRunner {
 
 #ifndef _WIN32
   // Forwarded to the child, like npm.
-  static constexpr int kForwardedSignals[] = {SIGINT, SIGTERM};
+  static constexpr int kForwardedSignals[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT};
   uv_signal_t signal_handles_[std::size(kForwardedSignals)]{};
+  struct sigaction previous_actions_[std::size(kForwardedSignals)]{};
 
   static void SignalCallback(uv_signal_t* handle, int signum);
   void StartForwardingSignals();

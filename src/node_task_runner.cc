@@ -4,6 +4,11 @@
 
 #include <regex>  // NOLINT(build/c++11)
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif  // _WIN32
+
 namespace node::task_runner {
 
 #ifdef _WIN32
@@ -216,13 +221,42 @@ void ProcessRunner::OnExit(int64_t exit_status, int term_signal) {
 }
 
 #ifndef _WIN32
+// Signals that a terminal sends to its whole foreground process group.
+static bool IsTerminalGeneratedSignal(int signum) {
+  return signum == SIGINT || signum == SIGQUIT || signum == SIGHUP;
+}
+
+// Whether the runner is in the foreground process group of its controlling
+// terminal. The script inherits that process group.
+static bool IsInTerminalForegroundGroup() {
+  const pid_t group = getpgrp();
+  for (int fd = 0; fd <= 2; fd++) {
+    // Fails if the fd is not the controlling terminal.
+    const pid_t foreground = tcgetpgrp(fd);
+    if (foreground != -1) return foreground == group;
+  }
+  // The stdio may be redirected while a controlling terminal exists.
+  const int fd = open("/dev/tty", O_RDONLY | O_NOCTTY | O_CLOEXEC);
+  if (fd == -1) return false;
+  const pid_t foreground = tcgetpgrp(fd);
+  close(fd);
+  return foreground == group;
+}
+
 void ProcessRunner::SignalCallback(uv_signal_t* handle, int signum) {
   const auto self = static_cast<ProcessRunner*>(handle->data);
+  // The terminal has already sent this signal to the script (e.g. Ctrl+C).
+  // Forwarding it would deliver it twice.
+  if (IsTerminalGeneratedSignal(signum) && IsInTerminalForegroundGroup()) {
+    return;
+  }
   USE(uv_process_kill(&self->process_, signum));
 }
 
 void ProcessRunner::StartForwardingSignals() {
   for (size_t i = 0; i < std::size(kForwardedSignals); i++) {
+    CHECK_EQ(sigaction(kForwardedSignals[i], nullptr, &previous_actions_[i]),
+             0);
     uv_signal_t* signal_handle = &signal_handles_[i];
     CHECK_EQ(uv_signal_init(loop_, signal_handle), 0);
     signal_handle->data = this;
@@ -233,11 +267,19 @@ void ProcessRunner::StartForwardingSignals() {
 }
 
 void ProcessRunner::StopForwardingSignals() {
+  // Block the signals so none arrives while uv_close leaves them SIG_DFL.
+  sigset_t forwarded;
+  sigset_t previous_mask;
+  sigemptyset(&forwarded);
+  for (int signum : kForwardedSignals) sigaddset(&forwarded, signum);
+  CHECK_EQ(pthread_sigmask(SIG_BLOCK, &forwarded, &previous_mask), 0);
   for (size_t i = 0; i < std::size(kForwardedSignals); i++) {
     uv_close(reinterpret_cast<uv_handle_t*>(&signal_handles_[i]), nullptr);
-    // uv_close resets the disposition to SIG_DFL.
-    RegisterSignalHandler(kForwardedSignals[i], SignalExit, true);
+    // Not necessarily SignalExit, e.g. with kNoDefaultSignalHandling.
+    CHECK_EQ(sigaction(kForwardedSignals[i], &previous_actions_[i], nullptr),
+             0);
   }
+  CHECK_EQ(pthread_sigmask(SIG_SETMASK, &previous_mask, nullptr), 0);
 }
 
 // Re-raising these would make the runner dump core too.

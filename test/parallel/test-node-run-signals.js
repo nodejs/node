@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
+const os = require('node:os');
 const { describe, it } = require('node:test');
 
 const tmpdir = require('../common/tmpdir');
@@ -13,7 +14,7 @@ tmpdir.refresh();
 
 // Passed via the env, as the path may contain shell metacharacters.
 const env = { ...process.env, NODE: process.execPath };
-const forwardedSignals = ['SIGINT', 'SIGTERM'];
+const forwardedSignals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'];
 
 fs.writeFileSync(tmpdir.resolve('handle-signals.js'), `
 const timer = setInterval(() => {}, 1000);
@@ -53,6 +54,8 @@ async function runAndSignal(script, signal) {
     cwd: tmpdir.path,
     env,
     stdio: ['ignore', 'pipe', 'inherit'],
+    // No controlling terminal, so all signals are forwarded.
+    detached: true,
   });
   const exited = once(child, 'exit');
   const closed = once(child, 'close');
@@ -106,7 +109,7 @@ describe('node --run signal handling', {
   it('exits with 128 + signal instead of re-raising a core-dumping signal',
      async () => {
        const child = await run('self-abort');
-       assert.strictEqual(child.code, 128 + 6);  // SIGABRT
+       assert.strictEqual(child.code, 128 + os.constants.signals.SIGABRT);
        assert.strictEqual(child.signal, null);
      });
 
