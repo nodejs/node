@@ -891,6 +891,11 @@ void TLSWrap::ClearOut() {
   auto emit = [&]() {
     char* current = out;
     while (length > 0) {
+      if (IsClosing()) {
+        Debug(this, "Returning from TLS read loop, stream is closing");
+        return false;
+      }
+
       int avail = length;
 
       uv_buf_t buf = EmitAlloc(avail);
@@ -1103,7 +1108,8 @@ bool TLSWrap::IsAlive() {
 }
 
 bool TLSWrap::IsClosing() {
-  return underlying_stream()->IsClosing();
+  StreamBase* stream = underlying_stream();
+  return stream == nullptr || stream->IsClosing();
 }
 
 int TLSWrap::ReadStart() {
