@@ -51,7 +51,7 @@ scripts to be produced, source files, dependencies, etc etc etc.
 
 Let's have a pretend example, a very limited contraption of OpenSSL,
 composed of the program `apps/openssl`, the libraries `libssl` and
-`libcrypto`, an module `engines/ossltest` and their sources and
+`libcrypto`, a module `engines/ossltest` and their sources and
 dependencies.
 
     # build.info

@@ -336,7 +336,7 @@ void append(utfchar32_t cp, std::string& s);
 ```
 
 `cp`: a code point to append to the string.  
-`s`: a utf-8 encoded string to append the code point to.  
+`s`: an utf-8 encoded string to append the code point to.  
 
 Example of use:
 
@@ -392,7 +392,7 @@ void append(utfchar32_t cp, std::u16string& s);
 ```
 
 `cp`: a code point to append to the string.  
-`s`: a utf-16 encoded string to append the code point to.  
+`s`: an utf-16 encoded string to append the code point to.  
 
 Example of use:
 

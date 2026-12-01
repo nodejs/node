@@ -310,9 +310,9 @@ typedef struct foo_st {
  * @brief Describe the function ossl_add briefly.
  * Add a more detailed description here, like sums two inputs and
  * returns the result.
- * @param a input integer to add
+ * @param an input integer to add
  * @param b input integer to add
- * @returns the sum of a and b
+ * @returns the sum of an and b
  */
 int ossl_add(int a, int b);
 ```
