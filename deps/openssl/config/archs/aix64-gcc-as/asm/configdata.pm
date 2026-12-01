@@ -172,7 +172,7 @@ our %config = (
     ],
     "dynamic_engines" => "0",
     "ex_libs" => [],
-    "full_version" => "3.5.9",
+    "full_version" => "3.5.10",
     "includes" => [],
     "lflags" => [],
     "lib_defines" => [
@@ -237,7 +237,7 @@ our %config = (
     ],
     "openssldir" => "",
     "options" => "enable-ssl-trace enable-fips no-afalgeng no-asan no-brotli no-brotli-dynamic no-buildtest-c++ no-comp no-crypto-mdebug no-crypto-mdebug-backtrace no-demos no-devcryptoeng no-dynamic-engine no-ec_nistp_64_gcc_128 no-egd no-external-tests no-fips-jitter no-fuzz-afl no-fuzz-libfuzzer no-h3demo no-hqinterop no-jitter no-ktls no-loadereng no-md2 no-msan no-pie no-rc5 no-sctp no-shared no-ssl3 no-ssl3-method no-sslkeylog no-tfo no-trace no-ubsan no-unit-test no-uplink no-weak-ssl-ciphers no-winstore no-zlib no-zlib-dynamic no-zstd no-zstd-dynamic",
-    "patch" => "9",
+    "patch" => "10",
     "perl_archname" => "x86_64-linux-gnu-thread-multi",
     "perl_cmd" => "/usr/bin/perl",
     "perl_version" => "5.34.0",
@@ -290,11 +290,11 @@ our %config = (
     "prerelease" => "",
     "processor" => "",
     "rc4_int" => "unsigned char",
-    "release_date" => "29 Sep 2026",
+    "release_date" => "1 Dec 2026",
     "shlib_version" => "3",
     "sourcedir" => ".",
     "target" => "aix64-gcc-as",
-    "version" => "3.5.9"
+    "version" => "3.5.10"
 );
 our %target = (
     "AR" => "ar -X64",
@@ -338,7 +338,7 @@ our %target = (
     "lib_defines" => [],
     "module_cflags" => "",
     "module_cxxflags" => undef,
-    "module_ldflags" => "-Wl,-G,-bsymbolic,-bnoentry",
+    "module_ldflags" => "-Wl,-G,-bsymbolic,-bnoentry -binitfini::OPENSSL_cleanup",
     "perl_platform" => "AIX",
     "perlasm_scheme" => "aix64-as",
     "shared_cflag" => "",
@@ -346,7 +346,7 @@ our %target = (
     "shared_defines" => [],
     "shared_extension" => "64.so.\$(SHLIB_VERSION_NUMBER)",
     "shared_fipsflag" => "-Wl,-binitfini:_init:_cleanup",
-    "shared_ldflag" => "-shared -static-libgcc -Wl,-G,-bsymbolic,-bnoentry",
+    "shared_ldflag" => "-shared -static-libgcc -Wl,-G,-bsymbolic,-bnoentry -binitfini::OPENSSL_cleanup",
     "shared_rcflag" => "",
     "shared_target" => "aix",
     "sys_id" => "AIX",
@@ -1969,6 +1969,7 @@ our %unified_info = (
             "ECP_NISTZ256_ASM",
             "KECCAK1600_ASM",
             "OPENSSL_CPUID_OBJ",
+            "POLY1305_ASM",
             "SHA1_ASM",
             "SHA256_ASM",
             "SHA512_ASM",
