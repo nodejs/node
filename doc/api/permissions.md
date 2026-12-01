@@ -211,9 +211,9 @@ If both [`--permission`][] and [`--permission-audit`][] are specified,
 
 #### File System Permissions
 
-The Permission Model, by default, restricts access to the file system through the `node:fs` module.
-It does not guarantee that users will not be able to access the file system through other means,
-such as through the `node:sqlite` module.
+The Permission Model, by default, restricts access to the file system through
+the `node:fs` and `node:sqlite` modules. It does not guarantee that users will
+not be able to access the file system through other means.
 
 To allow access to the file system, use the [`--allow-fs-read`][] and
 [`--allow-fs-write`][] flags:
