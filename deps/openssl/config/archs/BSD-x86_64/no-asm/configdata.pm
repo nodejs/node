@@ -168,7 +168,7 @@ our %config = (
         "NDEBUG"
     ],
     "ex_libs" => [],
-    "full_version" => "4.1.0",
+    "full_version" => "4.1.1",
     "includes" => [],
     "lflags" => [],
     "lib_defines" => [
@@ -278,7 +278,7 @@ our %config = (
     "openssl_sys_defines" => [],
     "openssldir" => "",
     "options" => "enable-ssl-trace enable-fips enable-zlib --with-zlib-include=../../zlib enable-brotli --with-brotli-include=../../brotli/c/include enable-zstd --with-zstd-include=../../zstd/lib no-allocfail-tests no-asan no-asm no-atexit no-brotli-dynamic no-buildtest-c++ no-crypto-mdebug no-ct-validation no-demos no-dynamic-engine no-ec_explicit_curves no-ec_nistp_64_gcc_128 no-egd no-engine no-external-tests no-fips-jitter no-fuzz-afl no-fuzz-libfuzzer no-h3demo no-hqinterop no-jitter no-ktls no-lms no-md2 no-msan no-pie no-rc5 no-sctp no-shared no-sslkeylog no-static-engine no-static-vcruntime no-tests no-tfo no-tls-deprecated-ec no-trace no-ubsan no-unit-test no-unit-tests no-uplink no-weak-ssl-ciphers no-winstore no-zlib-dynamic no-zstd-dynamic",
-    "patch" => "0",
+    "patch" => "1",
     "perl_archname" => "x86_64-linux-gnu-thread-multi",
     "perl_cmd" => "/usr/bin/perl",
     "perl_version" => "5.34.0",
@@ -338,11 +338,11 @@ our %config = (
     "prerelease" => "",
     "processor" => "",
     "rc4_int" => "unsigned int",
-    "release_date" => "23 Oct 2026",
+    "release_date" => "1 Dec 2026",
     "shlib_version" => "4",
     "sourcedir" => ".",
     "target" => "BSD-x86_64",
-    "version" => "4.1.0"
+    "version" => "4.1.1"
 );
 our %target = (
     "AR" => "ar",
@@ -10660,7 +10660,7 @@ our %unified_info = (
             "installed\"",
             "PREFIX=.",
             "BINDIR=apps",
-            "APPLINKDIR=ms",
+            "\"APPLINKDIR=\$(SRCDIR)/ms\"",
             "LIBDIR=",
             "INCLUDEDIR=include",
             "\"INCLUDEDIR=\$(SRCDIR)/include\"",
@@ -28368,7 +28368,7 @@ _____
           my ($configuration_file, $configuration_file_in) = @_;
 
           open CONFIGURATION, ">${configuration_file}.new"
-              or die "Trying to create ${configuration_file_in}.new: $!";
+              or die "Trying to create ${configuration_file}.new: $!";
           $tmpl = OpenSSL::Template->new(TYPE => 'FILE',
                                         SOURCE => $configuration_file_in);
           $tmpl->fill_in(FILENAME => $_,
@@ -28424,15 +28424,21 @@ _____
             catfile($config{sourcedir}, 'include', 'openssl', 'configuration.h.in');
 
         my $apps_configuration_h =
-            catfile('apps', 'include', 'configuration.h');
+            catfile('apps', 'include', 'app_conf.h');
         my $apps_configuration_h_in =
-            catfile($config{sourcedir}, 'apps', 'include', 'configuration.h.in');
+            catfile($config{sourcedir}, 'apps', 'include', 'app_conf.h.in');
 
         $create_configuration->($configuration_h, $configuration_h_in);
         $update_configuration->($configuration_h, $configuration_h_in);
 
-        $create_configuration->($apps_configuration_h, $apps_configuration_h_in);
-        $update_configuration->($apps_configuration_h, $apps_configuration_h_in);
+        # With no-apps, the apps directory is skipped when the build tree
+        # is populated, so out of source there is no directory to write
+        # this file in.  It isn't needed either, as nothing gets built
+        # in apps/ in that case.
+        unless ($disabled{apps}) {
+            $create_configuration->($apps_configuration_h, $apps_configuration_h_in);
+            $update_configuration->($apps_configuration_h, $apps_configuration_h_in);
+        }
 
         exit(0);
     }

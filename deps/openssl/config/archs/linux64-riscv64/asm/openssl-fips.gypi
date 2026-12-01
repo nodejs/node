@@ -429,7 +429,6 @@
       'OPENSSL_CPUID_OBJ',
       'SHA256_ASM',
       'SHA512_ASM',
-      'SM4_ASM',
       'FIPS_MODULE',
     ],
     'openssl_cflags_linux64-riscv64': [

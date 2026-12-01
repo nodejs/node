@@ -450,7 +450,6 @@
       'SHA1_ASM',
       'SHA256_ASM',
       'SHA512_ASM',
-      'SM4_ASM',
       'VPAES_ASM',
       'X25519_ASM',
       'FIPS_MODULE',
