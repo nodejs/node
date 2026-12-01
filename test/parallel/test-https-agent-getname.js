@@ -59,6 +59,35 @@ assert.strictEqual(
     port: 443,
   };
 
+  const baseName = agent.getName(baseOptions);
+  const emptyServername = agent.getName({ ...baseOptions, servername: '' });
+  const emptyEcdhCurve = agent.getName({ ...baseOptions, ecdhCurve: '' });
+  assert.strictEqual(
+    agent.getName({ ...baseOptions, servername: undefined }),
+    baseName
+  );
+  assert.strictEqual(
+    agent.getName({ ...baseOptions, servername: baseOptions.host }),
+    baseName
+  );
+  assert.strictEqual(
+    agent.getName({ ...baseOptions, ecdhCurve: undefined }),
+    baseName
+  );
+  assert.strictEqual(
+    emptyServername,
+    agent.getName({ ...baseOptions, servername: 'example.com' })
+      .replace('s11:example.com', 's0:')
+  );
+  assert.strictEqual(
+    emptyEcdhCurve,
+    agent.getName({ ...baseOptions, ecdhCurve: 'P-256' })
+      .replace('s5:P-256', 's0:')
+  );
+  assert.notStrictEqual(emptyServername, baseName);
+  assert.notStrictEqual(emptyEcdhCurve, baseName);
+  assert.notStrictEqual(emptyServername, emptyEcdhCurve);
+
   const agent1 = fixtures.readKey('agent1.pfx');
   const agent6 = fixtures.readKey('agent6.pfx');
 
