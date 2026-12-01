@@ -141,6 +141,7 @@ class CompileCacheHandler {
                     std::unique_ptr<uint8_t[]>* out_buf,
                     std::unordered_map<uint32_t, PackedEntry>* out_index) const;
   bool ReadFromPack(CompileCacheEntry* entry);
+  void ReleasePack();
   bool PersistPack();
   void SetPackPath(Environment* env);
   const std::string& pack_filename() const { return pack_path_; }

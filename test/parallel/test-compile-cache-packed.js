@@ -353,3 +353,29 @@ function entryCount(pack) {
   assert.deepStrictEqual(packs, []);
   assert.strictEqual(loose.length, 20);
 }
+{
+  // After module.flushCompileCache() writes the pack, later lookups read the
+  // new pack, so a module compiled after the flush goes loose instead of
+  // rewriting the whole pack again at exit.
+  tmpdir.refresh();
+  const dir = tmpdir.resolve('.compile_cache_dir');
+  for (let i = 0; i < 20; i++) {
+    fs.writeFileSync(tmpdir.resolve(`f${i}.js`), `module.exports = ${i};\n`);
+  }
+  fs.writeFileSync(tmpdir.resolve('late.js'), 'module.exports = 0;\n');
+  fs.writeFileSync(tmpdir.resolve('main.js'),
+                   "for (let i = 0; i < 20; i++) require('./f' + i);\n" +
+                   "require('module').flushCompileCache();\n" +
+                   "require('./late');\n");
+  spawnSyncAndAssert(process.execPath, ['main.js'], { env: env(dir), cwd: tmpdir.path }, {
+    stderr(output) {
+      assert.match(output, /wrote pack .*: 21 entries/);
+      assert.match(output, /read pack .*: 21 entries/);
+      assert.match(output, /1 changed and 0 loose entries, writing loose/);
+      assert.doesNotMatch(output, /wrote pack .*: 22 entries/);
+      return true;
+    },
+  });
+  assert.strictEqual(entryCount(packOf(dir, true)), 21);
+  assert.strictEqual(cacheFiles(dir).loose.length, 1);
+}

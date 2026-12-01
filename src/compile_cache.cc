@@ -462,12 +462,23 @@ bool CompileCacheHandler::ReadFromPack(CompileCacheEntry* entry) {
     Debug(" cache hash mismatch\n");
     return false;
   }
-  uint8_t* data = new uint8_t[p.cache_size];
-  memcpy(data, src, p.cache_size);
+  // A view into the pack, which outlives the entry (see ReleasePack()), so
+  // the pack is in memory only once.
   entry->cache.reset(new ScriptCompiler::CachedData(
-      data, p.cache_size, ScriptCompiler::CachedData::BufferOwned));
+      src, p.cache_size, ScriptCompiler::CachedData::BufferNotOwned));
   Debug(" success, size=%d\n", p.cache_size);
   return true;
+}
+
+// Drops the entries and the pack they may point into once they are persisted,
+// as the per-file layout drops its entries. A later lookup reads the pack
+// again, so it sees what was just written.
+void CompileCacheHandler::ReleasePack() {
+  compiler_cache_store_.clear();
+  pack_buf_.reset();
+  pack_index_.clear();
+  pack_loaded_ = false;
+  loose_hits_.clear();
 }
 
 // Returns false when the dirty entries should be written as loose per-file
@@ -731,6 +742,7 @@ void CompileCacheHandler::Persist() {
   }
 
   if (packed_ && PersistPack()) {
+    ReleasePack();
     return;
   }
 
@@ -858,15 +870,17 @@ void CompileCacheHandler::Persist() {
   // Clear the map at the end in one go instead of during the iteration to
   // avoid rehashing costs.
   Debug("[compile cache] Clear deserialized cache.\n");
-  compiler_cache_store_.clear();
+  if (packed_) {
+    ReleasePack();
+  } else {
+    compiler_cache_store_.clear();
+  }
 }
 
 // Serializes an entry in the layout of a cache file, see Persist().
 std::vector<char> CompileCacheHandler::SerializeEntry(
     const CompileCacheEntry* entry) {
   DCHECK_NOT_NULL(entry->cache);
-  DCHECK_EQ(entry->cache->buffer_policy,
-            ScriptCompiler::CachedData::BufferOwned);
   const char* cache_ptr = reinterpret_cast<const char*>(entry->cache->data);
   uint32_t cache_size = static_cast<uint32_t>(entry->cache->length);
 
