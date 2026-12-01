@@ -1,5 +1,5 @@
 /*
- * Copyright 2016-2020 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2016-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <openssl/crypto.h>
 #include "fuzzer.h"
+#include "internal/e_os.h"
 #include "internal/o_dir.h"
 
 #if defined(_WIN32) && defined(_MAX_PATH) && !defined(PATH_MAX)
@@ -41,13 +42,15 @@ static void testfile(const char *pathname)
     unsigned char *buf;
     size_t s;
 
-    if (stat(pathname, &st) < 0 || !S_ISREG(st.st_mode))
-        return;
-    printf("# %s\n", pathname);
-    fflush(stdout);
     f = fopen(pathname, "rb");
     if (f == NULL)
         return;
+    if (fstat(fileno(f), &st) < 0 || !S_ISREG(st.st_mode)) {
+        fclose(f);
+        return;
+    }
+    printf("# %s\n", pathname);
+    fflush(stdout);
     buf = malloc(st.st_size);
     if (buf != NULL) {
         s = fread(buf, 1, st.st_size, f);
