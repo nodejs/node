@@ -148,6 +148,18 @@ for (const [name, Compress, Decompress] of [
   });
 }
 
+// The no-output path grows its internally-allocated output buffer (instead of
+// allocating one 16 KB buffer per chunk), so a result of several megabytes is
+// produced with relatively few allocations. Verify the round trip holds for a
+// result that spans many chunks.
+{
+  const big = Buffer.alloc(2 * 1024 * 1024, 0x61);
+  const compressed = driveAlloc(zlib.BrotliCompressSync, big);
+  assert.ok(compressed.length < big.length);
+  const decompressed = driveAlloc(zlib.BrotliDecompressSync, compressed);
+  assert.ok(decompressed.equals(big));
+}
+
 // The factory functions and the classes are exported.
 for (const [name, Ctor] of [
   ['createDeflateSync', zlib.DeflateSync],
