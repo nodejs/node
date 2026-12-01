@@ -379,3 +379,46 @@ function entryCount(pack) {
   assert.strictEqual(entryCount(packOf(dir, true)), 21);
   assert.strictEqual(cacheFiles(dir).loose.length, 1);
 }
+{
+  // Two runs of the same program that write its pack at the same time. The
+  // last rename wins, so one run's new entries may be lost, but the pack is
+  // never corrupted, and every entry is cached after one more run of each.
+  tmpdir.refresh();
+  const dir = tmpdir.resolve('.compile_cache_dir');
+  const N = 100;
+  for (const set of ['a', 'b']) {
+    for (let i = 0; i < N; i++) {
+      fs.writeFileSync(tmpdir.resolve(`${set}${i}.js`),
+                       `module.exports = function ${set}${i}() { return '${'x'.repeat(200)}'; };\n`);
+    }
+  }
+  fs.writeFileSync(tmpdir.resolve('main.js'),
+                   `for (let i = 0; i < ${N}; i++) require('./' + process.argv[2] + i);\n`);
+  fs.writeFileSync(tmpdir.resolve('race.js'),
+                   "const { spawn } = require('child_process');\n" +
+                   "const main = require('path').join(__dirname, 'main.js');\n" +
+                   "for (const set of ['a', 'b']) {\n" +
+                   "  spawn(process.execPath, [main, set], { stdio: 'inherit' })\n" +
+                   "    .on('exit', (code) => { if (code !== 0) process.exitCode = 1; });\n" +
+                   '}\n');
+  spawnSyncAndAssert(process.execPath, ['race.js'], { env: env(dir), cwd: tmpdir.path }, {
+    stderr: /wrote pack/,
+  });
+  // The pack of main.js is valid (race.js has its own).
+  for (const pack of cacheFiles(dir).packs) {
+    const buf = fs.readFileSync(pack);
+    assert.strictEqual(buf.readUInt32LE(0), 0x8adfdbb3);
+  }
+  for (const set of ['a', 'b']) {
+    spawnSyncAndAssert(process.execPath, ['main.js', set], { env: env(dir), cwd: tmpdir.path }, {});
+  }
+  for (const set of ['a', 'b']) {
+    spawnSyncAndAssert(process.execPath, ['main.js', set], { env: env(dir), cwd: tmpdir.path }, {
+      stderr(output) {
+        assert.match(output, /pack unchanged, not writing/);
+        assert.doesNotMatch(output, /was (rejected|not initialized)|wrote pack|writing cache for/);
+        return true;
+      },
+    });
+  }
+}
