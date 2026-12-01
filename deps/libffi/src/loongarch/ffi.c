@@ -137,7 +137,7 @@ struct_passed_as_elements (call_builder *cb, ffi_type *top)
 
   if (num_fields == 1)
     {
-      if (IS_FLOAT (fields[0]->type))
+      if (IS_FLOAT (fields[0]->type) && cb->used_float < NARGREG)
 	{
 	  ret.as_elements = 1;
 	  ret.type1 = fields[0]->type;
@@ -507,7 +507,7 @@ ffi_call_int (ffi_cif *cif, void (*fn) (void), void *rvalue, void **avalue,
   ffi_call_asm ((void *) alloc_base, cb.aregs, fn, closure);
 
   cb.used_float = cb.used_integer = 0;
-  if (!return_by_ref && rvalue)
+  if (!return_by_ref && rvalue && cif->rtype->type != FFI_TYPE_VOID)
     unmarshal (&cb, cif->rtype, 0, rvalue);
 }
 
