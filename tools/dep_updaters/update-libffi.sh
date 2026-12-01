@@ -32,7 +32,7 @@ IFS=' ' read -r NEW_VERSION NEW_VERSION_URL LIBFFI_TARBALL <<EOF
 $NEW_VERSION_METADATA
 EOF
 
-CURRENT_VERSION=$(sed -n '/^@set VERSION /s/.* \([0-9.]*\)$/\1/p' "$DEPS_DIR/libffi/doc/version.texi")
+CURRENT_VERSION=$(sed -n 's/^AC_INIT(\[libffi\], *\[\([^]]*\)\].*/\1/p' "$DEPS_DIR/libffi/configure.ac")
 
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "libffi" "$NEW_VERSION" "$CURRENT_VERSION"
@@ -52,7 +52,7 @@ trap cleanup INT TERM EXIT
 echo "Fetching libffi source archive..."
 curl -fsSLo "$WORKSPACE/$LIBFFI_TARBALL" "$NEW_VERSION_URL"
 log_and_verify_sha256sum "libffi" "$WORKSPACE/$LIBFFI_TARBALL"
-tar -C "$WORKSPACE" -xzf "$WORKSPACE/$LIBFFI_TARBALL"
+tar -C "$WORKSPACE" -xzf "$WORKSPACE/$LIBFFI_TARBALL" --exclude='*/testsuite/*' --exclude='*/doc/*'
 LIBFFI_STAGING=$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)
 
 echo "Copying existing Node.js-specific files"
