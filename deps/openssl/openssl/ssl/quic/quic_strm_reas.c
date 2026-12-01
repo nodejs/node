@@ -62,6 +62,7 @@ struct stream_chunk_t {
 struct quic_rstream_qparm_st {
     size_t rsqp_pkt_overhead_treshold;
     size_t rsqp_pkt_overhead_sz;
+    size_t rsqp_range_limit;
     QUIC_CHANNEL *rsqp_ch;
 };
 
@@ -222,6 +223,19 @@ static int keep_schunk_data_on_packet(SFRAME_SET *fs, OSSL_QRX_PKT *pkt,
         return 0;
 
     return 1;
+}
+
+static int is_range_limit_exceeded(SFRAME_SET *fs)
+{
+    if (fs->stream_ranges >= fs->rsqp->rsqp_range_limit) {
+        ossl_quic_channel_raise_protocol_error(fs->rsqp->rsqp_ch,
+            OSSL_QUIC_ERR_FLOW_CONTROL_ERROR,
+            OSSL_QUIC_FRAME_TYPE_STREAM,
+            "too many gaps in stream data");
+        return 1;
+    }
+
+    return 0;
 }
 
 static struct stream_chunk_t *new_schunk(SFRAME_SET *fs, OSSL_QRX_PKT *pkt,
@@ -937,6 +951,27 @@ int ossl_sframe_set_insert(SFRAME_SET *fs, UINT_RANGE *r, OSSL_QRX_PKT *pkt,
         r->start = fs->offset;
     }
 
+    if (fs->range_locked
+        && r->start < fs->locked_range.end
+        && r->end > fs->locked_range.start) {
+        uint64_t overlap_end;
+        size_t overlap_len;
+
+        /* The checked-out range is the first readable chunk. */
+        assert(fs->locked_range.start == fs->offset);
+        assert(r->start >= fs->locked_range.start);
+
+        overlap_end = r->end < fs->locked_range.end
+            ? r->end
+            : fs->locked_range.end;
+        overlap_len = UINT64_TO_SIZE_T(overlap_end - r->start);
+
+        if (fs->cleanse)
+            OPENSSL_cleanse(deconst(data), overlap_len);
+        data += overlap_len;
+        r->start = overlap_end;
+    }
+
     key_sr.sr_range = *r;
 
     /*
@@ -949,6 +984,9 @@ int ossl_sframe_set_insert(SFRAME_SET *fs, UINT_RANGE *r, OSSL_QRX_PKT *pkt,
     assert(r->start < r->end);
 
     if ((sr = find_range(fs, &key_sr)) == NULL) {
+        if (is_range_limit_exceeded(fs))
+            return 0;
+
         sc = new_schunk(fs, pkt, r, data);
         if (sc == NULL)
             goto err;
@@ -1225,6 +1263,24 @@ int ossl_sframe_set_peek(SFRAME_SET *fs, void **iterator,
     return (range->start == range->end) ? 0 : 1;
 }
 
+int ossl_sframe_set_lock_range(SFRAME_SET *fs, const UINT_RANGE *range)
+{
+    if (fs->range_locked
+        || range->start != fs->offset
+        || range->start >= range->end)
+        return 0;
+
+    fs->locked_range = *range;
+    fs->range_locked = 1;
+    return 1;
+}
+
+void ossl_sframe_set_unlock_range(SFRAME_SET *fs)
+{
+    assert(fs->range_locked);
+    fs->range_locked = 0;
+}
+
 void ossl_sframe_set_destroy_ranges(SFRAME_SET *fs)
 {
     struct stream_range_t *sr, *save_sr;
@@ -1249,6 +1305,9 @@ int ossl_sframe_set_move_offset(SFRAME_SET *fs, uint64_t new_offset)
 
     if (new_offset == fs->offset)
         return 1;
+
+    if (fs->range_locked)
+        return 0;
 
     /*
      * Offset can move forward within the continuous head range only.
@@ -1328,6 +1387,7 @@ QUIC_RSTREAM_QPARM *ossl_quic_rstream_qparm_new(QUIC_CHANNEL *ch)
         rsqp->rsqp_pkt_overhead_treshold = PKT_BUFFER_OVERHEAD_TRESHOLD;
         rsqp->rsqp_pkt_overhead_sz = 0;
         rsqp->rsqp_ch = ch;
+        rsqp->rsqp_range_limit = QUIC_SFRAME_SET_MAX_RANGES;
     }
 
     return rsqp;

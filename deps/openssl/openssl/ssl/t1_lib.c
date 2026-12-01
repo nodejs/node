@@ -219,6 +219,14 @@ static const uint16_t suiteb_curves[] = {
     OSSL_TLS_GROUP_ID_secp384r1,
 };
 
+/*
+ * Group tuples matching the Suite B group lists returned by
+ * tls1_get_supported_groups(): a single tuple holding both P-256 and P-384,
+ * or a single tuple holding just one of them.
+ */
+static const size_t suiteb_tuples_both[] = { OSSL_NELEM(suiteb_curves) };
+static const size_t suiteb_tuples_one[] = { 1 };
+
 /* Group list string of the built-in pseudo group DEFAULT_SUITE_B */
 #define SUITE_B_GROUP_NAME "DEFAULT_SUITE_B"
 #define SUITE_B_GROUP_LIST "?secp256r1:?secp384r1",
@@ -862,10 +870,31 @@ void tls1_get_requested_keyshare_groups(SSL_CONNECTION *s, const uint16_t **pgro
     }
 }
 
+/*
+ * Set *ptuples to the list of group tuple sizes and *ptupleslen to the number
+ * of tuples. The tuples returned here always partition exactly the group list
+ * returned by tls1_get_supported_groups().
+ */
 void tls1_get_group_tuples(SSL_CONNECTION *s, const size_t **ptuples,
     size_t *ptupleslen)
 {
     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
+
+    if (tls1_suiteb(s)) {
+        const uint16_t *groups;
+        size_t groupslen;
+
+        /*
+         * In Suite B mode the fixed group list forms a single tuple. Derive
+         * its size from the list tls1_get_supported_groups() actually returns
+         * rather than repeating the Suite B profile selection here.
+         */
+        tls1_get_supported_groups(s, &groups, &groupslen);
+        *ptuples = groupslen == OSSL_NELEM(suiteb_curves) ? suiteb_tuples_both
+                                                          : suiteb_tuples_one;
+        *ptupleslen = 1;
+        return;
+    }
 
     if (s->ext.supportedgroups == NULL) {
         *ptuples = sctx->ext.tuples;
@@ -986,6 +1015,8 @@ int tls1_get0_implemented_groups(int min_proto_version, int max_proto_version,
             continue;
         if (grps->maxtls > 0 && min_proto_version > 0
             && grps->maxtls < min_proto_version)
+            continue;
+        if (grps->mintls < 0 || grps->maxtls < 0)
             continue;
 
         if ((gix = OPENSSL_malloc(sizeof(*gix))) == NULL)
@@ -3998,9 +4029,7 @@ int tls1_set_sigalgs_list(SSL_CTX *ctx, CERT *c, const char *str, int client)
 {
     sig_cb_st sig;
     sig.sigalgcnt = 0;
-
-    if (ctx != NULL)
-        sig.ctx = ctx;
+    sig.ctx = ctx;
     if (!CONF_parse_list(str, ':', 1, sig_cb, &sig))
         return 0;
     if (sig.sigalgcnt == 0) {

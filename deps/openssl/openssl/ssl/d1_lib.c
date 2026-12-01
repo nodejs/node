@@ -137,8 +137,8 @@ void dtls1_clear_received_buffer(SSL_CONNECTION *s)
 /*
  * Called once the DTLS 1.3 hellos are done. Our handshake read keys are only
  * installed when the peer's first epoch 2 record arrives (dtls1_read_bytes()),
- * so until then nothing but a plaintext alert may be read. Anything already
- * reassembled or buffered arrived unprotected, so discard it.
+ * so until then only plaintext alerts and ACKs may be read. Handshake messages
+ * already reassembled or buffered arrived unprotected, so discard them.
  */
 void dtls13_hellos_done(SSL_CONNECTION *s)
 {
@@ -199,15 +199,49 @@ void dtls1_acknowledge_sent_buffer(SSL_CONNECTION *s, uint64_t before_epoch)
     }
 }
 
+/*
+ * Returns true if some other entry in queue1 or queue2 still holds wrl.
+ * Multiple dtls_sent_msg entries can share the identical
+ * saved_retransmit_state.wrl: every message written at a given epoch captures
+ * the same write record layer, and more than one can still be queued
+ * by the time dtls1_clear_sent_buffer() removes any one of them. wrl must
+ * not be freed while another queued entry is still going to use it for a
+ * retransmit.
+ */
+static int dtls1_wrl_has_other_owner(const OSSL_RECORD_LAYER *wrl,
+    pqueue *queue1, pqueue *queue2)
+{
+    piterator iter;
+    pitem *item;
+
+    iter = pqueue_iterator(queue1);
+    while ((item = pqueue_next(&iter)) != NULL) {
+        dtls_sent_msg *msg = (dtls_sent_msg *)item->data;
+
+        if (msg->saved_retransmit_state.wrl == wrl)
+            return 1;
+    }
+
+    iter = pqueue_iterator(queue2);
+    while ((item = pqueue_next(&iter)) != NULL) {
+        dtls_sent_msg *msg = (dtls_sent_msg *)item->data;
+
+        if (msg->saved_retransmit_state.wrl == wrl)
+            return 1;
+    }
+
+    return 0;
+}
+
 void dtls1_clear_sent_buffer(SSL_CONNECTION *s, int keep_unacked_msgs)
 {
     pitem *item = NULL;
-    pqueue *remaining_sent_messages = pqueue_new();
+    pqueue remaining_sent_messages_buf = { NULL, 0 };
+    pqueue *remaining_sent_messages = &remaining_sent_messages_buf;
     pqueue *sent_messages = &s->d1->sent_messages;
 
     while ((item = pqueue_pop(sent_messages)) != NULL) {
         dtls_sent_msg *sent_msg = (dtls_sent_msg *)item->data;
-        unsigned char msg_type = sent_msg->msg_info.msg_type;
         unsigned char record_type = sent_msg->msg_info.record_type;
 
         if (SSL_CONNECTION_IS_DTLS13(s)
@@ -217,16 +251,24 @@ void dtls1_clear_sent_buffer(SSL_CONNECTION *s, int keep_unacked_msgs)
             continue;
         }
 
-        if (((!SSL_CONNECTION_IS_DTLS13(s) && record_type == SSL3_RT_CHANGE_CIPHER_SPEC)
-                || (SSL_CONNECTION_IS_DTLS13(s)
-                    && (msg_type == SSL3_MT_FINISHED
-                        || msg_type == SSL3_MT_SERVER_HELLO
-                        || msg_type == SSL3_MT_KEY_UPDATE)))
+        /*
+         * Free the captured write layer once this is its last reference,
+         * regardless of this message's own type: any queued message can
+         * end up the final owner of a retired layer, not just the ones
+         * that originally triggered the epoch change.
+         */
+        if ((SSL_CONNECTION_IS_DTLS13(s)
+                || record_type == SSL3_RT_CHANGE_CIPHER_SPEC
+                || record_type == SSL3_RT_HANDSHAKE)
             && sent_msg->saved_retransmit_state.wrlmethod != NULL
-            && s->rlayer.wrl != sent_msg->saved_retransmit_state.wrl) {
+            && s->rlayer.wrl != sent_msg->saved_retransmit_state.wrl
+            && !dtls1_wrl_has_other_owner(sent_msg->saved_retransmit_state.wrl,
+                sent_messages, remaining_sent_messages)) {
             /*
-             * If we're freeing the CCS then we're done with the old wrl and it
-             * can bee freed
+             * This message was the last one sent with its write record layer
+             * before the keys changed, and the record layer was kept only so
+             * that the message could be retransmitted. Now that the message
+             * is being dropped, the record layer can be freed too.
              */
             sent_msg->saved_retransmit_state.wrlmethod->free(sent_msg->saved_retransmit_state.wrl);
         }
@@ -238,8 +280,52 @@ void dtls1_clear_sent_buffer(SSL_CONNECTION *s, int keep_unacked_msgs)
     if (SSL_CONNECTION_IS_DTLS13(s))
         while ((item = pqueue_pop(remaining_sent_messages)) != NULL)
             pqueue_insert(&s->d1->sent_messages, item);
+}
 
-    pqueue_free(remaining_sent_messages);
+/*
+ * Retire every queued CertificateRequest regardless of acknowledgment
+ * status, and report whether any was found. Finding none is not an error:
+ * rfc9147 section 7.1 lets the client ACK a CertificateRequest explicitly
+ * if it cannot produce its response right away, in which case ACK
+ * processing already removed it before Finished arrived. Either way, the
+ * client's Finished completes it implicitly (rfc9147 5.8.1: receiving the
+ * next flight, not just an ACK, ends WAITING), so it must not still be
+ * queued by the time Finished is processed. Entries of any other type are
+ * left untouched.
+ */
+static int dtls1_retire_sent_certificate_request_messages(SSL_CONNECTION *s)
+{
+    pitem *item = NULL;
+    pqueue remaining_sent_messages_buf = { NULL, 0 };
+    pqueue *remaining_sent_messages = &remaining_sent_messages_buf;
+    pqueue *sent_messages = &s->d1->sent_messages;
+    int retired = 0;
+
+    while ((item = pqueue_pop(sent_messages)) != NULL) {
+        dtls_sent_msg *sent_msg = (dtls_sent_msg *)item->data;
+
+        if (sent_msg->msg_info.msg_type != SSL3_MT_CERTIFICATE_REQUEST) {
+            pqueue_insert(remaining_sent_messages, item);
+            continue;
+        }
+
+        /* Same ownership rule as dtls1_clear_sent_buffer(): free the
+         * captured write layer only once this is its last reference. */
+        if (sent_msg->saved_retransmit_state.wrlmethod != NULL
+            && s->rlayer.wrl != sent_msg->saved_retransmit_state.wrl
+            && !dtls1_wrl_has_other_owner(sent_msg->saved_retransmit_state.wrl,
+                sent_messages, remaining_sent_messages))
+            sent_msg->saved_retransmit_state.wrlmethod->free(sent_msg->saved_retransmit_state.wrl);
+
+        dtls1_sent_msg_free(sent_msg);
+        pitem_free(item);
+        retired = 1;
+    }
+
+    while ((item = pqueue_pop(remaining_sent_messages)) != NULL)
+        pqueue_insert(sent_messages, item);
+
+    return retired;
 }
 
 /*
@@ -265,6 +351,24 @@ void dtls1_clear_current_wrl_from_sent_buffer(SSL_CONNECTION *s)
     }
 }
 
+/*
+ * Returns 1 if a message in the sent_messages queue was sent with the current
+ * write record layer, which then has to be kept for retransmissions.
+ */
+int dtls1_sent_buffer_uses_current_wrl(SSL_CONNECTION *s)
+{
+    pitem *item;
+    piterator iter = pqueue_iterator(&s->d1->sent_messages);
+
+    while ((item = pqueue_next(&iter)) != NULL) {
+        dtls_sent_msg *sent_msg = (dtls_sent_msg *)item->data;
+
+        if (sent_msg->saved_retransmit_state.wrl == s->rlayer.wrl)
+            return 1;
+    }
+    return 0;
+}
+
 int dtls_any_sent_messages_are_missing_acknowledge(SSL_CONNECTION *s)
 {
     pitem *item;
@@ -274,6 +378,22 @@ int dtls_any_sent_messages_are_missing_acknowledge(SSL_CONNECTION *s)
         dtls_sent_msg *msg = (dtls_sent_msg *)item->data;
 
         if (!ossl_list_record_number_is_empty(&msg->rec_nums))
+            return 1;
+    }
+
+    return 0;
+}
+
+int dtls_has_unacked_key_update(SSL_CONNECTION *s)
+{
+    pitem *item;
+    piterator iter = pqueue_iterator(&s->d1->sent_messages);
+
+    while ((item = pqueue_next(&iter)) != NULL) {
+        dtls_sent_msg *msg = (dtls_sent_msg *)item->data;
+
+        if (msg->msg_info.msg_type == SSL3_MT_KEY_UPDATE
+            && !ossl_list_record_number_is_empty(&msg->rec_nums))
             return 1;
     }
 
@@ -552,6 +672,69 @@ void dtls1_stop_timer(SSL_CONNECTION *s)
     dtls1_bio_set_next_timeout(s->rbio, s->d1);
     /* Clear retransmission buffer */
     dtls1_clear_sent_buffer(s, 0);
+}
+
+/*
+ * Retire the timer and retransmit buffer now that a flight has finished
+ * reading. Post-handshake message categories acknowledge nothing of each
+ * other (rfc9147 5.8.4), so an unrelated message must not discard our own
+ * still-unacknowledged flight. A post-handshake-auth CertificateRequest is
+ * retired here explicitly, since it completes via the next flight rather
+ * than an ACK (rfc9147 5.8.1); that check is scoped to SSL_PHA_REQUESTED so
+ * it can't also fire for the CertificateRequest an ordinary mTLS initial
+ * handshake sends, which has no such special case and still falls through
+ * to the unconditional clear below.
+ *
+ * Whether a CertificateRequest was actually found there is not itself a
+ * precondition for preserving anything else that is still outstanding:
+ * rfc9147 section 7.1 lets the client ACK the CertificateRequest explicitly
+ * if it cannot produce its response right away, in which case ACK
+ * processing already removed it before Finished arrived. Either way, by
+ * the time Finished is processed it must not still be queued, so retiring
+ * it here is idempotent -- the decision to preserve or discard everything
+ * else is made separately, from whether anything else remains unacked.
+ *
+ * This can also be what finally unblocks a deferred write-key install, with
+ * no ACK record involved at all. dtls1_check_deferred_write_key() normally
+ * runs from dtls_process_ack() as ACK records arrive, but a
+ * CertificateRequest retired above -- or anything else cleared below -- can
+ * be the last thing our own KeyUpdate was waiting on. If so, nothing else
+ * is ever going to call it, so it has to be checked here instead, at every
+ * point this function can return, using the state left by whatever
+ * clearing just happened.
+ *
+ * Returns 0 only on a fatal error installing the deferred write key
+ * (SSLfatal() already called, via dtls1_check_deferred_write_key()); 1
+ * otherwise. The caller must check this and stop driving the connection
+ * forward rather than treat reaching the end of this function as success --
+ * SSLfatal() only records the failure in s->statem.state, it has no other
+ * way to halt execution on its own.
+ */
+int dtls1_stop_timer_for_read_flight(SSL_CONNECTION *s)
+{
+    if (SSL_CONNECTION_IS_DTLS13(s)
+        && s->statem.hand_state == TLS_ST_SR_FINISHED
+        && s->post_handshake_auth == SSL_PHA_REQUESTED) {
+        dtls1_retire_sent_certificate_request_messages(s);
+        if (dtls_any_sent_messages_are_missing_acknowledge(s)) {
+            dtls1_clear_sent_buffer(s, 1);
+            return dtls1_check_deferred_write_key(s);
+        }
+    }
+
+    if (SSL_CONNECTION_IS_DTLS13(s)
+        && (s->statem.hand_state == TLS_ST_SR_KEY_UPDATE
+            || s->statem.hand_state == TLS_ST_CR_KEY_UPDATE
+            || s->statem.hand_state == TLS_ST_CR_SESSION_TICKET
+            || (s->statem.hand_state == TLS_ST_CR_CERT_REQ
+                && s->post_handshake_auth == SSL_PHA_REQUESTED))
+        && dtls_any_sent_messages_are_missing_acknowledge(s)) {
+        dtls1_clear_sent_buffer(s, 1);
+        return dtls1_check_deferred_write_key(s);
+    }
+
+    dtls1_stop_timer(s);
+    return dtls1_check_deferred_write_key(s);
 }
 
 int dtls1_check_timeout_num(SSL_CONNECTION *s)
@@ -2686,8 +2869,10 @@ void ossl_dtls_listener_set0_net_rbio(SSL *s, BIO *bio)
     DTLS_LISTENER *dl;
     BIO *old_rbio;
 
-    if (!IS_DTLS_LISTENER(s))
+    if (!IS_DTLS_LISTENER(s)) {
+        BIO_free_all(bio);
         return;
+    }
 
     dl = (DTLS_LISTENER *)s;
 
@@ -2712,12 +2897,6 @@ void ossl_dtls_listener_set0_net_rbio(SSL *s, BIO *bio)
     ossl_dgram_demux_set_mtu(dl->demux, (unsigned int)dl->max_dgram_size);
 
     old_rbio = dl->net_rbio;
-
-    /* No change - nothing to do */
-    if (old_rbio == bio) {
-        ossl_crypto_mutex_unlock(dl->mutex);
-        return;
-    }
 
     dl->net_rbio = bio;
 
@@ -2763,8 +2942,10 @@ void ossl_dtls_listener_set0_net_wbio(SSL *s, BIO *bio)
     DTLS_LISTENER *dl;
     BIO *old_wbio;
 
-    if (!IS_DTLS_LISTENER(s))
+    if (!IS_DTLS_LISTENER(s)) {
+        BIO_free_all(bio);
         return;
+    }
 
     dl = (DTLS_LISTENER *)s;
 
@@ -2776,6 +2957,7 @@ void ossl_dtls_listener_set0_net_wbio(SSL *s, BIO *bio)
 
     /* No change - nothing to do */
     if (old_wbio == bio) {
+        BIO_free_all(bio);
         return;
     }
 

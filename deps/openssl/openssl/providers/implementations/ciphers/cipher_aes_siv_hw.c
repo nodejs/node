@@ -1,5 +1,5 @@
 /*
- * Copyright 2019-2025 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2019-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -13,6 +13,7 @@
  */
 #include "internal/deprecated.h"
 
+#include <openssl/proverr.h>
 #include "cipher_aes_siv.h"
 
 static void aes_siv_cleanup(void *vctx);
@@ -114,9 +115,13 @@ static int aes_siv_cipher(void *vctx, unsigned char *out,
     if (in == NULL)
         return ossl_siv128_finish(sctx) == 0;
 
-    /* Deal with associated data */
-    if (out == NULL)
-        return (ossl_siv128_aad(sctx, in, len) == 1);
+    if (out == NULL) {
+        if (sctx->final_ret == 0) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_UPDATE_CALL_OUT_OF_ORDER);
+            return 0;
+        }
+        return ossl_siv128_aad(sctx, in, len) == 1;
+    }
 
     if (ctx->enc)
         return ossl_siv128_encrypt(sctx, in, out, len) > 0;

@@ -7,6 +7,7 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <limits.h>
 #include <stddef.h>
 #include <string.h>
 #include "internal/cryptlib.h"
@@ -169,11 +170,20 @@ int ossl_asn1_enc_save(ASN1_VALUE **pval, const unsigned char *in, long inlen,
     if (enc == NULL)
         return 1;
 
+    /* A failure below leaves the item without a cached encoding */
     OPENSSL_free(enc->enc);
-    if (inlen <= 0) {
-        enc->enc = NULL;
+    enc->enc = NULL;
+    enc->len = 0;
+    enc->modified = 1;
+
+    if (inlen <= 0)
+        return 0;
+#if LONG_MAX > INT_MAX
+    if (inlen > INT_MAX) {
+        ERR_raise(ERR_LIB_ASN1, ASN1_R_TOO_LONG);
         return 0;
     }
+#endif
     if ((enc->enc = OPENSSL_malloc(inlen)) == NULL)
         return 0;
     memcpy(enc->enc, in, inlen);
@@ -190,6 +200,11 @@ int ossl_asn1_enc_restore(int *len, unsigned char **out, const ASN1_VALUE **pval
 
     if (enc == NULL || enc->modified)
         return 0;
+    /* Decline a length the int out-parameter cannot represent */
+#if LONG_MAX > INT_MAX
+    if (enc->len > INT_MAX)
+        return 0;
+#endif
     if (out) {
         memcpy(*out, enc->enc, enc->len);
         *out += enc->len;

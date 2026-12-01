@@ -783,6 +783,16 @@ void ossl_quic_free(SSL *s)
         return;
     }
 
+    /*
+     * A pending connection whose channel has been detached is being discarded
+     * by the port. It has no shared resources to clean up, and the port lock
+     * may already be held by the caller.
+     */
+    if (!ctx.is_stream && ctx.qc->pending && ctx.qc->ch == NULL) {
+        qc_cleanup(ctx.qc, /*have_lock=*/0);
+        return;
+    }
+
     qctx_lock(&ctx);
 
     if (ctx.is_stream) {
@@ -1203,11 +1213,17 @@ void ossl_quic_conn_set0_net_rbio(SSL *s, BIO *net_rbio)
     QCTX ctx;
 
     if (!expect_quic_csl(s, &ctx))
-        return;
+        goto free;
 
-    /* Returns 0 if no change. */
+    /* Returns 0 if no change or on failure. */
     if (!quic_set0_net_rbio(ctx.obj, net_rbio))
-        return;
+        goto free;
+
+    net_rbio = NULL;
+
+free:
+    /* we are supposed to consume net_rbio */
+    BIO_free_all(net_rbio);
 }
 
 void ossl_quic_conn_set0_net_wbio(SSL *s, BIO *net_wbio)
@@ -1215,11 +1231,17 @@ void ossl_quic_conn_set0_net_wbio(SSL *s, BIO *net_wbio)
     QCTX ctx;
 
     if (!expect_quic_csl(s, &ctx))
-        return;
+        goto free;
 
-    /* Returns 0 if no change. */
+    /* Returns 0 if no change or on failure. */
     if (!quic_set0_net_wbio(ctx.obj, net_wbio))
-        return;
+        goto free;
+
+    net_wbio = NULL;
+
+free:
+    /* we are supposed to consume net_wbio */
+    BIO_free_all(net_wbio);
 }
 
 BIO *ossl_quic_conn_get_net_rbio(const SSL *s)
@@ -4618,13 +4640,16 @@ int ossl_quic_get_conn_close_info(SSL *ssl,
 {
     QCTX ctx;
     const QUIC_TERMINATE_CAUSE *tc;
+    int ret = 0;
 
     if (!expect_quic_conn_only(ssl, &ctx))
         return -1;
 
+    qctx_lock(&ctx);
+
     tc = ossl_quic_channel_get_terminate_cause(ctx.qc->ch);
     if (tc == NULL)
-        return 0;
+        goto out;
 
     info->error_code = tc->error_code;
     info->frame_type = tc->frame_type;
@@ -4635,7 +4660,11 @@ int ossl_quic_get_conn_close_info(SSL *ssl,
         info->flags |= SSL_CONN_CLOSE_FLAG_LOCAL;
     if (!tc->app)
         info->flags |= SSL_CONN_CLOSE_FLAG_TRANSPORT;
-    return 1;
+    ret = 1;
+
+out:
+    qctx_unlock(&ctx);
+    return ret;
 }
 
 /*
