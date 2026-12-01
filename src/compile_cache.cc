@@ -343,10 +343,6 @@ constexpr size_t kPackEntryHeaderCount = 5;
 // Changed plus loose entries from which a persist rewrites the pack.
 constexpr size_t kPackFoldThreshold = 16;
 
-std::string CompileCacheHandler::pack_filename() const {
-  return compile_cache_dir_ + kPathSeparator + "pack";
-}
-
 // Layout of the pack file:
 //   [uint32_t] magic number
 //   [uint32_t] entry count
@@ -433,6 +429,10 @@ bool CompileCacheHandler::ReadPackFile(
         PackedEntry{fields[1], fields[2], fields[3], fields[4], offset};
     offset += fields[3];
   }
+  Debug("[compile cache] read pack %s: %d entries, %d bytes\n",
+        path,
+        out_index->size(),
+        size);
   *out_buf = std::move(buf);
   return true;
 }
@@ -496,7 +496,7 @@ bool CompileCacheHandler::PersistPack() {
   }
 
   // Merge this process's entries with the pack as it is on disk now, not as
-  // it was at the first lookup: a child process (npx -> tsc) may have
+  // it was at the first lookup: another run of the same program may have
   // written it since. Entries of this process win. Writers that overlap
   // exactly: last rename wins, and the other's new entries are recompiled
   // and written by a later run.
@@ -982,18 +982,59 @@ CompileCacheEnableResult CompileCacheHandler::Enable(
   compile_cache_dir_ = cache_dir_with_tag;
   portable_ = option;
   read_only_ = read_only;
-  std::string packed;
-  if (credentials::SafeGetenv("NODE_COMPILE_CACHE_PACKED", &packed, env) &&
-      packed == "1") {
-    packed_ = true;
-    Debug("[compile cache] using the packed layout\n");
-  }
   if (HasOption(option, EnableOption::PORTABLE)) {
     normalized_key_root_ = NormalizeFileURLOrPath(
         env, key_root.empty() ? compile_cache_dir_ : key_root);
   }
+  std::string packed;
+  if (credentials::SafeGetenv("NODE_COMPILE_CACHE_PACKED", &packed, env) &&
+      packed == "1") {
+    if (env->is_main_thread()) {
+      packed_ = true;
+      Debug("[compile cache] using the packed layout\n");
+      SetPackPath(env);
+    } else {
+      // Every worker has its own handler: with a pack, each would hold its
+      // own copy of it and they would race to rewrite it at exit.
+      Debug("[compile cache] not using the packed layout in a worker\n");
+    }
+  }
   result.status = CompileCacheEnableStatus::ENABLED;
   return result;
+}
+
+// The pack belongs to the program's entry point, like in v8-compile-cache:
+// the main script, or the working directory for -e, -p, the REPL and stdin.
+// A program then reads only what it compiled in earlier runs, not what every
+// program sharing the cache directory did, and programs do not rewrite each
+// other's packs.
+void CompileCacheHandler::SetPackPath(Environment* env) {
+  const std::vector<std::string>& argv = env->argv();
+  const auto& options = env->options();
+  std::string entry;
+  if (argv.size() > 1 && argv[1] != "-" && !options->has_eval_string &&
+      !options->force_repl) {
+    entry = PathResolve(env, {argv[1]});
+    uv_fs_t req;
+    if (uv_fs_realpath(nullptr, &req, entry.c_str(), nullptr) == 0) {
+      entry = static_cast<const char*>(req.ptr);
+    }
+    uv_fs_req_cleanup(&req);
+  } else {
+    entry = PathResolve(env, {"."});
+  }
+  if (HasOption(portable_, EnableOption::PORTABLE)) {
+    std::string normalized = NormalizeFileURLOrPath(env, entry);
+    std::string relative =
+        normalized.empty() ? std::string()
+                           : GetRelativePath(normalized, normalized_key_root_);
+    if (!relative.empty()) {
+      entry = relative;
+    }
+  }
+  pack_path_ = compile_cache_dir_ + kPathSeparator + "pack-" +
+               Uint32ToHex(GetHash(entry.data(), entry.size()));
+  Debug("[compile cache] pack for entry point %s: %s\n", entry, pack_path_);
 }
 
 }  // namespace node

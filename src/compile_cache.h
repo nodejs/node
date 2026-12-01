@@ -121,11 +121,11 @@ class CompileCacheHandler {
   void ReadCacheFile(CompileCacheEntry* entry);
   static std::vector<char> SerializeEntry(const CompileCacheEntry* entry);
 
-  // Packed layout (NODE_COMPILE_CACHE_PACKED=1): the entries of the cache
-  // directory live in one file, read once at the first lookup and rewritten
-  // on persist when many entries changed, instead of one file opened per
-  // module. A few changed entries are written as loose per-file entries,
-  // which lookups fall back to (see PersistPack()).
+  // Packed layout (NODE_COMPILE_CACHE_PACKED=1): the entries a program
+  // compiled live in one pack per entry point (see SetPackPath()), read once
+  // at the first lookup and rewritten on persist when many entries changed,
+  // instead of one file opened per module. A few changed entries are written
+  // as loose per-file entries, which lookups fall back to (see PersistPack()).
   struct PackedEntry {
     uint32_t code_size;
     uint32_t code_hash;
@@ -139,8 +139,10 @@ class CompileCacheHandler {
                     std::unordered_map<uint32_t, PackedEntry>* out_index) const;
   bool ReadFromPack(CompileCacheEntry* entry);
   bool PersistPack();
-  std::string pack_filename() const;
+  void SetPackPath(Environment* env);
+  const std::string& pack_filename() const { return pack_path_; }
   bool packed_ = false;
+  std::string pack_path_;
   bool pack_loaded_ = false;
   std::unique_ptr<uint8_t[]> pack_buf_;
   std::unordered_map<uint32_t, PackedEntry> pack_index_;

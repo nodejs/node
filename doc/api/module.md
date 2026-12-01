@@ -417,17 +417,22 @@ no-op, and the directory is not created if it is missing.
 By default, each module is cached in its own file, so loading N modules from the
 cache opens and reads N files. Where opening a file is expensive, for example on
 Windows with real-time antivirus scanning, that cost can outweigh the time the
-cache saves. With [`NODE_COMPILE_CACHE_PACKED=1`][], the entries are stored in a
-single file per cache directory instead, which is read once when the first module
-is looked up. This applies whether the cache is enabled by
+cache saves. With [`NODE_COMPILE_CACHE_PACKED=1`][], the entries a program
+compiles are stored in a single file for that program, which is read once when
+the first module is looked up. This applies whether the cache is enabled by
 [`NODE_COMPILE_CACHE=dir`][] or by [`module.enableCompileCache()`][].
+
+The program is identified by its entry point: the main script, or the current
+working directory for `--eval`, `--print`, the REPL and standard input. Programs
+sharing a cache directory, such as a package manager and the tools it starts,
+each read and write only their own packed file. Worker threads do not use the
+packed layout and keep one file per module.
 
 When only a few entries change in a run, for example after a module is edited,
 they are written as separate files next to the packed file instead of rewriting
 it, and they are folded into the packed file once enough of them accumulate. When
 the packed file is rewritten, it is merged with its version on disk at that time,
-so entries written in the meantime by other processes sharing the directory,
-such as child processes, are kept.
+so entries written in the meantime by other runs of the same program are kept.
 
 ### Limitations of the compile cache
 

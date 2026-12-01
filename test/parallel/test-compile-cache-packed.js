@@ -1,6 +1,6 @@
 'use strict';
 
-// This tests NODE_COMPILE_CACHE_PACKED=1: one pack file per cache directory.
+// This tests NODE_COMPILE_CACHE_PACKED=1: one pack file per entry point.
 
 require('../common');
 const { spawnSyncAndAssert } = require('../common/compile-cache');
@@ -19,16 +19,28 @@ function env(dir) {
   };
 }
 
-function packOf(dir, allowLoose = false) {
+// The packs and the loose per-file entries in the cache subdirectory.
+function cacheFiles(dir) {
   const sub = fs.readdirSync(dir);
   assert.strictEqual(sub.length, 1);
-  const entries = fs.readdirSync(path.join(dir, sub[0]));
-  if (allowLoose) {
-    assert.ok(entries.includes('pack'), entries.join());
-  } else {
-    assert.deepStrictEqual(entries, ['pack']);
+  const names = fs.readdirSync(path.join(dir, sub[0])).sort();
+  return {
+    packs: names.filter((n) => n.startsWith('pack-')).map((n) => path.join(dir, sub[0], n)),
+    loose: names.filter((n) => !n.startsWith('pack-')),
+  };
+}
+
+function packOf(dir, allowLoose = false) {
+  const { packs, loose } = cacheFiles(dir);
+  assert.strictEqual(packs.length, 1, packs.join());
+  if (!allowLoose) {
+    assert.deepStrictEqual(loose, []);
   }
-  return path.join(dir, sub[0], 'pack');
+  return packs[0];
+}
+
+function entryCount(pack) {
+  return fs.readFileSync(pack).readUInt32LE(4);
 }
 
 {
@@ -73,8 +85,8 @@ function packOf(dir, allowLoose = false) {
 }
 
 {
-  // A child process that writes the pack while the parent runs: the parent
-  // merges with the pack on disk, so both keep their entries after one run.
+  // A parent and the child process it starts have their own packs, each with
+  // the entries of its own program.
   tmpdir.refresh();
   const dir = tmpdir.resolve('.compile_cache_dir');
   fs.writeFileSync(tmpdir.resolve('a.js'), 'module.exports = function a() { return 1; };\n');
@@ -90,7 +102,9 @@ function packOf(dir, allowLoose = false) {
   spawnSyncAndAssert(process.execPath, ['parent.js'], { env: env(dir), cwd: tmpdir.path }, {
     stderr: /wrote pack/,
   });
-  packOf(dir);
+  const { packs, loose } = cacheFiles(dir);
+  assert.deepStrictEqual(loose, []);
+  assert.deepStrictEqual(packs.map(entryCount), [2, 2]);
   spawnSyncAndAssert(process.execPath, ['parent.js'], { env: env(dir), cwd: tmpdir.path }, {
     stderr(output) {
       assert.match(output, /looking up .*a\.js in pack\.\.\. success/);
@@ -146,8 +160,8 @@ function packOf(dir, allowLoose = false) {
   spawnSyncAndAssert(process.execPath, ['main.js'], { env: env(dir), cwd: tmpdir.path }, {
     stderr: /writing loose/,
   });
-  const pack = packOf(dir, true);
-  assert.strictEqual(fs.readdirSync(path.dirname(pack)).length, 2);
+  packOf(dir, true);
+  assert.strictEqual(cacheFiles(dir).loose.length, 1);
   // 16 more edited (m1..m16) + m0 read from its loose file >= 16: fold, and
   // m0's loose file is removed.
   for (let i = 1; i <= 16; i++) {
@@ -216,6 +230,52 @@ function packOf(dir, allowLoose = false) {
   delete e.NODE_COMPILE_CACHE_PACKED;
   spawnSyncAndAssert(process.execPath, [fixtures.path('snapshot', 'typescript.js')],
                      { env: e, cwd: tmpdir.path }, { stderr: /writing cache for .*typescript\.js.*success/ });
-  const sub = fs.readdirSync(dir);
-  assert.notDeepStrictEqual(fs.readdirSync(path.join(dir, sub[0])), ['pack']);
+  assert.deepStrictEqual(cacheFiles(dir).packs, []);
+}
+
+{
+  // A program reads only its own pack, not those of other programs sharing
+  // the cache directory.
+  tmpdir.refresh();
+  const dir = tmpdir.resolve('.compile_cache_dir');
+  for (let i = 0; i < 20; i++) {
+    fs.writeFileSync(tmpdir.resolve(`big${i}.js`), `module.exports = ${i};\n`);
+  }
+  fs.writeFileSync(tmpdir.resolve('big.js'), "for (let i = 0; i < 20; i++) require('./big' + i);\n");
+  fs.writeFileSync(tmpdir.resolve('small-dep.js'), 'module.exports = 0;\n');
+  fs.writeFileSync(tmpdir.resolve('small.js'), "require('./small-dep');\n");
+  for (const main of ['big.js', 'small.js']) {
+    spawnSyncAndAssert(process.execPath, [main], { env: env(dir), cwd: tmpdir.path }, {
+      stderr: /wrote pack/,
+    });
+  }
+  assert.deepStrictEqual(cacheFiles(dir).packs.map(entryCount).sort((a, b) => a - b), [2, 21]);
+  spawnSyncAndAssert(process.execPath, ['small.js'], { env: env(dir), cwd: tmpdir.path }, {
+    stderr(output) {
+      assert.match(output, /read pack .*: 2 entries/);
+      assert.doesNotMatch(output, /read pack .*: 21 entries/);
+      assert.match(output, /pack unchanged, not writing/);
+      return true;
+    },
+  });
+}
+
+{
+  // Worker threads keep one file per module: each worker has its own handler
+  // and would otherwise hold its own copy of the pack.
+  tmpdir.refresh();
+  const dir = tmpdir.resolve('.compile_cache_dir');
+  for (let i = 0; i < 20; i++) {
+    fs.writeFileSync(tmpdir.resolve(`w${i}.js`), `module.exports = ${i};\n`);
+  }
+  fs.writeFileSync(tmpdir.resolve('worker.js'), "for (let i = 0; i < 20; i++) require('./w' + i);\n");
+  fs.writeFileSync(tmpdir.resolve('main.js'),
+                   "const { Worker } = require('worker_threads');\n" +
+                   "new Worker(require('path').join(__dirname, 'worker.js'));\n");
+  spawnSyncAndAssert(process.execPath, ['main.js'], { env: env(dir), cwd: tmpdir.path }, {
+    stderr: /not using the packed layout in a worker/,
+  });
+  const { packs, loose } = cacheFiles(dir);
+  assert.deepStrictEqual(packs.map(entryCount), [1]);
+  assert.strictEqual(loose.length, 21);
 }

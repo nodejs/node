@@ -4218,9 +4218,10 @@ Enable the [module compile cache][] for the Node.js instance. See the documentat
 added: REPLACEME
 -->
 
-When set to 1, the [module compile cache][] stores its entries in a single file
-per cache directory instead of one file per module. This can make loading from
-the cache faster on file systems where opening many small files is expensive.
+When set to 1, the [module compile cache][] keeps the entries a program
+compiles in a single file per entry point instead of one file per module. This
+can make loading from the cache faster on file systems where opening many small
+files is expensive.
 
 ### `NODE_COMPILE_CACHE_PORTABLE=1`
 
