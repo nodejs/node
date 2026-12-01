@@ -125,3 +125,47 @@ test('cancel closes the underlying resource', async () => {
   await reader.cancel();
   await closed;
 });
+
+test('reads via a BYOB reader into provided buffers', async () => {
+  const file = tmp('byob-read.txt');
+  await writeFile(file, data);
+  const reader = createWebReadable(file).getReader({ mode: 'byob' });
+  const chunks = [];
+  let result;
+  do {
+    result = await reader.read(Buffer.alloc(8));
+    if (result.value) chunks.push(Buffer.from(result.value));
+  } while (!result.done);
+  assert.deepStrictEqual(Buffer.concat(chunks), data);
+});
+
+test('detaches the buffer provided to a BYOB read', async () => {
+  const file = tmp('byob-detach.txt');
+  await writeFile(file, data);
+  const reader = createWebReadable(file).getReader({ mode: 'byob' });
+  const buffer = Buffer.allocUnsafeSlow(16);
+  const result = await reader.read(buffer);
+  // The BYOB read transfers (detaches) the caller's buffer.
+  assert.strictEqual(buffer.buffer.byteLength, 0);
+  assert.strictEqual(result.value.byteLength, 16);
+  await reader.cancel();
+});
+
+test('does not reuse the same buffer across reads', async () => {
+  const file = tmp('no-reuse.txt');
+  const big = Buffer.alloc(200 * 1024, 0x61);
+  await writeFile(file, big);
+  const reader = createWebReadable(file).getReader();
+  const first = await reader.read();
+  const firstLen = first.value.length;
+  const firstCopy = Buffer.from(first.value);
+  // Mutating the first chunk must not corrupt the next chunk.
+  first.value.fill(0x00);
+  const second = await reader.read();
+  assert.deepStrictEqual(
+    Buffer.from(second.value),
+    big.subarray(firstLen, firstLen + second.value.length),
+  );
+  assert.deepStrictEqual(firstCopy, big.subarray(0, firstLen));
+  await reader.cancel();
+});
