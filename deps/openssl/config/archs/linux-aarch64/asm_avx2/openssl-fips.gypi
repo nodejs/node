@@ -431,9 +431,7 @@
       'SHA1_ASM',
       'SHA256_ASM',
       'SHA512_ASM',
-      'SM4_ASM',
       'VPAES_ASM',
-      'VPSM4_ASM',
       'FIPS_MODULE',
     ],
     'openssl_cflags_linux-aarch64': [
