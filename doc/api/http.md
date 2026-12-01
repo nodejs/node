@@ -1788,7 +1788,8 @@ end. If `options.timeout` is set, connections that are still open when it
 elapses are destroyed with [`server.closeAllConnections()`][], which interrupts
 any request in progress. Sockets upgraded to a different protocol, such as
 WebSocket or HTTP/2, are not destroyed. Calling [`server.listen()`][] again
-before the timeout elapses cancels it.
+before the timeout elapses cancels it. If `server.close()` is called more than
+once, the timeout that elapses first applies.
 
 ```js
 const http = require('node:http');

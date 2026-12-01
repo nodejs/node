@@ -101,6 +101,30 @@ async function closeAgainAfterTimeout() {
   await promise;
 }
 
+// When close() is called more than once, the earliest deadline wins.
+async function earliestTimeoutWins(first, second) {
+  const server = createServer(common.mustCall((req, res) => {
+    // Never send a response.
+    res.on('close', common.mustCall());
+    const baseline = server.listenerCount('close');
+    server.close({ timeout: first });
+    server.close({ timeout: second });
+    assert.strictEqual(server.listenerCount('close'), baseline + 1);
+  }));
+
+  await listen(server);
+
+  const { promise, resolve } = Promise.withResolvers();
+  server.on('close', resolve);
+
+  get({ port: server.address().port }, common.mustNotCall())
+    .on('error', common.mustCall((err) => {
+      assert.strictEqual(err.code, 'ECONNRESET');
+    }));
+
+  await promise;
+}
+
 // Listening again cancels the timeout.
 async function listenAgainCancelsTimeout() {
   const server = createServer(common.mustCall((req, res) => {
@@ -169,6 +193,10 @@ async function validatesOptions() {
   await closesActiveConnections();
   await doesNotInterruptRequests();
   await closeAgainAfterTimeout();
+  await earliestTimeoutWins(common.platformTimeout(100),
+                            common.platformTimeout(60_000));
+  await earliestTimeoutWins(common.platformTimeout(60_000),
+                            common.platformTimeout(100));
   await listenAgainCancelsTimeout();
   await validatesOptions();
 })().then(common.mustCall());
