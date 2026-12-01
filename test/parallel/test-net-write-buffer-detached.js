@@ -6,7 +6,6 @@ const common = require('../common');
 const assert = require('node:assert');
 const net = require('node:net');
 
-// Too large to be written synchronously.
 const total = 16 * 1024 * 1024;
 
 function detachAndReuse(buffers) {
@@ -21,11 +20,17 @@ function detachAndReuse(buffers) {
   return others;
 }
 
-function test(write, expected) {
+function test(write, length) {
   const { promise, resolve } = Promise.withResolvers();
+  let expected = 0;
   const server = net.createServer(common.mustCall((socket) => {
-    const buffers = write(socket);
-    assert.strictEqual(socket.writableLength, expected);
+    // Windows can flush a write of any size synchronously.
+    let buffers;
+    do {
+      buffers = write(socket);
+      expected += length;
+    } while (socket.writableLength === 0);
+    assert.strictEqual(socket.writableLength, length);
     const others = detachAndReuse(buffers);
     socket.end();
     socket.on('close', common.mustCall(() => {
