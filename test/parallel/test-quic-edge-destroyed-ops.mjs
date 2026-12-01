@@ -45,8 +45,8 @@ assert.strictEqual(clientSession.ephemeralKeyInfo, undefined);
 clientSession.destroy();
 
 // sendDatagram on destroyed session throws ERR_INVALID_STATE.
-await assert.rejects(
-  clientSession.sendDatagram(new Uint8Array([1])),
+assert.throws(
+  () => clientSession.sendDatagram(new Uint8Array([1])),
   { code: 'ERR_INVALID_STATE' },
 );
 

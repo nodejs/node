@@ -43,9 +43,9 @@ clientSession.maxPendingDatagrams = 2;
 
 // Send 3 datagrams with a queue size of 2. The first datagram should
 // be abandoned when the third is sent (drop-oldest policy is default).
-ids[0] = await clientSession.sendDatagram(new Uint8Array([1]));
-ids[1] = await clientSession.sendDatagram(new Uint8Array([2]));
-ids[2] = await clientSession.sendDatagram(new Uint8Array([3]));
+ids[0] = clientSession.sendDatagram(new Uint8Array([1]));
+ids[1] = clientSession.sendDatagram(new Uint8Array([2]));
+ids[2] = clientSession.sendDatagram(new Uint8Array([3]));
 
 assert.notStrictEqual(ids[0], 0n);
 assert.notStrictEqual(ids[1], 0n);

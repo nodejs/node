@@ -83,7 +83,7 @@ const alpn = ['quic-test'];
 
   // The deferred handshake needs a send to trigger. Use sendDatagram
   // since it's simpler than a stream for this test.
-  await cs2.sendDatagram(new Uint8Array([1]));
+  cs2.sendDatagram(new Uint8Array([1]));
 
   const info2 = await cs2.opened;
   assert.strictEqual(info2.earlyDataAttempted, true);
