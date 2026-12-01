@@ -1,0 +1,236 @@
+Name Long: Reyhan Jr. Physical Address Injector and Converter/Exchange Code 2.0
+Name Short: Reyhan Jr. Injector 2.0
+Author code / CODEOWNERS : Reyhan a.k.a Reyhan Jr.
+Reyhan Social Media Profile : https://www.instagram.com/reyhaaann.jr
+System : Themselve.
+
+Basic Purpose : Known enough Themselve As tool made of Reyhan alias known name Reyhan Jr.  also known as per we'd say enough of  Instagram username account
+including different Instagram account of Taylor Swift is @taylorswift and Joe Biden is @joebiden and Reyhan alias known name Reyhan Jr. is @reyhaaann.jr and kind of something and else or so on so or etc.
+dan kalau kemampuan nyo aplikasi nyo sek ndisek ahadong aplikasi taka ayodance mobile tu kan kok nyo ado mah mode story nyo tu itu tu dan satiok taka aplikasi tu bisa terbilang cukup mambaco story atau hal hal lainnyo mah
+itu tu terbilang cukuik baik untuak tool iko ko daripado satiok dari masing masing tu, entah itu lah bajalan atau di lain lain hari nantinyo.
+
+
+
+
+Alphabet (54 Rows) | Code : AL
+| Function / Action / Shortcut / Hotkey | Converter / Exchange / Feature Option / Translate / Decoding / Code |
+|---|---|
+| A | k1 |
+| B | x2 |
+| C | u3 |
+| D | l4 |
+| E | t5 |
+| F | m6 |
+| G | n7 |
+| H | y8 |
+| I | o9 |
+| J | w0 |
+| K | c1 |
+| L | b2 |
+| M | a3 |
+| N | d4 |
+| O | g5 |
+| P | z6 |
+| Q | s7 |
+| R | v8 |
+| S | h9 |
+| T | p0 |
+| U | q1 |
+| V | i2 |
+| W | r3 |
+| X | j4 |
+| Y | e5 |
+| Z | f6 |
+| a | J1 |
+| b | I2 |
+| c | S3 |
+| d | H4 |
+| e | T5 |
+| f | K6 |
+| g | A7 |
+| h | U8 |
+| i | L9 |
+| j | V0 |
+| k | B1 |
+| l | X2 |
+| m | M3 |
+| n | C4 |
+| o | W5 |
+| p | D6 |
+| q | N7 |
+| r | Y8 |
+| s | O9 |
+| t | E0 |
+| u | Z1 |
+| v | P2 |
+| w | Q3 |
+| x | F4 |
+| y | R5 |
+| z | G6 |
+| Space | FF |
+| Blank | CC |
+
+
+Numeric (11 Rows) | Code : NM
+| Function / Action / Shortcut / Hotkey | Converter / Exchange / Feature Option / Translate / Decoding / Code|
+|---|---|
+| 0 | WW |
+| 1 | GG |
+| 2 | MM |
+| 3 | JJ |
+| 4 | PP |
+| 5 | RR |
+| 6 | EE |
+| 7 | BB |
+| 8 | AA |
+| 9 | XX |
+| 10 | VV |
+
+
+Symbolic (115 Rows) | Code : SYM
+| Function / Action / Shortcut / Hotkey | Converter / Exchange / Feature Option / Translate / Decoding / Code |
+|---|---|
+| Alphabet/Word/QWORD/DWORD/Float/String/Text/Array of String | 5v |
+| Numeric/Number/Decimal/Byte/HEX/BIN/Array of Byte/Code | 6w |
+| Symbolic/Symbol/View/View Physical Address/View Memory Address/Digital Version/Non-Digital | 7x |
+| Algorithm/Array of Interger/64-bit Interger/Float/Grouped/All/Float | 8y |
+| Tab/Labelling/Tagging/Name/Pin/Tracking/Following/Registers/Flags | 6c |
+| Caps lock/Options/Optional/Custom/Dump/All Kind of Detail Information | 7d |
+| Shift/Settings/Debug/Kernel Tool/File/Process List/List/Non-List/List All Extention of Format File such .mp3, .mp4, and etc. | 8e |
+| Ctrl/Control/Manage/Organize | 9f |
+| Cmd/Command/Prompt | 0g |
+| Alt/Alternative/Apply| 1h |
+| Esc/Escape | 2i |
+| Enter/OK/Select/Set Process/Set Physical Address/Click/Multi-Select| 3j |
+| Insert/Converter/Exchange/Set Memory Physical Address/All List Readable of Kind Language/All List Readable of Machine Language/All List Human Readable of Language/Human/Plants/Animal| 4k |
+| Home/Prt sc/Sys rq | 5l |
+| Page Up /Seen/Exist/Show/Rows/Raw | 6m |
+| Page Down/Unseen/Not Exist/Hide | 7n |
+| End/Pause Break | 8o |
+| Delete/Backspace/Remove | 9p |
+| Up/↑/Northeast/↗ | 0q |
+| Down/↓/Southwest/↙ | 1r |
+| Right/→/Southeast/↘ | 2s |
+| Left/←/Northwest/↖ | 3t |
+| New line/Center/Centre/‧ | 4u |
+| § | 2B |
+| ∆ | 3C |
+| £ | 4D |
+| ¢ | 5E |
+| √ | Xr |
+| ꓺ | 1X |
+| .../()/(...)//$id/{}/(.)/ㅤ| 2Y |
+| ◟ | 3Z |
+| ‾ | 4a |
+| Screen/Keyboard/Mouse/Headphone/Magnifying Glass Virtual/Machine Virtual| 5b |
+| @ | Ad |
+| # | Bc |
+| $ | Cn |
+| _ | De |
+| & | Eb |
+| - | Fo |
+| + | Gf |
+| ( | Hy |
+| ) | Ia |
+| / | Jg |
+| * | Kz |
+| "" | Lh |
+| ' | Mi |
+| : | Nj |
+| ; | Ok |
+| ! | Pm |
+| ? | Ql |
+| , | Ru |
+| . | Sq |
+| ~ | Tp |
+| ` | Ut |
+| | | Vs |
+| · | Wx |
+| Scan/Exact Value/Open/Searching/First Scan | DD |
+| π | Yv |
+| ÷ | Zw |
+| × | 1A |
+| Browse/Load Address/Yes/New/New Window/Attach/Create/Make/ Create Function and Sub Function/Create Act/Create File/Create Content Data| HH |
+| History/Experience/Auto Assemble/Query/Folder/Sub Folder | II |
+| Play/Replay | ZZ |
+| Pause/Hold/Block/Terminate | KK |
+| Stop/Speed Up/Close/Cancel/No/Exit/Format/Category/All List Category | LL |
+| Forward/Analyze/Add to Codelist/Alignment/List | NN |
+| Backward/Undo/Previous | OO |
+| Record/Record Physical Address/Auto Saved Internal/Stored/Sync/Saved Address/Auto Generate Metadata and File Content | PP |
+| Online/Connect/Connected/Link/Url | SS |
+| Offline/Disconnect/Disconnected/Source/Resource/Date and Time/Calendar/All List url and Domain | TT |
+| Streaming/Live/Live Streaming/Internet/Network/Communication | UU |
+| Cut/Copy/Paste/Clear/Short/Filter/Format/Contents/Erase | YY |
+| Read/Address/Editor/Modify/Executable/All List Table/Execute/Importing | aZ |
+| Write/Writable/Repacked/Replicate/All List System Operation/All List System PID/All List Devices including IP Address and Kind Detail Information/Duplicate Address | bY |
+| Inject/Inject Physical Address/Inject Physical Memory Address/Render | cX |
+| Replace/Change/Change Physical Address/Request/Response/Call | dW |
+| Lock/Freeze Address/Backup/Patch/All List Virtual Mavhine | eV |
+| Value/Address/Value Memory Address/Value Physical Address/Layer/ID | fU |
+| F1 | gT |
+| F2 | hS |
+| F3 | iR |
+| F4 | jQ |
+| F5 | kP |
+| F6 | lO |
+| F7 | mN |
+| F8 | nM |
+| F9 | oL |
+| F10 | pQ |
+| F11 | qJ |
+| F12 | rI |
+| Print/Extract/Printing/Translating/Decoding/Unpacked/Exporting | sH |
+| Code/Codes/Coding/Language/Function/List Programming Language and Algorithm| tG |
+| In/Input/Inside/Zoom In/Find Assembly Code/Find Memory/Log/Find/Found| uF |
+| Out/Output/Outside/Zoom Out | vE |
+| Result/Rescan/Next Scan/Undo Scan/Index/Location/Path/Directory/Find/Base/Meaning/Not-Meaning| wD |
+| Menu/Table Address/AllocationBase/Auto Run/Opcode/Process ID/Create ID | xC |
+| Unlock/Unfreeze/Address Position | yB |
+| Emoji/Emoticon/Emote/Logo | zA |
+| > | 2V |
+| < | 1U |
+| ] | 0T |
+| [ | 9S |
+| ✓ | 8R |
+| ™ | 7Q |
+| ® | 6P |
+| © | 5O |
+| % | 4N |
+| \ | 3M |
+| } | 2L |
+| { | 1K |
+| = | 0J |
+| ° | 9I |
+| ^ | 8H |
+| ¥ | 7G |
+| € | 6F |
+
+
+Digital Version ( 1 Row ) | Code : DG
+| Function / Action / Shortcut / Hotkey | Converter / Exchange / Feature Option / Translate / Decoding / Code|
+|---|---|
+|Digital Version | DG |
+
+
+Non-Digital Version ( 1 Row ) | Code : ND
+| Function / Action / Shortcut / Hotkey | Converter / Exchange / Feature Option / Translate / Decoding / Code |
+|---|---|
+| Non-Digital Version | ND |
+
+
+
+Physical Version ( 1 Row ) | Code : PHY
+| Function / Action / Shortcut / Hotkey | Converter / Exchange / Feature Option / Translate / Decoding / Code|
+|---|---|
+|Physical Version | PHY |
+
+
+Non-Physical Version ( 1 Row ) | Code : 
+| Function / Action / Shortcut / Hotkey | Converter / Exchange / Feature Option / Translate / Decoding / Code |
+|---|---|
+| Non-Physical Version | NPH|
+
+
+
+
