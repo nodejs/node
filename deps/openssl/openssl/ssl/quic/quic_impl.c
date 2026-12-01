@@ -1192,11 +1192,17 @@ void ossl_quic_conn_set0_net_rbio(SSL *s, BIO *net_rbio)
     QCTX ctx;
 
     if (!expect_quic_csl(s, &ctx))
-        return;
+        goto free;
 
-    /* Returns 0 if no change. */
+    /* Returns 0 if no change or on failure. */
     if (!quic_set0_net_rbio(ctx.obj, net_rbio))
-        return;
+        goto free;
+
+    net_rbio = NULL;
+
+free:
+    /* we are supposed to consume net_rbio */
+    BIO_free_all(net_rbio);
 }
 
 void ossl_quic_conn_set0_net_wbio(SSL *s, BIO *net_wbio)
@@ -1204,11 +1210,17 @@ void ossl_quic_conn_set0_net_wbio(SSL *s, BIO *net_wbio)
     QCTX ctx;
 
     if (!expect_quic_csl(s, &ctx))
-        return;
+        goto free;
 
-    /* Returns 0 if no change. */
+    /* Returns 0 if no change or on failure. */
     if (!quic_set0_net_wbio(ctx.obj, net_wbio))
-        return;
+        goto free;
+
+    net_wbio = NULL;
+
+free:
+    /* we are supposed to consume net_wbio */
+    BIO_free_all(net_wbio);
 }
 
 BIO *ossl_quic_conn_get_net_rbio(const SSL *s)
@@ -2102,6 +2114,23 @@ struct quic_wait_for_stream_args {
 };
 
 QUIC_NEEDS_LOCK
+static QUIC_STREAM *quic_get_incoming_default_stream(QUIC_CONNECTION *qc,
+    uint64_t expect_id)
+{
+    QUIC_STREAM_MAP *qsm = ossl_quic_channel_get_qsm(qc->ch);
+    QUIC_STREAM *qs;
+
+    qs = ossl_quic_stream_map_get_by_id(qsm,
+        expect_id | QUIC_STREAM_DIR_BIDI);
+    if (qs == NULL)
+        qs = ossl_quic_stream_map_get_by_id(qsm,
+            expect_id | QUIC_STREAM_DIR_UNI);
+
+    /* Auto-rejected streams remain in the map until garbage collection. */
+    return qs != NULL && qs->accept_node.next != NULL ? qs : NULL;
+}
+
+QUIC_NEEDS_LOCK
 static int quic_wait_for_stream(void *arg)
 {
     struct quic_wait_for_stream_args *args = arg;
@@ -2112,11 +2141,7 @@ static int quic_wait_for_stream(void *arg)
         return -1;
     }
 
-    args->qs = ossl_quic_stream_map_get_by_id(ossl_quic_channel_get_qsm(args->qc->ch),
-        args->expect_id | QUIC_STREAM_DIR_BIDI);
-    if (args->qs == NULL)
-        args->qs = ossl_quic_stream_map_get_by_id(ossl_quic_channel_get_qsm(args->qc->ch),
-            args->expect_id | QUIC_STREAM_DIR_UNI);
+    args->qs = quic_get_incoming_default_stream(args->qc, args->expect_id);
 
     if (args->qs != NULL)
         return 1; /* stream now exists */
@@ -2153,17 +2178,12 @@ static int qc_wait_for_default_xso_for_read(QCTX *ctx, int peek)
         ? QUIC_STREAM_INITIATOR_CLIENT
         : QUIC_STREAM_INITIATOR_SERVER;
 
-    qs = ossl_quic_stream_map_get_by_id(ossl_quic_channel_get_qsm(qc->ch),
-        expect_id | QUIC_STREAM_DIR_BIDI);
-    if (qs == NULL)
-        qs = ossl_quic_stream_map_get_by_id(ossl_quic_channel_get_qsm(qc->ch),
-            expect_id | QUIC_STREAM_DIR_UNI);
+    qs = quic_get_incoming_default_stream(qc, expect_id);
 
     if (qs == NULL) {
         qctx_maybe_autotick(ctx);
 
-        qs = ossl_quic_stream_map_get_by_id(ossl_quic_channel_get_qsm(qc->ch),
-            expect_id);
+        qs = quic_get_incoming_default_stream(qc, expect_id);
     }
 
     if (qs == NULL) {
@@ -4222,13 +4242,16 @@ int ossl_quic_get_conn_close_info(SSL *ssl,
 {
     QCTX ctx;
     const QUIC_TERMINATE_CAUSE *tc;
+    int ret = 0;
 
     if (!expect_quic_conn_only(ssl, &ctx))
         return -1;
 
+    qctx_lock(&ctx);
+
     tc = ossl_quic_channel_get_terminate_cause(ctx.qc->ch);
     if (tc == NULL)
-        return 0;
+        goto out;
 
     info->error_code = tc->error_code;
     info->frame_type = tc->frame_type;
@@ -4239,7 +4262,11 @@ int ossl_quic_get_conn_close_info(SSL *ssl,
         info->flags |= SSL_CONN_CLOSE_FLAG_LOCAL;
     if (!tc->app)
         info->flags |= SSL_CONN_CLOSE_FLAG_TRANSPORT;
-    return 1;
+    ret = 1;
+
+out:
+    qctx_unlock(&ctx);
+    return ret;
 }
 
 /*
@@ -5420,7 +5447,8 @@ void ossl_quic_enter_blocking_section(SSL *ssl, QUIC_REACTOR_WAIT_CTX *wctx)
 }
 
 QUIC_TAKES_LOCK
-void ossl_quic_leave_blocking_section(SSL *ssl, QUIC_REACTOR_WAIT_CTX *wctx)
+void ossl_quic_deregister_blocking_section(SSL *ssl,
+    QUIC_REACTOR_WAIT_CTX *wctx)
 {
     QCTX ctx;
     QUIC_REACTOR *rtor;
@@ -5430,7 +5458,7 @@ void ossl_quic_leave_blocking_section(SSL *ssl, QUIC_REACTOR_WAIT_CTX *wctx)
 
     qctx_lock(&ctx);
     rtor = ossl_quic_obj_get0_reactor(ctx.obj);
-    ossl_quic_reactor_wait_ctx_leave(wctx, rtor);
+    ossl_quic_reactor_wait_ctx_deregister(wctx, rtor);
     qctx_unlock(&ctx);
 }
 
