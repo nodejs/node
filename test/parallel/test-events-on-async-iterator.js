@@ -4,6 +4,7 @@
 const common = require('../common');
 const assert = require('assert');
 const { on, EventEmitter } = require('events');
+const { PassThrough } = require('stream');
 const {
   NodeEventTarget,
   kEvents
@@ -121,6 +122,16 @@ async function throwInLoop() {
 
   assert.strictEqual(ee.listenerCount('foo'), 0);
   assert.strictEqual(ee.listenerCount('error'), 0);
+}
+
+async function returnResumesPausedEmitter() {
+  const stream = new PassThrough();
+  const iterable = on(stream, 'data', { highWaterMark: 1 });
+  stream.write('a');
+  stream.write('b');
+  assert.strictEqual(stream.isPaused(), true);
+  await iterable.return();
+  assert.strictEqual(stream.isPaused(), false);
 }
 
 async function next() {
@@ -411,6 +422,7 @@ async function run() {
     errorDelayed,
     throwInLoop,
     next,
+    returnResumesPausedEmitter,
     nextError,
     iterableThrow,
     eventTarget,
