@@ -3720,6 +3720,19 @@ added: v12.9.0
 
 The number of buffered bytes.
 
+### `outgoingMessage.writableNeedDrain`
+
+<!-- YAML
+added:
+  - v15.2.0
+  - v14.17.0
+-->
+
+* Type: {boolean}
+
+Is `true` if the message's buffer has been full and the message will emit
+`'drain'`.
+
 ### `outgoingMessage.writableObjectMode`
 
 <!-- YAML
