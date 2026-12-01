@@ -110,8 +110,10 @@ move("$src_dir/$progs",
 copy("$src_dir/apps/progs.c",
      "$base_dir/apps") or die "Copy failed: $!";
 make_path("$base_dir/apps/include");
-copy("$src_dir/apps/include/configuration.h", "$base_dir/apps/include/")
-    or die "Copy apps/include/configuration.h failed: $!";
+my $app_config_header = -f "$src_dir/apps/include/app_conf.h.in"
+    ? 'app_conf.h' : 'configuration.h';
+copy("$src_dir/apps/include/$app_config_header", "$base_dir/apps/include/")
+    or die "Copy apps/include/$app_config_header failed: $!";
 
 # OpenSSL 4.x generates provider parameter decoders alongside its sources.
 my @generated_includes = sort grep { /\.inc$/ }
