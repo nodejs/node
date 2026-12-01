@@ -28,6 +28,284 @@ OpenSSL Releases
 OpenSSL 3.5
 -----------
 
+### Changes between 3.5.9 and 3.5.10 [1 Dec 2026]
+
+ * Fixed out-of-bounds read in TLS 1.3 key-share processing with Suite B flag.
+
+   Severity: Low
+
+   Issue summary: A server configured with the Suite B certificate flag through
+   `SSL_CTX_set_cert_flags()` and with TLS 1.3 enabled may read past the end of
+   a fixed group list when it processes a `ClientHello` whose `supported_groups`
+   and `key_share` contain no Suite B group.
+
+   Impact summary: A remote client can send a `ClientHello` that makes
+   the server read past the end of a static array.  The values read are never
+   returned to the client, so no memory is disclosed;  on builds with sanitizers
+   or hardened allocators the read may crash the process, causing Denial
+   of Service.
+
+   Reported by: Laurent Gaffie (secorizon.com).
+
+   ([CVE-2026-35190])
+   <!-- https://github.com/openssl/openssl/pull/33721 -->
+
+   *Daniel Kubec*
+
+ * Fixed unbounded out-of-order fragment reassembly in QUIC streams.
+
+   Severity: Low
+
+   Issue summary: A QUIC peer that sends many small out-of-order `STREAM`
+   fragments while withholding the first byte of the stream may cause OpenSSL
+   QUIC stack to buffer a large number of reassembly nodes occupying much
+   larger memory than the actual data sent.
+
+   Impact summary: A remote peer can pin large amounts of memory on a server
+   that accepts incoming QUIC streams, potentially exhausting memory and
+   causing Denial of Service.
+
+   A receiver now buffers at most 1024 disjoint ranges of out-of-order
+   data per stream.  A peer that exceeds the limit is treated as violating
+   flow control and the connection is closed with `FLOW_CONTROL_ERROR`.
+
+   Reported by: Duc Anh Luu (University of Melbourne) and Jiwoo Kim (Arpe).
+
+   ([CVE-2026-84785])
+   <!-- https://github.com/openssl/openssl/pull/33346 -->
+
+   *Duc Anh Luu*
+
+ * Fixed possible NULL dereference in non-SMTP DANE clients.
+
+   Severity: Low
+
+   Issue summary: A DANE-enabled TLS client may crash by dereferencing a NULL
+   pointer when processing an unusual combination of certificate and TLSA
+   records.
+
+   Impact summary: The impact is limited to a client crash (potential Denial
+   of Service).
+
+   Reported by: Sanjay Rawat and Mohammed Alquraini (HUMAIN).
+
+   ([CVE-2026-84786])
+   <!-- https://github.com/openssl/openssl/pull/33634 -->
+
+   *Viktor Dukhovni*
+
+ * Fixed use of uninitialized stack data in QUIC automated peer detection.
+
+   Severity: Low
+
+   Issue summary: `BIO_dgram_detect_peer_addr()` returns uninitialised stack
+   data as part of an address for non-IPv4 sockets, that is then used in QUIC
+   automatic peer detection code as the destination for outgoing packets.
+
+   Impact summary: Applications using QUIC's automated peer detection mechanism
+   may receive an invalid address, leading to connection loss and disclosure of
+   uninitialized stack data to an attacker observing the outgoing network
+   traffic.
+
+   Reported by: Jaehun Lee.
+
+   ([CVE-2026-88822])
+   <!-- https://github.com/openssl/openssl/pull/33566 -->
+
+   *Neil Horman*
+
+ * Fixed AES-GCM-SIV AAD forgery after a zero-length incremental AAD update.
+
+   Severity: Low
+
+   Issue summary: The AES-GCM-SIV implementation treats a zero-length
+   Additional Authenticated Data (AAD) update as a reset of all the AAD
+   supplied so far, instead of leaving the AAD unchanged. An application that
+   supplies its AAD in several fragments, one of which is empty, therefore
+   produces or verifies messages whose authentication tag does not cover
+   the AAD supplied before the empty fragment.
+
+   Impact summary: Data an application intended to authenticate alongside
+   a message is silently left unauthenticated. An attacker can forge the AAD
+   of such a message.
+
+   Reported by: Jérémy Jean (ANSSI), Bhargava Shastry, and Jonathan Bateman
+   (Rochester Institute of Technology).
+
+   ([CVE-2026-88823])
+   <!-- https://github.com/openssl/openssl/pull/33456 -->
+
+   *Daniel Kubec*
+
+ * Fixed use-after-free on retransmitted QUIC `CRYPTO` frames.
+
+   Severity: Low
+
+   Issue summary: A retransmitted QUIC `CRYPTO` frame can release packet storage
+   while the TLS record layer retains a direct pointer into that storage
+   causing use after free.
+
+   Impact summary: A malicious QUIC server can cause a heap-use-after-free read
+   in the OpenSSL QUIC client. The server can also identify one
+   allocator-adjacent byte through the client's protected Handshake response.
+
+   Reported by: Filipe Casal (Trail of Bits).
+
+   ([CVE-2026-95691])
+   <!-- https://github.com/openssl/openssl/pull/33543 -->
+
+   *Filipe Casal*
+
+ * Fixed out-of-bounds read and incorrect IV length handling in AES-GCM-SIV.
+
+   Severity: Low
+
+   Issue summary: Setting an AES-GCM-SIV IV shorter than the expected nonce
+   length via `EVP_CipherInit_ex()` may trigger a heap out-of-bounds read.
+   Supplying a longer IV is silently truncated instead of rejected.
+
+   Impact summary: An application passing a caller-supplied IV of the wrong
+   length may crash or read beyond its buffer. Because trailing IV bytes are
+   ignored, an attacker who knows one message and tag may forge messages under
+   a different IV.
+
+   Reported by: Billy Brumley (Rochester Institute of Technology).
+
+   ([CVE-2026-95692])
+   <!-- https://github.com/openssl/openssl/pull/33512 -->
+
+   *Billy Bob Brumley*
+
+ * Fixed use-after-free in `PEM_X509_INFO_read_bio_ex()` on stack append failure.
+
+   Severity: Low
+
+   Issue summary: When an application passes a stack to
+   `PEM_X509_INFO_read_bio_ex()` to add entries to, and reading fails, OpenSSL
+   frees every entry in the stack, both the old ones and any new ones, but
+   leaves them in the stack.
+
+   Impact summary: An application that passes an existing stack to
+   `PEM_X509_INFO_read_bio_ex()` and keeps using it after a failed read may use
+   memory that was already freed.  This can cause a crash or, in principle,
+   memory corruption.  Malformed PEM data can make the read fail, but only
+   applications that pass an existing stack are affected, and OpenSSL itself
+   does not do this.
+
+   Reported by: Filipe Casal (Trail of Bits).
+
+   ([CVE-2026-107493])
+   <!-- https://github.com/openssl/openssl/pull/33662 -->
+
+   *Viktor Dukhovni*
+
+ * Fixed unbounded QUIC `RETIRE_CONNECTION_ID` frame sending queue.
+
+   Severity: Low
+
+   Issue summary: The QUIC stack queues a `RETIRE_CONNECTION_ID` frame also
+   for retransmitted `NEW_CONNECTION_ID` frames.  This allows a remote malicious
+   QUIC stack to queue an unlimited number of `RETIRE_CONNECTION_ID` frames.
+
+   Impact summary: A malicious remote QUIC peer can trigger an out-of-memory
+   condition causing a Denial of Service.
+
+   Reported by: moltenbit, Duc Anh Luu (University of Melbourne), and hataehoon.
+
+   ([CVE-2026-107494])
+   <!-- https://github.com/openssl/openssl/pull/33544 -->
+
+   *Alexandr Nedvědický*
+
+ * Fixed infinite loop in `CMS_encrypt()` with an EC group order of 1.
+
+   Severity: Low
+
+   Issue summary: Encrypting a CMS message to an EC certificate whose group
+   order is 1 may cause `CMS_encrypt()` or `CMS_encrypt_ex()` to loop
+   indefinitely.
+
+   Impact summary: An attacker able to supply the recipient certificate to an
+   application performing CMS encryption can cause that application to loop
+   indefinitely, consuming CPU and resulting in Denial of Service.
+
+   Reported by: Yinxi Liu.
+
+   ([CVE-2026-107496])
+   <!-- https://github.com/openssl/openssl/pull/33554 -->
+
+   *Jakub Zelenka*
+
+ * Fixed AES-SIV silently ignoring Additional Authenticated Data supplied
+   after plaintext.
+
+   Severity: Low
+
+   Issue summary: An application that passes additional authenticated data
+   to `EVP_EncryptUpdate()` or `EVP_DecryptUpdate()` after the plaintext
+   when using AES-SIV may have that data excluded from authentication,
+   while the call still reports success.
+
+   Impact summary: Data an application intended to authenticate within a message
+   is silently left unauthenticated.  An attacker can forge the AAD in messages
+   sent or received by such an application.
+
+   Reported by: Jonathan Bateman (Rochester Institute of Technology).
+
+   ([CVE-2026-120666])
+   <!-- https://github.com/openssl/openssl/pull/33904 -->
+
+   *Jonathan Bateman*
+
+ * Fixed relative CRL distribution point names rebuilt per CRL in X.509
+   verification.
+
+   Severity: Low
+
+   Issue summary: Verifying a maliciously crafted CMS or PKCS#7 `SignedData`
+   message with CRL checking enabled may consume excessive CPU time, growing
+   with the square of the message size.
+
+   Impact summary: An attacker who can submit a CMS or PKCS#7 `SignedData`
+   message to an application that verifies it with CRL checking enabled can
+   occupy a CPU core for seconds to minutes, causing Denial of Service.
+   Applications that leave CRL checking disabled are not affected.
+
+   Reported by: Alex Gaynor (Anthropic).
+
+   ([CVE-2026-121482])
+   <!-- https://github.com/openssl/openssl/pull/33546 -->
+   <!-- https://github.com/openssl/openssl/pull/33843 -->
+
+   *Neil Horman*
+
+ * Fixed unbounded memory retention in QUIC server for rejected streams.
+
+   Severity: Low
+
+   Issue summary: A QUIC server that rejects a stream opened by the peer may
+   retain that stream's state for the lifetime of the connection if the peer
+   resets the stream before the rejection is signalled, even though the peer's
+   stream credit is returned.
+
+   Impact summary: A remote client that completes a QUIC handshake can
+   repeatedly open and reset streams, causing server memory to grow without
+   bound until the process runs out of memory and every connection on it is
+   lost. This is a Denial of Service.
+
+   Reported by: Bhabani Sankar Das.
+
+   ([CVE-2026-124709])
+   <!-- https://github.com/openssl/openssl/pull/33718 -->
+
+   *Bhabani Sankar Das*
+
+ * Fixed printing of `INTEGER` attribute values in X.509 text output so they
+   are output as decimal numbers and not as sequences of bytes.
+   <!-- https://github.com/openssl/openssl/pull/33509 -->
+
+   *Kron Kastrati*
+
 ### Changes between 3.5.8 and 3.5.9 [29 Sep 2026]
 
  * Fixed DTLS retransmissions of handshake messages from a stale buffer offset.
@@ -72,7 +350,7 @@ OpenSSL 3.5
 
    Severity: Low
 
-   Issue summary: The OpenSSL QUIC server, when configured to not preform
+   Issue summary: The OpenSSL QUIC server, when configured to not perform
    address validation, can be forced to count incoming packets multiple times
    in its unvalidated credit computation, leading to a violation
    of the [RFC 9000] unvalidated connection amplification limit of 3 times
@@ -110,7 +388,8 @@ OpenSSL 3.5
 
    *Alexandr Nedvědický*
 
- * Fixed a timing side-channel in scalar multiplication for mon-NIST EC curves.
+ * Fixed a timing side-channel leak in generic elliptic curve scalar
+   multiplication.
 
    Severity: Low
 
@@ -203,7 +482,7 @@ OpenSSL 3.5
    flow control for streams to make the QUIC stack receive ~100 MiB of memory
    instead of 768 KiB (default flow control window size).
 
-   Reportedby: Moltenbit, Bhabani Sankar Das, Saiyowa Security Team, mzfr.
+   Reported by: Moltenbit, Bhabani Sankar Das, Saiyowa Security Team, mzfr.
 
    ([CVE-2026-75804])
 
@@ -288,7 +567,7 @@ OpenSSL 3.5
    *Alexandr Nedvědický*
 
  * Fixed a bug where `EVP_DecryptFinal()` incorrectly reported a stale success
-   on AES-SIV authentication failure after a preciously successful message
+   on AES-SIV authentication failure after a previously successful message
    decryption.
    <!-- https://github.com/openssl/openssl/pull/31610 -->
 
@@ -22812,6 +23091,7 @@ ndif
 [CVE-2026-34182]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-34182
 [CVE-2026-34183]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-34183
 [CVE-2026-35189]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-35189
+[CVE-2026-35190]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-35190
 [CVE-2026-35191]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-35191
 [CVE-2026-42764]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-42764
 [CVE-2026-42766]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-42766
@@ -22840,6 +23120,18 @@ ndif
 [CVE-2026-77696]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-77696
 [CVE-2026-84782]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84782
 [CVE-2026-84784]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84784
+[CVE-2026-84785]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84785
+[CVE-2026-84786]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84786
+[CVE-2026-88822]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-88822
+[CVE-2026-88823]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-88823
+[CVE-2026-95691]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-95691
+[CVE-2026-95692]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-95692
+[CVE-2026-107493]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107493
+[CVE-2026-107494]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107494
+[CVE-2026-107496]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107496
+[CVE-2026-120666]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120666
+[CVE-2026-121482]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121482
+[CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [RFC 2578 (STD 58), section 3.5]: https://datatracker.ietf.org/doc/html/rfc2578#section-3.5
 [RFC 3211]: https://datatracker.ietf.org/doc/html/rfc3211
