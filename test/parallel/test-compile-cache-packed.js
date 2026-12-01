@@ -279,3 +279,36 @@ function entryCount(pack) {
   assert.deepStrictEqual(packs.map(entryCount), [1]);
   assert.strictEqual(loose.length, 21);
 }
+
+{
+  // When the pack cannot be replaced (here a directory is in the way; on
+  // Windows, another process having it open does the same), the changed
+  // entries are written as loose files instead of being dropped.
+  tmpdir.refresh();
+  const dir = tmpdir.resolve('.compile_cache_dir');
+  for (let i = 0; i < 20; i++) {
+    fs.writeFileSync(tmpdir.resolve(`r${i}.js`), `module.exports = ${i};\n`);
+  }
+  fs.writeFileSync(tmpdir.resolve('main.js'), "for (let i = 0; i < 20; i++) require('./r' + i);\n");
+  spawnSyncAndAssert(process.execPath, ['main.js'], { env: env(dir), cwd: tmpdir.path }, {
+    stderr: /wrote pack .*: 21 entries/,
+  });
+  const pack = packOf(dir);
+  fs.rmSync(pack);
+  fs.mkdirSync(pack);
+  spawnSyncAndAssert(process.execPath, ['main.js'], { env: env(dir), cwd: tmpdir.path }, {
+    stderr(output) {
+      assert.match(output, /renaming pack failed: .*, writing loose/);
+      assert.match(output, /writing cache for .*r19\.js.*success/);
+      return true;
+    },
+  });
+  assert.strictEqual(cacheFiles(dir).loose.length, 21);
+  spawnSyncAndAssert(process.execPath, ['main.js'], { env: env(dir), cwd: tmpdir.path }, {
+    stderr(output) {
+      assert.match(output, /reading cache from .*for CommonJS .*r19\.js\.\.\..*success/);
+      assert.doesNotMatch(output, /was (rejected|not initialized)/);
+      return true;
+    },
+  });
+}

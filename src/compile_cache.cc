@@ -469,7 +469,9 @@ bool CompileCacheHandler::ReadFromPack(CompileCacheEntry* entry) {
 }
 
 // Returns false when the dirty entries should be written as loose per-file
-// entries by the caller, true when the pack was written or nothing changed.
+// entries by the caller: when few changed, or when the pack could not be
+// written (on Windows, renaming over a pack another process has open fails).
+// Returns true when the pack was written or nothing changed.
 //
 // Rewriting the pack costs as much as the whole pack, so a few changed entries
 // (a `node -e` script, an edited module) go to loose files like in the
@@ -562,9 +564,9 @@ bool CompileCacheHandler::PersistPack() {
   std::string tmp = pack_filename() + ".XXXXXX";
   int err = uv_fs_mkstemp(nullptr, &mkstemp_req, tmp.c_str(), nullptr);
   if (err < 0) {
-    Debug("[compile cache] creating temporary pack failed: %s\n",
+    Debug("[compile cache] creating temporary pack failed: %s, writing loose\n",
           uv_strerror(err));
-    return true;
+    return false;
   }
   uv_buf_t buf = uv_buf_init(blob.data(), blob.size());
   uv_fs_t write_req;
@@ -575,22 +577,23 @@ bool CompileCacheHandler::PersistPack() {
   uv_fs_close(nullptr, &close_req, mkstemp_req.result, nullptr);
   uv_fs_req_cleanup(&close_req);
   if (err < 0 || static_cast<size_t>(err) != blob.size()) {
-    Debug("[compile cache] writing pack failed\n");
+    Debug("[compile cache] writing pack failed, writing loose\n");
     uv_fs_t unlink_req;
     uv_fs_unlink(nullptr, &unlink_req, mkstemp_req.path, nullptr);
     uv_fs_req_cleanup(&unlink_req);
-    return true;
+    return false;
   }
   uv_fs_t rename_req;
   err = uv_fs_rename(
       nullptr, &rename_req, mkstemp_req.path, pack_filename().c_str(), nullptr);
   uv_fs_req_cleanup(&rename_req);
   if (err < 0) {
-    Debug("[compile cache] renaming pack failed: %s\n", uv_strerror(err));
+    Debug("[compile cache] renaming pack failed: %s, writing loose\n",
+          uv_strerror(err));
     uv_fs_t unlink_req;
     uv_fs_unlink(nullptr, &unlink_req, mkstemp_req.path, nullptr);
     uv_fs_req_cleanup(&unlink_req);
-    return true;
+    return false;
   }
   for (auto& pair : compiler_cache_store_) {
     pair.second->persisted = true;
