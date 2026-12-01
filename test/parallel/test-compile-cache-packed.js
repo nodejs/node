@@ -312,3 +312,44 @@ function entryCount(pack) {
     },
   });
 }
+{
+  // module.enableCompileCache({ packed }) turns the layout on without the
+  // variable, and `packed: false` turns it off even with the variable set.
+  tmpdir.refresh();
+  for (let i = 0; i < 20; i++) {
+    fs.writeFileSync(tmpdir.resolve(`p${i}.js`), `module.exports = ${i};\n`);
+  }
+  fs.writeFileSync(tmpdir.resolve('api.js'),
+                   "const { enableCompileCache } = require('module');\n" +
+                   'const { status } = enableCompileCache(' +
+                   "{ directory: process.argv[2], packed: process.argv[3] === 'true' });\n" +
+                   'if (status !== require("module").constants.compileCacheStatus.ENABLED) {\n' +
+                   "  throw new Error('status ' + status);\n" +
+                   '}\n' +
+                   "for (let i = 0; i < 20; i++) require('./p' + i);\n");
+  const apiEnv = { ...process.env, NODE_DEBUG_NATIVE: 'COMPILE_CACHE' };
+  delete apiEnv.NODE_COMPILE_CACHE;
+  delete apiEnv.NODE_COMPILE_CACHE_PACKED;
+
+  const dir = tmpdir.resolve('.compile_cache_dir');
+  spawnSyncAndAssert(process.execPath, ['api.js', dir, 'true'], { env: apiEnv, cwd: tmpdir.path }, {
+    stderr: /wrote pack .*: 20 entries/,
+  });
+  assert.strictEqual(entryCount(packOf(dir)), 20);
+  spawnSyncAndAssert(process.execPath, ['api.js', dir, 'true'], { env: apiEnv, cwd: tmpdir.path }, {
+    stderr(output) {
+      assert.match(output, /read pack .*: 20 entries/);
+      assert.match(output, /pack unchanged, not writing/);
+      return true;
+    },
+  });
+
+  const offDir = tmpdir.resolve('.compile_cache_off');
+  spawnSyncAndAssert(process.execPath, ['api.js', offDir, 'false'],
+                     { env: { ...apiEnv, NODE_COMPILE_CACHE_PACKED: '1' }, cwd: tmpdir.path }, {
+                       stderr: /writing cache for .*p19\.js.*success/,
+                     });
+  const { packs, loose } = cacheFiles(offDir);
+  assert.deepStrictEqual(packs, []);
+  assert.strictEqual(loose.length, 20);
+}

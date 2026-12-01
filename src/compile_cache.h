@@ -71,6 +71,9 @@ enum class EnableOption : uint8_t {
   // store for persisting, nothing is written to disk, and the cache directory
   // is not created if it does not exist.
   READ_ONLY = 1 << 1,
+  // Keep the entries a program compiles in one pack file per entry point
+  // instead of one file per module.
+  PACKED = 1 << 2,
 };
 
 inline constexpr EnableOption operator|(EnableOption a, EnableOption b) {

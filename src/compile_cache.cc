@@ -59,8 +59,10 @@ std::string GetCacheVersionTag(EnableOption option) {
   // found, including by other users (e.g. a cache generated at build time
   // and shipped read-only with an application), so it is not split by uid:
   // a user who cannot write to it still reads it, and a failed write is
-  // only a cache miss.
-  if (option != EnableOption::PORTABLE) {
+  // only a cache miss. The packed layout does not change the directory.
+  uint8_t flags = static_cast<uint8_t>(option) &
+                  ~static_cast<uint8_t>(EnableOption::PACKED);
+  if (flags != static_cast<uint8_t>(EnableOption::PORTABLE)) {
     tag += '-' + std::to_string(getuid());
   }
 #endif
@@ -989,9 +991,7 @@ CompileCacheEnableResult CompileCacheHandler::Enable(
     normalized_key_root_ = NormalizeFileURLOrPath(
         env, key_root.empty() ? compile_cache_dir_ : key_root);
   }
-  std::string packed;
-  if (credentials::SafeGetenv("NODE_COMPILE_CACHE_PACKED", &packed, env) &&
-      packed == "1") {
+  if (HasOption(option, EnableOption::PACKED)) {
     if (env->is_main_thread()) {
       packed_ = true;
       Debug("[compile cache] using the packed layout\n");
