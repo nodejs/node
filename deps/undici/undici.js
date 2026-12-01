@@ -2305,6 +2305,10 @@ var require_util = __commonJS({
       __proto__: null,
       enumerable: true
     };
+    var kNonEnumerableProperty = {
+      __proto__: null,
+      enumerable: false
+    };
     var normalizedMethodRecordsBase = {
       delete: "DELETE",
       DELETE: "DELETE",
@@ -2330,6 +2334,7 @@ var require_util = __commonJS({
     Object.setPrototypeOf(normalizedMethodRecords, null);
     module2.exports = {
       kEnumerableProperty,
+      kNonEnumerableProperty,
       isDisturbed,
       isBlobLike,
       parseOrigin,
@@ -8079,6 +8084,7 @@ var require_client_h1 = __commonJS({
         return;
       }
       this[kError] = err;
+      util.destroy(this);
       this[kClient][kOnError](err);
     }
     __name(onHttpSocketError, "onHttpSocketError");
@@ -8762,6 +8768,7 @@ var require_client_h2 = __commonJS({
         HTTP2_HEADER_EXPECT,
         HTTP2_HEADER_STATUS,
         HTTP2_HEADER_PROTOCOL,
+        NGHTTP2_CANCEL,
         NGHTTP2_NO_ERROR,
         NGHTTP2_PROTOCOL_ERROR,
         NGHTTP2_REFUSED_STREAM
@@ -8937,6 +8944,7 @@ var require_client_h2 = __commonJS({
       session[kReceivedGoAway] = false;
       session[kEnableConnectProtocol] = false;
       session[kRemoteSettings] = false;
+      client[kMaxConcurrentStreams] = Math.min(client[kHTTP2Options].maxConcurrentStreams, 100);
       if (http2ConnectionWindowSize) {
         util.addListener(session, "connect", applyConnectionWindowSize.bind(session, http2ConnectionWindowSize));
       }
@@ -8991,8 +8999,12 @@ var require_client_h2 = __commonJS({
          * @returns {boolean}
         */
         busy(request) {
-          if (session[kRemoteSettings] === false && client[kRunning] > 0) {
-            return true;
+          if (session[kRemoteSettings] === false) {
+            if (request == null) {
+              if (client[kSize] > 0) return true;
+            } else if (client[kRunning] > 0 && (request[kRefusedStreamRetry] || !canReplayRequest(request))) {
+              return true;
+            }
           }
           if (session[kHTTP2SessionState].probeTimeout != null) {
             return true;
@@ -9179,7 +9191,7 @@ var require_client_h2 = __commonJS({
     function onHttp2RemoteSettings(settings) {
       const client = this[kClient];
       const localMaxConcurrentStreams = client[kHTTP2Options].maxConcurrentStreams;
-      const remoteMaxConcurrentStreams = settings.maxConcurrentStreams ?? client[kMaxConcurrentStreams] ?? localMaxConcurrentStreams;
+      const remoteMaxConcurrentStreams = settings.maxConcurrentStreams ?? (this[kRemoteSettings] ? client[kMaxConcurrentStreams] : localMaxConcurrentStreams);
       client[kMaxConcurrentStreams] = Math.min(remoteMaxConcurrentStreams, localMaxConcurrentStreams);
       if (this[kRemoteSettings] === true && this[kEnableConnectProtocol] === true && settings.enableConnectProtocol === false) {
         const err = new InformationalError("HTTP/2: Server disabled extended CONNECT protocol against RFC-8441");
@@ -9589,7 +9601,7 @@ var require_client_h2 = __commonJS({
         if (state.stream != null) {
           clearRequestStream(request);
           const stream2 = state.stream;
-          stream2.close();
+          stream2.close(NGHTTP2_CANCEL);
           if (!stream2.destroyed) {
             util.destroy(stream2);
           }
@@ -11381,20 +11393,31 @@ var require_socks5_utils = __commonJS({
     var { Buffer: Buffer2 } = require("node:buffer");
     var net = require("node:net");
     var { InvalidArgumentError } = require_errors();
+    function stripIPv6Brackets(address) {
+      if (address.length >= 2 && address.charCodeAt(0) === 91 && address.charCodeAt(address.length - 1) === 93) {
+        const unbracketed = address.slice(1, -1);
+        if (net.isIPv6(unbracketed)) {
+          return unbracketed;
+        }
+      }
+      return address;
+    }
+    __name(stripIPv6Brackets, "stripIPv6Brackets");
     function parseAddress(address) {
-      if (net.isIPv4(address)) {
-        const parts = address.split(".").map(Number);
+      const normalizedAddress = stripIPv6Brackets(address);
+      if (net.isIPv4(normalizedAddress)) {
+        const parts = normalizedAddress.split(".").map(Number);
         return {
           type: 1,
           // IPv4
           buffer: Buffer2.from(parts)
         };
       }
-      if (net.isIPv6(address)) {
+      if (net.isIPv6(normalizedAddress)) {
         return {
           type: 4,
           // IPv6
-          buffer: parseIPv6(address)
+          buffer: parseIPv6(normalizedAddress)
         };
       }
       const domainBuffer = Buffer2.from(address, "utf8");
@@ -11410,15 +11433,15 @@ var require_socks5_utils = __commonJS({
     __name(parseAddress, "parseAddress");
     function parseIPv6(address) {
       const buffer = Buffer2.alloc(16);
-      let normalizedAddress = address;
-      if (address.includes(".")) {
-        const lastColonIndex = address.lastIndexOf(":");
-        const ipv4Part = address.slice(lastColonIndex + 1);
+      let normalizedAddress = stripIPv6Brackets(address);
+      if (normalizedAddress.includes(".")) {
+        const lastColonIndex = normalizedAddress.lastIndexOf(":");
+        const ipv4Part = normalizedAddress.slice(lastColonIndex + 1);
         if (net.isIPv4(ipv4Part)) {
           const octets = ipv4Part.split(".").map(Number);
           const high = (octets[0] << 8 | octets[1]).toString(16);
           const low = (octets[2] << 8 | octets[3]).toString(16);
-          normalizedAddress = `${address.slice(0, lastColonIndex)}:${high}:${low}`;
+          normalizedAddress = `${normalizedAddress.slice(0, lastColonIndex)}:${high}:${low}`;
         }
       }
       const doubleColonIndex = normalizedAddress.indexOf("::");
@@ -11531,6 +11554,7 @@ var require_socks5_utils = __commonJS({
     }
     __name(createReplyError, "createReplyError");
     module2.exports = {
+      stripIPv6Brackets,
       parseAddress,
       parseIPv6,
       buildAddressBuffer,
@@ -11885,10 +11909,11 @@ var require_socks5_proxy_agent = __commonJS({
     var DispatcherBase = require_dispatcher_base();
     var { ConnectTimeoutError, InvalidArgumentError } = require_errors();
     var { Socks5Client, STATES } = require_socks5_client();
+    var { stripIPv6Brackets } = require_socks5_utils();
     var { kBusy, kConnected, kDispatch, kClose, kDestroy } = require_symbols();
     var Pool = require_pool();
     var buildConnector = require_connect();
-    var { setupConnectTimeout } = require_util();
+    var { setupConnectTimeout, getServerName } = require_util();
     var { debuglog } = require("node:util");
     var debug = debuglog("undici:socks5-proxy");
     var DEFAULT_SOCKS5_CONNECT_TIMEOUT = 5e3;
@@ -11954,7 +11979,7 @@ var require_socks5_proxy_agent = __commonJS({
         this[kConnector] = options.connect || buildConnector({
           ...options.proxyTls,
           timeout: proxyTlsTimeout,
-          servername: options.proxyTls?.servername || url.hostname
+          servername: options.proxyTls?.servername || getServerName(url.hostname) || void 0
         });
         this[kPools] = /* @__PURE__ */ new Map();
       }
@@ -11962,7 +11987,7 @@ var require_socks5_proxy_agent = __commonJS({
        * Create a SOCKS5 connection to the proxy
        */
       async createSocks5Connection(targetHost, targetPort) {
-        const proxyHost = this[kProxyUrl].hostname;
+        const proxyHost = stripIPv6Brackets(this[kProxyUrl].hostname);
         const proxyPort = parseInt(this[kProxyUrl].port) || 1080;
         debug("creating SOCKS5 connection to", proxyHost, proxyPort);
         const socketReady = Promise.withResolvers();
@@ -12058,7 +12083,7 @@ var require_socks5_proxy_agent = __commonJS({
               connect: /* @__PURE__ */ __name(async (connectOpts, callback) => {
                 try {
                   const url = new URL2(origin);
-                  const targetHost = url.hostname;
+                  const targetHost = stripIPv6Brackets(url.hostname);
                   const targetPort = parseInt(url.port) || (url.protocol === "https:" ? 443 : 80);
                   debug("establishing SOCKS5 connection to", targetHost, targetPort);
                   const socket = await this.createSocks5Connection(targetHost, targetPort);
@@ -14534,7 +14559,7 @@ var require_fetch = __commonJS({
           return;
         }
         this.state = "aborted";
-        if (!error) {
+        if (error === void 0) {
           error = new DOMException("The operation was aborted.", "AbortError");
         }
         this.serializedAbortReason = error;
@@ -16990,7 +17015,7 @@ var require_websocket = __commonJS({
     } = require_util3();
     var { establishWebSocketConnection, closeWebSocketConnection, failWebsocketConnection } = require_connection();
     var { ByteParser } = require_receiver();
-    var { kEnumerableProperty } = require_util();
+    var { kEnumerableProperty, kNonEnumerableProperty } = require_util();
     var { getGlobalDispatcher: getGlobalDispatcher2 } = require_global2();
     var { ErrorEvent: ErrorEvent2, CloseEvent: CloseEvent2, createFastMessageEvent: createFastMessageEvent2 } = require_events();
     var { SendQueue } = require_sender();
@@ -17107,11 +17132,13 @@ var require_websocket = __commonJS({
       }
       // TODO: remove this
       [kRef]() {
+        webidl.brandCheck(this, webidl.is.WebSocket);
         this.#refed = true;
         this.#handler.socket?.ref?.();
       }
       // TODO: remove this
       [kUnref]() {
+        webidl.brandCheck(this, webidl.is.WebSocket);
         this.#refed = false;
         this.#handler.socket?.unref?.();
       }
@@ -17399,6 +17426,8 @@ var require_websocket = __commonJS({
     WebSocket.CLOSING = WebSocket.prototype.CLOSING = states.CLOSING;
     WebSocket.CLOSED = WebSocket.prototype.CLOSED = states.CLOSED;
     Object.defineProperties(WebSocket.prototype, {
+      [kRef]: kNonEnumerableProperty,
+      [kUnref]: kNonEnumerableProperty,
       CONNECTING: staticPropertyDescriptors,
       OPEN: staticPropertyDescriptors,
       CLOSING: staticPropertyDescriptors,
@@ -18919,7 +18948,7 @@ var require_api_request = __commonJS({
         if (!this.res) {
           return;
         }
-        if (this.res.push(chunk) === false) {
+        if (this.runInAsyncScope(() => this.res.push(chunk)) === false) {
           controller.pause();
         }
       }
