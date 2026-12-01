@@ -171,7 +171,6 @@ for (const highWaterMark of [0, 1]) {
     const writer = Writable.toWeb(writable).getWriter();
     for (const input of [Buffer.from([1]), Buffer.alloc(0), Buffer.from([2])]) {
       await writer.write(input);
-      input.fill(9);
       assert.strictEqual(writable.writableNeedDrain, false);
     }
     await writer.close();

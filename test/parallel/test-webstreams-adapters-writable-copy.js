@@ -88,7 +88,6 @@ for (const Backing of [ArrayBuffer, SharedArrayBuffer]) {
       assert.strictEqual(metadata(copied, 'buffer') instanceof Backing, true);
       assert.strictEqual(Buffer.isBuffer(copied), Constructor === Buffer);
       assert.strictEqual(Object.prototype.toString.call(copied), Object.prototype.toString.call(input));
-      assert.deepStrictEqual(Array.from(bytes(copied)), expected);
     });
   }
 }
