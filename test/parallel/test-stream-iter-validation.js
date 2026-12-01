@@ -17,12 +17,19 @@ const {
   decompressGzip, decompressBrotli, decompressZstd,
 } = require('zlib/iter');
 
+// Promise-returning Writer methods reject on argument conversion errors
+// rather than throwing synchronously.
+function assertRejects(promise, error) {
+  assert(promise instanceof Promise);
+  assert.rejects(promise, error).then(common.mustCall());
+}
+
 // =============================================================================
 // push() validation
 // =============================================================================
 
 // Budget must be an integer >= 1
-assert.throws(() => push({ budget: 'bad' }), { code: 'ERR_OUT_OF_RANGE' });
+assert.throws(() => push({ budget: 'bad' }), { code: 'ERR_INVALID_ARG_TYPE' });
 // WebIDL conversion truncates fractions: 0.5 becomes 0, 1.5 becomes 1.
 assert.throws(() => push({ budget: 0.5 }), { code: 'ERR_OUT_OF_RANGE' });
 assert.strictEqual(push({ budget: 1.5 }).writer.canWrite, true);
@@ -41,6 +48,33 @@ assert.strictEqual(push({ budget: Number.MAX_SAFE_INTEGER }).writer.canWrite,
 assert.throws(() => push({ budget: Number.MAX_SAFE_INTEGER + 1 }),
               { code: 'ERR_OUT_OF_RANGE' });
 
+// The budget is an [EnforceRange] unsigned long long: negative, non-finite and
+// out of range values throw a TypeError. A budget of 0 is a RangeError.
+{
+  const factories = [
+    ['push', (options) => push(options)],
+    ['duplex', (options) => duplex(options)],
+    ['duplex a', (options) => duplex({ a: options })],
+    ['duplex b', (options) => duplex({ b: options })],
+    ['broadcast', (options) => broadcast(options)],
+    ['share', (options) => share(from('a'), options)],
+    ['shareSync', (options) => shareSync(fromSync('a'), options)],
+  ];
+  for (const [name, factory] of factories) {
+    for (const budget of [-1, -0.5 - 1, Infinity, -Infinity, NaN, 2 ** 60,
+                          Number.MAX_SAFE_INTEGER + 1]) {
+      assert.throws(() => factory({ budget }), { name: 'TypeError' },
+                    `${name} budget ${budget}`);
+    }
+    assert.throws(() => factory({ budget: 0 }),
+                  { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' }, name);
+    // -0.5 is truncated to -0, which converts to 0.
+    assert.throws(() => factory({ budget: -0.5 }),
+                  { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' }, name);
+    factory({ budget: 1 });
+  }
+}
+
 // Signal must be AbortSignal
 assert.throws(() => push({ signal: 'bad' }), { code: 'ERR_INVALID_ARG_TYPE' });
 assert.throws(() => push({ signal: {} }), { code: 'ERR_INVALID_ARG_TYPE' });
@@ -53,11 +87,11 @@ assert.throws(() => push('bad', {}), { code: 'ERR_INVALID_ARG_TYPE' });
 {
   const { writer } = push();
   const badOptions = { signal: 'bad' };
-  assert.throws(() => writer.write('a', badOptions),
+  assertRejects(writer.write('a', badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.writev(['b'], badOptions),
+  assertRejects(writer.writev(['b'], badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.end(badOptions),
+  assertRejects(writer.end(badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
   writer.endSync();
 }
@@ -65,13 +99,28 @@ assert.throws(() => push('bad', {}), { code: 'ERR_INVALID_ARG_TYPE' });
 // Writer.writev requires array
 {
   const { writer } = push();
-  assert.throws(() => writer.writev('bad'), { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.writev(42), { code: 'ERR_INVALID_ARG_TYPE' });
+  assertRejects(writer.writev('bad'), { code: 'ERR_INVALID_ARG_TYPE' });
+  assertRejects(writer.writev(42), { code: 'ERR_INVALID_ARG_TYPE' });
   assert.throws(() => writer.writevSync('bad'), { code: 'ERR_INVALID_ARG_TYPE' });
   writer.endSync();
 }
 
-// Writer chunks use the Web IDL (Uint8Array or USVString) conversion.
+// Conversion errors of the promise-returning Writer methods reject the
+// returned promise; the sync methods keep throwing.
+for (const writer of [push().writer, broadcast().writer]) {
+  assertRejects(writer.write(Symbol('bad')), { name: 'TypeError' });
+  assertRejects(writer.write('a', { signal: 1 }), { name: 'TypeError' });
+  assertRejects(writer.writev(5), { name: 'TypeError' });
+  assertRejects(writer.writev([Symbol('bad')]), { name: 'TypeError' });
+  assertRejects(writer.end({ signal: 1 }), { name: 'TypeError' });
+  assert.throws(() => writer.writeSync(Symbol('bad')), { name: 'TypeError' });
+  assert.throws(() => writer.writevSync(5), { name: 'TypeError' });
+  // The writer is still open.
+  assert.strictEqual(writer.canWrite, true);
+  assert.strictEqual(writer.endSync(), 0);
+}
+
+// Writer chunks use the Web IDL (BufferSource or USVString) conversion.
 {
   const { writer } = push();
   assert.throws(() => writer.writeSync(Symbol()),
@@ -89,7 +138,7 @@ assert.throws(() => duplex({ a: 42 }), { code: 'ERR_INVALID_ARG_TYPE' });
 assert.throws(() => duplex({ b: 'bad' }), { code: 'ERR_INVALID_ARG_TYPE' });
 
 // Budget validation (cascades through to push())
-assert.throws(() => duplex({ budget: 'bad' }), { code: 'ERR_OUT_OF_RANGE' });
+assert.throws(() => duplex({ budget: 'bad' }), { code: 'ERR_INVALID_ARG_TYPE' });
 assert.throws(() => duplex({ budget: 0.5 }), { code: 'ERR_OUT_OF_RANGE' });
 assert.throws(() => duplex({ budget: Number.MAX_SAFE_INTEGER + 1 }),
               { code: 'ERR_OUT_OF_RANGE' });
@@ -131,7 +180,7 @@ assert.throws(() => pullSync(fromSync('a'), 42), { code: 'ERR_INVALID_ARG_TYPE' 
 // broadcast() validation
 // =============================================================================
 
-assert.throws(() => broadcast({ budget: 'bad' }), { code: 'ERR_OUT_OF_RANGE' });
+assert.throws(() => broadcast({ budget: 'bad' }), { code: 'ERR_INVALID_ARG_TYPE' });
 assert.throws(() => broadcast({ budget: 0.5 }), { code: 'ERR_OUT_OF_RANGE' });
 assert.throws(() => broadcast({ budget: Number.MAX_SAFE_INTEGER + 1 }),
               { code: 'ERR_OUT_OF_RANGE' });
@@ -170,11 +219,11 @@ assert.throws(() => broadcast({ backpressure: 'bad' }), { code: 'ERR_INVALID_ARG
 {
   const { writer } = broadcast();
   const badOptions = { signal: 'bad' };
-  assert.throws(() => writer.write('a', badOptions),
+  assertRejects(writer.write('a', badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.writev(['b'], badOptions),
+  assertRejects(writer.writev(['b'], badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.end(badOptions),
+  assertRejects(writer.end(badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
   writer.endSync();
 }
@@ -182,8 +231,8 @@ assert.throws(() => broadcast({ backpressure: 'bad' }), { code: 'ERR_INVALID_ARG
 // BroadcastWriter.writev requires array
 {
   const { writer } = broadcast();
-  assert.throws(() => writer.writev('bad'), { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.writev(42), { code: 'ERR_INVALID_ARG_TYPE' });
+  assertRejects(writer.writev('bad'), { code: 'ERR_INVALID_ARG_TYPE' });
+  assertRejects(writer.writev(42), { code: 'ERR_INVALID_ARG_TYPE' });
   assert.throws(() => writer.writevSync('bad'), { code: 'ERR_INVALID_ARG_TYPE' });
   assert.throws(() => writer.writevSync(42), { code: 'ERR_INVALID_ARG_TYPE' });
   writer.endSync();
@@ -222,11 +271,11 @@ assert.throws(
   });
   const writer = fromWritable(writable);
   const badOptions = { signal: 'bad' };
-  assert.throws(() => writer.write('a', badOptions),
+  assertRejects(writer.write('a', badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.writev(['b'], badOptions),
+  assertRejects(writer.writev(['b'], badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
-  assert.throws(() => writer.end(badOptions),
+  assertRejects(writer.end(badOptions),
                 { code: 'ERR_INVALID_ARG_TYPE' });
   writable.destroy();
 }
@@ -236,7 +285,7 @@ assert.throws(
 // =============================================================================
 
 assert.throws(() => share(42), { code: 'ERR_INVALID_ARG_TYPE' });
-assert.throws(() => share(from('a'), { budget: 'bad' }), { code: 'ERR_OUT_OF_RANGE' });
+assert.throws(() => share(from('a'), { budget: 'bad' }), { code: 'ERR_INVALID_ARG_TYPE' });
 assert.throws(() => share(from('a'), { budget: 0.5 }), { code: 'ERR_OUT_OF_RANGE' });
 assert.throws(() => share(from('a'), { budget: Number.MAX_SAFE_INTEGER + 1 }),
               { code: 'ERR_OUT_OF_RANGE' });
@@ -261,7 +310,7 @@ share(from('a'), { budget: Number.MAX_SAFE_INTEGER }).cancel();
 
 assert.throws(() => shareSync(42), { code: 'ERR_INVALID_ARG_TYPE' });
 assert.throws(() => shareSync(fromSync('a'), { budget: 'bad' }),
-              { code: 'ERR_OUT_OF_RANGE' });
+              { code: 'ERR_INVALID_ARG_TYPE' });
 assert.throws(() => shareSync(fromSync('a'), { budget: 0.5 }),
               { code: 'ERR_OUT_OF_RANGE' });
 assert.throws(() => shareSync(fromSync('a'), { budget: Number.MAX_SAFE_INTEGER + 1 }),

@@ -159,7 +159,7 @@ async function testStrictBackpressureOverflow() {
   });
 
   writer.fail();
-  await assert.rejects(pending, (reason) => reason === undefined);
+  await assert.rejects(pending, { name: 'AbortError' });
 }
 
 async function testEndDrainsPendingWrite() {

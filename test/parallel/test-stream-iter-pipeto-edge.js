@@ -22,6 +22,12 @@ async function testPipeToSyncEndSyncFailure() {
     { code: 'ERR_INVALID_STATE' },
   );
   assert.strictEqual(endCalled, false);
+
+  // The error is a TypeError.
+  assert.throws(
+    () => pipeToSync(fromSync('data'), writer),
+    { name: 'TypeError', code: 'ERR_INVALID_STATE' },
+  );
 }
 
 // The data was accepted, so endSync() returning -1 does not fail the writer,
