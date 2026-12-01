@@ -20,7 +20,7 @@ const __filename = fileURLToPath(import.meta.url);
 
 const getCertdataURL = (version) => {
   const tag = `NSS_${version.replaceAll('.', '_')}_RTM`;
-  const certdataURL = `https://raw.githubusercontent.com/nss-dev/nss/refs/tags/${tag}/lib/ckfw/builtins/certdata.txt`;
+  const certdataURL = `https://raw.githubusercontent.com/mozilla/nss/refs/tags/${tag}/lib/ckfw/builtins/certdata.txt`;
   return certdataURL;
 };
 
