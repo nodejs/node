@@ -7,8 +7,8 @@ import sys
 from pathlib import Path
 
 
-LIBFFI_VERSION = '3.8.1'
-LIBFFI_VERSION_NUMBER = '30801'
+LIBFFI_VERSION = '3.8.2'
+LIBFFI_VERSION_NUMBER = '30802'
 
 def normalize_arch(target_arch):
     aliases = {
