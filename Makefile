@@ -1727,8 +1727,8 @@ cpplint: lint-cpp
 # Try with '--system' if it fails without; the system may have set '--user'
 lint-py-build: ## Build resources needed to lint python files.
 	$(info Pip installing ruff on $(shell $(PYTHON) --version)...)
-	$(PYTHON) -m pip install --upgrade --target tools/pip/site-packages ruff==0.13.1 || \
-		$(PYTHON) -m pip install --upgrade --system --target tools/pip/site-packages ruff==0.13.1
+	$(PYTHON) -m pip install --upgrade --target tools/pip/site-packages ruff==0.17.6 || \
+		$(PYTHON) -m pip install --upgrade --system --target tools/pip/site-packages ruff==0.17.6
 
 .PHONY: lint-py lint-py-fix lint-py-fix-unsafe
 ifneq ("","$(wildcard $(RUFF))")
