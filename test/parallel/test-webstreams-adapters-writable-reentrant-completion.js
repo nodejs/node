@@ -31,6 +31,7 @@ async function checkReentrantWrite(source, abort) {
     nativeCallback = undefined;
     callback?.();
   }
+
   function reenter() {
     if (triggered || nativeCallback === undefined) return;
     triggered = true;
@@ -70,10 +71,11 @@ async function checkReentrantWrite(source, abort) {
     hook?.disable();
   }
   let writeResult = kPending;
-  pending.then(
-    () => { writeResult = undefined; },
-    (error) => { writeResult = error; },
-  );
+  pending.then(() => {
+    writeResult = undefined;
+  }).catch((error) => {
+    writeResult = error;
+  });
 
   try {
     await new Promise(setImmediate);
