@@ -4967,12 +4967,15 @@ or `tls.getCACertificates('bundled')` to get the bundled Mozilla CA store.
 
 <!-- YAML
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67271
+    description: Runtime deprecation.
   - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68523
     description: Documentation-only.
 -->
 
-Type: Documentation-only
+Type: Runtime
 
 [`async_hooks.createHook()`][] is deprecated. The callbacks it registers run for
 every asynchronous resource created in the process, which has a significant
