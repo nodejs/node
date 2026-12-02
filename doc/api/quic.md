@@ -1470,7 +1470,7 @@ only.
 added: v23.8.0
 -->
 
-* `datagram` {string|ArrayBufferView|Promise}
+* `datagram` {string|ArrayBufferView}
 * `encoding` {string} The encoding to use if `datagram` is a string.
   **Default:** `'utf8'`.
 * Returns: a {bigint} datagram ID.
