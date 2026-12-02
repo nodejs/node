@@ -1023,11 +1023,105 @@ them) emits an experimental warning the first time; merely importing
 
 An entry of a tar archive, as passed to the callbacks of [`zlib.TarParser`][],
 [`zlib.listTar()`][] and [`zlib.extractTar()`][], and as yielded by
-[`zlib.tarEntries()`][]. Entries are created by the parser, not by user code.
+[`zlib.tarEntries()`][]. The static methods of this class create the entries
+that [`zlib.createTarArchive()`][] writes.
 
 The v7, ustar, pax and GNU formats are understood. Pax extended headers and GNU
 long names are not entries of their own: they are already applied to the entry
 that they describe.
+
+### Static method: `zlib.TarEntry.create(path, data[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `path` {string} The path of the entry within the archive. A trailing `/`
+  makes a directory entry.
+* `data` {Buffer|TypedArray|DataView|ArrayBuffer} The whole content of the
+  entry. Must be empty when `path` names a directory.
+* `options` {Object}
+  * `mode` {integer} The permission bits. **Default:** `0o644` (`0o755` for
+    directories).
+  * `mtime` {Date} The modification time. It is written in whole seconds.
+    **Default:** the current time.
+  * `uid` {integer} The numeric user id of the owner. **Default:** `0`.
+  * `gid` {integer} The numeric group id of the owner. **Default:** `0`.
+  * `uname` {string} The user name of the owner. **Default:** `''`.
+  * `gname` {string} The group name of the owner. **Default:** `''`.
+* Returns: {TarEntry}
+
+Creates the entry of a file or of a directory. There is no asynchronous work
+to do, such as compressing the content, so there is no `Promise`-returning
+variant.
+
+The entry keeps a view of `data`, not a copy: do not change `data` before the
+archive is written. An entry created this way can be written to more than one
+archive.
+
+### Static method: `zlib.TarEntry.createLink(path, target[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `path` {string} The path of the entry within the archive.
+* `target` {string} The path, within the archive, of the entry to link to.
+* `options` {Object} See [`zlib.TarEntry.create()`][]. The default `mode` is
+  `0o644`.
+* Returns: {TarEntry}
+
+Creates the entry of a hard link. The entry that `target` names must come
+earlier in the archive, for the link to be created when the archive is
+extracted.
+
+### Static method: `zlib.TarEntry.createStream(path, source, options)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `path` {string} The path of the entry within the archive. Must not end with
+  `/`.
+* `source` {AsyncIterable|Iterable} Yields the content of the entry, as
+  `Uint8Array` chunks.
+* `options` {Object}
+  * `size` {integer} The number of bytes that `source` yields. Required.
+  * `mode`, `mtime`, `uid`, `gid`, `uname`, `gname`: see
+    [`zlib.TarEntry.create()`][].
+* Returns: {TarEntry}
+
+Creates the entry of a file whose content is read from `source` when the
+archive is written, without buffering it in memory. In a tar archive the size
+of an entry is written before its content, so it must be known up front.
+[`zlib.createTarArchive()`][] fails with an [`ERR_TAR_INVALID_ENTRY`][] error
+when `source` yields more or fewer bytes than `size`.
+
+`source` is read once: such an entry can be written to one archive only.
+[`zlib.createTarArchiveSync()`][] accepts it only if `source` is a synchronous
+`Iterable`.
+
+Because `source` may hold an operating system resource (a file read stream,
+say), the entry is disposable: its `Symbol.dispose` and `Symbol.asyncDispose`
+methods destroy `source` if it was not read. An entry given to an archive is
+disposed of by that archive (see [`zlib.createTarArchive()`][]); dispose of an
+entry directly only when it was created but never given to one. Disposing of
+any other kind of entry does nothing.
+
+### Static method: `zlib.TarEntry.createSymlink(path, target[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `path` {string} The path of the entry within the archive.
+* `target` {string} The target of the symbolic link.
+* `options` {Object} See [`zlib.TarEntry.create()`][]. The default `mode` is
+  `0o777`.
+* Returns: {TarEntry}
+
+Creates the entry of a symbolic link. `target` is stored as is: when the
+archive is read, treat it as untrusted.
 
 ### `tarEntry.atime`
 
@@ -2922,6 +3016,124 @@ added: v0.5.8
 
 Creates and returns a new [`InflateRaw`][] object.
 
+## `zlib.createTarArchive(entries)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The tar archive API is experimental. Using any part of it (this function among
+them) emits an experimental warning the first time; merely importing
+`node:zlib` does not.
+
+* `entries` {Iterable|AsyncIterable} of [`TarEntry`][].
+* Returns: {stream.Readable} A byte stream of the archive.
+
+Writes `entries` to a tar archive. The archive is not compressed: pipe it
+through [`zlib.createGzip()`][], for example, to make a `.tar.gz` file.
+
+```mjs
+import { createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { Buffer } from 'node:buffer';
+import { TarEntry, createGzip, createTarArchive } from 'node:zlib';
+
+const entries = [
+  TarEntry.create('pkg/', Buffer.alloc(0)),
+  TarEntry.create('pkg/hello.txt', Buffer.from('Hello, world!')),
+  TarEntry.createSymlink('pkg/link', 'hello.txt'),
+];
+await pipeline(
+  createTarArchive(entries),
+  createGzip(),
+  createWriteStream('archive.tar.gz'),
+);
+```
+
+```cjs
+const { createWriteStream } = require('node:fs');
+const { pipeline } = require('node:stream/promises');
+const { TarEntry, createGzip, createTarArchive } = require('node:zlib');
+
+const entries = [
+  TarEntry.create('pkg/', Buffer.alloc(0)),
+  TarEntry.create('pkg/hello.txt', Buffer.from('Hello, world!')),
+  TarEntry.createSymlink('pkg/link', 'hello.txt'),
+];
+pipeline(
+  createTarArchive(entries),
+  createGzip(),
+  createWriteStream('archive.tar.gz'),
+);
+```
+
+Entries are written in iteration order, as ustar headers. What such a header
+cannot hold is written to a pax extended header before it: a path that is too
+long or not ASCII, a size of 8 GiB or more, large user and group ids, and
+modification times before 1970. Nothing deduplicates paths, and nothing
+creates the entries of the parent directories of an entry.
+
+The fields of an entry can be changed before it is written, and are checked
+then. The entries that [`zlib.tarEntries()`][] yields can be written too, as
+long as their [`tarEntry.body`][] was not read. This rewrites an archive
+without holding it in memory:
+
+```mjs
+import { createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { createTarArchive, tarEntries } from 'node:zlib';
+
+async function* withoutTests() {
+  for await (const entry of tarEntries('package.tgz')) {
+    if (!entry.path.startsWith('package/test/')) yield entry;
+  }
+}
+await pipeline(createTarArchive(withoutTests()), createWriteStream('small.tar'));
+```
+
+The entries are owned by the returned stream, and must not be reused, except
+for the ones that hold their data (see [`zlib.TarEntry.create()`][]). If the
+stream is destroyed before its end, or fails, it destroys the source of the
+entry that it was writing, and disposes of every entry that is still queued,
+so that no file descriptor leaks. An `AsyncIterable` of entries is closed
+instead (its `return()` method is called), without being read any further.
+
+## `zlib.createTarArchiveSync(entries)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The tar archive API is experimental. Using any part of it (this function among
+them) emits an experimental warning the first time; merely importing
+`node:zlib` does not.
+
+* `entries` {Iterable} of [`TarEntry`][].
+* Returns: {Iterator} of the {Buffer} chunks of the archive.
+
+The synchronous version of [`zlib.createTarArchive()`][]. An entry created
+with [`zlib.TarEntry.createStream()`][] is accepted only if its source is a
+synchronous `Iterable`; otherwise an [`ERR_INVALID_STATE`][] error is thrown
+when its turn comes.
+
+```cjs
+const { writeFileSync } = require('node:fs');
+const { TarEntry, createTarArchiveSync } = require('node:zlib');
+
+const chunks = createTarArchiveSync([
+  TarEntry.create('hello.txt', Buffer.from('Hello, world!')),
+]);
+writeFileSync('archive.tar', Buffer.concat([...chunks]));
+```
+
+As with [`zlib.createTarArchive()`][], the entries are owned by the returned
+iterator: if the iteration stops early, the entry that stopped it and the
+ones that are still queued are disposed of.
+
 ## `zlib.createTarExtractStream([options])`
 
 <!-- YAML
@@ -3509,6 +3721,54 @@ const { tarEntries } = require('node:zlib');
 Leaving the loop early, as above, stops reading the archive and releases it.
 An iterator that is driven by hand has to be closed with its `return()` method
 for that, unless it is run to its end.
+
+## `zlib.tarFiles(files[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The tar archive API is experimental. Using any part of it (this function among
+them) emits an experimental warning the first time; merely importing
+`node:zlib` does not.
+
+* `files` {Iterable|AsyncIterable} of `[sourcePath, entryPath]` pairs: an
+  array, a `Map`, the result of `Object.entries()`, a generator, and so on.
+* `options` {Object}
+  * `followSymlinks` {boolean} When `true`, a symbolic link is archived as the
+    file or directory that it points to. When `false`, it is archived as a
+    symbolic link. **Default:** `true`.
+* Returns: {stream.Readable} A byte stream of the archive.
+
+Creates an archive from files on disk, with [`zlib.createTarArchive()`][].
+Each entry records the permission bits, the modification time and the numeric
+owner of its file. The content of a regular file is streamed, not buffered in
+memory. A directory becomes a directory entry: what it contains is not added,
+so list every file to archive.
+
+Anything other than a regular file, a directory or a symbolic link (a FIFO or
+a device, for example) fails the archive with an
+[`ERR_TAR_UNSUPPORTED_FEATURE`][] error. So does a file that gets shorter
+while it is read, with an [`ERR_TAR_INVALID_ENTRY`][] error; a file that grows
+is archived up to the size that it had when it was opened.
+
+```mjs
+import { createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { createGzip, tarFiles } from 'node:zlib';
+
+await pipeline(
+  tarFiles([
+    ['./build', 'app'],
+    ['./build/index.js', 'app/index.js'],
+    ['./README.md', 'app/README.md'],
+  ]),
+  createGzip(),
+  createWriteStream('app.tar.gz'),
+);
+```
 
 ## Convenience methods
 
@@ -4269,6 +4529,7 @@ Create a Zstandard decompression transform.
 [`Gzip`]: #class-zlibgzip
 [`InflateRaw`]: #class-zlibinflateraw
 [`Inflate`]: #class-zlibinflate
+[`TarEntry`]: #class-zlibtarentry
 [`Unzip`]: #class-zlibunzip
 [`ZipBuffer`]: #class-zlibzipbuffer
 [`ZipEntry`]: #class-zlibzipentry
@@ -4316,6 +4577,8 @@ Create a Zstandard decompression transform.
 [`zipFile.get()`]: #zipfilegetname
 [`zipFile.stream()`]: #zipfilestreamname-options
 [`zipFile.values()`]: #zipfilevalues
+[`zlib.TarEntry.create()`]: #static-method-zlibtarentrycreatepath-data-options
+[`zlib.TarEntry.createStream()`]: #static-method-zlibtarentrycreatestreampath-source-options
 [`zlib.TarParser`]: #class-zlibtarparser
 [`zlib.ZipEntry.create()`]: #static-method-zlibzipentrycreatefilename-data-options
 [`zlib.ZipEntry.createStream()`]: #static-method-zlibzipentrycreatestreamfilename-source-options
@@ -4323,6 +4586,9 @@ Create a Zstandard decompression transform.
 [`zlib.ZipEntry.createSync()`]: #static-method-zlibzipentrycreatesyncfilename-data-options
 [`zlib.ZipFile.open()`]: #static-method-zlibzipfileopenfilename-options
 [`zlib.crc32()`]: #zlibcrc32data-value
+[`zlib.createGzip()`]: #zlibcreategzipoptions
+[`zlib.createTarArchive()`]: #zlibcreatetararchiveentries
+[`zlib.createTarArchiveSync()`]: #zlibcreatetararchivesyncentries
 [`zlib.createZipArchive()`]: #zlibcreateziparchiveentries-options
 [`zlib.createZipArchiveSync()`]: #zlibcreateziparchivesyncentries-options
 [`zlib.extractTar()`]: #zlibextracttarsource-options

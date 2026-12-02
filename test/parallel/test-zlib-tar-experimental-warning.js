@@ -43,6 +43,13 @@ for (const use of [
   'z.createTarExtractStream().destroy()',
   'z.tarEntries(Buffer.alloc(1024))',
   'new z.TarParser()',
+  "z.TarEntry.create('a', Buffer.alloc(0))",
+  "z.TarEntry.createStream('a', [], { size: 0 })",
+  "z.TarEntry.createSymlink('a', 'b')",
+  "z.TarEntry.createLink('a', 'b')",
+  'z.createTarArchive([]).destroy()',
+  'z.createTarArchiveSync([])',
+  'z.tarFiles([]).destroy()',
 ]) {
   test(`${use} emits the experimental warning`, () => {
     const r = run('-e', `const z = require('zlib'); ${use};`);
@@ -62,10 +69,14 @@ test('using a tar export emits the experimental warning (ESM)', () => {
 test('the exports keep their names and identity', () => {
   const zlib = require('node:zlib');
   for (const name of ['listTar', 'listTarSync', 'extractTar', 'extractTarSync', 'createTarExtractStream',
-                      'tarEntries', 'TarParser', 'TarEntry']) {
+                      'tarEntries', 'TarParser', 'TarEntry', 'createTarArchive', 'createTarArchiveSync',
+                      'tarFiles']) {
     assert.strictEqual(zlib[name].name, name);
   }
   const parser = new zlib.TarParser();
   assert.ok(parser instanceof zlib.TarParser);
+  assert.strictEqual(zlib.TarEntry.create.name, 'create');
+  assert.ok(zlib.listTarSync(Buffer.alloc(1024)).every((e) => e instanceof zlib.TarEntry));
+  assert.ok(zlib.TarEntry.createSymlink('a', 'b') instanceof zlib.TarEntry);
   assert.ok(Object.keys(zlib).includes('extractTar'));
 });

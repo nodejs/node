@@ -3287,6 +3287,9 @@ or a pax extended header exceeds the `maxMetaSize` option. The parser skips
 such entries and reports them through the `onwarn` option, unless the `strict`
 option is set.
 
+Also thrown when a tar archive is written, for an entry with an invalid field,
+or one whose content does not have the size that the entry declares.
+
 <a id="ERR_TAR_UNSAFE_ENTRY"></a>
 
 ### `ERR_TAR_UNSAFE_ENTRY`
@@ -3310,7 +3313,10 @@ added: REPLACEME
 
 A tar archive uses a feature outside of what this implementation supports:
 bzip2 or xz compression, or, when extracting, an entry that is not a file, a
-directory, a symbolic link or a hard link.
+directory, a symbolic link or a hard link. Also thrown when a tar archive is
+written, for an entry of a type that cannot be written, and by
+`zlib.tarFiles()` for what is not a regular file, a directory or a symbolic
+link.
 
 <a id="ERR_TEST_FAILURE"></a>
 
