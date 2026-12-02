@@ -65,6 +65,7 @@ let
     "perfetto"
     "simdutf"
     "temporal_capi"
+    "zlib"
   ]);
 
   nativeBuildInputs =
