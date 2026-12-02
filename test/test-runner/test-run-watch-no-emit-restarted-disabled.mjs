@@ -16,5 +16,4 @@ const stream = run({
 stream.on('test:watch:restarted', common.mustNotCall());
 writeFileSync(tmpdir.resolve('test.js'), fixtureContent['test.js']);
 
-// eslint-disable-next-line no-unused-vars
 for await (const _ of stream);

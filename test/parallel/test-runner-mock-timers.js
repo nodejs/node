@@ -711,7 +711,7 @@ describe('Mock Timers Test Suite', () => {
           let time = 0;
           async function run() {
             const times = [];
-            for await (const _ of nodeTimersPromises.setInterval(interval)) { // eslint-disable-line no-unused-vars
+            for await (const _ of nodeTimersPromises.setInterval(interval)) {
               time += interval;
               times.push(time);
               if (times.length === expectedIterations) break;
@@ -814,7 +814,7 @@ describe('Mock Timers Test Suite', () => {
           let numIterations = 0;
           async function run() {
             const it = nodeTimersPromises.setInterval(interval, undefined, { signal });
-            for await (const _ of it) { // eslint-disable-line no-unused-vars
+            for await (const _ of it) {
               numIterations += 1;
               if (numIterations === 5) break;
             }

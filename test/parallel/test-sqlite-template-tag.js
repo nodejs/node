@@ -83,7 +83,6 @@ test('queries with no results', () => {
   assert.deepStrictEqual(empty, []);
 
   let count = 0;
-  // eslint-disable-next-line no-unused-vars
   for (const _ of sql.iterate`SELECT * FROM foo WHERE text = ${'notfound'}`) {
     count++;
   }

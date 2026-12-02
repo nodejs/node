@@ -84,7 +84,6 @@ for (let i = 0; i < kRequests; i++) {
 
   // Take one batch of the response, then abandon the rest and destroy, so
   // DATA frames keep arriving for a stream we no longer track.
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of stream) break;
 
   stream.destroy();

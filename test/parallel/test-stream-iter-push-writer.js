@@ -623,7 +623,6 @@ async function testEndRejectsWhenErrored() {
   );
   // Drain readable
   try {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of readable) { break; }
   } catch {
     // Expected - reader may see the error
