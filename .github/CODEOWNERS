@@ -31,6 +31,20 @@
 /lib/stream.js @nodejs/streams
 /lib/stream/* @nodejs/streams
 
+# fs
+
+/doc/api/fs.md @nodejs/fs
+/lib/fs.js @nodejs/fs
+/lib/fs/* @nodejs/fs
+/lib/internal/fs/ @nodejs/fs
+/src/fs_event_wrap.cc @nodejs/fs
+/src/node_dir.* @nodejs/fs
+/src/node_file* @nodejs/fs
+/src/node_stat_watcher.* @nodejs/fs
+/test/*/test-file-* @nodejs/fs
+/test/*/test-filehandle-* @nodejs/fs
+/test/*/test-fs-* @nodejs/fs
+
 # net
 
 /deps/cares @nodejs/net
