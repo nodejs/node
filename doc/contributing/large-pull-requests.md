@@ -50,6 +50,19 @@ even if they exceed the line threshold:
   These pull requests already have established review processes and do not
   benefit from the additional requirements described here.
 
+When a pull request combines an excluded change with other changes, only the
+lines of the excluded change are left out of the count. The rest of the pull
+request is counted against the threshold as usual. For example, a WPT import
+in `test/fixtures/wpt/` combined with a 10-line fix is not large, but the same
+import combined with 6000 lines of changes in `lib/` is.
+
+The `large-pr` label is applied automatically to pull requests that exceed the
+line threshold or add a new public module in `lib/`, and a notice is posted
+when the author is not a collaborator. Automated pull requests are skipped.
+Collaborators may also apply the label manually. If the label is applied to a
+pull request in one of the excluded categories, a collaborator can remove it
+and it will not be re-applied.
+
 ## Who can open a large pull request
 
 Large pull requests may only be opened by existing
