@@ -11,9 +11,9 @@ const backslashRE = /\\/g;
 
 const posixyCwd = common.isWindows ?
   (() => {
-    const _ = process.cwd()
+    const cwd = process.cwd()
       .replaceAll(path.sep, path.posix.sep);
-    return _.slice(_.indexOf(path.posix.sep));
+    return cwd.slice(cwd.indexOf(path.posix.sep));
   })() :
   process.cwd();
 

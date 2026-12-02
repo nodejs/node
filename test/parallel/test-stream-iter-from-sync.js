@@ -116,7 +116,6 @@ function testFromSyncGeneratorError() {
   }
   const readable = fromSync(gen());
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of readable) { /* consume */ }
   }, { message: 'generator boom' });
 }
@@ -135,7 +134,6 @@ function testFromSyncRejectsNonStreamable() {
 function testFromSyncEmptyGenerator() {
   function* empty() {}
   let count = 0;
-  // eslint-disable-next-line no-unused-vars
   for (const _ of fromSync(empty())) { count++; }
   assert.strictEqual(count, 0);
 }

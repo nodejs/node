@@ -189,7 +189,6 @@ async function testWriterFail() {
 
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of consumer) {
         assert.fail('Should not reach here');
       }
@@ -289,7 +288,6 @@ async function testFailDetachesConsumers() {
   // Both consumers should see the error
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of consumer1) {
         assert.fail('Should not reach here');
       }
@@ -299,7 +297,6 @@ async function testFailDetachesConsumers() {
 
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of consumer2) {
         assert.fail('Should not reach here');
       }

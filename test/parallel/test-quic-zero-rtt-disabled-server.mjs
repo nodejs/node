@@ -34,7 +34,7 @@ const alpn = ['quic-test'];
   // First server: enableEarlyData: true (default) to generate a valid ticket.
   const serverEndpoint1 = await listen((serverSession) => {
     serverSession.onstream = async (stream) => {
-      for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+      for await (const _ of stream) { /* drain */ }
       stream.writer.endSync();
       await stream.closed;
       serverSession.close();

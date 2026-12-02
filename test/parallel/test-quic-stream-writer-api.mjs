@@ -109,7 +109,7 @@ await clientSession.opened;
                        { code: 'ERR_INVALID_STATE', name: 'TypeError' });
   await assert.rejects(w.writev(['closed']),
                        { code: 'ERR_INVALID_STATE', name: 'TypeError' });
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  for await (const _ of stream) { /* drain */ }
   await stream.closed;
 }
 

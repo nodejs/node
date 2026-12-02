@@ -17,7 +17,7 @@ const encoder = new TextEncoder();
 
 const serverEndpoint = await listen(mustCall(async (serverSession) => {
   serverSession.onstream = mustCall(async (stream) => {
-    for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+    for await (const _ of stream) { /* drain */ }
     stream.writer.endSync();
     await stream.closed;
     serverSession.close();
@@ -37,7 +37,7 @@ await clientSession.opened;
     message: /outbound already configured/,
   });
 
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  for await (const _ of stream) { /* drain */ }
   await stream.closed;
 }
 
@@ -57,7 +57,6 @@ await clientSession.opened;
   // this stream is never answered and never receives a FIN. Reading it
   // therefore surfaces the truncation rather than ending cleanly.
   await assert.rejects((async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream) { /* drain */ }
   })(), { code: 'ERR_QUIC_STREAM_ABORTED' });
   await stream.closed;

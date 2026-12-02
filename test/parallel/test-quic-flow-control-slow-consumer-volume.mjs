@@ -85,7 +85,7 @@ const stream = clientSession.createBidirectionalStream();
 stream.onblocked = mustCallAtLeast(1);
 stream.setBody(payload);
 
-for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+for await (const _ of stream) { /* drain */ }
 await Promise.all([stream.closed, serverDone.promise]);
 
 // Integrity first: bounded buffering is only interesting if no data was lost.

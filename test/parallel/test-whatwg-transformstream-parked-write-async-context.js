@@ -30,7 +30,6 @@ function createPipeline(seen) {
 }
 
 async function consume(readable) {
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of readable);
 }
 

@@ -20,7 +20,7 @@ const serverDone = Promise.withResolvers();
 
 const serverEndpoint = await listen(mustCall(async (serverSession) => {
   serverSession.onstream = mustCall(async (stream) => {
-    for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+    for await (const _ of stream) { /* drain */ }
     stream.writer.endSync();
     await stream.closed;
   });
@@ -35,7 +35,7 @@ await clientSession.opened;
 const stream = clientSession.createBidirectionalStream({
   body: encoder.encode('hello'),
 });
-for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+for await (const _ of stream) { /* drain */ }
 await stream.closed;
 
 // Close the endpoint while the server session is still active

@@ -15,7 +15,6 @@ async function collectEvents(opts = {}) {
       events.push({ kind, name: data.name, tags: data.tags, nesting: data.nesting });
     });
   }
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of stream);
   return events;
 }
@@ -87,7 +86,6 @@ describe('tag-bearing event payloads', { concurrency: false }, () => {
     stream.on('test:fail', common.mustNotCall());
     // 3 db-tagged tests pass + the db suite itself.
     stream.on('test:pass', common.mustCall(4));
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -98,7 +96,6 @@ describe('tag-bearing event payloads', { concurrency: false }, () => {
     stream.on('test:fail', common.mustNotCall());
     // 3 db-tagged tests pass + the db suite itself.
     stream.on('test:pass', common.mustCall(4));
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -106,7 +103,6 @@ describe('tag-bearing event payloads', { concurrency: false }, () => {
     const stream = run({ files: [fixture], testTagFilters: ['not nonexistent'] });
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall(13));
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 });

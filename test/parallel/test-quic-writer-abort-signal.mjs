@@ -58,7 +58,7 @@ await assert.rejects(abortedEnd, (error) => error === reason);
 await pendingWrite;
 assert.strictEqual(await w.end(), 1028);
 
-for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+for await (const _ of stream) { /* drain */ }
 await Promise.all([stream.closed, serverDone.promise]);
 await clientSession.close();
 await serverEndpoint.close();
