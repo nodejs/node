@@ -45,6 +45,7 @@ several other tasks:
 * [ongc module](#ongc-module)
 * [process-exit-code-test-cases module](#process-exit-code-test-cases-module)
 * [Report module](#report-module)
+* [tar module](#tar-module)
 * [tick module](#tick-module)
 * [tmpdir module](#tmpdir-module)
 * [UDP pair helper](#udp-pair-helper)
@@ -1118,6 +1119,43 @@ into `targetExecutable` and sign it if necessary.
 
 If `verifyWorkflow` is false (default) and any of the steps fails,
 it skips the tests. Otherwise, an error is thrown.
+
+## tar module
+
+The `tar` module is a minimal tar writer for crafting archives in tests,
+including broken and malicious ones.
+
+### `header(fields)`
+
+* `fields` [\<Object>][<Object>] The fields of the header: `name`, `type`,
+  `size`, `mode`, `uid`, `gid`, `mtime`, `linkname`, `uname`, `gname`,
+  `prefix`, `format` (`'ustar'`, `'gnu'` or `'v7'`), and `rawSize` and
+  `rawMtime` to set the bytes of those fields.
+* Returns: [\<Buffer>][<Buffer>] A 512-byte header block.
+
+### `makeTar(entries[, options])`
+
+* `entries` [\<Object\[\]>][<Object>] The fields of each entry, as for
+  `header()`, with its content as `data`. `pax` and `globalPax` (objects),
+  `gnuLongPath` and `gnuLongLink` (strings) add the matching extended header
+  before the entry. `raw` (a `Buffer`) is added as is.
+* `options` [\<Object>][<Object>]
+  * `end` [\<boolean>][<boolean>] Add the end marker. **Default:** `true`.
+* Returns: [\<Buffer>][<Buffer>] The archive.
+
+### `paxRecords(records)`
+
+* `records` [\<Object>][<Object>]
+* Returns: [\<Buffer>][<Buffer>] The content of a pax extended header.
+
+### `randomChunks(buffer[, seed[, max]])`
+
+* Returns: [\<Buffer\[\]>][<Buffer>] `buffer`, split in chunks of at most `max`
+  bytes, deterministically.
+
+### `tempDir()`
+
+* Returns: [\<string>][<string>] A new directory under `tmpdir.path`.
 
 ## tick module
 
