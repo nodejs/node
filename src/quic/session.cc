@@ -1385,7 +1385,7 @@ struct Session::Impl final : public MemoryRetainer {
                                 uint64_t max_data,
                                 void* user_data) {
     NGTCP2_CALLBACK_SCOPE(session)
-    session->application().ExtendMaxData(max_data);
+    session->ExtendMaxData(max_data);
     return NGTCP2_SUCCESS;
   }
 
@@ -3598,6 +3598,15 @@ void Session::ExtendMaxStreams(stream_id id) {
     ngtcp2_conn_extend_max_streams_bidi(*this, 1);
   } else {
     ngtcp2_conn_extend_max_streams_uni(*this, 1);
+  }
+}
+
+// Called when the Session determines that the flow control window for the
+// session has been expanded.
+void Session::ExtendMaxData(uint64_t max_data) {
+  for (auto& [id, stream] : streams()) {
+    if (is_destroyed()) break;
+    stream->UpdateWriteDesiredSize();
   }
 }
 
