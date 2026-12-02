@@ -298,8 +298,13 @@ test('the separator is enforced on provider paths too', async () => {
 test('callback functions report the error through the callback', () => {
   const layer = vfs.create();
   populate(layer);
-  layer.stat('/file/', common.mustCall((err) => {
-    assert.strictEqual(err.code, 'ENOTDIR');
+  for (const name of ['stat', 'lstat', 'readdir', 'readlink', 'access']) {
+    layer[name]('/file/', common.mustCall((err) => {
+      assert.strictEqual(err.code, 'ENOTDIR');
+    }));
+  }
+  layer.writeFile('/file/', 'z', common.mustCall((err) => {
+    assert.strictEqual(err.code, 'EISDIR');
   }));
   layer.readFile('/new/', { flag: 'a+' }, common.mustCall((err) => {
     assert.strictEqual(err.code, 'EISDIR');
