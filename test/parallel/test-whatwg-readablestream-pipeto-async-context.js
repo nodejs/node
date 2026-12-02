@@ -109,7 +109,6 @@ test('pipeThrough() with pulls resolved from another context', [
     },
   })));
   const consumed = als.run('reader', async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of readable);
   });
   await settleUntil(consumed, 'resolver', pending);

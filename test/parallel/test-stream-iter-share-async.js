@@ -124,7 +124,6 @@ async function testShareCancelWithReason() {
 
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of consumer) {
         assert.fail('Should not reach here');
       }
@@ -307,7 +306,6 @@ async function testShareAlreadyAborted() {
   const consumer = shared.pull();
 
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of consumer) {
       assert.fail('Should not reach here');
     }
@@ -452,7 +450,6 @@ async function testShareConsumerBreak() {
   assert.strictEqual(shared.consumerCount, 2);
 
   // c1 breaks after first batch
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of c1) {
     break;
   }

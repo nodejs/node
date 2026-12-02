@@ -29,7 +29,7 @@ await clientSession.opened;
 // Signal server to close via stream first (before we close).
 const stream = clientSession.createBidirectionalStream();
 stream.writer.endSync();
-for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+for await (const _ of stream) { /* drain */ }
 await stream.closed;
 
 // Double close() on session — both return the same promise.

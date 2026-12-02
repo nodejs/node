@@ -504,7 +504,6 @@ async function testPullConsumerBreakCleanup() {
     }
   }
   // Consumer breaks after first chunk
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of pull(infiniteSource(), trackingTransform)) {
     break;
   }
@@ -841,7 +840,6 @@ async function testTransformErrorClosesSource() {
   for (const transform of [fail, async (chunks) => fail(chunks)]) {
     const log = [];
     await assert.rejects(async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of pull(createLoggedSource(log, [1, 2, 3]),
                                  createLoggedTransform(log, transform)));
     }, /transform failed/);
@@ -855,7 +853,6 @@ async function testTransformErrorClosesSource() {
 async function testTransformSourceErrorDoesNotCloseSource() {
   const log = [];
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of pull(createLoggedSource(log, [1], { failAt: 1 }),
                                createLoggedTransform(log)));
   }, /source failed/);

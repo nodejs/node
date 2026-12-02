@@ -112,7 +112,7 @@ for (let i = 0; i < kStreams; i++) {
 }
 
 await Promise.all(streams.map(async (stream) => {
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  for await (const _ of stream) { /* drain */ }
   await stream.closed;
 }));
 

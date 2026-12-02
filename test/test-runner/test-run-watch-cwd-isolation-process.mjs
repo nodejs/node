@@ -33,5 +33,4 @@ const stream = run({
 
 stream.on('test:fail', common.mustNotCall());
 stream.on('test:pass', common.mustCall(1));
-// eslint-disable-next-line no-unused-vars
 for await (const _ of stream);

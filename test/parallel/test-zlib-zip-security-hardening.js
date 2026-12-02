@@ -224,7 +224,6 @@ test('contentIterator rejects a member that inflates past its declared size', as
   buf.writeUInt32LE(100, c + 24); // Central uncompressed size
   const entry = new zlib.ZipBuffer(buf).get('big');
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of entry.contentIterator()) { /* drain */ }
   }, { code: 'ERR_ZIP_ENTRY_CORRUPT', message: /inflates beyond its declared size/ });
 });

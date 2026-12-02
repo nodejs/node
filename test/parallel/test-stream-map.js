@@ -328,7 +328,6 @@ function createDependentPromises(n) {
         return item;
       }, { concurrency: 2 })
       .map((item) => {
-        // eslint-disable-next-line no-unused-vars
         for (const [_, resolve] of promises) {
           resolve();
         }

@@ -94,7 +94,6 @@ async function testAbortSignal() {
   ac.abort();
 
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of consumer) {
       assert.fail('Should not reach here');
     }
@@ -106,7 +105,6 @@ async function testAlreadyAbortedSignal() {
   const consumer = bc.push();
 
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of consumer) {
       assert.fail('Should not reach here');
     }

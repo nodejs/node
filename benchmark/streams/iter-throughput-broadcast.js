@@ -114,7 +114,6 @@ function benchIter(chunk, numConsumers, datasize, n, totalOps) {
 
   // No-op consumer: drain all batches without collecting
   async function drain(source) {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of source) { /* drain */ }
   }
 

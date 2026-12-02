@@ -61,7 +61,6 @@ async function testMergeWithAbortSignal() {
 
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of merged) {
         assert.fail('Should not reach here');
       }
@@ -228,7 +227,6 @@ async function testMergeConsumerBreak() {
       source2Return = true;
     }
   }
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of merge(source1(), source2())) {
     break; // Break after first batch
   }
@@ -431,7 +429,6 @@ async function testMergeBreakWithCleanupError() {
 
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of merge(failingReturnSource())) {
         break;
       }
@@ -452,7 +449,6 @@ async function testMergeMultiSourceBreakWithCleanupError() {
 
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of merge(failingReturnSource(), from('other'))) {
         break;
       }

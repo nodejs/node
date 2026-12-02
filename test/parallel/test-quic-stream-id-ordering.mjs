@@ -17,7 +17,7 @@ let serverStreamCount = 0;
 
 const serverEndpoint = await listen(mustCall((serverSession) => {
   serverSession.onstream = mustCall(async (stream) => {
-    for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+    for await (const _ of stream) { /* drain */ }
     stream.writer.endSync();
     await stream.closed;
     if (++serverStreamCount === 10) {
@@ -36,7 +36,7 @@ for (let i = 0; i < 10; i++) {
     body: encoder.encode(`stream ${i}`),
   });
   ids.push(stream.id);
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  for await (const _ of stream) { /* drain */ }
   await stream.closed;
 }
 
