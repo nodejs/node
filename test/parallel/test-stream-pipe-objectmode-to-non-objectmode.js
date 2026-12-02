@@ -24,7 +24,6 @@ const { Readable, Transform, Writable } = require('node:stream');
   objectReadable.pipe(passThrough);
 
   assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of passThrough);
   }, /ERR_INVALID_ARG_TYPE/).then(common.mustCall());
 }

@@ -109,7 +109,6 @@ function testPullSyncSourceError() {
     throw new Error('sync source boom');
   }
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of pullSync(failingSource())) { /* consume */ }
   }, { message: 'sync source boom' });
 }
@@ -125,7 +124,6 @@ function testPullSyncEmptySource() {
 function testTapSyncCallbackError() {
   const badTap = tapSync(() => { throw new Error('tapSync boom'); });
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of pullSync(fromSync('hello'), badTap)) { /* consume */ }
   }, { message: 'tapSync boom' });
 }
@@ -137,7 +135,6 @@ function testPullSyncStatelessTransformError() {
     throw new Error('stateless transform boom');
   };
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of pullSync(fromSync('hello'), badTransform)) { /* consume */ }
   }, { message: 'stateless transform boom' });
 }
@@ -153,7 +150,6 @@ function testPullSyncStatefulTransformError() {
     },
   };
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of pullSync(fromSync('hello'), badStateful)) { /* consume */ }
   }, { message: 'stateful transform boom' });
 }
@@ -194,7 +190,6 @@ function testPullSyncStatelessTransformFlushError() {
     return chunks;
   };
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of pullSync(fromSync('hello'), badFlush)) { /* consume */ }
   }, { message: 'flush boom' });
 }
@@ -210,11 +205,11 @@ function testPullSyncEmptySourceType() {
 // Invalid transform argument
 function testPullSyncInvalidTransform() {
   assert.throws(
-    () => { for (const _ of pullSync(fromSync('x'), 42)) { /* consume */ } },  // eslint-disable-line no-unused-vars
+    () => { for (const _ of pullSync(fromSync('x'), 42)) { /* consume */ } },
     { code: 'ERR_INVALID_ARG_TYPE' },
   );
   assert.throws(
-    () => { for (const _ of pullSync(fromSync('x'), null)) { /* consume */ } },  // eslint-disable-line no-unused-vars
+    () => { for (const _ of pullSync(fromSync('x'), null)) { /* consume */ } },
     { code: 'ERR_INVALID_ARG_TYPE' },
   );
 }

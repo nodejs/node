@@ -139,7 +139,6 @@ async function testAbortSignal() {
   // Both directions should error
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of channelA.readable) {
         assert.fail('Should not reach here');
       }
@@ -218,14 +217,12 @@ async function testAbortSignalBothChannels() {
   ac.abort();
 
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of channelA.readable) {
       assert.fail('Should not reach here');
     }
   }, (err) => err.name === 'AbortError');
 
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of channelB.readable) {
       assert.fail('Should not reach here');
     }

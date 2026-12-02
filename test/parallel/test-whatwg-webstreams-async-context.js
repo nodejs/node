@@ -18,7 +18,6 @@ function store() {
 }
 
 async function consume(readable) {
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of readable);
 }
 
@@ -64,7 +63,6 @@ test('ReadableStream pull to fill the queue', [
   }, { highWaterMark: 2 }));
   await tick();
   await als.run('reader', async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of rs) seen.push(`chunk:${store()}`);
   });
 });

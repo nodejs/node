@@ -37,7 +37,6 @@ describe('run() coverage with isolation: none', skipIfNoInspector, () => {
       stream.on('test:coverage', common.mustCall(({ summary: s }) => {
         summary = s;
       }));
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
 
       assert.ok(summary, 'test:coverage event must fire');
