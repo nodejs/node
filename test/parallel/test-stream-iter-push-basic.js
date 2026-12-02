@@ -64,7 +64,6 @@ async function testWriterFail() {
 
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of readable) {
         assert.fail('Should not reach here');
       }
@@ -81,7 +80,6 @@ async function testConsumerBreak() {
   writer.writeSync('c');
 
   // Break after first batch
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of readable) {
     break;
   }
@@ -98,7 +96,6 @@ async function testAbortSignal() {
 
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of readable) {
         assert.fail('Should not reach here');
       }
@@ -120,7 +117,6 @@ async function testAbortSignalReason() {
 async function testPreAbortedSignal() {
   const { readable } = push({ signal: AbortSignal.abort() });
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of readable) {
       assert.fail('Should not reach here');
     }
@@ -132,7 +128,6 @@ async function testConsumerBreakWriteSyncReturnsFalse() {
   writer.writeSync('a');
 
   // Break after first batch
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of readable) {
     break;
   }

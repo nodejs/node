@@ -13,7 +13,6 @@ const stream = run({
 
 stream.on('test:fail', mustNotCall());
 stream.on('test:pass', mustCall(4));
-// eslint-disable-next-line no-unused-vars
 for await (const _ of stream);
 allowGlobals(globalThis.GLOBAL_ORDER);
 assert.deepStrictEqual(globalThis.GLOBAL_ORDER, [

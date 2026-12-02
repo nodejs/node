@@ -36,7 +36,6 @@ events.length = 0;
 written = true;
 writeFileSync(tmpdir.resolve('test.js'), fixtureContent['test.js']);
 
-// eslint-disable-next-line no-unused-vars
 for await (const _ of stream);
 
 assert.deepStrictEqual(events.slice(-2), ['test:watch:restarted', 'test:watch:drained']);
