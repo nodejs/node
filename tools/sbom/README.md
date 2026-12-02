@@ -56,4 +56,4 @@ warning rather than failing the build.
 ## Adding a dependency
 
 Add an entry to `DEP_CATALOG` in `generate_sbom.py` with its name, purl base,
-version extractor and, if it is conditional, its scope.
+version extractor and any configuration flags that exclude it from a build.
