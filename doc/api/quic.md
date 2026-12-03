@@ -1432,10 +1432,10 @@ only.
 added: v23.8.0
 -->
 
-* `datagram` {string|ArrayBufferView|Promise}
+* `datagram` {string|ArrayBufferView}
 * `encoding` {string} The encoding to use if `datagram` is a string.
   **Default:** `'utf8'`.
-* Returns: {Promise} for a {bigint} datagram ID.
+* Returns: a {bigint} datagram ID.
 
 Sends an unreliable datagram to the remote peer, returning a promise for
 the datagram ID.
@@ -1448,10 +1448,6 @@ or mutated immediately after the call returns. Callers that want to ensure
 their source cannot be mutated after the call (for example, when handing
 the buffer off to another async consumer) can call
 `ArrayBuffer.prototype.transfer()` themselves before passing the buffer.
-
-If `datagram` is a `Promise`, it will be awaited before sending. If the
-session closes while awaiting, `0n` is returned silently (datagrams are
-inherently unreliable).
 
 If the datagram payload is zero-length (empty string after encoding, detached
 buffer, or zero-length view), `0n` is returned and no datagram is sent.

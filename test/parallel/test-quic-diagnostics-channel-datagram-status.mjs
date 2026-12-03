@@ -38,7 +38,7 @@ const clientSession = await connect(serverEndpoint.address, {
 });
 await clientSession.opened;
 
-await clientSession.sendDatagram(new Uint8Array([1, 2, 3]));
+clientSession.sendDatagram(new Uint8Array([1, 2, 3]));
 
 // Wait for the status event before closing.
 await statusDone.promise;

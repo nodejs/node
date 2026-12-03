@@ -39,8 +39,8 @@ assert.throws(
 );
 
 // sendDatagram on a closing session throws.
-await assert.rejects(
-  clientSession.sendDatagram(new Uint8Array([1, 2, 3])),
+assert.throws(
+  () => clientSession.sendDatagram(new Uint8Array([1, 2, 3])),
   { code: 'ERR_INVALID_STATE' },
 );
 
