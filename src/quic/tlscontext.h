@@ -211,7 +211,8 @@ class TLSContext final : public MemoryRetainer,
                                           "TLS_AES_256_GCM_SHA384:"
                                           "TLS_CHACHA20_POLY1305_"
                                           "SHA256:TLS_AES_128_CCM_SHA256";
-  static constexpr auto DEFAULT_GROUPS = "X25519:P-256:P-384:P-521";
+  static constexpr auto DEFAULT_GROUPS =
+      "?*X25519MLKEM768:*X25519:P-256:P-384:P-521";
 
   struct Options final : public MemoryRetainer {
     // The SNI servername to use for this session. This option is only used by

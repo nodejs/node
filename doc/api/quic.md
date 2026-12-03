@@ -602,7 +602,9 @@ is not specified.
 * {string}
 
 The default TLS 1.3 key-exchange group list used when
-[`sessionOptions.groups`][] is not specified.
+[`sessionOptions.groups`][] is not specified. The list prefers the
+`X25519MLKEM768` hybrid post-quantum group and sends key shares for both
+`X25519MLKEM768` and `X25519`.
 
 ## Class: `QuicEndpoint`
 
@@ -3284,11 +3286,16 @@ is available. Set to `false` to disable early data support.
 
 <!-- YAML
 added: v23.8.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: The default now includes the `X25519MLKEM768` group.
 -->
 
 * Type: {string}
 
-The list of supported TLS 1.3 cipher groups.
+The colon-separated list of TLS 1.3 key-exchange groups, in the
+OpenSSL group list format. **Default:** [`quic.constants.DEFAULT_GROUPS`][].
 
 #### `sessionOptions.keylog`
 
@@ -4901,6 +4908,7 @@ throughput issues caused by flow control.
 [`maxDatagramFrameSize`]: #transportparamsmaxdatagramframesize
 [`net.BlockList`]: net.md#class-netblocklist
 [`quic.connect()`]: #quicconnectaddress-options
+[`quic.constants.DEFAULT_GROUPS`]: #quicconstantsdefault_groups
 [`quic.listen()`]: #quiclistenonsession-options
 [`session.close()`]: #sessioncloseoptions
 [`session.createBidirectionalStream()`]: #sessioncreatebidirectionalstreamoptions
