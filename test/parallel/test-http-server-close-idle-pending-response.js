@@ -23,6 +23,8 @@ const server = createServer(common.mustCall((req, res) => {
     res.end(Buffer.alloc(size), common.mustCall());
     assert.strictEqual(res.finished, true);
     assert.strictEqual(res.writableFinished, false);
+    // Part of the body is still queued in Node, not yet handed to the socket.
+    assert.ok(res.socket.writableLength > 0);
 
     // The response is still being written, so this must leave the connection
     // alone and wait for it.
@@ -31,7 +33,10 @@ const server = createServer(common.mustCall((req, res) => {
 }));
 
 server.listen(0, common.mustCall(() => {
-  get({ port: server.address().port }, common.mustCall((res) => {
+  // No keep-alive agent: once the response is complete the client closes the
+  // connection, so server.close() finishes without waiting for an idle
+  // keep-alive connection to time out.
+  get({ port: server.address().port, agent: false }, common.mustCall((res) => {
     assert.strictEqual(res.statusCode, 200);
     let received = 0;
     res.on('data', (chunk) => {
