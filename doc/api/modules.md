@@ -549,6 +549,8 @@ When being loaded by `require()`, some built-in modules must be requested with t
 modules from having a conflict with user land packages that already have
 taken the name. Currently the built-in modules that requires the `node:` prefix are:
 
+* [`node:bench`][]
+* [`node:bench/reporters`][]
 * [`node:ffi`][]
 * [`node:sea`][]
 * [`node:sqlite`][]
@@ -1301,6 +1303,8 @@ This section was moved to
 [`module.registerHooks()`]: module.md#moduleregisterhooksoptions
 [`module` core module]: module.md
 [`module` object]: #the-module-object
+[`node:bench/reporters`]: bench.md#benchmark-reporters
+[`node:bench`]: bench.md
 [`node:ffi`]: ffi.md
 [`node:sea`]: single-executable-applications.md#single-executable-application-api
 [`node:sqlite`]: sqlite.md
