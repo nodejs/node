@@ -59,7 +59,7 @@ const clientSession = await connect(serverEndpoint.address, {
 });
 
 await clientSession.opened;
-const id = await clientSession.sendDatagram(new Uint8Array([1, 2, 3]));
+const id = clientSession.sendDatagram(new Uint8Array([1, 2, 3]));
 
 // Wait for the server to receive and the status callback to fire.
 await Promise.all([serverGot.promise, statusReceived.promise]);
