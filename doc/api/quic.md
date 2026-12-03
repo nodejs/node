@@ -597,13 +597,6 @@ Congestion control algorithm identifiers, for use with the
 The default TLS 1.3 cipher suite list used when [`sessionOptions.ciphers`][]
 is not specified.
 
-### `quic.constants.DEFAULT_GROUPS`
-
-* {string}
-
-The default TLS 1.3 key-exchange group list used when
-[`sessionOptions.groups`][] is not specified.
-
 ## Class: `QuicEndpoint`
 
 A `QuicEndpoint` encapsulates the local UDP-port binding for QUIC. It can be
@@ -3282,9 +3275,10 @@ is available. Set to `false` to disable early data support.
 added: v23.8.0
 -->
 
-* Type: {string}
+* Type: {string} **Default:** [`tls.DEFAULT_ECDH_CURVE`][]
 
-The list of supported TLS 1.3 cipher groups.
+A colon-separated list of supported key exchange groups, in order of
+preference, or `'auto'` for OpenSSL's default list.
 
 #### `sessionOptions.keylog`
 
@@ -4919,7 +4913,6 @@ throughput issues caused by flow control.
 [`sessionOptions.cc`]: #sessionoptionscc
 [`sessionOptions.ciphers`]: #sessionoptionsciphers
 [`sessionOptions.datagramDropPolicy`]: #sessionoptionsdatagramdroppolicy
-[`sessionOptions.groups`]: #sessionoptionsgroups
 [`sessionOptions.keylog`]: #sessionoptionskeylog
 [`sessionOptions.qlog`]: #sessionoptionsqlog
 [`sessionOptions.sessionTicket`]: #sessionoptionssessionticket
@@ -4943,6 +4936,7 @@ throughput issues caused by flow control.
 [`stream.setPriority()`]: #streamsetpriorityoptions
 [`stream.stopSending()`]: #streamstopsendingcode
 [`stream.writer`]: #streamwriter
+[`tls.DEFAULT_ECDH_CURVE`]: tls.md#tlsdefault_ecdh_curve
 [`writer.fail()`]: #streamwriter
 [`writer.fail(reason)`]: #streamwriter
 [minimal HTTP/3 server]: #minimal-http3-server

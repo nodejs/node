@@ -27,7 +27,6 @@ assert.strictEqual(quic.constants.cc.BBR, 'bbr');
 assert.strictEqual(quic.constants.DEFAULT_CIPHERS,
                    'TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:' +
             'TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_CCM_SHA256');
-assert.strictEqual(quic.constants.DEFAULT_GROUPS, 'X25519:P-256:P-384:P-521');
 
 // Ensure the constants are.. well, constant.
 assert.throws(() => { quic.constants.cc.RENO = 'foo'; }, TypeError);
