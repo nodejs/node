@@ -61,7 +61,7 @@ const clientSession = await connect(serverEndpoint.address, {
 await clientSession.opened;
 
 // Client sends datagram to trigger the echo.
-await clientSession.sendDatagram(new Uint8Array([10, 20, 30]));
+clientSession.sendDatagram(new Uint8Array([10, 20, 30]));
 
 await Promise.all([serverGot.promise, clientGot.promise, clientSession.closed]);
 

@@ -69,7 +69,7 @@ const stream = clientSession.createBidirectionalStream({
 
 // Send multiple datagrams alongside the active stream.
 for (let i = 0; i < numDatagrams; i++) {
-  await clientSession.sendDatagram(new Uint8Array([i]));
+  clientSession.sendDatagram(new Uint8Array([i]));
 }
 
 // Complete the stream.

@@ -37,7 +37,7 @@ const clientSession = await connect(serverEndpoint.address, {
 });
 await clientSession.opened;
 
-const id = await clientSession.sendDatagram(message);
+const id = clientSession.sendDatagram(message);
 assert.strictEqual(id, 1n);
 
 await Promise.all([serverGot.promise, clientSession.closed]);
