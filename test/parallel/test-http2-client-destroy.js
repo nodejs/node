@@ -3,13 +3,13 @@
 'use strict';
 
 const common = require('../common');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 if (!common.hasCrypto)
   common.skip('missing crypto');
 const assert = require('assert');
 const h2 = require('http2');
 const { kSocket } = require('internal/http2/util');
 const Countdown = require('../common/countdown');
-const { listenerCount } = require('events');
 {
   const server = h2.createServer();
   server.listen(0, common.mustCall(() => {
@@ -190,11 +190,11 @@ const { listenerCount } = require('events');
     client.on('close', common.mustCall());
 
     const { signal } = controller;
-    assert.strictEqual(listenerCount(signal, 'abort'), 0);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 0);
 
     client.on('error', common.mustCall(() => {
       // After underlying stream dies, signal listener detached
-      assert.strictEqual(listenerCount(signal, 'abort'), 0);
+      assert.strictEqual(getAbortAlgorithmCount(signal), 0);
     }));
 
     const req = client.request({}, { signal });
@@ -208,7 +208,7 @@ const { listenerCount } = require('events');
     assert.strictEqual(req.aborted, false);
     assert.strictEqual(req.destroyed, false);
     // Signal listener attached
-    assert.strictEqual(listenerCount(signal, 'abort'), 1);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 1);
 
     controller.abort();
 
@@ -229,16 +229,16 @@ const { listenerCount } = require('events');
     const { signal } = controller;
     controller.abort();
 
-    assert.strictEqual(listenerCount(signal, 'abort'), 0);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 0);
 
     client.on('error', common.mustCall(() => {
       // After underlying stream dies, signal listener detached
-      assert.strictEqual(listenerCount(signal, 'abort'), 0);
+      assert.strictEqual(getAbortAlgorithmCount(signal), 0);
     }));
 
     const req = client.request({}, { signal });
     // Signal already aborted, so no event listener attached.
-    assert.strictEqual(listenerCount(signal, 'abort'), 0);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 0);
 
     assert.strictEqual(req.aborted, false);
     // Destroyed on same tick as request made
@@ -267,7 +267,7 @@ const { listenerCount } = require('events');
         signal,
       });
       client.on('close', common.mustCall());
-      assert.strictEqual(listenerCount(signal, 'abort'), 1);
+      assert.strictEqual(getAbortAlgorithmCount(signal), 1);
 
       client.on('error', common.mustCall(common.mustCall((err) => {
         assert.strictEqual(err.code, 'ABORT_ERR');
@@ -275,7 +275,7 @@ const { listenerCount } = require('events');
       })));
 
       const req = client.request({}, {});
-      assert.strictEqual(listenerCount(signal, 'abort'), 1);
+      assert.strictEqual(getAbortAlgorithmCount(signal), 1);
 
       req.on('error', common.mustCall((err) => {
         assert.strictEqual(err.code, 'ERR_HTTP2_STREAM_CANCEL');
@@ -288,7 +288,7 @@ const { listenerCount } = require('events');
       assert.strictEqual(req.aborted, false);
       assert.strictEqual(req.destroyed, false);
       // Signal listener attached
-      assert.strictEqual(listenerCount(signal, 'abort'), 1);
+      assert.strictEqual(getAbortAlgorithmCount(signal), 1);
 
       controller.abort();
     }));
@@ -316,7 +316,7 @@ const { listenerCount } = require('events');
 
     const { signal } = controller;
     const req = client.request({}, { signal });
-    assert.strictEqual(listenerCount(signal, 'abort'), 1);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 1);
     req.on('error', common.mustCall((err) => {
       assert.strictEqual(err.code, 'ABORT_ERR');
       assert.strictEqual(err.name, 'AbortError');

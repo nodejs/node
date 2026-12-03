@@ -136,6 +136,12 @@ Returns a new `AbortSignal` which will be aborted in `delay` milliseconds.
 added:
   - v20.3.0
   - v18.17.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67920
+    description: Objects that implement `aborted`, `reason`,
+                 `addEventListener()` and `removeEventListener()` like an
+                 `AbortSignal`, such as `AbortSignal` polyfills, are accepted.
 -->
 
 * `signals` {Iterable} An iterable of {AbortSignal}s from which to compose a new
@@ -144,6 +150,12 @@ added:
 Returns a new `AbortSignal` which will be aborted if any of the provided
 signals are aborted. Its [`abortSignal.reason`][] will be set to whichever
 one of the `signals` caused it to be aborted.
+
+`signals` can also contain objects that are not `AbortSignal`s but implement
+its `aborted` and `reason` properties and its `addEventListener()` and
+`removeEventListener()` methods, such as `AbortSignal` polyfills. These are
+followed by adding an `'abort'` event listener, which is removed once the
+returned signal is aborted or garbage collected.
 
 ### Event: `'abort'`
 

@@ -1,6 +1,7 @@
 // Flags: --expose-internals
 'use strict';
 const common = require('../common');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 
 if (process.env.TERM === 'dumb') {
   common.skip('skipping - dumb terminal');
@@ -809,20 +810,20 @@ for (let i = 0; i < 12; i++) {
     fi.emit('data', 'asdf\n');
   }
 
-  // Ensure that options.signal.removeEventListener was called
+  // Ensure that the abort algorithm added to options.signal is removed once
+  // the question is answered, without going through the public
+  // removeEventListener().
   {
     const ac = new AbortController();
     const signal = ac.signal;
     const [rli] = getInterface({ terminal });
-    signal.removeEventListener = common.mustCall(
-      (event, onAbortFn) => {
-        assert.strictEqual(event, 'abort');
-        assert.strictEqual(onAbortFn.name, 'onAbort');
-      });
+    signal.removeEventListener = common.mustNotCall();
 
     rli.question('hello?', { signal }).then(common.mustCall());
+    assert.strictEqual(getAbortAlgorithmCount(signal), 1);
 
     rli.write('bar\n');
+    assert.strictEqual(getAbortAlgorithmCount(signal), 0);
     ac.abort();
     rli.close();
   }
