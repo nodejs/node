@@ -3016,7 +3016,7 @@ added: v0.5.8
 
 Creates and returns a new [`InflateRaw`][] object.
 
-## `zlib.createTarArchive(entries)`
+## `zlib.createTarArchive(entries[, options])`
 
 <!-- YAML
 added: REPLACEME
@@ -3029,10 +3029,17 @@ them) emits an experimental warning the first time; merely importing
 `node:zlib` does not.
 
 * `entries` {Iterable|AsyncIterable} of [`TarEntry`][].
+* `options` {Object}
+  * `compression` {string} When `'gzip'`, the archive is compressed as it is
+    written, as described below. **Default:** `undefined`, the archive is not
+    compressed.
+  * `level` {integer} The compression level, from `0` to `9`, or `-1` for the
+    default of zlib. Only used with `compression`. **Default:** `-1`.
 * Returns: {stream.Readable} A byte stream of the archive.
 
-Writes `entries` to a tar archive. The archive is not compressed: pipe it
-through [`zlib.createGzip()`][], for example, to make a `.tar.gz` file.
+Writes `entries` to a tar archive. By default the archive is not compressed:
+pipe it through [`zlib.createGzip()`][], for example, to make a `.tar.gz`
+file.
 
 ```mjs
 import { createWriteStream } from 'node:fs';
@@ -3100,7 +3107,53 @@ entry that it was writing, and disposes of every entry that is still queued,
 so that no file descriptor leaks. An `AsyncIterable` of entries is closed
 instead (its `return()` method is called), without being read any further.
 
-## `zlib.createTarArchiveSync(entries)`
+### Parallel compression
+
+A gzip stream is compressed sequentially, so piping an archive through
+[`zlib.createGzip()`][] uses one thread however many are available, and is
+usually what limits the speed of writing a `.tar.gz` file. With the
+`compression` option set to `'gzip'`, the archive is cut into blocks of
+1 MiB instead. Each block is compressed on its own, several at a time on the
+libuv thread pool, and the results are written in order:
+
+```mjs
+import { createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { tarFiles } from 'node:zlib';
+
+await pipeline(
+  tarFiles([['./build/index.js', 'app/index.js']], { compression: 'gzip' }),
+  createWriteStream('app.tar.gz'),
+);
+```
+
+```cjs
+const { createWriteStream } = require('node:fs');
+const { pipeline } = require('node:stream/promises');
+const { tarFiles } = require('node:zlib');
+
+pipeline(
+  tarFiles([['./build/index.js', 'app/index.js']], { compression: 'gzip' }),
+  createWriteStream('app.tar.gz'),
+);
+```
+
+The output is a _multi-member_ gzip stream: one gzip member for each block,
+one after the other. This is valid gzip ([RFC 1952][]), and `gzip`, `tar`,
+[`zlib.gunzip()`][], [`zlib.createGunzip()`][] and the tar functions of this
+module read it as a single archive. Some gzip readers stop at the end of the
+first member, though, and would only see the beginning of the archive: this
+is why the option has to be asked for. Pipe an uncompressed archive through
+[`zlib.createGzip()`][] to get a single-member stream that every reader
+accepts. A multi-member stream is also slightly larger, as no block can refer
+to the data of the one before it.
+
+At most 8 blocks are compressed at a time, and no more of the archive is
+buffered than that. How many are compressed in parallel depends on the size
+of the thread pool (see [`UV_THREADPOOL_SIZE`][]), which the compression
+shares with the file system operations.
+
+## `zlib.createTarArchiveSync(entries[, options])`
 
 <!-- YAML
 added: REPLACEME
@@ -3113,6 +3166,11 @@ them) emits an experimental warning the first time; merely importing
 `node:zlib` does not.
 
 * `entries` {Iterable} of [`TarEntry`][].
+* `options` {Object}
+  * `compression` {string} When `'gzip'`, the archive is compressed.
+    **Default:** `undefined`, the archive is not compressed.
+  * `level` {integer} The compression level, from `0` to `9`, or `-1` for the
+    default of zlib. Only used with `compression`. **Default:** `-1`.
 * Returns: {Iterator} of the {Buffer} chunks of the archive.
 
 The synchronous version of [`zlib.createTarArchive()`][]. An entry created
@@ -3133,6 +3191,11 @@ writeFileSync('archive.tar', Buffer.concat([...chunks]));
 As with [`zlib.createTarArchive()`][], the entries are owned by the returned
 iterator: if the iteration stops early, the entry that stopped it and the
 ones that are still queued are disposed of.
+
+With the `compression` option, the archive has the format that
+[`zlib.createTarArchive()`][] writes with it, a multi-member gzip stream of
+blocks of 1 MiB, but the blocks are compressed one after the other, on the
+calling thread.
 
 ## `zlib.createTarExtractStream([options])`
 
@@ -3740,13 +3803,26 @@ them) emits an experimental warning the first time; merely importing
   * `followSymlinks` {boolean} When `true`, a symbolic link is archived as the
     file or directory that it points to. When `false`, it is archived as a
     symbolic link. **Default:** `true`.
+  * `compression` {string} When `'gzip'`, the archive is compressed as it is
+    written, into a multi-member gzip stream: see
+    [`zlib.createTarArchive()`][]. **Default:** `undefined`, the archive is
+    not compressed.
+  * `level` {integer} The compression level, from `0` to `9`, or `-1` for the
+    default of zlib. Only used with `compression`. **Default:** `-1`.
 * Returns: {stream.Readable} A byte stream of the archive.
 
 Creates an archive from files on disk, with [`zlib.createTarArchive()`][].
 Each entry records the permission bits, the modification time and the numeric
-owner of its file. The content of a regular file is streamed, not buffered in
-memory. A directory becomes a directory entry: what it contains is not added,
-so list every file to archive.
+owner of its file. A directory becomes a directory entry: what it contains is
+not added, so list every file to archive.
+
+The entries are written in the order of `files`, but the files are read ahead
+of the one that is being written, several at a time. A regular file of up to
+1 MiB is read whole; a larger one is streamed, not buffered in memory. At
+most 16 files are read ahead, so at most 16 MiB of content waits in memory,
+and `files` is not iterated further than that: it can be a lazy or an endless
+iterable. If a file cannot be read, the entries of the files before it are
+still written before the archive fails.
 
 Anything other than a regular file, a directory or a symbolic link (a FIFO or
 a device, for example) fails the archive with an
@@ -4500,6 +4576,7 @@ Create a Zstandard decompression transform.
 [Brotli parameters]: #brotli-constants
 [Cyclic redundancy check]: https://en.wikipedia.org/wiki/Cyclic_redundancy_check
 [Memory usage tuning]: #memory-usage-tuning
+[RFC 1952]: https://www.rfc-editor.org/rfc/rfc1952.html
 [RFC 3720]: https://www.rfc-editor.org/rfc/rfc3720.html
 [RFC 7932]: https://www.rfc-editor.org/rfc/rfc7932.html
 [Streams API]: stream.md
@@ -4530,6 +4607,7 @@ Create a Zstandard decompression transform.
 [`InflateRaw`]: #class-zlibinflateraw
 [`Inflate`]: #class-zlibinflate
 [`TarEntry`]: #class-zlibtarentry
+[`UV_THREADPOOL_SIZE`]: cli.md#uv_threadpool_sizesize
 [`Unzip`]: #class-zlibunzip
 [`ZipBuffer`]: #class-zlibzipbuffer
 [`ZipEntry`]: #class-zlibzipentry
@@ -4586,14 +4664,16 @@ Create a Zstandard decompression transform.
 [`zlib.ZipEntry.createSync()`]: #static-method-zlibzipentrycreatesyncfilename-data-options
 [`zlib.ZipFile.open()`]: #static-method-zlibzipfileopenfilename-options
 [`zlib.crc32()`]: #zlibcrc32data-value
+[`zlib.createGunzip()`]: #zlibcreategunzipoptions
 [`zlib.createGzip()`]: #zlibcreategzipoptions
-[`zlib.createTarArchive()`]: #zlibcreatetararchiveentries
-[`zlib.createTarArchiveSync()`]: #zlibcreatetararchivesyncentries
+[`zlib.createTarArchive()`]: #zlibcreatetararchiveentries-options
+[`zlib.createTarArchiveSync()`]: #zlibcreatetararchivesyncentries-options
 [`zlib.createZipArchive()`]: #zlibcreateziparchiveentries-options
 [`zlib.createZipArchiveSync()`]: #zlibcreateziparchivesyncentries-options
 [`zlib.extractTar()`]: #zlibextracttarsource-options
 [`zlib.extractTarSync()`]: #zlibextracttarsyncsource-options
 [`zlib.getMaxZipContentSize()`]: #zlibgetmaxzipcontentsize
+[`zlib.gunzip()`]: #zlibgunzipbuffer-options-callback
 [`zlib.listTar()`]: #zliblisttarsource-options
 [`zlib.tarEntries()`]: #zlibtarentriessource-options
 [`zlib.zstdCompress()`]: #zlibzstdcompressbuffer-options-callback
