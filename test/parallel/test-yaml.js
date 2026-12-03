@@ -66,6 +66,12 @@ assert.deepStrictEqual(
 // Collection keys become their JSON text.
 assert.deepStrictEqual(parse('? [a, b]\n: c\n{x: 1}: d'),
                        { '["a","b"]': 'c', '{"x":1}': 'd' });
+// Numbers that JSON has no text for stay distinct from null and from strings.
+assert.deepStrictEqual(
+  parse('? [.nan]\n: a\n? [~]\n: b\n? [.inf, -.inf, "NaN"]\n: c\n? {k: .nan}\n: d'),
+  { '[NaN]': 'a', '[null]': 'b', '[Infinity,-Infinity,"NaN"]': 'c', '{"k":NaN}': 'd' });
+assert.throws(() => parse('? [.nan]\n: a\n? [.NaN]\n: b'),
+              { code: 'ERR_INVALID_YAML', message: /Duplicate mapping key "\[NaN\]" \(line 3, column 3\)/ });
 
 // A collection key is bounded, so aliases cannot blow it up.
 {
@@ -183,9 +189,6 @@ list: &list
 }
 assert.throws(() => parse('*missing'),
               { code: 'ERR_INVALID_YAML', message: /Unknown anchor "missing" \(line 1, column 1\)/ });
-// Anchors do not carry over to the next document.
-assert.throws(() => parse('a: &x 1\n---\nb: *x'),
-              { code: 'ERR_INVALID_YAML', message: /Unknown anchor "x"/ });
 
 // Tags of the core schema are applied, other tags leave scalars as strings.
 assert.deepStrictEqual(
@@ -213,14 +216,31 @@ for (const [input, message] of invalidTags) {
   assert.strictEqual(parse(input, { throwIfInvalid: false }), undefined);
 }
 
-// Documents: none is null, one is its value, several are an array.
+// Documents: none is null, one is its value, more than one is invalid.
 assert.strictEqual(parse(''), null);
 assert.strictEqual(parse('# only a comment\n'), null);
 assert.strictEqual(parse('---\n'), null);
 assert.strictEqual(parse('--- text\n...\n'), 'text');
-assert.deepStrictEqual(parse('a: 1\n---\n- 2\n---\n'), [{ a: 1 }, [2], null]);
+assert.strictEqual(parse('--- text\n...\n# comment\n'), 'text');
+for (const [input, position] of [
+  ['a: 1\n---\n- 2\n', 'line 3, column 1'],
+  ['--- 1\n--- 2\n', 'line 2, column 5'],
+  ['a\n--- {b: 1}', 'line 2, column 5'],
+  ['a: &x 1\n---\nb: *x', 'line 3, column 1'],
+  ['--- &x 1\n--- *x', 'line 2, column 5'],
+  ['a\n...\nb', 'line 3, column 1'],
+  ['a\n---\n', 'line 3, column 1'],
+  ['---\n---\n', 'line 3, column 1'],
+]) {
+  assert.throws(() => parse(input), {
+    code: 'ERR_INVALID_YAML',
+    name: 'SyntaxError',
+    message: `The input holds more than one document (${position})`,
+  });
+  assert.strictEqual(parse(input, { throwIfInvalid: false }), undefined);
+}
 
-// Binary input is decoded as UTF-8.
+// Binary input is read as UTF-8.
 assert.deepStrictEqual(parse(Buffer.from('caf\u00e9: 1')), { 'caf\u00e9': 1 });
 assert.deepStrictEqual(parse(new TextEncoder().encode('[1]').buffer), [1]);
 {
@@ -233,6 +253,25 @@ assert.deepStrictEqual(parse(new TextEncoder().encode('[1]').buffer), [1]);
   assert.deepStrictEqual(parse(new Uint8Array(shared)), [2]);
 }
 assert.strictEqual(parse('\uFEFFbom'), 'bom');
+assert.strictEqual(parse(Buffer.from('\uFEFFbom')), 'bom');
+assert.strictEqual(parse(Buffer.alloc(0)), null);
+assert.strictEqual(parse(new ArrayBuffer(0)), null);
+
+// Binary input that is not UTF-8 is invalid, including other encodings.
+for (const bytes of [
+  [0x61, 0x3a, 0x20, 0xff],
+  [0x61, 0x3a, 0x20, 0xc3, 0x28],
+  [0x61, 0x3a, 0x20, 0xed, 0xa0, 0x80],
+  [0xff, 0xfe, 0x61, 0x62],
+  [0xfe, 0xff, 0x61, 0x62],
+]) {
+  assert.throws(() => parse(Buffer.from(bytes)), {
+    code: 'ERR_INVALID_YAML',
+    name: 'SyntaxError',
+    message: /^invalid UTF-8 \(line 1, column \d+\)$/,
+  });
+  assert.strictEqual(parse(new Uint8Array(bytes), { throwIfInvalid: false }), undefined);
+}
 
 // Arguments.
 for (const input of [1, null, undefined, {}, [], Symbol('x')]) {
@@ -254,10 +293,27 @@ for (const input of ['a: [1, 2', '"open', 'a: 1\n b: 2', '%YAML 2.0\n---\na', 'a
   assert.strictEqual(parse(input, { throwIfInvalid: false }), undefined);
 }
 assert.throws(() => parse('a: 1\nb: [1, 2'), { message: /\(line 2, column 9\)$/ });
+
+// Columns count characters, not bytes or UTF-16 code units.
+for (const [input, position] of [
+  ['{a: 1, a: 2}', 'line 1, column 8'],
+  ['{\u00e9: 1, \u00e9: 2}', 'line 1, column 8'],
+  ['{\u00e9\u00e9\u00e9: 1, \u00e9\u00e9\u00e9: 2}', 'line 1, column 10'],
+  ['[\u00e9\u00e9\u00e9, !!int a]', 'line 1, column 7'],
+  ['\uFEFF{\u00e9: 1, \u00e9: 2}', 'line 1, column 8'],
+  ['x: 1\r\n\u00e9: [\u{1F600}, *nope]', 'line 2, column 8'],
+  ['a: 1\rb: 2\r\u20ac\u20ac: !!int z', 'line 3, column 5'],
+  ['a: 1\n\u00e9\u00e9: [\u00e9, a\x7Fb]', 'line 2, column 9'],
+  ['\u00e9\u00e9: [1', 'line 1, column 7'],
+]) {
+  for (const value of [input, Buffer.from(input)]) {
+    assert.throws(() => parse(value), { message: new RegExp(` \\(${position}\\)$`) }, input);
+  }
+}
 assert.strictEqual(parse('a: 1\na: 2', { throwIfInvalid: false }), undefined);
 assert.deepStrictEqual(parse('a: 1', { throwIfInvalid: false }), { a: 1 });
 assert.strictEqual(parse('', { throwIfInvalid: false }), null);
-assert.deepStrictEqual(parse('--- 1\n--- 2', { throwIfInvalid: true }), [1, 2]);
+assert.deepStrictEqual(parse('--- [1, 2]', { throwIfInvalid: true }), [1, 2]);
 
 // A NUL is rejected, and never makes the input read as UTF-16 or UTF-32.
 for (const input of ['a\0b\0', 'a\0', '\0a', 'a\0\0\0b\0\0\0', '\0\0\0a', '"a\0b"', 'k: v\n# \0']) {
@@ -309,6 +365,8 @@ assert.throws(() => parse('a: "\u{1F600}"\r\nb: "\ud83d"'),
               { code: 'ERR_INVALID_YAML', message: /Character U\+d83d is not allowed in YAML \(line 2, column 5\)/ });
 assert.throws(() => parse('a\rb\n\ude00'),
               { code: 'ERR_INVALID_YAML', message: /Character U\+de00 is not allowed in YAML \(line 3, column 1\)/ });
+assert.throws(() => parse('\uFEFFa\ud800'),
+              { code: 'ERR_INVALID_YAML', message: /Character U\+d800 is not allowed in YAML \(line 1, column 2\)/ });
 assert.strictEqual(parse('"\ud83d"', { throwIfInvalid: false }), undefined);
 
 // Deep nesting is bounded.

@@ -1,3 +1,3 @@
 export interface YAMLBinding {
-  parse(text: string, throwIfInvalid: boolean): unknown;
+  parse(input: string | ArrayBufferView | ArrayBuffer | SharedArrayBuffer, throwIfInvalid: boolean): unknown;
 }

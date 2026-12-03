@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -78,12 +79,12 @@ class ValueBuilder : public igname::BaseHandler {
         context_(context),
         names_(isolate),
         values_(isolate),
-        anchored_(isolate),
-        object_prototype_(Object::New(isolate)->GetPrototype()) {}
+        anchored_(isolate) {}
 
   bool OnDocumentStart(bool) {
-    anchors_.clear();
-    anchored_.clear();
+    // The start of a document has no position: a second document is reported
+    // at its first node.
+    extra_document_ = !values_.empty();
     return true;
   }
 
@@ -128,30 +129,30 @@ class ValueBuilder : public igname::BaseHandler {
     const size_t length = values_.size() - frame.values_start;
     Local<Name>* names = names_.data() + frame.names_start;
     Local<Value>* values = values_.data() + frame.values_start;
-    Local<Value> result;
-    if (frame.eager) {
-      Local<Object> object = values_[frame.values_start - 1].As<Object>();
-      for (size_t i = 0; i < length; i++) {
-        if (object->CreateDataProperty(context_, names[i], values[i])
-                .IsNothing()) {
-          return false;
-        }
+    // An anchored mapping exists since its start: an alias inside the mapping
+    // may refer to it.
+    Local<Object> object = frame.eager
+                               ? values_[frame.values_start - 1].As<Object>()
+                               : Object::New(isolate_);
+    // The properties are defined on the object, so that accessors and
+    // read-only properties of Object.prototype are not involved. Adding them
+    // one by one keeps the object in fast mode, unlike the Object::New()
+    // overload that takes the names and the values.
+    for (size_t i = 0; i < length; i++) {
+      if (object->CreateDataProperty(context_, names[i], values[i])
+              .IsNothing()) {
+        return false;
       }
-      result = object;
-      values_.resize(frame.values_start - 1);
-    } else {
-      // The properties are defined on the object, so that accessors and
-      // read-only properties of Object.prototype are not involved.
-      result = Object::New(isolate_, object_prototype_, names, values, length);
-      values_.resize(frame.values_start);
     }
+    values_.resize(frame.values_start - (frame.eager ? 1 : 0));
     names_.resize(frame.names_start);
-    return AddNode(result, frame.mark);
+    return AddNode(object, frame.mark);
   }
 
   bool OnScalar(std::string_view text,
                 igname::ScalarStyle style,
                 const igname::NodeInfo& info) {
+    if (extra_document_) return FailExtraDocument(info.mark);
     // Quoted scalars may hold any character other than the C0 control
     // characters. Plain and block scalars are limited to printable ones.
     if (style != igname::ScalarStyle::kSingleQuoted &&
@@ -183,17 +184,12 @@ class ValueBuilder : public igname::BaseHandler {
         break;
     }
 
-    // The common case of a mapping key: a string without an anchor.
+    // The common case of a mapping key: a string without an anchor. Keys are
+    // internalized, which ToV8Value() does not do.
     if (scalar.kind == igname::ScalarKind::kString && info.anchor.empty() &&
         ExpectsKey()) {
       Local<String> name;
-      if (!String::NewFromUtf8(isolate_,
-                               text.data(),
-                               NewStringType::kInternalized,
-                               static_cast<int>(text.size()))
-               .ToLocal(&name)) {
-        return false;
-      }
+      if (!NewKey(text).ToLocal(&name)) return false;
       return AddKey(name, info.mark);
     }
 
@@ -215,13 +211,7 @@ class ValueBuilder : public igname::BaseHandler {
         value = Number::New(isolate_, scalar.number);
         break;
       case igname::ScalarKind::kString:
-        if (!String::NewFromUtf8(isolate_,
-                                 text.data(),
-                                 NewStringType::kNormal,
-                                 static_cast<int>(text.size()))
-                 .ToLocal(&value)) {
-          return false;
-        }
+        if (!ToV8Value(context_, text, isolate_).ToLocal(&value)) return false;
         break;
     }
     if (!info.anchor.empty()) SetAnchor(info.anchor, value);
@@ -229,6 +219,7 @@ class ValueBuilder : public igname::BaseHandler {
   }
 
   bool OnAlias(std::string_view name, const igname::Mark& mark) {
+    if (extra_document_) return FailExtraDocument(mark);
     auto it = anchors_.find(std::string(name));
     if (it == anchors_.end()) {
       return Fail(mark, "Unknown anchor \"" + std::string(name) + "\"");
@@ -236,10 +227,9 @@ class ValueBuilder : public igname::BaseHandler {
     return AddNode(anchored_[it->second], mark);
   }
 
-  // The documents read so far.
-  size_t document_count() const { return values_.size(); }
-  Local<Value> document(size_t index) const { return values_[index]; }
-  Local<Value>* documents() { return values_.data(); }
+  // The value of the document, if the input has one.
+  bool has_document() const { return !values_.empty(); }
+  Local<Value> document() const { return values_[0]; }
 
   // Set when a handler stopped the parser because the input is invalid, as
   // opposed to a pending JavaScript exception.
@@ -281,9 +271,27 @@ class ValueBuilder : public igname::BaseHandler {
     return false;
   }
 
+  bool FailExtraDocument(const igname::Mark& mark) {
+    return Fail(mark, "The input holds more than one document");
+  }
+
   bool ExpectsKey() const {
     return !frames_.empty() && frames_.back().mapping &&
            frames_.back().expect_key;
+  }
+
+  // Property names are internalized, so that duplicate keys are found by
+  // comparing identities. V8 returns an empty handle without an exception
+  // for a text that is too long for a string.
+  v8::MaybeLocal<String> NewKey(std::string_view text) {
+    if (text.size() >= static_cast<size_t>(String::kMaxLength)) [[unlikely]] {
+      ThrowErrStringTooLong(isolate_);
+      return {};
+    }
+    return String::NewFromUtf8(isolate_,
+                               text.data(),
+                               NewStringType::kInternalized,
+                               static_cast<int>(text.size()));
   }
 
   void SetAnchor(std::string_view name, Local<Value> value) {
@@ -292,6 +300,7 @@ class ValueBuilder : public igname::BaseHandler {
   }
 
   bool StartCollection(bool mapping, const igname::NodeInfo& info) {
+    if (extra_document_) return FailExtraDocument(info.mark);
     if (info.tag.starts_with(igname::kCoreTagPrefix)) {
       const std::string_view name =
           info.tag.substr(igname::kCoreTagPrefix.size());
@@ -343,7 +352,8 @@ class ValueBuilder : public igname::BaseHandler {
   }
 
   // Mapping keys become property names: scalars as their string form,
-  // collections as their JSON text.
+  // collections as their JSON text, with numbers in their string form too so
+  // that NaN and the infinities do not all become null.
   v8::MaybeLocal<String> KeyToString(Local<Value> value,
                                      const igname::Mark& mark) {
     Local<String> text;
@@ -358,18 +368,11 @@ class ValueBuilder : public igname::BaseHandler {
         }
         return {};
       }
-      return String::NewFromUtf8(isolate_,
-                                 json.data(),
-                                 NewStringType::kInternalized,
-                                 static_cast<int>(json.size()));
+      return NewKey(json);
     }
     if (!value->ToString(context_).ToLocal(&text)) return {};
-    // Property names are compared by identity to find duplicate keys.
     Utf8Value utf8(isolate_, text);
-    return String::NewFromUtf8(isolate_,
-                               *utf8,
-                               NewStringType::kInternalized,
-                               static_cast<int>(utf8.length()));
+    return NewKey(utf8.ToStringView());
   }
 
   bool AppendKeyText(Local<String> part, std::string* out, int* budget) {
@@ -391,8 +394,12 @@ class ValueBuilder : public igname::BaseHandler {
   bool AppendKeyJSON(Local<Value> value, std::string* out, int* budget) {
     if (!value->IsObject()) {
       Local<String> text;
-      return JSON::Stringify(context_, value).ToLocal(&text) &&
-             AppendKeyText(text, out, budget);
+      if (value->IsNumber()) {
+        if (!value->ToString(context_).ToLocal(&text)) return false;
+      } else if (!JSON::Stringify(context_, value).ToLocal(&text)) {
+        return false;
+      }
+      return AppendKeyText(text, out, budget);
     }
     if (value->IsArray()) {
       Local<Array> array = value.As<Array>();
@@ -475,13 +482,13 @@ class ValueBuilder : public igname::BaseHandler {
   std::vector<Frame> frames_;
   // Keys and values of the collections being read. A frame owns the entries
   // from its `names_start` and `values_start`. Below the first frame,
-  // `values_` holds the documents.
+  // `values_` holds the document.
   LocalVector<Name> names_;
   LocalVector<Value> values_;
-  // Anchors of the current document, as indexes in `anchored_`.
+  // Anchors of the document, as indexes in `anchored_`.
   std::unordered_map<std::string, size_t> anchors_;
   LocalVector<Value> anchored_;
-  Local<Value> object_prototype_;
+  bool extra_document_ = false;
   bool failed_ = false;
   std::string message_;
   igname::Mark mark_;
@@ -499,42 +506,98 @@ std::string FormatError(std::string_view message,
   return out;
 }
 
+constexpr std::string_view kUtf8Bom = "\xEF\xBB\xBF";
+
+bool IsContinuationByte(char c) {
+  return (static_cast<uint8_t>(c) & 0xC0) == 0x80;
+}
+
+// The line and the column, both starting at 1 and the column counted in
+// characters, of the byte at `offset`.
+igname::Mark PositionOf(std::string_view input, size_t offset) {
+  igname::Mark mark{1, 1};
+  for (size_t i = input.starts_with(kUtf8Bom) ? kUtf8Bom.size() : 0; i < offset;
+       i++) {
+    const char c = input[i];
+    if (c == '\n' || (c == '\r' && input[i + 1] != '\n')) {
+      mark.line++;
+      mark.column = 1;
+    } else if (c != '\r' && !IsContinuationByte(c)) {
+      mark.column++;
+    }
+  }
+  return mark;
+}
+
+// The marks of the parser count the column in bytes. Returns the column in
+// characters, as the errors of the parser itself report it.
+uint32_t CharacterColumn(std::string_view input, const igname::Mark& mark) {
+  size_t i = input.starts_with(kUtf8Bom) ? kUtf8Bom.size() : 0;
+  for (uint32_t line = 1; line < mark.line && i < input.size(); i++) {
+    const char c = input[i];
+    if (c == '\n') {
+      line++;
+    } else if (c == '\r') {
+      if (i + 1 < input.size() && input[i + 1] == '\n') i++;
+      line++;
+    }
+  }
+  uint32_t column = 1;
+  for (uint32_t bytes = 1; bytes < mark.column && i < input.size(); bytes++) {
+    if (!IsContinuationByte(input[i++])) column++;
+  }
+  return column;
+}
+
 }  // anonymous namespace
 
-// parse(text, throwIfInvalid): the value of the document, an array with the
-// value of each document when there are several, or null when there is none.
-// Invalid YAML throws, or returns undefined when throwIfInvalid is false.
+// parse(input, throwIfInvalid): the value of the document, or null when there
+// is none. More than one document is invalid.
+// The input is a string, or UTF-8 in an ArrayBufferView, an ArrayBuffer or a
+// SharedArrayBuffer. Invalid YAML throws, or returns undefined when
+// throwIfInvalid is false.
 void Parse(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
   Isolate* isolate = env->isolate();
-  CHECK(args[0]->IsString());
   CHECK(args[1]->IsBoolean());
   const bool throw_if_invalid = args[1]->IsTrue();
 
-  Utf8Value text(isolate, args[0]);
-  const std::string_view input = text.ToStringView();
+  std::optional<Utf8Value> text;
+  std::string storage;
+  std::string_view input;
+  if (args[0]->IsString()) {
+    text.emplace(isolate, args[0]);
+    input = text->ToStringView();
+  } else {
+    CHECK(args[0]->IsArrayBufferView() || args[0]->IsArrayBuffer() ||
+          args[0]->IsSharedArrayBuffer());
+    // The bytes are copied because shared memory can change while the parser
+    // reads it. The parser validates the UTF-8.
+    ArrayBufferViewContents<char> contents;
+    contents.ReadValue(args[0]);
+    if (contents.length() > 0) {
+      storage.assign(contents.data(), contents.length());
+    }
+    input = storage;
+  }
 
-  // The input is always UTF-8. A NUL is not allowed in YAML, and it would make
-  // the parser detect the input as UTF-16 or UTF-32 and decode it again.
+  // The input is always UTF-8. A NUL is not allowed in YAML, and a NUL or the
+  // byte order mark of another encoding would make the parser read the input
+  // as UTF-16 or UTF-32.
   const size_t nul = input.find('\0');
   if (nul != std::string_view::npos) {
     if (!throw_if_invalid) return;
-    uint32_t line = 1;
-    uint32_t column = 1;
-    for (size_t i = 0; i < nul; i++) {
-      const char c = input[i];
-      if (c == '\n' || (c == '\r' && input[i + 1] != '\n')) {
-        line++;
-        column = 1;
-      } else if ((static_cast<uint8_t>(c) & 0xC0) != 0x80) {
-        // Count characters, not the continuation bytes of UTF-8.
-        column++;
-      }
-    }
+    const igname::Mark mark = PositionOf(input, nul);
     THROW_ERR_INVALID_YAML(
         env,
         "%s",
-        FormatError("Character U+0 is not allowed in YAML", line, column));
+        FormatError(
+            "Character U+0 is not allowed in YAML", mark.line, mark.column));
+    return;
+  }
+  if (input.starts_with("\xFE\xFF") || input.starts_with("\xFF\xFE")) {
+    if (!throw_if_invalid) return;
+    THROW_ERR_INVALID_YAML(env, "%s", FormatError("invalid UTF-8", 1, 1));
     return;
   }
 
@@ -550,8 +613,9 @@ void Parse(const FunctionCallbackInfo<Value>& args) {
     if (!throw_if_invalid) return;
     std::string message;
     if (result.error == igname::Error::kAborted) {
-      message = FormatError(
-          builder.message(), builder.mark().line, builder.mark().column);
+      message = FormatError(builder.message(),
+                            builder.mark().line,
+                            CharacterColumn(input, builder.mark()));
     } else if (result.error == igname::Error::kDepthExceeded) {
       message = FormatError(
           "Nesting deeper than " + std::to_string(kMaxDepth) + " levels",
@@ -564,17 +628,10 @@ void Parse(const FunctionCallbackInfo<Value>& args) {
     return;
   }
 
-  switch (builder.document_count()) {
-    case 0:
-      args.GetReturnValue().SetNull();
-      break;
-    case 1:
-      args.GetReturnValue().Set(builder.document(0));
-      break;
-    default:
-      args.GetReturnValue().Set(
-          Array::New(isolate, builder.documents(), builder.document_count()));
-      break;
+  if (builder.has_document()) {
+    args.GetReturnValue().Set(builder.document());
+  } else {
+    args.GetReturnValue().SetNull();
   }
 }
 
