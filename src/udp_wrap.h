@@ -30,6 +30,8 @@
 #include "uv.h"
 #include "v8.h"
 
+#include <string>
+
 namespace node {
 
 class ExternalReferenceRegistry;
@@ -215,6 +217,8 @@ class UDPWrap final : public HandleWrap,
   uv_udp_t handle_;
 
   bool net_permission_granted_ = false;
+  // The resource DoConnect() was checked with. Empty if it was not called.
+  std::string peer_net_resource_;
   bool current_send_has_callback_;
   v8::Local<v8::Object> current_send_req_wrap_;
 };

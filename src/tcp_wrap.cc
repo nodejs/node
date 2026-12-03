@@ -33,6 +33,7 @@
 #include "node_buffer.h"
 #include "node_external_reference.h"
 #include "node_internals.h"
+#include "node_sockaddr-inl.h"
 #include "permission/permission.h"
 #include "stream_base-inl.h"
 #include "stream_wrap.h"
@@ -443,7 +444,8 @@ std::unique_ptr<worker::TransferData> TCPWrap::TransferForMessaging() {
   // it, or until TransferData is destroyed if the message is not delivered.
   Close();
 
-  return std::make_unique<TransferData>(duplicate, type);
+  return std::make_unique<TransferData>(
+      duplicate, type, std::move(bound_net_resource_));
 }
 
 TCPWrap::TransferData::~TransferData() {
@@ -480,6 +482,7 @@ BaseObjectPtr<BaseObject> TCPWrap::TransferData::Deserialize(
   if (wrap == nullptr) return {};
 
   if (uv_tcp_open(&wrap->handle_, socket_) != 0) return {};
+  wrap->bound_net_resource_ = std::move(bound_net_resource_);
 
 #ifdef _WIN32
   socket_ = static_cast<uv_os_sock_t>(-1);
@@ -501,12 +504,23 @@ void TCPWrap::Bind(const FunctionCallbackInfo<Value>& args,
       &wrap, args.This(), args.GetReturnValue().Set(UV_EBADF));
   Environment* env = wrap->env();
 
-  THROW_IF_INSUFFICIENT_PERMISSIONS(env, permission::PermissionScope::kNet, "");
-
   node::Utf8Value ip_address(env->isolate(), args[0]);
   int port;
   unsigned int flags = 0;
   if (!args[1]->Int32Value(env->context()).To(&port)) return;
+
+  T addr;
+  int err = uv_ip_addr(*ip_address, port, &addr);
+  if (err != 0) return args.GetReturnValue().Set(err);
+
+  std::string resource;
+  if (env->permission()->enabled()) [[unlikely]] {
+    resource =
+        SocketAddress(reinterpret_cast<const sockaddr*>(&addr)).ToString();
+    THROW_IF_INSUFFICIENT_PERMISSIONS(
+        env, permission::PermissionScope::kNet, resource);
+  }
+
   if (args.Length() >= 3 && args[2]->IsUint32()) {
     if (!args[2]->Uint32Value(env->context()).To(&flags)) return;
     // Can not set IPV6 flags on IPV4 socket
@@ -515,13 +529,9 @@ void TCPWrap::Bind(const FunctionCallbackInfo<Value>& args,
     }
   }
 
-  T addr;
-  int err = uv_ip_addr(*ip_address, port, &addr);
-
-  if (err == 0) {
-    err = uv_tcp_bind(
-        &wrap->handle_, reinterpret_cast<const sockaddr*>(&addr), flags);
-  }
+  err = uv_tcp_bind(
+      &wrap->handle_, reinterpret_cast<const sockaddr*>(&addr), flags);
+  if (err == 0) wrap->bound_net_resource_ = std::move(resource);
   args.GetReturnValue().Set(err);
 }
 
@@ -541,7 +551,15 @@ void TCPWrap::Listen(const FunctionCallbackInfo<Value>& args) {
   int backlog;
   if (!args[0]->Int32Value(env->context()).To(&backlog)) return;
 
-  THROW_IF_INSUFFICIENT_PERMISSIONS(env, permission::PermissionScope::kNet, "");
+  if (env->permission()->enabled()) [[unlikely]] {
+    // A handle opened from a file descriptor was not bound through Bind().
+    THROW_IF_INSUFFICIENT_PERMISSIONS(
+        env,
+        permission::PermissionScope::kNet,
+        wrap->bound_net_resource_.empty()
+            ? SocketAddress::FromSockName(wrap->handle_).ToString()
+            : wrap->bound_net_resource_);
+  }
 
   int err = uv_listen(
       reinterpret_cast<uv_stream_t*>(&wrap->handle_), backlog, OnConnection);
@@ -576,36 +594,40 @@ void TCPWrap::Connect(const FunctionCallbackInfo<Value>& args,
   Local<Object> req_wrap_obj = args[0].As<Object>();
   node::Utf8Value ip_address(env->isolate(), args[1]);
 
-  ERR_ACCESS_DENIED_IF_INSUFFICIENT_PERMISSIONS(
-      env, permission::PermissionScope::kNet, ip_address.ToStringView(), args);
-
   T addr;
   int err = uv_ip_addr(*ip_address, port, &addr);
+  if (err != 0) return args.GetReturnValue().Set(err);
 
-  if (err == 0) {
-    AsyncHooks::DefaultTriggerAsyncIdScope trigger_scope(wrap);
-    ConnectWrap* req_wrap =
-        new ConnectWrap(env, req_wrap_obj, AsyncWrap::PROVIDER_TCPCONNECTWRAP);
-    err = req_wrap->Dispatch(uv_tcp_connect,
-                             &wrap->handle_,
-                             reinterpret_cast<const sockaddr*>(&addr),
-                             AfterConnect);
-    if (err) {
-      delete req_wrap;
-    } else {
-      CHECK(args[2]->Uint32Value(env->context()).IsJust());
-      uint32_t port;
-      if (!args[2]->Uint32Value(env->context()).To(&port)) {
-        return;
-      }
-      TRACE_EVENT_NESTABLE_ASYNC_BEGIN2(TRACING_CATEGORY_NODE2(net, native),
-                                        "connect",
-                                        req_wrap,
-                                        "ip",
-                                        TRACE_STR_COPY(*ip_address),
-                                        "port",
-                                        port);
+  if (env->permission()->enabled()) [[unlikely]] {
+    ERR_ACCESS_DENIED_IF_INSUFFICIENT_PERMISSIONS(
+        env,
+        permission::PermissionScope::kNet,
+        SocketAddress(reinterpret_cast<const sockaddr*>(&addr)).ToString(),
+        args);
+  }
+
+  AsyncHooks::DefaultTriggerAsyncIdScope trigger_scope(wrap);
+  ConnectWrap* req_wrap =
+      new ConnectWrap(env, req_wrap_obj, AsyncWrap::PROVIDER_TCPCONNECTWRAP);
+  err = req_wrap->Dispatch(uv_tcp_connect,
+                           &wrap->handle_,
+                           reinterpret_cast<const sockaddr*>(&addr),
+                           AfterConnect);
+  if (err) {
+    delete req_wrap;
+  } else {
+    CHECK(args[2]->Uint32Value(env->context()).IsJust());
+    uint32_t port;
+    if (!args[2]->Uint32Value(env->context()).To(&port)) {
+      return;
     }
+    TRACE_EVENT_NESTABLE_ASYNC_BEGIN2(TRACING_CATEGORY_NODE2(net, native),
+                                      "connect",
+                                      req_wrap,
+                                      "ip",
+                                      TRACE_STR_COPY(*ip_address),
+                                      "port",
+                                      port);
   }
 
   args.GetReturnValue().Set(err);

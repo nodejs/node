@@ -54,7 +54,7 @@ async function runAudit(mode) {
     const msgs = JSON.parse(auditLine.replace('AUDIT ', ''));
     assert.strictEqual(msgs.length, 1);
     assert.strictEqual(msgs[0].permission, 'Net');
-    assert.ok(msgs[0].resource.includes('127.0.0.1'));
+    assert.strictEqual(msgs[0].resource, `127.0.0.1:${port}`);
   } finally {
     server.close();
   }
