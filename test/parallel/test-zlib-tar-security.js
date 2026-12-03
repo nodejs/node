@@ -172,7 +172,8 @@ for (const { 0: name, 1: run } of Object.entries(modes)) {
       { name: 'empty', type: 'symlink', linkname: '' },
     ]), { cwd, onwarn: (err) => warnings.push(err.code) });
     assert.deepStrictEqual(fs.readdirSync(cwd), []);
-    assert.deepStrictEqual(warnings, [kUnsafe, kUnsafe, kUnsafe, kUnsafe]);
+    // The parser drops a link without a target.
+    assert.deepStrictEqual(warnings, [kUnsafe, kUnsafe, kUnsafe, 'ERR_TAR_INVALID_ENTRY']);
   });
 }
 

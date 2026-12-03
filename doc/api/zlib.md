@@ -1030,6 +1030,22 @@ The v7, ustar, pax and GNU formats are understood. Pax extended headers and GNU
 long names are not entries of their own: they are already applied to the entry
 that they describe.
 
+Archives that tar implementations read differently from one another are read
+as [node-tar][] reads them, so that an archive does not show different entries
+to the two:
+
+* A directory has no content, whatever its size field says, and a file whose
+  path ends with `/` is a directory.
+* Numeric header fields are read up to the first byte that is not an octal
+  digit, after optional white space and a sign. A negative size is `0`.
+* Of a GNU long name and a pax `path` for the same entry, the last one in the
+  archive wins.
+* A global pax header does not set the `path` of the entries that follow it.
+* An entry without a path, a link without a link path, and any other entry
+  with a link path are dropped, and reported as [`ERR_TAR_INVALID_ENTRY`][]
+  warnings. What follows the header of a dropped entry is read as a header,
+  and the extended headers that preceded it apply to the next entry.
+
 ### Static method: `zlib.TarEntry.create(path, data[, options])`
 
 <!-- YAML
@@ -4678,5 +4694,6 @@ Create a Zstandard decompression transform.
 [`zlib.tarEntries()`]: #zlibtarentriessource-options
 [`zlib.zstdCompress()`]: #zlibzstdcompressbuffer-options-callback
 [convenience methods]: #convenience-methods
+[node-tar]: https://github.com/isaacs/node-tar
 [zlib documentation]: https://zlib.net/manual.html#Constants
 [zlib.createGzip example]: #zlib

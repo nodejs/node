@@ -296,11 +296,21 @@ test('oversized meta entries are skipped', () => {
 });
 
 test('invalid sizes are reported', () => {
-  const rawSize = Buffer.alloc(12, 0xff);
-  const tar = makeTar([{ name: 'neg', rawSize }, { name: 'meta', type: 'pax', rawSize }, { name: 'ok', data: 'x' }]);
+  // Too large to be a number.
+  const rawSize = Buffer.alloc(12, 0x7f);
+  rawSize[0] = 0x80;
+  const tar = makeTar([{ name: 'big', rawSize }, { name: 'meta', type: 'pax', rawSize }, { name: 'ok', data: 'x' }]);
   const { entries, warnings } = parseAll([tar]);
   assert.deepStrictEqual(warnings, ['ERR_TAR_INVALID_ENTRY', 'ERR_TAR_INVALID_ENTRY']);
   assert.deepStrictEqual(entries.map((e) => [e.entry.path, e.body]), [['ok', 'x']]);
+});
+
+test('a negative size is no size', () => {
+  const rawSize = Buffer.alloc(12, 0xff);
+  const tar = makeTar([{ name: 'neg', rawSize }, { name: 'meta', type: 'pax', rawSize }, { name: 'ok', data: 'x' }]);
+  const { entries, warnings } = parseAll([tar]);
+  assert.deepStrictEqual(warnings, []);
+  assert.deepStrictEqual(entries.map((e) => [e.entry.path, e.entry.size, e.body]), [['neg', 0, ''], ['ok', 1, 'x']]);
 });
 
 test('data after the end marker is ignored', () => {
