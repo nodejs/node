@@ -92,7 +92,7 @@ const decoder = new TextDecoder();
   });
 
   // Send datagram from client.
-  await clientSession.sendDatagram(new Uint8Array([10, 20, 30]));
+  clientSession.sendDatagram(new Uint8Array([10, 20, 30]));
 
   // H3 response body is received.
   const body = await bytes(stream);
