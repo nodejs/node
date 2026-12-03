@@ -379,6 +379,19 @@
             '<(ABSEIL_ROOT)/absl/time/internal/cctz/src/time_zone_name_win.cc',
           ],
         }],
+        ['OS=="mac"', {
+          'xcode_settings': {
+            'GCC_SYMBOLS_PRIVATE_EXTERN': 'YES',  # -fvisibility=hidden
+            'GCC_INLINES_ARE_PRIVATE_EXTERN': 'YES'  # -fvisibility-inlines-hidden
+          },
+        }, '(OS!="aix" and OS!="os400") and (OS!="win" or clang==1)', {
+          'cflags': [
+            '-fvisibility=hidden',
+          ],
+          'cflags_cc': [
+            '-fvisibility-inlines-hidden'
+          ],
+        }],  # MSVC hides the non-public symbols by default so no need to configure it.
       ],
     },  # abseil
   ]
