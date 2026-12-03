@@ -91,10 +91,14 @@ Mapping keys become property names. Scalar keys use their string form, so
 their JSON text and are limited to 1024 characters. Duplicate keys throw.
 
 Invalid YAML throws an [`ERR_INVALID_YAML`][] `SyntaxError` with the line and
-column. The parser rejects disallowed control characters and nesting deeper
-than 1000 levels. With `throwIfInvalid: false` the parser returns `undefined`
-instead of building an error. A document never has the value `undefined`, so
-the result is unambiguous.
+column. The parser rejects nesting deeper than 1000 levels, lone surrogates in
+a string input, and C0 control characters other than tab and line breaks.
+Plain and block scalars must also be printable: DEL, the C1 control characters
+other than NEL, U+FFFE and U+FFFF throw there. Quoted scalars accept them.
+
+With `throwIfInvalid: false` the parser returns `undefined` instead of
+building an error. A document never has the value `undefined`, so the result
+is unambiguous.
 
 ```mjs
 import yaml from 'node:formats/yaml';
