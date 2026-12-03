@@ -158,7 +158,7 @@ class ValueBuilder : public igname::BaseHandler {
         style != igname::ScalarStyle::kDoubleQuoted) {
       const uint32_t c = FindNonPrintable(text);
       if (c != 0) {
-        char hex[8];
+        char hex[16];
         snprintf(hex, sizeof(hex), "%x", c);
         return Fail(
             info.mark,
