@@ -1776,12 +1776,24 @@ static void SetDetachKey(const FunctionCallbackInfo<Value>& args) {
   ab->SetDetachKey(key);
 }
 
+// Converts a number parameter to size_t suitable for ArrayBuffer sizes
+// Could be larger than uint32_t
+// See v8::internal::TryNumberToSize and v8::internal::NumberToSize
+inline size_t CheckNumberToSize(Local<Value> number) {
+  CHECK(number->IsNumber());
+  double value = number.As<Number>()->Value();
+  // See v8::internal::TryNumberToSize on this (and on < comparison)
+  double maxSize = static_cast<double>(std::numeric_limits<size_t>::max());
+  CHECK(value >= 0 && value < maxSize);
+  return static_cast<size_t>(value);
+}
+
 void CopyArrayBufferImpl(Local<ArrayBuffer> target,
-                         uint32_t target_start,
+                         size_t target_start,
                          Local<ArrayBuffer> source,
-                         uint32_t source_start,
-                         uint32_t bytes_to_copy) {
-  uint32_t bytes_copied = source->CopyArrayBufferBytes(
+                         size_t source_start,
+                         size_t bytes_to_copy) {
+  size_t bytes_copied = source->CopyArrayBufferBytes(
       source_start, bytes_to_copy, target, target_start);
   CHECK_EQ(bytes_copied, bytes_to_copy);
 }
@@ -1794,47 +1806,36 @@ void CopyArrayBuffer(const FunctionCallbackInfo<Value>& args) {
   // args[4] == bytesToCopy
 
   CHECK(args[0]->IsArrayBuffer());
-  CHECK(args[1]->IsUint32());
+  CHECK(args[1]->IsNumber());
   CHECK(args[2]->IsArrayBuffer());
-  CHECK(args[3]->IsUint32());
-  CHECK(args[4]->IsUint32());
+  CHECK(args[3]->IsNumber());
+  CHECK(args[4]->IsNumber());
 
+  // Offsets and lengths can exceed uint32 for ArrayBuffers larger than 4 GiB.
   CopyArrayBufferImpl(args[0].As<ArrayBuffer>(),
-                      args[1].As<Uint32>()->Value(),
+                      CheckNumberToSize(args[1]),
                       args[2].As<ArrayBuffer>(),
-                      args[3].As<Uint32>()->Value(),
-                      args[4].As<Uint32>()->Value());
+                      CheckNumberToSize(args[3]),
+                      CheckNumberToSize(args[4]));
 }
 
 void FastCopyArrayBuffer(Local<Value> receiver,
                          Local<Value> target,
-                         uint32_t target_start,
+                         double target_start,
                          Local<Value> source,
-                         uint32_t source_start,
-                         uint32_t bytes_to_copy) {
+                         double source_start,
+                         double bytes_to_copy) {
   CHECK(target->IsArrayBuffer());
   CHECK(source->IsArrayBuffer());
 
   CopyArrayBufferImpl(target.As<ArrayBuffer>(),
-                      target_start,
+                      static_cast<size_t>(target_start),
                       source.As<ArrayBuffer>(),
-                      source_start,
-                      bytes_to_copy);
+                      static_cast<size_t>(source_start),
+                      static_cast<size_t>(bytes_to_copy));
 }
 
 static CFunction fast_copy_array_buffer(CFunction::Make(FastCopyArrayBuffer));
-
-// Converts a number parameter to size_t suitable for ArrayBuffer sizes
-// Could be larger than uint32_t
-// See v8::internal::TryNumberToSize and v8::internal::NumberToSize
-inline size_t CheckNumberToSize(Local<Value> number) {
-  CHECK(number->IsNumber());
-  double value = number.As<Number>()->Value();
-  // See v8::internal::TryNumberToSize on this (and on < comparison)
-  double maxSize = static_cast<double>(std::numeric_limits<size_t>::max());
-  CHECK(value >= 0 && value < maxSize);
-  return static_cast<size_t>(value);
-}
 
 // Allocates an ArrayBuffer of `size` bytes. Its contents are left
 // uninitialized, unless zero-filling is required.
@@ -1917,10 +1918,10 @@ void ArrayBufferAlignedOffset(const FunctionCallbackInfo<Value>& args) {
 }
 
 template <encoding encoding>
-uint32_t WriteOneByteString(const char* src,
-                            uint32_t src_len,
-                            char* dst,
-                            uint32_t dst_len) {
+size_t WriteOneByteString(const char* src,
+                          size_t src_len,
+                          char* dst,
+                          size_t dst_len) {
   if (dst_len == 0) {
     return 0;
   }
@@ -1967,7 +1968,7 @@ void SlowWriteString(const FunctionCallbackInfo<Value>& args) {
 
   if (max_length == 0) return args.GetReturnValue().Set(0);
 
-  uint32_t written = 0;
+  size_t written = 0;
 
   if ((encoding == UTF8 || encoding == LATIN1 || encoding == ASCII) &&
       str->IsExternalOneByte()) {
@@ -1983,13 +1984,16 @@ void SlowWriteString(const FunctionCallbackInfo<Value>& args) {
 }
 
 template <encoding encoding>
-uint32_t FastWriteString(Local<Value> receiver,
-                         Local<Value> dst_obj,
-                         const FastOneByteString& src,
-                         uint32_t offset,
-                         uint32_t max_length,
-                         // NOLINTNEXTLINE(runtime/references)
-                         FastApiCallbackOptions& options) {
+double FastWriteString(Local<Value> receiver,
+                       Local<Value> dst_obj,
+                       const FastOneByteString& src,
+                       // Offsets and lengths can exceed uint32 for buffers
+                       // larger than 4 GiB, so they are passed as doubles
+                       // (exact for integers < 2^53).
+                       double offset,
+                       double max_length,
+                       // NOLINTNEXTLINE(runtime/references)
+                       FastApiCallbackOptions& options) {
   // Just a heads up... this is a v8 fast api function. The use of
   // FastOneByteString has some caveats. Specifically, a GC occurring
   // between the time the FastOneByteString is created and the time
@@ -2000,15 +2004,15 @@ uint32_t FastWriteString(Local<Value> receiver,
   // modifying this code to ensure that no operations would trigger a GC.
   HandleScope handle_scope(options.isolate);
   SPREAD_BUFFER_ARG(dst_obj, dst);
-  CHECK(offset <= dst_length);
-  CHECK(dst_length - offset <= std::numeric_limits<uint32_t>::max());
+  const size_t start = static_cast<size_t>(offset);
+  CHECK(start <= dst_length);
   TRACK_V8_FAST_API_CALL("buffer.writeString");
 
-  return WriteOneByteString<encoding>(
+  return static_cast<double>(WriteOneByteString<encoding>(
       src.data,
       src.length,
-      reinterpret_cast<char*>(dst_data + offset),
-      std::min<uint32_t>(dst_length - offset, max_length));
+      reinterpret_cast<char*>(dst_data + start),
+      std::min(dst_length - start, static_cast<size_t>(max_length))));
 }
 
 static const CFunction fast_write_string_ascii(
