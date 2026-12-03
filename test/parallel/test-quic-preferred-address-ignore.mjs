@@ -45,8 +45,8 @@ const clientSession = await connect(serverEndpoint.address, {
 });
 await clientSession.opened;
 
-await clientSession.sendDatagram(new Uint8Array([1]));
-await clientSession.sendDatagram(new Uint8Array([2]));
+clientSession.sendDatagram(new Uint8Array([1]));
+clientSession.sendDatagram(new Uint8Array([2]));
 
 await Promise.all([serverGot.promise, allStatusDone.promise]);
 

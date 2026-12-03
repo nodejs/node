@@ -32,7 +32,7 @@ const clientSession = await connect(serverEndpoint.address, {
 await clientSession.opened;
 
 // Send a datagram. The status callback fires when the peer ACKs it.
-await clientSession.sendDatagram(new Uint8Array([1, 2, 3]));
+clientSession.sendDatagram(new Uint8Array([1, 2, 3]));
 
 // The session's closed should reject with the error from the throw.
 await assert.rejects(clientSession.closed, testError);
