@@ -223,3 +223,20 @@ if (fd !== -1) {
 } else {
   common.skip('Could not create TTY fd');
 }
+
+// https://github.com/nodejs/node/issues/67980
+// The styleText() fast path must pick up changes to util.inspect.colors.
+{
+  const originalRed = util.inspect.colors.red;
+  util.styleText('red', 'test', { validateStream: false });
+  util.inspect.colors.red = [91, 39];
+  assert.strictEqual(
+    util.styleText('red', 'test', { validateStream: false }),
+    '\u001b[91mtest\u001b[39m',
+  );
+  util.inspect.colors.red = originalRed;
+  assert.strictEqual(
+    util.styleText('red', 'test', { validateStream: false }),
+    styled,
+  );
+}
