@@ -351,8 +351,6 @@ For information about the governance of the Node.js project, see
   **Ethan Arrowood** <<ethan@arrowood.dev>> (he/him)
 * [Flarna](https://github.com/Flarna) -
   **Gerhard Stöbich** <<deb2001-github@yahoo.de>> (he/they)
-* [gabrielschulhof](https://github.com/gabrielschulhof) -
-  **Gabriel Schulhof** <<gabrielschulhof@gmail.com>>
 * [geeksilva97](https://github.com/geeksilva97) -
   **Edy Silva** <<edigleyssonsilva@gmail.com>> (he/him)
 * [gengjiawen](https://github.com/gengjiawen) -
@@ -557,6 +555,8 @@ For information about the governance of the Node.js project, see
   **Daniel Wang** <<wangyang0123@gmail.com>>
 * [Fishrock123](https://github.com/Fishrock123) -
   **Jeremiah Senkpiel** <<fishrock123@rocketmail.com>> (he/they)
+* [gabrielschulhof](https://github.com/gabrielschulhof) -
+  **Gabriel Schulhof** <<gabrielschulhof@gmail.com>>
 * [gdams](https://github.com/gdams) -
   **George Adams** <<gadams@microsoft.com>> (he/him)
 * [geek](https://github.com/geek) -
