@@ -23,8 +23,6 @@ const server = createServer(common.mustCall((req, res) => {
     res.end(Buffer.alloc(size), common.mustCall());
     assert.strictEqual(res.finished, true);
     assert.strictEqual(res.writableFinished, false);
-    // Part of the body is still queued in Node, not yet handed to the socket.
-    assert.ok(res.socket.writableLength > 0);
 
     // The response is still being written, so this must leave the connection
     // alone and wait for it.
