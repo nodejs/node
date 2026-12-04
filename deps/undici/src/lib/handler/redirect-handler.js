@@ -116,8 +116,17 @@ class RedirectHandler {
     // Remove headers referring to the original URL.
     // By default it is Host only, unless it's a 303 (see below), which removes also all Content-* headers.
     // https://tools.ietf.org/html/rfc7231#section-6.4
-    this.opts.headers = cleanRequestHeaders(this.opts.headers, statusCode === 303, this.opts.origin !== origin)
+    // this.opts.origin may be a URL object or a non-canonical string, while
+    // origin is always URL.origin, so compare normalized origins.
+    const crossOrigin = !this.opts.origin || new URL(this.opts.origin).origin !== origin
+    this.opts.headers = cleanRequestHeaders(this.opts.headers, statusCode === 303, crossOrigin)
     this.opts.path = path
+    if (crossOrigin && this.opts.servername != null) {
+      // A TLS servername chosen for the original host must not be used to
+      // verify the certificate of another origin. Let the next request derive
+      // it from the new host instead.
+      this.opts.servername = null
+    }
     this.opts.origin = origin
     this.opts.maxRedirections = 0
     this.opts.query = null
