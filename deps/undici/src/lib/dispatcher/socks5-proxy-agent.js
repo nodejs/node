@@ -7,7 +7,7 @@ const DispatcherBase = require('./dispatcher-base')
 const { ConnectTimeoutError, InvalidArgumentError } = require('../core/errors')
 const { Socks5Client, STATES } = require('../core/socks5-client')
 const { stripIPv6Brackets } = require('../core/socks5-utils')
-const { kBusy, kConnected, kDispatch, kClose, kDestroy } = require('../core/symbols')
+const { kBusy, kHasConnectedClient, kDispatch, kClose, kDestroy } = require('../core/symbols')
 const Pool = require('./pool')
 const buildConnector = require('../core/connect')
 const { setupConnectTimeout, getServerName } = require('../core/util')
@@ -299,7 +299,7 @@ class Socks5ProxyAgent extends DispatcherBase {
         this[kPools].set(originKey, pool)
 
         const closePoolIfUnused = () => {
-          if (this[kPools].get(originKey) !== pool || pool[kConnected] > 0 || pool[kBusy]) {
+          if (this[kPools].get(originKey) !== pool || pool[kHasConnectedClient] || pool[kBusy]) {
             return
           }
 

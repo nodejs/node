@@ -589,6 +589,7 @@ var require_symbols = __commonJS({
       kQueued: /* @__PURE__ */ Symbol("queued"),
       kFree: /* @__PURE__ */ Symbol("free"),
       kConnected: /* @__PURE__ */ Symbol("connected"),
+      kHasConnectedClient: /* @__PURE__ */ Symbol("has connected client"),
       kClosed: /* @__PURE__ */ Symbol("closed"),
       kNeedDrain: /* @__PURE__ */ Symbol("need drain"),
       kReset: /* @__PURE__ */ Symbol("reset"),
@@ -834,7 +835,7 @@ var require_dispatcher_base = __commonJS({
       ClientClosedError,
       InvalidArgumentError
     } = require_errors();
-    var { kDestroy, kClose, kClosed, kDestroyed, kDispatch } = require_symbols();
+    var { kDestroy, kClose, kClosed, kDestroyed, kDispatch, kConnected, kHasConnectedClient } = require_symbols();
     var { defaultWebSocketMaxFragments, defaultWebSocketMaxPayloadSize } = require_constants();
     var kOnDestroyed = /* @__PURE__ */ Symbol("onDestroyed");
     var kOnClosed = /* @__PURE__ */ Symbol("onClosed");
@@ -884,6 +885,14 @@ var require_dispatcher_base = __commonJS({
       /** @returns {boolean} */
       get closed() {
         return this[kClosed];
+      }
+      /**
+       * Whether at least one client is connected. Dispatchers that hold more than
+       * one client can answer this without counting all of them.
+       * @returns {boolean}
+       */
+      get [kHasConnectedClient]() {
+        return this[kConnected] > 0;
       }
       close(callback) {
         if (callback === void 0) {
@@ -1522,7 +1531,9 @@ var require_util = __commonJS({
     }
     __name(noop, "noop");
     function wrapRequestBody(body) {
-      if (isStream(body)) {
+      if (body instanceof BodyAsyncIterable || Array.isArray(body)) {
+        return body;
+      } else if (isStream(body)) {
         if (bodyLength(body) === 0) {
           body.on("data", function() {
             assert(false);
@@ -5471,7 +5482,7 @@ var require_pool_base = __commonJS({
     var { PoolStats } = require_stats();
     var DispatcherBase = require_dispatcher_base();
     var FixedQueue = require_fixed_queue();
-    var { kConnected, kSize, kRunning, kPending, kQueued, kBusy, kFree, kUrl, kClose, kDestroy, kDispatch, kQueuedAbort } = require_symbols();
+    var { kConnected, kHasConnectedClient, kSize, kRunning, kPending, kQueued, kBusy, kFree, kUrl, kClose, kDestroy, kDispatch, kQueuedAbort } = require_symbols();
     var { createAbortedController } = require_request();
     var kClients = /* @__PURE__ */ Symbol("clients");
     var kNeedDrain = /* @__PURE__ */ Symbol("needDrain");
@@ -5638,6 +5649,16 @@ var require_pool_base = __commonJS({
       };
       get [kBusy]() {
         return this[kNeedDrain];
+      }
+      // A pool can hold one client per open response, so stop at the first
+      // connected client instead of counting all of them.
+      get [kHasConnectedClient]() {
+        for (let i = 0; i < this[kClients].length; i++) {
+          if (this[kClients][i][kConnected]) {
+            return true;
+          }
+        }
+        return false;
       }
       get [kConnected]() {
         let ret = 0;
@@ -7847,10 +7868,6 @@ var require_client_h1 = __commonJS({
         if (this.statusCode >= 200) {
           const bodyTimeout = request.bodyTimeout != null ? request.bodyTimeout : client[kBodyTimeout];
           this.setTimeout(bodyTimeout, TIMEOUT_BODY);
-        } else if (this.timeout) {
-          if (this.timeout.refresh) {
-            this.timeout.refresh();
-          }
         }
         if (request.method === "CONNECT") {
           assert(client[kRunning] === 1);
@@ -8738,7 +8755,9 @@ var require_client_h2 = __commonJS({
       kHTTP2Stream,
       kHTTP2SessionState,
       kHTTP2Options,
-      kMaxResponseSize
+      kMaxResponseSize,
+      kMaxRequests,
+      kCounter
     } = require_symbols();
     var { channels } = require_diagnostics();
     var kOpenStreams = /* @__PURE__ */ Symbol("open streams");
@@ -8873,6 +8892,24 @@ var require_client_h2 = __commonJS({
       return attempts <= MAX_GOAWAY_REPLAY_ATTEMPTS;
     }
     __name(registerGoAwayRefusal, "registerGoAwayRefusal");
+    function refuseHeldRequests(client, err) {
+      const queue = client[kQueue];
+      const failed = [];
+      let j = client[kPendingIdx];
+      for (let i = client[kPendingIdx]; i < queue.length; i++) {
+        const request = queue[i];
+        if (request != null && !registerGoAwayRefusal(request)) {
+          failed.push(request);
+        } else {
+          queue[j++] = request;
+        }
+      }
+      queue.length = j;
+      for (let i = 0; i < failed.length; i++) {
+        util.errorRequest(client, failed[i], err);
+      }
+    }
+    __name(refuseHeldRequests, "refuseHeldRequests");
     function closeStream(stream, code = NGHTTP2_REFUSED_STREAM) {
       if (stream != null && !stream.destroyed && !stream.closed) {
         try {
@@ -8930,6 +8967,8 @@ var require_client_h2 = __commonJS({
         // Armed while a PING checks whether the peer is still there after a
         // stream timed out. See probeHttp2Session.
         probeTimeout: null,
+        // Stop opening streams once this session reaches its request limit.
+        retiring: false,
         // Sockets start out ref'd. Session ref/unref proxies to the socket, so a
         // single cached flag lets us skip redundant uv ref/unref calls, provided
         // every ref/unref of the session or its socket goes through
@@ -8999,6 +9038,9 @@ var require_client_h2 = __commonJS({
          * @returns {boolean}
         */
         busy(request) {
+          if (session[kHTTP2SessionState].retiring) {
+            return true;
+          }
           if (session[kRemoteSettings] === false) {
             if (request == null) {
               if (client[kSize] > 0) return true;
@@ -9044,6 +9086,7 @@ var require_client_h2 = __commonJS({
       const socket = client[kSocket];
       const session = client[kHTTP2Session];
       if (socket?.destroyed === false) {
+        const { retiring } = session[kHTTP2SessionState];
         if (session[kOpenStreams] === 0 && client[kSize] === 0) {
           unrefH2Session(session);
         } else {
@@ -9054,7 +9097,7 @@ var require_client_h2 = __commonJS({
         } else {
           clearHttp2IdleTimeout(session);
         }
-        if (client[kMaxConcurrentStreams] === 0 && client[kRunning] === 0 && client[kPending] > 0) {
+        if (!retiring && client[kMaxConcurrentStreams] === 0 && client[kRunning] === 0 && client[kPending] > 0) {
           setNoStreamsTimeout(session);
         } else {
           clearNoStreamsTimeout(session);
@@ -9258,6 +9301,7 @@ var require_client_h2 = __commonJS({
       this[kReceivedGoAway] = true;
       const err = getGoAwayError(this, errorCode);
       const client = this[kClient];
+      const held = client[kRunning] === 0 && !this[kHTTP2SessionState]?.retiring;
       const previousPendingIdx = client[kPendingIdx];
       const pendingIdx = getGoAwayPendingIdx(client, lastStreamID);
       const retriableRequests = [];
@@ -9296,6 +9340,9 @@ var require_client_h2 = __commonJS({
       }
       if (!this.closed && !this.destroyed) {
         this.close();
+      }
+      if (held) {
+        refuseHeldRequests(client, err);
       }
       client.emit("disconnect", client[kUrl], [client], err);
       client[kResume]();
@@ -9343,8 +9390,12 @@ var require_client_h2 = __commonJS({
         client[kHTTP2Session] = null;
       }
       session.destroy(err);
+      const held = !session[kHTTP2SessionState].retiring && client[kRunning] === 0;
       client[kPendingIdx] = client[kRunningIdx];
       assert(client[kRunning] === 0);
+      if (held) {
+        refuseHeldRequests(client, err);
+      }
       client.emit("disconnect", client[kUrl], [client], err);
       client[kResume]();
     }
@@ -9358,7 +9409,7 @@ var require_client_h2 = __commonJS({
     }
     __name(onHttp2SocketError, "onHttp2SocketError");
     function onHttp2SocketEnd() {
-      util.destroy(this, new SocketError("other side closed", util.getSocketInfo(this)));
+      util.destroy(this, this[kError] ?? new SocketError("other side closed", util.getSocketInfo(this)));
     }
     __name(onHttp2SocketEnd, "onHttp2SocketEnd");
     function onSocketClose() {
@@ -9373,6 +9424,10 @@ var require_client_h2 = __commonJS({
       const client = session[kClient];
       stream[kHTTP2Session] = null;
       session[kOpenStreams] -= 1;
+      if (session[kOpenStreams] === 0 && session[kHTTP2SessionState].retiring && client[kHTTP2Session] === session && !session[kReceivedGoAway] && !session.closed && !session.destroyed) {
+        session[kSocket][kError] ??= new InformationalError("max requests per client reached");
+        session.close();
+      }
       if (session[kOpenStreams] === 0 && (client[kSize] === 0 || session[kReceivedGoAway])) {
         unrefH2Session(session);
         setHttp2IdleTimeout(session);
@@ -9540,7 +9595,12 @@ var require_client_h2 = __commonJS({
     __name(finalizeRequest, "finalizeRequest");
     function openStream(client, request, session, abort, headers, options) {
       try {
-        return session.request(headers, options);
+        const stream = session.request(headers, options);
+        const socket = session[kSocket];
+        if (socket[kMaxRequests] && ++socket[kCounter] >= socket[kMaxRequests]) {
+          session[kHTTP2SessionState].retiring = true;
+        }
+        return stream;
       } catch (err) {
         if (err?.code === "ERR_HTTP2_INVALID_SESSION" || err?.code === "ERR_HTTP2_GOAWAY_SESSION") {
           const wrappedErr2 = new SocketError(err.message, util.getSocketInfo(session[kSocket]));
@@ -11062,7 +11122,7 @@ var require_agent = __commonJS({
   "lib/dispatcher/agent.js"(exports2, module2) {
     "use strict";
     var { InvalidArgumentError, MaxOriginsReachedError } = require_errors();
-    var { kBusy, kClients, kConnected, kRunning, kPending, kClose, kDestroy, kDispatch, kUrl } = require_symbols();
+    var { kBusy, kClients, kHasConnectedClient, kRunning, kPending, kClose, kDestroy, kDispatch, kUrl } = require_symbols();
     var DispatcherBase = require_dispatcher_base();
     var Pool = require_pool();
     var Client = require_client();
@@ -11142,7 +11202,7 @@ var require_agent = __commonJS({
             if (this[kClients].get(key) !== dispatcher) {
               return;
             }
-            if (dispatcher[kConnected] > 0 || dispatcher[kBusy]) {
+            if (dispatcher[kHasConnectedClient] || dispatcher[kBusy]) {
               return;
             }
             if (dispatcher[kPending] > 0) {
@@ -11910,7 +11970,7 @@ var require_socks5_proxy_agent = __commonJS({
     var { ConnectTimeoutError, InvalidArgumentError } = require_errors();
     var { Socks5Client, STATES } = require_socks5_client();
     var { stripIPv6Brackets } = require_socks5_utils();
-    var { kBusy, kConnected, kDispatch, kClose, kDestroy } = require_symbols();
+    var { kBusy, kHasConnectedClient, kDispatch, kClose, kDestroy } = require_symbols();
     var Pool = require_pool();
     var buildConnector = require_connect();
     var { setupConnectTimeout, getServerName } = require_util();
@@ -12130,7 +12190,7 @@ var require_socks5_proxy_agent = __commonJS({
             });
             this[kPools].set(originKey, pool);
             const closePoolIfUnused = /* @__PURE__ */ __name(() => {
-              if (this[kPools].get(originKey) !== pool || pool[kConnected] > 0 || pool[kBusy]) {
+              if (this[kPools].get(originKey) !== pool || pool[kHasConnectedClient] || pool[kBusy]) {
                 return;
               }
               this[kPools].delete(originKey);
@@ -12291,7 +12351,7 @@ var require_proxy_agent = __commonJS({
         this[kProxy] = { uri: href, protocol };
         this[kRequestTls] = opts.requestTls;
         this[kProxyTls] = opts.proxyTls;
-        this[kProxyHeaders] = opts.headers || {};
+        this[kProxyHeaders] = { ...opts.headers };
         this[kTunnelProxy] = proxyTunnel;
         if (opts.auth && opts.token) {
           throw new InvalidArgumentError("opts.auth cannot be used in combination with opts.token");
@@ -12538,16 +12598,22 @@ var require_env_http_proxy_agent = __commonJS({
         super(opts);
         this.#opts = opts;
         const { httpProxy, httpsProxy, noProxy, ...agentOpts } = opts;
-        this[kNoProxyAgent] = new Agent(agentOpts);
+        const { connect, tls, requestTls } = agentOpts;
+        const connectOpts = typeof connect === "function" ? void 0 : connect;
+        const tlsOpts = typeof tls === "object" ? tls : void 0;
+        this[kNoProxyAgent] = new Agent(
+          requestTls && typeof connect !== "function" ? { ...agentOpts, connect: { ...requestTls, ...connect } } : agentOpts
+        );
+        const proxyOpts = connectOpts || tlsOpts ? { ...agentOpts, requestTls: { ...tlsOpts, ...requestTls, ...connectOpts } } : agentOpts;
         const HTTP_PROXY = httpProxy ?? process.env.http_proxy ?? process.env.HTTP_PROXY;
         if (HTTP_PROXY) {
-          this[kHttpProxyAgent] = new ProxyAgent({ ...agentOpts, uri: HTTP_PROXY });
+          this[kHttpProxyAgent] = new ProxyAgent({ ...proxyOpts, uri: HTTP_PROXY });
         } else {
           this[kHttpProxyAgent] = this[kNoProxyAgent];
         }
         const HTTPS_PROXY = httpsProxy ?? process.env.https_proxy ?? process.env.HTTPS_PROXY;
         if (HTTPS_PROXY) {
-          this[kHttpsProxyAgent] = new ProxyAgent({ ...agentOpts, uri: HTTPS_PROXY });
+          this[kHttpsProxyAgent] = new ProxyAgent({ ...proxyOpts, uri: HTTPS_PROXY });
         } else {
           this[kHttpsProxyAgent] = this[kHttpProxyAgent];
         }
@@ -18361,11 +18427,15 @@ var require_readable = __commonJS({
        * @returns {void}
        */
       _destroy(err, callback) {
-        if (!err && !this._readableState.endEmitted) {
+        const synthesized = !err && !this._readableState.endEmitted;
+        if (synthesized) {
           err = new RequestAbortedError();
         }
         if (err) {
-          this[kAbort]();
+          this[kAbort](err);
+        }
+        if (synthesized && this.listenerCount("error") === 0) {
+          this.once("error", noop);
         }
         if (!this[kUsed]) {
           setImmediate(callback, err);
@@ -18420,7 +18490,7 @@ var require_readable = __commonJS({
       push(chunk) {
         if (chunk) {
           this[kBytesRead] += chunk.length;
-          if (this[kConsume]) {
+          if (this[kConsume]?.started) {
             consumePush(this[kConsume], chunk);
             return this[kReading] ? super.push(chunk) : true;
           }
@@ -18573,7 +18643,6 @@ var require_readable = __commonJS({
     }
     __name(isUnusable, "isUnusable");
     function consume(stream, type) {
-      assert(!stream[kConsume]);
       return new Promise((resolve, reject) => {
         if (isUnusable(stream)) {
           const rState = stream._readableState;
@@ -18585,15 +18654,17 @@ var require_readable = __commonJS({
             reject(rState.errored ?? new TypeError("unusable"));
           }
         } else {
+          stream[kConsume] = {
+            type,
+            stream,
+            resolve,
+            reject,
+            length: 0,
+            body: [],
+            started: false
+          };
           queueMicrotask(() => {
-            stream[kConsume] = {
-              type,
-              stream,
-              resolve,
-              reject,
-              length: 0,
-              body: []
-            };
+            stream[kConsume].started = true;
             stream.on("error", function(err) {
               consumeFinish(this[kConsume], err);
             }).on("close", function() {
@@ -18980,7 +19051,9 @@ var require_api_request = __commonJS({
         if (res) {
           this.res = null;
           queueMicrotask(() => {
-            util.destroy(res.on("error", noop), err);
+            if (!util.isDestroyed(res)) {
+              util.destroy(res.on("error", noop), err);
+            }
           });
         }
         if (body) {
@@ -19121,6 +19194,7 @@ var require_api_stream = __commonJS({
         this.trailers = null;
         this.body = body;
         this.onInfo = onInfo || null;
+        this.responseStarted = false;
         if (util.isStream(body)) {
           body.on("error", (err) => {
             this.onResponseError(this.controller, err);
@@ -19168,11 +19242,14 @@ var require_api_stream = __commonJS({
             util.destroy(res2, fromErrorEvent ? void 0 : err);
           }
           this.callback = null;
-          this.runInAsyncScope(callback, null, err || null, { opaque: opaque2, trailers });
+          if (callback) {
+            this.runInAsyncScope(callback, null, err || null, { opaque: opaque2, trailers });
+          }
           if (err) {
             abort(err);
           }
         });
+        this.responseStarted = true;
         res.on("drain", () => controller.resume());
         this.res = res;
         const needDrain = res.writableNeedDrain !== void 0 ? res.writableNeedDrain : res._writableState?.needDrain;
@@ -19207,7 +19284,7 @@ var require_api_stream = __commonJS({
         if (res) {
           this.res = null;
           util.destroy(res, err);
-        } else if (callback) {
+        } else if (callback && !this.responseStarted) {
           this.callback = null;
           queueMicrotask(() => {
             this.runInAsyncScope(callback, null, err, { opaque });
