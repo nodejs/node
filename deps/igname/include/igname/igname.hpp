@@ -105,6 +105,7 @@ enum class Error : uint8_t {
   kSyntax,            // the input is not valid YAML
   kDepthExceeded,     // nesting exceeded ParseOptions::max_depth
   kAborted,           // a handler method returned false
+  kInputTooLarge,     // the input is 2 GiB or larger
 };
 
 struct Result {
@@ -394,6 +395,27 @@ inline void LocateOffset(std::string_view text, size_t offset, Result* r) {
   r->column = column;
 }
 
+// Appends the offsets of DEL, the C1 controls other than NEL, U+FFFE and
+// U+FFFF in valid UTF-8 `text`.
+inline void FindNonPrintable(std::string_view text,
+                             std::vector<uint32_t>* out) {
+  const char* begin = text.data();
+  const char* end = begin + text.size();
+  for (const char* q = begin;
+       (q = FindAny3(q, end, '\x7F', '\xC2', '\xEF')) < end; ++q) {
+    const auto c = static_cast<uint8_t>(*q);
+    bool bad = c == 0x7F;
+    if (c == 0xC2) {
+      const auto next = static_cast<uint8_t>(q[1]);  // valid UTF-8: q + 1 < end
+      bad = next <= 0x9F && next != 0x85;
+    } else if (c == 0xEF) {
+      bad = static_cast<uint8_t>(q[1]) == 0xBF &&
+            (static_cast<uint8_t>(q[2]) & 0xFE) == 0xBE;
+    }
+    if (bad) out->push_back(static_cast<uint32_t>(q - begin));
+  }
+}
+
 inline bool FailInput(Result* r, Error error, const char* message,
                       std::string_view text, size_t offset) {
   r->error = error;
@@ -442,9 +464,12 @@ inline bool Transcode(std::string_view in, int unit, bool big_endian,
 // Prepares the input for parsing: detects the encoding, transcodes to UTF-8
 // if needed, strips a leading BOM, validates, rejects C0 control characters
 // and normalizes line breaks to '\n'. `storage` receives a copy only when one
-// is needed.
+// is needed. `*non_printable` is set if the text contains DEL, a C1 control
+// other than NEL, U+FFFE or U+FFFF, which YAML allows only in quoted scalars
+// (the parser checks where they are).
 inline bool PrepareInput(std::string_view in, std::string* storage,
-                         std::string_view* out, Result* r) {
+                         std::string_view* out, bool* non_printable,
+                         Result* r) {
   const auto* b = reinterpret_cast<const uint8_t*>(in.data());
   const size_t n = in.size();
   int unit = 1;
@@ -494,10 +519,12 @@ inline bool PrepareInput(std::string_view in, std::string* storage,
 #endif
 
   // Reject C0 control characters other than tab and line breaks, note
-  // whether there are carriage returns to normalize and (unless already
-  // done) validate UTF-8. Words of eight plain ASCII bytes are skipped
-  // without looking at the individual bytes.
+  // whether there are carriage returns to normalize or non-printable
+  // characters and (unless already done) validate UTF-8. Words of eight
+  // printable ASCII bytes are skipped without looking at the individual
+  // bytes.
   bool has_cr = false;
+  bool has_non_printable = false;
   const char* data = text.data();
   const size_t size = text.size();
   size_t i = 0;
@@ -514,8 +541,9 @@ inline bool PrepareInput(std::string_view in, std::string* storage,
       const uint64_t xt = w ^ 0x0909090909090909ULL;
       const uint64_t newline = ~(((xn & k7F) + k7F) | xn) & k80;
       const uint64_t tab = ~(((xt & k7F) + k7F) | xt) & k80;
-      const uint64_t non_ascii = validated ? 0 : (w & k80);
-      if (((control & ~newline & ~tab) | non_ascii) == 0) {
+      // High bit set in each byte that is DEL or non-ASCII.
+      const uint64_t del_or_non_ascii = ((w & k7F) + 0x0101010101010101ULL) | w;
+      if (((control & ~newline & ~tab) | (del_or_non_ascii & k80)) == 0) {
         i += 8;
         continue;
       }
@@ -529,16 +557,27 @@ inline bool PrepareInput(std::string_view in, std::string* storage,
                          "control characters are not allowed", text, i);
       }
       ++i;
-    } else if (c >= 0x80 && !validated) {
-      // Validate one UTF-8 sequence.
+    } else if (c >= 0x80) {
+      // Validate one UTF-8 sequence, then look for C1 controls (C2 80-9F,
+      // but NEL is C2 85) and U+FFFE/U+FFFF (EF BF BE/BF).
       const size_t seq = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
-      const size_t len = size - i < seq ? size - i : seq;
-      if (ValidateUtf8(data + i, len) != len || len != seq) {
-        return FailInput(r, Error::kInvalidEncoding, "invalid UTF-8", text,
-                         i);
+      if (!validated) {
+        const size_t len = size - i < seq ? size - i : seq;
+        if (ValidateUtf8(data + i, len) != len || len != seq) {
+          return FailInput(r, Error::kInvalidEncoding, "invalid UTF-8", text,
+                           i);
+        }
+      }
+      if (c == 0xC2) {
+        const auto next = static_cast<uint8_t>(data[i + 1]);
+        if (next <= 0x9F && next != 0x85) has_non_printable = true;
+      } else if (c == 0xEF && static_cast<uint8_t>(data[i + 1]) == 0xBF &&
+                 (static_cast<uint8_t>(data[i + 2]) & 0xFE) == 0xBE) {
+        has_non_printable = true;
       }
       i += seq;
     } else {
+      if (c == 0x7F) has_non_printable = true;
       ++i;
     }
   }
@@ -558,22 +597,33 @@ inline bool PrepareInput(std::string_view in, std::string* storage,
     text = *storage;
   }
   *out = text;
+  *non_printable = has_non_printable;
   return true;
 }
 
 template <typename Handler>
 class Parser {
  public:
-  Parser(std::string_view text, Handler& handler, const ParseOptions& options)
+  // `non_printable` says whether the text may contain characters that are
+  // allowed only in quoted scalars (see PrepareInput()).
+  Parser(std::string_view text, Handler& handler, const ParseOptions& options,
+         bool non_printable)
       : p_(text.data()),
         end_(text.data() + text.size()),
         line_start_(text.data()),
+        begin_(text.data()),
         handler_(handler),
-        options_(options) {}
+        options_(options) {
+    if (non_printable) FindNonPrintable(text, &non_printable_);
+  }
 
   Result Run() {
     if (!handler_.OnStreamStart()) Abort();
     if (ok_) ParseStream();
+    // Non-printable characters that no quoted scalar contained.
+    if (ok_ && next_non_printable_ < non_printable_.size()) {
+      FailNonPrintable();
+    }
     if (ok_ && !handler_.OnStreamEnd()) Abort();
     return result_;
   }
@@ -605,6 +655,35 @@ class Parser {
   }
 
   bool Abort() { return Fail("aborted by handler", Error::kAborted); }
+
+  // Reports the next non-printable character that is not in a quoted
+  // scalar.
+  bool FailNonPrintable() {
+    if (ok_) {
+      ok_ = false;
+      result_.error = Error::kInvalidCharacter;
+      result_.message = "non-printable characters are allowed only in quoted "
+                        "scalars";
+      LocateOffset(std::string_view(begin_, end_ - begin_),
+                   non_printable_[next_non_printable_], &result_);
+    }
+    return false;
+  }
+
+  // After a quoted scalar that started at `open`: non-printable characters
+  // before it are errors, and those inside it are allowed. (Quoted scalars
+  // are parsed in input order.)
+  bool QuotedScalar(const char* open) {
+    if (non_printable_.empty()) return true;  // the common case
+    const auto start = static_cast<size_t>(open - begin_);
+    const auto stop = static_cast<size_t>(p_ - begin_);
+    size_t& i = next_non_printable_;
+    if (i < non_printable_.size() && non_printable_[i] < start) {
+      return FailNonPrintable();
+    }
+    while (i < non_printable_.size() && non_printable_[i] < stop) ++i;
+    return true;
+  }
 
   struct DepthGuard {
     explicit DepthGuard(Parser* parser) : parser_(parser) {
@@ -1264,6 +1343,20 @@ class Parser {
 
   bool ParseDoubleQuoted(int min_indent, bool single_line,
                          std::string_view* out) {
+    const char* open = p_;
+    return ParseDoubleQuotedText(min_indent, single_line, out) &&
+           QuotedScalar(open);
+  }
+
+  bool ParseSingleQuoted(int min_indent, bool single_line,
+                         std::string_view* out) {
+    const char* open = p_;
+    return ParseSingleQuotedText(min_indent, single_line, out) &&
+           QuotedScalar(open);
+  }
+
+  bool ParseDoubleQuotedText(int min_indent, bool single_line,
+                             std::string_view* out) {
     ++p_;
     const char* start = p_;
     const char* q = FindAny3(p_, end_, '"', '\\', '\n');
@@ -1304,8 +1397,8 @@ class Parser {
     return true;
   }
 
-  bool ParseSingleQuoted(int min_indent, bool single_line,
-                         std::string_view* out) {
+  bool ParseSingleQuotedText(int min_indent, bool single_line,
+                             std::string_view* out) {
     ++p_;
     const char* start = p_;
     const char* q = FindAny3(p_, end_, '\'', '\n', '\n');
@@ -1985,6 +2078,11 @@ class Parser {
   const char* p_;
   const char* end_;
   const char* line_start_;
+  const char* begin_;
+  // Offsets of the non-printable characters (see PrepareInput()), and the next
+  // one that no quoted scalar has contained yet.
+  std::vector<uint32_t> non_printable_;
+  size_t next_non_printable_ = 0;
   const char* indent_line_ = nullptr;  // line for which indent_ is valid
   int indent_ = 0;
   // Memoized lookahead results (the same position is often examined twice).
@@ -2261,10 +2359,25 @@ template <typename Handler>
 Result Parse(std::string_view input, Handler& handler,
              const ParseOptions& options) {
   Result result;
+  // Columns, indentation and runs of line breaks are counted in ints.
+  // (Transcoding UTF-16 can make the text longer than the input.)
+  constexpr size_t kMaxInput = size_t{1} << 31;
+  auto too_large = [&result] {
+    result.error = Error::kInputTooLarge;
+    result.message = "the input is 2 GiB or larger";
+    result.line = 1;
+    result.column = 1;
+    return result;
+  };
+  if (input.size() >= kMaxInput) return too_large();
   std::string storage;
   std::string_view text;
-  if (!detail::PrepareInput(input, &storage, &text, &result)) return result;
-  detail::Parser<Handler> parser(text, handler, options);
+  bool non_printable = false;
+  if (!detail::PrepareInput(input, &storage, &text, &non_printable, &result)) {
+    return result;
+  }
+  if (text.size() >= kMaxInput) return too_large();
+  detail::Parser<Handler> parser(text, handler, options, non_printable);
   return parser.Run();
 }
 

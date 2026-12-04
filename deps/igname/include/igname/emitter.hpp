@@ -104,6 +104,7 @@ class StringSink {
     out_->append(data, size);
     return true;
   }
+  const std::string* string() const { return out_; }
 
  private:
   std::string* out_;
@@ -589,6 +590,7 @@ class Emitter {
     return Scalar(std::string_view(buf, r.ptr - buf), Mode::kTrusted, props);
   }
   bool Double(double value, const Properties& props = {}) {
+    if (!ok_) return false;  // number_ may be in use (see SinkWrite())
     number_.clear();
     detail::FormatDouble(value, &number_);
     return Scalar(number_, Mode::kTrusted, props);
@@ -646,7 +648,11 @@ class Emitter {
     return Scalar(text, Mode::kRaw, props);
   }
   bool Alias(std::string_view anchor) {
-    if (!ok_ || !CheckAnchor(anchor)) return false;
+    if (!ok_) return false;
+    if (PointsIntoOutput(anchor)) [[unlikely]] {
+      return Alias(std::string(anchor));
+    }
+    if (!CheckAnchor(anchor)) return false;
     Frame* f;
     if (!Prepare(&f)) return false;
     alias_text_.assign("*");
@@ -693,6 +699,7 @@ class Emitter {
   // documents: setting up an emitter costs about as much as writing a short
   // document. Output not yet written to the sink is discarded.
   void Reset() {
+    if (in_sink_) return;  // see SinkWrite()
     result_ = EmitResult();
     ok_ = true;
     stack_.clear();
@@ -829,9 +836,35 @@ class Emitter {
     out_cap_ = cap;
   }
 
+  // Calls the sink. A sink must not call back into the emitter, whose buffer
+  // and state are in use: calls made from Write() fail (and Reset() does
+  // nothing) without changing anything.
+  bool SinkWrite(const char* data, size_t n) {
+    in_sink_ = true;
+    ok_ = false;
+    const bool written = sink_.Write(data, n);
+    ok_ = true;
+    in_sink_ = false;
+    return written;
+  }
+
+  // Whether `s` points into the string of a StringSink. Writing to the sink
+  // can move that string, so such arguments are copied first. (With other
+  // sinks, arguments must not point into the sink's output.)
+  bool PointsIntoOutput(std::string_view s) const {
+    if constexpr (std::is_same_v<Sink, StringSink>) {
+      const std::string& out = *sink_.string();
+      const auto p = reinterpret_cast<uintptr_t>(s.data());
+      const auto begin = reinterpret_cast<uintptr_t>(out.data());
+      return !s.empty() && p - begin <= out.capacity();
+    } else {
+      return false;
+    }
+  }
+
   // Writes the buffer to the sink. After an error, output is discarded.
   void FlushBuffer() {
-    if (out_len_ > 0 && ok_ && !sink_.Write(out_.get(), out_len_)) {
+    if (out_len_ > 0 && ok_ && !SinkWrite(out_.get(), out_len_)) {
       Error(EmitError::kSinkFailed, "sink write failed");
     }
     out_len_ = 0;
@@ -855,7 +888,7 @@ class Emitter {
     if (n == 0) return;
     if (n > kMaxBuffer / 2) {
       FlushBuffer();
-      if (ok_ && !sink_.Write(data, n)) {
+      if (ok_ && !SinkWrite(data, n)) {
         Error(EmitError::kSinkFailed, "sink write failed");
       }
       return;
@@ -866,18 +899,34 @@ class Emitter {
 
   void Newline(int indent) {
     const auto n = static_cast<size_t>(indent);
-    char* d = Room(n + 1);
-    d[0] = '\n';
-    if (n <= kMaxSpaces) {
-      Copy(d + 1, kSpaces, n);
+    if (n < kMaxBuffer) {
+      char* d = Room(n + 1);
+      d[0] = '\n';
+      if (n <= kMaxSpaces) {
+        Copy(d + 1, kSpaces, n);
+      } else {
+        memset(d + 1, ' ', n);
+      }
+      out_len_ += n + 1;
     } else {
-      memset(d + 1, ' ', n);
+      // Room() holds at most kMaxBuffer bytes, and deep nesting (with a
+      // raised max_depth) can indent by more.
+      Put('\n');
+      PutRepeated(' ', n);
     }
-    out_len_ += n + 1;
     column_ = indent;
     line_has_content_ = false;
     pending_space_ = false;
   }
+
+  // Adds to the column. Only small columns matter (block indentation), and a
+  // line in a flow collection can be longer than an int counts: the column
+  // stops at kMaxColumn instead of overflowing.
+  void Advance(size_t n) {
+    const size_t column = static_cast<size_t>(column_) + n;
+    column_ = column < kMaxColumn ? static_cast<int>(column) : kMaxColumn;
+  }
+  static constexpr int kMaxColumn = 1 << 30;
 
   // Moves to a fresh line at `indent`, unless the current line is empty.
   void LineFor(int indent) {
@@ -901,7 +950,7 @@ class Emitter {
       if (space) Put(' ');
       PutBytes(s.data(), n);
     }
-    column_ += static_cast<int>(n + space);
+    Advance(n + space);
     pending_space_ = false;
     line_has_content_ = true;
   }
@@ -918,7 +967,7 @@ class Emitter {
     d[0] = ' ';
     d[k - 1] = c;
     out_len_ += static_cast<size_t>(k);
-    column_ += k;
+    Advance(static_cast<size_t>(k));
     pending_space_ = false;
     line_has_content_ = true;
   }
@@ -1036,7 +1085,13 @@ class Emitter {
 
   bool BeginCollection(bool mapping, CollectionStyle style,
                        const Properties& props) {
-    if (!ok_ || !CheckProperties(props)) return false;
+    if (!ok_) return false;
+    if (PointsIntoOutput(props.anchor) || PointsIntoOutput(props.tag))
+        [[unlikely]] {
+      const std::string anchor(props.anchor), tag(props.tag);
+      return BeginCollection(mapping, style, {anchor, tag});
+    }
+    if (!CheckProperties(props)) return false;
     if (stack_.size() > options_.max_depth) {
       return Error(EmitError::kDepthExceeded, "maximum depth exceeded");
     }
@@ -1204,7 +1259,13 @@ class Emitter {
   enum class Format : uint8_t { kPlain, kFormatted, kLiteral, kError };
 
   bool Scalar(std::string_view value, Mode mode, const Properties& props) {
-    if (!ok_ || !CheckProperties(props)) return false;
+    if (!ok_) return false;
+    if (PointsIntoOutput(value) || PointsIntoOutput(props.anchor) ||
+        PointsIntoOutput(props.tag)) [[unlikely]] {
+      const std::string v(value), anchor(props.anchor), tag(props.tag);
+      return Scalar(v, mode, {anchor, tag});
+    }
+    if (!CheckProperties(props)) return false;
     // With a tag, the tag decides the type, not the style.
     if (mode == Mode::kString && !props.tag.empty()) mode = Mode::kTagged;
     Frame* f;
@@ -1230,7 +1291,7 @@ class Emitter {
       if (PlainAllowed(value, mode, a, slot)) {
         if (space) d[0] = ' ';
         out_len_ += n + space;
-        column_ += static_cast<int>(n + space);
+        Advance(n + space);
         pending_space_ = false;
         line_has_content_ = true;
         return NodeDone();
@@ -1520,6 +1581,7 @@ class Emitter {
   EmitOptions options_;
   EmitResult result_;
   bool ok_ = true;
+  bool in_sink_ = false;  // in a call to the sink (see SinkWrite())
   std::vector<Frame> stack_;
   std::unique_ptr<char[]> out_;  // output not yet written to the sink
   size_t out_len_ = 0;

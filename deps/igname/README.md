@@ -83,6 +83,10 @@ line breaks produce `Error::kInvalidCharacter`. CRLF and CR line breaks are
 normalized to LF. An input copy is made only when transcoding or normalizing
 line breaks.
 
+The input must not change while `Parse()` runs: it is validated once, before
+parsing, and the parser relies on that. A binding that parses memory other
+code can write to (such as a `SharedArrayBuffer`) should copy it first.
+
 ### Errors
 
 `Result` holds an `Error` code, a static message, and the 1-based line and
@@ -179,6 +183,8 @@ buffers the output and writes it in chunks of up to 64 KiB; a piece of text
 longer than 32 KiB (a long scalar or literal line) is passed through in a
 call of its own. `ascii_only()` reports whether the output so far is pure
 ASCII, which lets a binding create a one-byte string without scanning it.
+Calls made to the emitter from inside the sink's `Write()` fail (`Reset()`
+is ignored).
 
 A `std::string` that grows while it is written to is the most expensive
 part of emitting: in the benchmarks, emitting into a new, empty string each
@@ -463,8 +469,11 @@ igname's peak was 3.0x); rapidyaml holds the whole tree before it emits.
   does.
 * Implicit keys are limited to 1024 characters by the specification; igname
   looks for the `:` of an implicit key within 4096 bytes.
-* Characters that YAML excludes from streams but that are harmless to
-  process (C1 controls, DEL, U+FFFE and U+FFFF) are accepted.
+* DEL, the C1 controls other than NEL, U+FFFE and U+FFFF are allowed only
+  in quoted scalars, as the specification requires. Anywhere else (in
+  comments, plain scalars, anchors, tags or directives) they produce
+  `Error::kInvalidCharacter`.
+* Inputs of 2 GiB or more fail with `Error::kInputTooLarge`.
 * `%YAML 1.x` directives are accepted for any minor version; other major
   versions are rejected.
 
