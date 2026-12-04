@@ -16,6 +16,7 @@ export default {
 
   'target': [
     'json-all',
+    'html-all',
     'section-pages',
     'llms-txt',
   ],
