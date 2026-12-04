@@ -54,4 +54,9 @@ const vfsImport = (path) => pathToFileURL(path).href;
   assert.strictEqual(ns, nsAgain);
 
   v.unmount();
+
+  // Unmounting must also invalidate cached dynamic import() results.
+  await assert.rejects(import(vfsImport(`${mountPoint}/m.mjs`)), {
+    code: /^(ENOENT|ENOTDIR|ERR_MODULE_NOT_FOUND)$/,
+  });
 })().then(common.mustCall());
