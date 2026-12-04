@@ -390,7 +390,9 @@ There are constraints you need to know before using this system:
 * OpenSSL engines cannot be requested at runtime when the Permission
   Model is enabled, affecting the built-in crypto, https, and tls modules.
 * Run-Time Loadable Extensions cannot be loaded when the Permission Model is
-  enabled, affecting the sqlite module.
+  enabled, affecting the sqlite module. In [audit mode](#audit-mode) they can
+  be enabled and loaded, and `database.loadExtension()` publishes a message
+  when the extension path is not covered by `--allow-fs-read`.
 * SQLite [URI filenames][] are disabled when the Permission Model is enabled.
   The `node:sqlite` module rejects {URL} objects and paths starting with
   `file:`, and `ATTACH DATABASE` treats such names as plain file paths.

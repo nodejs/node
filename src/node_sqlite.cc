@@ -1760,7 +1760,8 @@ bool Database::Open() {
   }
 
   if (enable_load_extension_) {
-    if (env()->permission()->enabled()) [[unlikely]] {
+    if (env()->permission()->enabled() && !env()->permission()->warning_only())
+        [[unlikely]] {
       THROW_ERR_LOAD_SQLITE_EXTENSION(env(),
                                       "Cannot load SQLite extensions when the "
                                       "permission model is enabled.");
