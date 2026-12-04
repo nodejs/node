@@ -1,5 +1,6 @@
 import { mustCall } from '../common/index.mjs';
 import assert from 'assert';
+import path from 'node:path';
 
 import importer from '../fixtures/es-modules/pkgimports/importer.js';
 import { requireFixture } from '../fixtures/pkgexports.mjs';
@@ -121,6 +122,15 @@ const { requireImport, importImport } = importer;
     }));
   }
 });
+
+// Package imports can resolve to a builtin module. The CJS loader must load
+// the resolved node: URL as a builtin instead of converting it to a file path.
+requireImport('#builtin').then(mustCall(({ default: actual }) => {
+  assert.strictEqual(actual, path);
+}));
+importImport('#builtin').then(mustCall((actual) => {
+  assert.strictEqual(actual.default, path);
+}));
 
 // CJS resolver must still support #package packages in node_modules
 requireFixture('#cjs').then(mustCall((actual) => {
