@@ -44,6 +44,11 @@ const {
 const { channels } = require('../core/diagnostics.js')
 
 const kOpenStreams = Symbol('open streams')
+const kHeldReplayAttempts = Symbol('held replay attempts')
+
+// How many times a request held without a stream may be replayed after the
+// connection holding it goes away (see refuseHeldRequests).
+const MAX_HELD_REPLAY_ATTEMPTS = 1
 
 let extractBody
 
@@ -349,6 +354,44 @@ function completeRequest (client, request, resetPendingIdx = false) {
   }
 }
 
+// Count a connection that went away while holding the request against its
+// replay budget. A peer that refuses every connection must eventually surface
+// an error to the caller rather than being retried forever.
+function registerHeldRefusal (request) {
+  const attempts = (request[kHeldReplayAttempts] ?? 0) + 1
+  request[kHeldReplayAttempts] = attempts
+
+  return attempts <= MAX_HELD_REPLAY_ATTEMPTS
+}
+
+// Requests the session held back without opening a stream: a CONNECT or an
+// extended CONNECT (WebSocket) waits for the peer's SETTINGS. No stream means
+// no stream timeout ever applies to them. A connection that goes away in that
+// state refused all of them, so count it against their replay budget.
+// Otherwise a peer that keeps doing so turns one request into an unbounded
+// reconnect loop.
+function refuseHeldRequests (client, err) {
+  const queue = client[kQueue]
+  const failed = []
+  let j = client[kPendingIdx]
+
+  for (let i = client[kPendingIdx]; i < queue.length; i++) {
+    const request = queue[i]
+
+    if (request != null && !registerHeldRefusal(request)) {
+      failed.push(request)
+    } else {
+      queue[j++] = request
+    }
+  }
+
+  queue.length = j
+
+  for (let i = 0; i < failed.length; i++) {
+    util.errorRequest(client, failed[i], err)
+  }
+}
+
 function onHttp2SessionGoAway (errorCode) {
   // TODO(mcollina): Verify if GOAWAY implements the spec correctly:
   // https://datatracker.ietf.org/doc/html/rfc7540#section-6.8
@@ -424,9 +467,15 @@ function onHttp2SocketClose () {
     this[kHTTP2Session].destroy(err)
   }
 
+  const held = client[kRunning] === 0
+
   client[kPendingIdx] = client[kRunningIdx]
 
   assert(client[kRunning] === 0)
+
+  if (held) {
+    refuseHeldRequests(client, err)
+  }
 
   client.emit('disconnect', client[kUrl], [client], err)
 

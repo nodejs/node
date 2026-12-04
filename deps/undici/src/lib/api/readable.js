@@ -88,7 +88,7 @@ class BodyReadable extends Readable {
     }
 
     if (err) {
-      this[kAbort]()
+      this[kAbort](err)
     }
 
     // Workaround for Node "bug". If the stream is destroyed in same
