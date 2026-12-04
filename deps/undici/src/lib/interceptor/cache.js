@@ -11,13 +11,17 @@ const {
   assertCacheMethods,
   makeCacheKey,
   normalizeHeaders,
+  revalidationResponseAddsVary,
+  revalidationTargetMatchesCacheKey,
   parseCacheControlHeader,
   isInvalidOrWildcardVaryHeader,
   parseVaryHeader,
-  isEtagUsable
+  trimOWS,
+  revalidationEtagMatchesCachedValue
 } = require('../util/cache.js')
 const { AbortError } = require('../core/errors.js')
 const { parseHttpDate } = require('../util/date.js')
+const { kInterceptorKind } = require('../core/symbols.js')
 
 /**
  * @param {(string | RegExp)[] | undefined} origins
@@ -37,10 +41,6 @@ function assertCacheOrigins (origins, name) {
 }
 
 const nop = () => {}
-
-function trimOWS (value) {
-  return value.replace(/^[\t ]+|[\t ]+$/g, '')
-}
 
 function arrayIncludes (array, value) {
   for (let i = 0; i < array.length; i++) {
@@ -74,6 +74,44 @@ function hasPragmaNoCache (headers) {
   }
 
   return false
+}
+
+const defaultPorts = { 'http:': '80', 'https:': '443' }
+
+/**
+ * The cache key is built from the origin, but an explicit Host header is what
+ * the server sees as the target authority. Only requests without one, or with
+ * one naming the origin's own host, may use the cache.
+ * @param {Record<string, string | string[]>} headers normalized request headers
+ * @param {string | URL} origin
+ * @returns {boolean}
+ */
+function hostHeaderMatchesOrigin (headers, origin) {
+  if (!Object.hasOwn(headers, 'host')) {
+    return true
+  }
+
+  const host = headers.host
+  if (typeof host !== 'string') {
+    return false
+  }
+
+  let url
+  try {
+    url = new URL(origin)
+  } catch {
+    return false
+  }
+
+  const value = host.toLowerCase()
+  if (value === url.host) {
+    return true
+  }
+
+  // new URL() drops the default port, so `host:80` names the same authority.
+  return url.port === '' &&
+    defaultPorts[url.protocol] !== undefined &&
+    value === `${url.host}:${defaultPorts[url.protocol]}`
 }
 
 /**
@@ -147,25 +185,6 @@ function revalidationResponseUpdatesCacheControl (headers) {
   return headers['cache-control'] !== undefined
 }
 
-/**
- * @param {import('../../types/cache-interceptor.d.ts').default.GetResult} result
- * @param {Record<string, string | string[] | null> | undefined} varyDirectives
- * @returns {boolean}
- */
-function revalidationResponseAddsVary (result, varyDirectives) {
-  if (!varyDirectives) {
-    return false
-  }
-
-  for (const key in varyDirectives) {
-    if (result.vary == null || !Object.hasOwn(result.vary, key)) {
-      return true
-    }
-  }
-
-  return false
-}
-
 function deleteCachedValue (store, cacheKey) {
   try {
     store.delete(cacheKey)?.catch?.(nop)
@@ -200,47 +219,6 @@ function makeRevalidationHeaders (opts, result) {
   }
 
   return headers
-}
-
-function revalidationTargetMatchesCacheKey (cacheKey, context) {
-  const history = context?.history
-  if (!Array.isArray(history) || history.length === 0) {
-    return true
-  }
-
-  try {
-    const cachedUrl = new URL(cacheKey.path, cacheKey.origin)
-    const responseUrl = history[history.length - 1]
-    return responseUrl.origin === cachedUrl.origin &&
-      responseUrl.pathname === cachedUrl.pathname &&
-      responseUrl.search === cachedUrl.search
-  } catch {
-    return false
-  }
-}
-
-function revalidationEtagMatchesCachedValue (result, headers) {
-  if (!Object.hasOwn(headers, 'etag')) {
-    return true
-  }
-
-  const responseEtag = headers.etag
-  const cachedEtag = result.etag
-  if (
-    typeof responseEtag !== 'string' ||
-    typeof cachedEtag !== 'string' ||
-    !isEtagUsable(responseEtag) ||
-    !isEtagUsable(cachedEtag)
-  ) {
-    return false
-  }
-
-  if (!responseEtag.startsWith('W/')) {
-    return responseEtag === cachedEtag
-  }
-
-  const cachedOpaqueTag = cachedEtag.startsWith('W/') ? cachedEtag.slice(2) : cachedEtag
-  return responseEtag.slice(2) === cachedOpaqueTag
 }
 
 /**
@@ -514,21 +492,43 @@ function handleResult (
       queueMicrotask(() => {
         const headers = makeRevalidationHeaders(opts, result)
 
+        // Silent handler that just updates the cache
+        const updateCacheOnly = {
+          onRequestStart () {},
+          onRequestUpgrade () {},
+          onResponseStart () {},
+          onResponseData () {},
+          onResponseEnd () {},
+          onResponseError () {}
+        }
+
+        // If the background 304 does not identify the same representation as
+        // the cached body (a mismatched ETag, or a newly added Vary field), the
+        // cached body must not be freshened or replayed. Discard it and
+        // re-fetch unconditionally so the cache reflects the origin's current
+        // representation instead of binding the old body to a foreign
+        // validator.
+        const backgroundRefetch = () => {
+          // Do not destroy result.body here. In the stale-while-revalidate
+          // path it is the stream already being delivered to the caller by
+          // sendCachedValue, which owns its lifecycle; destroying it would
+          // truncate the in-flight stale response. (The synchronous refetch
+          // below can destroy its result.body because there it is never served.)
+          deleteCachedValue(globalOpts.store, cacheKey)
+          dispatch(opts, new CacheHandler(globalOpts, cacheKey, updateCacheOnly))
+        }
+
         // Background revalidation - update cache if we get new data
         dispatch(
           {
             ...opts,
             headers
           },
-          new CacheHandler(globalOpts, cacheKey, {
-            // Silent handler that just updates the cache
-            onRequestStart () {},
-            onRequestUpgrade () {},
-            onResponseStart () {},
-            onResponseData () {},
-            onResponseEnd () {},
-            onResponseError () {}
-          })
+          new CacheHandler(
+            { ...globalOpts, onInvalidRevalidation: backgroundRefetch },
+            cacheKey,
+            updateCacheOnly
+          )
         )
       })
 
@@ -564,7 +564,7 @@ function handleResult (
           if (success) {
             if (statusCode === 304) {
               if (
-                !revalidationTargetMatchesCacheKey(cacheKey, context) ||
+                !revalidationTargetMatchesCacheKey(cacheKey, context?.history) ||
                 !revalidationEtagMatchesCachedValue(result, headers) ||
                 revalidationResponseDisallowsCachedReuse(globalOpts.type, headers)
               ) {
@@ -642,7 +642,7 @@ module.exports = (opts = {}) => {
     }
   }
 
-  return dispatch => {
+  const interceptor = dispatch => {
     return (opts, handler) => {
       if (!opts.origin || arrayIncludes(safeMethodsToNotCache, opts.method)) {
         // Not a method we want to cache or we don't have the origin, skip
@@ -684,6 +684,16 @@ module.exports = (opts = {}) => {
           : undefined
 
       if (reqCacheControl?.['no-store']) {
+        return dispatch(opts, handler)
+      }
+
+      // A Host header naming another authority targets a different URI than
+      // the cache key describes: neither look up, store nor invalidate.
+      if (!hostHeaderMatchesOrigin(opts.headers, opts.origin)) {
+        if (reqCacheControl?.['only-if-cached'] && arrayIncludes(util.safeHTTPMethods, opts.method)) {
+          // Nothing is cached for this target, so answer like any other miss.
+          return handleUncachedResponse(dispatch, globalOpts, undefined, handler, opts, reqCacheControl)
+        }
         return dispatch(opts, handler)
       }
 
@@ -743,4 +753,6 @@ module.exports = (opts = {}) => {
       }
     }
   }
+  interceptor[kInterceptorKind] = 'cache'
+  return interceptor
 }

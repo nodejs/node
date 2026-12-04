@@ -13,8 +13,19 @@ const MAX_DELTA_SECONDS = 2147483647
 const RESTRICTIVE_DIRECTIVE_NAMES = ['no-store', 'private', 'no-cache']
 const kInvalidCacheControlDirectives = Symbol('invalid cache-control directives')
 
+// Optional whitespace (OWS) trimming per RFC 9110 §5.6.3. These run on
+// server-controlled header values, so they must stay linear: regexes such as
+// /[\t ]+$/ backtrack quadratically on a long internal whitespace run.
+function isOWS (code) {
+  return code === 0x20 || code === 0x09
+}
+
 function trimOWS (value) {
-  return value.replace(/^[\t ]+|[\t ]+$/g, '')
+  let start = 0
+  let end = value.length
+  while (start < end && isOWS(value.charCodeAt(start))) start++
+  while (end > start && isOWS(value.charCodeAt(end - 1))) end--
+  return start === 0 && end === value.length ? value : value.substring(start, end)
 }
 
 function arrayIncludes (array, value) {
@@ -28,11 +39,15 @@ function arrayIncludes (array, value) {
 }
 
 function trimOWSStart (value) {
-  return value.replace(/^[\t ]+/, '')
+  let start = 0
+  while (start < value.length && isOWS(value.charCodeAt(start))) start++
+  return start === 0 ? value : value.substring(start)
 }
 
 function trimOWSEnd (value) {
-  return value.replace(/[\t ]+$/, '')
+  let end = value.length
+  while (end > 0 && isOWS(value.charCodeAt(end - 1))) end--
+  return end === value.length ? value : value.substring(0, end)
 }
 
 function findUnescapedQuote (value, start) {
@@ -297,6 +312,59 @@ function assertCacheValue (value) {
   }
 }
 
+// Small body chunks are coalesced into bounded buffers before a cache store retains
+// them. A response body delivered as many tiny chunks (e.g. a single-byte HTTP/1.1
+// chunk per frame) would otherwise retain one `Buffer` object per chunk: the per-chunk
+// object overhead vastly exceeds the byte length counted against the store limits and
+// can exhaust the heap while those limits are still satisfied (GHSA-8GC2-Q8WW-GHWG).
+const COALESCE_THRESHOLD = 64 * 1024 // 64 KiB
+const COALESCE_MAX_CHUNKS = 1024
+
+/**
+ * Collects body chunks into `body`, coalescing small chunks so that the number of
+ * retained buffers is bounded by byte size, not chunk count. `flush()` must be
+ * called once the body is complete.
+ * @param {Buffer[]} body
+ * @returns {{ push: (chunk: Buffer) => void, flush: () => void }}
+ */
+function createBodyChunkCoalescer (body) {
+  let pendingChunks = []
+  let pendingSize = 0
+
+  const flush = () => {
+    if (pendingChunks.length === 1) {
+      body.push(pendingChunks[0])
+    } else if (pendingChunks.length > 1) {
+      body.push(Buffer.concat(pendingChunks, pendingSize))
+    }
+    pendingChunks = []
+    pendingSize = 0
+  }
+
+  const push = (chunk) => {
+    if (chunk.byteLength >= COALESCE_THRESHOLD) {
+      // Large chunks are forwarded as-is rather than copied.
+      flush()
+      body.push(chunk)
+    } else {
+      pendingChunks.push(chunk)
+      pendingSize += chunk.byteLength
+
+      // Flush once the accumulated bytes (or number of chunks) reaches a
+      // threshold. Bounding the chunk count keeps the transient pending set
+      // small even when every chunk is a single byte.
+      if (
+        pendingSize >= COALESCE_THRESHOLD ||
+        pendingChunks.length >= COALESCE_MAX_CHUNKS
+      ) {
+        flush()
+      }
+    }
+  }
+
+  return { push, flush }
+}
+
 /**
  * @see https://www.rfc-editor.org/rfc/rfc9111.html#name-cache-control
  * @see https://www.iana.org/assignments/http-cache-directives/http-cache-directives.xhtml
@@ -465,7 +533,11 @@ function parseCacheControlHeader (header) {
               output[key] = true
             } else if (output[key] !== true) {
               if (key in output) {
-                output[key] = output[key].concat(headers)
+                // Append in place: concat() would copy the accumulated list on
+                // every repeated directive, which is quadratic.
+                for (let j = 0; j < headers.length; j++) {
+                  output[key].push(headers[j])
+                }
               } else {
                 output[key] = headers
               }
@@ -478,7 +550,7 @@ function parseCacheControlHeader (header) {
               output[key] = true
             } else if (output[key] !== true) {
               if (key in output) {
-                output[key] = output[key].concat(fieldName)
+                output[key].push(fieldName)
               } else {
                 output[key] = [fieldName]
               }
@@ -596,6 +668,80 @@ function isInvalidOrWildcardVaryHeader (varyHeader) {
 }
 
 /**
+ * Whether a revalidation response varies on a field the stored response did
+ * not vary on.
+ *
+ * @param {{ vary?: Record<string, string | string[] | null> }} cachedValue
+ * @param {Record<string, string | string[] | null> | undefined} varyDirectives
+ *  The revalidation response's parsed Vary
+ * @returns {boolean}
+ */
+function revalidationResponseAddsVary (cachedValue, varyDirectives) {
+  if (!varyDirectives) {
+    return false
+  }
+
+  for (const key in varyDirectives) {
+    if (cachedValue.vary == null || !Object.hasOwn(cachedValue.vary, key)) {
+      return true
+    }
+  }
+
+  return false
+}
+
+/**
+ * Whether a revalidation response's Vary adds or removes a field compared to
+ * the stored response. A response without Vary leaves the stored one as is.
+ *
+ * @param {{ vary?: Record<string, string | string[] | null> }} cachedValue
+ * @param {Record<string, string | string[] | null> | undefined} varyDirectives
+ *  The revalidation response's parsed Vary
+ * @returns {boolean}
+ */
+function revalidationResponseChangesVary (cachedValue, varyDirectives) {
+  if (!varyDirectives) {
+    return false
+  }
+
+  if (revalidationResponseAddsVary(cachedValue, varyDirectives)) {
+    return true
+  }
+
+  for (const key in cachedValue.vary) {
+    if (!Object.hasOwn(varyDirectives, key)) {
+      return true
+    }
+  }
+
+  return false
+}
+
+/**
+ * Whether a revalidation response was produced by the cached URL itself, not by
+ * a redirect target.
+ *
+ * @param {import('../../types/cache-interceptor.d.ts').default.CacheKey} cacheKey
+ * @param {URL[] | undefined} history The URLs visited while following redirects
+ * @returns {boolean}
+ */
+function revalidationTargetMatchesCacheKey (cacheKey, history) {
+  if (!Array.isArray(history) || history.length === 0) {
+    return true
+  }
+
+  try {
+    const cachedUrl = new URL(cacheKey.path, cacheKey.origin)
+    const responseUrl = history[history.length - 1]
+    return responseUrl.origin === cachedUrl.origin &&
+      responseUrl.pathname === cachedUrl.pathname &&
+      responseUrl.search === cachedUrl.search
+  } catch {
+    return false
+  }
+}
+
+/**
  * Note: this deviates from the spec a little. Empty etags ("", W/"") are valid,
  *  however, including them in cached resposnes serves little to no purpose.
  *
@@ -627,6 +773,40 @@ function isEtagUsable (etag) {
 
   // Anything else
   return false
+}
+
+/**
+ * Whether a validating (304) response's ETag refers to the same selected
+ * representation as the cached value. A 304 may only freshen a stored response
+ * when it identifies the same representation (RFC 9111 §4.3.4); a mismatched
+ * validator must not be used to update freshness or metadata around an old body.
+ *
+ * @param {import('../../types/cache-interceptor.d.ts').default.CacheValue} cachedValue
+ * @param {Record<string, string | string[] | null> | undefined} headers
+ * @returns {boolean}
+ */
+function revalidationEtagMatchesCachedValue (cachedValue, headers) {
+  if (!Object.hasOwn(headers ?? {}, 'etag')) {
+    return true
+  }
+
+  const responseEtag = headers.etag
+  const cachedEtag = cachedValue.etag
+  if (
+    typeof responseEtag !== 'string' ||
+    typeof cachedEtag !== 'string' ||
+    !isEtagUsable(responseEtag) ||
+    !isEtagUsable(cachedEtag)
+  ) {
+    return false
+  }
+
+  if (!responseEtag.startsWith('W/')) {
+    return responseEtag === cachedEtag
+  }
+
+  const cachedOpaqueTag = cachedEtag.startsWith('W/') ? cachedEtag.slice(2) : cachedEtag
+  return responseEtag.slice(2) === cachedOpaqueTag
 }
 
 /**
@@ -697,13 +877,19 @@ module.exports = {
   normalizeHeaders,
   assertCacheKey,
   assertCacheValue,
+  createBodyChunkCoalescer,
   parseCacheControlHeader,
   hasInvalidCacheControlDirective,
   parseVaryHeader,
   hasVaryStar,
+  revalidationResponseAddsVary,
+  revalidationResponseChangesVary,
+  revalidationTargetMatchesCacheKey,
   isInvalidOrWildcardVaryHeader,
   isEtagUsable,
+  revalidationEtagMatchesCachedValue,
   assertCacheMethods,
   assertCacheStore,
-  makeDeduplicationKey
+  makeDeduplicationKey,
+  trimOWS
 }
