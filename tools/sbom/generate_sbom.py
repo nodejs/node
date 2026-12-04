@@ -395,9 +395,9 @@ def version_from_cargo_toml(path):
   return _search(path, r'^version\s*=\s*"([^"]+)"', re.MULTILINE)
 
 
-def version_from_texi(path):
-  """Read `@set VERSION 1.2.3` from a Texinfo version file."""
-  return _search(path, r'^@set\s+VERSION\s+(.+)$', re.MULTILINE)
+def version_from_autoconf(path, package):
+  """Read a package version from an Autoconf AC_INIT declaration."""
+  return _search(path, rf'AC_INIT\(\[{re.escape(package)}\],\s*\[([^]]+)\]')
 
 
 def version_from_readme_node(path, field):
@@ -625,8 +625,8 @@ DEP_CATALOG = [
     'purl_base': 'pkg:github/libffi/libffi',
     'use_flag': 'node_use_ffi',
     'shared_flag': 'node_shared_ffi',
-    'version_fn': lambda root: version_from_texi(
-      root / 'deps/libffi/doc/version.texi'),
+    'version_fn': lambda root: version_from_autoconf(
+      root / 'deps/libffi/configure.ac', 'libffi'),
   },
   {
     'name': 'igname',
