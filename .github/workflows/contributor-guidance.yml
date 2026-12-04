@@ -136,15 +136,8 @@ jobs:
             so an initial wait is normal.
           MULTIPLE_PRS_MESSAGE: |-
             > [!IMPORTANT]
-            > The recommendations in:
-            >
-            >   * [Guides and FAQs for first-time contributors](https://github.com/nodejs/node/blob/HEAD/doc/contributing/first-contributions.md)
-            >
-            > advise you should tackle only one issue at a time and that you should not open any new PRs until your first PR has been approved.
-            >
-            > Until the first PR has been approved and has landed in the `main` branch, GitHub classifies you as "first-time contributor". Each PR commit you push needs to be individually approved by team members to run in GitHub Actions CI. This causes delays for you as a contributor, and it adds to the work load for the team.
-            >
-            > Waiting until the first PR has landed ensures that you as a contributor have experienced the complete process from PR submission to successful landing. After this has been completed, any new PRs or new commits to an existing PR are treated to rules for regular Contributors. GitHub Actions CI workflows are then run automatically without intervention by a team member.
+            > Please wait until your first pull request has landed in `main` before opening another.
+            > See the [pull request guidelines](https://github.com/nodejs/node/blob/HEAD/CONTRIBUTING.md#pull-requests).
           CAUTION_MESSAGE: >-
             > [!CAUTION]
 
