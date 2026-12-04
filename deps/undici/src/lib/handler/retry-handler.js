@@ -2,7 +2,7 @@
 const assert = require('node:assert')
 
 const { kRetryHandlerDefaultRetry } = require('../core/symbols')
-const { RequestRetryError } = require('../core/errors')
+const { RequestRetryError, RequestAbortedError } = require('../core/errors')
 const WrapHandler = require('./wrap-handler')
 const {
   isDisturbed,
@@ -226,6 +226,17 @@ class RetryHandler {
   }
 
   static [kRetryHandlerDefaultRetry] (err, { state, opts }, cb) {
+    // A malformed (undefined/null/non-object) error must not crash the process
+    // (an unhandled 'error' event on the Client), nor trigger an endless retry
+    // (a falsy error is treated by shouldRetry as "retry"). Normalize it to a
+    // terminal error so it is surfaced downstream instead of throwing while
+    // destructuring below.
+    if (typeof err !== 'object' || err === null) {
+      // `||` (not `??`) so any falsy value (undefined, null, false, 0, '') is
+      // replaced by a terminal error rather than retrying forever.
+      cb(err || new RequestAbortedError())
+      return
+    }
     const { statusCode, code, headers } = err
     const { method, retryOptions } = opts
     const {

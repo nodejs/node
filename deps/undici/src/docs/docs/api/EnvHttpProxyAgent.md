@@ -24,6 +24,15 @@ Extends: [`AgentOptions`](/docs/docs/api/Agent.md#parameter-agentoptions)
 * **httpsProxy** `string` (optional) - When set, it will override the `HTTPS_PROXY` environment variable.
 * **noProxy** `string` (optional) - When set, it will override the `NO_PROXY` environment variable.
 
+The TLS options for the connection to the target server, given as `requestTls`
+or as a `connect` object, apply on every route: direct (no proxy configured),
+hosts matching `noProxy`, and proxied through an HTTP, HTTPS, or SOCKS5 proxy.
+When both are set they are merged key by key, and keys set in `connect` take
+precedence over `requestTls` on every route. `proxyTls` applies only to the connection to the
+proxy server, and the target TLS options are never applied to it. When `connect`
+is a function it is used as-is on direct routes, where `requestTls` is then not
+applied, and it is not used on proxied routes.
+
 Examples:
 
 ```js

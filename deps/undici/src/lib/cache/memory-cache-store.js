@@ -2,7 +2,7 @@
 
 const { Writable } = require('node:stream')
 const { EventEmitter } = require('node:events')
-const { assertCacheKey, assertCacheValue } = require('../util/cache.js')
+const { assertCacheKey, assertCacheValue, createBodyChunkCoalescer } = require('../util/cache.js')
 
 /**
  * @typedef {import('../../types/cache-interceptor.d.ts').default.CacheKey} CacheKey
@@ -129,6 +129,7 @@ class MemoryCacheStore extends EventEmitter {
 
     const store = this
     const entry = { ...key, ...val, body: [], size: 0 }
+    const coalescer = createBodyChunkCoalescer(entry.body)
 
     return new Writable({
       write (chunk, encoding, callback) {
@@ -141,12 +142,14 @@ class MemoryCacheStore extends EventEmitter {
         if (entry.size >= store.#maxEntrySize) {
           this.destroy()
         } else {
-          entry.body.push(chunk)
+          coalescer.push(chunk)
         }
 
         callback(null)
       },
       final (callback) {
+        coalescer.flush()
+
         let entries = store.#entries.get(topLevelKey)
         if (!entries) {
           entries = []
