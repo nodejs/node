@@ -27,7 +27,6 @@ const serverRead = Promise.withResolvers();
 const endpoint = await listen((session) => {
   session.onstream = async (stream) => {
     await serverRead.promise;
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   };
 }, { alpn: 'x', sni: { '*': tls }, transportParams: { initialMaxData: WINDOW } });

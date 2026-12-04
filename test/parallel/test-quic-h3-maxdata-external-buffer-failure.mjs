@@ -30,7 +30,6 @@ const serverMayRead = new Promise((resolve) => { letServerRead = resolve; });
 const endpoint = await listen((session) => {
   session.onstream = async (stream) => {
     await serverMayRead;
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream) { /* reading extends the window */ }
   };
 }, {
