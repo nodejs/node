@@ -72,3 +72,61 @@ const { Duplex, duplexPair } = require('stream');
     assert.strictEqual(characters, '12\n');
   }));
 }
+
+// Test objectMode with zero-length objects and undefined
+{
+  const [ serverSide, clientSide ] = duplexPair({ objectMode: true });
+  const expected = [{ length: 0 }, [], '', 0, false, undefined, 'ok'];
+  const received = [];
+
+  clientSide.on('data', (chunk) => {
+    received.push(chunk);
+  });
+  clientSide.on('end', common.mustCall(() => {
+    assert.deepStrictEqual(received, expected);
+  }));
+
+  for (const chunk of expected) {
+    serverSide.write(chunk);
+  }
+  serverSide.end();
+}
+
+// Test writableObjectMode with a byte-mode peer
+{
+  const [ serverSide, clientSide ] = duplexPair({
+    writableObjectMode: true,
+    readableHighWaterMark: 0,
+  });
+  serverSide.write('', common.mustSucceed(() => {
+    serverSide.write([], common.mustSucceed(() => {
+      serverSide.write(undefined, common.mustSucceed(() => {
+        serverSide.end('ok');
+
+        let characters = '';
+        clientSide.on('data', (chunk) => {
+          characters += chunk;
+        });
+        clientSide.on('end', common.mustCall(() => {
+          assert.strictEqual(characters, 'ok');
+        }));
+      }));
+    }));
+  }));
+}
+
+// Test readableObjectMode with a byte-mode writer
+{
+  const [ serverSide, clientSide ] = duplexPair({ readableObjectMode: true });
+  const received = [];
+
+  clientSide.on('data', (chunk) => {
+    received.push(chunk);
+  });
+  clientSide.on('end', common.mustCall(() => {
+    assert.deepStrictEqual(received, [Buffer.alloc(0), Buffer.from('ok')]);
+  }));
+
+  serverSide.write('');
+  serverSide.end('ok');
+}
