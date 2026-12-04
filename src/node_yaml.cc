@@ -6,7 +6,6 @@
 
 #include "igname/igname.hpp"
 
-#include <cstdio>
 #include <memory>
 #include <optional>
 #include <string>
@@ -42,29 +41,6 @@ constexpr uint32_t kMaxDepth = 1000;
 constexpr int kMaxKeyLength = 1024;
 // Mappings with more keys than this use a hash table to find duplicates.
 constexpr size_t kLinearKeySearch = 16;
-
-// Returns the first character of `text` that is outside of the printable
-// characters of YAML 1.2 (DEL, the C1 control characters other than NEL,
-// U+FFFE and U+FFFF), or 0. The parser already rejects the C0 control
-// characters.
-uint32_t FindNonPrintable(std::string_view text) {
-  const size_t length = text.size();
-  for (size_t i = 0; i < length; i++) {
-    const uint8_t c = static_cast<uint8_t>(text[i]);
-    if (c < 0x7F) continue;
-    if (c == 0x7F) return c;
-    if (c == 0xC2 && i + 1 < length) {
-      const uint8_t next = static_cast<uint8_t>(text[i + 1]);
-      if (next >= 0x80 && next <= 0x9F && next != 0x85) return next;
-    } else if (c == 0xEF && i + 2 < length &&
-               static_cast<uint8_t>(text[i + 1]) == 0xBF) {
-      const uint8_t last = static_cast<uint8_t>(text[i + 2]);
-      if (last == 0xBE) return 0xFFFE;
-      if (last == 0xBF) return 0xFFFF;
-    }
-  }
-  return 0;
-}
 
 constexpr std::string_view kScalarTags[] = {
     "str", "int", "float", "bool", "null"};
@@ -153,20 +129,6 @@ class ValueBuilder : public igname::BaseHandler {
                 igname::ScalarStyle style,
                 const igname::NodeInfo& info) {
     if (extra_document_) return FailExtraDocument(info.mark);
-    // Quoted scalars may hold any character other than the C0 control
-    // characters. Plain and block scalars are limited to printable ones.
-    if (style != igname::ScalarStyle::kSingleQuoted &&
-        style != igname::ScalarStyle::kDoubleQuoted) {
-      const uint32_t c = FindNonPrintable(text);
-      if (c != 0) {
-        char hex[16];
-        snprintf(hex, sizeof(hex), "%x", c);
-        return Fail(
-            info.mark,
-            std::string("Character U+") + hex + " is not allowed in YAML");
-      }
-    }
-
     igname::ScalarValue scalar;
     switch (igname::ResolveScalar(text, style, info.tag, &scalar)) {
       case igname::ResolveStatus::kOk:

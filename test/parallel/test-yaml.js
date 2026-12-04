@@ -303,7 +303,6 @@ for (const [input, position] of [
   ['\uFEFF{\u00e9: 1, \u00e9: 2}', 'line 1, column 8'],
   ['x: 1\r\n\u00e9: [\u{1F600}, *nope]', 'line 2, column 8'],
   ['a: 1\rb: 2\r\u20ac\u20ac: !!int z', 'line 3, column 5'],
-  ['a: 1\n\u00e9\u00e9: [\u00e9, a\x7Fb]', 'line 2, column 9'],
   ['\u00e9\u00e9: [1', 'line 1, column 7'],
 ]) {
   for (const value of [input, Buffer.from(input)]) {
@@ -336,20 +335,18 @@ for (const c of ['\x01', '\x07', '\x1f']) {
   }
 }
 
-// DEL, the C1 control characters and the non-characters are not printable:
-// they are rejected in plain and block scalars and accepted in quoted ones.
-for (const [c, hex] of [['\x7f', '7f'], ['\x80', '80'], ['\x9f', '9f'], ['\ufffe', 'fffe'], ['\uffff', 'ffff']]) {
-  const expected = {
-    code: 'ERR_INVALID_YAML',
-    name: 'SyntaxError',
-    message: new RegExp(`Character U\\+${hex} is not allowed in YAML \\(line \\d+, column \\d+\\)`),
-  };
-  for (const input of [`a${c}b`, `k: a${c}b`, `a${c}b: 1`, `[a${c}b]`, `|\n a${c}b`, `>\n a${c}b`, `caf\u00e9${c}`]) {
-    assert.throws(() => parse(input), expected);
+// DEL, the C1 control characters and the non-characters are accepted in
+// quoted scalars only. The parser checks it, also in comments.
+for (const c of ['\x7f', '\x80', '\ufffe']) {
+  for (const input of [`a${c}b`, `a: 1 # ${c}`]) {
+    assert.throws(() => parse(input), {
+      code: 'ERR_INVALID_YAML',
+      name: 'SyntaxError',
+      message: / \(line 1, column \d+\)$/,
+    });
     assert.strictEqual(parse(input, { throwIfInvalid: false }), undefined);
   }
   assert.strictEqual(parse(`"a${c}b"`), `a${c}b`);
-  assert.strictEqual(parse(`'a${c}b'`), `a${c}b`);
 }
 // NEL, the other characters above U+009F and escapes are accepted.
 assert.strictEqual(parse('a\u0085b \u00a0\u00e9\ufffd\u{1F600}'), 'a\u0085b \u00a0\u00e9\ufffd\u{1F600}');

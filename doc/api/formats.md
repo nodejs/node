@@ -98,8 +98,8 @@ Invalid YAML throws an [`ERR_INVALID_YAML`][] `SyntaxError` with the line and
 column, counted in characters. The parser rejects nesting deeper than 1000
 levels, lone surrogates in a string input, binary input that is not valid
 UTF-8, and C0 control characters other than tab and line breaks.
-Plain and block scalars must also be printable: DEL, the C1 control characters
-other than NEL, U+FFFE and U+FFFF throw there. Quoted scalars accept them.
+DEL, the C1 control characters other than NEL, U+FFFE and U+FFFF are accepted
+only in quoted scalars.
 
 With `throwIfInvalid: false` the parser returns `undefined` instead of
 building an error. A document never has the value `undefined`, so the result
