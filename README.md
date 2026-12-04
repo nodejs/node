@@ -914,6 +914,8 @@ releases on a rotation basis as outlined in the
 * [NodeSource](https://nodesource.com/)
   * [RafaelGSS](https://github.com/RafaelGSS) - OpenJS Slack handle: `RafaelGSS`
     **Rafael Gonzaga** <<rafael.nunu@hotmail.com>> (he/him)
+  * [UlisesGascon](https://github.com/UlisesGascon) - OpenJS Slack handle: `UlisesGascon`
+    **Ulises Gascón** <<ulisesgascongonzalez@gmail.com>> (he/him)
 * [Platformatic](https://platformatic.dev/)
   * [mcollina](https://github.com/mcollina) - OpenJS Slack handle: `mcollina`
     **Matteo Collina** <<matteo.collina@gmail.com>> (he/him)
