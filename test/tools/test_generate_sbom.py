@@ -462,10 +462,30 @@ class TestConfiguredProduct(unittest.TestCase):
 
 class TestBinaryPath(unittest.TestCase):
 
-  def test_resolves_first_token_of_wrapper(self):
-    with mock.patch('shutil.which', return_value='/usr/bin/ccache') as which:
-      self.assertEqual(sbom._binary_path('ccache gcc'), '/usr/bin/ccache')
-    which.assert_called_once_with('ccache')
+  def test_resolves_compiler_after_ccache_command(self):
+    def fake_which(binary, path=None):
+      if binary == 'ccache':
+        return '/usr/bin/ccache'
+      self.assertEqual(binary, 'clang')
+      return '/usr/bin/clang'
+    with mock.patch('shutil.which', side_effect=fake_which):
+      self.assertEqual(sbom._binary_path('ccache clang'), '/usr/bin/clang')
+
+  def test_resolves_compiler_after_ccache_symlink(self):
+    def fake_which(binary, path=None):
+      if path is None:
+        self.assertEqual(binary, '/usr/lib64/ccache/clang')
+        return '/usr/lib64/ccache/clang'
+      self.assertEqual(binary, 'clang')
+      self.assertNotIn('/usr/lib64/ccache', path.split(os.pathsep))
+      return '/usr/bin/clang'
+    with mock.patch.dict(os.environ, {'PATH': '/usr/lib64/ccache:/usr/bin'},
+                         clear=True), \
+         mock.patch('shutil.which', side_effect=fake_which), \
+         mock.patch('os.path.realpath', side_effect=lambda p:
+                    '/usr/bin/ccache' if p == '/usr/lib64/ccache/clang' else p):
+      self.assertEqual(sbom._binary_path('/usr/lib64/ccache/clang'),
+                       '/usr/bin/clang')
 
   def test_unbalanced_quotes_or_empty_is_none(self):
     self.assertIsNone(sbom._binary_path('gcc "unterminated'))

@@ -226,12 +226,37 @@ def get_compiler_package_version(binary_path):
 
 
 def _binary_path(command):
-  """Return the path of the executable in `command`, or None."""
+  """Return the compiler executable path in `command`, or None.
+
+  Looks through ccache, whether it prefixes the compiler (``ccache clang``) or
+  is a compiler-named symlink (``/usr/lib64/ccache/clang``), so the package
+  that owns the compiler is reported rather than the one that owns ccache.
+  Other launchers, such as sccache and distcc, are not recognised.
+  """
   try:
-    binary = shlex.split(command)[0] if command else None
-  except (ValueError, IndexError):
+    args = shlex.split(command)
+  except ValueError:
     return None
-  return shutil.which(binary) if binary else None
+  if not args:
+    return None
+
+  name = args[0]
+  if os.path.basename(name) == 'ccache':
+    # The compiler is the first argument that is not an option.
+    name = next((arg for arg in args[1:] if not arg.startswith('-')), name)
+
+  binary_path = shutil.which(name)
+  if (not binary_path or os.path.basename(name) == 'ccache' or
+      os.path.basename(os.path.realpath(binary_path)) != 'ccache'):
+    return binary_path
+
+  # `name` is a compiler-named ccache symlink: find the real compiler on a PATH
+  # without the directory that holds the symlink.
+  wrapper_dir = os.path.realpath(os.path.dirname(binary_path))
+  search_path = os.pathsep.join(
+      entry for entry in os.environ.get('PATH', '').split(os.pathsep)
+      if os.path.realpath(entry or os.curdir) != wrapper_dir)
+  return shutil.which(os.path.basename(name), path=search_path)
 
 
 def _configured_version(config_vars, key):
