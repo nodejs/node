@@ -1494,6 +1494,11 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
 
   AddOption("--napi-modules", "", NoOp{}, kAllowedInEnvvar);
 
+  AddOption("--tls-groups",
+            "set the default TLS key exchange group list (default: auto)",
+            &EnvironmentOptions::tls_groups,
+            kAllowedInEnvvar);
+
   AddOption("--tls-keylog",
             "log TLS decryption keys to named file for traffic analysis",
             &EnvironmentOptions::tls_keylog,
