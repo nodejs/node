@@ -5135,6 +5135,19 @@ Is `true` after [`response.end()`][] has been called. This property
 does not indicate whether the data has been flushed, for this use
 [`writable.writableFinished`][] instead.
 
+#### `response.writableNeedDrain`
+
+<!-- YAML
+added:
+  - v26.1.0
+  - v24.16.0
+-->
+
+* Type: {boolean}
+
+The [`writable.writableNeedDrain`][] value of the [`Http2Stream`][] backing the
+response.
+
 #### `response.write(chunk[, encoding][, callback])`
 
 <!-- YAML
@@ -5503,4 +5516,5 @@ you need to implement any fall-back behavior yourself.
 [`tls.connect()`]: tls.md#tlsconnectoptions-callback
 [`tls.createServer()`]: tls.md#tlscreateserveroptions-secureconnectionlistener
 [`writable.writableFinished`]: stream.md#writablewritablefinished
+[`writable.writableNeedDrain`]: stream.md#writablewritableneeddrain
 [error code]: #error-codes-for-rst_stream-and-goaway
