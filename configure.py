@@ -2379,6 +2379,11 @@ def configure_v8(o, configs):
   o['variables']['v8_enable_hugepage'] = 1 if options.v8_enable_hugepage else 0
   if options.v8_enable_short_builtin_calls or o['variables']['target_arch'] == 'x64':
     o['variables']['v8_enable_short_builtin_calls'] = 1
+  # Sparkplug+ patches pc-relative builtin calls in baseline code, so V8 only
+  # uses it when short builtin calls are enabled.
+  o['variables']['v8_enable_sparkplug_plus'] = B(
+      o['variables']['target_arch'] in ('x64', 'arm64', 'loong64') and
+      o['variables'].get('v8_enable_short_builtin_calls') == 1)
   if options.v8_enable_snapshot_compression:
     o['variables']['v8_enable_snapshot_compression'] = 1
   if all(opt in sys.argv for opt in ['--v8-enable-object-print', '--v8-disable-object-print']):
