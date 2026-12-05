@@ -18,7 +18,6 @@ const workerFixtureURL = fixtures.fileURL('entrypoint', 'worker.cjs').href;
 
 const cjsPreload = fixtures.path('entrypoint', 'check-commonjs.cjs');
 const esmPreload = fixtures.fileURL('entrypoint', 'check-module.mjs').href;
-const loader = fixtures.fileURL('entrypoint', 'loader.mjs').href;
 
 const printEntrypoint = 'console.log(process.entrypoint)';
 
@@ -68,28 +67,13 @@ const testCases = [
     expected: cjsFixtureURL,
   },
   {
-    name: 'stays correct when using --loader',
-    args: ['--loader', loader, cjsFixture],
-    expected: cjsFixtureURL,
-  },
-  {
-    name: 'stays correct when combining preloads and loaders',
-    args: [
-      '--require', cjsPreload,
-      '--import', esmPreload,
-      '--loader', loader,
-      mjsFixture,
-    ],
+    name: 'stays correct when combining --require and --import',
+    args: ['--require', cjsPreload, '--import', esmPreload, mjsFixture],
     expected: mjsFixtureURL,
   },
   {
-    name: 'is inherited by worker threads and their preloads and loaders',
-    args: [
-      '--require', cjsPreload,
-      '--import', esmPreload,
-      '--loader', loader,
-      workerFixture,
-    ],
+    name: 'is inherited by worker threads and their preloads',
+    args: ['--require', cjsPreload, '--import', esmPreload, workerFixture],
     expected: workerFixtureURL,
   },
   {
