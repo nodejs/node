@@ -8,6 +8,7 @@
 .\"======================================================================
 .Dd $Mdocdate$
 .Dt NODE 1
+.Os
 .
 .Sh NAME
 .Nm node
@@ -1349,7 +1350,6 @@ developers may leverage to detect deprecated API usage.
 .It Fl -permission
 Enable the Permission Model for current process. When enabled, the
 following permissions are restricted:
-
 .Bl -bullet
 .It
 File System - manageable through
@@ -1988,9 +1988,11 @@ Chromium's policy for locally trusted certificates, but with some differences:
 On macOS, the following settings are respected:
 .Bl -bullet
 .It
-Default and System Keychains.Bl -bullet
+Default and System Keychains
+.Bl -bullet
 .It
-Trust:.Bl -bullet
+Trust:
+.Bl -bullet
 .It
 Any certificate where the “When using this certificate” flag is set to “Always Trust” or
 .It
@@ -2003,9 +2005,11 @@ The certificate must also be valid, with "X.509 Basic Policy" set to  “Always 
 On Windows, the following settings are respected:
 .Bl -bullet
 .It
-Local Machine (accessed via \fBcertlm.msc\fR).Bl -bullet
+Local Machine (accessed via \fBcertlm.msc\fR)
+.Bl -bullet
 .It
-Trust:.Bl -bullet
+Trust:
+.Bl -bullet
 .It
 Trusted Root Certification Authorities
 .It
@@ -2021,9 +2025,11 @@ Enterprise Trust -> Group Policy -> Trusted People
 .El
 .El
 .It
-Current User (accessed via \fBcertmgr.msc\fR).Bl -bullet
+Current User (accessed via \fBcertmgr.msc\fR)
+.Bl -bullet
 .It
-Trust:.Bl -bullet
+Trust:
+.Bl -bullet
 .It
 Trusted Root Certification Authorities
 .It
@@ -2157,7 +2163,6 @@ node --watch --watch-preserve-output test.js
 .It Fl -zero-fill-buffers
 Automatically zero-fills all newly allocated \fBBuffer\fR instances.
 .
-
 .El
 .
 .Sh ENVIRONMENT
@@ -2200,7 +2205,6 @@ its directory: nothing is written to it and it is not created if missing.
 When set, colors will not be used in the REPL.
 .
 .It Ev NODE_DISABLE_COMPILE_CACHE Ar 1
-
 Disable the module compile cache for the Node.js instance. See the documentation of
 module compile cache for details.
 .
@@ -2702,7 +2706,6 @@ This makes TLS, and HTTPS by extension, insecure. The use of this environment
 variable is strongly discouraged.
 .
 .It Ev NODE_USE_ENV_PROXY Ar 1
-
 When enabled, Node.js parses the \fBHTTP_PROXY\fR, \fBHTTPS_PROXY\fR and \fBNO_PROXY\fR
 environment variables during startup, and routes requests through the
 specified proxy.
@@ -2799,8 +2802,19 @@ the process using \fBprocess.env.UV_THREADPOOL_SIZE=size\fR is not guaranteed to
 as the threadpool would have been created as part of the runtime initialisation
 much before user code is run. For more information, see the libuv threadpool documentation.
 .
-
 .El
+.
+.Sh SEE ALSO
+Website:
+.Sy https://nodejs.org/
+.
+.Pp
+Documentation:
+.Sy https://nodejs.org/api/
+.
+.Pp
+GitHub repository and issue tracker:
+.Sy https://github.com/nodejs/node
 .
 .Sh BUGS
 Bugs are tracked in GitHub Issues:
@@ -2815,15 +2829,3 @@ Node.js also includes external libraries that are available under a variety of l
 See
 .Sy https://github.com/nodejs/node/blob/HEAD/LICENSE
 for the full license text.
-.
-.Sh SEE ALSO
-Website:
-.Sy https://nodejs.org/
-.
-.Pp
-Documentation:
-.Sy https://nodejs.org/api/
-.
-.Pp
-GitHub repository and issue tracker:
-.Sy https://github.com/nodejs/node
