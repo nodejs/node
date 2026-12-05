@@ -1093,6 +1093,19 @@ class Environment final : public MemoryRetainer {
   }
   inline ReqWrapQueue* req_wrap_queue() { return &req_wrap_queue_; }
 
+  size_t active_fs_job_count(bool is_promise) const {
+    return is_promise ? active_fs_promise_jobs_ : active_fs_callback_jobs_;
+  }
+  void TrackFsJob(bool is_promise) {
+    ++(is_promise ? active_fs_promise_jobs_ : active_fs_callback_jobs_);
+  }
+  void UntrackFsJob(bool is_promise) {
+    size_t& count =
+        is_promise ? active_fs_promise_jobs_ : active_fs_callback_jobs_;
+    CHECK_GT(count, 0);
+    --count;
+  }
+
   // https://w3c.github.io/hr-time/#dfn-time-origin
   inline uint64_t time_origin() {
     return time_origin_;
@@ -1458,6 +1471,9 @@ class Environment final : public MemoryRetainer {
   ReqWrapQueue req_wrap_queue_;
   int handle_cleanup_waiting_ = 0;
   int request_waiting_ = 0;
+  // Whole-file thread pool jobs aren't in req_wrap_queue_.
+  size_t active_fs_callback_jobs_ = 0;
+  size_t active_fs_promise_jobs_ = 0;
 
   EnabledDebugList enabled_debug_list_;
 

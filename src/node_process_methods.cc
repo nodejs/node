@@ -338,6 +338,15 @@ static void GetActiveResourcesInfo(const FunctionCallbackInfo<Value>& args) {
         OneByteString(env->isolate(), w->MemoryInfoName()));
   }
 
+  if (size_t count = env->active_fs_job_count(false)) {
+    Local<Value> name = FIXED_ONE_BYTE_STRING(env->isolate(), "FSReqCallback");
+    for (size_t i = 0; i < count; ++i) resources_info.push_back(name);
+  }
+  if (size_t count = env->active_fs_job_count(true)) {
+    Local<Value> name = FIXED_ONE_BYTE_STRING(env->isolate(), "FSReqPromise");
+    for (size_t i = 0; i < count; ++i) resources_info.push_back(name);
+  }
+
   // Active handles
   for (HandleWrap* w : *env->handle_wrap_queue()) {
     if (w->persistent().IsEmpty() || !HandleWrap::HasRef(w)) continue;
