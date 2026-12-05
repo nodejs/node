@@ -34,7 +34,7 @@ const alpn = ['quic-test'];
   // First server: enableEarlyData: true (default) to generate a valid ticket.
   const serverEndpoint1 = await listen((serverSession) => {
     serverSession.onstream = async (stream) => {
-      for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+      for await (const _ of stream) { /* drain */ }
       stream.writer.endSync();
       await stream.closed;
       serverSession.close();
@@ -83,7 +83,7 @@ const alpn = ['quic-test'];
 
   // The deferred handshake needs a send to trigger. Use sendDatagram
   // since it's simpler than a stream for this test.
-  await cs2.sendDatagram(new Uint8Array([1]));
+  cs2.sendDatagram(new Uint8Array([1]));
 
   const info2 = await cs2.opened;
   assert.strictEqual(info2.earlyDataAttempted, true);
@@ -122,7 +122,7 @@ const alpn = ['quic-test'];
     sessionTicket: ticket,
   });
 
-  await client2.createUnidirectionalStream({
+  client2.createUnidirectionalStream({
     body: 'hello from 0-RTT',
   });
 

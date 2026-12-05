@@ -210,13 +210,13 @@ class EnvironmentOptions : public Options {
   DEFINE_BOOL_FIELD(print_required_tla) = false;
   DEFINE_BOOL_FIELD(require_module) = true;
   DEFINE_BOOL_FIELD(enable_source_maps) = false;
+  DEFINE_BOOL_FIELD(hide_internal_stack_frames) = false;
   DEFINE_BOOL_FIELD(experimental_addon_modules) = true;
   DEFINE_BOOL_FIELD(experimental_bench) = EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(experimental_eventsource) = EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(experimental_ffi) = HAVE_FFI;
   DEFINE_BOOL_FIELD(experimental_web_worker) = true;
   DEFINE_BOOL_FIELD(experimental_websocket) = true;
-  DEFINE_BOOL_FIELD(experimental_sqlite) = HAVE_SQLITE;
   DEFINE_BOOL_FIELD(experimental_stream_iter) = EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(experimental_vfs) = true;
   DEFINE_BOOL_FIELD(vfs_load) = false;
@@ -226,7 +226,7 @@ class EnvironmentOptions : public Options {
   DEFINE_BOOL_FIELD(experimental_quic) = EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(experimental_global_navigator) = true;
   DEFINE_BOOL_FIELD(experimental_global_web_crypto) = true;
-  DEFINE_BOOL_FIELD(experimental_import_text) = EXPERIMENTALS_DEFAULT_VALUE;
+  DEFINE_BOOL_FIELD(experimental_import_text) = true;
   DEFINE_BOOL_FIELD(experimental_import_meta_resolve) =
       EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(entry_is_url) = false;
@@ -356,7 +356,6 @@ class PerIsolateOptions : public Options {
   DEFINE_BOOL_FIELD(track_heap_objects) = false;
   DEFINE_BOOL_FIELD(report_uncaught_exception) = false;
   DEFINE_BOOL_FIELD(report_on_signal) = false;
-  DEFINE_BOOL_FIELD(experimental_shadow_realm) = false;
   DEFINE_BOOL_FIELD(build_snapshot) = false;
 
   inline EnvironmentOptions* get_per_env_options();
@@ -456,6 +455,7 @@ class PerProcessOptions : public Options {
   DEFINE_BOOL_FIELD(disable_wasm_trap_handler) = false;
   DEFINE_BOOL_FIELD(report_on_fatalerror) = false;
   DEFINE_BOOL_FIELD(report_on_process_timeout) = false;
+  DEFINE_BOOL_FIELD(process_timeout_worker_stacks) = false;
   DEFINE_BOOL_FIELD(report_compact) = false;
   DEFINE_BOOL_FIELD(trace_sigint) = false;
   // Tracks whether `--run` was passed, since an empty `run` is ambiguous

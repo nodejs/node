@@ -63,13 +63,13 @@ await clientSession.opened;
 // Open a stream FIRST to establish bidirectional traffic.
 // This ensures ACKs flow back from the server, keeping the
 // congestion window open for subsequent datagram sends.
-const stream = await clientSession.createBidirectionalStream({
+const stream = clientSession.createBidirectionalStream({
   body: new TextEncoder().encode('hello'),
 });
 
 // Send multiple datagrams alongside the active stream.
 for (let i = 0; i < numDatagrams; i++) {
-  await clientSession.sendDatagram(new Uint8Array([i]));
+  clientSession.sendDatagram(new Uint8Array([i]));
 }
 
 // Complete the stream.

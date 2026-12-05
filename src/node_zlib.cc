@@ -58,7 +58,7 @@
 
 namespace node {
 
-using v8::ArrayBuffer;
+using v8::ArrayBufferBase;
 using v8::CFunction;
 using v8::Context;
 using v8::Function;
@@ -523,7 +523,7 @@ class CompressionStream : public AsyncWrap,
 
     pending_close_ = false;
     closed_ = true;
-    CHECK(init_done_ && "close before init");
+    if (!init_done_) return;
 
     AllocScope alloc_scope(this);
     ctx_.Close();
@@ -699,6 +699,15 @@ class CompressionStream : public AsyncWrap,
       Close();
   }
 
+  // Used by the init() bindings: the context (and its buffers) must not be
+  // (re)initialized while the thread pool is still using it.
+  bool ThrowIfWriteInProgress() {
+    if (!write_in_progress_) return false;
+    env()->ThrowError(
+        "Cannot initialize zlib stream while a write is in progress");
+    return true;
+  }
+
   static void Reset(const FunctionCallbackInfo<Value> &args) {
     CompressionStream* wrap;
     ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
@@ -798,6 +807,11 @@ class ZlibStream final : public CompressionStream<ZlibContext> {
 
   // just pull the ints out of the args and call the other Init
   static void Init(const FunctionCallbackInfo<Value>& args) {
+    ZlibStream* wrap;
+    ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+
+    if (wrap->ThrowIfWriteInProgress()) return;
+
     // Refs: https://github.com/nodejs/node/issues/16649
     // Refs: https://github.com/nodejs/node/issues/14161
     if (args.Length() == 5) {
@@ -812,9 +826,6 @@ class ZlibStream final : public CompressionStream<ZlibContext> {
           "init(windowBits, level, memLevel, strategy, writeResult, "
           "writeCallback,"
           " dictionary[, rejectGarbageAfterEnd])");
-
-    ZlibStream* wrap;
-    ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
 
     Local<Context> context = args.GetIsolate()->GetCurrentContext();
 
@@ -836,7 +847,7 @@ class ZlibStream final : public CompressionStream<ZlibContext> {
     CHECK(args[4]->IsUint32Array());
     Local<Uint32Array> array = args[4].As<Uint32Array>();
     CHECK_GE(array->Length(), 2);
-    Local<ArrayBuffer> ab = array->Buffer();
+    Local<ArrayBufferBase> ab = array->GetBuffer();
     uint32_t* write_result = static_cast<uint32_t*>(ab->Data());
 
     CHECK(args[5]->IsFunction());
@@ -914,6 +925,9 @@ class BrotliCompressionStream final :
   static void Init(const FunctionCallbackInfo<Value>& args) {
     BrotliCompressionStream* wrap;
     ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+
+    if (wrap->ThrowIfWriteInProgress()) return;
+
     CHECK((args.Length() == 3 || args.Length() == 4) &&
           "init(params, writeResult, writeCallback[, dictionary])");
 
@@ -996,12 +1010,14 @@ class ZstdStream final : public CompressionStream<CompressionContext> {
   }
 
   static void Init(const FunctionCallbackInfo<Value>& args) {
+    ZstdStream* wrap;
+    ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+
+    if (wrap->ThrowIfWriteInProgress()) return;
+
     CHECK((args.Length() >= 4 && args.Length() <= 6) &&
           "init(params, pledgedSrcSize, writeResult, writeCallback[, "
           "dictionary[, rejectGarbageAfterEnd]])");
-
-    ZstdStream* wrap;
-    ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
 
     CHECK(args[2]->IsUint32Array());
     CHECK_GE(args[2].As<Uint32Array>()->Length(), 2);
@@ -2137,6 +2153,14 @@ static void CRC32(const FunctionCallbackInfo<Value>& args) {
   args.GetReturnValue().Set(CRC32Impl(args.GetIsolate(), args[0], value));
 }
 
+// Strings use CRC32 above: the fast API path must not flatten them.
+static void CRC32Buffer(const FunctionCallbackInfo<Value>& args) {
+  CHECK(args[0]->IsArrayBufferView());
+  CHECK(args[1]->IsUint32());
+  uint32_t value = args[1].As<v8::Uint32>()->Value();
+  args.GetReturnValue().Set(CRC32Impl(args.GetIsolate(), args[0], value));
+}
+
 static uint32_t FastCRC32(v8::Local<v8::Value> receiver,
                           v8::Local<v8::Value> data,
                           uint32_t value,
@@ -2144,7 +2168,7 @@ static uint32_t FastCRC32(v8::Local<v8::Value> receiver,
                           v8::FastApiCallbackOptions& options) {
   TRACK_V8_FAST_API_CALL("zlib.crc32");
   v8::HandleScope handle_scope(options.isolate);
-  CHECK(data->IsArrayBufferView() || data->IsString());
+  CHECK(data->IsArrayBufferView());
   return CRC32Impl(options.isolate, data, value);
 }
 
@@ -2167,6 +2191,13 @@ static void CRC32C(const FunctionCallbackInfo<Value>& args) {
   args.GetReturnValue().Set(CRC32CImpl(args.GetIsolate(), args[0], value));
 }
 
+static void CRC32CBuffer(const FunctionCallbackInfo<Value>& args) {
+  CHECK(args[0]->IsArrayBufferView());
+  CHECK(args[1]->IsUint32());
+  uint32_t value = args[1].As<v8::Uint32>()->Value();
+  args.GetReturnValue().Set(CRC32CImpl(args.GetIsolate(), args[0], value));
+}
+
 static uint32_t FastCRC32C(v8::Local<v8::Value> receiver,
                            v8::Local<v8::Value> data,
                            uint32_t value,
@@ -2174,7 +2205,7 @@ static uint32_t FastCRC32C(v8::Local<v8::Value> receiver,
                            v8::FastApiCallbackOptions& options) {
   TRACK_V8_FAST_API_CALL("zlib.crc32c");
   v8::HandleScope handle_scope(options.isolate);
-  CHECK(data->IsArrayBufferView() || data->IsString());
+  CHECK(data->IsArrayBufferView());
   return CRC32CImpl(options.isolate, data, value);
 }
 
@@ -2192,8 +2223,12 @@ void Initialize(Local<Object> target,
   MakeClass<ZstdCompressStream>::Make(env, target, "ZstdCompress");
   MakeClass<ZstdDecompressStream>::Make(env, target, "ZstdDecompress");
 
-  SetFastMethodNoSideEffect(context, target, "crc32", CRC32, &fast_crc32_);
-  SetFastMethodNoSideEffect(context, target, "crc32c", CRC32C, &fast_crc32c_);
+  SetMethodNoSideEffect(context, target, "crc32", CRC32);
+  SetMethodNoSideEffect(context, target, "crc32c", CRC32C);
+  SetFastMethodNoSideEffect(
+      context, target, "crc32Buffer", CRC32Buffer, &fast_crc32_);
+  SetFastMethodNoSideEffect(
+      context, target, "crc32cBuffer", CRC32CBuffer, &fast_crc32c_);
   target->Set(env->context(),
               FIXED_ONE_BYTE_STRING(env->isolate(), "ZLIB_VERSION"),
               FIXED_ONE_BYTE_STRING(env->isolate(), ZLIB_VERSION)).Check();
@@ -2206,8 +2241,10 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   MakeClass<ZstdCompressStream>::Make(registry);
   MakeClass<ZstdDecompressStream>::Make(registry);
   registry->Register(CRC32);
+  registry->Register(CRC32Buffer);
   registry->Register(fast_crc32_);
   registry->Register(CRC32C);
+  registry->Register(CRC32CBuffer);
   registry->Register(fast_crc32c_);
 }
 

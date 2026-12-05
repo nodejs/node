@@ -601,7 +601,7 @@ A few of the warning types that are most common include:
 #### Heap size and pointer compression
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.2.0
 -->
 
 When Node.js is built with V8 pointer compression enabled, the V8 heap of each
@@ -2089,10 +2089,15 @@ Since it's not possible to build Node.js without libuv, this value is always `tr
 <!-- YAML
 added: v22.5.0
 changes:
-  - version: v27.0.0-alpha.0.0.0
+  - version:
+     - v27.0.0-alpha.0.0.0
+     - v26.14.0
+     - v24.23.0
     pr-url: https://github.com/nodejs/node/pull/66482
     description: Returns a function that removes the registration.
-  - version: v26.12.0
+  - version:
+     - v26.12.0
+     - v24.23.0
     pr-url: https://github.com/nodejs/node/pull/66436
     description: Marked as release candidate.
 -->
@@ -2217,10 +2222,15 @@ unregister();
 <!-- YAML
 added: v22.5.0
 changes:
-  - version: v27.0.0-alpha.0.0.0
+  - version:
+     - v27.0.0-alpha.0.0.0
+     - v26.14.0
+     - v24.23.0
     pr-url: https://github.com/nodejs/node/pull/66482
     description: Returns a function that removes the registration.
-  - version: v26.12.0
+  - version:
+     - v26.12.0
+     - v24.23.0
     pr-url: https://github.com/nodejs/node/pull/66436
     description: Marked as release candidate.
 -->
@@ -2246,7 +2256,9 @@ this means that there is a possibility that the callback will not be called unde
 <!-- YAML
 added: v22.5.0
 changes:
-  - version: v26.12.0
+  - version:
+     - v26.12.0
+     - v24.23.0
     pr-url: https://github.com/nodejs/node/pull/66436
     description: Marked as release candidate.
 -->
@@ -3278,7 +3290,8 @@ permissions.
 When a reference is provided, only the permission for that specific resource
 is dropped. For example, `process.permission.drop('fs.read', '/etc/myapp')`
 will revoke read access to that directory while keeping other read
-permissions intact.
+permissions intact. The `reference` must not be an empty string or an empty
+`Uint8Array`; otherwise an `ERR_INVALID_ARG_VALUE` error is thrown.
 
 **Important:** You can only drop the exact resource that was explicitly
 granted. The reference passed to `drop()` must match the original grant:
@@ -3411,7 +3424,9 @@ added:
   - v23.6.0
   - v22.14.0
 changes:
-  - version: v26.11.0
+  - version:
+     - v26.11.0
+     - v24.23.0
     pr-url: https://github.com/nodejs/node/pull/66213
     description: This API is no longer experimental.
 -->
@@ -4517,7 +4532,9 @@ added:
   - v23.6.0
   - v22.14.0
 changes:
-  - version: v26.11.0
+  - version:
+     - v26.11.0
+     - v24.23.0
     pr-url: https://github.com/nodejs/node/pull/66213
     description: This API is no longer experimental.
 -->

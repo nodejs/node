@@ -37,11 +37,11 @@ await clientSession.opened;
 // multiple sendDatagram calls.
 const source = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
 
-const firstId = await clientSession.sendDatagram(source);
+const firstId = clientSession.sendDatagram(source);
 assert.notStrictEqual(firstId, 0n);
 assert.strictEqual(source.buffer.detached, false); // source ArrayBuffer must not be detached after sendDatagram
 
-const secondId = await clientSession.sendDatagram(source);
+const secondId = clientSession.sendDatagram(source);
 assert.notStrictEqual(secondId, 0n);
 assert.strictEqual(source.buffer.detached, false); // source ArrayBuffer must remain live after second sendDatagram
 
@@ -49,7 +49,7 @@ assert.strictEqual(source.buffer.detached, false); // source ArrayBuffer must re
 // not affect what the peer ultimately receives — the bytes have
 // already been copied into the QUIC layer's internal buffer.
 source[0] = 99;
-const thirdId = await clientSession.sendDatagram(source);
+const thirdId = clientSession.sendDatagram(source);
 assert.notStrictEqual(thirdId, 0n);
 
 await allReceived.promise;

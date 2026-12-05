@@ -53,7 +53,7 @@ assert.ok(clientSession.maxDatagramSize > 0);
 assert.ok(clientSession.maxDatagramSize < 1200);
 
 // Client sends datagram.
-const id = await clientSession.sendDatagram(new Uint8Array([1, 2, 3]));
+const id = clientSession.sendDatagram(new Uint8Array([1, 2, 3]));
 assert.strictEqual(id, 1n);
 
 await Promise.all([serverGot.promise, clientSession.closed]);

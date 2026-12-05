@@ -34,6 +34,7 @@
     'node_shared_ffi%': 'false',
     'node_shared_temporal_capi%': 'false',
     'node_shared_uvwasi%': 'false',
+    'node_shared_v8_zlib%': 'false',
     'node_shared_zlib%': 'false',
     'node_shared_zstd%': 'false',
     'node_shared%': 'false',
@@ -167,7 +168,6 @@
       'src/node_sea.cc',
       'src/node_sea_bin.cc',
       'src/node_serdes.cc',
-      'src/node_shadow_realm.cc',
       'src/node_snapshotable.cc',
       'src/node_sockaddr.cc',
       'src/node_stat_watcher.cc',
@@ -305,7 +305,6 @@
       'src/node_revert.h',
       'src/node_root_certs.h',
       'src/node_sea.h',
-      'src/node_shadow_realm.h',
       'src/node_snapshotable.h',
       'src/node_snapshot_builder.h',
       'src/node_sockaddr.h',
@@ -501,8 +500,10 @@
     ],
     'node_sqlite_sources': [
       'src/node_sqlite.cc',
+      'src/node_sqlite_vfs.cc',
       'src/node_webstorage.cc',
       'src/node_sqlite.h',
+      'src/node_sqlite_vfs.h',
       'src/node_webstorage.h',
     ],
     'node_ffi_sources': [
@@ -518,6 +519,7 @@
       'src/ffi/data.h',
       'src/ffi/fast.cc',
       'src/ffi/fast.h',
+      'src/ffi/platforms/scalar_trampoline.h',
       'src/ffi/jit_memory.cc',
       'src/ffi/jit_memory.h',
       'src/ffi/types.cc',
@@ -720,6 +722,24 @@
             }],
             [ 'OS=="win"', {
               'sources': [ 'src/res/node.rc' ],
+              # These system DLLs are only needed by less common code paths
+              # (system certificate store, network interface queries,
+              # diagnostic reports and so on). Loading them on first use
+              # instead of at process start-up saves about 2.5 ms per process.
+              'libraries': [ 'delayimp.lib' ],
+              'msvs_settings': {
+                'VCLinkerTool': {
+                  'DelayLoadDLLs': [
+                    'crypt32.dll',
+                    'dbghelp.dll',
+                    'iphlpapi.dll',
+                    'ole32.dll',
+                    'shell32.dll',
+                    'userenv.dll',
+                    'winmm.dll',
+                  ],
+                },
+              },
             }],
           ],
         }],

@@ -754,6 +754,9 @@ npx codemod@latest @nodejs/slow-buffer-to-buffer-alloc-unsafe-slow
 
 <!-- YAML
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67493
+    description: End-of-Life.
   - version: v25.0.0
     pr-url: https://github.com/nodejs/node/pull/58620
     description: Runtime deprecation.
@@ -765,10 +768,13 @@ changes:
     description: Documentation-only deprecation.
 -->
 
-Type: Runtime
+Type: End-of-Life
 
-The [`ecdh.setPublicKey()`][] method is now deprecated as its inclusion in
-the API is not useful.
+The `ecdh.setPublicKey()` method has been removed as its inclusion in the API
+was not useful. `ECDH` only requires a private key and the other party's public
+key to compute the shared secret. Use [`ecdh.generateKeys()`][] or
+[`ecdh.setPrivateKey()`][] instead; the latter also sets the associated public
+key.
 
 ### DEP0032: `node:domain` module
 
@@ -931,6 +937,7 @@ changes:
 Type: Documentation-only
 
 The [`require.extensions`][] property is deprecated.
+Use [`module.registerHooks()`][] to customize module loading instead.
 
 ### DEP0040: `node:punycode` module
 
@@ -2942,6 +2949,9 @@ npx codemod @nodejs/timers-deprecations
 
 <!-- YAML
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67487
+    description: End-of-Life.
   - version: v16.0.0
     pr-url: https://github.com/nodejs/node/pull/37204
     description: Runtime deprecation.
@@ -2950,12 +2960,12 @@ changes:
     description: Documentation-only.
 -->
 
-Type: Runtime
+Type: End-of-Life
 
-Modules that have an invalid `main` entry (e.g., `./does-not-exist.js`) and
-also have an `index.js` file in the top level directory will resolve the
-`index.js` file. That is deprecated and is going to throw an error in future
-Node.js versions.
+Modules that have an invalid `main` entry (e.g., `./does-not-exist.js`) no
+longer fall back to resolving an `index.js` file in the top level directory.
+Loading such a module with `require()` now throws a `MODULE_NOT_FOUND` error.
+Fix the `main` entry so that it points to an existing file.
 
 ### DEP0129: `ChildProcess._channel`
 
@@ -4871,7 +4881,7 @@ Type: Documentation-only
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.2.0
     pr-url: https://github.com/nodejs/node/pull/67461
     description: Documentation-only deprecation.
 -->
@@ -4886,17 +4896,20 @@ Use global `TextDecoder` and `TextEncoder` instead.
 <!-- YAML
 changes:
   - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67618
+    description: Runtime deprecation. Renegotiation is disabled by default.
+  - version: v27.0.0-alpha.0.2.0
     pr-url: https://github.com/nodejs/node/pull/67532
     description: Documentation-only deprecation
                  with `--pending-deprecation` support.
 -->
 
-Type: Documentation-only (supports [`--pending-deprecation`][])
+Type: Runtime
 
-TLS renegotiation is deprecated and will be disabled by default in future.
-This functionality will be largely removed in a subsequent release. Only a
-client accepting server-initiated renegotiation requests is expected to
-remain supported, and on an opt-in basis for legacy server compatibility.
+TLS renegotiation is deprecated and is disabled by default. This functionality
+will be largely removed in a subsequent release. Only a client accepting
+server-initiated renegotiation requests is expected to remain supported, and
+on an opt-in basis for legacy server compatibility.
 
 This only affects TLS 1.2. TLS 1.3 removed renegotiation from the standard,
 and so this has never been supported.
@@ -4909,26 +4922,70 @@ an existing connection should create a new connection.
 This affects multiple TLS APIs:
 
 * Node.js TLS clients needing to initiate renegotiation locally, or accept
-  renegotiation requested by the server, should opt in by setting the
-  `allowRenegotiation` option of [`tls.connect()`][].
+  renegotiation requested by the server, must opt in by setting the
+  `allowRenegotiation` option of [`tls.connect()`][]. Accepting renegotiation
+  requested by the server does not emit a deprecation warning.
 * Node.js TLS servers needing to initiate renegotiation locally, or accept
-  renegotiation requested by the client, should opt in by setting the
-  `allowRenegotiation` option of [`tls.createServer()`][].
+  renegotiation requested by the client, must opt in by setting the
+  `allowRenegotiation` option of [`tls.createServer()`][], which emits a
+  deprecation warning.
   If renegotiation by clients is removed in future, setting this option to
   `true` on a server will throw an error.
 * In either case, initiating renegotiation ([`tlsSocket.renegotiate()`][])
-  should be avoided by using alternative mechanisms. When renegotiation is
-  disabled by default this method will only work on connections created
-  with the `allowRenegotiation` option, and will throw an error if not.
+  emits a deprecation warning, and should be avoided by using alternative
+  mechanisms. This method only works on connections created with the
+  `allowRenegotiation` option, and will throw an error if not.
   If initiating renegotiation is removed in future, this method will throw
   an error.
-* Using [`tlsSocket.disableRenegotiation()`][] to disable renegotiation will
-  no longer be necessary when it is disabled by default. This will become a
-  no-op in most configurations.
+* Using [`tlsSocket.disableRenegotiation()`][] to disable renegotiation is
+  no longer necessary. It is a no-op unless the connection was created with
+  the `allowRenegotiation` option.
 * The `tls.CLIENT_RENEG_LIMIT` and `tls.CLIENT_RENEG_WINDOW` properties which
-  limit renegotiation will become unused in default configurations.
+  limit renegotiation are unused unless a server sets the `allowRenegotiation`
+  option. Reading or writing either emits a deprecation warning.
   If renegotiation by clients is removed in future these are likely to be
   removed.
+
+### DEP0214: `tls.rootCertificates`
+
+<!-- YAML
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67827
+    description: Documentation-only deprecation.
+-->
+
+Type: Documentation-only
+
+[`tls.rootCertificates`][] only holds the bundled Mozilla CA store. It doesn't
+reflect the CA certificates that Node.js TLS clients use by default, such as
+certificates added with [`--use-system-ca`][] or [`NODE_EXTRA_CA_CERTS`][].
+Use [`tls.getCACertificates('default')`][] to get the default CA certificates,
+or `tls.getCACertificates('bundled')` to get the bundled Mozilla CA store.
+
+### DEP0215: `async_hooks.createHook()`
+
+<!-- YAML
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67271
+    description: Runtime deprecation.
+-->
+
+Type: Runtime
+
+[`async_hooks.createHook()`][] is deprecated. The callbacks it registers run for
+every asynchronous resource created in the process, which has a significant
+performance cost, and they expose internal implementation details that change
+between Node.js versions.
+
+Use [`AsyncLocalStorage`][] to propagate state across asynchronous operations,
+and [`diagnostics_channel`][] (in particular [`TracingChannel`][]) to observe
+operations for tracing and monitoring. [`process.getActiveResourcesInfo()`][]
+returns the types of the resources that keep the event loop alive.
+
+`async_hooks.createHook()` may be put behind a command-line flag or removed in
+a future version of Node.js.
 
 [DEP0142]: #dep0142-repl_builtinlibs
 [DEP0156]: #dep0156-aborted-property-and-abort-aborted-event-in-http
@@ -4943,6 +5000,8 @@ This affects multiple TLS APIs:
 [`--pending-deprecation`]: cli.md#--pending-deprecation
 [`--throw-deprecation`]: cli.md#--throw-deprecation
 [`--unhandled-rejections`]: cli.md#--unhandled-rejectionsmode
+[`--use-system-ca`]: cli.md#--use-system-ca
+[`AsyncLocalStorage`]: async_context.md#class-asynclocalstorage
 [`Buffer.allocUnsafeSlow(size)`]: buffer.md#static-method-bufferallocunsafeslowsize-alignment
 [`Buffer.from(array)`]: buffer.md#static-method-bufferfromarray
 [`Buffer.from(buffer)`]: buffer.md#static-method-bufferfrombuffer
@@ -4955,14 +5014,17 @@ This affects multiple TLS APIs:
 [`ERR_INVALID_PACKAGE_TARGET`]: errors.md#err_invalid_package_target
 [`Error.isError`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Error/isError
 [`KeyObject.from()`]: crypto.md#static-method-keyobjectfromkey
+[`NODE_EXTRA_CA_CERTS`]: cli.md#node_extra_ca_certsfile
 [`REPLServer.clearBufferedCommand()`]: repl.md#replserverclearbufferedcommand
 [`ReadStream.open()`]: fs.md#class-fsreadstream
 [`Server.getConnections()`]: net.md#servergetconnectionscallback
 [`Server.listen({fd: <number>})`]: net.md#serverlistenhandle-backlog-callback
 [`String.prototype.toWellFormed`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/toWellFormed
+[`TracingChannel`]: diagnostics_channel.md#class-tracingchannel
 [`WriteStream.open()`]: fs.md#class-fswritestream
 [`assert`]: assert.md
 [`asyncResource.runInAsyncScope()`]: async_context.md#asyncresourceruninasyncscopefn-thisarg-args
+[`async_hooks.createHook()`]: async_hooks.md#async_hookscreatehookoptions
 [`buffer.subarray`]: buffer.md#bufsubarraystart-end
 [`child_process.execFile`]: child_process.md#child_processexecfilefile-args-options-callback
 [`child_process.exec`]: child_process.md#child_processexeccommand-options-callback
@@ -4982,11 +5044,13 @@ This affects multiple TLS APIs:
 [`crypto.scrypt()`]: crypto.md#cryptoscryptpassword-salt-keylen-options-callback
 [`decipher.final()`]: crypto.md#decipherfinaloutputencoding
 [`decipher.setAuthTag()`]: crypto.md#deciphersetauthtagbuffer-encoding
+[`diagnostics_channel`]: diagnostics_channel.md
 [`dirent.parentPath`]: fs.md#direntparentpath
 [`dns.lookup()`]: dns.md#dnslookuphostname-options-callback
 [`dnsPromises.lookup()`]: dns.md#dnspromiseslookuphostname-options
 [`domain`]: domain.md
-[`ecdh.setPublicKey()`]: crypto.md#ecdhsetpublickeypublickey-encoding
+[`ecdh.generateKeys()`]: crypto.md#ecdhgeneratekeysencoding-format
+[`ecdh.setPrivateKey()`]: crypto.md#ecdhsetprivatekeyprivatekey-encoding
 [`emitter.listenerCount(eventName)`]: events.md#emitterlistenercounteventname-listener
 [`events.listenerCount(emitter, eventName)`]: events.md#eventslistenercountemitterortarget-eventname
 [`fs.Dir`]: fs.md#class-fsdir
@@ -5059,6 +5123,8 @@ This affects multiple TLS APIs:
 [`tls.connect()`]: tls.md#tlsconnectoptions-callback
 [`tls.createSecureContext()`]: tls.md#tlscreatesecurecontextoptions
 [`tls.createServer()`]: tls.md#tlscreateserveroptions-secureconnectionlistener
+[`tls.getCACertificates('default')`]: tls.md#tlsgetcacertificatestype
+[`tls.rootCertificates`]: tls.md#tlsrootcertificates
 [`tlsSocket.disableRenegotiation()`]: tls.md#tlssocketdisablerenegotiation
 [`tlsSocket.renegotiate()`]: tls.md#tlssocketrenegotiateoptions-callback
 [`url.format()`]: url.md#urlformaturlobject

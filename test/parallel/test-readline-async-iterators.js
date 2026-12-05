@@ -129,7 +129,6 @@ async function testSlowStreamForLeaks() {
   });
 
   let lines = 0;
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of iterable) {
     lines++;
   }

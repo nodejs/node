@@ -196,6 +196,10 @@ void PerProcessOptions::CheckProcessTimeoutOptions(
       errors->push_back(
           "--report-on-process-timeout must be used with --process-timeout");
     }
+    if (process_timeout_worker_stacks) {
+      errors->push_back("--process-timeout-worker-stacks must be used with "
+                        "--process-timeout");
+    }
     return;
   }
 
@@ -796,11 +800,7 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             true);
   AddOption("--experimental-websocket", "", NoOp{}, kAllowedInEnvvar);
   AddOption("--experimental-global-customevent", "", NoOp{}, kAllowedInEnvvar);
-  AddOption("--experimental-sqlite",
-            "experimental node:sqlite module",
-            BOOL_FIELD(experimental_sqlite),
-            kAllowedInEnvvar,
-            HAVE_SQLITE);
+  AddOption("--experimental-sqlite", "", NoOp{}, kAllowedInEnvvar);
   AddOption("--experimental-stream-iter",
             "experimental iterable streams API (node:stream/iter)",
             BOOL_FIELD(experimental_stream_iter),
@@ -865,7 +865,8 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             "experimental support for importing source as text with import "
             "attributes",
             BOOL_FIELD(experimental_import_text),
-            kAllowedInEnvvar);
+            kAllowedInEnvvar,
+            true);
   AddOption("--experimental-import-meta-resolve",
             "experimental ES Module import.meta.resolve() parentURL support",
             BOOL_FIELD(experimental_import_meta_resolve),
@@ -967,6 +968,10 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
   AddOption("--frozen-intrinsics",
             "experimental frozen intrinsics support",
             BOOL_FIELD(frozen_intrinsics),
+            kAllowedInEnvvar);
+  AddOption("--hide-internal-stack-frames",
+            "omit node:internal frames from stack traces",
+            BOOL_FIELD(hide_internal_stack_frames),
             kAllowedInEnvvar);
   AddOption("--heapsnapshot-signal",
             "Generate heap snapshot on specified signal",
@@ -1619,14 +1624,6 @@ PerIsolateOptionsParser::PerIsolateOptionsParser(
 
   AddOption("--experimental-top-level-await", "", NoOp{}, kAllowedInEnvvar);
 
-  AddOption("--experimental-shadow-realm",
-            "",
-            BOOL_FIELD(experimental_shadow_realm),
-            kAllowedInEnvvar);
-  AddOption("--harmony-shadow-realm", "", V8Option{});
-  Implies("--experimental-shadow-realm", "--harmony-shadow-realm");
-  Implies("--harmony-shadow-realm", "--experimental-shadow-realm");
-  ImpliesNot("--no-harmony-shadow-realm", "--experimental-shadow-realm");
   AddOption("--build-snapshot",
             "Generate a snapshot blob when the process exits.",
             BOOL_FIELD(build_snapshot),
@@ -1823,6 +1820,10 @@ PerProcessOptionsParser::PerProcessOptionsParser(
             "print why the process is still running and exit with code 124 "
             "if it has not exited after the given duration (e.g. 30s)",
             &PerProcessOptions::process_timeout);
+  AddOption("--process-timeout-worker-stacks",
+            "also print the JavaScript stacks of Worker threads when "
+            "--process-timeout expires",
+            BOOL_FIELD(process_timeout_worker_stacks));
 
   Insert(iop, &PerProcessOptions::get_per_isolate_options);
 

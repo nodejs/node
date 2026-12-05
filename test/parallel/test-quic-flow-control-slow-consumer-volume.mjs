@@ -79,13 +79,13 @@ const serverEndpoint = await listen(mustCall((serverSession) => {
 const clientSession = await connect(serverEndpoint.address);
 await clientSession.opened;
 
-const stream = await clientSession.createBidirectionalStream();
+const stream = clientSession.createBidirectionalStream();
 // The sender must actually hit the window, otherwise the consumer was not
 // slow relative to the sender and the ceiling below proves nothing.
 stream.onblocked = mustCallAtLeast(1);
 stream.setBody(payload);
 
-for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+for await (const _ of stream) { /* drain */ }
 await Promise.all([stream.closed, serverDone.promise]);
 
 // Integrity first: bounded buffering is only interesting if no data was lost.

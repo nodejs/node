@@ -130,11 +130,9 @@ function testShareSyncSourceError() {
 
   // Both consumers should see the error
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of c1) { /* consume */ }
   }, { message: 'sync share boom' });
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of c2) { /* consume */ }
   }, { message: 'sync share boom' });
 }
@@ -218,7 +216,6 @@ function testShareSyncStrictForOfDoesNotWedgeOthers() {
   const shared = shareSync(source(), { budget: 16384, backpressure: 'strict' });
   const slow = shared.pull()[Symbol.iterator]();
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of shared.pull()) { /* consume */ }
   }, { code: 'ERR_OUT_OF_RANGE' });
   assert.strictEqual(shared.consumerCount, 1);

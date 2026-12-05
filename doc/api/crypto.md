@@ -1799,85 +1799,6 @@ If `privateKey` is not valid for the curve specified when the `ECDH` object was
 created, an error is thrown. Upon setting the private key, the associated
 public point (key) is also generated and set in the `ECDH` object.
 
-### `ecdh.setPublicKey(publicKey[, encoding])`
-
-<!-- YAML
-added: v0.11.14
-deprecated: v5.2.0
--->
-
-> Stability: 0 - Deprecated
-
-* `publicKey` {string|ArrayBuffer|Buffer|TypedArray|DataView}
-* `encoding` {string} The [encoding][] of the `publicKey` string.
-
-Sets the EC Diffie-Hellman public key.
-If `encoding` is provided `publicKey` is expected to
-be a string; otherwise a [`Buffer`][], `TypedArray`, or `DataView` is expected.
-
-There is not normally a reason to call this method because `ECDH`
-only requires a private key and the other party's public key to compute the
-shared secret. Typically either [`ecdh.generateKeys()`][] or
-[`ecdh.setPrivateKey()`][] will be called. The [`ecdh.setPrivateKey()`][] method
-attempts to generate the public point/key associated with the private key being
-set.
-
-Example (obtaining a shared secret):
-
-```mjs
-const {
-  createECDH,
-  createHash,
-} = await import('node:crypto');
-
-const alice = createECDH('secp256k1');
-const bob = createECDH('secp256k1');
-
-// This is a shortcut way of specifying one of Alice's previous private
-// keys. It would be unwise to use such a predictable private key in a real
-// application.
-alice.setPrivateKey(
-  createHash('sha256').update('alice', 'utf8').digest(),
-);
-
-// Bob uses a newly generated cryptographically strong
-// pseudorandom key pair
-bob.generateKeys();
-
-const aliceSecret = alice.computeSecret(bob.getPublicKey(), null, 'hex');
-const bobSecret = bob.computeSecret(alice.getPublicKey(), null, 'hex');
-
-// aliceSecret and bobSecret should be the same shared secret value
-console.log(aliceSecret === bobSecret);
-```
-
-```cjs
-const {
-  createECDH,
-  createHash,
-} = require('node:crypto');
-
-const alice = createECDH('secp256k1');
-const bob = createECDH('secp256k1');
-
-// This is a shortcut way of specifying one of Alice's previous private
-// keys. It would be unwise to use such a predictable private key in a real
-// application.
-alice.setPrivateKey(
-  createHash('sha256').update('alice', 'utf8').digest(),
-);
-
-// Bob uses a newly generated cryptographically strong
-// pseudorandom key pair
-bob.generateKeys();
-
-const aliceSecret = alice.computeSecret(bob.getPublicKey(), null, 'hex');
-const bobSecret = bob.computeSecret(alice.getPublicKey(), null, 'hex');
-
-// aliceSecret and bobSecret should be the same shared secret value
-console.log(aliceSecret === bobSecret);
-```
-
 ## Class: `Hash`
 
 <!-- YAML
@@ -3178,7 +3099,9 @@ or `ERR_CRYPTO_OPERATION_FAILED` if the comparison cannot be completed.
 ### `x509.extensions`
 
 <!-- YAML
-added: v27.0.0-alpha.0.1.0
+added:
+ - v27.0.0-alpha.0.1.0
+ - v26.14.0
 -->
 
 * Type: {Object\[]}
@@ -3319,7 +3242,9 @@ available.
 ### `x509.issuerName`
 
 <!-- YAML
-added: v27.0.0-alpha.0.1.0
+added:
+ - v27.0.0-alpha.0.1.0
+ - v26.14.0
 -->
 
 * Type: {Object}
@@ -3452,7 +3377,9 @@ to handle both possible entry formats.
 ### `x509.subjectName`
 
 <!-- YAML
-added: v27.0.0-alpha.0.1.0
+added:
+ - v27.0.0-alpha.0.1.0
+ - v26.14.0
 -->
 
 * Type: {Object}
@@ -3497,7 +3424,9 @@ subject name cannot be inspected.
 ### `x509.tbs`
 
 <!-- YAML
-added: v27.0.0-alpha.0.1.0
+added:
+ - v27.0.0-alpha.0.1.0
+ - v26.14.0
 -->
 
 * Type: {Buffer}
@@ -3614,7 +3543,9 @@ Throws if the time cannot be converted.
 ### `x509.signature`
 
 <!-- YAML
-added: v27.0.0-alpha.0.1.0
+added:
+ - v27.0.0-alpha.0.1.0
+ - v26.14.0
 -->
 
 * Type: {Object}
@@ -3680,7 +3611,9 @@ Throws if the OID cannot be formatted.
 ### `x509.version`
 
 <!-- YAML
-added: v27.0.0-alpha.0.1.0
+added:
+ - v27.0.0-alpha.0.1.0
+ - v26.14.0
 -->
 
 * Type: {number}
@@ -5307,7 +5240,7 @@ the process unresponsive.
 added: v27.0.0-alpha.0.1.0
 -->
 
-> Stability: 1.2 - Release candidate
+> Stability: 1.1 - Active development
 
 * `options` {Object}
   * `csr` {string|ArrayBuffer|Buffer|TypedArray|DataView} A PEM string, or a
@@ -5425,7 +5358,8 @@ OID or one of `commonName`/`CN`,
 `countryName`/`C`, `localityName`/`L`, `stateOrProvinceName`/`ST`,
 `organizationName`/`O`, `organizationalUnitName`/`OU`, `serialNumber`,
 `streetAddress`, `postalCode`, `domainComponent`/`DC`, `userId`/`UID`,
-`emailAddress`/`E`, `title`, `surname`/`SN`, or `givenName`/`GN`.
+`emailAddress`/`E`, `title`, `surname`/`SN`, or `givenName`/`GN`. `value` must
+not contain NUL characters.
 
 ```js
 const subject = [
@@ -5496,13 +5430,14 @@ const extensions = [
   ASCII strings without NUL and are not otherwise validated.
 * Subject Key Identifier: `type: 'subjectKeyIdentifier'` and `value: 'auto'` or
   `value` {ArrayBuffer|TypedArray|Buffer|DataView}. A binary value contains the
-  key identifier bytes, not DER. `'auto'` uses [RFC 7093][] method 1: the
-  leftmost 160 bits of the SHA-256 digest of the `subjectPublicKey` BIT STRING
-  contents. This typed form is always noncritical.
+  nonempty key identifier bytes, not DER. `'auto'` uses [RFC 7093][] method 1:
+  the leftmost 160 bits of the SHA-256 digest of the `subjectPublicKey` BIT
+  STRING contents. This typed form is always noncritical.
 * Authority Key Identifier: `type: 'authorityKeyIdentifier'` and
   `value: 'auto'` or `value`
-  {ArrayBuffer|TypedArray|Buffer|DataView}. A binary value contains the key
-  identifier bytes and populates only the extension's `keyIdentifier` field.
+  {ArrayBuffer|TypedArray|Buffer|DataView}. A binary value contains the
+  nonempty key identifier bytes and populates only the extension's
+  `keyIdentifier` field.
   When `options.issuer` is supplied, `'auto'` asks the configured crypto backend
   to decode and copy its Subject Key Identifier. If the extension is absent,
   the identifier is instead derived from the issuer public key using
@@ -5550,7 +5485,7 @@ rejection of duplicate extension OIDs exposed by inspection.
 added: v27.0.0-alpha.0.1.0
 -->
 
-> Stability: 1.2 - Release candidate
+> Stability: 1.1 - Active development
 
 * `options` {Object} See [`crypto.generateX509Certificate()`][].
 * Returns: {X509Certificate}
@@ -8107,8 +8042,6 @@ See the [list of SSL OP Flags][] for details.
 [`diffieHellman.generateKeys()`]: #diffiehellmangeneratekeysencoding
 [`diffieHellman.setPrivateKey()`]: #diffiehellmansetprivatekeyprivatekey-encoding
 [`diffieHellman.setPublicKey()`]: #diffiehellmansetpublickeypublickey-encoding
-[`ecdh.generateKeys()`]: #ecdhgeneratekeysencoding-format
-[`ecdh.setPrivateKey()`]: #ecdhsetprivatekeyprivatekey-encoding
 [`hash.digest()`]: #hashdigestencoding
 [`hash.update()`]: #hashupdatedata-inputencoding
 [`hmac.digest()`]: #hmacdigestencoding

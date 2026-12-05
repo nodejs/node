@@ -216,7 +216,6 @@ async function testPullAbortSignal() {
 
     await assert.rejects(
       async () => {
-        // eslint-disable-next-line no-unused-vars
         for await (const _ of readable) {
           assert.fail('Should not reach here');
         }

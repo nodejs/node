@@ -379,14 +379,6 @@
               "type": "boolean",
               "description": "Legacy alias for --require-module"
             },
-            "experimental-shadow-realm": {
-              "type": "boolean",
-              "description": ""
-            },
-            "experimental-sqlite": {
-              "type": "boolean",
-              "description": "experimental node:sqlite module"
-            },
             "experimental-stream-iter": {
               "type": "boolean",
               "description": "experimental iterable streams API (node:stream/iter)"
@@ -462,6 +454,10 @@
             "heapsnapshot-signal": {
               "type": "string",
               "description": "Generate heap snapshot on specified signal"
+            },
+            "hide-internal-stack-frames": {
+              "type": "boolean",
+              "description": "omit node:internal frames from stack traces"
             },
             "icu-data-dir": {
               "type": "string",

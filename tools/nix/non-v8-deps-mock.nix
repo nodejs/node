@@ -8,7 +8,6 @@
 
 let
   sharedLibsToMock = {
-    zlib = [ "zlib" ];
     http-parser = [ "libllhttp" ];
     libuv = [ "libuv" ];
     ada = [ "ada" ];

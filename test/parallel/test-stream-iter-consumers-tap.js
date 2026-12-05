@@ -94,7 +94,6 @@ async function testTapAsyncErrorPropagation() {
 function testTapSyncErrorPropagation() {
   const badTap = tapSync(() => { throw new Error('tapSync error'); });
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of pullSync(fromSync('hello'), badTap)) { /* consume */ }
   }, { message: 'tapSync error' });
 }

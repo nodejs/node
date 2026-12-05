@@ -1699,7 +1699,9 @@ exceeds `maxSize`, and an [`ERR_INVALID_STATE`][] error for a streaming entry
 ### `zipEntry.rawContentSync([options])`
 
 <!-- YAML
-added: v27.0.0-alpha.0.0.0
+added:
+ - v27.0.0-alpha.0.0.0
+ - v26.14.0
 -->
 
 * `options` {Object} See [`zipEntry.rawContent()`][].
@@ -1710,7 +1712,9 @@ The synchronous version of [`zipEntry.rawContent()`][].
 ### `zipEntry.rawContentIterator([options])`
 
 <!-- YAML
-added: v27.0.0-alpha.0.0.0
+added:
+ - v27.0.0-alpha.0.0.0
+ - v26.14.0
 -->
 
 * `options` {Object}
@@ -2234,7 +2238,9 @@ Only applicable to deflate algorithm.
 <!-- YAML
 added: v0.7.0
 changes:
-  - version: v26.11.0
+  - version:
+     - v26.11.0
+     - v24.23.0
     pr-url: https://github.com/nodejs/node/pull/66157
     description: Brotli streams preserve parameters and dictionary on reset.
 -->
@@ -2422,7 +2428,9 @@ crc = zlib.crc32(Buffer.from('world', 'utf16le'), crc);  // 4150509955
 ## `zlib.crc32c(data[, value])`
 
 <!-- YAML
-added: v27.0.0-alpha.0.0.0
+added:
+ - v27.0.0-alpha.0.0.0
+ - v26.14.0
 -->
 
 * `data` {string|Buffer|TypedArray|DataView} When `data` is a string,

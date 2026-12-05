@@ -21,7 +21,7 @@ const gotToken = Promise.withResolvers();
 
 const serverEndpoint = await listen((serverSession) => {
   serverSession.onstream = async (stream) => {
-    for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+    for await (const _ of stream) { /* drain */ }
     stream.writer.endSync();
     await stream.closed;
     serverSession.close();

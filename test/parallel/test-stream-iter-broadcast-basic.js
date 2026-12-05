@@ -189,7 +189,6 @@ async function testWriterFail() {
 
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of consumer) {
         assert.fail('Should not reach here');
       }
@@ -289,7 +288,6 @@ async function testFailDetachesConsumers() {
   // Both consumers should see the error
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of consumer1) {
         assert.fail('Should not reach here');
       }
@@ -299,7 +297,6 @@ async function testFailDetachesConsumers() {
 
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of consumer2) {
         assert.fail('Should not reach here');
       }
@@ -392,8 +389,27 @@ async function testOverlappingNextKeepsEarlierRead() {
   assert.strictEqual(bc.consumerCount, 0);
 }
 
+async function testOverlappingNextResolvedInOrder() {
+  const { writer, broadcast: bc } = broadcast();
+  const it = bc.push()[Symbol.asyncIterator]();
+  const reads = [it.next(), it.next(), it.next(), it.next(), it.next()];
+
+  for (const value of ['a', 'b', 'c']) await writer.write(value);
+  const error = new Error('failed');
+  writer.fail(error);
+
+  for (const [i, value] of ['a', 'b', 'c'].entries()) {
+    const result = await reads[i];
+    assert.strictEqual(result.done, false);
+    assert.strictEqual(Buffer.concat(result.value).toString(), value);
+  }
+  await assert.rejects(reads[3], error);
+  await assert.rejects(reads[4], error);
+}
+
 Promise.all([
   testBasicBroadcast(),
+  testOverlappingNextResolvedInOrder(),
   testMultipleWrites(),
   testConsumerCount(),
   testWriteSync(),

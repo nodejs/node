@@ -27,7 +27,7 @@ const serverEndpoint = await listen(mustCall((serverSession) => {
 const clientSession = await connect(serverEndpoint.address);
 await clientSession.opened;
 
-const stream = await clientSession.createBidirectionalStream({ budget: 1024 });
+const stream = clientSession.createBidirectionalStream({ budget: 1024 });
 const w = stream.writer;
 
 // Create an already-aborted signal.
@@ -58,7 +58,7 @@ await assert.rejects(abortedEnd, (error) => error === reason);
 await pendingWrite;
 assert.strictEqual(await w.end(), 1028);
 
-for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+for await (const _ of stream) { /* drain */ }
 await Promise.all([stream.closed, serverDone.promise]);
 await clientSession.close();
 await serverEndpoint.close();

@@ -389,8 +389,8 @@ void LiveRange::AdvanceLastProcessedMarker(
 }
 
 LiveRange* LiveRange::SplitAt(LifetimePosition position, Zone* zone) {
-  DCHECK(Start() < position);
-  DCHECK(End() > position);
+  CHECK_LT(Start(), position);
+  CHECK_GT(End(), position);
 
   int new_id = TopLevel()->GetNextChildId();
   LiveRange* result =
@@ -1701,6 +1701,9 @@ void ConstraintBuilder::MeetConstraintsBefore(int instr_index) {
                                         input_vreg);
           // Spill at every use position for simplicity, this case is very rare.
           data()->AddGapMove(instr_index, Instruction::END, input_copy, *slot);
+          if (second->HasReferenceMap() && code()->IsReference(input_vreg)) {
+            second->reference_map()->RecordReference(*slot);
+          }
           spilled_consts->push_back(range);
         }
       }

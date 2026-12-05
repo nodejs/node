@@ -20,7 +20,7 @@ that discourage, exhaust, or otherwise negatively affect other participants.
 * [Support](#support)
 * [Release types](#release-types)
   * [Download](#download)
-    * [Current and LTS releases](#current-and-lts-releases)
+    * [LTS, Current and Alpha releases](#lts-current-and-alpha-releases)
     * [Nightly releases](#nightly-releases)
     * [API documentation](#api-documentation)
   * [Verifying binaries](#verifying-binaries)
@@ -79,15 +79,23 @@ For more information, see the
 Binaries, installers, and source tarballs are available at
 <https://nodejs.org/en/download/>.
 
-#### Current and LTS releases
+#### LTS, Current and Alpha releases
 
 <https://nodejs.org/download/release/>
 
+The latest-_codename_ directory is an alias for the latest LTS release.
+For example, the
+[latest-lithium](https://nodejs.org/download/release/latest-lithium/)
+directory contains the latest Lithium (Node.js 26) release.
+
 The [latest](https://nodejs.org/download/release/latest/) directory is an
-alias for the latest Current release. The latest-_codename_ directory is an
-alias for the latest release from an LTS line. For example, the
-[latest-hydrogen](https://nodejs.org/download/release/latest-hydrogen/)
-directory contains the latest Hydrogen (Node.js 18) release.
+alias for the latest release, not including Alpha releases. The latest release
+is also an LTS release during an active Alpha phase, otherwise it is the Current
+release.
+
+The latest-_vn.x_ directories are aliases for the corresponding latest
+release of each `vn.x` release line. During an active Alpha phase,
+the alias is equivalent to the latest Alpha release.
 
 #### Nightly releases
 
@@ -343,8 +351,6 @@ For information about the governance of the Node.js project, see
   **Ethan Arrowood** <<ethan@arrowood.dev>> (he/him)
 * [Flarna](https://github.com/Flarna) -
   **Gerhard Stöbich** <<deb2001-github@yahoo.de>> (he/they)
-* [gabrielschulhof](https://github.com/gabrielschulhof) -
-  **Gabriel Schulhof** <<gabrielschulhof@gmail.com>>
 * [geeksilva97](https://github.com/geeksilva97) -
   **Edy Silva** <<edigleyssonsilva@gmail.com>> (he/him)
 * [gengjiawen](https://github.com/gengjiawen) -
@@ -549,6 +555,8 @@ For information about the governance of the Node.js project, see
   **Daniel Wang** <<wangyang0123@gmail.com>>
 * [Fishrock123](https://github.com/Fishrock123) -
   **Jeremiah Senkpiel** <<fishrock123@rocketmail.com>> (he/they)
+* [gabrielschulhof](https://github.com/gabrielschulhof) -
+  **Gabriel Schulhof** <<gabrielschulhof@gmail.com>>
 * [gdams](https://github.com/gdams) -
   **George Adams** <<gadams@microsoft.com>> (he/him)
 * [geek](https://github.com/geek) -

@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2025-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the \"License\").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -102,12 +102,14 @@ static ossl_unused const OSSL_PARAM aes_gcm_siv_set_ctx_params_list[] = {
     OSSL_PARAM_size_t(OSSL_CIPHER_PARAM_KEYLEN, NULL),
     OSSL_PARAM_uint(OSSL_CIPHER_PARAM_SPEED, NULL),
     OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG, NULL, 0),
+    OSSL_PARAM_size_t(OSSL_CIPHER_PARAM_AEAD_IVLEN, NULL),
     OSSL_PARAM_END
 };
 #endif
 
 #ifndef aes_gcm_siv_set_ctx_params_st
 struct aes_gcm_siv_set_ctx_params_st {
+    OSSL_PARAM *ivlen;
     OSSL_PARAM *keylen;
     OSSL_PARAM *speed;
     OSSL_PARAM *tag;
@@ -125,6 +127,17 @@ static ossl_unused int aes_gcm_siv_set_ctx_params_decoder
         for (; (s = p->key) != NULL; p++)
             switch(s[0]) {
             default:
+                break;
+            case 'i':
+                if (ossl_likely(strcmp("vlen", s + 1) == 0)) {
+                    /* OSSL_CIPHER_PARAM_AEAD_IVLEN */
+                    if (ossl_unlikely(r->ivlen != NULL)) {
+                        ERR_raise_data(ERR_LIB_PROV, PROV_R_REPEATED_PARAMETER,
+                                       "param %s is repeated", s);
+                        return 0;
+                    }
+                    r->ivlen = (OSSL_PARAM *)p;
+                }
                 break;
             case 'k':
                 if (ossl_likely(strcmp("eylen", s + 1) == 0)) {

@@ -116,23 +116,26 @@ static void Drop(const FunctionCallbackInfo<Value>& args) {
         "owns the process state");
   }
 
-  if (args.Length() > 1 && !args[1]->IsUndefined()) {
+  if (args.Length() > 1 && !args[1]->IsNullOrUndefined()) {
     // BufferValue copies raw bytes out of a Buffer/TypedArray as-is instead
     // of forcing a (potentially lossy) UTF-8 string conversion, since paths
     // are not guaranteed to be valid UTF-8.
     BufferValue resource(env->isolate(), args[1]);
-    if (resource.length() > 0) {
-      // A wildcard would drop more than one variable at once. Dropping the
-      // whole scope, without a reference, is the only way to do that.
-      if (scope == PermissionScope::kEnv &&
-          resource.ToStringView().back() == '*') {
-        return THROW_ERR_INVALID_ARG_VALUE(
-            env,
-            "Wildcards are not supported when dropping environment variables");
-      }
-      env->permission()->Drop(env, scope, resource.ToStringView());
-      return;
+    if (resource.length() == 0) {
+      // An empty reference must not fall through to dropping the whole scope.
+      return THROW_ERR_INVALID_ARG_VALUE(
+          env, "The \"reference\" argument must not be empty");
     }
+    // A wildcard would drop more than one variable at once. Dropping the
+    // whole scope, without a reference, is the only way to do that.
+    if (scope == PermissionScope::kEnv &&
+        resource.ToStringView().back() == '*') {
+      return THROW_ERR_INVALID_ARG_VALUE(
+          env,
+          "Wildcards are not supported when dropping environment variables");
+    }
+    env->permission()->Drop(env, scope, resource.ToStringView());
+    return;
   }
 
   env->permission()->Drop(env, scope, "");
@@ -166,10 +169,12 @@ static void Has(const FunctionCallbackInfo<Value>& args) {
   return args.GetReturnValue().Set(env->permission()->is_granted(env, scope));
 }
 
-static bool FastHas(Local<Value> receiver,
-                    Local<Value> scope_arg,
-                    // NOLINTNEXTLINE(runtime/references) This is V8 api.
-                    FastApiCallbackOptions& options) {
+// Shared implementation of the fast paths below. An empty `resource_arg`
+// checks the scope only.
+static bool FastHasImpl(Local<Value> scope_arg,
+                        Local<Value> resource_arg,
+                        // NOLINTNEXTLINE(runtime/references) This is V8 api.
+                        FastApiCallbackOptions& options) {
   TRACK_V8_FAST_API_CALL("permission.has");
   auto isolate = options.isolate;
   v8::HandleScope handle_scope(isolate);
@@ -188,37 +193,10 @@ static bool FastHas(Local<Value> receiver,
     return false;
   }
 
-  return env->permission()->is_granted(env, scope);
-}
-
-static bool FastHasResource(
-    Local<Value> receiver,
-    Local<Value> scope_arg,
-    Local<Value> resource_arg,
-    // NOLINTNEXTLINE(runtime/references) This is V8 api.
-    FastApiCallbackOptions& options) {
-  TRACK_V8_FAST_API_CALL("permission.has");
-  auto isolate = options.isolate;
-  v8::HandleScope handle_scope(isolate);
-  auto context = isolate->GetCurrentContext();
-
-  Environment* env = Environment::GetCurrent(context);
-
-  Local<String> str;
-  if (!scope_arg->ToString(context).ToLocal(&str)) {
-    return false;
-  }
-  Utf8Value utf8_scope(isolate, str);
-  PermissionScope scope =
-      Permission::StringToPermission(utf8_scope.ToStringView());
-  if (scope == PermissionScope::kPermissionsRoot) {
-    return false;
-  }
-
-  // The JS wrapper always calls this with 2 arguments, passing undefined
-  // when no resource was given, so this path (unlike Has()) has to check
-  // for that explicitly and fall back to the scope-only check.
-  if (resource_arg->IsUndefined()) {
+  // The JS wrapper always calls FastHasResource() with 2 arguments, passing
+  // undefined when no resource was given, so this path (unlike Has()) has to
+  // check for that explicitly and fall back to the scope-only check.
+  if (resource_arg.IsEmpty() || resource_arg->IsUndefined()) {
     return env->permission()->is_granted(env, scope);
   }
 
@@ -231,6 +209,22 @@ static bool FastHasResource(
   }
 
   return env->permission()->is_granted(env, scope, resource.ToStringView());
+}
+
+static bool FastHas(Local<Value> receiver,
+                    Local<Value> scope_arg,
+                    // NOLINTNEXTLINE(runtime/references) This is V8 api.
+                    FastApiCallbackOptions& options) {
+  return FastHasImpl(scope_arg, Local<Value>(), options);
+}
+
+static bool FastHasResource(
+    Local<Value> receiver,
+    Local<Value> scope_arg,
+    Local<Value> resource_arg,
+    // NOLINTNEXTLINE(runtime/references) This is V8 api.
+    FastApiCallbackOptions& options) {
+  return FastHasImpl(scope_arg, resource_arg, options);
 }
 
 static CFunction fast_has_methods_[] = {CFunction::Make(FastHas),

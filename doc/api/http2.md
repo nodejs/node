@@ -1823,7 +1823,7 @@ provide additional methods such as `http2stream.pushStream()` and
 <!-- YAML
 added: v8.4.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.2.0
     pr-url: https://github.com/nodejs/node/pull/67470
     description: Added the `callback` argument.
 -->
@@ -4357,11 +4357,12 @@ added: v8.4.0
 
 * `error` {Error}
 
-Calls `destroy()` on the [`Http2Stream`][] that received
+Destroys the request. If the request has not been read to the end, this also
+calls `destroy()` on the [`Http2Stream`][] that received
 the [`Http2ServerRequest`][]. If `error` is provided, an `'error'` event
 is emitted and `error` is passed as an argument to any listeners on the event.
 
-It does nothing if the stream was already destroyed.
+It does nothing if the request was already destroyed.
 
 #### `request.headers`
 
@@ -4490,6 +4491,53 @@ the server, then [`Http2Stream`][]s are destroyed when they time out. If a
 handler is assigned to the request, the response, or the server's `'timeout'`
 events, timed out sockets must be handled explicitly.
 
+#### `request.signal`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {AbortSignal}
+
+An {AbortSignal} that is aborted when the underlying [`Http2Stream`][] is
+closed before the response has been sent completely. Other streams on the
+same session do not affect the signal.
+The signal is created lazily on first access — no {AbortController} is
+allocated for requests that never use this property.
+
+This is useful for cancelling downstream asynchronous work such as database
+queries or `fetch` calls when a client cancels the request.
+
+```mjs
+import http2 from 'node:http2';
+
+http2.createServer(async (req, res) => {
+  try {
+    const data = await fetch('https://example.com/api', { signal: req.signal });
+    res.end(JSON.stringify(await data.json()));
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    res.statusCode = 500;
+    res.end('Internal Server Error');
+  }
+}).listen(3000);
+```
+
+```cjs
+const http2 = require('node:http2');
+
+http2.createServer(async (req, res) => {
+  try {
+    const data = await fetch('https://example.com/api', { signal: req.signal });
+    res.end(JSON.stringify(await data.json()));
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    res.statusCode = 500;
+    res.end('Internal Server Error');
+  }
+}).listen(3000);
+```
+
 #### `request.socket`
 
 <!-- YAML
@@ -4615,6 +4663,29 @@ handed off to the HTTP/2 multiplexing for transmission over the network. It
 does not imply that the client has received anything yet.
 
 After this event, no more events will be emitted on the response object.
+
+#### Event: `'sendingHeaders'`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Emitted synchronously, exactly once, immediately before the response headers are
+serialized and the `HEADERS` frame is sent. The listener is called with `this`
+bound to the response, while `response.headersSent` is still `false`, so it may
+make final changes to the outgoing message: read or modify headers with
+[`response.setHeader()`][], `response.appendHeader()`, and
+`response.removeHeader()`, or change `response.statusCode`.
+
+The event is reached by every header-flushing path
+([`response.writeHead()`][], implicit headers from the first
+[`response.write()`][] or [`response.end()`][], and `response.flushHeaders()`),
+so independent middleware can each register a listener without coordinating.
+Listeners run in registration order and must be synchronous; changes deferred
+past an `await` run after the headers are already sent and have no effect.
+
+This is the HTTP/2 counterpart of the HTTP/1
+[`'sendingHeaders'`](http.md#event-sendingheaders) event.
 
 #### `response.addTrailers(headers)`
 
@@ -4914,7 +4985,7 @@ const server = http2.createServer((req, res) => {
 #### `response.setHeaders(headers)`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.2.0
 -->
 
 * `headers` {Headers|Map}
@@ -5108,7 +5179,7 @@ buffer. Returns `false` if all or part of the data was queued in user memory.
 <!-- YAML
 added: v8.4.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.2.0
     pr-url: https://github.com/nodejs/node/pull/67470
     description: Added the `callback` argument.
 -->
@@ -5127,7 +5198,7 @@ should be sent. See the [`'checkContinue'`][] event on `Http2Server` and
 <!-- YAML
 added: v18.11.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.2.0
     pr-url: https://github.com/nodejs/node/pull/67470
     description: Added the `callback` argument.
 -->
@@ -5167,7 +5238,7 @@ added:
   - v26.2.0
   - v24.18.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.2.0
     pr-url: https://github.com/nodejs/node/pull/67470
     description: Added the `callback` argument.
 -->
@@ -5187,8 +5258,8 @@ Sends an arbitrary HTTP 1xx informational response, equivalent in HTTP/2 to a
 multiple times before the final response. After the final response headers
 have been sent, this method is a no-op and returns `false`.
 
-This is the generic equivalent of [`response.writeContinue()`][] and
-[`response.writeEarlyHints()`][].
+This is the generic equivalent of [`response.writeContinue()`][],
+[`response.writeProcessing()`][] and [`response.writeEarlyHints()`][].
 
 ```js
 response.writeInformation(110, { 'X-Progress': '50%' });
@@ -5259,6 +5330,20 @@ const server = http2.createServer((req, res) => {
 
 Attempting to set a header field name or value that contains invalid characters
 will result in a [`TypeError`][] being thrown.
+
+#### `response.writeProcessing([callback])`
+
+<!-- YAML
+added: v27.0.0-alpha.0.2.0
+-->
+
+* `callback` {Function} Optional, called once the informational headers
+  have been written to the socket, or with an error if they could not be
+  written. It is not called if nothing is sent.
+  * `err` {Error|null}
+
+Sends a status `102 Processing` to the client, indicating that the request
+has been received and is still being processed.
 
 ## Collecting HTTP/2 performance metrics
 
@@ -5410,6 +5495,7 @@ you need to implement any fall-back behavior yourself.
 [`response.writeContinue()`]: #responsewritecontinuecallback
 [`response.writeEarlyHints()`]: #responsewriteearlyhintshints-callback
 [`response.writeHead()`]: #responsewriteheadstatuscode-statusmessage-headers
+[`response.writeProcessing()`]: #responsewriteprocessingcallback
 [`server.close()`]: #serverclosecallback
 [`server.maxHeadersCount`]: http.md#servermaxheaderscount
 [`tls.Server.close()`]: tls.md#serverclosecallback

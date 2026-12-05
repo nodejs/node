@@ -284,7 +284,6 @@ test('using `run` api', async () => {
   stream.on('test:pass', common.mustCall(19));
   stream.on('test:fail', common.mustCall(4));
 
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of stream);
   await setTimeout(common.platformTimeout(10)); // Wait for the stream to finish processing
   assert.deepStrictEqual(await getStateFile(), expectedStateFile.slice(0, 1));
@@ -294,7 +293,6 @@ test('using `run` api', async () => {
   stream.on('test:pass', common.mustCall(20));
   stream.on('test:fail', common.mustCall(3));
 
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of stream);
   await setTimeout(common.platformTimeout(10)); // Wait for the stream to finish processing
   assert.deepStrictEqual(await getStateFile(), expectedStateFile.slice(0, 2));
@@ -304,7 +302,6 @@ test('using `run` api', async () => {
   stream.on('test:pass', common.mustCall(23));
   stream.on('test:fail', common.mustNotCall());
 
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of stream);
   await setTimeout(common.platformTimeout(10)); // Wait for the stream to finish processing
   assert.deepStrictEqual(await getStateFile(), expectedStateFile);

@@ -43,12 +43,14 @@ release.
 </tr>
 <tr>
   <td valign="top">
-<b><a href="doc/changelogs/CHANGELOG_V27.md#27.0.0-alpha.0.1.1">27.0.0-alpha.0.1.1</a></b><br/>
+<b><a href="doc/changelogs/CHANGELOG_V27.md#27.0.0-alpha.0.2.0">27.0.0-alpha.0.2.0</a></b><br/>
+<a href="doc/changelogs/CHANGELOG_V27.md#27.0.0-alpha.0.1.1">27.0.0-alpha.0.1.1</a><br/>
 <a href="doc/changelogs/CHANGELOG_V27.md#27.0.0-alpha.0.1.0">27.0.0-alpha.0.1.0</a><br/>
 <a href="doc/changelogs/CHANGELOG_V27.md#27.0.0-alpha.0.0.0">27.0.0-alpha.0.0.0</a><br/>
   </td>
   <td valign="top">
-<b><a href="doc/changelogs/CHANGELOG_V26.md#26.13.1">26.13.1</a></b><br/>
+<b><a href="doc/changelogs/CHANGELOG_V26.md#26.14.0">26.14.0</a></b><br/>
+<a href="doc/changelogs/CHANGELOG_V26.md#26.13.1">26.13.1</a><br/>
 <a href="doc/changelogs/CHANGELOG_V26.md#26.13.0">26.13.0</a><br/>
 <a href="doc/changelogs/CHANGELOG_V26.md#26.12.1">26.12.1</a><br/>
 <a href="doc/changelogs/CHANGELOG_V26.md#26.12.0">26.12.0</a><br/>
@@ -71,7 +73,8 @@ release.
 <a href="doc/changelogs/CHANGELOG_V26.md#26.0.0">26.0.0</a><br/>
   </td>
   <td valign="top">
-<b><a href="doc/changelogs/CHANGELOG_V24.md#24.22.3">24.22.3</a></b><br/>
+<b><a href="doc/changelogs/CHANGELOG_V24.md#24.23.0">24.23.0</a></b><br/>
+<a href="doc/changelogs/CHANGELOG_V24.md#24.22.3">24.22.3</a><br/>
 <a href="doc/changelogs/CHANGELOG_V24.md#24.22.2">24.22.2</a><br/>
 <a href="doc/changelogs/CHANGELOG_V24.md#24.22.1">24.22.1</a><br/>
 <a href="doc/changelogs/CHANGELOG_V24.md#24.22.0">24.22.0</a><br/>

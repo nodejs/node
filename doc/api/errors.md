@@ -1118,7 +1118,9 @@ An invalid authentication tag length was provided.
 ### `ERR_CRYPTO_INVALID_X509_CERTIFICATE`
 
 <!-- YAML
-added: v27.0.0-alpha.0.1.0
+added:
+ - v27.0.0-alpha.0.1.0
+ - v26.14.0
 -->
 
 An X.509 certificate field could not be inspected.
@@ -1527,6 +1529,13 @@ file in chunks.
 
 The number of file system events queued without being handled exceeded the size specified in
 `maxQueue` in `fs.watch()`.
+
+<a id="ERR_HEAP_PROFILE_NOT_STARTED"></a>
+
+### `ERR_HEAP_PROFILE_NOT_STARTED`
+
+An operation was attempted on a heap profile that has not been started or has
+already been stopped or disposed.
 
 <a id="ERR_HTTP2_ALTSVC_INVALID_ORIGIN"></a>
 
@@ -2547,6 +2556,17 @@ OpenSSL crypto support.
 
 An attempt was made to use features that require [ICU][], but Node.js was not
 compiled with ICU support.
+
+<a id="ERR_NO_SQLITE"></a>
+
+### `ERR_NO_SQLITE`
+
+<!-- YAML
+added: v27.0.0-alpha.0.2.0
+-->
+
+An attempt was made to use [`node:sqlite`][], but Node.js was not compiled with
+SQLite support.
 
 <a id="ERR_NO_TEMPORAL"></a>
 
@@ -3626,12 +3646,6 @@ the following reasons:
 
 The `cachedData` option passed to a module constructor is invalid.
 
-<a id="ERR_VM_MODULE_CANNOT_CREATE_CACHED_DATA"></a>
-
-### `ERR_VM_MODULE_CANNOT_CREATE_CACHED_DATA`
-
-Cached data cannot be created for modules which have already been evaluated.
-
 <a id="ERR_VM_MODULE_DIFFERENT_CONTEXT"></a>
 
 ### `ERR_VM_MODULE_DIFFERENT_CONTEXT`
@@ -4535,6 +4549,16 @@ removed: v10.0.0
 
 Used when a given value is out of the accepted range.
 
+<a id="ERR_VM_MODULE_CANNOT_CREATE_CACHED_DATA"></a>
+
+### `ERR_VM_MODULE_CANNOT_CREATE_CACHED_DATA`
+
+<!-- YAML
+removed: REPLACEME
+-->
+
+Cached data cannot be created for modules which have already been evaluated.
+
 <a id="ERR_VM_MODULE_LINKING_ERRORED"></a>
 
 ### `ERR_VM_MODULE_LINKING_ERRORED`
@@ -4872,6 +4896,7 @@ An error occurred trying to allocate memory. This should never happen.
 [`new URL(input)`]: url.md#new-urlinput-base
 [`new URLPattern(input)`]: url.md#new-urlpatternstring-baseurl-options
 [`new URLSearchParams(iterable)`]: url.md#new-urlsearchparamsiterable
+[`node:sqlite`]: sqlite.md
 [`package.json`]: packages.md#nodejs-packagejson-field-definitions
 [`postMessage()`]: worker_threads.md#portpostmessagevalue-transferlist
 [`postMessageToThread()`]: worker_threads.md#worker_threadspostmessagetothreadthreadid-value-transferlist-timeout
