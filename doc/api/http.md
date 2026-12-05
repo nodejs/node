@@ -2136,9 +2136,10 @@ Because it is a single emission point, multiple independent listeners (for
 example logging, session, and content-negotiation middleware) can each register
 without coordinating with one another. Listeners run in registration order.
 
-The listener runs synchronously and must not be an `async` function: work
-deferred past an `await` runs after the headers are already sent, so only
-changes made synchronously take effect.
+Node.js calls listeners synchronously and does not wait for promises they
+return. Header and status changes must happen during the synchronous part of
+the listener: work deferred past an `await` runs after the headers are already
+sent, so only synchronous changes take effect.
 
 ```js
 const server = http.createServer((req, res) => {
