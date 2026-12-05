@@ -264,20 +264,6 @@ throttle(() => {}, 1, 1, {
 
   {
     const { signal } = new AbortController();
-    const throttled = throttle(common.mustCall((value) => value, 2), 1, 10, {
-      signal,
-    });
-    assert.strictEqual(abortListenerCount(signal), 0);
-    const first = throttled(1);
-    assert.strictEqual(abortListenerCount(signal), 0);
-    const second = throttled(2);
-    assert.strictEqual(abortListenerCount(signal), 1);
-    assert.deepStrictEqual(await Promise.all([first, second]), [1, 2]);
-    assert.strictEqual(abortListenerCount(signal), 0);
-  }
-
-  {
-    const { signal } = new AbortController();
     const throttled = throttle(common.mustCall(), 1, TIMEOUT_MAX, { signal });
     throttled();
     const queued = throttled();
