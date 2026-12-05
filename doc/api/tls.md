@@ -2583,8 +2583,9 @@ changes:
 -->
 
 The default named curve or TLS group list to use for key agreement in a TLS
-server. The default value is `'auto'`. See [`tls.createSecureContext()`][] for
-further information.
+server. The default value is `'auto'`, or the value of the [`--tls-groups`][]
+command-line option. See [`tls.createSecureContext()`][] for further
+information.
 
 ## `tls.DEFAULT_MAX_VERSION`
 
@@ -2660,6 +2661,7 @@ added: v0.11.3
 [`'session'`]: #event-session
 [`'tlsClientError'`]: #event-tlsclienterror
 [`--tls-cipher-list`]: cli.md#--tls-cipher-listlist
+[`--tls-groups`]: cli.md#--tls-groupslist
 [`--use-bundled-ca`]: cli.md#--use-bundled-ca---use-openssl-ca
 [`--use-openssl-ca`]: cli.md#--use-bundled-ca---use-openssl-ca
 [`--use-system-ca`]: cli.md#--use-system-ca

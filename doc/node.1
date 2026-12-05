@@ -1819,6 +1819,10 @@ Set \fBprocess.title\fR on startup.
 Specify an alternative default TLS cipher list. Requires Node.js to be built
 with crypto support (default).
 .
+.It Fl -tls-groups Ns = Ns Ar list
+Set \fBtls.DEFAULT_ECDH_CURVE\fR, the default colon-separated list of TLS
+groups used for key agreement. \fBDefault:\fR \fB'auto'\fR.
+.
 .It Fl -tls-keylog Ns = Ns Ar file
 Log TLS key material to a file. The key material is in NSS \fBSSLKEYLOGFILE\fR
 format and can be used by software (such as Wireshark) to decrypt the TLS
@@ -2558,6 +2562,8 @@ one is included in the list below.
 \fB--title\fR
 .It
 \fB--tls-cipher-list\fR
+.It
+\fB--tls-groups\fR
 .It
 \fB--tls-keylog\fR
 .It
