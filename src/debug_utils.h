@@ -166,6 +166,9 @@ class NativeSymbolDebuggingContext {
   virtual SymbolInfo LookupSymbol(void* address) { return {}; }
   virtual bool IsMapped(void* address) { return false; }
   virtual int GetStackTrace(void** frames, int count) { return 0; }
+  // Returns advice for getting symbolized frames when node's own symbols
+  // could not be loaded, or an empty string when they were.
+  virtual std::string MissingSymbolsHint() { return {}; }
 
   NativeSymbolDebuggingContext(const NativeSymbolDebuggingContext&) = delete;
   NativeSymbolDebuggingContext(NativeSymbolDebuggingContext&&) = delete;
