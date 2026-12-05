@@ -983,11 +983,14 @@ void DTLSEndpoint::DoBind(const FunctionCallbackInfo<Value>& args) {
     return THROW_ERR_INVALID_ARG_VALUE(env, "Invalid address");
   }
 
+  std::string resource = addr.ToString();
   THROW_IF_INSUFFICIENT_PERMISSIONS(
-      env, permission::PermissionScope::kNet, addr.ToString());
+      env, permission::PermissionScope::kNet, resource);
 
   int err = endpoint->Bind(addr);
-  if (err != 0) {
+  if (err == 0) {
+    endpoint->bound_net_resource_ = std::move(resource);
+  } else {
     // A libuv failure reported as ERR_INVALID_STATE loses the errno and the
     // syscall, so a caller cannot tell EADDRINUSE from anything else. Every
     // other binding surfaces these as the error code libuv gave, and code
@@ -1001,7 +1004,8 @@ void DTLSEndpoint::DoListen(const FunctionCallbackInfo<Value>& args) {
   ASSIGN_OR_RETURN_UNWRAP(&endpoint, args.This());
   Environment* env = endpoint->env();
 
-  THROW_IF_INSUFFICIENT_PERMISSIONS(env, permission::PermissionScope::kNet, "");
+  THROW_IF_INSUFFICIENT_PERMISSIONS(
+      env, permission::PermissionScope::kNet, endpoint->bound_net_resource_);
 
   CHECK(DTLSContext::HasInstance(env, args[0]));
   DTLSContext* context;

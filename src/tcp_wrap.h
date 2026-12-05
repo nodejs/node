@@ -28,6 +28,8 @@
 #include "connection_wrap.h"
 #include "node_messaging.h"
 
+#include <string>
+
 namespace node {
 
 class ExternalReferenceRegistry;
@@ -74,8 +76,12 @@ class TCPWrap : public ConnectionWrap<TCPWrap, uv_tcp_t> {
 
   class TransferData : public worker::TransferData {
    public:
-    explicit TransferData(uv_os_sock_t socket, SocketType type)
-        : socket_(socket), type_(type) {}
+    explicit TransferData(uv_os_sock_t socket,
+                          SocketType type,
+                          std::string bound_net_resource)
+        : socket_(socket),
+          type_(type),
+          bound_net_resource_(std::move(bound_net_resource)) {}
     ~TransferData() override;
 
     BaseObjectPtr<BaseObject> Deserialize(
@@ -90,6 +96,7 @@ class TCPWrap : public ConnectionWrap<TCPWrap, uv_tcp_t> {
    private:
     uv_os_sock_t socket_;
     SocketType type_;
+    std::string bound_net_resource_;
   };
 
   template <typename T,
@@ -98,6 +105,9 @@ class TCPWrap : public ConnectionWrap<TCPWrap, uv_tcp_t> {
 
   TCPWrap(Environment* env, v8::Local<v8::Object> object,
           ProviderType provider);
+
+  // The resource Bind() was checked with. Empty if Bind() was not called.
+  std::string bound_net_resource_;
 
   static void New(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetNoDelay(const v8::FunctionCallbackInfo<v8::Value>& args);
