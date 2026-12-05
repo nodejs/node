@@ -40,3 +40,19 @@ syntaxArgs.forEach(function(arg) {
 
   assert.strictEqual(c.status, 0);
 });
+
+// Without --input-type, module syntax is detected as it is when the code runs.
+syntaxArgs.forEach(function(arg) {
+  const stdin = 'import "node:fs"; throw new Error("should not get run");';
+  const c = spawnSync(
+    node,
+    ['--no-warnings', arg],
+    { encoding: 'utf8', input: stdin }
+  );
+
+  // No stdout or stderr should be produced
+  assert.strictEqual(c.stdout, '');
+  assert.strictEqual(c.stderr, '');
+
+  assert.strictEqual(c.status, 0);
+});
