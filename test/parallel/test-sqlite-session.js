@@ -433,6 +433,68 @@ test('filter handler throws', (t) => {
   });
 });
 
+suite('filter handler throws after accepting a table', () => {
+  const createTableSql = `
+    CREATE TABLE a(id INTEGER PRIMARY KEY, v);
+    CREATE TABLE b(id INTEGER PRIMARY KEY, v);
+    CREATE TABLE marker(id INTEGER);
+  `;
+
+  function prepare() {
+    const source = new Database(':memory:');
+    const target = new Database(':memory:');
+    source.exec(createTableSql);
+    target.exec(createTableSql);
+    const session = source.createSession();
+    source.exec("INSERT INTO a VALUES (1, 'x'); INSERT INTO b VALUES (1, 'y')");
+    return { target, changeset: session.changeset() };
+  }
+
+  function count(db, table) {
+    return db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
+  }
+
+  const filterError = new Error('filter failed for b');
+  const filter = (table) => {
+    if (table === 'b') throw filterError;
+    return true;
+  };
+
+  test('rolls back the tables applied before the exception', (t) => {
+    const { target, changeset } = prepare();
+    t.assert.throws(() => target.applyChangeset(changeset, { filter }),
+                    (err) => err === filterError);
+    t.assert.strictEqual(count(target, 'a'), 0);
+    t.assert.strictEqual(count(target, 'b'), 0);
+    t.assert.strictEqual(target.isTransaction, false);
+  });
+
+  test('keeps an open outer transaction and its earlier writes', (t) => {
+    const { target, changeset } = prepare();
+    target.exec('BEGIN; INSERT INTO marker VALUES (7)');
+    t.assert.throws(() => target.applyChangeset(changeset, { filter }),
+                    (err) => err === filterError);
+    t.assert.strictEqual(target.isTransaction, true);
+    t.assert.strictEqual(count(target, 'a'), 0);
+    t.assert.strictEqual(count(target, 'b'), 0);
+    t.assert.strictEqual(count(target, 'marker'), 1);
+    target.exec('INSERT INTO marker VALUES (8); COMMIT');
+    t.assert.strictEqual(count(target, 'marker'), 2);
+  });
+
+  test('a filter that does not throw leaves the outer transaction open',
+       (t) => {
+         const { target, changeset } = prepare();
+         target.exec('BEGIN');
+         t.assert.strictEqual(
+           target.applyChangeset(changeset, { filter: () => true }), true);
+         t.assert.strictEqual(target.isTransaction, true);
+         target.exec('ROLLBACK');
+         t.assert.strictEqual(count(target, 'a'), 0);
+         t.assert.strictEqual(count(target, 'b'), 0);
+       });
+});
+
 test('database.applyChangeset() - changeset detached by filter', (t) => {
   const database1 = new Database(':memory:');
   const database2 = new Database(':memory:');
