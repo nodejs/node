@@ -51,7 +51,7 @@ class DumpHandler extends DecoratorHandler {
   }
 
   onResponseError (controller, err) {
-    super.onResponseError(controller, this.aborted === true ? this.reason : err)
+    super.onResponseError(controller, this.aborted === true ? (this.reason ?? err ?? new RequestAbortedError()) : err)
   }
 
   onResponseData (controller, chunk) {
@@ -72,7 +72,7 @@ class DumpHandler extends DecoratorHandler {
 
   onResponseEnd (controller, trailers) {
     if (this.aborted === true) {
-      super.onResponseError(controller, this.reason)
+      super.onResponseError(controller, this.reason ?? new RequestAbortedError())
       return
     }
 
