@@ -1,6 +1,7 @@
 #include "compile_cache.h"
 #include <span>
 #include <string>
+#include <type_traits>
 #include "debug_utils-inl.h"
 #include "env-inl.h"
 #include "node_file.h"
@@ -20,10 +21,12 @@
 namespace node {
 
 using v8::Function;
+using v8::HandleScope;
 using v8::Local;
 using v8::Module;
 using v8::ScriptCompiler;
 using v8::String;
+using v8::UnboundModuleScript;
 using v8::WasmModuleObject;
 
 namespace {
@@ -315,6 +318,10 @@ CompileCacheEntry* CompileCacheHandler::GetOrInsert(const uint8_t* code,
       compile_cache_dir_ + kPathSeparator + Uint32ToHex(key);
   result->source_filename = filename_utf8.ToString();
   result->cache = nullptr;
+  result->refreshed = false;
+  result->persisted = false;
+  result->pending_function.Reset();
+  result->pending_module.Reset();
   result->type = type;
 
   // TODO(joyeecheung): if we fail enough times, stop trying for any future
@@ -330,6 +337,10 @@ ScriptCompiler::CachedData* SerializeCodeCache(Local<Function> func) {
 
 ScriptCompiler::CachedData* SerializeCodeCache(Local<Module> mod) {
   return ScriptCompiler::CreateCodeCache(mod->GetUnboundModuleScript());
+}
+
+ScriptCompiler::CachedData* SerializeCodeCache(Local<UnboundModuleScript> s) {
+  return ScriptCompiler::CreateCodeCache(s);
 }
 
 // V8 only serializes code compiled by the optimizing tier, and produces
@@ -381,17 +392,73 @@ void CompileCacheHandler::MaybeSaveImpl(CompileCacheEntry* entry,
   entry->cache.reset(data);
 }
 
+// Instead of serializing the code cache right after compilation, keep the
+// compiled script alive and serialize it in Persist(), after the module has
+// run, so that functions compiled lazily during execution are included.
+template <typename T>
+void CompileCacheHandler::DeferSave(CompileCacheEntry* entry,
+                                    Local<T> func_or_mod,
+                                    bool rejected) {
+  DCHECK_NOT_NULL(entry);
+  const bool accepted = entry->cache != nullptr && !rejected;
+  if (read_only_ || accepted) {
+    MaybeSaveImpl(entry, func_or_mod, rejected);
+    return;
+  }
+  Debug("[compile cache] V8 code cache for %s %s was %s, initializing the "
+        "in-memory entry at exit\n",
+        entry->type_name(),
+        entry->source_filename,
+        rejected ? "rejected" : "not initialized");
+  // A rejected cache must not be handed to V8 again.
+  entry->cache.reset();
+  if constexpr (std::is_same_v<T, Module>) {
+    entry->pending_module.Reset(isolate_,
+                                func_or_mod->GetUnboundModuleScript());
+  } else {
+    entry->pending_function.Reset(isolate_, func_or_mod);
+  }
+}
+
+void CompileCacheHandler::SerializePending() {
+  for (auto& pair : compiler_cache_store_) {
+    auto* entry = pair.second.get();
+    if (entry->pending_function.IsEmpty() && entry->pending_module.IsEmpty()) {
+      continue;
+    }
+    HandleScope scope(isolate_);
+    ScriptCompiler::CachedData* data =
+        entry->pending_module.IsEmpty()
+            ? SerializeCodeCache(entry->pending_function.Get(isolate_))
+            : SerializeCodeCache(entry->pending_module.Get(isolate_));
+    entry->pending_function.Reset();
+    entry->pending_module.Reset();
+    if (data == nullptr) {
+      Debug("[compile cache] nothing to serialize for %s %s\n",
+            entry->type_name(),
+            entry->source_filename);
+      continue;
+    }
+    Debug("[compile cache] serialized %s %s at exit, size=%d\n",
+          entry->type_name(),
+          entry->source_filename,
+          data->length);
+    entry->refreshed = true;
+    entry->cache.reset(data);
+  }
+}
+
 void CompileCacheHandler::MaybeSave(CompileCacheEntry* entry,
                                     Local<Module> mod,
                                     bool rejected) {
   DCHECK(mod->IsSourceTextModule());
-  MaybeSaveImpl(entry, mod, rejected);
+  DeferSave(entry, mod, rejected);
 }
 
 void CompileCacheHandler::MaybeSave(CompileCacheEntry* entry,
                                     Local<Function> func,
                                     bool rejected) {
-  MaybeSaveImpl(entry, func, rejected);
+  DeferSave(entry, func, rejected);
 }
 
 void CompileCacheHandler::MaybeSave(CompileCacheEntry* entry,
@@ -442,6 +509,7 @@ void CompileCacheHandler::Persist() {
     Debug("[compile cache] read-only, skipping persistence\n");
     return;
   }
+  SerializePending();
 
   // TODO(joyeecheung): do this using a separate event loop to utilize the
   // libuv thread pool and do the file system operations concurrently.
@@ -595,7 +663,8 @@ std::vector<char> CompileCacheHandler::SerializeEntry(
 }
 
 std::vector<std::pair<std::string, std::vector<char>>>
-CompileCacheHandler::SerializeEntries() const {
+CompileCacheHandler::SerializeEntries() {
+  SerializePending();
   std::vector<std::pair<std::string, std::vector<char>>> result;
   for (const auto& pair : compiler_cache_store_) {
     const CompileCacheEntry* entry = pair.second.get();
