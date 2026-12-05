@@ -157,6 +157,7 @@ class EnvironmentOptions : public Options {
   std::string unhandled_rejections;
   std::string watch_mode_kill_signal = "SIGTERM";
   std::string eval_string;
+  std::string tls_groups = "auto";
   std::string tls_keylog;
   std::string config_file_path;
   std::string experimental_package_map_path;

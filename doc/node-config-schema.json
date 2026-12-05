@@ -814,6 +814,10 @@
               "type": "string",
               "description": "use an alternative default TLS cipher list"
             },
+            "tls-groups": {
+              "type": "string",
+              "description": "set the default TLS key exchange group list (default: auto)"
+            },
             "tls-keylog": {
               "type": "string",
               "description": "log TLS decryption keys to named file for traffic analysis"
