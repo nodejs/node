@@ -277,6 +277,7 @@ changes:
     select DTLS 1.3 cipher suites; the rest select DTLS 1.2 cipher suites.
     See [Protocol versions][].
   * `ecdhCurve` {string} Named curve or curve list for ECDH.
+    **Default:** [`tls.DEFAULT_ECDH_CURVE`][].
   * `isServer` {boolean} Build a context for a server. **Default:** `false`.
   * `key` {string|Buffer} Private key in PEM format.
   * `maxVersion` {string} Newest protocol version to offer. See
@@ -1448,6 +1449,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [`session.reused`]: #sessionreused
 [`session.send()`]: #sessionsenddata
 [`session.session`]: #sessionsession
+[`tls.DEFAULT_ECDH_CURVE`]: tls.md#tlsdefault_ecdh_curve
 [`tls.TLSSocket.getPeerCertificate()`]: tls.md#tlssocketgetpeercertificatedetailed
 [`tls.TLSSocket.getPeerX509Certificate()`]: tls.md#tlssocketgetpeerx509certificate
 [`tls.createSecureContext()`]: tls.md#tlscreatesecurecontextoptions
