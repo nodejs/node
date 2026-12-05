@@ -184,6 +184,7 @@
       'src/node_wasm_web_api.cc',
       'src/node_watchdog.cc',
       'src/node_worker.cc',
+      'src/node_yaml.cc',
       'src/node_zlib.cc',
       'src/path.cc',
       'src/permission/env_permission.cc',
@@ -835,6 +836,7 @@
       ],
       'dependencies': [
         'node_js2c#host',
+        'deps/igname/igname.gyp:igname',
       ],
 
       'sources': [
