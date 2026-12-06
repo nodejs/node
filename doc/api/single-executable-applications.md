@@ -105,7 +105,8 @@ binary.
 ## Generating single executable applications with `--build-sea`
 
 To generate a single executable application directly, the `--build-sea` flag can be
-used. It takes a path to a configuration file in JSON format. If the path passed to it
+used. It takes a path to a configuration file in JSON format. The file can contain
+`//` and `/* */` comments and trailing commas. If the path passed to it
 isn't absolute, Node.js will use the path relative to the current working directory.
 
 The configuration currently reads the following top-level fields:

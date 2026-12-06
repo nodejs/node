@@ -73,6 +73,25 @@ function writeConfig(config) {
   });
 }
 
+{
+  tmpdir.refresh();
+  // Comments and trailing commas are allowed.
+  fs.writeFileSync(configPath, '// comment\n{ /* "builder": "x" */ "withoutCodeCache": true, }');
+  spawnSyncAndExit(process.execPath, [
+    '--snapshot-blob',
+    blobPath,
+    '--build-snapshot-config',
+    configPath,
+  ], {
+    cwd: tmpdir.path
+  }, {
+    signal: null,
+    status: 1,
+    trim: true,
+    stderr: /"builder" field of .+snapshot\.json is not a non-empty string/
+  });
+}
+
 let sizeWithCache;
 {
   tmpdir.refresh();

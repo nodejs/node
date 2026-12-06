@@ -661,6 +661,11 @@ to `10`.
 <!-- YAML
 added:
   - v25.5.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68043
+    description: The configuration file can contain comments and trailing
+                 commas.
 -->
 
 > Stability: 1.1 - Active development
@@ -751,6 +756,10 @@ added:
   - v21.6.0
   - v20.12.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68043
+    description: The configuration file can contain comments and trailing
+                 commas.
   - version:
     - v25.4.0
     - v24.13.1
@@ -759,7 +768,8 @@ changes:
 -->
 
 Specifies the path to a JSON configuration file which configures snapshot
-creation behavior.
+creation behavior. The file can contain `//` and `/* */` comments and trailing
+commas.
 
 The following options are currently supported:
 
@@ -835,6 +845,10 @@ added:
  - v23.10.0
  - v22.16.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68043
+    description: The configuration file can contain comments and trailing
+                 commas.
   - version:
      - v26.12.0
      - v24.23.0
@@ -858,6 +872,7 @@ Node.js will read the configuration file and apply the settings. The
 configuration file should be a JSON file with the following structure. `vX.Y.Z`
 in the `$schema` must be replaced with the version of Node.js you are using or
 `latest-vX.x` for the latest version of that major release line.
+The file can contain `//` and `/* */` comments and trailing commas.
 
 ```json
 {

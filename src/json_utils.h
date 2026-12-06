@@ -23,6 +23,41 @@ constexpr bool NeedsJsonEscape(std::string_view str) {
 std::string EscapeJsonChars(std::string_view str);
 std::string Reindent(const std::string& str, int indentation);
 
+// Rewrites JSON with comments (JSONC) into JSON in place. Line (`//`) and
+// block comments outside of strings, and commas that follow a value and
+// precede a closing `]` or `}`, are replaced with spaces; newlines in comments
+// are kept. The length and every offset stay the same, so parser errors point
+// at the original text. An unterminated block comment and everything after it
+// is left as it is, so the parser rejects it. Returns whether anything was
+// replaced. `Char` is char or uint8_t (UTF-8 or Latin-1), or uint16_t or
+// char16_t (UTF-16): all JSON structural characters are ASCII.
+// `start` is 0 or a value returned by JsonStripStart() for the same text.
+template <typename Char>
+bool StripJsonComments(Char* data, size_t length, size_t start = 0);
+
+// Like StripJsonComments(), but writes the result to `dst`, which holds
+// `length` code units and is either `src` or does not overlap it. This saves
+// copying the text before stripping it.
+template <typename Char>
+bool StripJsonComments(const Char* src,
+                       Char* dst,
+                       size_t length,
+                       size_t start = 0);
+
+// Returns an offset at or before the first character that StripJsonComments()
+// would replace, from which it can start, or `length` if it would replace
+// nothing.
+template <typename Char>
+size_t JsonStripStart(const Char* data, size_t length);
+
+// For tests: sets whether StripJsonComments() and JsonStripStart() may use
+// AVX2 where the CPU supports it, and returns the previous setting.
+bool SetJsonStripAvx2Allowed(bool allowed);
+
+inline bool StripJsonComments(std::string* text) {
+  return StripJsonComments(text->data(), text->size());
+}
+
 // JSON compiler definitions.
 class JSONWriter {
  public:

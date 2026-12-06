@@ -418,6 +418,30 @@ test('unsigned flag should be parsed correctly', onlyIfNodeOptionsSupport, async
   assert.strictEqual(result.code, 0);
 });
 
+test('should allow comments and trailing commas', async () => {
+  const result = await spawnPromisified(process.execPath, [
+    '--no-warnings',
+    `--config-file=${fixtures.path('rc/comments.json')}`,
+    '-p', 'http.maxHeaderSize',
+  ]);
+  assert.strictEqual(result.stderr, '');
+  assert.strictEqual(result.stdout, '10\n');
+  assert.strictEqual(result.code, 0);
+});
+
+test('should reject an unterminated comment', async () => {
+  tmpdir.refresh();
+  const config = tmpdir.resolve('unterminated-comment.json');
+  writeFileSync(config, '{} /* unterminated');
+  const result = await spawnPromisified(process.execPath, [
+    `--config-file=${config}`,
+    '-p', '"Hello, World!"',
+  ]);
+  assert.match(result.stderr, /unterminated-comment\.json: invalid content/);
+  assert.strictEqual(result.stdout, '');
+  assert.strictEqual(result.code, 9);
+});
+
 test('numeric flag should not allow negative values', async () => {
   const result = await spawnPromisified(process.execPath, [
     '--no-warnings',
