@@ -256,25 +256,25 @@ static void ParseEnv(const FunctionCallbackInfo<Value>& args) {
 // nothing to replace, which saves copying plain JSON.
 static MaybeLocal<String> StripJsonCommentsFromString(Isolate* isolate,
                                                       Local<String> source) {
+  size_t start;
   {
     // ValueView prevents garbage collection, so it must not outlive the scan.
     String::ValueView view(isolate, source);
-    const bool needs_stripping =
-        view.is_one_byte() ? JsonNeedsStripping(view.data8(), view.length())
-                           : JsonNeedsStripping(view.data16(), view.length());
-    if (!needs_stripping) return source;
+    start = view.is_one_byte() ? JsonStripStart(view.data8(), view.length())
+                               : JsonStripStart(view.data16(), view.length());
+    if (start == static_cast<size_t>(view.length())) return source;
   }
   const int length = source->Length();
   if (source->IsOneByte()) {
     MaybeStackBuffer<uint8_t> buffer(length);
     source->WriteOneByteV2(isolate, 0, length, buffer.out());
-    node::StripJsonComments(buffer.out(), length);
+    node::StripJsonComments(buffer.out(), length, start);
     return String::NewFromOneByte(
         isolate, buffer.out(), NewStringType::kNormal, length);
   }
   MaybeStackBuffer<uint16_t> buffer(length);
   source->WriteV2(isolate, 0, length, buffer.out());
-  node::StripJsonComments(buffer.out(), length);
+  node::StripJsonComments(buffer.out(), length, start);
   return String::NewFromTwoByte(
       isolate, buffer.out(), NewStringType::kNormal, length);
 }
