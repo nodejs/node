@@ -412,6 +412,29 @@ the directory holds and never writes to it: modules without a usable entry are
 compiled as usual but not persisted, [`module.flushCompileCache()`][] is a
 no-op, and the directory is not created if it is missing.
 
+### Packed compile cache
+
+By default, each module is cached in its own file, so loading N modules from the
+cache opens and reads N files. Where opening a file is expensive, for example on
+Windows with real-time antivirus scanning, that cost can outweigh the time the
+cache saves. With [`NODE_COMPILE_CACHE_PACKED=1`][], or the `packed` option of
+[`module.enableCompileCache()`][], the entries a program
+compiles are stored in a single file for that program, which is read once when
+the first module is looked up. This applies whether the cache is enabled by
+[`NODE_COMPILE_CACHE=dir`][] or by [`module.enableCompileCache()`][].
+
+The program is identified by its entry point: the main script, or the current
+working directory for `--eval`, `--print`, the REPL and standard input. Programs
+sharing a cache directory, such as a package manager and the tools it starts,
+each read and write only their own packed file. Worker threads do not use the
+packed layout and keep one file per module.
+
+When only a few entries change in a run, for example after a module is edited,
+they are written as separate files next to the packed file instead of rewriting
+it, and they are folded into the packed file once enough of them accumulate. When
+the packed file is rewritten, it is merged with its version on disk at that time,
+so entries written in the meantime by other runs of the same program are kept.
+
 ### Limitations of the compile cache
 
 V8 cannot collect block-level [V8 JavaScript code coverage][] for functions that
@@ -488,6 +511,9 @@ The following constants are returned as the `status` field in the object returne
 <!-- YAML
 added: v22.8.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67707
+    description: Add the `packed` option.
   - version: v26.8.0
     pr-url: https://github.com/nodejs/node/pull/65302
     description: Add the `readOnly` option.
@@ -522,6 +548,10 @@ changes:
     not exist (enabling then fails). Meant for caches generated ahead of time and shipped
     with an application. If not specified, it will depend on whether the environment
     variable [`NODE_COMPILE_CACHE_READONLY=1`][] is set.
+  * `packed` {boolean} Optional. If `true`, the entries a program compiles are kept in
+    one file per entry point instead of one file per module, see
+    [Packed compile cache][]. Ignored in worker threads. If not specified, it will
+    depend on whether the environment variable [`NODE_COMPILE_CACHE_PACKED=1`][] is set.
 * Returns: {Object}
   * `status` {integer} One of the [`module.constants.compileCacheStatus`][]
   * `message` {string|undefined} If Node.js cannot enable the compile cache, this contains
@@ -1401,6 +1431,7 @@ returned object contains the following keys:
 [Conditional exports]: packages.md#conditional-exports
 [Customization hooks]: #customization-hooks
 [ES Modules]: esm.md
+[Packed compile cache]: #packed-compile-cache
 [Source Map]: https://tc39.es/ecma426/
 [Source map format]: https://tc39.es/ecma426/#sec-source-map-format
 [V8 JavaScript code coverage]: https://v8project.blogspot.com/2017/12/javascript-code-coverage.html
@@ -1411,6 +1442,7 @@ returned object contains the following keys:
 [`--import`]: cli.md#--importmodule
 [`--require`]: cli.md#-r---require-module
 [`NODE_COMPILE_CACHE=dir`]: cli.md#node_compile_cachedir
+[`NODE_COMPILE_CACHE_PACKED=1`]: cli.md#node_compile_cache_packed1
 [`NODE_COMPILE_CACHE_PORTABLE=1`]: cli.md#node_compile_cache_portable1
 [`NODE_COMPILE_CACHE_READONLY=1`]: cli.md#node_compile_cache_readonly1
 [`NODE_DISABLE_COMPILE_CACHE=1`]: cli.md#node_disable_compile_cache1
