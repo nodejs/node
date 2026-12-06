@@ -4,7 +4,7 @@ const { AsyncResource } = require('node:async_hooks')
 const { PoolStats } = require('../util/stats.js')
 const DispatcherBase = require('./dispatcher-base')
 const FixedQueue = require('./fixed-queue')
-const { kConnected, kSize, kRunning, kPending, kQueued, kBusy, kFree, kUrl, kClose, kDestroy, kDispatch, kQueuedAbort } = require('../core/symbols')
+const { kConnected, kHasConnectedClient, kSize, kRunning, kPending, kQueued, kBusy, kFree, kUrl, kClose, kDestroy, kDispatch, kQueuedAbort } = require('../core/symbols')
 const { createAbortedController } = require('../core/request')
 
 const kClients = Symbol('clients')
@@ -213,6 +213,17 @@ class PoolBase extends DispatcherBase {
 
   get [kBusy] () {
     return this[kNeedDrain]
+  }
+
+  // A pool can hold one client per open response, so stop at the first
+  // connected client instead of counting all of them.
+  get [kHasConnectedClient] () {
+    for (let i = 0; i < this[kClients].length; i++) {
+      if (this[kClients][i][kConnected]) {
+        return true
+      }
+    }
+    return false
   }
 
   get [kConnected] () {

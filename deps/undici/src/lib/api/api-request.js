@@ -202,7 +202,9 @@ class RequestHandler extends AsyncResource {
       this.res = null
       // Ensure all queued handlers are invoked before destroying res.
       queueMicrotask(() => {
-        util.destroy(res.on('error', noop), err)
+        if (!util.isDestroyed(res)) {
+          util.destroy(res.on('error', noop), err)
+        }
       })
     }
 

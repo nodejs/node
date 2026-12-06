@@ -42,7 +42,9 @@ const {
   kHTTP2Stream,
   kHTTP2SessionState,
   kHTTP2Options,
-  kMaxResponseSize
+  kMaxResponseSize,
+  kMaxRequests,
+  kCounter
 } = require('../core/symbols.js')
 const { channels } = require('../core/diagnostics.js')
 
@@ -221,6 +223,35 @@ function registerGoAwayRefusal (request) {
   return attempts <= MAX_GOAWAY_REPLAY_ATTEMPTS
 }
 
+// Requests the session held back without opening a stream: the peer allows no
+// streams (SETTINGS_MAX_CONCURRENT_STREAMS = 0), or an extended CONNECT waits
+// for the peer's SETTINGS. No stream means no stream timeout and no GOAWAY
+// refusal ever applies to them, and the no-streams timeout belongs to the
+// session. A connection that goes away in that state refused all of them, so
+// count it against their replay budget. Otherwise a peer that keeps doing so
+// turns one request into an unbounded reconnect loop.
+function refuseHeldRequests (client, err) {
+  const queue = client[kQueue]
+  const failed = []
+  let j = client[kPendingIdx]
+
+  for (let i = client[kPendingIdx]; i < queue.length; i++) {
+    const request = queue[i]
+
+    if (request != null && !registerGoAwayRefusal(request)) {
+      failed.push(request)
+    } else {
+      queue[j++] = request
+    }
+  }
+
+  queue.length = j
+
+  for (let i = 0; i < failed.length; i++) {
+    util.errorRequest(client, failed[i], err)
+  }
+}
+
 function closeStream (stream, code = NGHTTP2_REFUSED_STREAM) {
   if (stream != null && !stream.destroyed && !stream.closed) {
     try {
@@ -296,6 +327,8 @@ function connectH2 (client, socket) {
     // Armed while a PING checks whether the peer is still there after a
     // stream timed out. See probeHttp2Session.
     probeTimeout: null,
+    // Stop opening streams once this session reaches its request limit.
+    retiring: false,
     // Sockets start out ref'd. Session ref/unref proxies to the socket, so a
     // single cached flag lets us skip redundant uv ref/unref calls, provided
     // every ref/unref of the session or its socket goes through
@@ -389,6 +422,10 @@ function connectH2 (client, socket) {
      * @returns {boolean}
     */
     busy (request) {
+      if (session[kHTTP2SessionState].retiring) {
+        return true
+      }
+
       // Before SETTINGS, the client takes one request at a time from a Pool,
       // and only dispatches alongside a running request when a REFUSED_STREAM
       // from a lower peer limit can still be retried.
@@ -456,6 +493,8 @@ function resumeH2 (client) {
   const session = client[kHTTP2Session]
 
   if (socket?.destroyed === false) {
+    const { retiring } = session[kHTTP2SessionState]
+
     // After an upgrade the queue is empty but its stream is still in use, so never unref while a stream is open.
     if (session[kOpenStreams] === 0 && client[kSize] === 0) {
       unrefH2Session(session)
@@ -469,7 +508,7 @@ function resumeH2 (client) {
       clearHttp2IdleTimeout(session)
     }
 
-    if (client[kMaxConcurrentStreams] === 0 && client[kRunning] === 0 && client[kPending] > 0) {
+    if (!retiring && client[kMaxConcurrentStreams] === 0 && client[kRunning] === 0 && client[kPending] > 0) {
       setNoStreamsTimeout(session)
     } else {
       clearNoStreamsTimeout(session)
@@ -757,6 +796,7 @@ function onHttp2SessionGoAway (errorCode, lastStreamID) {
 
   const err = getGoAwayError(this, errorCode)
   const client = this[kClient]
+  const held = client[kRunning] === 0 && !this[kHTTP2SessionState]?.retiring
   const previousPendingIdx = client[kPendingIdx]
   const pendingIdx = getGoAwayPendingIdx(client, lastStreamID)
   const retriableRequests = []
@@ -814,6 +854,10 @@ function onHttp2SessionGoAway (errorCode, lastStreamID) {
 
   if (!this.closed && !this.destroyed) {
     this.close()
+  }
+
+  if (held) {
+    refuseHeldRequests(client, err)
   }
 
   client.emit('disconnect', client[kUrl], [client], err)
@@ -879,9 +923,16 @@ function onHttp2SocketClose () {
 
   session.destroy(err)
 
+  // Requests waiting for local rotation were not refused by the peer.
+  const held = !session[kHTTP2SessionState].retiring && client[kRunning] === 0
+
   client[kPendingIdx] = client[kRunningIdx]
 
   assert(client[kRunning] === 0)
+
+  if (held) {
+    refuseHeldRequests(client, err)
+  }
 
   client.emit('disconnect', client[kUrl], [client], err)
 
@@ -899,7 +950,7 @@ function onHttp2SocketError (err) {
 }
 
 function onHttp2SocketEnd () {
-  util.destroy(this, new SocketError('other side closed', util.getSocketInfo(this)))
+  util.destroy(this, this[kError] ?? new SocketError('other side closed', util.getSocketInfo(this)))
 }
 
 function onSocketClose () {
@@ -914,6 +965,18 @@ function closeStreamSession (stream) {
 
   stream[kHTTP2Session] = null
   session[kOpenStreams] -= 1
+
+  if (
+    session[kOpenStreams] === 0 &&
+    session[kHTTP2SessionState].retiring &&
+    client[kHTTP2Session] === session &&
+    !session[kReceivedGoAway] && !session.closed && !session.destroyed
+  ) {
+    // Close gracefully: a response can end before its native stream closes.
+    session[kSocket][kError] ??= new InformationalError('max requests per client reached')
+    session.close()
+  }
+
   // A session that received GOAWAY does not need to stay ref'd for queued requests.
   if (session[kOpenStreams] === 0 && (client[kSize] === 0 || session[kReceivedGoAway])) {
     unrefH2Session(session)
@@ -1127,7 +1190,12 @@ function finalizeRequest (state, resetPendingIdx = false) {
 
 function openStream (client, request, session, abort, headers, options) {
   try {
-    return session.request(headers, options)
+    const stream = session.request(headers, options)
+    const socket = session[kSocket]
+    if (socket[kMaxRequests] && ++socket[kCounter] >= socket[kMaxRequests]) {
+      session[kHTTP2SessionState].retiring = true
+    }
+    return stream
   } catch (err) {
     // A GOAWAY'd session rejects new streams, same as an invalid session:
     // reset and requeue on a fresh connection rather than the destroy + abort
