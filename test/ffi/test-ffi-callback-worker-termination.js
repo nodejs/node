@@ -21,6 +21,7 @@ const callback = lib.registerCallback(
   { arguments: ['i32'], return: 'i32' },
   () => {
     if (workerData === 'exit') process.exit(0);
+    if (workerData === 'throw') throw new Error('worker callback failed');
     parentPort.postMessage('in callback');
     for (;;);
   },
@@ -28,6 +29,7 @@ const callback = lib.registerCallback(
 functions.call_int_callback(callback, 21);
 `;
   return spawnAbortingChild(`'use strict';
+const assert = require('node:assert');
 const { Worker } = require('node:worker_threads');
 const worker = new Worker(${JSON.stringify(workerSource)}, {
   eval: true,
@@ -37,18 +39,28 @@ worker.on('message', () => {
   if (${JSON.stringify(mode)} === 'shutdown') process.exit(0);
   worker.terminate();
 });
-worker.on('exit', (code) => console.log('worker exited with code ' + code));`);
+worker.on('exit', (code) => {
+  if (${JSON.stringify(mode)} === 'throw') {
+    assert.strictEqual(code, 1);
+  }
+  console.log('worker exited with code ' + code);
+});`);
 }
 
 for (const [mode, stdout] of [
   ['shutdown', ''],
   ['terminate', 'worker exited with code 1\n'],
   ['exit', 'worker exited with code 0\n'],
+  ['throw', 'worker exited with code 1\n'],
 ]) {
   test(`stopping a Worker inside a callback (${mode}) does not abort`, () => {
     const { status, signal, stdout: actual, stderr } = runWorker(mode);
     assert.strictEqual(status, 0, `signal: ${signal}\nstderr: ${stderr}`);
     assert.strictEqual(actual, stdout);
-    assert.doesNotMatch(stderr, /Callbacks cannot throw an exception/);
+    if (mode === 'throw') {
+      assert.match(stderr, /Error: worker callback failed/);
+    } else {
+      assert.doesNotMatch(stderr, /Error:/);
+    }
   });
 }

@@ -314,7 +314,12 @@ namespace errors {
 
 class TryCatchScope : public v8::TryCatch {
  public:
-  enum class CatchMode { kNormal, kFatal, kFatalRethrowStackOverflow };
+  enum class CatchMode {
+    kNormal,
+    kFatal,
+    kFatalRethrowStackOverflow,
+    kFatalUserError,
+  };
 
   explicit TryCatchScope(Environment* env, CatchMode mode = CatchMode::kNormal)
       : v8::TryCatch(env->isolate()), env_(env), mode_(mode) {}

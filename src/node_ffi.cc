@@ -18,6 +18,8 @@
 
 namespace node {
 
+using errors::TryCatchScope;
+
 using v8::Array;
 using v8::ArrayBuffer;
 using v8::BigInt;
@@ -42,7 +44,6 @@ using v8::PropertyAttribute;
 using v8::ReadOnly;
 using v8::Signature;
 using v8::String;
-using v8::TryCatch;
 using v8::Value;
 
 namespace ffi {
@@ -796,11 +797,8 @@ void DynamicLibrary::InvokeFunctionSB(const FunctionCallbackInfo<Value>& args) {
 // This is the function that will be called by libffi when a callback
 // is invoked from a dlopen library. It converts the arguments to JavaScript
 // values and calls the original JavaScript callback function.
-// It also handles the return value and exceptions properly.
-// Note that since this function is called from native code, it must not throw
-// exceptions or return promises, as there is no defined way to propagate them
-// back to the caller.
-// If such cases occur, the process will be aborted to avoid undefined behavior.
+// JavaScript exceptions cannot propagate to the native caller. If one escapes
+// the callback, report it and exit the current environment.
 void DynamicLibrary::InvokeCallback(ffi_cif* cif,
                                     void* ret,
                                     void** args,
@@ -858,32 +856,16 @@ void DynamicLibrary::InvokeCallback(ffi_cif* cif,
     callback_scope.emplace(env, Object::New(isolate), async_context{0, 0});
   }
 
-  TryCatch try_catch(isolate);
+  TryCatchScope try_catch(env, TryCatchScope::CatchMode::kFatalUserError);
   Local<Function> callback = Local<Function>::New(isolate, cb->fn);
   MaybeLocal<Value> result = callback->Call(
       context, Undefined(isolate), expected_args, callback_args.data());
 
-  // Termination (worker.terminate(), process.exit() in a Worker, or
-  // environment teardown) is not an exception thrown by the callback.
-  // Return a zeroed result and let the caller unwind.
-  if (try_catch.HasTerminated()) {
-    if (ret != nullptr && cb->return_type->size > 0) {
-      std::memset(ret, 0, GetFFIReturnValueStorageSize(cb->return_type));
-    }
-    return;
-  }
-
-  // Handle exceptions by crashing (can't propagate across FFI boundary)
-  if (try_catch.HasCaught()) {
-    FPrintF(stderr, "Callbacks cannot throw an exception\n");
-    ABORT();
-  }
-
   Local<Value> result_val;
   if (!result.ToLocal(&result_val)) {
-    if (try_catch.HasCaught()) {
-      FPrintF(stderr, "Callbacks cannot return an exception\n");
-      ABORT();
+    // Zero the return slot so native code can read it after a Worker stops.
+    if (ret != nullptr && cb->return_type->size > 0) {
+      std::memset(ret, 0, GetFFIReturnValueStorageSize(cb->return_type));
     }
     return;
   }

@@ -782,7 +782,9 @@ TryCatchScope::~TryCatchScope() {
     if (message.IsEmpty())
       message = Exception::CreateMessage(env_->isolate(), exception);
     ReportFatalException(env_, exception, message, enhance);
-    env_->Exit(ExitCode::kExceptionInFatalExceptionHandler);
+    env_->Exit(mode_ == CatchMode::kFatalUserError
+                   ? ExitCode::kGenericUserError
+                   : ExitCode::kExceptionInFatalExceptionHandler);
   }
 }
 

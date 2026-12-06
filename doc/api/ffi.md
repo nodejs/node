@@ -560,11 +560,13 @@ const callback = lib.registerCallback(
 Callbacks are subject to the following restrictions:
 
 * They must be invoked on the same system thread where they were created.
-* They must not throw exceptions.
 * They must not return promises.
 * They must return a value compatible with the declared return type.
 * They must not call `library.close()` on their owning library while running.
 * They must not unregister themselves while running.
+
+If an exception escapes a callback, Node.js exits with code `1` without
+emitting `'uncaughtException'`. In a Worker, only that Worker exits.
 
 Closing the owning library or unregistering the currently executing callback
 from inside the callback is unsupported and dangerous. Doing so may crash the
