@@ -40,7 +40,7 @@ for (const name of prohibited) {
 for (const name of ['', 'x', 'x-checksum', 'grpc-status', 'Grpc-Message',
                     'Server-Timing', 'Content-MD5', 'x'.repeat(100),
                     // Only ASCII letters fold. CR is not '-' with bit 5 set.
-                    'content\rtype', 'TŅ', 'datÅ']) {
+                    'content\rtype', 'T\u0145', 'dat\u00c5']) {
   assert.strictEqual(isProhibitedTrailerName(name), false, JSON.stringify(name));
 }
 
