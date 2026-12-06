@@ -36,6 +36,10 @@ class NonIdempotentDataQueueReader;
 class EntryImpl : public DataQueue::Entry {
  public:
   virtual std::shared_ptr<DataQueue::Reader> get_reader() = 0;
+  // Status to report when get_reader() returns nullptr. Negative values
+  // are libuv errors. The default is "invalid" for a reader that cannot
+  // say why it failed.
+  virtual int reader_error() const { return UV_EINVAL; }
 };
 
 class DataQueueImpl final : public DataQueue,
@@ -284,12 +288,10 @@ class IdempotentDataQueueReader final
 
     auto current_reader = getCurrentReader();
     if (current_reader == nullptr) {
-      // Getting the current reader for an entry could fail for several
-      // reasons. For an FdEntry, for instance, getting the reader may
-      // fail if the file has been modified since the FdEntry was created.
-      // We handle the case simply by erroring.
-      std::move(next)(UV_EINVAL, nullptr, 0, [](uint64_t) {});
-      return UV_EINVAL;
+      auto& entry = data_queue_->entries_[current_index_.value()];
+      int err = static_cast<EntryImpl&>(*entry).reader_error();
+      std::move(next)(err, nullptr, 0, [](uint64_t) {});
+      return err;
     }
 
     CHECK(!pull_pending_);
@@ -463,8 +465,10 @@ class NonIdempotentDataQueueReader final
 
     auto current_reader = getCurrentReader();
     if (current_reader == nullptr) {
-      std::move(next)(UV_EINVAL, nullptr, 0, [](uint64_t) {});
-      return UV_EINVAL;
+      auto& entry = data_queue_->entries_.front();
+      int err = static_cast<EntryImpl&>(*entry).reader_error();
+      std::move(next)(err, nullptr, 0, [](uint64_t) {});
+      return err;
     }
 
     // If we got here, we have an entry to read from.
@@ -925,6 +929,8 @@ class FdEntry final : public EntryImpl {
 
   Environment* env() const { return env_; }
 
+  int reader_error() const override { return open_error_; }
+
   SET_NO_MEMORY_INFO()
   SET_MEMORY_INFO_NAME(FdEntry)
   SET_SELF_SIZE(FdEntry)
@@ -935,6 +941,7 @@ class FdEntry final : public EntryImpl {
   uv_stat_t stat_;
   uint64_t start_ = 0;
   uint64_t end_ = 0;
+  int open_error_ = UV_EINVAL;
 
   bool is_modified(const uv_stat_t& other) {
     return other.st_size != stat_.st_size ||
@@ -963,8 +970,13 @@ class FdEntry final : public EntryImpl {
       auto cleanup = OnScopeLeave([&] { uv_fs_req_cleanup(&req); });
       int file =
           uv_fs_open(nullptr, &req, entry->path_->out(), O_RDONLY, 0, nullptr);
-      if (file < 0 || FdEntry::CheckModified(entry, file)) {
+      if (file < 0) {
+        entry->open_error_ = file;
+        return nullptr;
+      }
+      if (FdEntry::CheckModified(entry, file)) {
         uv_fs_close(nullptr, &req, file, nullptr);
+        entry->open_error_ = UV_EINVAL;
         return nullptr;
       }
       Realm* realm = entry->env()->principal_realm();
@@ -1029,6 +1041,7 @@ class FdEntry final : public EntryImpl {
       DataQueue::Vec vec;
       vec.base = static_cast<uint8_t*>(store->Data());
       vec.len = static_cast<uint64_t>(nread);
+      bytes_read_ += vec.len;
       std::move(pending.next)(
           bob::STATUS_CONTINUE, &vec, 1, [store](uint64_t) {});
 
@@ -1046,6 +1059,10 @@ class FdEntry final : public EntryImpl {
       if (ended_ || !handle_->IsAlive()) {
         std::move(next)(bob::STATUS_EOS, nullptr, 0, [](uint64_t) {});
         return bob::STATUS_EOS;
+      }
+
+      if (options & bob::OPTIONS_SYNC) {
+        return PullSync(std::move(next));
       }
 
       if (FdEntry::CheckModified(entry_, handle_->GetFD())) {
@@ -1078,8 +1095,52 @@ class FdEntry final : public EntryImpl {
     BaseObjectPtr<fs::FileHandle> handle_;
     FdEntry* entry_;
     std::deque<PendingPull> pending_pulls_;
+    uint64_t bytes_read_ = 0;
     bool reading_ = false;
     bool ended_ = false;
+
+    int PullSync(Next next) {
+      auto self = shared_from_this();
+      if (reading_ || !pending_pulls_.empty()) {
+        std::move(next)(UV_EBUSY, nullptr, 0, [](uint64_t) {});
+        return UV_EBUSY;
+      }
+
+      if (CheckModified(entry_, handle_->GetFD())) {
+        DrainAndClose();
+        std::move(next)(UV_EINVAL, nullptr, 0, [](uint64_t) {});
+        return UV_EINVAL;
+      }
+
+      // FileHandle bounds the read to the remaining slice and advances the
+      // same offset used by asynchronous reads.
+      const uv_buf_t buf = env_->allocate_managed_buffer(65536);
+      std::shared_ptr<v8::BackingStore> store =
+          env_->release_managed_buffer(buf);
+      const int nread = handle_->ReadSync(buf);
+      if (nread == UV_EBUSY) {
+        std::move(next)(nread, nullptr, 0, [](uint64_t) {});
+        return nread;
+      }
+
+      int status = nread;
+      if (nread >= 0 && CheckModified(entry_, handle_->GetFD())) {
+        status = UV_EINVAL;
+      } else if (nread == 0 && bytes_read_ != entry_->end_ - entry_->start_) {
+        status = UV_EINVAL;
+      }
+      if (status <= 0) {
+        DrainAndClose();
+        std::move(next)(status, nullptr, 0, [](uint64_t) {});
+        return status;
+      }
+
+      DataQueue::Vec vec{static_cast<uint8_t*>(store->Data()),
+                         static_cast<uint64_t>(nread)};
+      bytes_read_ += vec.len;
+      std::move(next)(bob::STATUS_CONTINUE, &vec, 1, [store](uint64_t) {});
+      return bob::STATUS_CONTINUE;
+    }
 
     static void cleanup(void* self) {
       auto ptr = static_cast<ReaderImpl*>(self);
