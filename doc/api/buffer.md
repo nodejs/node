@@ -4160,6 +4160,108 @@ for (const value of buf) {
 //   114
 ```
 
+### `buf.<encoding>Write(string[, offset[, length]])`
+
+* `string` {string} String to write to `buf`.
+* `offset` {integer} Number of bytes to skip before starting to write `string`.
+  **Default:** `0`.
+* `length` {integer} Maximum number of bytes to write.
+  **Default:** `buf.length - offset`.
+* Returns: {integer} Number of bytes written.
+
+Writes `string` to `buf` at `offset` using a fixed encoding. The following
+methods are available:
+
+| Method                 | Encoding      |
+| ---------------------- | ------------- |
+| `buf.asciiWrite()`     | `'ascii'`     |
+| `buf.base64Write()`    | `'base64'`    |
+| `buf.base64urlWrite()` | `'base64url'` |
+| `buf.hexWrite()`       | `'hex'`       |
+| `buf.latin1Write()`    | `'latin1'`    |
+| `buf.ucs2Write()`      | `'utf16le'`   |
+| `buf.utf8Write()`      | `'utf8'`      |
+
+See [Buffers and character encodings][character encodings] for details about
+these encodings, including the handling of invalid input. The `base64Write()`,
+`base64urlWrite()`, and `hexWrite()` methods decode text into bytes; the other
+methods encode text into bytes.
+
+For valid integer offsets and lengths within the buffer bounds, these methods
+write the same bytes and return the same byte count as
+\[`buf.write(string, offset, length, encoding)`]\[`buf.write()`], without looking up
+an encoding name. \[`buf.write()`]\[] remains the recommended general-purpose API.
+These methods can be used when the encoding is known in advance. The `string`
+argument must be a string; otherwise, \[`ERR_INVALID_ARG_TYPE`]\[] is thrown.
+
+Bounds checking differs between methods:
+
+* `asciiWrite()`, `latin1Write()`, and `utf8Write()` throw
+  \[`ERR_BUFFER_OUT_OF_BOUNDS`]\[] if `offset` is negative or greater than
+  [`buf.length`][], or if `length` is negative or greater than
+  `buf.length - offset`. These checks occur before fractional values are
+  truncated toward zero.
+* `base64Write()`, `base64urlWrite()`, `hexWrite()`, and `ucs2Write()` first
+  truncate fractional values toward zero. Negative converted values throw
+  [`ERR_OUT_OF_RANGE`][]. An `offset` greater than [`buf.length`][] throws
+  \[`ERR_BUFFER_OUT_OF_BOUNDS`]\[]. A `length` greater than the remaining capacity
+  is clamped to `buf.length - offset`.
+
+The returned byte count can be less than `length` if the input produces fewer
+bytes or a character cannot fit. `utf8Write()` does not write partial UTF-8
+characters. `ucs2Write()` writes complete two-byte UTF-16LE code units. A write
+with no available capacity returns `0` after argument validation.
+
+```mjs
+import { Buffer } from 'node:buffer';
+
+const buf = Buffer.alloc(8);
+
+console.log(buf.asciiWrite('hello'));
+// Prints: 5
+console.log(buf.latin1Write('hello'));
+// Prints: 5
+console.log(buf.utf8Write('hello', 1, 3));
+// Prints: 3
+console.log(buf.toString('utf8', 1, 4));
+// Prints: hel
+console.log(buf.base64Write('aGVsbG8='));
+// Prints: 5
+console.log(buf.base64urlWrite('aGVsbG8'));
+// Prints: 5
+console.log(buf.hexWrite('68656c6c6f'));
+// Prints: 5
+console.log(buf.ucs2Write('hi'));
+// Prints: 4
+console.log(buf.toString('utf16le', 0, 4));
+// Prints: hi
+```
+
+```cjs
+const { Buffer } = require('node:buffer');
+
+const buf = Buffer.alloc(8);
+
+console.log(buf.asciiWrite('hello'));
+// Prints: 5
+console.log(buf.latin1Write('hello'));
+// Prints: 5
+console.log(buf.utf8Write('hello', 1, 3));
+// Prints: 3
+console.log(buf.toString('utf8', 1, 4));
+// Prints: hel
+console.log(buf.base64Write('aGVsbG8='));
+// Prints: 5
+console.log(buf.base64urlWrite('aGVsbG8'));
+// Prints: 5
+console.log(buf.hexWrite('68656c6c6f'));
+// Prints: 5
+console.log(buf.ucs2Write('hi'));
+// Prints: 4
+console.log(buf.toString('utf16le', 0, 4));
+// Prints: hi
+```
+
 ### `buf.write(string[, offset[, length]][, encoding])`
 
 <!-- YAML
