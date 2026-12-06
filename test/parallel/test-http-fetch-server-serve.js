@@ -320,6 +320,25 @@ test('two-step listen and multiple listeners', async () => {
   await assert.rejects(server.listen({ port: 0 }), { code: 'ERR_INVALID_STATE' });
 });
 
+test('close() and destroy() while the listener is still binding', async () => {
+  // If the listening socket were left open, the process would not exit.
+  const closing = serve(handler, { port: 0, hostname: '127.0.0.1' });
+  await closing.close();
+  await closing.ready;
+  assert.deepStrictEqual([...closing], []);
+
+  const destroying = serve(handler, { port: 0, hostname: '127.0.0.1' });
+  destroying.destroy();
+  await assert.rejects(destroying.closed, { name: 'AbortError' });
+  await destroying.ready;
+  assert.deepStrictEqual([...destroying], []);
+
+  const twoStep = serve(handler);
+  const listening = twoStep.listen({ port: 0, hostname: '127.0.0.1' });
+  await twoStep.close();
+  await listening;
+});
+
 test('binding failure rejects ready', async () => {
   const blocker = net.createServer().listen(0, '127.0.0.1');
   await new Promise((resolve) => blocker.once('listening', resolve));
