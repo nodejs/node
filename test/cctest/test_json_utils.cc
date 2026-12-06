@@ -82,3 +82,47 @@ TEST(JSONUtilsTest, StringWriterNumbers) {
             "1.23457,1e+06,1e-05,1.79769e+308,4.94066e-324]}",
             output);
 }
+
+TEST(JSONUtilsTest, StripJsonComments) {
+  auto strip = [](std::string text) {
+    node::StripJsonComments(&text);
+    return text;
+  };
+  // Valid JSON is unchanged.
+  EXPECT_EQ("{\"a\": [1, 2]}", strip("{\"a\": [1, 2]}"));
+  // Comments become spaces of the same length; newlines are kept.
+  const auto sp = [](size_t n) { return std::string(n, ' '); };
+  EXPECT_EQ("{" + sp(6) + "\n\"a\": 1}", strip("{// x y\n\"a\": 1}"));
+  EXPECT_EQ("{\r\n  \"a\": 1}", strip("{\r\n  \"a\": 1}"));
+  EXPECT_EQ("[1,       2]", strip("[1,/* x */2]"));
+  EXPECT_EQ("[1,  \n  \n   2]", strip("[1,/*\n *\n*/ 2]"));
+  EXPECT_EQ("1" + sp(5), strip("1 // x"));
+  EXPECT_EQ("[1" + sp(4) + "]", strip("[1/**/]"));
+  EXPECT_EQ("[1" + sp(5) + "]", strip("[1/***/]"));
+  // Comment markers inside strings are kept.
+  EXPECT_EQ("[\"//\", \"/* */\"]", strip("[\"//\", \"/* */\"]"));
+  EXPECT_EQ("[\"\\\"//\"]", strip("[\"\\\"//\"]"));
+  EXPECT_EQ("[\"\\\\\"" + sp(4) + "]", strip("[\"\\\\\"/**/]"));
+  // Trailing commas after a value become spaces.
+  EXPECT_EQ("[1, 2 ]", strip("[1, 2,]"));
+  EXPECT_EQ("{\"a\": 1 }", strip("{\"a\": 1,}"));
+  EXPECT_EQ("{\"a\": {} }", strip("{\"a\": {},}"));
+  EXPECT_EQ("[\"x\" \n]", strip("[\"x\",\n]"));
+  EXPECT_EQ("[1" + sp(9) + "]", strip("[1, /* x */]"));
+  EXPECT_EQ("[1      \n]", strip("[1, // x\n]"));
+  // Commas that do not follow a value are kept, so the parser rejects them.
+  EXPECT_EQ("[,]", strip("[,]"));
+  EXPECT_EQ("{,}", strip("{,}"));
+  EXPECT_EQ("[1,,]", strip("[1,,]"));
+  EXPECT_EQ("{\"a\":,}", strip("{\"a\":,}"));
+  // An unterminated block comment is kept, so the parser rejects it.
+  EXPECT_EQ("[1] /* x", strip("[1] /* x"));
+  EXPECT_EQ("[1] /", strip("[1] /"));
+  EXPECT_EQ("[1/*/]", strip("[1/*/]"));
+  // Unterminated strings do not read past the end.
+  EXPECT_EQ("[\"x\\", strip("[\"x\\"));
+  // Other code unit types.
+  std::u16string wide = u"[\"\u00e9\u4e2d\", // \u4e2d\n]";
+  node::StripJsonComments(wide.data(), wide.size());
+  EXPECT_EQ(u"[\"\u00e9\u4e2d\"      \n]", wide);
+}
