@@ -1,10 +1,10 @@
 arg:
 let
   repo = "https://github.com/NixOS/nixpkgs";
-  rev = "b2af9429bfe9b95f6d76b5fc2788627978c5b4ff";
+  rev = "bae77288b2cb767b2275f65a62cf4c66fda77024";
   nixpkgs = import (builtins.fetchTarball {
     url = "${repo}/archive/${rev}.tar.gz";
-    sha256 = "0x98hymbxxk6rx2mizs07j9wx6sdnzl7df73j9v45zb00qlx1774";
+    sha256 = "1lb84r0dckwb897bqsshvhkpi3k7hznn04awcwgxkpm1jzzm3wg2";
   }) arg;
 in
 # Unstable channel no longer supports Intel architecture for macOS. We can use the 26.05 channel
