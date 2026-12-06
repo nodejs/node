@@ -413,3 +413,26 @@ test('headers timeout', async () => {
     await server.close();
   }
 });
+
+test('close() waits for a request that is arriving, and refuses it', async () => {
+  const { server, port } = await start();
+  // A connection that has sent nothing is idle.
+  const silent = net.connect(port, '127.0.0.1');
+  await once(silent, 'connect');
+
+  const partial = net.connect(port, '127.0.0.1');
+  partial.setEncoding('latin1');
+  let data = '';
+  partial.on('data', (chunk) => data += chunk);
+  partial.write('GET / HTTP/1.1\r\nHost:');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const closed = server.close();
+  await once(silent, 'close');
+  assert.strictEqual(partial.destroyed, false);
+  partial.write(' x\r\n\r\n');
+  await Promise.all([once(partial, 'close'), closed]);
+  const [refused] = parseResponses(data);
+  assert.strictEqual(refused.status, 503);
+  assert.strictEqual(refused.headers.connection, 'close');
+});
