@@ -8,6 +8,7 @@ const assert = require('assert');
 const http = require('http');
 const http2 = require('http2');
 const net = require('net');
+const { once } = require('events');
 const fixtures = require('../common/fixtures');
 const { test } = require('node:test');
 const { serve, ServerResponse } = http.fetchServer;
@@ -364,6 +365,23 @@ test('exchanges do not leave listeners on a persistent connection', async () => 
     assert.deepStrictEqual(counts.slice(1), Array(29).fill(counts[0]));
   } finally {
     agent.destroy();
+    await server.close();
+  }
+});
+
+test('a first packet shorter than the HTTP/2 preface', async () => {
+  // Sniffing for the HTTP/2 preface used to throw an uncaught RangeError,
+  // and a connection that ended before it could be told apart stayed open.
+  const { server, port } = await startServer();
+  try {
+    for (const request of ['GET / HTTP/1.0\r\n\r\n', 'PRI * HTTP/2.0\r\n', '']) {
+      const socket = net.connect(port, '127.0.0.1');
+      socket.end(request);
+      socket.resume();
+      await once(socket, 'close');
+    }
+    assert.strictEqual((await h1Request(port, '/info')).status, 200);
+  } finally {
     await server.close();
   }
 });
