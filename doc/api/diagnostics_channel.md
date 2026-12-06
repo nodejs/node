@@ -1897,6 +1897,99 @@ Emitted when [`net.Server.listen()`][] has completed and thus the server is read
 
 Emitted when [`net.Server.listen()`][] is returning an error.
 
+#### TLS
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1 - Experimental
+
+##### Event: `'tls.client.handshake'`
+
+* `socket` {tls.TLSSocket}
+
+Emitted when a TLS client completes the TLS handshake, before the [`'secure'`][]
+and [`'secureConnect'`][] events. The socket's getters, such as
+[`tlsSocket.getProtocol()`][], [`tlsSocket.getCipher()`][] and
+[`tlsSocket.isSessionReused()`][], already report the results of the handshake.
+The server certificate has not been verified yet, so `socket.authorized` is
+always `false` at this point.
+
+A subscriber can reject the connection by calling
+[`socket.destroy(error)`][`socket.destroy()`]. The `'secure'` and
+`'secureConnect'` events are then not emitted, and `error` is emitted as an
+`'error'` event on the socket.
+
+```mjs
+import diagnosticsChannel from 'node:diagnostics_channel';
+
+diagnosticsChannel.subscribe('tls.client.handshake', ({ socket }) => {
+  if (socket.getProtocol() !== 'TLSv1.3')
+    socket.destroy(new Error('TLSv1.3 is required'));
+});
+```
+
+```cjs
+const diagnosticsChannel = require('node:diagnostics_channel');
+
+diagnosticsChannel.subscribe('tls.client.handshake', ({ socket }) => {
+  if (socket.getProtocol() !== 'TLSv1.3')
+    socket.destroy(new Error('TLSv1.3 is required'));
+});
+```
+
+##### Event: `'tls.server.handshake'`
+
+* `socket` {tls.TLSSocket}
+
+Emitted when a TLS server completes the TLS handshake with a client, before the
+[`'secure'`][] event and the server's [`'secureConnection'`][] event. The
+client certificate, if one was requested, has not been verified yet.
+
+A subscriber can reject the connection by calling
+[`socket.destroy(error)`][`socket.destroy()`]. The connection is then not
+passed to the `'secureConnection'` event, and `error` is emitted as a
+[`'tlsClientError'`][] event on the server.
+
+##### Event: `'tls.client.handshake.error'`
+
+* `socket` {tls.TLSSocket}
+* `error` {Error}
+
+Emitted when the TLS handshake of a TLS client fails, for example because the
+peers have no protocol version, cipher suite or group in common, or because
+the server sent a TLS alert. It is not emitted when the connection closes
+before the handshake completes without a TLS error.
+
+##### Event: `'tls.server.handshake.error'`
+
+* `socket` {tls.TLSSocket}
+* `error` {Error}
+
+Emitted when the TLS handshake of a TLS server with a client fails, either with
+a TLS error or because the [`handshakeTimeout`][] expired. The `error` is also
+emitted as a [`'tlsClientError'`][] event on the server. It is not emitted when
+the connection closes before the handshake completes without a TLS error.
+
+##### Event: `'tls.secureContext.created'`
+
+* `minVersion` {string|undefined} The minimum TLS protocol version, for example
+  `'TLSv1.2'`, or `undefined` if the context does not set one.
+* `maxVersion` {string|undefined} The maximum TLS protocol version, for example
+  `'TLSv1.3'`, or `undefined` if the context does not set one.
+* `ciphers` {string} The cipher suite specification used for the context.
+* `ecdhCurve` {string} The curves or TLS groups used for the context, or
+  `'auto'` for the OpenSSL default list.
+* `sigalgs` {string|undefined} The signature algorithms used for the context,
+  or `undefined` for the OpenSSL default list.
+
+Emitted when [`tls.createSecureContext()`][] creates a context, including the
+contexts that TLS servers and clients create from their options. Defaults such
+as [`tls.DEFAULT_ECDH_CURVE`][] are resolved to the values in effect when the
+context was created. It is not emitted when the options are invalid. The
+message does not include the context itself or any key material.
+
 #### UDP
 
 > Stability: 1 - Experimental
@@ -2123,6 +2216,10 @@ use the [`performance.now()`][] timeline. `started - enqueued` is queue time;
 [BoundedChannel Channels]: #boundedchannel-channels
 [Test instrumentation and OpenTelemetry]: test.md#test-instrumentation-and-opentelemetry
 [TracingChannel Channels]: #tracingchannel-channels
+[`'secure'`]: tls.md#event-secure
+[`'secureConnect'`]: tls.md#event-secureconnect
+[`'secureConnection'`]: tls.md#event-secureconnection
+[`'tlsClientError'`]: tls.md#event-tlsclienterror
 [`'uncaughtException'`]: process.md#event-uncaughtexception
 [`--enable-fips-indicator-events`]: cli.md#--enable-fips-indicator-events
 [`--force-fips=strict`]: cli.md#--force-fips
@@ -2144,12 +2241,19 @@ use the [`performance.now()`][] timeline. `started - enqueued` is queue time;
 [`diagnostics_channel.tracingChannel()`]: #diagnostics_channeltracingchannelnameorchannels
 [`end` event]: #endevent
 [`error` event]: #errorevent
+[`handshakeTimeout`]: tls.md#tlscreateserveroptions-secureconnectionlistener
 [`locks.request()`]: worker_threads.md#locksrequestname-options-callback
 [`net.Server.listen()`]: net.md#serverlisten
 [`performance.now()`]: perf_hooks.md#performancenow
 [`process.execve()`]: process.md#processexecvefile-args-env
+[`socket.destroy()`]: net.md#socketdestroyerror
 [`start` event]: #startevent
 [`statement.close()`]: sqlite.md#statementclose
+[`tls.DEFAULT_ECDH_CURVE`]: tls.md#tlsdefault_ecdh_curve
+[`tls.createSecureContext()`]: tls.md#tlscreatesecurecontextoptions
+[`tlsSocket.getCipher()`]: tls.md#tlssocketgetcipher
+[`tlsSocket.getProtocol()`]: tls.md#tlssocketgetprotocol
+[`tlsSocket.isSessionReused()`]: tls.md#tlssocketissessionreused
 [`worker_threads.locks`]: worker_threads.md#worker_threadslocks
 [context loss]: async_context.md#troubleshooting-context-loss
 [libuv thread pool]: https://docs.libuv.org/en/v1.x/threadpool.html
