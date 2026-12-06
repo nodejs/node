@@ -1,5 +1,6 @@
 #include "node_config_file.h"
 #include "debug_utils-inl.h"
+#include "json_utils.h"
 #include "node_version.h"
 #include "simdjson.h"
 
@@ -524,7 +525,8 @@ ParseResult ConfigReader::ParseConfig(const std::string_view& config_path) {
     return ParseResult::FileError;
   }
 
-  // Parse the configuration file
+  // Parse the configuration file, which may contain comments
+  StripJsonComments(&file_content);
   simdjson::ondemand::parser json_parser;
   simdjson::ondemand::document document;
   if (json_parser.iterate(file_content).get(document)) {

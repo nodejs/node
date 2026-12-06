@@ -465,7 +465,8 @@ During snapshot building, a debugger cannot be attached to the process.
 .
 .It Fl -build-snapshot-config
 Specifies the path to a JSON configuration file which configures snapshot
-creation behavior.
+creation behavior. The file can contain \fB//\fR and \fB/* */\fR comments and trailing
+commas.
 The following options are currently supported:
 .Bl -bullet
 .It
@@ -511,6 +512,7 @@ Node.js will read the configuration file and apply the settings. The
 configuration file should be a JSON file with the following structure. \fBvX.Y.Z\fR
 in the \fB$schema\fR must be replaced with the version of Node.js you are using or
 \fBlatest-vX.x\fR for the latest version of that major release line.
+The file can contain \fB//\fR and \fB/* */\fR comments and trailing commas.
 .Bd -literal
 {
   "$schema": "https://nodejs.org/dist/vX.Y.Z/docs/node-config-schema.json",

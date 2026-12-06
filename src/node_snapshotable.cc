@@ -12,6 +12,7 @@
 #include "encoding_binding.h"
 #include "env-inl.h"
 #include "glob/node_glob.h"
+#include "json_utils.h"
 #include "node_blob.h"
 #include "node_builtins.h"
 #include "node_contextify.h"
@@ -946,6 +947,7 @@ std::optional<SnapshotConfig> ReadSnapshotConfig(const char* config_path) {
 
   SnapshotConfig result;
 
+  StripJsonComments(&config_content);
   simdjson::ondemand::parser parser;
   simdjson::ondemand::document document;
   simdjson::ondemand::object main_object;

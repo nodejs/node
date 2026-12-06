@@ -1,0 +1,8 @@
+// A config file can contain comments and trailing commas.
+{
+  /* Block comment. */
+  "$schema": "https://nodejs.org/dist/vX.Y.Z/docs/node-config-schema.json", // Not a comment: "//"
+  "nodeOptions": {
+    "max-http-header-size": 10, // Line comment.
+  },
+}

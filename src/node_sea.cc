@@ -3,6 +3,7 @@
 #include "blob_serializer_deserializer-inl.h"
 #include "debug_utils-inl.h"
 #include "env-inl.h"
+#include "json_utils.h"
 #include "node_contextify.h"
 #include "node_errors.h"
 #include "node_external_reference.h"
@@ -398,6 +399,7 @@ std::optional<SeaConfig> ParseSingleExecutableConfig(
 
   SeaConfig result;
 
+  StripJsonComments(&config);
   simdjson::ondemand::parser parser;
   simdjson::ondemand::document document;
   simdjson::ondemand::object main_object;
