@@ -819,6 +819,10 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             BOOL_FIELD(experimental_vfs),
             kAllowedInEnvvar,
             true);
+  AddOption("--experimental-jsonc",
+            "experimental node:formats/jsonc module",
+            BOOL_FIELD(experimental_jsonc),
+            kAllowedInEnvvar);
   AddOption("--experimental-yaml",
             "experimental node:formats/yaml module",
             BOOL_FIELD(experimental_yaml),
