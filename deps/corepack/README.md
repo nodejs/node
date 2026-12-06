@@ -274,8 +274,15 @@ suitable for use with `corepack install -g`.
 ### `corepack use <name[@<version>]>`
 
 When run, this command will retrieve the latest release matching the provided
-descriptor, assign it to the project's package.json file, and automatically
+descriptor, assign it to the project's `package.json` file, and automatically
 perform an install.
+
+Corepack locates the project manifest by searching the current directory and
+traversing parent directories until a `package.json` is found. In a monorepo or
+workspace structure, it searches upwards for an existing `package.json` that
+defines a `packageManager` field. If no `package.json` exists anywhere in the
+directory hierarchy, a new `package.json` with the assigned `packageManager`
+specification will be created in the current directory.
 
 ### `corepack up`
 
@@ -358,6 +365,12 @@ same major line. Should you need to upgrade to a new major, use an explicit
   authorization header when connecting to a npm type registry. Note that both
   environment variables are required and as plain text. If you want to send an
   empty password, explicitly set `COREPACK_NPM_PASSWORD` to an empty string.
+
+  `COREPACK_NPM_TOKEN`, `COREPACK_NPM_USERNAME`, and `COREPACK_NPM_PASSWORD`
+  are only sent to the origin of `COREPACK_NPM_REGISTRY` (or the default
+  registry). If a `.corepack.env` file sets `COREPACK_NPM_REGISTRY` while any
+  of those credentials is set in your environment, Corepack refuses to run
+  unless `COREPACK_NPM_REGISTRY` is also set in your environment.
 
 - `COREPACK_ON_UNVERIFIED_DOWNLOAD` can be set to:
   - `warn` (case insensitive): attempting to download an unsigned version without
