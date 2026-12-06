@@ -485,3 +485,46 @@ test('no fetch handler answers 501', async () => {
                      501);
   await server.close();
 });
+
+test('deny() with a GOAWAY spares the other streams', async () => {
+  const held = [];
+  const server = serve({
+    async fetch(ctx) {
+      const { pathname } = new URL(ctx.request.url);
+      if (pathname === '/deny-later') {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      }
+      if (pathname === '/deny' || pathname === '/deny-later') {
+        ctx.deny({ code: 'ERR_HTTP_GOAWAY' });
+        return;
+      }
+      ctx.completed.catch(() => {});
+      return new Promise((resolve) => held.push(resolve));
+    },
+  }, { port: 0, hostname: '127.0.0.1' });
+  await server.ready;
+  const port = [...server][0].address.port;
+
+  async function lastStreamId(paths) {
+    const client = http2.connect(`http://127.0.0.1:${port}`);
+    client.on('error', () => {});
+    const goaway = once(client, 'goaway');
+    for (const path of paths) {
+      const req = client.request({ ':path': path });
+      req.on('error', () => {});
+      req.resume();
+      // Keep the order of arrival.
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    const [, lastStreamID] = await goaway;
+    client.destroy();
+    return lastStreamID;
+  }
+
+  // The denied stream is the newest: the stream before it may be processed.
+  assert.strictEqual(await lastStreamId(['/hold', '/deny']), 1);
+  // A stream received after the denied one may be processed.
+  assert.strictEqual(await lastStreamId(['/deny-later', '/hold']), 3);
+  for (const resolve of held) resolve(new ServerResponse('done'));
+  server.destroy();
+});
