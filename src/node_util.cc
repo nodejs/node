@@ -251,10 +251,19 @@ static void ParseEnv(const FunctionCallbackInfo<Value>& args) {
   }
 }
 
-// Returns a copy of `source` with comments and trailing commas replaced by
-// spaces. See StripJsonComments() in json_utils.h.
+// Returns `source` with comments and trailing commas replaced by spaces. See
+// StripJsonComments() in json_utils.h. Returns `source` itself when there is
+// nothing to replace, which saves copying plain JSON.
 static MaybeLocal<String> StripJsonCommentsFromString(Isolate* isolate,
                                                       Local<String> source) {
+  {
+    // ValueView prevents garbage collection, so it must not outlive the scan.
+    String::ValueView view(isolate, source);
+    const bool needs_stripping =
+        view.is_one_byte() ? JsonNeedsStripping(view.data8(), view.length())
+                           : JsonNeedsStripping(view.data16(), view.length());
+    if (!needs_stripping) return source;
+  }
   const int length = source->Length();
   if (source->IsOneByte()) {
     MaybeStackBuffer<uint8_t> buffer(length);
