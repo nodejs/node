@@ -3,13 +3,11 @@
 // Test: a DTLS 1.3 server's automatic key update, which it starts near the
 // integrity limit on what it receives.
 //
-// * One that crosses a KeyUpdate from the client fails the session promptly
-//   and says why, rather than leaving it unable to read anything until the
-//   retransmissions run out. OpenSSL moves to its new sending keys as soon
-//   as it has sent a KeyUpdate, so a client whose KeyUpdate crosses the
-//   server's acknowledges the server's with keys the server cannot read
-//   until it has taken the client's KeyUpdate, which it cannot do while it
-//   waits for that ACK.
+// * One that crosses a KeyUpdate from the client completes, and so does the
+//   client's. OpenSSL 4.1.1, which DTLS 1.3 requires, moves to its new
+//   sending keys only once its KeyUpdate is acknowledged, so the client
+//   acknowledges the server's with keys the server can read. (OpenSSL 4.1.0
+//   moved to them at once, and the session could no longer read anything.)
 // * One whose ACK and answer are lost is not mistaken for that: the client
 //   resends its answering KeyUpdate behind a copy of its ACK, which the
 //   server can read.
@@ -136,7 +134,9 @@ try {
   // forged copy of the message goes first, which makes the server start its
   // update; the held datagrams follow once the server's KeyUpdate is out.
   {
-    const { client, server, relay, close } = await setup();
+    const { client, server, relay, until, close } = await setup();
+    server.onerror = mustCall(0);
+    client.onerror = mustCall(0);
     const held = [];
     const heldBoth = Promise.withResolvers();
     relay.toServer = (msg) => {
@@ -145,7 +145,7 @@ try {
       return false;
     };
     client.send(message(FORGED));
-    client.updateKey().catch(() => {});
+    const update = client.updateKey();
     await heldBoth.promise;
     assert(held[0].length > PAYLOAD);
     relay.toServer = null;
@@ -155,14 +155,17 @@ try {
     };
     relay.sendToServer(forge(held[0]));
 
-    const failed = Promise.withResolvers();
-    server.onerror = mustCall((error) => failed.resolve(error));
-    const error = await failed.promise;
-    assert.strictEqual(error.code, 'ERR_INVALID_STATE');
-    assert.match(error.message, /DTLS key updates crossed/);
-    assert.strictEqual(server.stats.keyUpdatesSent, 1n);
-    assert.strictEqual(server.stats.keyUpdatesReceived, 0n);
-    client.destroy();
+    await update;
+    await until(FORGED + 1);
+    assert.strictEqual(server.stats.keyUpdatesSent, 2n);
+    assert.strictEqual(client.stats.keyUpdatesReceived, 2n);
+    const reply = Promise.withResolvers();
+    client.onmessage = (data) => reply.resolve(`${data}`);
+    client.send('after');
+    server.send('reply');
+    await until(FORGED + 2);
+    assert.strictEqual(await reply.promise, 'reply');
+    await client.close();
     await close();
   }
 

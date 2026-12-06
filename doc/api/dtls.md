@@ -1041,8 +1041,8 @@ binding, and so the address, from changing while a session is idle.
 
 ### Key updates under DTLS 1.3
 
-The OpenSSL 4.1 bundled with Node.js has two defects in its DTLS 1.3 state
-machine that affect key updates. Node.js works around both.
+OpenSSL's DTLS 1.3 state machine has a defect that affects key updates,
+which Node.js works around.
 
 A server that has sent a KeyUpdate accepts nothing but the acknowledgement
 of it, and ends the session with an `unexpected_message` alert if a
@@ -1078,53 +1078,19 @@ KeyUpdate among them before OpenSSL sees it. The client retransmits the
 KeyUpdate until it is acknowledged, and the server takes it once it is
 ready, so that update is delayed by the client's retransmission timeout.
 
-That is not enough when the server's own KeyUpdate, near the integrity
-limit, crosses one the client started. OpenSSL moves to its new sending
-keys as soon as it has sent a KeyUpdate, without waiting for the
-acknowledgement [RFC 9147][] section 8 requires, so an OpenSSL client --
-a Node.js client included -- acknowledges the server's KeyUpdate with keys
-the server cannot read until it has taken the client's KeyUpdate, which it
-cannot do while it waits for that acknowledgement. The server recognizes
-this, and if its own retransmissions have not brought an acknowledgement
-it can read within two more tries, a few seconds, it fails the session
-with `ERR_INVALID_STATE` and a message naming the crossed key updates,
-rather than keep a session that can no longer read anything. This needs
-the client to start an update within one round trip of the server's,
-which by then has had half the integrity limit's records fail
-authentication: millions of forged records even for AES-CCM, billions for
-the other ciphers.
+The server's own KeyUpdate, near the integrity limit, can cross one the
+client started. Both updates then complete: OpenSSL moves to its new sending
+keys only once its KeyUpdate is acknowledged, as [RFC 9147][] section 8
+requires, so the client's acknowledgement is protected with keys the server
+can still read.
 
-OpenSSL also stops retransmitting whenever it finishes reading a new
-post-handshake message -- a NewSessionTicket or a KeyUpdate -- and stopping
-empties its whole retransmission queue, acknowledged or not
-([openssl/openssl#32878][]). The tickets follow the handshake closely, so
-this mostly affects a client that updates its keys as soon as
-`session.opened` settles:
-
-* A client whose KeyUpdate is still unacknowledged when a ticket arrives
-  stops resending it and stops waiting for its acknowledgement. If the
-  KeyUpdate was lost, the server would never read anything the client sent
-  afterwards. A Node.js client notices this and sends the KeyUpdate again
-  itself. If it did not ask for the server's update, it sends a new
-  KeyUpdate, preceded by the datagram that carried the dropped one, so the
-  server reads both in order and OpenSSL waits for the new one's
-  acknowledgement; [`sessionStats.keyUpdatesSent`][] counts the extra
-  KeyUpdate. If it did ask, it resends the same datagram on the usual
-  retransmission schedule until the server's answer arrives, since a new
-  KeyUpdate could reach the server while that is waiting for its answer to
-  be acknowledged. Data passed to [`session.send()`][] meanwhile is held, as
-  it would have been while OpenSSL waited.
-* A server that reads the client's KeyUpdate before the client has
-  acknowledged its tickets would stop resending them. A lost ticket would
-  then never arrive, and the client, which takes the server's messages in
-  order, would never read anything the server sent after it either: the
-  other tickets, and the server's answer to `requestPeer`. A Node.js server
-  therefore drops a client KeyUpdate that arrives while its tickets are
-  unacknowledged, until it has retransmitted them once. The client
-  retransmits the KeyUpdate, so that update is delayed by the client's
-  retransmission timeout. The server takes it after that one retransmission
-  even if the tickets are still unacknowledged; a client that is still
-  missing a ticket then has lost it twice.
+A server that reads the client's KeyUpdate before the client has
+acknowledged its session tickets drops the KeyUpdate until it has
+retransmitted the tickets once. The client retransmits the KeyUpdate, so
+that update is delayed by the client's retransmission timeout. The server
+takes it after that one retransmission even if the tickets are still
+unacknowledged; a client that is still missing a ticket then has lost it
+twice.
 
 ## Key updates
 
@@ -2159,4 +2125,3 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [`tls.TLSSocket.getPeerX509Certificate()`]: tls.md#tlssocketgetpeerx509certificate
 [`tls.createSecureContext()`]: tls.md#tlscreatesecurecontextoptions
 [`tls.createServer()`]: tls.md#tlscreateserveroptions-secureconnectionlistener
-[openssl/openssl#32878]: https://github.com/openssl/openssl/issues/32878
