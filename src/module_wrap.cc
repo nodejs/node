@@ -1171,8 +1171,11 @@ static MaybeLocal<Promise> ImportModuleDynamicallyWithPhase(
     return MaybeLocal<Promise>();
   }
 
-  Local<Object> attributes =
-      createImportAttributesContainer(realm, isolate, import_attributes, 2);
+  Local<Value> attributes = import_attributes->Length() == 0
+                                ? Undefined(isolate).As<Value>()
+                                : createImportAttributesContainer(
+                                      realm, isolate, import_attributes, 2)
+                                      .As<Value>();
 
   Local<Value> import_args[] = {
       id,
