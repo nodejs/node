@@ -135,6 +135,8 @@
   "SyncHeapProfileHandle": "v8.html#class-syncheapprofilehandle",
   "SyncShare": "stream_iter.html#class-syncshare",
   "SyncShareable": "stream_iter.html#interface-syncshareable",
+  "TarEntry": "zlib.html#class-zlibtarentry",
+  "TarParser": "zlib.html#class-zlibtarparser",
   "TestContext": "test.html#class-testcontext",
   "TestsStream": "test.html#class-testsstream",
   "TextDecoderStream": "webstreams.html#class-textdecoderstream",
