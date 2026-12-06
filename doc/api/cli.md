@@ -663,7 +663,7 @@ added:
   - v25.5.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/00000
+    pr-url: https://github.com/nodejs/node/pull/68043
     description: The configuration file can contain comments and trailing
                  commas.
 -->
@@ -757,7 +757,7 @@ added:
   - v20.12.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/00000
+    pr-url: https://github.com/nodejs/node/pull/68043
     description: The configuration file can contain comments and trailing
                  commas.
   - version:
@@ -846,7 +846,7 @@ added:
  - v22.16.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/00000
+    pr-url: https://github.com/nodejs/node/pull/68043
     description: The configuration file can contain comments and trailing
                  commas.
   - version:
