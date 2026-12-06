@@ -8,9 +8,71 @@ own section with its own stability index.
 
 The modules are only available under the `node:` scheme.
 
-| Module              | Format       |
-| ------------------- | ------------ |
-| `node:formats/yaml` | [YAML 1.2][] |
+| Module               | Format                     |
+| -------------------- | -------------------------- |
+| `node:formats/jsonc` | JSON with comments (JSONC) |
+| `node:formats/yaml`  | [YAML 1.2][]               |
+
+## JSONC
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+<!-- source_link=lib/formats/jsonc.js -->
+
+The `node:formats/jsonc` module parses JSON that can contain comments and
+trailing commas, as commonly used for configuration files. Enable it with
+[`--experimental-jsonc`][]:
+
+```mjs
+import jsonc from 'node:formats/jsonc';
+```
+
+```cjs
+const jsonc = require('node:formats/jsonc');
+```
+
+Loading the module emits an `ExperimentalWarning`.
+
+### `jsonc.parse(text[, reviver])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `text` {string} The text to parse.
+* `reviver` {Function} As for [`JSON.parse()`][].
+* Returns: {any}
+
+Removes `//` line comments, `/* */` block comments and trailing commas from
+`text`, then parses the result as [`JSON.parse()`][] does. Comment
+markers inside strings are not comments. A trailing comma is a comma that
+follows a value and precedes a closing `]` or `}`, possibly with whitespace
+or comments in between.
+
+Removed characters are replaced with spaces, and newlines in block comments
+are kept, so the positions reported in a `SyntaxError` and the source text
+passed to `reviver` match the original `text`. Everything else, including how
+`text` is converted to a string and which errors are thrown, is the same as
+for [`JSON.parse()`][]. An unterminated block comment throws a `SyntaxError`.
+
+```mjs
+import jsonc from 'node:formats/jsonc';
+
+const config = jsonc.parse(`
+// Server settings.
+{
+  "port": 8080,
+  /* "host": "0.0.0.0", */
+  "tls": true,
+}
+`);
+console.log(config);
+// { port: 8080, tls: true }
+```
 
 ## YAML
 
@@ -113,6 +175,7 @@ console.log(yaml.parse('a: [1, 2', { throwIfInvalid: false }));
 ```
 
 [YAML 1.2]: https://yaml.org/spec/1.2.2/
+[`--experimental-jsonc`]: cli.md#--experimental-jsonc
 [`--experimental-yaml`]: cli.md#--experimental-yaml
 [`ERR_INVALID_YAML`]: errors.md#err_invalid_yaml
 [`JSON.parse()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/parse

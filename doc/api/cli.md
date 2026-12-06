@@ -1543,6 +1543,16 @@ added:
 
 Enable experimental support for inspector network resources.
 
+### `--experimental-jsonc`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+Enable the experimental [`node:formats/jsonc`][] module.
+
 ### `--experimental-network-inspection`
 
 <!-- YAML
@@ -4463,6 +4473,7 @@ one is included in the list below.
 * `--experimental-fileapi`
 * `--experimental-import-meta-resolve`
 * `--experimental-json-modules`
+* `--experimental-jsonc`
 * `--experimental-modules`
 * `--experimental-package-map`
 * `--experimental-print-required-tla`
@@ -5159,6 +5170,7 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [`module.setSourceMapsSupport()`]: module.md#modulesetsourcemapssupportenabled-options
 [`net.getDefaultAutoSelectFamilyAttemptTimeout()`]: net.md#netgetdefaultautoselectfamilyattempttimeout
 [`node:ffi`]: ffi.md
+[`node:formats/jsonc`]: formats.md#jsonc
 [`node:formats/yaml`]: formats.md#yaml
 [`node:stream/iter`]: stream_iter.md
 [`node:vfs`]: vfs.md
