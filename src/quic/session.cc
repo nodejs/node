@@ -4541,8 +4541,6 @@ void Session::InitPerContext(Realm* realm, Local<Object> target) {
 
   NODE_DEFINE_STRING_CONSTANT(
       target, "DEFAULT_CIPHERS", TLSContext::DEFAULT_CIPHERS);
-  NODE_DEFINE_STRING_CONSTANT(
-      target, "DEFAULT_GROUPS", TLSContext::DEFAULT_GROUPS);
 
 #define V(name, _) IDX_STATS_SESSION_##name,
   enum SessionStatsIdx { SESSION_STATS(V) IDX_STATS_SESSION_COUNT };

@@ -3,7 +3,7 @@
 // Test: custom TLS ciphers and groups.
 // Custom ciphers option on the server/client.
 // Custom groups option on the server/client.
-// Default ciphers/groups used when not specified.
+// Default ciphers used when not specified.
 
 import { hasQuic, skip, mustCall } from '../common/index.mjs';
 import assert from 'node:assert';
@@ -73,10 +73,8 @@ const cert = fixtures.readKey('agent1-cert.pem');
   await serverEndpoint.close();
 }
 
-// Default ciphers/groups are non-empty strings from constants.
+// The default ciphers are a non-empty string from constants.
 {
   assert.strictEqual(typeof constants.DEFAULT_CIPHERS, 'string');
   assert.ok(constants.DEFAULT_CIPHERS.length > 0);
-  assert.strictEqual(typeof constants.DEFAULT_GROUPS, 'string');
-  assert.ok(constants.DEFAULT_GROUPS.length > 0);
 }
