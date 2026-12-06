@@ -349,11 +349,12 @@ ffi_prep_args_v9(ffi_cif *cif, unsigned long *argp, void *rvalue, void **avalue)
       flags = (flags & ~SPARC_FLAG_RET_MASK) | SPARC_RET_VOID;
     }
 
-#ifdef USING_PURIFY
-  /* Purify will probably complain in our assembly routine,
-     unless we zero out this memory. */
+  /* ffi_call_v9 loads all six integer argument registers from this
+     area, and the padding words of a struct returned in registers are
+     copied back from %o0-%o3.  Clear the slots, so that those which
+     carry no argument do not pass stale stack contents to the callee or
+     back into the caller's result.  */
   memset(argp, 0, 6*8);
-#endif
 
   if (flags & SPARC_FLAG_RET_IN_MEM)
     *argp++ = (unsigned long)rvalue;
@@ -595,6 +596,13 @@ ffi_closure_sparc_inner_v9(ffi_cif *cif,
 	    a = *(void **)a;
 	  else
 	    {
+	      /* Small structs with 16-byte alignment start in an even
+		 slot, matching ffi_prep_args_v9.  */
+	      if (ty->alignment > 8)
+		{
+		  argn = FFI_ALIGN (argn, 2);
+		  a = &gpr[argn];
+		}
 	      argx = argn + FFI_ALIGN (z, 8) / 8;
 	      if (named && argn < 16)
 		{
