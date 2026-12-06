@@ -3673,6 +3673,16 @@ console.log(buf.utf8Slice(1, 4));
 // Prints: ell
 console.log(buf.hexSlice(1, 4));
 // Prints: 656c6c
+console.log(buf.asciiSlice());
+// Prints: hello
+console.log(buf.latin1Slice());
+// Prints: hello
+console.log(buf.base64Slice());
+// Prints: aGVsbG8=
+console.log(buf.base64urlSlice());
+// Prints: aGVsbG8
+console.log(Buffer.from('hello', 'utf16le').ucs2Slice());
+// Prints: hello
 console.log(buf.utf8Slice(1.9, 4.9));
 // Prints: ell
 console.log(buf.utf8Slice(4, 1));
@@ -3690,6 +3700,16 @@ console.log(buf.utf8Slice(1, 4));
 // Prints: ell
 console.log(buf.hexSlice(1, 4));
 // Prints: 656c6c
+console.log(buf.asciiSlice());
+// Prints: hello
+console.log(buf.latin1Slice());
+// Prints: hello
+console.log(buf.base64Slice());
+// Prints: aGVsbG8=
+console.log(buf.base64urlSlice());
+// Prints: aGVsbG8
+console.log(Buffer.from('hello', 'utf16le').ucs2Slice());
+// Prints: hello
 console.log(buf.utf8Slice(1.9, 4.9));
 // Prints: ell
 console.log(buf.utf8Slice(4, 1));
