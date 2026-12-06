@@ -83,7 +83,7 @@ added: v7.7.0
     **Default:** `600e3`.
   * `keepAliveTimeoutThreshold` {number} A number of milliseconds subtracted from
     server _keep-alive_ hints when overriding `keepAliveTimeout`, to account for
-    timing inaccuracies such as transport latency. **Default:** `1e3`.
+    timing inaccuracies such as transport latency. **Default:** `2e3`.
   * `socketPath` {string} An IPC endpoint, either a Unix domain socket or a
     Windows named pipe. **Default:** `null`.
   * `strictContentLength` {boolean} If `true`, an error is thrown when the
@@ -95,8 +95,9 @@ added: v7.7.0
     a custom connector function. The `allowH2` option may not be set here.
     **Default:** `null`.
   * `maxRequestsPerClient` {number} The maximum number of requests to send over
-    a single connection before it is reset. Use `0` to disable this limit.
-    **Default:** `null`.
+    a single connection. Once this limit is reached, the client lets existing
+    streams finish and closes the session before sending queued requests on a
+    new connection. Use `0` to disable this limit. **Default:** `null`.
   * `localAddress` {string} The local IP address the socket should connect from.
   * `maxResponseSize` {number} The maximum allowed response body size in bytes.
     Use `-1` to disable. **Default:** `-1`.
