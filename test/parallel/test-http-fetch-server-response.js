@@ -188,6 +188,17 @@ test('trailers', async () => {
   await assert.rejects(failing.trailers, /nope/);
 });
 
+test('declared trailer names are trimmed of HTTP whitespace only', async () => {
+  // U+00A0 and U+000B are not HTTP whitespace, so '\u00a0x-b' and 'x-c\v'
+  // do not declare x-b or x-c.
+  const response = new ServerResponse('x', {
+    headers: { Trailer: '\tx-a ,,\u00a0x-b, x-c\v, X-D' },
+    trailers: Promise.resolve({ 'x-a': '1', 'x-b': '2', 'x-c': '3', 'x-d': '4' }),
+  });
+  assert.deepStrictEqual([...await response.trailers],
+                         [['x-a', '1'], ['x-d', '4']]);
+});
+
 test('headers behave like Headers without guards', () => {
   const { headers } = new ServerResponse();
   headers.append('Set-Cookie', 'a=1');
