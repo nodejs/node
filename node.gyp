@@ -244,6 +244,7 @@
       'src/histogram.h',
       'src/histogram-inl.h',
       'src/js_stream.h',
+      'src/json_strip_impl.h',
       'src/json_utils.h',
       'src/memory_tracker.h',
       'src/memory_tracker-inl.h',
