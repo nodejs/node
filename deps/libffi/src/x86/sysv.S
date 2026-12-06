@@ -804,6 +804,23 @@ L(UW46):
 	movl	%ebx, (%esp)
 	call	*FFI_TRAMPOLINE_SIZE+4(%eax)		/* call cl->fun */
 
+	/* The callee pops its stack arguments, and we also pop the %ecx
+	   slot pushed above.  ffi_prep_raw_closure_loc accepts only cifs
+	   whose first argument, if any, is the one passed in %ecx and whose
+	   argument area has no padding, so that is cif->bytes bytes, or 4
+	   when there are no arguments.  Move the return address to the top
+	   of the popped area, as ffi_closure_STDCALL does, and remember
+	   where it is for L(e5).  */
+	movl	16(%ebx), %ecx				/* load cif->bytes */
+	cmpl	$4, %ecx
+	jae	L(raw_T_pop)
+	movl	$4, %ecx
+L(raw_T_pop):
+	leal	raw_closure_T_FS(%esp, %ecx), %ecx	/* compute popped esp */
+	movl	raw_closure_T_FS(%esp), %edx		/* move return address */
+	movl	%edx, (%ecx)
+	movl	%ecx, raw_closure_T_FS-8(%esp)
+
 	movl	20(%ebx), %eax				/* load cif->flags */
 	andl	$X86_RET_TYPE_MASK, %eax
 #ifdef __PIC__
@@ -850,11 +867,11 @@ E(L(load_table5), X86_RET_INT32)
 	/* fallthru */
 E(L(load_table5), X86_RET_VOID)
 L(e5):
-	addl	$raw_closure_T_FS, %esp
+	/* Pop the frame, the %ecx slot and the stack arguments.  */
+	movl	raw_closure_T_FS-8(%esp), %esp
 L(UW48):
 	/* cfi_adjust_cfa_offset(-raw_closure_T_FS) */
-	/* Remove the extra %ecx argument we pushed.  */
-	ret	$4
+	ret
 L(UW49):
 	/* cfi_adjust_cfa_offset(raw_closure_T_FS) */
 E(L(load_table5), X86_RET_STRUCTPOP)

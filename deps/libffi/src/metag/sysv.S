@@ -189,9 +189,11 @@ METAG_FUNC_START ffi_call_SYSV
 
 	call_reg D1.5
 
-	! Reset stack.
+	! Reset stack. The stack grows upwards, so A0StP has to stay above
+	! the 4 regs (16 bytes) saved at A0FrP: anything at or above A0StP
+	! can be overwritten by a signal frame.
 
-	mov	A0StP, A0FrP
+	add	A0StP, A0FrP, #16
 
 	! Load Arg1 with the pointer to storage for the return type
 	! This was stored in Arg5
@@ -223,13 +225,17 @@ METAG_FUNC_START ffi_call_SYSV
 
 	! return DOUBLE
 	cmp	D0Ar2, #FFI_TYPE_DOUBLE
-	setl	[D1AR1++], D0Re0, D1Re0
+	setleq	[D1Ar1], D0Re0, D1Re0
+
+	! return FLOAT. Only D0Re0 holds the value, so store 4 bytes.
+	! VOID and in-memory STRUCT returns store nothing here.
+	cmp	D0Ar2, #FFI_TYPE_FLOAT
+	bne	LSYM(Lepilogue)
+	setd	[D1Ar1], D0Re0
 
 LSYM(Lepilogue):
-	! At this point, the stack pointer points right after the argument
-	! saved area. We need to restore 4 regs, therefore we need to move
-	! 16 bytes ahead.
-	add     A0StP, A0StP, #16
+	! At this point, the stack pointer points right after the 4 saved
+	! regs, ready for them to be restored.
 	RET_REGS "D1.5, D0.5"
 	RET_ARGS
 	getd	D0Re0, [A0StP]

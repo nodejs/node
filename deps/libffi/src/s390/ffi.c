@@ -658,6 +658,8 @@ ffi_closure_helper_SYSV (ffi_cif *cif,
       case FFI_TYPE_VOID:
       case FFI_TYPE_STRUCT:
       case FFI_TYPE_COMPLEX:
+      case FFI_TYPE_SINT128:
+      case FFI_TYPE_UINT128:
 #if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
       case FFI_TYPE_LONGDOUBLE:
 #endif

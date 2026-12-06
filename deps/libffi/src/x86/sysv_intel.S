@@ -538,13 +538,13 @@ L(UW34):
 /* L(pc4): */
 /* 	lea 	ecx, L(load_table4)-L(pc4)(%ebx, %eax, 8), %ecx */
 /* #else */
-	lea 	ecx, [L(load_table4)+eax+8]
+	lea 	ecx, [L(load_table4)+eax*8]
 /* #endif */
 	mov 	ebx, [esp+raw_closure_S_FS-4]
 L(UW35):
 	/* cfi_restore(%ebx) */
 	mov 	eax, [esp+16]				/* Optimistic load */
-	jmp	    dword ptr [ecx]
+	jmp	    ecx
 
 	ALIGN 8
 L(load_table4):
@@ -646,6 +646,20 @@ L(UW46):
 	mov 	[esp], ebx
 	call	DWORD PTR [eax+FFI_TRAMPOLINE_SIZE+4]		/* call cl->fun */
 
+	/* The callee pops its stack arguments, and we also pop the %ecx
+	   slot pushed above: cif->bytes bytes, or 4 when there are no
+	   arguments (see sysv.S).  Move the return address to the top of
+	   the popped area and remember where it is for L(e5).  */
+	mov 	ecx, [ebx+16]				/* load cif->bytes */
+	cmp 	ecx, 4
+	jae 	L(raw_T_pop)
+	mov 	ecx, 4
+L(raw_T_pop):
+	lea 	ecx, [esp+raw_closure_T_FS+ecx]	/* compute popped esp */
+	mov 	edx, [esp+raw_closure_T_FS]		/* move return address */
+	mov 	[ecx], edx
+	mov 	[esp+raw_closure_T_FS-8], ecx
+
 	mov 	eax, [ebx+20]				/* load cif->flags */
 	and 	eax, X86_RET_TYPE_MASK
 /* #ifdef __PIC__ */
@@ -659,9 +673,9 @@ L(UW46):
 L(UW47):
 	/* cfi_restore(%ebx) */
 	mov 	eax, [esp+16]				/* Optimistic load */
-	jmp	    DWORD PTR [ecx]
+	jmp	    ecx
 
-	AlIGN 4
+	ALIGN 8
 L(load_table5):
 E(L(load_table5), X86_RET_FLOAT)
 	fld	DWORD PTR [esp +16]
@@ -692,11 +706,11 @@ E(L(load_table5), X86_RET_int 32)
 	/* fallthru */
 E(L(load_table5), X86_RET_VOID)
 L(e5):
-	add 	esp, raw_closure_T_FS
+	/* Pop the frame, the %ecx slot and the stack arguments.  */
+	mov 	esp, [esp+raw_closure_T_FS-8]
 L(UW48):
 	/* cfi_adjust_cfa_offset(-raw_closure_T_FS) */
-	/* Remove the extra %ecx argument we pushed.  */
-	ret	4
+	ret
 L(UW49):
 	/* cfi_adjust_cfa_offset(raw_closure_T_FS) */
 E(L(load_table5), X86_RET_STRUCTPOP)

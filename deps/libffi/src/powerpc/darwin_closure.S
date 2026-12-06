@@ -359,9 +359,12 @@ Lsmallstruct:
 
 Lfour:
 	lg	r6,LINKAGE_SIZE(r1)	; get the result type
+Lfourfirst:
 	lg	r6,FFI_TYPE_ELEM(r6)	; elements array pointer
 	lg	r6,0(r6)		; first element
 	lhz	r0,FFI_TYPE_TYPE(r6)	; OK go the type
+	cmpi	0,r0,13			; FFI_TYPE_STRUCT
+	beq	Lfourfirst		; the float may be in nested structs.
 	cmpi	0,r0,2			; FFI_TYPE_FLOAT
 	bne	Lfourint
 	lfs	f1,0(r5)		; just one float in the struct.
