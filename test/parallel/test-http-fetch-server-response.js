@@ -255,10 +255,21 @@ test('header list operations are case-insensitive and combine values', () => {
   // Non-string values are converted, and code points above U+00FF rejected.
   headers.set('x-n', 42);
   assert.strictEqual(headers.get('x-n'), '42');
-  assert.throws(() => headers.set('x-u', 'aĀ'), { code: 'ERR_INVALID_ARG_VALUE' });
+  assert.throws(() => headers.set('x-u', 'a\u0100'), { code: 'ERR_INVALID_CHAR' });
   assert.throws(() => headers.set('x-u', `${'a'.repeat(4096)}\u{1F600}`),
-                { code: 'ERR_INVALID_ARG_VALUE' });
+                { code: 'ERR_INVALID_CHAR' });
+  assert.throws(() => new ServerResponse(null, { headers: { 'x-u': '\u0100' } }),
+                { code: 'ERR_INVALID_CHAR' });
   assert.strictEqual(headers.has('x-u'), false);
+  for (const name of ['x-\u0100', '\u{1F600}']) {
+    assert.throws(() => headers.get(name), { code: 'ERR_INVALID_HTTP_TOKEN' });
+    assert.throws(() => headers.set(name, 'x'), { code: 'ERR_INVALID_HTTP_TOKEN' });
+    assert.throws(() => new ServerResponse(null, { headers: [[name, 'x']] }),
+                  { code: 'ERR_INVALID_HTTP_TOKEN' });
+  }
+  // toByteString() still checks the status text.
+  assert.throws(() => new ServerResponse(null, { statusText: '\u0100' }),
+                { code: 'ERR_INVALID_ARG_VALUE' });
 });
 
 test('iteration observes changes made during iteration', () => {
