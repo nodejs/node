@@ -31,6 +31,7 @@ const { options } = getCLIOptionsInfo();
 const moduleAvailability = new Map([
   ['dtls', common.hasDtls],
   ['ffi', common.hasFFI],
+  ['formats/toml', common.hasTOML],
   ['quic', common.hasQuic],
   ['sqlite', common.hasSQLite],
 ]);
