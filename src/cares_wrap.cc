@@ -29,6 +29,7 @@
 #include "node.h"
 #include "node_errors.h"
 #include "node_external_reference.h"
+#include "node_sockaddr-inl.h"
 #include "req_wrap-inl.h"
 #include "util-inl.h"
 #include "uv.h"
@@ -2092,10 +2093,14 @@ void GetNameInfo(const FunctionCallbackInfo<Value>& args) {
       "ip", TRACE_STR_COPY(*ip), "port", port);
 
   int err = 0;
+  std::string resource;
+  if (env->permission()->enabled()) [[unlikely]] {
+    resource =
+        SocketAddress(reinterpret_cast<const sockaddr*>(&addr)).ToString();
+  }
   if (!env->permission()->is_granted(
-          env, permission::PermissionScope::kNet, ip.ToStringView()))
-      [[unlikely]] {
-    req_wrap->InsufficientPermissionError(*ip);
+          env, permission::PermissionScope::kNet, resource)) [[unlikely]] {
+    req_wrap->InsufficientPermissionError(resource);
   } else {
     err = req_wrap->Dispatch(uv_getnameinfo,
                              AfterGetNameInfo,

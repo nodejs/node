@@ -311,22 +311,28 @@ void UDPWrap::DoBind(const FunctionCallbackInfo<Value>& args, int family) {
   // Check for network permission
   Environment* env = wrap->env();
 
-  ERR_ACCESS_DENIED_IF_INSUFFICIENT_PERMISSIONS(
-      env, permission::PermissionScope::kNet, address.ToStringView(), args);
-
   Local<Context> ctx = args.GetIsolate()->GetCurrentContext();
   uint32_t port, flags;
   if (!args[1]->Uint32Value(ctx).To(&port) ||
       !args[2]->Uint32Value(ctx).To(&flags))
     return;
+
   struct sockaddr_storage addr_storage;
   int err = sockaddr_for_family(family, address.out(), port, &addr_storage);
-  if (err == 0) {
-    err = uv_udp_bind(&wrap->handle_,
-                      reinterpret_cast<const sockaddr*>(&addr_storage),
-                      flags);
-    if (err == 0) wrap->net_permission_granted_ = true;
+  if (err != 0) return args.GetReturnValue().Set(err);
+
+  if (env->permission()->enabled()) [[unlikely]] {
+    ERR_ACCESS_DENIED_IF_INSUFFICIENT_PERMISSIONS(
+        env,
+        permission::PermissionScope::kNet,
+        SocketAddress(reinterpret_cast<const sockaddr*>(&addr_storage))
+            .ToString(),
+        args);
   }
+
+  err = uv_udp_bind(
+      &wrap->handle_, reinterpret_cast<const sockaddr*>(&addr_storage), flags);
+  if (err == 0) wrap->net_permission_granted_ = true;
 
   if (err == 0)
     wrap->listener()->OnAfterBind();
@@ -340,13 +346,6 @@ void UDPWrap::DoConnect(const FunctionCallbackInfo<Value>& args, int family) {
   ASSIGN_OR_RETURN_UNWRAP(
       &wrap, args.This(), args.GetReturnValue().Set(UV_EBADF));
 
-  // Check for network permission
-  Environment* env = wrap->env();
-  THROW_IF_INSUFFICIENT_PERMISSIONS(env,
-                                    permission::PermissionScope::kNet,
-                                    "",
-                                    args.GetReturnValue().Set(UV_EACCES));
-
   CHECK_EQ(args.Length(), 2);
 
   node::Utf8Value address(args.GetIsolate(), args[0]);
@@ -354,12 +353,28 @@ void UDPWrap::DoConnect(const FunctionCallbackInfo<Value>& args, int family) {
   uint32_t port;
   if (!args[1]->Uint32Value(ctx).To(&port))
     return;
+
   struct sockaddr_storage addr_storage;
   int err = sockaddr_for_family(family, address.out(), port, &addr_storage);
+  if (err != 0) return args.GetReturnValue().Set(err);
+
+  // Check for network permission
+  Environment* env = wrap->env();
+  std::string resource;
+  if (env->permission()->enabled()) [[unlikely]] {
+    resource = SocketAddress(reinterpret_cast<const sockaddr*>(&addr_storage))
+                   .ToString();
+    THROW_IF_INSUFFICIENT_PERMISSIONS(env,
+                                      permission::PermissionScope::kNet,
+                                      resource,
+                                      args.GetReturnValue().Set(UV_EACCES));
+  }
+
+  err = uv_udp_connect(&wrap->handle_,
+                       reinterpret_cast<const sockaddr*>(&addr_storage));
   if (err == 0) {
-    err = uv_udp_connect(&wrap->handle_,
-                         reinterpret_cast<const sockaddr*>(&addr_storage));
-    if (err == 0) wrap->net_permission_granted_ = true;
+    wrap->net_permission_granted_ = true;
+    wrap->peer_net_resource_ = std::move(resource);
   }
 
   args.GetReturnValue().Set(err);
@@ -446,6 +461,7 @@ void UDPWrap::Disconnect(const FunctionCallbackInfo<Value>& args) {
   CHECK_EQ(args.Length(), 0);
 
   int err = uv_udp_connect(&wrap->handle_, nullptr);
+  if (err == 0) wrap->peer_net_resource_.clear();
 
   args.GetReturnValue().Set(err);
 }
@@ -544,12 +560,6 @@ void UDPWrap::DoSend(const FunctionCallbackInfo<Value>& args, int family) {
   ASSIGN_OR_RETURN_UNWRAP(
       &wrap, args.This(), args.GetReturnValue().Set(UV_EBADF));
 
-  // Check for network permission
-  THROW_IF_INSUFFICIENT_PERMISSIONS(env,
-                                    permission::PermissionScope::kNet,
-                                    "",
-                                    args.GetReturnValue().Set(UV_EACCES));
-
   CHECK(args.Length() == 4 || args.Length() == 6);
   CHECK(args[0]->IsObject());
   CHECK(args[1]->IsArray());
@@ -564,6 +574,36 @@ void UDPWrap::DoSend(const FunctionCallbackInfo<Value>& args, int family) {
   } else {
     // send(req, list, list.length, hasCallback)
     CHECK(args[3]->IsBoolean());
+  }
+
+  struct sockaddr_storage addr_storage;
+  sockaddr* addr = nullptr;
+  if (sendto) {
+    const unsigned short port = args[3].As<Uint32>()->Value();
+    node::Utf8Value address(env->isolate(), args[4]);
+    int err = sockaddr_for_family(family, address.out(), port, &addr_storage);
+    if (err != 0) return args.GetReturnValue().Set(err);
+    addr = reinterpret_cast<sockaddr*>(&addr_storage);
+  }
+
+  // Check for network permission
+  if (env->permission()->enabled()) [[unlikely]] {
+    std::string storage;
+    std::string_view resource;
+    if (sendto) {
+      resource = storage = SocketAddress(addr).ToString();
+    } else if (!wrap->peer_net_resource_.empty()) {
+      resource = wrap->peer_net_resource_;
+    } else {
+      // A handle opened from a file descriptor was not connected through
+      // DoConnect(). The address is empty when the socket is not connected.
+      const SocketAddress peer = wrap->GetPeerName();
+      if (peer.family() != AF_UNSPEC) resource = storage = peer.ToString();
+    }
+    THROW_IF_INSUFFICIENT_PERMISSIONS(env,
+                                      permission::PermissionScope::kNet,
+                                      resource,
+                                      args.GetReturnValue().Set(UV_EACCES));
   }
 
   Local<Array> chunks = args[1].As<Array>();
@@ -583,27 +623,14 @@ void UDPWrap::DoSend(const FunctionCallbackInfo<Value>& args, int family) {
     bufs[i] = uv_buf_init(Buffer::Data(chunk), length);
   }
 
-  int err = 0;
-  struct sockaddr_storage addr_storage;
-  sockaddr* addr = nullptr;
-  if (sendto) {
-    const unsigned short port = args[3].As<Uint32>()->Value();
-    node::Utf8Value address(env->isolate(), args[4]);
-    err = sockaddr_for_family(family, address.out(), port, &addr_storage);
-    if (err == 0)
-      addr = reinterpret_cast<sockaddr*>(&addr_storage);
-  }
+  wrap->current_send_req_wrap_ = args[0].As<Object>();
+  wrap->current_send_has_callback_ =
+      sendto ? args[5]->IsTrue() : args[3]->IsTrue();
 
-  if (err == 0) {
-    wrap->current_send_req_wrap_ = args[0].As<Object>();
-    wrap->current_send_has_callback_ =
-        sendto ? args[5]->IsTrue() : args[3]->IsTrue();
+  int err = static_cast<int>(wrap->Send(*bufs, count, addr));
 
-    err = static_cast<int>(wrap->Send(*bufs, count, addr));
-
-    wrap->current_send_req_wrap_.Clear();
-    wrap->current_send_has_callback_ = false;
-  }
+  wrap->current_send_req_wrap_.Clear();
+  wrap->current_send_has_callback_ = false;
 
   args.GetReturnValue().Set(err);
 }
