@@ -30,7 +30,15 @@ const V13 = { minVersion: 'DTLSv1.3', maxVersion: 'DTLSv1.3' };
 // supplied, so only the system-default CAs are trusted (which do not include
 // this test's CA).
 for (const versions of [V12, V13]) {
-  const server = listen(mustCall(), {
+  // The client's unknown_ca alert fails the server's session. It is waited
+  // for, so that the session is not torn down by server.close() instead.
+  const serverFailed = Promise.withResolvers();
+  const server = listen(mustCall((session) => {
+    session.onerror = mustCall((err) => {
+      assert.match(err.message, /alert unknown ca/);
+      serverFailed.resolve();
+    });
+  }), {
     cert, key, port: 0, host: '127.0.0.1', ...versions,
   });
 
@@ -41,8 +49,10 @@ for (const versions of [V12, V13]) {
   });
 
   await assert.rejects(client.opened, /certificate verify failed/i);
+  await assert.rejects(client.closed, /certificate verify failed/i);
 
   await client.endpoint.closed;
+  await serverFailed.promise;
   await server.close();
 }
 

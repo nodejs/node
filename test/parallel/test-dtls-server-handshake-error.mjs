@@ -91,6 +91,7 @@ for (const { versions, server, client: clientOptions, message } of FAILURES) {
     ...versions,
   });
   await assert.rejects(client.opened, { name: 'Error' });
+  await assert.rejects(client.closed, { name: 'Error' });
 
   const err = await within(reported.promise,
                            'the server session error');
@@ -128,6 +129,7 @@ for (const { versions, server, client: clientOptions } of FAILURES) {
     ...versions,
   });
   await assert.rejects(client.opened, { name: 'Error' });
+  await assert.rejects(client.closed, { name: 'Error' });
   await within(settled.promise, 'the server session error');
 
   assert.deepStrictEqual(order, ['onsession', 'onerror']);
@@ -156,6 +158,7 @@ for (const { versions, server, client: clientOptions } of FAILURES) {
     ...V13,
   });
   await assert.rejects(client.opened, /handshake failure/);
+  await assert.rejects(client.closed, /handshake failure/);
   assert.strictEqual(endpoint.stats.serverSessions, 0n);
 
   await endpoint.close();
@@ -165,11 +168,15 @@ for (const { versions, server, client: clientOptions } of FAILURES) {
 // the handshake proceed on a session that is already gone.
 for (const versions of [V12, V13]) {
   let first = true;
+  let destroyedOpened;
   const endpoint = listen(mustCall((session) => {
     // Only the first: the probe below has to be left alone.
     if (first) {
       first = false;
       session.destroy();
+      // Destroyed before its handshake, so its opened rejects.
+      destroyedOpened = assert.rejects(session.opened,
+                                       /before the handshake completed/);
     }
   }, 2), { cert, key: privateKey, host: HOST, port: 0, ...versions });
 
@@ -200,6 +207,7 @@ for (const versions of [V12, V13]) {
   client.destroy();
   good.destroy();
   await endpoint.close();
+  await destroyedOpened;
 }
 
 // A handshake that succeeds is unaffected.

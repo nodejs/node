@@ -39,8 +39,12 @@ const V13 = { minVersion: 'DTLSv1.3', maxVersion: 'DTLSv1.3' };
 // Runs one handshake and reports what the server made of the client.
 async function handshake(versions, serverOptions, clientOptions) {
   const gotSession = Promise.withResolvers();
+  let serverError;
   const server = listen((session) => {
     session.onhandshake = () => gotSession.resolve(session);
+    // A rejecting server fails its own session before the client hears of
+    // it, so this has run by the time the client's opened rejects.
+    session.onerror = (err) => { serverError = err; };
   }, { cert, key, host: '127.0.0.1', port: 0, ...serverOptions, ...versions });
 
   const client = connect('127.0.0.1', server.address.port, {
@@ -58,7 +62,11 @@ async function handshake(versions, serverOptions, clientOptions) {
       authorizationError: session.authorizationError,
     };
   } catch (err) {
-    result = { rejected: true, message: err.message };
+    // The closed promise rejects with the same error.
+    await assert.rejects(client.closed, (e) => e === err);
+    result = {
+      rejected: true, message: err.message, serverMessage: serverError?.message,
+    };
   }
 
   try {
@@ -122,11 +130,13 @@ for (const versions of [V12, V13]) {
     // to be acknowledged, so the rejection reaches its opened all the same.
     assert.match(noCert.message, versions === V12 ?
       /handshake failure/ : /certificate required/);
+    assert.match(noCert.serverMessage, /peer did not return a certificate/);
 
     const untrusted = await run({ requestCert: true, ca: [ca2] },
                                 { cert, key });
     assert.strictEqual(untrusted.rejected, true);
     assert.match(untrusted.message, /unknown ca/);
+    assert.match(untrusted.serverMessage, /certificate verify failed/);
   }
 
   // --- no requestCert ------------------------------------------------------

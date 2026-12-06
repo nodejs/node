@@ -9,7 +9,9 @@
 // starting them. This bounds that without altering the retransmit schedule,
 // which has to keep its own timing.
 
-import { hasCrypto, skip } from '../common/index.mjs';
+import {
+  hasCrypto, mustCall, mustCallAtLeast, skip,
+} from '../common/index.mjs';
 import { setTimeout } from 'node:timers/promises';
 import { once } from 'node:events';
 import assert from 'node:assert';
@@ -44,17 +46,27 @@ const V13 = { minVersion: 'DTLSv1.3', maxVersion: 'DTLSv1.3' };
 // client answers with the cookie, so the server validates the address and
 // announces the session, and from then on neither side hears from the other.
 // Both retransmit, and nothing but a deadline ends it.
+//
+// The proxy stops passing the client's datagrams too once the server has
+// answered the one with the cookie. The cookie is still good when the client
+// retransmits that datagram, so a server whose session for it had already
+// expired would announce another.
 async function stall(endpoint, options = {}) {
   const front = dgram.createSocket('udp4');
   const back = dgram.createSocket('udp4');
   let client;
   let passed = false;
+  let answered = false;
   front.on('message', (msg, rinfo) => {
+    if (answered) return;
     client = rinfo;
     back.send(msg, endpoint.address.port, HOST);
   });
   back.on('message', (msg) => {
-    if (passed) return;
+    if (passed) {
+      answered = true;
+      return;
+    }
     passed = true;
     front.send(msg, client.port, client.address);
   });
@@ -72,7 +84,19 @@ async function stall(endpoint, options = {}) {
   return session;
 }
 
-function serve(options = {}, onsession = () => {}) {
+// The server sessions of a stalled handshake never complete either. Whether
+// one fails on its own deadline or is torn down first, unopened, by
+// endpoint.close() depends on which timer fires first, so all that is checked
+// is that any failure it reports is the deadline. Setting the handler also
+// marks handled the opened rejection a teardown leaves.
+function onStalledSession(session) {
+  session.onerror = mustCallAtLeast((err) => {
+    assert.strictEqual(err.code, 'ERR_INVALID_STATE');
+    assert.match(err.message, /handshake timeout/);
+  }, 0);
+}
+
+function serve(options = {}, onsession = onStalledSession) {
   return listen(onsession, {
     psk: { 'device': KEY }, host: HOST, port: 0, ...options,
   });
@@ -118,10 +142,15 @@ for (const versions of [V12, V13]) {
   const announced = [];
   const allAnnounced = Promise.withResolvers();
   const endpoint = serve({ handshakeTimeout: 300, maxSessions: 3, ...versions },
-                         (session) => {
+                         mustCall((session) => {
                            announced.push(session);
+                           // The fourth is the good connection below.
+                           if (announced.length > 3) return;
+                           session.onerror = mustCall((err) => {
+                             assert.match(err.message, /handshake timeout/);
+                           });
                            if (announced.length === 3) allAnnounced.resolve();
-                         });
+                         }, 4));
 
   const stalled = [];
   for (let i = 0; i < 3; i++) {
@@ -136,7 +165,8 @@ for (const versions of [V12, V13]) {
   assert.strictEqual(Number(getDTLSEndpointState(endpoint).sessionCount), 3);
 
   // Each server session expires on its own deadline.
-  await Promise.allSettled(announced.map((session) => session.closed));
+  await Promise.all(announced.map(
+    (session) => assert.rejects(session.closed, /handshake timeout/)));
   assert.strictEqual(Number(getDTLSEndpointState(endpoint).sessionCount), 0);
 
   // And the endpoint is usable again.
@@ -144,6 +174,7 @@ for (const versions of [V12, V13]) {
     psk: { identity: 'device', key: KEY }, ...versions,
   });
   await good.opened;
+  await announced[3].opened;
   await good.close();
 
   for (const client of stalled) client.destroy();
@@ -217,7 +248,10 @@ for (const versions of [V12, V13]) {
 // server issues its ticket after the handshake, so it is taken from
 // onsessionticket rather than read when opened settles.
 for (const versions of [V12, V13]) {
-  const endpoint = listen(() => {}, {
+  const serverSessions = [];
+  const endpoint = listen(mustCall((session) => {
+    serverSessions.push(session);
+  }, 2), {
     psk: { 'device': KEY }, host: HOST, port: 0, handshakeTimeout: 5000,
     ...versions,
   });
@@ -240,6 +274,9 @@ for (const versions of [V12, V13]) {
   await resumed.opened;
   assert.strictEqual(resumed.reused, true);
   assert.strictEqual(getDTLSSessionState(resumed).destroyed, false);
+  // A resumed handshake ends with the client's Finished, so the client is
+  // done first. Let the server's side complete before closing anything.
+  await serverSessions[1].opened;
 
   await resumed.close();
   await endpoint.close();

@@ -22,6 +22,15 @@ namespace node::dtls {
 
 class DTLSSession;
 
+// Whether the OpenSSL that Node.js is running against can be trusted with
+// DTLS 1.3. OpenSSL 4.1.0 ends a server's handshake when an ACK arrives
+// during it (openssl/openssl#33242), drops unacknowledged post-handshake
+// messages when it reads a new one (openssl/openssl#32878), and moves to new
+// sending keys before its KeyUpdate is acknowledged; 4.1.1 fixes all three,
+// and node:dtls relies on its behaviour. Checked at run time, as a shared
+// OpenSSL can be older than the headers Node.js was built with.
+bool IsDTLS13Supported();
+
 // Address validation progress for a server SSL that has not become a
 // DTLSSession yet. See DTLSEndpoint::AcceptPendingHandshake().
 struct PendingHandshakeState {
