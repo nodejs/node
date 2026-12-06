@@ -1,4 +1,5 @@
 #include "base_object-inl.h"
+#include "json_utils.h"
 #include "node_dotenv.h"
 #include "node_errors.h"
 #include "node_external_reference.h"
@@ -23,12 +24,14 @@ using v8::FunctionCallbackInfo;
 using v8::IndexFilter;
 using v8::Integer;
 using v8::Isolate;
+using v8::JSON;
 using v8::KeyCollectionMode;
 using v8::kPromiseHandlerAddedAfterReject;
 using v8::Local;
 using v8::LocalVector;
 using v8::MaybeLocal;
 using v8::Name;
+using v8::NewStringType;
 using v8::Number;
 using v8::Object;
 using v8::ObjectTemplate;
@@ -245,6 +248,46 @@ static void ParseEnv(const FunctionCallbackInfo<Value>& args) {
   Local<Object> obj;
   if (dotenv.ToObject(env).ToLocal(&obj)) {
     args.GetReturnValue().Set(obj);
+  }
+}
+
+// Returns a copy of `source` with comments and trailing commas replaced by
+// spaces. See StripJsonComments() in json_utils.h.
+static MaybeLocal<String> StripJsonCommentsFromString(Isolate* isolate,
+                                                      Local<String> source) {
+  const int length = source->Length();
+  if (source->IsOneByte()) {
+    MaybeStackBuffer<uint8_t> buffer(length);
+    source->WriteOneByteV2(isolate, 0, length, buffer.out());
+    node::StripJsonComments(buffer.out(), length);
+    return String::NewFromOneByte(
+        isolate, buffer.out(), NewStringType::kNormal, length);
+  }
+  MaybeStackBuffer<uint16_t> buffer(length);
+  source->WriteV2(isolate, 0, length, buffer.out());
+  node::StripJsonComments(buffer.out(), length);
+  return String::NewFromTwoByte(
+      isolate, buffer.out(), NewStringType::kNormal, length);
+}
+
+static void StripJsonComments(const FunctionCallbackInfo<Value>& args) {
+  CHECK(args[0]->IsString());
+  Local<String> result;
+  if (StripJsonCommentsFromString(args.GetIsolate(), args[0].As<String>())
+          .ToLocal(&result)) {
+    args.GetReturnValue().Set(result);
+  }
+}
+
+static void ParseJsonc(const FunctionCallbackInfo<Value>& args) {
+  Isolate* isolate = args.GetIsolate();
+  CHECK(args[0]->IsString());
+  Local<String> stripped;
+  Local<Value> result;
+  if (StripJsonCommentsFromString(isolate, args[0].As<String>())
+          .ToLocal(&stripped) &&
+      JSON::Parse(isolate->GetCurrentContext(), stripped).ToLocal(&result)) {
+    args.GetReturnValue().Set(result);
   }
 }
 
@@ -513,6 +556,8 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(GuessHandleType);
   registry->Register(fast_guess_handle_type_);
   registry->Register(ParseEnv);
+  registry->Register(StripJsonComments);
+  registry->Register(ParseJsonc);
   registry->Register(IsInsideNodeModules);
   registry->Register(DefineLazyProperties);
   registry->Register(DefineLazyPropertiesGetter<false>);
@@ -637,6 +682,9 @@ void Initialize(Local<Object> target,
   SetMethodNoSideEffect(context, target, "getCallSites", GetCallSites);
   SetMethod(context, target, "sleep", Sleep);
   SetMethod(context, target, "parseEnv", ParseEnv);
+  SetMethodNoSideEffect(
+      context, target, "stripJsonComments", StripJsonComments);
+  SetMethod(context, target, "parseJsonc", ParseJsonc);
   SetMethod(
       context, target, "arrayBufferViewHasBuffer", ArrayBufferViewHasBuffer);
   SetMethod(context,
