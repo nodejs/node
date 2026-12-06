@@ -339,6 +339,35 @@ test('close() and destroy() while the listener is still binding', async () => {
   await listening;
 });
 
+test('exchanges do not leave listeners on a persistent connection', async () => {
+  // Each exchange used to add 'close' and 'error' listeners to the socket
+  // without removing them.
+  const { server, port } = await startServer();
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  const serverSockets = () => process._getActiveHandles().filter(
+    (handle) => handle instanceof net.Socket && handle.server != null);
+  try {
+    const counts = [];
+    for (let i = 0; i < 30; i++) {
+      await new Promise((resolve, reject) => {
+        http.get({ port, host: '127.0.0.1', path: '/info', agent }, (res) => {
+          res.resume();
+          res.on('end', resolve);
+        }).on('error', reject);
+      });
+      // Let the exchange end.
+      await new Promise(setImmediate);
+      const [socket, ...others] = serverSockets();
+      assert.strictEqual(others.length, 0);
+      counts.push([socket.listenerCount('close'), socket.listenerCount('error')]);
+    }
+    assert.deepStrictEqual(counts.slice(1), Array(29).fill(counts[0]));
+  } finally {
+    agent.destroy();
+    await server.close();
+  }
+});
+
 test('binding failure rejects ready', async () => {
   const blocker = net.createServer().listen(0, '127.0.0.1');
   await new Promise((resolve) => blocker.once('listening', resolve));
