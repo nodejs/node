@@ -1069,6 +1069,10 @@ added:
     attempt is made to apply any changes to the table.
     Otherwise, if the return value is truthy or no `filter` callback is provided,
     all changes related to the table are attempted.
+    When an error is thrown in the `filter` callback, applying the changeset is
+    aborted, any changes already applied by this call are rolled back, and the
+    error is rethrown. Changes made before the call, including those in a
+    transaction that is still open, are kept.
   * `onConflict` {Function} A function that determines how to handle conflicts. The function receives one argument,
     which can be one of the following values:
 

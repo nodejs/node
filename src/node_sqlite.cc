@@ -3212,7 +3212,22 @@ void Database::ApplyChangeset(const FunctionCallbackInfo<Value>& args) {
     std::memcpy(changeset->Data(), buf.data(), buf.length());
   }
 
+  // A filter callback that throws can only make SQLite skip the remaining
+  // tables (xFilter cannot abort the apply), so tables accepted before the
+  // exception would stay applied. Wrap the apply in a savepoint so it can be
+  // undone in that case. A savepoint, rather than a transaction, leaves any
+  // transaction the caller already has open, and its earlier writes, intact.
   int r;
+  const bool use_savepoint = static_cast<bool>(context.filterCallback);
+  if (use_savepoint) {
+    r = sqlite3_exec(db->connection_.get(),
+                     "SAVEPOINT node_sqlite_apply_changeset",
+                     nullptr,
+                     nullptr,
+                     nullptr);
+    CHECK_ERROR_OR_THROW(env->isolate(), db, r, SQLITE_OK, void());
+  }
+
   {
     CallbackDepthGuard guard(db);
     r = sqlite3changeset_apply(
@@ -3223,6 +3238,33 @@ void Database::ApplyChangeset(const FunctionCallbackInfo<Value>& args) {
         context.filterCallback ? xFilter : nullptr,
         xConflict,
         static_cast<void*>(&context));
+  }
+  if (use_savepoint) {
+    // Mirrors how sqlite3changeset_apply() handles its own savepoint.
+    int release_r = SQLITE_ERROR;
+    if (!filterCallbackFailed) {
+      release_r = sqlite3_exec(db->connection_.get(),
+                               "RELEASE node_sqlite_apply_changeset",
+                               nullptr,
+                               nullptr,
+                               nullptr);
+    }
+    if (release_r != SQLITE_OK) {
+      sqlite3_exec(db->connection_.get(),
+                   "ROLLBACK TO node_sqlite_apply_changeset",
+                   nullptr,
+                   nullptr,
+                   nullptr);
+      sqlite3_exec(db->connection_.get(),
+                   "RELEASE node_sqlite_apply_changeset",
+                   nullptr,
+                   nullptr,
+                   nullptr);
+    }
+    // The exception thrown by the filter callback is still pending and is
+    // propagated to JavaScript.
+    if (filterCallbackFailed) return;
+    if (r == SQLITE_OK) r = release_r;
   }
   if (r == SQLITE_OK) {
     args.GetReturnValue().Set(true);
