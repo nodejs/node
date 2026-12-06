@@ -39,6 +39,7 @@
     'node_shared_zstd%': 'false',
     'node_shared%': 'false',
     'node_snapshot_main%': '',
+    'node_snapshot_source%': '',
     'node_use_amaro%': 'true',
     'node_use_bundled_v8%': 'true',
     'node_use_lief%': 'false',
@@ -1107,7 +1108,10 @@
             '<@(deps_files)',
           ],
         }],
-        ['node_use_node_snapshot=="true"', {
+        ['node_snapshot_source!=""', {
+          'sources': ['<(node_snapshot_source)'],
+        }],
+        ['node_use_node_snapshot=="true" and node_snapshot_source==""', {
           'dependencies': [
             'node_mksnapshot',
           ],
@@ -1153,7 +1157,8 @@
               ],
             }],
           ],
-          }, {
+        }],
+        ['node_use_node_snapshot!="true"', {
           'sources': [
             'src/node_snapshot_stub.cc'
           ],
