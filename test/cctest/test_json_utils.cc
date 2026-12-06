@@ -224,7 +224,7 @@ void CheckAgainstReference(const std::vector<Char>& alphabet,
 
 }  // namespace
 
-TEST(JSONUtilsTest, StripJsonCommentsMatchesReference) {
+static void CheckMatchesReference() {
   // Structural characters are repeated so that they are common.
   const std::string ascii = "\"\"\\//**,,[]{}::  \n\r\t1a";
   CheckAgainstReference(std::vector<char>(ascii.begin(), ascii.end()), 1);
@@ -257,7 +257,7 @@ TEST(JSONUtilsTest, StripJsonCommentsMatchesReference) {
   CheckAgainstReference(comments16, 7, 600);
 }
 
-TEST(JSONUtilsTest, StripJsonCommentsLongRuns) {
+static void CheckLongRuns() {
   // Long strings and comments, so that whole blocks are skipped.
   const std::string filler(100, 'x');
   std::string text = "{\"" + filler + "\\\"" + filler + "\": [1, // " + filler +
@@ -271,7 +271,7 @@ TEST(JSONUtilsTest, StripJsonCommentsLongRuns) {
   EXPECT_EQ(expected, text);
 }
 
-TEST(JSONUtilsTest, StripJsonCommentsAtBlockBoundaries) {
+static void CheckAtBlockBoundaries() {
   // Slide each snippet across 64-unit block boundaries, so that its parts
   // fall at the end of one block and the start of the next.
   const std::string a70(70, 'a');
@@ -351,4 +351,26 @@ TEST(JSONUtilsTest, StripJsonCommentsAtBlockBoundaries) {
       ASSERT_EQ(wide_expected, wide) << snippet << " pad " << pad;
     }
   }
+}
+
+// Runs `check` with and without AVX2, where the CPU supports it.
+template <typename Check>
+void WithAndWithoutAvx2(Check check) {
+  const bool previous = node::SetJsonStripAvx2Allowed(true);
+  check();
+  node::SetJsonStripAvx2Allowed(false);
+  check();
+  node::SetJsonStripAvx2Allowed(previous);
+}
+
+TEST(JSONUtilsTest, StripJsonCommentsMatchesReference) {
+  WithAndWithoutAvx2(CheckMatchesReference);
+}
+
+TEST(JSONUtilsTest, StripJsonCommentsLongRuns) {
+  WithAndWithoutAvx2(CheckLongRuns);
+}
+
+TEST(JSONUtilsTest, StripJsonCommentsAtBlockBoundaries) {
+  WithAndWithoutAvx2(CheckAtBlockBoundaries);
 }

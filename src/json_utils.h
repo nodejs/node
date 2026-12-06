@@ -41,6 +41,10 @@ bool StripJsonComments(Char* data, size_t length, size_t start = 0);
 template <typename Char>
 size_t JsonStripStart(const Char* data, size_t length);
 
+// For tests: sets whether StripJsonComments() and JsonStripStart() may use
+// AVX2 where the CPU supports it, and returns the previous setting.
+bool SetJsonStripAvx2Allowed(bool allowed);
+
 inline bool StripJsonComments(std::string* text) {
   return StripJsonComments(text->data(), text->size());
 }
