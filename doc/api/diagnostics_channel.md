@@ -1636,6 +1636,91 @@ diagnosticsChannel.subscribe('crypto.fips.indicator', (message) => {
 });
 ```
 
+##### Event: `'crypto.asymmetric.operation'`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `api` {string} `'node'` for the `node:crypto` APIs or `'webcrypto'` for the
+  Web Crypto API.
+* `operation` {string} The name of the method that was called, for example
+  `'sign'`, `'publicEncrypt'`, `'generateKeyPair'` or `'deriveBits'`.
+* `algorithm` {string} For `'node'`, the [`keyObject.asymmetricKeyType`][] of
+  the key, for example `'rsa'`, `'ec'` or `'ml-dsa-65'`. For `'webcrypto'`, the
+  Web Crypto algorithm name, for example `'RSA-OAEP'`, `'ECDSA'` or
+  `'ML-KEM-768'`.
+* `details` {Object} The parameters of the key. For `'node'`, an object in the
+  form of [`keyObject.asymmetricKeyDetails`][], for example
+  `{ namedCurve: 'prime256v1' }` or
+  `{ modulusLength: 2048, publicExponent: 65537n }`. For `'webcrypto'`, an
+  object in the form of [`cryptoKey.algorithm`][], for example
+  `{ name: 'ECDSA', namedCurve: 'P-256' }`. For key generation, these are the
+  parameters of the generated key, including values that the crypto library
+  chose, such as the default `divisorLength` of a DSA key. Each message has its
+  own copy of the object.
+* `stack` {string|undefined} For asynchronous methods, the stack trace of the
+  call to the method, in the format of [`error.stack`][]. `undefined` for
+  synchronous methods, which publish while the caller is still on the stack.
+
+Emitted when an operation that uses or generates an asymmetric key succeeds.
+The message identifies the algorithm only. It never includes the key, the key
+material, the input data or the result.
+
+The following methods publish to this channel:
+
+* `node:crypto`: [`crypto.sign()`][], [`crypto.verify()`][],
+  [`sign.sign()`][], [`verify.verify()`][], [`crypto.publicEncrypt()`][],
+  [`crypto.privateDecrypt()`][], [`crypto.privateEncrypt()`][],
+  [`crypto.publicDecrypt()`][], [`crypto.diffieHellman()`][],
+  [`crypto.encapsulate()`][], [`crypto.decapsulate()`][],
+  [`crypto.generateKeyPair()`][], [`crypto.generateKeyPairSync()`][], and the
+  `generateKeys()` and `computeSecret()` methods of `DiffieHellman`,
+  `DiffieHellmanGroup` and `ECDH` objects.
+* Web Crypto: `subtle.generateKey()` for key pairs, and `subtle.sign()`,
+  `subtle.verify()`, `subtle.encrypt()`, `subtle.decrypt()`,
+  `subtle.wrapKey()`, `subtle.unwrapKey()`, `subtle.deriveBits()`,
+  `subtle.deriveKey()`, `subtle.encapsulateBits()`,
+  `subtle.encapsulateKey()`, `subtle.decapsulateBits()` and
+  `subtle.decapsulateKey()` when they are called with an asymmetric key.
+
+Operations with secret keys, such as AES encryption, HMAC and HKDF, and hash
+functions are not published.
+
+A synchronous method publishes the message before it returns, so a subscriber
+can capture a stack trace that leads to the caller. An asynchronous method,
+including every Web Crypto method, captures the stack trace of the call when
+the channel has subscribers, and publishes the message with it when the
+operation succeeds, before the callback is called or the promise is fulfilled.
+Because the operation has already run, a subscriber cannot use the message to
+prevent it. The message is created only if the channel has subscribers when the
+method is called, and goes to the subscribers present when the operation
+completes, in completion order. Operations that never complete are not
+published.
+
+For inputs such as PEM strings, Node.js uses the parsed key for both the
+operation and the diagnostics message.
+
+```mjs
+import diagnosticsChannel from 'node:diagnostics_channel';
+
+diagnosticsChannel.subscribe('crypto.asymmetric.operation', (message) => {
+  const { api, operation, algorithm } = message;
+  console.log(api, operation, algorithm);
+  console.log(message.stack ?? new Error().stack);
+});
+```
+
+```cjs
+const diagnosticsChannel = require('node:diagnostics_channel');
+
+diagnosticsChannel.subscribe('crypto.asymmetric.operation', (message) => {
+  const { api, operation, algorithm } = message;
+  console.log(api, operation, algorithm);
+  console.log(message.stack ?? new Error().stack);
+});
+```
+
 #### HTTP
 
 > Stability: 1 - Experimental
@@ -2085,17 +2170,34 @@ statement, since both are still in use while the event is being delivered; see
 [`channel.unsubscribe(onMessage)`]: #channelunsubscribeonmessage
 [`channel.withStoreScope(data)`]: #channelwithstorescopedata
 [`child_process.spawn()`]: child_process.md#child_processspawncommand-args-options
+[`crypto.decapsulate()`]: crypto.md#cryptodecapsulatekey-ciphertext-callback
+[`crypto.diffieHellman()`]: crypto.md#cryptodiffiehellmanoptions-callback
+[`crypto.encapsulate()`]: crypto.md#cryptoencapsulatekey-callback
+[`crypto.generateKeyPair()`]: crypto.md#cryptogeneratekeypairtype-options-callback
+[`crypto.generateKeyPairSync()`]: crypto.md#cryptogeneratekeypairsynctype-options
+[`crypto.privateDecrypt()`]: crypto.md#cryptoprivatedecryptprivatekey-buffer
+[`crypto.privateEncrypt()`]: crypto.md#cryptoprivateencryptprivatekey-buffer
+[`crypto.publicDecrypt()`]: crypto.md#cryptopublicdecryptkey-buffer
+[`crypto.publicEncrypt()`]: crypto.md#cryptopublicencryptkey-buffer
+[`crypto.sign()`]: crypto.md#cryptosignalgorithm-data-key-callback
+[`crypto.verify()`]: crypto.md#cryptoverifyalgorithm-data-key-signature-callback
+[`cryptoKey.algorithm`]: webcrypto.md#cryptokeyalgorithm
 [`database.close()`]: sqlite.md#databaseclose
 [`diagnostics_channel.channel(name)`]: #diagnostics_channelchannelname
 [`diagnostics_channel.subscribe(name, onMessage)`]: #diagnostics_channelsubscribename-onmessage
 [`diagnostics_channel.tracingChannel()`]: #diagnostics_channeltracingchannelnameorchannels
 [`end` event]: #endevent
+[`error.stack`]: errors.md#errorstack
 [`error` event]: #errorevent
+[`keyObject.asymmetricKeyDetails`]: crypto.md#keyobjectasymmetrickeydetails
+[`keyObject.asymmetricKeyType`]: crypto.md#keyobjectasymmetrickeytype
 [`locks.request()`]: worker_threads.md#locksrequestname-options-callback
 [`net.Server.listen()`]: net.md#serverlisten
 [`process.execve()`]: process.md#processexecvefile-args-env
+[`sign.sign()`]: crypto.md#signsignprivatekey-outputencoding
 [`start` event]: #startevent
 [`statement.close()`]: sqlite.md#statementclose
+[`verify.verify()`]: crypto.md#verifyverifykey-signature-signatureencoding
 [`worker_threads.locks`]: worker_threads.md#worker_threadslocks
 [context loss]: async_context.md#troubleshooting-context-loss
 [thenable object]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise#thenables
