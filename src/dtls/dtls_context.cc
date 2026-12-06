@@ -147,6 +147,18 @@ PendingHandshakeState* DTLSContext::GetPendingState(SSL* ssl) {
       SSL_get_ex_data(ssl, PendingStateIndex()));
 }
 
+bool IsDTLS13Supported() {
+  static const bool supported = [] {
+    unsigned major = OPENSSL_version_major();
+    unsigned minor = OPENSSL_version_minor();
+    unsigned patch = OPENSSL_version_patch();
+    if (major != 4) return major > 4;
+    if (minor != 1) return minor > 1;
+    return patch >= 1;
+  }();
+  return supported;
+}
+
 bool DTLSContext::AllowsDTLS13() const {
   // 0 is "no upper bound", which for this build means DTLS 1.3. DTLS version
   // numbers count down, so a numerically smaller one is newer.
@@ -460,6 +472,13 @@ void DTLSContext::SetProtocolVersions(const FunctionCallbackInfo<Value>& args) {
   };
   CHECK(supported(min));
   CHECK(supported(max));
+
+  // JavaScript refuses DTLS 1.3 first when it is not supported; see
+  // IsDTLS13Supported().
+  if (max == DTLS1_3_VERSION && !IsDTLS13Supported()) {
+    return THROW_ERR_INVALID_STATE(env,
+                                   "DTLS 1.3 requires OpenSSL 4.1.1 or later");
+  }
 
   // Checked for the same reason the defaults are: a build that cannot do
   // the version asked for would otherwise leave the bound wherever it was.
