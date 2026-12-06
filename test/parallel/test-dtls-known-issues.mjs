@@ -1,17 +1,18 @@
 // Flags: --experimental-dtls --no-warnings
 
-// Test: the OpenSSL 4.1 DTLS 1.3 defects listed under "Known issues" in
-// doc/api/dtls.md, and that Node.js stays clear of them.
+// Test: DTLS 1.3 behaviour that OpenSSL 4.1 defects affect or affected (see
+// "Known issues" in doc/api/dtls.md), and that Node.js stays clear of them.
 //
-// Both can only be reached by a peer that is not OpenSSL, so a relay between
+// Each can only be reached by a peer that is not OpenSSL, so a relay between
 // a Node.js client and server plays that peer: it takes the client's traffic
 // secrets from its key log and protects records of its own with them (RFC
 // 9147 section 4), which the server cannot tell from the client's.
 //
-// * A DTLS 1.3 server that has sent its first flight ends the handshake with
-//   unexpected_message on any ACK the client sends before its own flight
-//   (openssl/openssl#33242). A Node.js client never sends one, so losing parts
-//   of the server's first flight only costs a retransmission.
+// * A DTLS 1.3 server that has sent its first flight takes an ACK the client
+//   sends before its own flight in its stride. OpenSSL 4.1.0 ended the
+//   handshake with unexpected_message (openssl/openssl#33242); DTLS 1.3
+//   requires 4.1.1, which fixed it. A Node.js client never sends one, so
+//   losing parts of the server's first flight only costs a retransmission.
 // * A DTLS 1.3 receiver ends the association with record_overflow on a
 //   record carrying 2^14 bytes of data, because it counts the inner content
 //   type byte against the limit. send() stops a byte short of that.
@@ -238,14 +239,13 @@ for (const [versions, what, shouldDrop, emptyAck] of dropCases) {
   await server.close();
 }
 
-// Case 2: openssl/openssl#33242 itself. Played by the relay on the client's
-// behalf, an ACK reaching a DTLS 1.3 server between its first flight and the
-// client's response ends the handshake with unexpected_message, whatever
-// the ACK covers. Should this start failing, OpenSSL has fixed the defect
-// and doc/api/dtls.md needs updating.
+// Case 2: the scenario of openssl/openssl#33242. Played by the relay on the
+// client's behalf, an ACK reaching a DTLS 1.3 server between its first
+// flight and the client's response, whatever it covers, no longer ends the
+// handshake: OpenSSL 4.1.1, which DTLS 1.3 requires, takes it.
 //
 // The server's record numbers are not visible to the relay, so the ACKs name
-// plausible ones; the server rejects the ACK before reading them.
+// plausible ones.
 const ackCases = [
   // A partial ACK after the client lost the rest of the flight (RFC 9147
   // section 7.1).
@@ -270,7 +270,9 @@ for (const [what, records, mode] of ackCases) {
   let protectedCount = 0;
   let sent = false;
   // An ACK protected with the client's handshake keys, from a sequence
-  // number the client has not reached. Once it has gone, the rest of the
+  // number the client does not reach. It has to be within the server's
+  // 64-record replay window of the client's own records, or the server would
+  // discard those as replays once it had read the ACK. Once it has gone, the rest of the
   // server's flight is let through to the client, as a network that only
   // delayed it would: the server answers the ACK with an alert at once, and
   // a client still missing records of the flight would not act on it. The
@@ -279,7 +281,7 @@ for (const [what, records, mode] of ackCases) {
   const sendAck = (proxy, secret) => {
     if (sent) return;
     sent = true;
-    proxy.toServer(protect(secret, 2, 100, CT_ACK, ackBody(records)));
+    proxy.toServer(protect(secret, 2, 32, CT_ACK, ackBody(records)));
     held?.();
     for (const forward of dropped.splice(0)) forward();
   };
@@ -314,13 +316,14 @@ for (const [what, records, mode] of ackCases) {
   keys = secrets(client);
 
   const session = await serverSession.promise;
-  await assert.rejects(session.opened,
-                       /unexpected message/,
-                       `the ${what} ACK did not end the handshake`);
-  await assert.rejects(session.closed, /unexpected message/);
-  await assert.rejects(client.opened, /tls alert unexpected message/);
-  await assert.rejects(client.closed, /tls alert unexpected message/);
-  assert.ok(sent);
+  const received = Promise.withResolvers();
+  session.onmessage = (data) => received.resolve(`${data}`);
+  await Promise.all([session.opened, client.opened]);
+  assert.ok(sent, `the ${what} ACK was not sent`);
+  client.send(what);
+  assert.strictEqual(await received.promise, what);
+
+  await client.close();
 
   proxy.close();
   await server.close();
