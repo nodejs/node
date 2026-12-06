@@ -4994,12 +4994,15 @@ a future version of Node.js.
 
 <!-- YAML
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68009
+    description: Runtime deprecation.
   - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68523
     description: Documentation-only.
 -->
 
-Type: Documentation-only
+Type: Runtime
 
 Piping to an EventEmitter that does not have a `prependListener` method is
 deprecated. The `prependListener` method has been available on EventEmitter
