@@ -31,12 +31,15 @@ std::string Reindent(const std::string& str, int indentation);
 // is left as it is, so the parser rejects it. Returns whether anything was
 // replaced. `Char` is char or uint8_t (UTF-8 or Latin-1), or uint16_t or
 // char16_t (UTF-16): all JSON structural characters are ASCII.
+// `start` is 0 or a value returned by JsonStripStart() for the same text.
 template <typename Char>
-bool StripJsonComments(Char* data, size_t length);
+bool StripJsonComments(Char* data, size_t length, size_t start = 0);
 
-// Returns whether StripJsonComments() would replace anything in `data`.
+// Returns an offset at or before the first character that StripJsonComments()
+// would replace, from which it can start, or `length` if it would replace
+// nothing.
 template <typename Char>
-bool JsonNeedsStripping(const Char* data, size_t length);
+size_t JsonStripStart(const Char* data, size_t length);
 
 inline bool StripJsonComments(std::string* text) {
   return StripJsonComments(text->data(), text->size());

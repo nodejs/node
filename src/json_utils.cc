@@ -165,6 +165,13 @@ struct BlockMasks {
   uint64_t whitespace = 0;
 };
 
+// The characters that end comments, classified only for blocks that have
+// comments.
+struct CommentMasks {
+  uint64_t star = 0;
+  uint64_t newline = 0;  // `\n` or `\r`.
+};
+
 #if NODE_JSON_UTILS_SSE2 || NODE_JSON_UTILS_NEON
 constexpr bool kHasBlockMasks = true;
 #else
@@ -201,6 +208,22 @@ inline BlockMasks ClassifyBlock(const Unit* p) {
     m.close |= bits(_mm_or_si128(eq(']'), eq('}')));
     m.whitespace |= bits(_mm_or_si128(_mm_or_si128(eq(' '), eq('\t')),
                                       _mm_or_si128(eq('\n'), eq('\r'))));
+  }
+  return m;
+}
+
+template <typename Unit>
+inline CommentMasks ClassifyCommentChars(const Unit* p) {
+  CommentMasks m;
+  for (int k = 0; k < 4; k++) {
+    const __m128i v = Load16(p + 16 * k);
+    const auto eq = [&](char c) { return _mm_cmpeq_epi8(v, _mm_set1_epi8(c)); };
+    const auto bits = [&](__m128i x) {
+      return static_cast<uint64_t>(static_cast<uint16_t>(_mm_movemask_epi8(x)))
+             << (16 * k);
+    };
+    m.star |= bits(eq('*'));
+    m.newline |= bits(_mm_or_si128(eq('\n'), eq('\r')));
   }
   return m;
 }
@@ -251,6 +274,23 @@ inline BlockMasks ClassifyBlock(const Unit* p) {
     return vorrq_u8(vorrq_u8(eq(x, ' '), eq(x, '\t')),
                     vorrq_u8(eq(x, '\n'), eq(x, '\r')));
   });
+  return m;
+}
+
+template <typename Unit>
+inline CommentMasks ClassifyCommentChars(const Unit* p) {
+  const uint8x16_t v[4] = {
+      Load16(p), Load16(p + 16), Load16(p + 32), Load16(p + 48)};
+  const auto mask = [&](auto match) {
+    return ToBitmask(match(v[0]), match(v[1]), match(v[2]), match(v[3]));
+  };
+  const auto eq = [](uint8x16_t x, char c) {
+    return vceqq_u8(x, vdupq_n_u8(c));
+  };
+  CommentMasks m;
+  m.star = mask([&](uint8x16_t x) { return eq(x, '*'); });
+  m.newline =
+      mask([&](uint8x16_t x) { return vorrq_u8(eq(x, '\n'), eq(x, '\r')); });
   return m;
 }
 #endif
@@ -434,13 +474,277 @@ inline int FirstSignificant(const Char* data, size_t start, size_t end) {
   return kNone;
 }
 
+// Bits 0 to n - 1, for n from 0 to 64.
+inline uint64_t BitsBelow(int n) {
+  return n >= 64 ? ~uint64_t{0} : (uint64_t{1} << n) - 1;
+}
+
+// Replaces data[from, to), which holds no line breaks, with spaces.
+template <typename Char>
+inline void BlankLine(Char* data, size_t from, size_t to) {
+  std::fill(data + from, data + to, Char{' '});
+}
+
+// Replaces data[from, to) with spaces, except line breaks.
+template <typename Char>
+inline void BlankComment(Char* data, size_t from, size_t to) {
+  while (from < to) {
+    const size_t line_end = FindFirstOf<'\n', '\r', '\r'>(data, from, to);
+    BlankLine(data, from, line_end);
+    from = line_end + 1;
+  }
+}
+
+// Replaces the code units of the block at `block` whose bits are set in
+// `mask` with spaces, except line breaks, whose bits are set in `newlines`.
+template <typename Char>
+inline void BlankMaskedComments(Char* data,
+                                size_t block,
+                                uint64_t mask,
+                                uint64_t newlines) {
+  mask &= ~newlines;
+  while (mask != 0) {
+    const int from = std::countr_zero(mask);
+    const uint64_t rest = ~(mask >> from);
+    const int run = rest == 0 ? 64 - from : std::countr_zero(rest);
+    BlankLine(data, block + from, block + from + run);
+    mask &= ~BitsBelow(from + run);
+  }
+}
+
+// Returns whether a comma after `prev`, the significant character before it,
+// follows a value.
+inline bool FollowsValue(int prev) {
+  return prev != kNone && prev != '[' && prev != '{' && prev != ',' &&
+         prev != ':';
+}
+
+// What continues from one block into the next in StripBlocks(), besides a
+// pending comma.
+enum class Carry { kNone, kString, kLineComment, kBlockComment };
+
+// Like SkipPlainBlocks(), but replaces the comments and trailing commas in the
+// blocks it passes rather than stopping at them, finding the comments in a
+// block one after the other: each one changes which code units are in strings
+// after it. It still stops for escapes outside of comments, which are rare,
+// leaving them to the character-at-a-time loop.
+template <typename Char>
+size_t StripBlocks(
+    Char* data, size_t i, size_t length, BlockSkipState* state, bool* changed) {
+  if constexpr (!kHasBlockMasks) {
+    state->until = length;
+    return i;
+  } else {
+    const size_t start = i;
+    using Unit = std::conditional_t<sizeof(Char) == 1, uint8_t, uint16_t>;
+    const Unit* units = reinterpret_cast<const Unit*>(data);
+    Carry carry = Carry::kNone;
+    // The opening quote or comment start that `carry` is about.
+    size_t carry_pos = 0;
+    // For a block comment, whether the previous block ended with a `*` that a
+    // `/` at the start of this block would close it with, and how many code
+    // units at the start of this block cannot be part of its end.
+    bool carry_star = false;
+    int carry_skip = 0;
+    // A comma after a value with nothing but whitespace and comments after it
+    // so far, which is trailing if a closing `]` or `}` comes next.
+    size_t pending = kNoComma;
+    for (; i + 64 <= length; i += 64) {
+      const BlockMasks m = ClassifyBlock(units + i);
+      CommentMasks cm;
+      bool have_cm = false;
+      // The code units at the start of this block that are in a comment from
+      // the previous block, which are replaced here.
+      uint64_t lead = 0;
+      if (carry == Carry::kLineComment) {
+        cm = ClassifyCommentChars(units + i);
+        have_cm = true;
+        if (cm.newline == 0) {
+          BlankLine(data, i, i + 64);
+          continue;
+        }
+        const int end = std::countr_zero(cm.newline);
+        BlankLine(data, i, i + end);
+        lead = BitsBelow(end);
+        carry = Carry::kNone;
+      } else if (carry == Carry::kBlockComment) {
+        cm = ClassifyCommentChars(units + i);
+        have_cm = true;
+        const uint64_t ends = cm.star & (m.slash >> 1) & ~BitsBelow(carry_skip);
+        int end;
+        if (carry_star && (m.slash & 1)) {
+          end = 1;
+        } else if (ends != 0) {
+          end = std::countr_zero(ends) + 2;
+        } else {
+          carry_star = (cm.star >> 63) != 0;
+          carry_skip = 0;
+          continue;
+        }
+        // Only now is it known that the comment ends.
+        BlankComment(data, carry_pos, i + end);
+        *changed = true;
+        lead = BitsBelow(end);
+        carry = Carry::kNone;
+      }
+      const bool open_string = carry == Carry::kString;
+      // The part of a comment in `lead` has already been replaced.
+      if (m.backslash & ~lead) {
+        state->Stop(i, i != start);
+        if (pending != kNoComma) return pending;
+        return open_string ? carry_pos : i;
+      }
+
+      // Find the comments one after the other. A quote in a comment does not
+      // start or end a string, so the string bits after each comment are
+      // worked out again without the quotes in it.
+      uint64_t comments = lead;
+      uint64_t quote = m.quote & ~lead;
+      uint64_t in_string = PrefixXor(quote);
+      if (open_string) in_string = ~in_string;
+      uint64_t outside = ~(in_string | quote | comments);
+      // A comment that continues into the next block.
+      int crossing = -1;
+      bool crossing_line = false;
+      if (m.slash & outside) {
+        if (!have_cm) cm = ClassifyCommentChars(units + i);
+        uint64_t unsettled = ~lead;
+        for (;;) {
+          const uint64_t slashes = m.slash & outside & unsettled;
+          uint64_t starts = slashes & ((m.slash | cm.star) >> 1);
+          bool line;
+          if (starts != 0) {
+            line = (m.slash >> (std::countr_zero(starts) + 1)) & 1;
+          } else if ((slashes >> 63) && i + 64 < length &&
+                     (data[i + 64] == '/' || data[i + 64] == '*')) {
+            // A comment that starts with the last code unit of this block.
+            starts = uint64_t{1} << 63;
+            line = data[i + 64] == '/';
+          } else {
+            // Any other `/` is not valid JSON, so leave it for the parser.
+            break;
+          }
+          const int c = std::countr_zero(starts);
+          // A block comment can end exactly at the end of the block, so
+          // whether it ends is not told by `end`.
+          bool ends_here = false;
+          int end = 64;
+          if (line) {
+            const uint64_t newlines = cm.newline & ~BitsBelow(c + 2);
+            ends_here = newlines != 0;
+            if (ends_here) end = std::countr_zero(newlines);
+          } else {
+            const uint64_t ends = cm.star & (m.slash >> 1) & ~BitsBelow(c + 2);
+            ends_here = ends != 0;
+            if (ends_here) end = std::countr_zero(ends) + 2;
+          }
+          const uint64_t comment = BitsBelow(end) & ~BitsBelow(c);
+          comments |= comment;
+          if (quote & comment) {
+            quote &= ~comment;
+            in_string = PrefixXor(quote);
+            if (open_string) in_string = ~in_string;
+            outside = ~(in_string | quote | comments);
+          } else {
+            outside &= ~comment;
+          }
+          if (!ends_here) {
+            crossing = c;
+            crossing_line = line;
+            break;
+          }
+          if (end == 64) break;
+          unsettled = ~BitsBelow(end);
+        }
+        // Comments that end in this block can be replaced at once, which also
+        // lets the look back from a trailing comma pass over them.
+        const uint64_t ended =
+            comments & ~lead &
+            (crossing >= 0 ? BitsBelow(crossing) : ~uint64_t{0});
+        if (ended != 0) {
+          BlankMaskedComments(data, i, ended, cm.newline);
+          *changed = true;
+        }
+      }
+
+      // Comments count as whitespace when looking for what follows a comma.
+      const uint64_t space = m.whitespace | comments;
+      if (pending != kNoComma) {
+        const uint64_t first = ~space & (space + 1);
+        if ((first & m.close) &&
+            FollowsValue(LastSignificant(data, 0, pending, kNone))) {
+          data[pending] = ' ';
+          *changed = true;
+        }
+        if (first != 0) pending = kNoComma;
+      }
+      const uint64_t commas = m.comma & outside;
+      if (commas != 0) {
+        const uint64_t next = ((commas << 1) + space) & ~space;
+        uint64_t closers = next & m.close & outside;
+        while (closers != 0) {
+          const uint64_t bit = closers & (~closers + 1);
+          const uint64_t before = commas & (bit - 1);
+          const size_t comma = i + 63 - std::countl_zero(before);
+          if (FollowsValue(LastSignificant(data, 0, comma, kNone))) {
+            data[comma] = ' ';
+            *changed = true;
+          }
+          closers ^= bit;
+        }
+        // The last comma, if nothing but whitespace and comments follows it
+        // in this block.
+        const int last = 63 - std::countl_zero(commas);
+        const uint64_t last_bit = uint64_t{1} << last;
+        if ((~space & ~(last_bit | (last_bit - 1))) == 0) {
+          pending = i + last;
+        }
+      }
+
+      if (crossing >= 0) {
+        carry_pos = i + crossing;
+        if (crossing_line) {
+          BlankLine(data, carry_pos, i + 64);
+          *changed = true;
+          carry = Carry::kLineComment;
+        } else {
+          carry = Carry::kBlockComment;
+          // The opening `/*` takes the first two code units of the comment.
+          carry_star = (cm.star >> 63) != 0 && crossing <= 61;
+          carry_skip = crossing == 63 ? 1 : 0;
+        }
+      } else if (in_string >> 63) {
+        if (quote != 0) carry_pos = i + 63 - std::countl_zero(quote);
+        carry = Carry::kString;
+      } else {
+        carry = Carry::kNone;
+      }
+    }
+    state->until = length;
+    if (carry == Carry::kLineComment) {
+      // Finish the comment, so that the slower loop can start before it.
+      const size_t end = FindFirstOf<'\n', '\r', '\r'>(data, i, length);
+      BlankLine(data, i, end);
+      i = end;
+      carry = Carry::kNone;
+    }
+    if (pending != kNoComma) return pending;
+    if (carry != Carry::kNone) return carry_pos;
+    return i;
+  }
+}
+
 // Rather than track the state at every character, this jumps from one `"`,
 // `/` or `,` outside of strings to the next. Whether a comma follows a value
 // is decided by looking back at the last character before it that is not
 // whitespace. Whether it is trailing is decided once the next character that
 // is neither whitespace nor in a comment has been reached.
+// With kModify, replaces what needs replacing and returns whether there was
+// anything. Otherwise, returns the offset JsonStripStart() describes.
 template <bool kModify, typename Char>
-bool ProcessJsonComments(Char* data, size_t length) {
+std::conditional_t<kModify, bool, size_t> ProcessJsonComments(Char* data,
+                                                              size_t length,
+                                                              size_t start) {
   bool changed = false;
   // `region` is where the text after the last string, comment or comma
   // starts, and `prev` is the last significant character before it, so that
@@ -450,11 +754,16 @@ bool ProcessJsonComments(Char* data, size_t length) {
   // A comma after a value that is trailing if the next significant character
   // closes an array or object.
   size_t pending = kNoComma;
-  size_t i = 0;
+  // No comment precedes `start`, so looking back from it is safe.
+  size_t i = start;
   BlockSkipState skip;
   for (;;) {
     if (i >= skip.until && pending == kNoComma) {
-      i = SkipPlainBlocks(data, i, length, &skip);
+      if constexpr (kModify) {
+        i = StripBlocks(data, i, length, &skip, &changed);
+      } else {
+        i = SkipPlainBlocks(data, i, length, &skip);
+      }
     }
     i = FindFirstOf<'"', '/', ','>(data, i, length);
     const bool comment = i + 1 < length && data[i] == '/' &&
@@ -465,7 +774,7 @@ bool ProcessJsonComments(Char* data, size_t length) {
       if (next != kNone) {
         if (next == ']' || next == '}') {
           if constexpr (!kModify) {
-            return true;
+            return pending;
           } else {
             data[pending] = ' ';
             changed = true;
@@ -490,22 +799,15 @@ bool ProcessJsonComments(Char* data, size_t length) {
       size_t end;
       if (data[i + 1] == '/') {
         end = LineCommentEnd(data, i, length);
-        if constexpr (kModify) {
-          // A line comment holds no line breaks.
-          for (size_t j = i; j < end; j++) data[j] = ' ';
-        }
+        if constexpr (kModify) BlankLine(data, i, end);
       } else {
         end = BlockCommentEnd(data, i, length);
         // Leave an unterminated comment and the rest for the parser.
         if (end == kUnterminated) break;
-        if constexpr (kModify) {
-          for (size_t j = i; j < end; j++) {
-            const Char ch = data[j];
-            data[j] = (ch == '\n' || ch == '\r') ? ch : Char{' '};
-          }
-        }
+        if constexpr (kModify) BlankComment(data, i, end);
       }
-      if constexpr (!kModify) return true;
+      // A pending comma before the comment may be replaced as well.
+      if constexpr (!kModify) return pending != kNoComma ? pending : i;
       changed = true;
       prev = LastSignificant(data, region, i, prev);
       region = i = end;
@@ -520,28 +822,32 @@ bool ProcessJsonComments(Char* data, size_t length) {
     prev = ',';
     region = ++i;
   }
-  return changed;
+  if constexpr (kModify) {
+    return changed;
+  } else {
+    return length;
+  }
 }
 
 }  // namespace
 
 template <typename Char>
-bool StripJsonComments(Char* data, size_t length) {
-  return ProcessJsonComments<true>(data, length);
+bool StripJsonComments(Char* data, size_t length, size_t start) {
+  return ProcessJsonComments<true>(data, length, start);
 }
 
 template <typename Char>
-bool JsonNeedsStripping(const Char* data, size_t length) {
-  return ProcessJsonComments<false>(data, length);
+size_t JsonStripStart(const Char* data, size_t length) {
+  return ProcessJsonComments<false>(data, length, 0);
 }
 
-template bool StripJsonComments(char*, size_t);
-template bool StripJsonComments(uint8_t*, size_t);
-template bool StripJsonComments(uint16_t*, size_t);
-template bool StripJsonComments(char16_t*, size_t);
-template bool JsonNeedsStripping(const char*, size_t);
-template bool JsonNeedsStripping(const uint8_t*, size_t);
-template bool JsonNeedsStripping(const uint16_t*, size_t);
-template bool JsonNeedsStripping(const char16_t*, size_t);
+template bool StripJsonComments(char*, size_t, size_t);
+template bool StripJsonComments(uint8_t*, size_t, size_t);
+template bool StripJsonComments(uint16_t*, size_t, size_t);
+template bool StripJsonComments(char16_t*, size_t, size_t);
+template size_t JsonStripStart(const char*, size_t);
+template size_t JsonStripStart(const uint8_t*, size_t);
+template size_t JsonStripStart(const uint16_t*, size_t);
+template size_t JsonStripStart(const char16_t*, size_t);
 
 }  // namespace node

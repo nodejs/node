@@ -180,6 +180,29 @@ void ReferenceStripJsonComments(Char* data, size_t length) {
   }
 }
 
+// Checks JsonStripStart() for `input`, which strips to `expected`.
+template <typename Text>
+testing::AssertionResult StripStartWorks(const Text& input,
+                                         const Text& expected) {
+  const size_t start = node::JsonStripStart(input.data(), input.size());
+  if ((start != input.size()) != (input != expected)) {
+    return testing::AssertionFailure() << "start " << start;
+  }
+  if (input == expected) return testing::AssertionSuccess();
+  size_t first = 0;
+  while (input[first] == expected[first]) first++;
+  if (start > first) {
+    return testing::AssertionFailure()
+           << "start " << start << " after the first change at " << first;
+  }
+  Text stripped = input;
+  node::StripJsonComments(stripped.data(), stripped.size(), start);
+  if (stripped != expected) {
+    return testing::AssertionFailure() << "stripping from " << start;
+  }
+  return testing::AssertionSuccess();
+}
+
 template <typename Char>
 void CheckAgainstReference(const std::vector<Char>& alphabet,
                            uint32_t seed,
@@ -195,8 +218,7 @@ void CheckAgainstReference(const std::vector<Char>& alphabet,
     const bool changed = node::StripJsonComments(actual.data(), actual.size());
     ASSERT_EQ(expected, actual) << "iteration " << iteration;
     ASSERT_EQ(changed, expected != input) << "iteration " << iteration;
-    ASSERT_EQ(node::JsonNeedsStripping(input.data(), input.size()), changed)
-        << "iteration " << iteration;
+    ASSERT_TRUE(StripStartWorks(input, expected)) << "iteration " << iteration;
   }
 }
 
@@ -224,6 +246,15 @@ TEST(JSONUtilsTest, StripJsonCommentsMatchesReference) {
   std::vector<uint16_t> sparse16(sparse.begin(), sparse.end());
   sparse16.insert(sparse16.end(), 50, 0x012F);
   CheckAgainstReference(sparse16, 5, 400);
+
+  // Comments, some of them long, among mostly letters and spaces.
+  std::string comments = "//////****\n\n\r\"\",,]]}}  \\";
+  comments += std::string(150, 'a') + std::string(60, ' ');
+  CheckAgainstReference(
+      std::vector<char>(comments.begin(), comments.end()), 6, 600);
+  std::vector<uint16_t> comments16(comments.begin(), comments.end());
+  comments16.insert(comments16.end(), 20, 0x2A2F);
+  CheckAgainstReference(comments16, 7, 600);
 }
 
 TEST(JSONUtilsTest, StripJsonCommentsLongRuns) {
@@ -233,8 +264,9 @@ TEST(JSONUtilsTest, StripJsonCommentsLongRuns) {
                      "\n /* " + filler + "\n" + filler + " */ 2,],}";
   std::string expected = text;
   ReferenceStripJsonComments(expected.data(), expected.size());
-  EXPECT_FALSE(node::JsonNeedsStripping(expected.data(), expected.size()));
-  EXPECT_TRUE(node::JsonNeedsStripping(text.data(), text.size()));
+  EXPECT_EQ(node::JsonStripStart(expected.data(), expected.size()),
+            expected.size());
+  EXPECT_TRUE(StripStartWorks(text, expected));
   EXPECT_TRUE(node::StripJsonComments(&text));
   EXPECT_EQ(expected, text);
 }
@@ -253,6 +285,33 @@ TEST(JSONUtilsTest, StripJsonCommentsAtBlockBoundaries) {
       "\"" + a150 + " // not a comment \",\n ]",
       // An unterminated string.
       "\"" + a150,
+      // Comments that continue into one or more following blocks.
+      "1, // " + a150 + "\n]",
+      "1, /* " + a70 + "\n" + a70 + " */ ]",
+      "1 /* " + a150 + " */, 2,]",
+      "[1, // \" , ] /* \"" + a70 + "\n, \"a\\\"b\", ]",
+      "1, /* \" // " + a70 + " \" */ \"x\" /**/ , // " + a70 + "\r ]",
+      // Comments that end on a block boundary, wherever it falls.
+      "1, /* " + a70 + " **/ ]",
+      "1, /*/ " + a70 + " */ ]",
+      "[ /* c */ , ] /* " + a70 + " */",
+      // Comments with no comma before them in their block, so that the
+      // blocks carry them rather than leave them to the slower loop.
+      "1 // " + a150 + "\n, 2,]",
+      "1 /* " + a150 + " */, 2,]",
+      "1 /* " + a150 + "*/, 2,]",
+      "1 /* " + a150 + "*/, 2, /* x */ 3,]",
+      "1 /*/ " + a70 + " */, 2,]",
+      "1 /* " + a70 + " **/, 2,]",
+      "1 /* , ] \" " + a150 + " , ] */, 2,]",
+      "1 // , ] \" " + a150 + "\r\n, 2,]",
+      "1 /* \\ " + a150 + " \\ */, \"\\\"\", ]",
+      // Unterminated comments.
+      "1, // " + a150,
+      "1, /* " + a150 + " *",
+      "1, ] /* " + a150,
+      "1 /* " + a150 + " *",
+      "1 // " + a150,
   };
   std::vector<std::string> all;
   const char* snippets[] = {
@@ -285,8 +344,7 @@ TEST(JSONUtilsTest, StripJsonCommentsAtBlockBoundaries) {
       const bool changed = node::StripJsonComments(&actual);
       ASSERT_EQ(expected, actual) << snippet << " pad " << pad;
       ASSERT_EQ(changed, expected != text) << snippet << " pad " << pad;
-      ASSERT_EQ(node::JsonNeedsStripping(text.data(), text.size()), changed)
-          << snippet << " pad " << pad;
+      ASSERT_TRUE(StripStartWorks(text, expected)) << snippet << " pad " << pad;
       std::vector<uint16_t> wide(text.begin(), text.end());
       std::vector<uint16_t> wide_expected(expected.begin(), expected.end());
       node::StripJsonComments(wide.data(), wide.size());
