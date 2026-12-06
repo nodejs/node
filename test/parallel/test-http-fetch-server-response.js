@@ -233,3 +233,54 @@ test('headers behave like Headers without guards', () => {
   const fromHeaders = new ServerResponse(null, { headers: new Headers({ q: 'r' }) });
   assert.strictEqual(fromHeaders.headers.get('q'), 'r');
 });
+
+test('header list operations are case-insensitive and combine values', () => {
+  const { headers } = new ServerResponse(null, {
+    headers: [['X-A', '1'], ['x-b', '2'], ['x-a', '3'], ['X-a', '4'], ['x-c', '5']],
+  });
+  assert.strictEqual(headers.get('x-a'), '1, 3, 4');
+  assert.strictEqual(headers.get('X-B'), '2');
+  assert.strictEqual(headers.get('x-missing'), null);
+  assert.strictEqual(headers.has('X-C'), true);
+
+  // set() replaces the first field and removes the others, keeping its name.
+  headers.set('x-A', 'new');
+  assert.deepStrictEqual([...headers], [['x-a', 'new'], ['x-b', '2'], ['x-c', '5']]);
+  headers.append('x-b', '6');
+  headers.append('X-B', '7');
+  headers.delete('x-B');
+  assert.strictEqual(headers.has('x-b'), false);
+  assert.deepStrictEqual([...headers], [['x-a', 'new'], ['x-c', '5']]);
+
+  // Non-string values are converted, and code points above U+00FF rejected.
+  headers.set('x-n', 42);
+  assert.strictEqual(headers.get('x-n'), '42');
+  assert.throws(() => headers.set('x-u', 'aĀ'), { code: 'ERR_INVALID_ARG_VALUE' });
+  assert.throws(() => headers.set('x-u', `${'a'.repeat(4096)}\u{1F600}`),
+                { code: 'ERR_INVALID_ARG_VALUE' });
+  assert.strictEqual(headers.has('x-u'), false);
+});
+
+test('iteration observes changes made during iteration', () => {
+  const { headers } = new ServerResponse(null, { headers: { b: '2', d: '4' } });
+  assert.deepStrictEqual([...headers.keys()], ['b', 'd']);
+
+  const iterator = headers.keys();
+  assert.strictEqual(iterator.next().value, 'b');
+  headers.append('a', '1');
+  // The sorted pairs are now a, b, d, so index 1 is b again.
+  assert.strictEqual(iterator.next().value, 'b');
+  headers.set('c', '3');
+  assert.strictEqual(iterator.next().value, 'c');
+  headers.delete('d');
+  assert.deepStrictEqual(iterator.next(), { value: undefined, done: true });
+
+  const seen = [];
+  headers.forEach((value, name) => {
+    seen.push(name);
+    if (name === 'a') headers.append('z', '26');
+    if (name === 'b') headers.delete('c');
+  });
+  assert.deepStrictEqual(seen, ['a', 'b', 'z']);
+  assert.deepStrictEqual([...headers.keys()], ['a', 'b', 'z']);
+});
