@@ -256,25 +256,35 @@ static void ParseEnv(const FunctionCallbackInfo<Value>& args) {
 // nothing to replace, which saves copying plain JSON.
 static MaybeLocal<String> StripJsonCommentsFromString(Isolate* isolate,
                                                       Local<String> source) {
-  size_t start;
-  {
-    // ValueView prevents garbage collection, so it must not outlive the scan.
-    String::ValueView view(isolate, source);
-    start = view.is_one_byte() ? JsonStripStart(view.data8(), view.length())
-                               : JsonStripStart(view.data16(), view.length());
-    if (start == static_cast<size_t>(view.length())) return source;
-  }
+  // A ValueView points into the string, which garbage collection can move, so
+  // nothing may allocate while one is alive: allocating can run a collection
+  // when memory is low. The buffer is allocated between two views.
   const int length = source->Length();
-  if (source->IsOneByte()) {
+  size_t start;
+  bool is_one_byte;
+  {
+    String::ValueView view(isolate, source);
+    is_one_byte = view.is_one_byte();
+    start = is_one_byte ? JsonStripStart(view.data8(), length)
+                        : JsonStripStart(view.data16(), length);
+  }
+  if (start == static_cast<size_t>(length)) return source;
+  if (is_one_byte) {
     MaybeStackBuffer<uint8_t> buffer(length);
-    source->WriteOneByteV2(isolate, 0, length, buffer.out());
-    node::StripJsonComments(buffer.out(), length, start);
+    {
+      String::ValueView view(isolate, source);
+      CHECK(view.is_one_byte());
+      node::StripJsonComments(view.data8(), buffer.out(), length, start);
+    }
     return String::NewFromOneByte(
         isolate, buffer.out(), NewStringType::kNormal, length);
   }
   MaybeStackBuffer<uint16_t> buffer(length);
-  source->WriteV2(isolate, 0, length, buffer.out());
-  node::StripJsonComments(buffer.out(), length, start);
+  {
+    String::ValueView view(isolate, source);
+    CHECK(!view.is_one_byte());
+    node::StripJsonComments(view.data16(), buffer.out(), length, start);
+  }
   return String::NewFromTwoByte(
       isolate, buffer.out(), NewStringType::kNormal, length);
 }

@@ -200,6 +200,24 @@ testing::AssertionResult StripStartWorks(const Text& input,
   if (stripped != expected) {
     return testing::AssertionFailure() << "stripping from " << start;
   }
+  Text copy(input.size(), '?');
+  node::StripJsonComments(input.data(), copy.data(), input.size(), start);
+  if (copy != expected) {
+    return testing::AssertionFailure() << "copying from " << start;
+  }
+  return testing::AssertionSuccess();
+}
+
+// Checks that stripping `input` into a separate buffer gives `expected`.
+template <typename Text>
+testing::AssertionResult CopyWorks(const Text& input, const Text& expected) {
+  Text copy(input.size(), '?');
+  const bool changed =
+      node::StripJsonComments(input.data(), copy.data(), input.size());
+  if (copy != expected) return testing::AssertionFailure() << "copy differs";
+  if (changed != (input != expected)) {
+    return testing::AssertionFailure() << "changed " << changed;
+  }
   return testing::AssertionSuccess();
 }
 
@@ -219,6 +237,7 @@ void CheckAgainstReference(const std::vector<Char>& alphabet,
     ASSERT_EQ(expected, actual) << "iteration " << iteration;
     ASSERT_EQ(changed, expected != input) << "iteration " << iteration;
     ASSERT_TRUE(StripStartWorks(input, expected)) << "iteration " << iteration;
+    ASSERT_TRUE(CopyWorks(input, expected)) << "iteration " << iteration;
   }
 }
 
@@ -288,6 +307,13 @@ static void CheckAtBlockBoundaries() {
       // Comments that continue into one or more following blocks.
       "1, // " + a150 + "\n]",
       "1, /* " + a70 + "\n" + a70 + " */ ]",
+      // Comments from an earlier block, with a quote, that end before an
+      // escape.
+      "1 // " + a70 + " \" ,\n\"\\\\\", ]",
+      "1 /* " + a70 + " \" */ \"\\\\\" /* c */, ]",
+      // A comma that does not follow a value, after a comment in an earlier
+      // block, before an escape.
+      "/* c */" + std::string(60, ' ') + ", ] \"\\\\\"",
       "1 /* " + a150 + " */, 2,]",
       "[1, // \" , ] /* \"" + a70 + "\n, \"a\\\"b\", ]",
       "1, /* \" // " + a70 + " \" */ \"x\" /**/ , // " + a70 + "\r ]",
@@ -345,8 +371,10 @@ static void CheckAtBlockBoundaries() {
       ASSERT_EQ(expected, actual) << snippet << " pad " << pad;
       ASSERT_EQ(changed, expected != text) << snippet << " pad " << pad;
       ASSERT_TRUE(StripStartWorks(text, expected)) << snippet << " pad " << pad;
+      ASSERT_TRUE(CopyWorks(text, expected)) << snippet << " pad " << pad;
       std::vector<uint16_t> wide(text.begin(), text.end());
       std::vector<uint16_t> wide_expected(expected.begin(), expected.end());
+      ASSERT_TRUE(CopyWorks(wide, wide_expected)) << snippet << " pad " << pad;
       node::StripJsonComments(wide.data(), wide.size());
       ASSERT_EQ(wide_expected, wide) << snippet << " pad " << pad;
     }

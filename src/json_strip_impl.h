@@ -497,6 +497,25 @@ inline bool FollowsValue(int prev) {
          prev != ':';
 }
 
+// Where the stripped text goes. Code units are copied from `src` to `dst` only
+// as far as they need to be before something is written, so that a separate
+// copy of the whole text is not needed. With `src == dst`, nothing is copied.
+template <typename Char>
+struct StripOutput {
+  const Char* src;
+  Char* dst;
+  size_t written = 0;
+
+  // Makes dst[0, upto) hold the text up to `upto`.
+  void Flush(size_t upto) {
+    if (upto <= written) return;
+    if (dst != src) {
+      memcpy(dst + written, src + written, (upto - written) * sizeof(Char));
+    }
+    written = upto;
+  }
+};
+
 // What continues from one block into the next in StripBlocks(), besides a
 // pending comma.
 enum class Carry { kNone, kString, kLineComment, kBlockComment };
@@ -506,16 +525,22 @@ enum class Carry { kNone, kString, kLineComment, kBlockComment };
 // block one after the other: each one changes which code units are in strings
 // after it. It still stops for escapes outside of comments, which are rare,
 // leaving them to the character-at-a-time loop.
+// Reads `out->src` and writes `out->dst`, which it flushes a block at a time.
 template <typename Char>
-size_t StripBlocks(
-    Char* data, size_t i, size_t length, BlockSkipState* state, bool* changed) {
+size_t StripBlocks(StripOutput<Char>* out,
+                   size_t i,
+                   size_t length,
+                   BlockSkipState* state,
+                   bool* changed) {
   if constexpr (!kHasBlockMasks) {
     state->until = length;
     return i;
   } else {
     const size_t start = i;
+    const Char* src = out->src;
+    Char* dst = out->dst;
     using Unit = std::conditional_t<sizeof(Char) == 1, uint8_t, uint16_t>;
-    const Unit* units = reinterpret_cast<const Unit*>(data);
+    const Unit* units = reinterpret_cast<const Unit*>(src);
     Carry carry = Carry::kNone;
     // The opening quote or comment start that `carry` is about.
     size_t carry_pos = 0;
@@ -529,6 +554,9 @@ size_t StripBlocks(
     size_t pending = kNoComma;
     for (; i + 64 <= length; i += 64) {
       const BlockMasks m = ClassifyBlock(units + i);
+      // Copy the block while it is in cache. Everything below writes only to
+      // flushed blocks, and looks back only at them.
+      out->Flush(i + 64);
       CommentMasks cm;
       bool have_cm = false;
       // The code units at the start of this block that are in a comment from
@@ -538,11 +566,11 @@ size_t StripBlocks(
         cm = ClassifyCommentChars(units + i);
         have_cm = true;
         if (cm.newline == 0) {
-          BlankLine(data, i, i + 64);
+          BlankLine(dst, i, i + 64);
           continue;
         }
         const int end = std::countr_zero(cm.newline);
-        BlankLine(data, i, i + end);
+        BlankLine(dst, i, i + end);
         lead = BitsBelow(end);
         carry = Carry::kNone;
       } else if (carry == Carry::kBlockComment) {
@@ -560,7 +588,7 @@ size_t StripBlocks(
           continue;
         }
         // Only now is it known that the comment ends.
-        BlankComment(data, carry_pos, i + end);
+        BlankComment(dst, carry_pos, i + end);
         *changed = true;
         lead = BitsBelow(end);
         carry = Carry::kNone;
@@ -570,7 +598,9 @@ size_t StripBlocks(
       if (m.backslash & ~lead) {
         state->Stop(i, i != start);
         if (pending != kNoComma) return pending;
-        return open_string ? carry_pos : i;
+        // Resume after the end of a comment from the previous block, which
+        // the source still has.
+        return open_string ? carry_pos : i + std::popcount(lead);
       }
 
       // Find the comments one after the other. A quote in a comment does not
@@ -594,10 +624,10 @@ size_t StripBlocks(
           if (starts != 0) {
             line = (m.slash >> (std::countr_zero(starts) + 1)) & 1;
           } else if ((slashes >> 63) && i + 64 < length &&
-                     (data[i + 64] == '/' || data[i + 64] == '*')) {
+                     (src[i + 64] == '/' || src[i + 64] == '*')) {
             // A comment that starts with the last code unit of this block.
             starts = uint64_t{1} << 63;
-            line = data[i + 64] == '/';
+            line = src[i + 64] == '/';
           } else {
             // Any other `/` is not valid JSON, so leave it for the parser.
             break;
@@ -640,7 +670,7 @@ size_t StripBlocks(
             comments & ~lead &
             (crossing >= 0 ? BitsBelow(crossing) : ~uint64_t{0});
         if (ended != 0) {
-          BlankMaskedComments(data, i, ended, cm.newline);
+          BlankMaskedComments(dst, i, ended, cm.newline);
           *changed = true;
         }
       }
@@ -650,8 +680,8 @@ size_t StripBlocks(
       if (pending != kNoComma) {
         const uint64_t first = ~space & (space + 1);
         if ((first & m.close) &&
-            FollowsValue(LastSignificant(data, 0, pending, kNone))) {
-          data[pending] = ' ';
+            FollowsValue(LastSignificant(dst, 0, pending, kNone))) {
+          dst[pending] = ' ';
           *changed = true;
         }
         if (first != 0) pending = kNoComma;
@@ -664,8 +694,8 @@ size_t StripBlocks(
           const uint64_t bit = closers & (~closers + 1);
           const uint64_t before = commas & (bit - 1);
           const size_t comma = i + 63 - std::countl_zero(before);
-          if (FollowsValue(LastSignificant(data, 0, comma, kNone))) {
-            data[comma] = ' ';
+          if (FollowsValue(LastSignificant(dst, 0, comma, kNone))) {
+            dst[comma] = ' ';
             *changed = true;
           }
           closers ^= bit;
@@ -682,7 +712,7 @@ size_t StripBlocks(
       if (crossing >= 0) {
         carry_pos = i + crossing;
         if (crossing_line) {
-          BlankLine(data, carry_pos, i + 64);
+          BlankLine(dst, carry_pos, i + 64);
           *changed = true;
           carry = Carry::kLineComment;
         } else {
@@ -701,8 +731,9 @@ size_t StripBlocks(
     state->until = length;
     if (carry == Carry::kLineComment) {
       // Finish the comment, so that the slower loop can start before it.
-      const size_t end = FindFirstOf<'\n', '\r', '\r'>(data, i, length);
-      BlankLine(data, i, end);
+      const size_t end = FindFirstOf<'\n', '\r', '\r'>(src, i, length);
+      out->Flush(end);
+      BlankLine(dst, i, end);
       i = end;
       carry = Carry::kNone;
     }
@@ -717,13 +748,16 @@ size_t StripBlocks(
 // is decided by looking back at the last character before it that is not
 // whitespace. Whether it is trailing is decided once the next character that
 // is neither whitespace nor in a comment has been reached.
-// With kModify, replaces what needs replacing and returns whether there was
-// anything. Otherwise, returns the offset JsonStripStart() describes.
+// With kModify, writes the text with what needs replacing replaced to `dst`,
+// which may be `data`, and returns whether there was anything. Otherwise,
+// returns the offset JsonStripStart() describes, and `dst` is unused.
 template <bool kModify, typename Char>
-std::conditional_t<kModify, bool, size_t> ProcessJsonComments(Char* data,
+std::conditional_t<kModify, bool, size_t> ProcessJsonComments(const Char* data,
+                                                              Char* dst,
                                                               size_t length,
                                                               size_t start) {
   bool changed = false;
+  [[maybe_unused]] StripOutput<Char> out{data, dst};
   // `region` is where the text after the last string, comment or comma
   // starts, and `prev` is the last significant character before it, so that
   // looking back or ahead never crosses a string or a comment.
@@ -738,7 +772,14 @@ std::conditional_t<kModify, bool, size_t> ProcessJsonComments(Char* data,
   for (;;) {
     if (i >= skip.until && pending == kNoComma) {
       if constexpr (kModify) {
-        i = StripBlocks(data, i, length, &skip, &changed);
+        const size_t from = i;
+        i = StripBlocks(&out, i, length, &skip, &changed);
+        if (i != from) {
+          // `data` still has the comments StripBlocks() passed, so look back
+          // at what it wrote instead.
+          prev = LastSignificant(dst, 0, i, kNone);
+          region = i;
+        }
       } else {
         i = SkipPlainBlocks(data, i, length, &skip);
       }
@@ -754,7 +795,8 @@ std::conditional_t<kModify, bool, size_t> ProcessJsonComments(Char* data,
           if constexpr (!kModify) {
             return pending;
           } else {
-            data[pending] = ' ';
+            out.Flush(pending + 1);
+            dst[pending] = ' ';
             changed = true;
           }
         }
@@ -777,12 +819,18 @@ std::conditional_t<kModify, bool, size_t> ProcessJsonComments(Char* data,
       size_t end;
       if (data[i + 1] == '/') {
         end = LineCommentEnd(data, i, length);
-        if constexpr (kModify) BlankLine(data, i, end);
+        if constexpr (kModify) {
+          out.Flush(end);
+          BlankLine(dst, i, end);
+        }
       } else {
         end = BlockCommentEnd(data, i, length);
         // Leave an unterminated comment and the rest for the parser.
         if (end == kUnterminated) break;
-        if constexpr (kModify) BlankComment(data, i, end);
+        if constexpr (kModify) {
+          out.Flush(end);
+          BlankComment(dst, i, end);
+        }
       }
       // A pending comma before the comment may be replaced as well.
       if constexpr (!kModify) return pending != kNoComma ? pending : i;
@@ -801,6 +849,7 @@ std::conditional_t<kModify, bool, size_t> ProcessJsonComments(Char* data,
     region = ++i;
   }
   if constexpr (kModify) {
+    out.Flush(length);
     return changed;
   } else {
     return length;
