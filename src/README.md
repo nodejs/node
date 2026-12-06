@@ -1231,8 +1231,12 @@ get the C++ object from it:
 
 ```cpp
 v8::Local<v8::Object> object = ...;  // Obtain the JavaScript from somewhere.
-MyWrap* wrap = CppgcMixin::Unwrap<MyWrap>(object);
+MyWrap* wrap = CppgcMixin::Unwrap<MyWrap>(isolate, object);
 ```
+
+Unlike `BaseObject::Unwrap()`, `CppgcMixin::Unwrap()` takes the
+`v8::Isolate*` because the pointer is validated against the cppgc wrapper type
+tag via `v8::Object::Unwrap()`.
 
 Similar to `ASSIGN_OR_RETURN_UNWRAP`, there is a `ASSIGN_OR_RETURN_UNWRAP_CPPGC`
 that can be used in binding methods to return early if the JavaScript object does
@@ -1241,7 +1245,7 @@ provides `env()` and `object()` methods to quickly access the associated
 `node::Environment` and its JavaScript wrapper object.
 
 ```cpp
-ASSIGN_OR_RETURN_UNWRAP_CPPGC(&wrap, object);
+ASSIGN_OR_RETURN_UNWRAP_CPPGC(&wrap, isolate, object);
 CHECK_EQ(wrap->object(), object);
 ```
 

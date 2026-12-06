@@ -76,7 +76,7 @@ class CppgcMixin : public cppgc::GarbageCollectedMixin, public MemoryRetainer {
   }
 
   template <typename T>
-  static inline T* Unwrap(v8::Local<v8::Object> obj);
+  static inline T* Unwrap(v8::Isolate* isolate, v8::Local<v8::Object> obj);
 
   // Subclasses are expected to invoke CppgcMixin::Trace() in their own Trace()
   // methods.
@@ -136,12 +136,14 @@ class CppgcMixin : public cppgc::GarbageCollectedMixin, public MemoryRetainer {
 
 /**
  * Similar to ASSIGN_OR_RETURN_UNWRAP() but works on cppgc-managed types
- * inheriting CppgcMixin.
+ * inheriting CppgcMixin. Unlike ASSIGN_OR_RETURN_UNWRAP(), it takes the
+ * relevant v8::Isolate* (which is also passed to CppgcMixin::Unwrap()) to
+ * validate the pointer against the cppgc wrapper type tag.
  */
-#define ASSIGN_OR_RETURN_UNWRAP_CPPGC(ptr, obj, ...)                           \
+#define ASSIGN_OR_RETURN_UNWRAP_CPPGC(ptr, isolate, obj, ...)                  \
   do {                                                                         \
     *ptr = CppgcMixin::Unwrap<                                                 \
-        typename std::remove_reference<decltype(**ptr)>::type>(obj);           \
+        typename std::remove_reference<decltype(**ptr)>::type>(isolate, obj);  \
     if (*ptr == nullptr) return __VA_ARGS__;                                   \
   } while (0)
 }  // namespace node

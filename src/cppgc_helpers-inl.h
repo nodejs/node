@@ -16,12 +16,14 @@ void CppgcMixin::Wrap(T* ptr, Realm* realm, v8::Local<v8::Object> obj) {
   // Note that ptr must be of concrete type T in Wrap.
   auto* wrappable = static_cast<v8::Object::Wrappable*>(ptr);
   v8::Object::Wrap<T::kCppHeapPointerTag>(isolate, obj, wrappable);
-  // Keep the layout consistent with BaseObjects.
+  // Keep the layout consistent with BaseObjects: the kEmbedderType internal
+  // field stores the cppgc embedder id. The kSlot internal field is no longer
+  // set since v8::Object::Unwrap() reads the pointer from the cpp heap wrapper
+  // field, validated against the pointer tag.
   obj->SetAlignedPointerInInternalField(
       kEmbedderType,
       realm->isolate_data()->embedder_id_for_cppgc(),
       EmbedderDataTag::kEmbedderType);
-  obj->SetAlignedPointerInInternalField(kSlot, ptr, EmbedderDataTag::kDefault);
   ptr->list_node_ = realm->TrackCppgcWrapper(ptr);
 }
 
@@ -31,14 +33,11 @@ void CppgcMixin::Wrap(T* ptr, Environment* env, v8::Local<v8::Object> obj) {
 }
 
 template <typename T>
-T* CppgcMixin::Unwrap(v8::Local<v8::Object> obj) {
-  // The isolate is not passed in to keep the signature consistent with
-  // BaseObject::Unwrap() and the ASSIGN_OR_RETURN_UNWRAP_CPPGC macro.
+T* CppgcMixin::Unwrap(v8::Isolate* isolate, v8::Local<v8::Object> obj) {
   if (obj->InternalFieldCount() != T::kInternalFieldCount) {
     return nullptr;
   }
-  return v8::Object::Unwrap<T::kCppHeapPointerTag, T>(v8::Isolate::GetCurrent(),
-                                                      obj);
+  return v8::Object::Unwrap<T::kCppHeapPointerTag, T>(isolate, obj);
 }
 
 v8::Local<v8::Object> CppgcMixin::object() const {
