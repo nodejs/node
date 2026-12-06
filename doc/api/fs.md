@@ -8003,6 +8003,10 @@ changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/67716
     description: Added `Stats.isStats` static method.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67491
+    description: Calling the constructor directly now throws an
+                 `ERR_ILLEGAL_CONSTRUCTOR` error.
   - version: v26.2.0
     pr-url: https://github.com/nodejs/node/pull/60789
     description: Added `Temporal.Instant` support.
