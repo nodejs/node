@@ -35,6 +35,15 @@ std::string Reindent(const std::string& str, int indentation);
 template <typename Char>
 bool StripJsonComments(Char* data, size_t length, size_t start = 0);
 
+// Like StripJsonComments(), but writes the result to `dst`, which holds
+// `length` code units and is either `src` or does not overlap it. This saves
+// copying the text before stripping it.
+template <typename Char>
+bool StripJsonComments(const Char* src,
+                       Char* dst,
+                       size_t length,
+                       size_t start = 0);
+
 // Returns an offset at or before the first character that StripJsonComments()
 // would replace, from which it can start, or `length` if it would replace
 // nothing.

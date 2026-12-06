@@ -139,27 +139,42 @@ bool SetJsonStripAvx2Allowed(bool allowed) {
 }
 
 template <typename Char>
-bool StripJsonComments(Char* data, size_t length, size_t start) {
+bool StripJsonComments(const Char* src,
+                       Char* dst,
+                       size_t length,
+                       size_t start) {
 #if NODE_JSON_UTILS_AVX2
   if (UseAvx2()) {
-    return avx2::ProcessJsonComments<true>(data, length, start);
+    return avx2::ProcessJsonComments<true>(src, dst, length, start);
   }
 #endif
-  return baseline::ProcessJsonComments<true>(data, length, start);
+  return baseline::ProcessJsonComments<true>(src, dst, length, start);
+}
+
+template <typename Char>
+bool StripJsonComments(Char* data, size_t length, size_t start) {
+  return StripJsonComments<Char>(data, data, length, start);
 }
 
 template <typename Char>
 size_t JsonStripStart(const Char* data, size_t length) {
 #if NODE_JSON_UTILS_AVX2
-  if (UseAvx2()) return avx2::ProcessJsonComments<false>(data, length, 0);
+  if (UseAvx2())
+    return avx2::ProcessJsonComments<false>(
+        data, static_cast<Char*>(nullptr), length, 0);
 #endif
-  return baseline::ProcessJsonComments<false>(data, length, 0);
+  return baseline::ProcessJsonComments<false>(
+      data, static_cast<Char*>(nullptr), length, 0);
 }
 
 template bool StripJsonComments(char*, size_t, size_t);
 template bool StripJsonComments(uint8_t*, size_t, size_t);
 template bool StripJsonComments(uint16_t*, size_t, size_t);
 template bool StripJsonComments(char16_t*, size_t, size_t);
+template bool StripJsonComments(const char*, char*, size_t, size_t);
+template bool StripJsonComments(const uint8_t*, uint8_t*, size_t, size_t);
+template bool StripJsonComments(const uint16_t*, uint16_t*, size_t, size_t);
+template bool StripJsonComments(const char16_t*, char16_t*, size_t, size_t);
 template size_t JsonStripStart(const char*, size_t);
 template size_t JsonStripStart(const uint8_t*, size_t);
 template size_t JsonStripStart(const uint16_t*, size_t);
