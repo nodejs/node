@@ -3623,6 +3623,81 @@ console.log(buf.subarray(-5, -2).toString());
 // (Equivalent to buf.subarray(1, 4).)
 ```
 
+### `buf.<encoding>Slice([start[, end]])`
+
+* `start` {integer} The byte offset to start converting at. **Default:** `0`.
+* `end` {integer} The byte offset to stop converting at (not inclusive).
+  **Default:** [`buf.length`][].
+* Returns: {string}
+
+Converts a range of bytes in `buf` to a string using a fixed encoding. The
+following methods are available:
+
+| Method                 | Encoding      |
+| ---------------------- | ------------- |
+| `buf.asciiSlice()`     | `'ascii'`     |
+| `buf.base64Slice()`    | `'base64'`    |
+| `buf.base64urlSlice()` | `'base64url'` |
+| `buf.hexSlice()`       | `'hex'`       |
+| `buf.latin1Slice()`    | `'latin1'`    |
+| `buf.ucs2Slice()`      | `'utf16le'`   |
+| `buf.utf8Slice()`      | `'utf8'`      |
+
+See [Buffers and character encodings][character encodings] for details about
+each encoding. The `base64Slice()`, `base64urlSlice()`, and `hexSlice()` methods
+encode bytes as text; the other methods decode bytes as text.
+
+For valid byte ranges, these methods return the same string as
+[`buf.toString(encoding, start, end)`][`buf.toString()`], without looking up the
+encoding or clamping the indexes. [`buf.toString()`][] remains the recommended
+general-purpose API. These methods can be used when the encoding is known in
+advance.
+
+Fractional indexes are truncated toward zero. For a non-empty buffer, negative
+indexes throw [`ERR_OUT_OF_RANGE`][]. If both indexes are non-negative and `end`
+is less than or equal to `start`, an empty string is returned, even if the indexes
+exceed [`buf.length`][]. Otherwise, `end` greater than [`buf.length`][] throws
+[`ERR_OUT_OF_RANGE`][]. An empty buffer returns an empty string without checking
+the indexes.
+
+Unlike [`buf.slice()`][], these methods return strings rather than `Buffer` views.
+The indexes refer to bytes, so a range can split a multibyte character. Decoding
+such a range follows the rules of the selected encoding.
+
+```mjs
+import { Buffer } from 'node:buffer';
+
+const buf = Buffer.from('hello');
+
+console.log(buf.utf8Slice(1, 4));
+// Prints: ell
+console.log(buf.hexSlice(1, 4));
+// Prints: 656c6c
+console.log(buf.utf8Slice(1.9, 4.9));
+// Prints: ell
+console.log(buf.utf8Slice(4, 1));
+// Prints an empty string.
+buf.utf8Slice(0, 100);
+// Throws ERR_OUT_OF_RANGE.
+```
+
+```cjs
+const { Buffer } = require('node:buffer');
+
+const buf = Buffer.from('hello');
+
+console.log(buf.utf8Slice(1, 4));
+// Prints: ell
+console.log(buf.hexSlice(1, 4));
+// Prints: 656c6c
+console.log(buf.utf8Slice(1.9, 4.9));
+// Prints: ell
+console.log(buf.utf8Slice(4, 1));
+// Prints an empty string.
+buf.utf8Slice(0, 100);
+// Throws ERR_OUT_OF_RANGE.
+```
+
 ### `buf.slice([start[, end]])`
 
 <!-- YAML
