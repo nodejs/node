@@ -2363,6 +2363,33 @@ void TLSWrap::GetEphemeralKeyInfo(const FunctionCallbackInfo<Value>& args) {
   // ERR_get_error())
 }
 
+void TLSWrap::GetNegotiatedGroup(const FunctionCallbackInfo<Value>& args) {
+  TLSWrap* w;
+  ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+  CHECK(w->ssl_);
+
+  // Before the handshake there is no session. SSL_get0_group_name() before
+  // OpenSSL 4.1, and SSL_get_negotiated_group() in OpenSSL 3.0, read it
+  // without checking.
+  SSL* ssl = w->ssl_.get();
+  if (SSL_get_session(ssl) == nullptr) return;
+
+  if (auto group = w->ssl_.getNegotiatedGroup()) {
+    args.GetReturnValue().Set(OneByteString(
+        args.GetIsolate(), group.value().data(), group.value().length()));
+    return;
+  }
+
+#if !NCRYPTO_USE_BORINGSSL
+  // SSL_get0_group_name() requires OpenSSL 3.2.
+  const int nid = SSL_get_negotiated_group(ssl);
+  if (nid == NID_undef) return;
+  if (const char* name = SSL_group_to_name(ssl, nid)) {
+    args.GetReturnValue().Set(OneByteString(args.GetIsolate(), name));
+  }
+#endif
+}
+
 void TLSWrap::GetProtocol(const FunctionCallbackInfo<Value>& args) {
   TLSWrap* w;
   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
@@ -2521,6 +2548,8 @@ void TLSWrap::Initialize(
       isolate, t, "getEphemeralKeyInfo", GetEphemeralKeyInfo);
   SetProtoMethodNoSideEffect(isolate, t, "getFinished", GetFinished);
   SetProtoMethodNoSideEffect(
+      isolate, t, "getNegotiatedGroup", GetNegotiatedGroup);
+  SetProtoMethodNoSideEffect(
       isolate, t, "getPeerCertificate", GetPeerCertificate);
   SetProtoMethodNoSideEffect(
       isolate, t, "getPeerX509Certificate", GetPeerX509Certificate);
@@ -2590,6 +2619,7 @@ void TLSWrap::RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(GetPeerX509Certificate);
   registry->Register(HasPeerCertificate);
   registry->Register(GetPeerFinished);
+  registry->Register(GetNegotiatedGroup);
   registry->Register(GetProtocol);
   registry->Register(GetSession);
   registry->Register(GetSharedSigalgs);
