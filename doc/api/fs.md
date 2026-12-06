@@ -7968,6 +7968,19 @@ added: v6.4.0
 
 The number of bytes that have been read so far.
 
+#### `readStream.end`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The read-only ending byte offset as specified in the `end` option passed to
+[`fs.createReadStream()`][]. A finite offset is zero-based and inclusive. If `end`
+is not specified, this property is `Infinity`, allowing reads until the end of
+the file.
+
 #### `readStream.path`
 
 <!-- YAML
@@ -7994,6 +8007,18 @@ added:
 
 This property is `true` if the underlying file has not been opened yet,
 i.e. before the `'ready'` event is emitted.
+
+#### `readStream.start`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number|undefined}
+
+The read-only starting byte offset as specified in the `start` option passed to
+[`fs.createReadStream()`][]. The offset is zero-based and inclusive. If `start`
+is not specified, this property is `undefined`.
 
 ### Class: `fs.Stats`
 
