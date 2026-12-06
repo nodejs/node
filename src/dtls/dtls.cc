@@ -15,6 +15,7 @@
 
 namespace node {
 
+using v8::Boolean;
 using v8::Context;
 using v8::FunctionCallbackInfo;
 using v8::Local;
@@ -99,6 +100,12 @@ void CreatePerContextProperties(Local<Object> target,
   constexpr auto DTLS1_3_VERSION_VALUE = DTLS1_3_VERSION;
   NODE_DEFINE_CONSTANT(target, DTLS1_2_VERSION_VALUE);
   NODE_DEFINE_CONSTANT(target, DTLS1_3_VERSION_VALUE);
+  // Whether DTLS1_3_VERSION may be used; see IsDTLS13Supported().
+  target
+      ->Set(context,
+            FIXED_ONE_BYTE_STRING(env->isolate(), "dtls13Supported"),
+            Boolean::New(env->isolate(), IsDTLS13Supported()))
+      .Check();
 
   SetMethod(context, target, "peekErrorForTesting", PeekErrorForTesting);
 }
