@@ -354,24 +354,24 @@ enum llparse_state_e {
   s_n_llhttp__internal__n_span_start_llhttp__on_body,
   s_n_llhttp__internal__n_invoke_is_equal_content_length,
   s_n_llhttp__internal__n_chunk_size_almost_done,
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_9,
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_10,
   s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_name_complete,
   s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_name_complete_1,
   s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_name_complete_2,
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_10,
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_11,
   s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_value_complete,
   s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_value_complete_1,
   s_n_llhttp__internal__n_chunk_extension_quoted_value_done,
   s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_value_complete_2,
-  s_n_llhttp__internal__n_error_30,
-  s_n_llhttp__internal__n_chunk_extension_quoted_value_quoted_pair,
   s_n_llhttp__internal__n_error_31,
+  s_n_llhttp__internal__n_chunk_extension_quoted_value_quoted_pair,
+  s_n_llhttp__internal__n_error_32,
   s_n_llhttp__internal__n_chunk_extension_quoted_value,
   s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_value_complete_3,
-  s_n_llhttp__internal__n_error_33,
+  s_n_llhttp__internal__n_error_34,
   s_n_llhttp__internal__n_chunk_extension_value,
   s_n_llhttp__internal__n_span_start_llhttp__on_chunk_extension_value,
-  s_n_llhttp__internal__n_error_34,
+  s_n_llhttp__internal__n_error_35,
   s_n_llhttp__internal__n_chunk_extension_name,
   s_n_llhttp__internal__n_span_start_llhttp__on_chunk_extension_name,
   s_n_llhttp__internal__n_chunk_extensions,
@@ -384,7 +384,7 @@ enum llparse_state_e {
   s_n_llhttp__internal__n_eof,
   s_n_llhttp__internal__n_span_start_llhttp__on_body_2,
   s_n_llhttp__internal__n_invoke_llhttp__after_headers_complete,
-  s_n_llhttp__internal__n_error_5,
+  s_n_llhttp__internal__n_error_6,
   s_n_llhttp__internal__n_headers_almost_done,
   s_n_llhttp__internal__n_header_field_colon_discard_ws,
   s_n_llhttp__internal__n_invoke_llhttp__on_header_value_complete,
@@ -393,25 +393,27 @@ enum llparse_state_e {
   s_n_llhttp__internal__n_header_value_discard_ws_almost_done,
   s_n_llhttp__internal__n_header_value_lws,
   s_n_llhttp__internal__n_header_value_almost_done,
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_17,
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_18,
   s_n_llhttp__internal__n_header_value_lenient,
   s_n_llhttp__internal__n_header_value,
-  s_n_llhttp__internal__n_error_56,
+  s_n_llhttp__internal__n_error_57,
   s_n_llhttp__internal__n_header_value_relaxed,
-  s_n_llhttp__internal__n_error_55,
+  s_n_llhttp__internal__n_error_56,
   s_n_llhttp__internal__n_header_value_otherwise,
   s_n_llhttp__internal__n_header_value_connection_token,
-  s_n_llhttp__internal__n_header_value_connection_ws,
+  s_n_llhttp__internal__n_header_value_connection_close_ws,
+  s_n_llhttp__internal__n_header_value_connection_close,
   s_n_llhttp__internal__n_header_value_connection_1,
+  s_n_llhttp__internal__n_header_value_connection_ws,
   s_n_llhttp__internal__n_header_value_connection_2,
   s_n_llhttp__internal__n_header_value_connection_3,
   s_n_llhttp__internal__n_header_value_connection,
-  s_n_llhttp__internal__n_error_58,
   s_n_llhttp__internal__n_error_59,
+  s_n_llhttp__internal__n_error_60,
   s_n_llhttp__internal__n_header_value_content_length_ws,
   s_n_llhttp__internal__n_header_value_content_length,
+  s_n_llhttp__internal__n_error_62,
   s_n_llhttp__internal__n_error_61,
-  s_n_llhttp__internal__n_error_60,
   s_n_llhttp__internal__n_header_value_te_token_ows,
   s_n_llhttp__internal__n_header_value_te_token,
   s_n_llhttp__internal__n_header_value_te_chunked_last,
@@ -434,8 +436,9 @@ enum llparse_state_e {
   s_n_llhttp__internal__n_span_start_llhttp__on_header_field,
   s_n_llhttp__internal__n_header_field_start,
   s_n_llhttp__internal__n_headers_start,
-  s_n_llhttp__internal__n_url_to_http_09,
+  s_n_llhttp__internal__n_url_to_http_09_bare_lf,
   s_n_llhttp__internal__n_url_skip_to_http09,
+  s_n_llhttp__internal__n_url_to_http_09,
   s_n_llhttp__internal__n_url_skip_lf_to_http09_1,
   s_n_llhttp__internal__n_url_skip_lf_to_http09,
   s_n_llhttp__internal__n_req_pri_upgrade,
@@ -443,18 +446,18 @@ enum llparse_state_e {
   s_n_llhttp__internal__n_req_http_complete,
   s_n_llhttp__internal__n_invoke_load_method_1,
   s_n_llhttp__internal__n_invoke_llhttp__on_version_complete,
-  s_n_llhttp__internal__n_error_69,
-  s_n_llhttp__internal__n_error_76,
-  s_n_llhttp__internal__n_req_http_minor,
+  s_n_llhttp__internal__n_error_70,
   s_n_llhttp__internal__n_error_77,
-  s_n_llhttp__internal__n_req_http_dot,
+  s_n_llhttp__internal__n_req_http_minor,
   s_n_llhttp__internal__n_error_78,
+  s_n_llhttp__internal__n_req_http_dot,
+  s_n_llhttp__internal__n_error_79,
   s_n_llhttp__internal__n_req_http_major,
   s_n_llhttp__internal__n_span_start_llhttp__on_version,
   s_n_llhttp__internal__n_req_after_protocol,
   s_n_llhttp__internal__n_invoke_load_method,
   s_n_llhttp__internal__n_invoke_llhttp__on_protocol_complete,
-  s_n_llhttp__internal__n_error_84,
+  s_n_llhttp__internal__n_error_85,
   s_n_llhttp__internal__n_req_after_http_start_1,
   s_n_llhttp__internal__n_invoke_load_method_2,
   s_n_llhttp__internal__n_invoke_llhttp__on_protocol_complete_1,
@@ -562,7 +565,7 @@ enum llparse_state_e {
   s_n_llhttp__internal__n_after_start_req,
   s_n_llhttp__internal__n_span_start_llhttp__on_method_1,
   s_n_llhttp__internal__n_res_line_almost_done,
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_31,
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_32,
   s_n_llhttp__internal__n_res_status,
   s_n_llhttp__internal__n_span_start_llhttp__on_status,
   s_n_llhttp__internal__n_res_status_code_otherwise,
@@ -571,17 +574,17 @@ enum llparse_state_e {
   s_n_llhttp__internal__n_res_status_code_digit_1,
   s_n_llhttp__internal__n_res_after_version,
   s_n_llhttp__internal__n_invoke_llhttp__on_version_complete_1,
-  s_n_llhttp__internal__n_error_95,
-  s_n_llhttp__internal__n_error_109,
-  s_n_llhttp__internal__n_res_http_minor,
+  s_n_llhttp__internal__n_error_96,
   s_n_llhttp__internal__n_error_110,
-  s_n_llhttp__internal__n_res_http_dot,
+  s_n_llhttp__internal__n_res_http_minor,
   s_n_llhttp__internal__n_error_111,
+  s_n_llhttp__internal__n_res_http_dot,
+  s_n_llhttp__internal__n_error_112,
   s_n_llhttp__internal__n_res_http_major,
   s_n_llhttp__internal__n_span_start_llhttp__on_version_1,
   s_n_llhttp__internal__n_res_after_protocol,
   s_n_llhttp__internal__n_invoke_llhttp__on_protocol_complete_3,
-  s_n_llhttp__internal__n_error_117,
+  s_n_llhttp__internal__n_error_118,
   s_n_llhttp__internal__n_res_after_start_1,
   s_n_llhttp__internal__n_res_after_start_2,
   s_n_llhttp__internal__n_res_after_start_3,
@@ -691,6 +694,13 @@ int llhttp__internal__c_is_equal_method(
   return state->method == 5;
 }
 
+int llhttp__internal__c_test_lenient_flags(
+    llhttp__internal_t* state,
+    const unsigned char* p,
+    const unsigned char* endp) {
+  return (state->lenient_flags & 256) == 256;
+}
+
 int llhttp__internal__c_update_http_major(
     llhttp__internal_t* state,
     const unsigned char* p,
@@ -711,18 +721,11 @@ int llhttp__on_url_complete(
     llhttp__internal_t* s, const unsigned char* p,
     const unsigned char* endp);
 
-int llhttp__internal__c_test_lenient_flags(
-    llhttp__internal_t* state,
-    const unsigned char* p,
-    const unsigned char* endp) {
-  return (state->lenient_flags & 1) == 1;
-}
-
 int llhttp__internal__c_test_lenient_flags_1(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
-  return (state->lenient_flags & 256) == 256;
+  return (state->lenient_flags & 1) == 1;
 }
 
 int llhttp__internal__c_test_flags(
@@ -775,14 +778,14 @@ int llhttp__internal__c_update_finish_1(
   return 0;
 }
 
-int llhttp__internal__c_test_lenient_flags_2(
+int llhttp__internal__c_test_lenient_flags_3(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
   return (state->lenient_flags & 4) == 4;
 }
 
-int llhttp__internal__c_test_lenient_flags_3(
+int llhttp__internal__c_test_lenient_flags_4(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
@@ -827,7 +830,7 @@ int llhttp__internal__c_mul_add_content_length(
   return 0;
 }
 
-int llhttp__internal__c_test_lenient_flags_4(
+int llhttp__internal__c_test_lenient_flags_5(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
@@ -845,7 +848,7 @@ int llhttp__internal__c_is_equal_content_length(
   return state->content_length == 0;
 }
 
-int llhttp__internal__c_test_lenient_flags_7(
+int llhttp__internal__c_test_lenient_flags_8(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
@@ -860,7 +863,7 @@ int llhttp__internal__c_or_flags(
   return 0;
 }
 
-int llhttp__internal__c_test_lenient_flags_8(
+int llhttp__internal__c_test_lenient_flags_9(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
@@ -926,7 +929,7 @@ int llhttp__internal__c_test_flags_4(
   return (state->flags & 512) == 512;
 }
 
-int llhttp__internal__c_test_lenient_flags_23(
+int llhttp__internal__c_test_lenient_flags_24(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
@@ -993,14 +996,14 @@ int llhttp__internal__c_update_header_state_1(
   return 0;
 }
 
-int llhttp__internal__c_test_lenient_flags_20(
+int llhttp__internal__c_test_lenient_flags_21(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
   return (state->lenient_flags & 1024) == 1024;
 }
 
-int llhttp__internal__c_update_header_state_6(
+int llhttp__internal__c_update_header_state_8(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
@@ -1008,7 +1011,7 @@ int llhttp__internal__c_update_header_state_6(
   return 0;
 }
 
-int llhttp__internal__c_update_header_state_7(
+int llhttp__internal__c_update_header_state_11(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
@@ -1049,7 +1052,7 @@ int llhttp__internal__c_mul_add_content_length_1(
   return 0;
 }
 
-int llhttp__internal__c_or_flags_17(
+int llhttp__internal__c_or_flags_29(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
@@ -1064,14 +1067,14 @@ int llhttp__internal__c_test_flags_3(
   return (state->flags & 8) == 8;
 }
 
-int llhttp__internal__c_test_lenient_flags_21(
+int llhttp__internal__c_test_lenient_flags_22(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
   return (state->lenient_flags & 8) == 8;
 }
 
-int llhttp__internal__c_or_flags_18(
+int llhttp__internal__c_or_flags_30(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
@@ -1087,7 +1090,7 @@ int llhttp__internal__c_and_flags(
   return 0;
 }
 
-int llhttp__internal__c_update_header_state_8(
+int llhttp__internal__c_update_header_state_12(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
@@ -1095,7 +1098,7 @@ int llhttp__internal__c_update_header_state_8(
   return 0;
 }
 
-int llhttp__internal__c_or_flags_20(
+int llhttp__internal__c_or_flags_32(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
@@ -1132,7 +1135,7 @@ int llhttp__internal__c_store_http_minor(
   return 0;
 }
 
-int llhttp__internal__c_test_lenient_flags_25(
+int llhttp__internal__c_test_lenient_flags_26(
     llhttp__internal_t* state,
     const unsigned char* p,
     const unsigned char* endp) {
@@ -1239,7 +1242,7 @@ static llparse_state_t llhttp__internal__run(
         }
         default: {
           p++;
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_3;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_4;
         }
       }
       UNREACHABLE;
@@ -1281,7 +1284,7 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_13;
         default:
-          goto s_n_llhttp__internal__n_error_38;
+          goto s_n_llhttp__internal__n_error_39;
       }
       UNREACHABLE;
     }
@@ -1296,7 +1299,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_invoke_llhttp__on_chunk_complete;
         }
         default: {
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_7;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_8;
         }
       }
       UNREACHABLE;
@@ -1309,14 +1312,14 @@ static llparse_state_t llhttp__internal__run(
       switch (*p) {
         case 10: {
           p++;
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_6;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_7;
         }
         case 13: {
           p++;
           goto s_n_llhttp__internal__n_chunk_data_almost_done_1;
         }
         default: {
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_7;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_8;
         }
       }
       UNREACHABLE;
@@ -1369,18 +1372,18 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_invoke_llhttp__on_chunk_header;
         }
         default: {
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_8;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_9;
         }
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_invoke_test_lenient_flags_9:
-    s_n_llhttp__internal__n_invoke_test_lenient_flags_9: {
-      switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
+    case s_n_llhttp__internal__n_invoke_test_lenient_flags_10:
+    s_n_llhttp__internal__n_invoke_test_lenient_flags_10: {
+      switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
         case 1:
           goto s_n_llhttp__internal__n_chunk_size_almost_done;
         default:
-          goto s_n_llhttp__internal__n_error_20;
+          goto s_n_llhttp__internal__n_error_21;
       }
       UNREACHABLE;
     }
@@ -1388,11 +1391,11 @@ static llparse_state_t llhttp__internal__run(
     s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_name_complete: {
       switch (llhttp__on_chunk_extension_name_complete(state, p, endp)) {
         case 0:
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_9;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_10;
         case 21:
           goto s_n_llhttp__internal__n_pause_5;
         default:
-          goto s_n_llhttp__internal__n_error_19;
+          goto s_n_llhttp__internal__n_error_20;
       }
       UNREACHABLE;
     }
@@ -1404,7 +1407,7 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_6;
         default:
-          goto s_n_llhttp__internal__n_error_21;
+          goto s_n_llhttp__internal__n_error_22;
       }
       UNREACHABLE;
     }
@@ -1416,17 +1419,17 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_7;
         default:
-          goto s_n_llhttp__internal__n_error_22;
+          goto s_n_llhttp__internal__n_error_23;
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_invoke_test_lenient_flags_10:
-    s_n_llhttp__internal__n_invoke_test_lenient_flags_10: {
-      switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
+    case s_n_llhttp__internal__n_invoke_test_lenient_flags_11:
+    s_n_llhttp__internal__n_invoke_test_lenient_flags_11: {
+      switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
         case 1:
           goto s_n_llhttp__internal__n_chunk_size_almost_done;
         default:
-          goto s_n_llhttp__internal__n_error_25;
+          goto s_n_llhttp__internal__n_error_26;
       }
       UNREACHABLE;
     }
@@ -1434,11 +1437,11 @@ static llparse_state_t llhttp__internal__run(
     s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_value_complete: {
       switch (llhttp__on_chunk_extension_value_complete(state, p, endp)) {
         case 0:
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_10;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_11;
         case 21:
           goto s_n_llhttp__internal__n_pause_8;
         default:
-          goto s_n_llhttp__internal__n_error_24;
+          goto s_n_llhttp__internal__n_error_25;
       }
       UNREACHABLE;
     }
@@ -1450,7 +1453,7 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_9;
         default:
-          goto s_n_llhttp__internal__n_error_26;
+          goto s_n_llhttp__internal__n_error_27;
       }
       UNREACHABLE;
     }
@@ -1461,7 +1464,7 @@ static llparse_state_t llhttp__internal__run(
       }
       switch (*p) {
         case 10: {
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_11;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_12;
         }
         case 13: {
           p++;
@@ -1472,7 +1475,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_chunk_extensions;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_29;
+          goto s_n_llhttp__internal__n_error_30;
         }
       }
       UNREACHABLE;
@@ -1485,12 +1488,12 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_10;
         default:
-          goto s_n_llhttp__internal__n_error_27;
+          goto s_n_llhttp__internal__n_error_28;
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_30:
-    s_n_llhttp__internal__n_error_30: {
+    case s_n_llhttp__internal__n_error_31:
+    s_n_llhttp__internal__n_error_31: {
       state->error = 0x2;
       state->reason = "Invalid quoted-pair in chunk extensions quoted value";
       state->error_pos = (const char*) p;
@@ -1532,8 +1535,8 @@ static llparse_state_t llhttp__internal__run(
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_31:
-    s_n_llhttp__internal__n_error_31: {
+    case s_n_llhttp__internal__n_error_32:
+    s_n_llhttp__internal__n_error_32: {
       state->error = 0x2;
       state->reason = "Invalid character in chunk extensions quoted value";
       state->error_pos = (const char*) p;
@@ -1591,12 +1594,12 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_11;
         default:
-          goto s_n_llhttp__internal__n_error_32;
+          goto s_n_llhttp__internal__n_error_33;
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_33:
-    s_n_llhttp__internal__n_error_33: {
+    case s_n_llhttp__internal__n_error_34:
+    s_n_llhttp__internal__n_error_34: {
       state->error = 0x2;
       state->reason = "Invalid character in chunk extensions value";
       state->error_pos = (const char*) p;
@@ -1661,8 +1664,8 @@ static llparse_state_t llhttp__internal__run(
       goto s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_name_complete_3;
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_34:
-    s_n_llhttp__internal__n_error_34: {
+    case s_n_llhttp__internal__n_error_35:
+    s_n_llhttp__internal__n_error_35: {
       state->error = 0x2;
       state->reason = "Invalid character in chunk extensions name";
       state->error_pos = (const char*) p;
@@ -1734,11 +1737,11 @@ static llparse_state_t llhttp__internal__run(
       switch (*p) {
         case 13: {
           p++;
-          goto s_n_llhttp__internal__n_error_17;
+          goto s_n_llhttp__internal__n_error_18;
         }
         case ' ': {
           p++;
-          goto s_n_llhttp__internal__n_error_18;
+          goto s_n_llhttp__internal__n_error_19;
         }
         default: {
           goto s_n_llhttp__internal__n_span_start_llhttp__on_chunk_extension_name;
@@ -1754,11 +1757,11 @@ static llparse_state_t llhttp__internal__run(
       switch (*p) {
         case 9: {
           p++;
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_4;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_5;
         }
         case 10: {
           p++;
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_5;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_6;
         }
         case 13: {
           p++;
@@ -1766,14 +1769,14 @@ static llparse_state_t llhttp__internal__run(
         }
         case ' ': {
           p++;
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_4;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_5;
         }
         case ';': {
           p++;
           goto s_n_llhttp__internal__n_chunk_extensions;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_35;
+          goto s_n_llhttp__internal__n_error_36;
         }
       }
       UNREACHABLE;
@@ -2017,7 +2020,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_invoke_mul_add_content_length;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_37;
+          goto s_n_llhttp__internal__n_error_38;
         }
       }
       UNREACHABLE;
@@ -2088,14 +2091,14 @@ static llparse_state_t llhttp__internal__run(
         case 4:
           goto s_n_llhttp__internal__n_invoke_update_finish_3;
         case 5:
-          goto s_n_llhttp__internal__n_error_39;
+          goto s_n_llhttp__internal__n_error_40;
         default:
           goto s_n_llhttp__internal__n_invoke_llhttp__on_message_complete;
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_5:
-    s_n_llhttp__internal__n_error_5: {
+    case s_n_llhttp__internal__n_error_6:
+    s_n_llhttp__internal__n_error_6: {
       state->error = 0xa;
       state->reason = "Invalid header field char";
       state->error_pos = (const char*) p;
@@ -2114,7 +2117,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_invoke_test_flags_1;
         }
         default: {
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_12;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_13;
         }
       }
       UNREACHABLE;
@@ -2143,7 +2146,7 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_18;
         default:
-          goto s_n_llhttp__internal__n_error_48;
+          goto s_n_llhttp__internal__n_error_49;
       }
       UNREACHABLE;
     }
@@ -2165,11 +2168,11 @@ static llparse_state_t llhttp__internal__run(
       switch (*p) {
         case 9: {
           p++;
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_15;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_16;
         }
         case ' ': {
           p++;
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_15;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_16;
         }
         default: {
           goto s_n_llhttp__internal__n_invoke_load_header_state_1;
@@ -2188,7 +2191,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_header_value_discard_lws;
         }
         default: {
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_16;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_17;
         }
       }
       UNREACHABLE;
@@ -2200,10 +2203,10 @@ static llparse_state_t llhttp__internal__run(
       }
       switch (*p) {
         case 9: {
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_18;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_19;
         }
         case ' ': {
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_18;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_19;
         }
         default: {
           goto s_n_llhttp__internal__n_invoke_load_header_state_5;
@@ -2222,18 +2225,18 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_header_value_lws;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_54;
+          goto s_n_llhttp__internal__n_error_55;
         }
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_invoke_test_lenient_flags_17:
-    s_n_llhttp__internal__n_invoke_test_lenient_flags_17: {
-      switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
+    case s_n_llhttp__internal__n_invoke_test_lenient_flags_18:
+    s_n_llhttp__internal__n_invoke_test_lenient_flags_18: {
+      switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
         case 1:
           goto s_n_llhttp__internal__n_header_value_almost_done;
         default:
-          goto s_n_llhttp__internal__n_error_52;
+          goto s_n_llhttp__internal__n_error_53;
       }
       UNREACHABLE;
     }
@@ -2389,8 +2392,8 @@ static llparse_state_t llhttp__internal__run(
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_56:
-    s_n_llhttp__internal__n_error_56: {
+    case s_n_llhttp__internal__n_error_57:
+    s_n_llhttp__internal__n_error_57: {
       state->error = 0xa;
       state->reason = "Invalid header value char";
       state->error_pos = (const char*) p;
@@ -2432,8 +2435,8 @@ static llparse_state_t llhttp__internal__run(
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_55:
-    s_n_llhttp__internal__n_error_55: {
+    case s_n_llhttp__internal__n_error_56:
+    s_n_llhttp__internal__n_error_56: {
       state->error = 0xa;
       state->reason = "Invalid header value char";
       state->error_pos = (const char*) p;
@@ -2454,7 +2457,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_span_end_llhttp__on_header_value_2;
         }
         default: {
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_19;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_20;
         }
       }
       UNREACHABLE;
@@ -2497,15 +2500,15 @@ static llparse_state_t llhttp__internal__run(
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_header_value_connection_ws:
-    s_n_llhttp__internal__n_header_value_connection_ws: {
+    case s_n_llhttp__internal__n_header_value_connection_close_ws:
+    s_n_llhttp__internal__n_header_value_connection_close_ws: {
       if (p == endp) {
-        return s_n_llhttp__internal__n_header_value_connection_ws;
+        return s_n_llhttp__internal__n_header_value_connection_close_ws;
       }
       switch (*p) {
         case 9: {
           p++;
-          goto s_n_llhttp__internal__n_header_value_connection_ws;
+          goto s_n_llhttp__internal__n_header_value_connection_close_ws;
         }
         case 10: {
           goto s_n_llhttp__internal__n_header_value_otherwise;
@@ -2515,14 +2518,44 @@ static llparse_state_t llhttp__internal__run(
         }
         case ' ': {
           p++;
-          goto s_n_llhttp__internal__n_header_value_connection_ws;
+          goto s_n_llhttp__internal__n_header_value_connection_close_ws;
         }
         case ',': {
           p++;
           goto s_n_llhttp__internal__n_invoke_load_header_state_6;
         }
         default: {
-          goto s_n_llhttp__internal__n_invoke_update_header_state_5;
+          goto s_n_llhttp__internal__n_invoke_load_header_state_7;
+        }
+      }
+      UNREACHABLE;
+    }
+    case s_n_llhttp__internal__n_header_value_connection_close:
+    s_n_llhttp__internal__n_header_value_connection_close: {
+      if (p == endp) {
+        return s_n_llhttp__internal__n_header_value_connection_close;
+      }
+      switch (*p) {
+        case 9: {
+          p++;
+          goto s_n_llhttp__internal__n_header_value_connection_close_ws;
+        }
+        case 10: {
+          goto s_n_llhttp__internal__n_header_value_otherwise;
+        }
+        case 13: {
+          goto s_n_llhttp__internal__n_header_value_otherwise;
+        }
+        case ' ': {
+          p++;
+          goto s_n_llhttp__internal__n_header_value_connection_close_ws;
+        }
+        case ',': {
+          p++;
+          goto s_n_llhttp__internal__n_invoke_load_header_state_8;
+        }
+        default: {
+          goto s_n_llhttp__internal__n_invoke_update_header_state_7;
         }
       }
       UNREACHABLE;
@@ -2550,6 +2583,36 @@ static llparse_state_t llhttp__internal__run(
       }
       UNREACHABLE;
     }
+    case s_n_llhttp__internal__n_header_value_connection_ws:
+    s_n_llhttp__internal__n_header_value_connection_ws: {
+      if (p == endp) {
+        return s_n_llhttp__internal__n_header_value_connection_ws;
+      }
+      switch (*p) {
+        case 9: {
+          p++;
+          goto s_n_llhttp__internal__n_header_value_connection_ws;
+        }
+        case 10: {
+          goto s_n_llhttp__internal__n_header_value_otherwise;
+        }
+        case 13: {
+          goto s_n_llhttp__internal__n_header_value_otherwise;
+        }
+        case ' ': {
+          p++;
+          goto s_n_llhttp__internal__n_header_value_connection_ws;
+        }
+        case ',': {
+          p++;
+          goto s_n_llhttp__internal__n_invoke_load_header_state_9;
+        }
+        default: {
+          goto s_n_llhttp__internal__n_invoke_update_header_state_10;
+        }
+      }
+      UNREACHABLE;
+    }
     case s_n_llhttp__internal__n_header_value_connection_2:
     s_n_llhttp__internal__n_header_value_connection_2: {
       llparse_match_t match_seq;
@@ -2562,7 +2625,7 @@ static llparse_state_t llhttp__internal__run(
       switch (match_seq.status) {
         case kMatchComplete: {
           p++;
-          goto s_n_llhttp__internal__n_invoke_update_header_state_6;
+          goto s_n_llhttp__internal__n_invoke_update_header_state_8;
         }
         case kMatchPause: {
           return s_n_llhttp__internal__n_header_value_connection_2;
@@ -2585,7 +2648,7 @@ static llparse_state_t llhttp__internal__run(
       switch (match_seq.status) {
         case kMatchComplete: {
           p++;
-          goto s_n_llhttp__internal__n_invoke_update_header_state_7;
+          goto s_n_llhttp__internal__n_invoke_update_header_state_11;
         }
         case kMatchPause: {
           return s_n_llhttp__internal__n_header_value_connection_3;
@@ -2628,8 +2691,8 @@ static llparse_state_t llhttp__internal__run(
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_58:
-    s_n_llhttp__internal__n_error_58: {
+    case s_n_llhttp__internal__n_error_59:
+    s_n_llhttp__internal__n_error_59: {
       state->error = 0xb;
       state->reason = "Content-Length overflow";
       state->error_pos = (const char*) p;
@@ -2637,8 +2700,8 @@ static llparse_state_t llhttp__internal__run(
       return s_error;
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_59:
-    s_n_llhttp__internal__n_error_59: {
+    case s_n_llhttp__internal__n_error_60:
+    s_n_llhttp__internal__n_error_60: {
       state->error = 0xb;
       state->reason = "Invalid character in Content-Length";
       state->error_pos = (const char*) p;
@@ -2657,10 +2720,10 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_header_value_content_length_ws;
         }
         case 10: {
-          goto s_n_llhttp__internal__n_invoke_or_flags_17;
+          goto s_n_llhttp__internal__n_invoke_or_flags_29;
         }
         case 13: {
-          goto s_n_llhttp__internal__n_invoke_or_flags_17;
+          goto s_n_llhttp__internal__n_invoke_or_flags_29;
         }
         case ' ': {
           p++;
@@ -2734,8 +2797,8 @@ static llparse_state_t llhttp__internal__run(
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_61:
-    s_n_llhttp__internal__n_error_61: {
+    case s_n_llhttp__internal__n_error_62:
+    s_n_llhttp__internal__n_error_62: {
       state->error = 0xf;
       state->reason = "Invalid `Transfer-Encoding` header value";
       state->error_pos = (const char*) p;
@@ -2743,8 +2806,8 @@ static llparse_state_t llhttp__internal__run(
       return s_error;
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_60:
-    s_n_llhttp__internal__n_error_60: {
+    case s_n_llhttp__internal__n_error_61:
+    s_n_llhttp__internal__n_error_61: {
       state->error = 0xf;
       state->reason = "Invalid `Transfer-Encoding` header value";
       state->error_pos = (const char*) p;
@@ -2805,7 +2868,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_header_value_te_token_ows;
         }
         default: {
-          goto s_n_llhttp__internal__n_invoke_update_header_state_9;
+          goto s_n_llhttp__internal__n_invoke_update_header_state_13;
         }
       }
       UNREACHABLE;
@@ -2816,11 +2879,15 @@ static llparse_state_t llhttp__internal__run(
         return s_n_llhttp__internal__n_header_value_te_chunked_last;
       }
       switch (*p) {
+        case 9: {
+          p++;
+          goto s_n_llhttp__internal__n_header_value_te_chunked_last;
+        }
         case 10: {
-          goto s_n_llhttp__internal__n_invoke_update_header_state_8;
+          goto s_n_llhttp__internal__n_invoke_update_header_state_12;
         }
         case 13: {
-          goto s_n_llhttp__internal__n_invoke_update_header_state_8;
+          goto s_n_llhttp__internal__n_invoke_update_header_state_12;
         }
         case ' ': {
           p++;
@@ -2880,7 +2947,7 @@ static llparse_state_t llhttp__internal__run(
         }
         case 10: {
           p++;
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_14;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_15;
         }
         case 13: {
           p++;
@@ -2916,7 +2983,7 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_19;
         default:
-          goto s_n_llhttp__internal__n_error_45;
+          goto s_n_llhttp__internal__n_error_46;
       }
       UNREACHABLE;
     }
@@ -2930,7 +2997,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_span_end_llhttp__on_header_field_2;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_64;
+          goto s_n_llhttp__internal__n_error_65;
         }
       }
       UNREACHABLE;
@@ -3011,13 +3078,13 @@ static llparse_state_t llhttp__internal__run(
       }
       switch (*p) {
         case ' ': {
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_13;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_14;
         }
         case ':': {
           goto s_n_llhttp__internal__n_span_end_llhttp__on_header_field_1;
         }
         default: {
-          goto s_n_llhttp__internal__n_invoke_update_header_state_10;
+          goto s_n_llhttp__internal__n_invoke_update_header_state_14;
         }
       }
       UNREACHABLE;
@@ -3041,7 +3108,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_header_field_3;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_invoke_update_header_state_11;
+          goto s_n_llhttp__internal__n_invoke_update_header_state_15;
         }
       }
       UNREACHABLE;
@@ -3065,7 +3132,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_header_field_4;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_invoke_update_header_state_11;
+          goto s_n_llhttp__internal__n_invoke_update_header_state_15;
         }
       }
       UNREACHABLE;
@@ -3085,7 +3152,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_header_field_4;
         }
         default: {
-          goto s_n_llhttp__internal__n_invoke_update_header_state_11;
+          goto s_n_llhttp__internal__n_invoke_update_header_state_15;
         }
       }
       UNREACHABLE;
@@ -3108,7 +3175,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_header_field_1;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_invoke_update_header_state_11;
+          goto s_n_llhttp__internal__n_invoke_update_header_state_15;
         }
       }
       UNREACHABLE;
@@ -3132,7 +3199,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_header_field_5;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_invoke_update_header_state_11;
+          goto s_n_llhttp__internal__n_invoke_update_header_state_15;
         }
       }
       UNREACHABLE;
@@ -3156,7 +3223,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_header_field_6;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_invoke_update_header_state_11;
+          goto s_n_llhttp__internal__n_invoke_update_header_state_15;
         }
       }
       UNREACHABLE;
@@ -3180,7 +3247,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_header_field_7;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_invoke_update_header_state_11;
+          goto s_n_llhttp__internal__n_invoke_update_header_state_15;
         }
       }
       UNREACHABLE;
@@ -3208,7 +3275,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_header_field_7;
         }
         default: {
-          goto s_n_llhttp__internal__n_invoke_update_header_state_11;
+          goto s_n_llhttp__internal__n_invoke_update_header_state_15;
         }
       }
       UNREACHABLE;
@@ -3231,14 +3298,14 @@ static llparse_state_t llhttp__internal__run(
       switch (*p) {
         case 10: {
           p++;
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_1;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_2;
         }
         case 13: {
           p++;
           goto s_n_llhttp__internal__n_headers_almost_done;
         }
         case ':': {
-          goto s_n_llhttp__internal__n_error_44;
+          goto s_n_llhttp__internal__n_error_45;
         }
         default: {
           goto s_n_llhttp__internal__n_span_start_llhttp__on_header_field;
@@ -3254,10 +3321,51 @@ static llparse_state_t llhttp__internal__run(
       switch (*p) {
         case ' ': {
           p++;
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_1;
         }
         default: {
           goto s_n_llhttp__internal__n_header_field_start;
+        }
+      }
+      UNREACHABLE;
+    }
+    case s_n_llhttp__internal__n_url_to_http_09_bare_lf:
+    s_n_llhttp__internal__n_url_to_http_09_bare_lf: {
+      if (p == endp) {
+        return s_n_llhttp__internal__n_url_to_http_09_bare_lf;
+      }
+      switch (*p) {
+        case 9: {
+          p++;
+          goto s_n_llhttp__internal__n_error_2;
+        }
+        case 12: {
+          p++;
+          goto s_n_llhttp__internal__n_error_2;
+        }
+        default: {
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags;
+        }
+      }
+      UNREACHABLE;
+    }
+    case s_n_llhttp__internal__n_url_skip_to_http09:
+    s_n_llhttp__internal__n_url_skip_to_http09: {
+      if (p == endp) {
+        return s_n_llhttp__internal__n_url_skip_to_http09;
+      }
+      switch (*p) {
+        case 9: {
+          p++;
+          goto s_n_llhttp__internal__n_error_2;
+        }
+        case 12: {
+          p++;
+          goto s_n_llhttp__internal__n_error_2;
+        }
+        default: {
+          p++;
+          goto s_n_llhttp__internal__n_url_to_http_09_bare_lf;
         }
       }
       UNREACHABLE;
@@ -3282,27 +3390,6 @@ static llparse_state_t llhttp__internal__run(
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_url_skip_to_http09:
-    s_n_llhttp__internal__n_url_skip_to_http09: {
-      if (p == endp) {
-        return s_n_llhttp__internal__n_url_skip_to_http09;
-      }
-      switch (*p) {
-        case 9: {
-          p++;
-          goto s_n_llhttp__internal__n_error_2;
-        }
-        case 12: {
-          p++;
-          goto s_n_llhttp__internal__n_error_2;
-        }
-        default: {
-          p++;
-          goto s_n_llhttp__internal__n_url_to_http_09;
-        }
-      }
-      UNREACHABLE;
-    }
     case s_n_llhttp__internal__n_url_skip_lf_to_http09_1:
     s_n_llhttp__internal__n_url_skip_lf_to_http09_1: {
       if (p == endp) {
@@ -3314,7 +3401,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_url_to_http_09;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_65;
+          goto s_n_llhttp__internal__n_error_66;
         }
       }
       UNREACHABLE;
@@ -3338,7 +3425,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_url_skip_lf_to_http09_1;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_65;
+          goto s_n_llhttp__internal__n_error_66;
         }
       }
       UNREACHABLE;
@@ -3355,13 +3442,13 @@ static llparse_state_t llhttp__internal__run(
       switch (match_seq.status) {
         case kMatchComplete: {
           p++;
-          goto s_n_llhttp__internal__n_error_74;
+          goto s_n_llhttp__internal__n_error_75;
         }
         case kMatchPause: {
           return s_n_llhttp__internal__n_req_pri_upgrade;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_75;
+          goto s_n_llhttp__internal__n_error_76;
         }
       }
       UNREACHABLE;
@@ -3377,7 +3464,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_headers_start;
         }
         default: {
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_27;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_28;
         }
       }
       UNREACHABLE;
@@ -3390,14 +3477,14 @@ static llparse_state_t llhttp__internal__run(
       switch (*p) {
         case 10: {
           p++;
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_26;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_27;
         }
         case 13: {
           p++;
           goto s_n_llhttp__internal__n_req_http_complete_crlf;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_73;
+          goto s_n_llhttp__internal__n_error_74;
         }
       }
       UNREACHABLE;
@@ -3420,12 +3507,12 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_21;
         default:
-          goto s_n_llhttp__internal__n_error_70;
+          goto s_n_llhttp__internal__n_error_71;
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_69:
-    s_n_llhttp__internal__n_error_69: {
+    case s_n_llhttp__internal__n_error_70:
+    s_n_llhttp__internal__n_error_70: {
       state->error = 0x9;
       state->reason = "Invalid HTTP version";
       state->error_pos = (const char*) p;
@@ -3433,8 +3520,8 @@ static llparse_state_t llhttp__internal__run(
       return s_error;
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_76:
-    s_n_llhttp__internal__n_error_76: {
+    case s_n_llhttp__internal__n_error_77:
+    s_n_llhttp__internal__n_error_77: {
       state->error = 0x9;
       state->reason = "Invalid minor version";
       state->error_pos = (const char*) p;
@@ -3504,8 +3591,8 @@ static llparse_state_t llhttp__internal__run(
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_77:
-    s_n_llhttp__internal__n_error_77: {
+    case s_n_llhttp__internal__n_error_78:
+    s_n_llhttp__internal__n_error_78: {
       state->error = 0x9;
       state->reason = "Expected dot";
       state->error_pos = (const char*) p;
@@ -3529,8 +3616,8 @@ static llparse_state_t llhttp__internal__run(
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_78:
-    s_n_llhttp__internal__n_error_78: {
+    case s_n_llhttp__internal__n_error_79:
+    s_n_llhttp__internal__n_error_79: {
       state->error = 0x9;
       state->reason = "Invalid major version";
       state->error_pos = (const char*) p;
@@ -3621,7 +3708,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_span_start_llhttp__on_version;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_79;
+          goto s_n_llhttp__internal__n_error_80;
         }
       }
       UNREACHABLE;
@@ -3702,7 +3789,7 @@ static llparse_state_t llhttp__internal__run(
         case 46:
           goto s_n_llhttp__internal__n_req_after_protocol;
         default:
-          goto s_n_llhttp__internal__n_error_68;
+          goto s_n_llhttp__internal__n_error_69;
       }
       UNREACHABLE;
     }
@@ -3714,12 +3801,12 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_22;
         default:
-          goto s_n_llhttp__internal__n_error_67;
+          goto s_n_llhttp__internal__n_error_68;
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_84:
-    s_n_llhttp__internal__n_error_84: {
+    case s_n_llhttp__internal__n_error_85:
+    s_n_llhttp__internal__n_error_85: {
       state->error = 0x8;
       state->reason = "Expected HTTP/, RTSP/ or ICE/";
       state->error_pos = (const char*) p;
@@ -3756,7 +3843,7 @@ static llparse_state_t llhttp__internal__run(
         case 33:
           goto s_n_llhttp__internal__n_req_after_protocol;
         default:
-          goto s_n_llhttp__internal__n_error_81;
+          goto s_n_llhttp__internal__n_error_82;
       }
       UNREACHABLE;
     }
@@ -3768,7 +3855,7 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_23;
         default:
-          goto s_n_llhttp__internal__n_error_80;
+          goto s_n_llhttp__internal__n_error_81;
       }
       UNREACHABLE;
     }
@@ -3827,7 +3914,7 @@ static llparse_state_t llhttp__internal__run(
         case 45:
           goto s_n_llhttp__internal__n_req_after_protocol;
         default:
-          goto s_n_llhttp__internal__n_error_83;
+          goto s_n_llhttp__internal__n_error_84;
       }
       UNREACHABLE;
     }
@@ -3839,7 +3926,7 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_24;
         default:
-          goto s_n_llhttp__internal__n_error_82;
+          goto s_n_llhttp__internal__n_error_83;
       }
       UNREACHABLE;
     }
@@ -3999,7 +4086,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_url_fragment;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_85;
+          goto s_n_llhttp__internal__n_error_86;
         }
       }
       UNREACHABLE;
@@ -4058,7 +4145,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_span_end_stub_query_3;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_86;
+          goto s_n_llhttp__internal__n_error_87;
         }
       }
       UNREACHABLE;
@@ -4095,7 +4182,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_url_query;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_87;
+          goto s_n_llhttp__internal__n_error_88;
         }
       }
       UNREACHABLE;
@@ -4215,10 +4302,10 @@ static llparse_state_t llhttp__internal__run(
         }
         case 8: {
           p++;
-          goto s_n_llhttp__internal__n_error_88;
+          goto s_n_llhttp__internal__n_error_89;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_89;
+          goto s_n_llhttp__internal__n_error_90;
         }
       }
       UNREACHABLE;
@@ -4276,7 +4363,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_url_server_with_at;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_90;
+          goto s_n_llhttp__internal__n_error_91;
         }
       }
       UNREACHABLE;
@@ -4292,7 +4379,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_url_server;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_91;
+          goto s_n_llhttp__internal__n_error_92;
         }
       }
       UNREACHABLE;
@@ -4328,7 +4415,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_url_schema_delim_1;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_91;
+          goto s_n_llhttp__internal__n_error_92;
         }
       }
       UNREACHABLE;
@@ -4378,7 +4465,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_url_schema;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_92;
+          goto s_n_llhttp__internal__n_error_93;
         }
       }
       UNREACHABLE;
@@ -4418,7 +4505,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_url_schema;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_93;
+          goto s_n_llhttp__internal__n_error_94;
         }
       }
       UNREACHABLE;
@@ -4510,7 +4597,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_req_spaces_before_url;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_94;
+          goto s_n_llhttp__internal__n_error_95;
         }
       }
       UNREACHABLE;
@@ -4523,7 +4610,7 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_29;
         default:
-          goto s_n_llhttp__internal__n_error_113;
+          goto s_n_llhttp__internal__n_error_114;
       }
       UNREACHABLE;
     }
@@ -4539,7 +4626,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_invoke_store_method_1;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4563,7 +4650,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_3;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4583,7 +4670,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_3;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4607,7 +4694,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_4;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4631,7 +4718,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_6;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4655,7 +4742,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_8;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4672,7 +4759,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_invoke_store_method_1;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4692,7 +4779,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_9;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4712,7 +4799,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_7;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4736,7 +4823,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_12;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4760,7 +4847,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_13;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4780,7 +4867,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_13;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4796,7 +4883,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_11;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4820,7 +4907,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_14;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4844,7 +4931,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_17;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4884,7 +4971,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_15;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4908,7 +4995,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_18;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4932,7 +5019,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_20;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4956,7 +5043,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_21;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -4976,7 +5063,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_21;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5000,7 +5087,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_23;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5024,7 +5111,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_24;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5048,7 +5135,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_26;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5072,7 +5159,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_28;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5089,7 +5176,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_invoke_store_method_1;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5109,7 +5196,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_29;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5129,7 +5216,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_27;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5153,7 +5240,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_30;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5181,7 +5268,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_30;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5205,7 +5292,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_31;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5229,7 +5316,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_32;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5253,7 +5340,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_35;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5277,7 +5364,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_36;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5297,7 +5384,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_36;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5321,7 +5408,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_37;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5345,7 +5432,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_38;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5369,7 +5456,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_42;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5393,7 +5480,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_43;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5413,7 +5500,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_43;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5429,7 +5516,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_41;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5450,7 +5537,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_40;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5474,7 +5561,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_45;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5495,7 +5582,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_invoke_store_method_1;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5527,7 +5614,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_44;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5551,7 +5638,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_46;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5575,7 +5662,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_49;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5599,7 +5686,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_50;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5623,7 +5710,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_51;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5647,7 +5734,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_52;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5675,7 +5762,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_52;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5691,7 +5778,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_48;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5715,7 +5802,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_55;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5732,7 +5819,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_invoke_store_method_1;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5756,7 +5843,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_58;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5776,7 +5863,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_58;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5796,7 +5883,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_56;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5820,7 +5907,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_59;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5844,7 +5931,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_60;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5868,7 +5955,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_60;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5892,7 +5979,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_62;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5916,7 +6003,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_63;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5936,7 +6023,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_63;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5960,7 +6047,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_66;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -5984,7 +6071,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_68;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -6008,7 +6095,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_69;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -6028,7 +6115,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_69;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -6052,7 +6139,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_after_start_req_70;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -6076,7 +6163,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_70;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -6092,7 +6179,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_65;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -6172,7 +6259,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_after_start_req_64;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_114;
+          goto s_n_llhttp__internal__n_error_115;
         }
       }
       UNREACHABLE;
@@ -6198,18 +6285,18 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_invoke_llhttp__on_status_complete;
         }
         default: {
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_30;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_31;
         }
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_invoke_test_lenient_flags_31:
-    s_n_llhttp__internal__n_invoke_test_lenient_flags_31: {
-      switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
+    case s_n_llhttp__internal__n_invoke_test_lenient_flags_32:
+    s_n_llhttp__internal__n_invoke_test_lenient_flags_32: {
+      switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
         case 1:
           goto s_n_llhttp__internal__n_invoke_llhttp__on_status_complete;
         default:
-          goto s_n_llhttp__internal__n_error_100;
+          goto s_n_llhttp__internal__n_error_101;
       }
       UNREACHABLE;
     }
@@ -6250,7 +6337,7 @@ static llparse_state_t llhttp__internal__run(
       switch (*p) {
         case 10: {
           p++;
-          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_29;
+          goto s_n_llhttp__internal__n_invoke_test_lenient_flags_30;
         }
         case 13: {
           p++;
@@ -6261,7 +6348,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_span_start_llhttp__on_status;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_101;
+          goto s_n_llhttp__internal__n_error_102;
         }
       }
       UNREACHABLE;
@@ -6323,7 +6410,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_invoke_mul_add_status_code_2;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_103;
+          goto s_n_llhttp__internal__n_error_104;
         }
       }
       UNREACHABLE;
@@ -6385,7 +6472,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_invoke_mul_add_status_code_1;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_105;
+          goto s_n_llhttp__internal__n_error_106;
         }
       }
       UNREACHABLE;
@@ -6447,7 +6534,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_invoke_mul_add_status_code;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_107;
+          goto s_n_llhttp__internal__n_error_108;
         }
       }
       UNREACHABLE;
@@ -6463,7 +6550,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_invoke_update_status_code;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_108;
+          goto s_n_llhttp__internal__n_error_109;
         }
       }
       UNREACHABLE;
@@ -6476,12 +6563,12 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_28;
         default:
-          goto s_n_llhttp__internal__n_error_96;
+          goto s_n_llhttp__internal__n_error_97;
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_95:
-    s_n_llhttp__internal__n_error_95: {
+    case s_n_llhttp__internal__n_error_96:
+    s_n_llhttp__internal__n_error_96: {
       state->error = 0x9;
       state->reason = "Invalid HTTP version";
       state->error_pos = (const char*) p;
@@ -6489,8 +6576,8 @@ static llparse_state_t llhttp__internal__run(
       return s_error;
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_109:
-    s_n_llhttp__internal__n_error_109: {
+    case s_n_llhttp__internal__n_error_110:
+    s_n_llhttp__internal__n_error_110: {
       state->error = 0x9;
       state->reason = "Invalid minor version";
       state->error_pos = (const char*) p;
@@ -6560,8 +6647,8 @@ static llparse_state_t llhttp__internal__run(
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_110:
-    s_n_llhttp__internal__n_error_110: {
+    case s_n_llhttp__internal__n_error_111:
+    s_n_llhttp__internal__n_error_111: {
       state->error = 0x9;
       state->reason = "Expected dot";
       state->error_pos = (const char*) p;
@@ -6585,8 +6672,8 @@ static llparse_state_t llhttp__internal__run(
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_111:
-    s_n_llhttp__internal__n_error_111: {
+    case s_n_llhttp__internal__n_error_112:
+    s_n_llhttp__internal__n_error_112: {
       state->error = 0x9;
       state->reason = "Invalid major version";
       state->error_pos = (const char*) p;
@@ -6677,7 +6764,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_span_start_llhttp__on_version_1;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_116;
+          goto s_n_llhttp__internal__n_error_117;
         }
       }
       UNREACHABLE;
@@ -6690,12 +6777,12 @@ static llparse_state_t llhttp__internal__run(
         case 21:
           goto s_n_llhttp__internal__n_pause_30;
         default:
-          goto s_n_llhttp__internal__n_error_115;
+          goto s_n_llhttp__internal__n_error_116;
       }
       UNREACHABLE;
     }
-    case s_n_llhttp__internal__n_error_117:
-    s_n_llhttp__internal__n_error_117: {
+    case s_n_llhttp__internal__n_error_118:
+    s_n_llhttp__internal__n_error_118: {
       state->error = 0x8;
       state->reason = "Expected HTTP/, RTSP/ or ICE/";
       state->error_pos = (const char*) p;
@@ -6837,7 +6924,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_req_or_res_method_2;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_112;
+          goto s_n_llhttp__internal__n_error_113;
         }
       }
       UNREACHABLE;
@@ -6868,7 +6955,7 @@ static llparse_state_t llhttp__internal__run(
           return s_n_llhttp__internal__n_req_or_res_method_3;
         }
         case kMatchMismatch: {
-          goto s_n_llhttp__internal__n_error_112;
+          goto s_n_llhttp__internal__n_error_113;
         }
       }
       UNREACHABLE;
@@ -6888,7 +6975,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_req_or_res_method_3;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_112;
+          goto s_n_llhttp__internal__n_error_113;
         }
       }
       UNREACHABLE;
@@ -6904,7 +6991,7 @@ static llparse_state_t llhttp__internal__run(
           goto s_n_llhttp__internal__n_req_or_res_method_1;
         }
         default: {
-          goto s_n_llhttp__internal__n_error_112;
+          goto s_n_llhttp__internal__n_error_113;
         }
       }
       UNREACHABLE;
@@ -7006,7 +7093,7 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_8: {
+  s_n_llhttp__internal__n_error_9: {
     state->error = 0x5;
     state->reason = "Data after `Connection: close`";
     state->error_pos = (const char*) p;
@@ -7014,17 +7101,17 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_3: {
-    switch (llhttp__internal__c_test_lenient_flags_3(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_4: {
+    switch (llhttp__internal__c_test_lenient_flags_4(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_closed;
       default:
-        goto s_n_llhttp__internal__n_error_8;
+        goto s_n_llhttp__internal__n_error_9;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_2: {
-    switch (llhttp__internal__c_test_lenient_flags_2(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_3: {
+    switch (llhttp__internal__c_test_lenient_flags_3(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_invoke_update_initial_message_completed;
       default:
@@ -7035,7 +7122,7 @@ static llparse_state_t llhttp__internal__run(
   s_n_llhttp__internal__n_invoke_update_finish_1: {
     switch (llhttp__internal__c_update_finish_1(state, p, endp)) {
       default:
-        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_2;
+        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_3;
     }
     UNREACHABLE;
   }
@@ -7047,7 +7134,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_38: {
+  s_n_llhttp__internal__n_error_39: {
     state->error = 0x12;
     state->reason = "`on_message_complete` callback error";
     state->error_pos = (const char*) p;
@@ -7063,7 +7150,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_40: {
+  s_n_llhttp__internal__n_error_41: {
     state->error = 0x14;
     state->reason = "`on_chunk_complete` callback error";
     state->error_pos = (const char*) p;
@@ -7078,7 +7165,7 @@ static llparse_state_t llhttp__internal__run(
       case 21:
         goto s_n_llhttp__internal__n_pause_15;
       default:
-        goto s_n_llhttp__internal__n_error_40;
+        goto s_n_llhttp__internal__n_error_41;
     }
     UNREACHABLE;
   }
@@ -7090,7 +7177,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_9: {
+  s_n_llhttp__internal__n_error_10: {
     state->error = 0x12;
     state->reason = "`on_message_complete` callback error";
     state->error_pos = (const char*) p;
@@ -7105,11 +7192,11 @@ static llparse_state_t llhttp__internal__run(
       case 21:
         goto s_n_llhttp__internal__n_pause_2;
       default:
-        goto s_n_llhttp__internal__n_error_9;
+        goto s_n_llhttp__internal__n_error_10;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_36: {
+  s_n_llhttp__internal__n_error_37: {
     state->error = 0xc;
     state->reason = "Chunk size overflow";
     state->error_pos = (const char*) p;
@@ -7117,7 +7204,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_10: {
+  s_n_llhttp__internal__n_error_11: {
     state->error = 0xc;
     state->reason = "Invalid character in chunk size";
     state->error_pos = (const char*) p;
@@ -7125,12 +7212,12 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_4: {
-    switch (llhttp__internal__c_test_lenient_flags_4(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_5: {
+    switch (llhttp__internal__c_test_lenient_flags_5(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_chunk_size_otherwise;
       default:
-        goto s_n_llhttp__internal__n_error_10;
+        goto s_n_llhttp__internal__n_error_11;
     }
     UNREACHABLE;
   }
@@ -7142,7 +7229,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_14: {
+  s_n_llhttp__internal__n_error_15: {
     state->error = 0x14;
     state->reason = "`on_chunk_complete` callback error";
     state->error_pos = (const char*) p;
@@ -7157,11 +7244,11 @@ static llparse_state_t llhttp__internal__run(
       case 21:
         goto s_n_llhttp__internal__n_pause_3;
       default:
-        goto s_n_llhttp__internal__n_error_14;
+        goto s_n_llhttp__internal__n_error_15;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_13: {
+  s_n_llhttp__internal__n_error_14: {
     state->error = 0x19;
     state->reason = "Missing expected CR after chunk data";
     state->error_pos = (const char*) p;
@@ -7169,16 +7256,16 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_6: {
-    switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_7: {
+    switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_invoke_llhttp__on_chunk_complete;
       default:
-        goto s_n_llhttp__internal__n_error_13;
+        goto s_n_llhttp__internal__n_error_14;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_15: {
+  s_n_llhttp__internal__n_error_16: {
     state->error = 0x2;
     state->reason = "Expected LF after chunk data";
     state->error_pos = (const char*) p;
@@ -7186,12 +7273,12 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_7: {
-    switch (llhttp__internal__c_test_lenient_flags_7(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_8: {
+    switch (llhttp__internal__c_test_lenient_flags_8(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_invoke_llhttp__on_chunk_complete;
       default:
-        goto s_n_llhttp__internal__n_error_15;
+        goto s_n_llhttp__internal__n_error_16;
     }
     UNREACHABLE;
   }
@@ -7226,7 +7313,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_12: {
+  s_n_llhttp__internal__n_error_13: {
     state->error = 0x13;
     state->reason = "`on_chunk_header` callback error";
     state->error_pos = (const char*) p;
@@ -7241,11 +7328,11 @@ static llparse_state_t llhttp__internal__run(
       case 21:
         goto s_n_llhttp__internal__n_pause_4;
       default:
-        goto s_n_llhttp__internal__n_error_12;
+        goto s_n_llhttp__internal__n_error_13;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_16: {
+  s_n_llhttp__internal__n_error_17: {
     state->error = 0x2;
     state->reason = "Expected LF after chunk size";
     state->error_pos = (const char*) p;
@@ -7253,16 +7340,16 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_8: {
-    switch (llhttp__internal__c_test_lenient_flags_8(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_9: {
+    switch (llhttp__internal__c_test_lenient_flags_9(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_invoke_llhttp__on_chunk_header;
       default:
-        goto s_n_llhttp__internal__n_error_16;
+        goto s_n_llhttp__internal__n_error_17;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_11: {
+  s_n_llhttp__internal__n_error_12: {
     state->error = 0x19;
     state->reason = "Missing expected CR after chunk size";
     state->error_pos = (const char*) p;
@@ -7270,21 +7357,13 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_5: {
-    switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_6: {
+    switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_chunk_size_almost_done;
       default:
-        goto s_n_llhttp__internal__n_error_11;
+        goto s_n_llhttp__internal__n_error_12;
     }
-    UNREACHABLE;
-  }
-  s_n_llhttp__internal__n_error_17: {
-    state->error = 0x2;
-    state->reason = "Invalid character in chunk extensions";
-    state->error_pos = (const char*) p;
-    state->_current = (void*) (intptr_t) s_error;
-    return s_error;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_error_18: {
@@ -7295,7 +7374,15 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_20: {
+  s_n_llhttp__internal__n_error_19: {
+    state->error = 0x2;
+    state->reason = "Invalid character in chunk extensions";
+    state->error_pos = (const char*) p;
+    state->_current = (void*) (intptr_t) s_error;
+    return s_error;
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_error_21: {
     state->error = 0x19;
     state->reason = "Missing expected CR after chunk extension name";
     state->error_pos = (const char*) p;
@@ -7307,11 +7394,11 @@ static llparse_state_t llhttp__internal__run(
     state->error = 0x15;
     state->reason = "on_chunk_extension_name pause";
     state->error_pos = (const char*) p;
-    state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_invoke_test_lenient_flags_9;
+    state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_invoke_test_lenient_flags_10;
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_19: {
+  s_n_llhttp__internal__n_error_20: {
     state->error = 0x22;
     state->reason = "`on_chunk_extension_name` callback error";
     state->error_pos = (const char*) p;
@@ -7343,7 +7430,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_21: {
+  s_n_llhttp__internal__n_error_22: {
     state->error = 0x22;
     state->reason = "`on_chunk_extension_name` callback error";
     state->error_pos = (const char*) p;
@@ -7376,7 +7463,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_22: {
+  s_n_llhttp__internal__n_error_23: {
     state->error = 0x22;
     state->reason = "`on_chunk_extension_name` callback error";
     state->error_pos = (const char*) p;
@@ -7401,7 +7488,7 @@ static llparse_state_t llhttp__internal__run(
     goto s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_name_complete_2;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_25: {
+  s_n_llhttp__internal__n_error_26: {
     state->error = 0x19;
     state->reason = "Missing expected CR after chunk extension value";
     state->error_pos = (const char*) p;
@@ -7413,11 +7500,11 @@ static llparse_state_t llhttp__internal__run(
     state->error = 0x15;
     state->reason = "on_chunk_extension_value pause";
     state->error_pos = (const char*) p;
-    state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_invoke_test_lenient_flags_10;
+    state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_invoke_test_lenient_flags_11;
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_24: {
+  s_n_llhttp__internal__n_error_25: {
     state->error = 0x23;
     state->reason = "`on_chunk_extension_value` callback error";
     state->error_pos = (const char*) p;
@@ -7449,7 +7536,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_26: {
+  s_n_llhttp__internal__n_error_27: {
     state->error = 0x23;
     state->reason = "`on_chunk_extension_value` callback error";
     state->error_pos = (const char*) p;
@@ -7474,7 +7561,7 @@ static llparse_state_t llhttp__internal__run(
     goto s_n_llhttp__internal__n_invoke_llhttp__on_chunk_extension_value_complete_1;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_28: {
+  s_n_llhttp__internal__n_error_29: {
     state->error = 0x19;
     state->reason = "Missing expected CR after chunk extension value";
     state->error_pos = (const char*) p;
@@ -7482,16 +7569,16 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_11: {
-    switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_12: {
+    switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_chunk_size_almost_done;
       default:
-        goto s_n_llhttp__internal__n_error_28;
+        goto s_n_llhttp__internal__n_error_29;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_29: {
+  s_n_llhttp__internal__n_error_30: {
     state->error = 0x2;
     state->reason = "Invalid character in chunk extensions quote value";
     state->error_pos = (const char*) p;
@@ -7507,7 +7594,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_27: {
+  s_n_llhttp__internal__n_error_28: {
     state->error = 0x23;
     state->reason = "`on_chunk_extension_value` callback error";
     state->error_pos = (const char*) p;
@@ -7541,11 +7628,11 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) (p + 1);
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_30;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_31;
       return s_error;
     }
     p++;
-    goto s_n_llhttp__internal__n_error_30;
+    goto s_n_llhttp__internal__n_error_31;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_span_end_llhttp__on_chunk_extension_value_4: {
@@ -7558,11 +7645,11 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) (p + 1);
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_31;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_32;
       return s_error;
     }
     p++;
-    goto s_n_llhttp__internal__n_error_31;
+    goto s_n_llhttp__internal__n_error_32;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_pause_11: {
@@ -7573,7 +7660,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_32: {
+  s_n_llhttp__internal__n_error_33: {
     state->error = 0x23;
     state->reason = "`on_chunk_extension_value` callback error";
     state->error_pos = (const char*) p;
@@ -7608,11 +7695,11 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) (p + 1);
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_33;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_34;
       return s_error;
     }
     p++;
-    goto s_n_llhttp__internal__n_error_33;
+    goto s_n_llhttp__internal__n_error_34;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_pause_12: {
@@ -7623,7 +7710,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_23: {
+  s_n_llhttp__internal__n_error_24: {
     state->error = 0x22;
     state->reason = "`on_chunk_extension_name` callback error";
     state->error_pos = (const char*) p;
@@ -7638,7 +7725,7 @@ static llparse_state_t llhttp__internal__run(
       case 21:
         goto s_n_llhttp__internal__n_pause_12;
       default:
-        goto s_n_llhttp__internal__n_error_23;
+        goto s_n_llhttp__internal__n_error_24;
     }
     UNREACHABLE;
   }
@@ -7669,14 +7756,14 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) (p + 1);
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_34;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_35;
       return s_error;
     }
     p++;
-    goto s_n_llhttp__internal__n_error_34;
+    goto s_n_llhttp__internal__n_error_35;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_35: {
+  s_n_llhttp__internal__n_error_36: {
     state->error = 0xc;
     state->reason = "Invalid character in chunk size";
     state->error_pos = (const char*) p;
@@ -7687,13 +7774,13 @@ static llparse_state_t llhttp__internal__run(
   s_n_llhttp__internal__n_invoke_mul_add_content_length: {
     switch (llhttp__internal__c_mul_add_content_length(state, p, endp, match)) {
       case 1:
-        goto s_n_llhttp__internal__n_error_36;
+        goto s_n_llhttp__internal__n_error_37;
       default:
         goto s_n_llhttp__internal__n_chunk_size;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_37: {
+  s_n_llhttp__internal__n_error_38: {
     state->error = 0xc;
     state->reason = "Invalid character in chunk size";
     state->error_pos = (const char*) p;
@@ -7724,7 +7811,7 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_39: {
+  s_n_llhttp__internal__n_error_40: {
     state->error = 0xf;
     state->reason = "Request has invalid `Transfer-Encoding`";
     state->error_pos = (const char*) p;
@@ -7740,7 +7827,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_7: {
+  s_n_llhttp__internal__n_error_8: {
     state->error = 0x12;
     state->reason = "`on_message_complete` callback error";
     state->error_pos = (const char*) p;
@@ -7755,7 +7842,7 @@ static llparse_state_t llhttp__internal__run(
       case 21:
         goto s_n_llhttp__internal__n_pause;
       default:
-        goto s_n_llhttp__internal__n_error_7;
+        goto s_n_llhttp__internal__n_error_8;
     }
     UNREACHABLE;
   }
@@ -7788,7 +7875,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_6: {
+  s_n_llhttp__internal__n_error_7: {
     state->error = 0x11;
     state->reason = "User callback error";
     state->error_pos = (const char*) p;
@@ -7807,7 +7894,7 @@ static llparse_state_t llhttp__internal__run(
       case 21:
         goto s_n_llhttp__internal__n_pause_14;
       default:
-        goto s_n_llhttp__internal__n_error_6;
+        goto s_n_llhttp__internal__n_error_7;
     }
     UNREACHABLE;
   }
@@ -7827,12 +7914,12 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_1: {
-    switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_2: {
+    switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_invoke_test_flags;
       default:
-        goto s_n_llhttp__internal__n_error_5;
+        goto s_n_llhttp__internal__n_error_6;
     }
     UNREACHABLE;
   }
@@ -7844,7 +7931,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_42: {
+  s_n_llhttp__internal__n_error_43: {
     state->error = 0x14;
     state->reason = "`on_chunk_complete` callback error";
     state->error_pos = (const char*) p;
@@ -7859,7 +7946,7 @@ static llparse_state_t llhttp__internal__run(
       case 21:
         goto s_n_llhttp__internal__n_pause_17;
       default:
-        goto s_n_llhttp__internal__n_error_42;
+        goto s_n_llhttp__internal__n_error_43;
     }
     UNREACHABLE;
   }
@@ -7892,7 +7979,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_41: {
+  s_n_llhttp__internal__n_error_42: {
     state->error = 0x11;
     state->reason = "User callback error";
     state->error_pos = (const char*) p;
@@ -7911,7 +7998,7 @@ static llparse_state_t llhttp__internal__run(
       case 21:
         goto s_n_llhttp__internal__n_pause_16;
       default:
-        goto s_n_llhttp__internal__n_error_41;
+        goto s_n_llhttp__internal__n_error_42;
     }
     UNREACHABLE;
   }
@@ -7931,7 +8018,7 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_43: {
+  s_n_llhttp__internal__n_error_44: {
     state->error = 0x2;
     state->reason = "Expected LF after headers";
     state->error_pos = (const char*) p;
@@ -7939,16 +8026,16 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_12: {
-    switch (llhttp__internal__c_test_lenient_flags_8(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_13: {
+    switch (llhttp__internal__c_test_lenient_flags_9(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_invoke_test_flags_1;
       default:
-        goto s_n_llhttp__internal__n_error_43;
+        goto s_n_llhttp__internal__n_error_44;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_44: {
+  s_n_llhttp__internal__n_error_45: {
     state->error = 0xa;
     state->reason = "Invalid header token";
     state->error_pos = (const char*) p;
@@ -7966,15 +8053,15 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) (p + 1);
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_5;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_6;
       return s_error;
     }
     p++;
-    goto s_n_llhttp__internal__n_error_5;
+    goto s_n_llhttp__internal__n_error_6;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_13: {
-    switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_14: {
+    switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_header_field_colon_discard_ws;
       default:
@@ -7982,7 +8069,7 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_62: {
+  s_n_llhttp__internal__n_error_63: {
     state->error = 0xb;
     state->reason = "Content-Length can't be present with Transfer-Encoding";
     state->error_pos = (const char*) p;
@@ -7990,7 +8077,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_47: {
+  s_n_llhttp__internal__n_error_48: {
     state->error = 0xa;
     state->reason = "Invalid header value char";
     state->error_pos = (const char*) p;
@@ -7998,16 +8085,16 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_15: {
-    switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_16: {
+    switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_header_value_discard_ws;
       default:
-        goto s_n_llhttp__internal__n_error_47;
+        goto s_n_llhttp__internal__n_error_48;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_49: {
+  s_n_llhttp__internal__n_error_50: {
     state->error = 0xb;
     state->reason = "Empty Content-Length";
     state->error_pos = (const char*) p;
@@ -8015,7 +8102,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_50: {
+  s_n_llhttp__internal__n_error_51: {
     state->error = 0xf;
     state->reason = "Empty Transfer-Encoding";
     state->error_pos = (const char*) p;
@@ -8031,7 +8118,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_48: {
+  s_n_llhttp__internal__n_error_49: {
     state->error = 0x1d;
     state->reason = "`on_header_value_complete` callback error";
     state->error_pos = (const char*) p;
@@ -8108,15 +8195,15 @@ static llparse_state_t llhttp__internal__run(
   s_n_llhttp__internal__n_invoke_load_header_state_1: {
     switch (llhttp__internal__c_load_header_state(state, p, endp)) {
       case 2:
-        goto s_n_llhttp__internal__n_error_49;
-      case 3:
         goto s_n_llhttp__internal__n_error_50;
+      case 3:
+        goto s_n_llhttp__internal__n_error_51;
       default:
         goto s_n_llhttp__internal__n_invoke_load_header_state_2;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_46: {
+  s_n_llhttp__internal__n_error_47: {
     state->error = 0xa;
     state->reason = "Invalid header value char";
     state->error_pos = (const char*) p;
@@ -8124,16 +8211,16 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_14: {
-    switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_15: {
+    switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_header_value_discard_lws;
       default:
-        goto s_n_llhttp__internal__n_error_46;
+        goto s_n_llhttp__internal__n_error_47;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_51: {
+  s_n_llhttp__internal__n_error_52: {
     state->error = 0x2;
     state->reason = "Expected LF after CR";
     state->error_pos = (const char*) p;
@@ -8141,12 +8228,12 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_16: {
-    switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_17: {
+    switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_header_value_discard_lws;
       default:
-        goto s_n_llhttp__internal__n_error_51;
+        goto s_n_llhttp__internal__n_error_52;
     }
     UNREACHABLE;
   }
@@ -8166,7 +8253,7 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_53: {
+  s_n_llhttp__internal__n_error_54: {
     state->error = 0xa;
     state->reason = "Unexpected whitespace after header value";
     state->error_pos = (const char*) p;
@@ -8174,12 +8261,12 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_18: {
-    switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_19: {
+    switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_invoke_load_header_state_4;
       default:
-        goto s_n_llhttp__internal__n_error_53;
+        goto s_n_llhttp__internal__n_error_54;
     }
     UNREACHABLE;
   }
@@ -8233,7 +8320,7 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_54: {
+  s_n_llhttp__internal__n_error_55: {
     state->error = 0x3;
     state->reason = "Missing expected LF after header value";
     state->error_pos = (const char*) p;
@@ -8241,7 +8328,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_52: {
+  s_n_llhttp__internal__n_error_53: {
     state->error = 0x19;
     state->reason = "Missing expected CR after header value";
     state->error_pos = (const char*) p;
@@ -8259,10 +8346,10 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_invoke_test_lenient_flags_17;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_invoke_test_lenient_flags_18;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_invoke_test_lenient_flags_17;
+    goto s_n_llhttp__internal__n_invoke_test_lenient_flags_18;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_span_end_llhttp__on_header_value_2: {
@@ -8325,10 +8412,10 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_56;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_57;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_error_56;
+    goto s_n_llhttp__internal__n_error_57;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_span_end_llhttp__on_header_value_3: {
@@ -8341,14 +8428,14 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_55;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_56;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_error_55;
+    goto s_n_llhttp__internal__n_error_56;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_20: {
-    switch (llhttp__internal__c_test_lenient_flags_20(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_21: {
+    switch (llhttp__internal__c_test_lenient_flags_21(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_header_value_relaxed;
       default:
@@ -8356,12 +8443,12 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_19: {
-    switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_20: {
+    switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_header_value_lenient;
       default:
-        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_20;
+        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_21;
     }
     UNREACHABLE;
   }
@@ -8416,6 +8503,106 @@ static llparse_state_t llhttp__internal__run(
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_invoke_update_header_state_5: {
+    switch (llhttp__internal__c_update_header_state(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_header_value_connection_token;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_or_flags_17: {
+    switch (llhttp__internal__c_or_flags_5(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_invoke_update_header_state_5;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_or_flags_18: {
+    switch (llhttp__internal__c_or_flags_6(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_invoke_update_header_state_5;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_or_flags_19: {
+    switch (llhttp__internal__c_or_flags_7(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_invoke_update_header_state_5;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_or_flags_20: {
+    switch (llhttp__internal__c_or_flags_8(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_header_value_connection_token;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_load_header_state_7: {
+    switch (llhttp__internal__c_load_header_state(state, p, endp)) {
+      case 5:
+        goto s_n_llhttp__internal__n_invoke_or_flags_17;
+      case 6:
+        goto s_n_llhttp__internal__n_invoke_or_flags_18;
+      case 7:
+        goto s_n_llhttp__internal__n_invoke_or_flags_19;
+      case 8:
+        goto s_n_llhttp__internal__n_invoke_or_flags_20;
+      default:
+        goto s_n_llhttp__internal__n_header_value_connection_token;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_update_header_state_6: {
+    switch (llhttp__internal__c_update_header_state(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_header_value_connection;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_or_flags_21: {
+    switch (llhttp__internal__c_or_flags_5(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_invoke_update_header_state_6;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_or_flags_22: {
+    switch (llhttp__internal__c_or_flags_6(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_invoke_update_header_state_6;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_or_flags_23: {
+    switch (llhttp__internal__c_or_flags_7(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_invoke_update_header_state_6;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_or_flags_24: {
+    switch (llhttp__internal__c_or_flags_8(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_header_value_connection;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_load_header_state_8: {
+    switch (llhttp__internal__c_load_header_state(state, p, endp)) {
+      case 5:
+        goto s_n_llhttp__internal__n_invoke_or_flags_21;
+      case 6:
+        goto s_n_llhttp__internal__n_invoke_or_flags_22;
+      case 7:
+        goto s_n_llhttp__internal__n_invoke_or_flags_23;
+      case 8:
+        goto s_n_llhttp__internal__n_invoke_or_flags_24;
+      default:
+        goto s_n_llhttp__internal__n_header_value_connection;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_update_header_state_7: {
     switch (llhttp__internal__c_update_header_state_1(state, p, endp)) {
       default:
         goto s_n_llhttp__internal__n_header_value_connection_token;
@@ -8425,19 +8612,76 @@ static llparse_state_t llhttp__internal__run(
   s_n_llhttp__internal__n_invoke_update_header_state_3: {
     switch (llhttp__internal__c_update_header_state_3(state, p, endp)) {
       default:
-        goto s_n_llhttp__internal__n_header_value_connection_ws;
+        goto s_n_llhttp__internal__n_header_value_connection_close;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_update_header_state_6: {
-    switch (llhttp__internal__c_update_header_state_6(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_update_header_state_9: {
+    switch (llhttp__internal__c_update_header_state(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_header_value_connection;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_or_flags_25: {
+    switch (llhttp__internal__c_or_flags_5(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_invoke_update_header_state_9;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_or_flags_26: {
+    switch (llhttp__internal__c_or_flags_6(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_invoke_update_header_state_9;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_or_flags_27: {
+    switch (llhttp__internal__c_or_flags_7(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_invoke_update_header_state_9;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_or_flags_28: {
+    switch (llhttp__internal__c_or_flags_8(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_header_value_connection;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_load_header_state_9: {
+    switch (llhttp__internal__c_load_header_state(state, p, endp)) {
+      case 5:
+        goto s_n_llhttp__internal__n_invoke_or_flags_25;
+      case 6:
+        goto s_n_llhttp__internal__n_invoke_or_flags_26;
+      case 7:
+        goto s_n_llhttp__internal__n_invoke_or_flags_27;
+      case 8:
+        goto s_n_llhttp__internal__n_invoke_or_flags_28;
+      default:
+        goto s_n_llhttp__internal__n_header_value_connection;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_update_header_state_10: {
+    switch (llhttp__internal__c_update_header_state_1(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_header_value_connection_token;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_update_header_state_8: {
+    switch (llhttp__internal__c_update_header_state_8(state, p, endp)) {
       default:
         goto s_n_llhttp__internal__n_header_value_connection_ws;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_update_header_state_7: {
-    switch (llhttp__internal__c_update_header_state_7(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_update_header_state_11: {
+    switch (llhttp__internal__c_update_header_state_11(state, p, endp)) {
       default:
         goto s_n_llhttp__internal__n_header_value_connection_ws;
     }
@@ -8453,10 +8697,10 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_58;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_59;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_error_58;
+    goto s_n_llhttp__internal__n_error_59;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_invoke_mul_add_content_length_1: {
@@ -8468,8 +8712,8 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_or_flags_17: {
-    switch (llhttp__internal__c_or_flags_17(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_or_flags_29: {
+    switch (llhttp__internal__c_or_flags_29(state, p, endp)) {
       default:
         goto s_n_llhttp__internal__n_header_value_otherwise;
     }
@@ -8485,13 +8729,13 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_59;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_60;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_error_59;
+    goto s_n_llhttp__internal__n_error_60;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_57: {
+  s_n_llhttp__internal__n_error_58: {
     state->error = 0x4;
     state->reason = "Duplicate Content-Length";
     state->error_pos = (const char*) p;
@@ -8504,11 +8748,35 @@ static llparse_state_t llhttp__internal__run(
       case 0:
         goto s_n_llhttp__internal__n_header_value_content_length;
       default:
-        goto s_n_llhttp__internal__n_error_57;
+        goto s_n_llhttp__internal__n_error_58;
     }
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_span_end_llhttp__on_header_value_10: {
+    const unsigned char* start;
+    int err;
+    
+    start = state->_span_pos0;
+    state->_span_pos0 = NULL;
+    err = llhttp__on_header_value(state, start, p);
+    if (err != 0) {
+      state->error = err;
+      state->error_pos = (const char*) (p + 1);
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_62;
+      return s_error;
+    }
+    p++;
+    goto s_n_llhttp__internal__n_error_62;
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_update_header_state_12: {
+    switch (llhttp__internal__c_update_header_state_12(state, p, endp)) {
+      default:
+        goto s_n_llhttp__internal__n_header_value_otherwise;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_span_end_llhttp__on_header_value_9: {
     const unsigned char* start;
     int err;
     
@@ -8525,32 +8793,8 @@ static llparse_state_t llhttp__internal__run(
     goto s_n_llhttp__internal__n_error_61;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_update_header_state_8: {
-    switch (llhttp__internal__c_update_header_state_8(state, p, endp)) {
-      default:
-        goto s_n_llhttp__internal__n_header_value_otherwise;
-    }
-    UNREACHABLE;
-  }
-  s_n_llhttp__internal__n_span_end_llhttp__on_header_value_9: {
-    const unsigned char* start;
-    int err;
-    
-    start = state->_span_pos0;
-    state->_span_pos0 = NULL;
-    err = llhttp__on_header_value(state, start, p);
-    if (err != 0) {
-      state->error = err;
-      state->error_pos = (const char*) (p + 1);
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_60;
-      return s_error;
-    }
-    p++;
-    goto s_n_llhttp__internal__n_error_60;
-    UNREACHABLE;
-  }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_21: {
-    switch (llhttp__internal__c_test_lenient_flags_21(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_22: {
+    switch (llhttp__internal__c_test_lenient_flags_22(state, p, endp)) {
       case 0:
         goto s_n_llhttp__internal__n_span_end_llhttp__on_header_value_9;
       default:
@@ -8561,13 +8805,13 @@ static llparse_state_t llhttp__internal__run(
   s_n_llhttp__internal__n_invoke_load_type_1: {
     switch (llhttp__internal__c_load_type(state, p, endp)) {
       case 1:
-        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_21;
+        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_22;
       default:
         goto s_n_llhttp__internal__n_header_value_te_chunked;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_update_header_state_9: {
+  s_n_llhttp__internal__n_invoke_update_header_state_13: {
     switch (llhttp__internal__c_update_header_state_1(state, p, endp)) {
       default:
         goto s_n_llhttp__internal__n_header_value;
@@ -8581,33 +8825,33 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_or_flags_19: {
-    switch (llhttp__internal__c_or_flags_18(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_or_flags_31: {
+    switch (llhttp__internal__c_or_flags_30(state, p, endp)) {
       default:
         goto s_n_llhttp__internal__n_invoke_and_flags;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_22: {
-    switch (llhttp__internal__c_test_lenient_flags_21(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_23: {
+    switch (llhttp__internal__c_test_lenient_flags_22(state, p, endp)) {
       case 0:
         goto s_n_llhttp__internal__n_span_end_llhttp__on_header_value_10;
       default:
-        goto s_n_llhttp__internal__n_invoke_or_flags_19;
+        goto s_n_llhttp__internal__n_invoke_or_flags_31;
     }
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_invoke_load_type_2: {
     switch (llhttp__internal__c_load_type(state, p, endp)) {
       case 1:
-        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_22;
+        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_23;
       default:
-        goto s_n_llhttp__internal__n_invoke_or_flags_19;
+        goto s_n_llhttp__internal__n_invoke_or_flags_31;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_or_flags_18: {
-    switch (llhttp__internal__c_or_flags_18(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_or_flags_30: {
+    switch (llhttp__internal__c_or_flags_30(state, p, endp)) {
       default:
         goto s_n_llhttp__internal__n_invoke_and_flags;
     }
@@ -8618,14 +8862,14 @@ static llparse_state_t llhttp__internal__run(
       case 1:
         goto s_n_llhttp__internal__n_invoke_load_type_2;
       default:
-        goto s_n_llhttp__internal__n_invoke_or_flags_18;
+        goto s_n_llhttp__internal__n_invoke_or_flags_30;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_or_flags_20: {
-    switch (llhttp__internal__c_or_flags_20(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_or_flags_32: {
+    switch (llhttp__internal__c_or_flags_32(state, p, endp)) {
       default:
-        goto s_n_llhttp__internal__n_invoke_update_header_state_9;
+        goto s_n_llhttp__internal__n_invoke_update_header_state_13;
     }
     UNREACHABLE;
   }
@@ -8638,16 +8882,16 @@ static llparse_state_t llhttp__internal__run(
       case 3:
         goto s_n_llhttp__internal__n_invoke_test_flags_3;
       case 4:
-        goto s_n_llhttp__internal__n_invoke_or_flags_20;
+        goto s_n_llhttp__internal__n_invoke_or_flags_32;
       default:
         goto s_n_llhttp__internal__n_header_value;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_23: {
-    switch (llhttp__internal__c_test_lenient_flags_23(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_24: {
+    switch (llhttp__internal__c_test_lenient_flags_24(state, p, endp)) {
       case 0:
-        goto s_n_llhttp__internal__n_error_62;
+        goto s_n_llhttp__internal__n_error_63;
       default:
         goto s_n_llhttp__internal__n_header_value_discard_ws;
     }
@@ -8656,13 +8900,13 @@ static llparse_state_t llhttp__internal__run(
   s_n_llhttp__internal__n_invoke_test_flags_4: {
     switch (llhttp__internal__c_test_flags_4(state, p, endp)) {
       case 1:
-        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_23;
+        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_24;
       default:
         goto s_n_llhttp__internal__n_header_value_discard_ws;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_63: {
+  s_n_llhttp__internal__n_error_64: {
     state->error = 0xf;
     state->reason = "Transfer-Encoding can't be present with Content-Length";
     state->error_pos = (const char*) p;
@@ -8670,10 +8914,10 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_24: {
-    switch (llhttp__internal__c_test_lenient_flags_23(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_25: {
+    switch (llhttp__internal__c_test_lenient_flags_24(state, p, endp)) {
       case 0:
-        goto s_n_llhttp__internal__n_error_63;
+        goto s_n_llhttp__internal__n_error_64;
       default:
         goto s_n_llhttp__internal__n_header_value_discard_ws;
     }
@@ -8682,7 +8926,7 @@ static llparse_state_t llhttp__internal__run(
   s_n_llhttp__internal__n_invoke_test_flags_5: {
     switch (llhttp__internal__c_test_flags_2(state, p, endp)) {
       case 1:
-        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_24;
+        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_25;
       default:
         goto s_n_llhttp__internal__n_header_value_discard_ws;
     }
@@ -8696,7 +8940,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_45: {
+  s_n_llhttp__internal__n_error_46: {
     state->error = 0x1c;
     state->reason = "`on_header_field_complete` callback error";
     state->error_pos = (const char*) p;
@@ -8738,7 +8982,7 @@ static llparse_state_t llhttp__internal__run(
     goto s_n_llhttp__internal__n_invoke_llhttp__on_header_field_complete;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_64: {
+  s_n_llhttp__internal__n_error_65: {
     state->error = 0xa;
     state->reason = "Invalid header token";
     state->error_pos = (const char*) p;
@@ -8746,7 +8990,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_update_header_state_10: {
+  s_n_llhttp__internal__n_invoke_update_header_state_14: {
     switch (llhttp__internal__c_update_header_state_1(state, p, endp)) {
       default:
         goto s_n_llhttp__internal__n_header_field_general;
@@ -8760,14 +9004,14 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_update_header_state_11: {
+  s_n_llhttp__internal__n_invoke_update_header_state_15: {
     switch (llhttp__internal__c_update_header_state_1(state, p, endp)) {
       default:
         goto s_n_llhttp__internal__n_header_field_general;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_4: {
+  s_n_llhttp__internal__n_error_5: {
     state->error = 0x1e;
     state->reason = "Unexpected space after start line";
     state->error_pos = (const char*) p;
@@ -8775,12 +9019,12 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags: {
-    switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_1: {
+    switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_header_field_start;
       default:
-        goto s_n_llhttp__internal__n_error_4;
+        goto s_n_llhttp__internal__n_error_5;
     }
     UNREACHABLE;
   }
@@ -8792,7 +9036,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_3: {
+  s_n_llhttp__internal__n_error_4: {
     state->error = 0x1a;
     state->reason = "`on_url_complete` callback error";
     state->error_pos = (const char*) p;
@@ -8807,7 +9051,7 @@ static llparse_state_t llhttp__internal__run(
       case 21:
         goto s_n_llhttp__internal__n_pause_20;
       default:
-        goto s_n_llhttp__internal__n_error_3;
+        goto s_n_llhttp__internal__n_error_4;
     }
     UNREACHABLE;
   }
@@ -8822,6 +9066,23 @@ static llparse_state_t llhttp__internal__run(
     switch (llhttp__internal__c_update_http_major(state, p, endp)) {
       default:
         goto s_n_llhttp__internal__n_invoke_update_http_minor;
+    }
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_error_3: {
+    state->error = 0x19;
+    state->reason = "Missing expected CR after request line";
+    state->error_pos = (const char*) p;
+    state->_current = (void*) (intptr_t) s_error;
+    return s_error;
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_invoke_test_lenient_flags: {
+    switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
+      case 1:
+        goto s_n_llhttp__internal__n_invoke_update_http_major;
+      default:
+        goto s_n_llhttp__internal__n_error_3;
     }
     UNREACHABLE;
   }
@@ -8841,7 +9102,7 @@ static llparse_state_t llhttp__internal__run(
     goto s_n_llhttp__internal__n_url_skip_to_http09;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_65: {
+  s_n_llhttp__internal__n_error_66: {
     state->error = 0x7;
     state->reason = "Expected CRLF";
     state->error_pos = (const char*) p;
@@ -8865,7 +9126,7 @@ static llparse_state_t llhttp__internal__run(
     goto s_n_llhttp__internal__n_url_skip_lf_to_http09;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_74: {
+  s_n_llhttp__internal__n_error_75: {
     state->error = 0x17;
     state->reason = "Pause on PRI/Upgrade";
     state->error_pos = (const char*) p;
@@ -8873,7 +9134,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_75: {
+  s_n_llhttp__internal__n_error_76: {
     state->error = 0x9;
     state->reason = "Expected HTTP/2 Connection Preface";
     state->error_pos = (const char*) p;
@@ -8881,7 +9142,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_72: {
+  s_n_llhttp__internal__n_error_73: {
     state->error = 0x2;
     state->reason = "Expected CRLF after version";
     state->error_pos = (const char*) p;
@@ -8889,16 +9150,16 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_27: {
-    switch (llhttp__internal__c_test_lenient_flags_8(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_28: {
+    switch (llhttp__internal__c_test_lenient_flags_9(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_headers_start;
       default:
-        goto s_n_llhttp__internal__n_error_72;
+        goto s_n_llhttp__internal__n_error_73;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_71: {
+  s_n_llhttp__internal__n_error_72: {
     state->error = 0x9;
     state->reason = "Expected CRLF after version";
     state->error_pos = (const char*) p;
@@ -8906,16 +9167,16 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_26: {
-    switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_27: {
+    switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_req_http_complete_crlf;
       default:
-        goto s_n_llhttp__internal__n_error_71;
+        goto s_n_llhttp__internal__n_error_72;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_73: {
+  s_n_llhttp__internal__n_error_74: {
     state->error = 0x9;
     state->reason = "Expected CRLF after version";
     state->error_pos = (const char*) p;
@@ -8931,7 +9192,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_70: {
+  s_n_llhttp__internal__n_error_71: {
     state->error = 0x21;
     state->reason = "`on_version_complete` callback error";
     state->error_pos = (const char*) p;
@@ -8965,10 +9226,10 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_69;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_70;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_error_69;
+    goto s_n_llhttp__internal__n_error_70;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_invoke_load_http_minor: {
@@ -9013,8 +9274,8 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_25: {
-    switch (llhttp__internal__c_test_lenient_flags_25(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_26: {
+    switch (llhttp__internal__c_test_lenient_flags_26(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_span_end_llhttp__on_version_1;
       default:
@@ -9025,7 +9286,7 @@ static llparse_state_t llhttp__internal__run(
   s_n_llhttp__internal__n_invoke_store_http_minor: {
     switch (llhttp__internal__c_store_http_minor(state, p, endp, match)) {
       default:
-        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_25;
+        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_26;
     }
     UNREACHABLE;
   }
@@ -9039,10 +9300,10 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_76;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_77;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_error_76;
+    goto s_n_llhttp__internal__n_error_77;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_span_end_llhttp__on_version_3: {
@@ -9055,10 +9316,10 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_77;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_78;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_error_77;
+    goto s_n_llhttp__internal__n_error_78;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_invoke_store_http_major: {
@@ -9078,13 +9339,13 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_78;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_79;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_error_78;
+    goto s_n_llhttp__internal__n_error_79;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_79: {
+  s_n_llhttp__internal__n_error_80: {
     state->error = 0x8;
     state->reason = "Expected HTTP/, RTSP/ or ICE/";
     state->error_pos = (const char*) p;
@@ -9092,7 +9353,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_68: {
+  s_n_llhttp__internal__n_error_69: {
     state->error = 0x8;
     state->reason = "Invalid method for HTTP/x.x request";
     state->error_pos = (const char*) p;
@@ -9108,7 +9369,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_67: {
+  s_n_llhttp__internal__n_error_68: {
     state->error = 0x26;
     state->reason = "`on_protocol_complete` callback error";
     state->error_pos = (const char*) p;
@@ -9142,13 +9403,13 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_84;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_85;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_error_84;
+    goto s_n_llhttp__internal__n_error_85;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_81: {
+  s_n_llhttp__internal__n_error_82: {
     state->error = 0x8;
     state->reason = "Expected SOURCE method for ICE/x.x request";
     state->error_pos = (const char*) p;
@@ -9164,7 +9425,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_80: {
+  s_n_llhttp__internal__n_error_81: {
     state->error = 0x26;
     state->reason = "`on_protocol_complete` callback error";
     state->error_pos = (const char*) p;
@@ -9188,7 +9449,7 @@ static llparse_state_t llhttp__internal__run(
     goto s_n_llhttp__internal__n_invoke_llhttp__on_protocol_complete_1;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_83: {
+  s_n_llhttp__internal__n_error_84: {
     state->error = 0x8;
     state->reason = "Invalid method for RTSP/x.x request";
     state->error_pos = (const char*) p;
@@ -9204,7 +9465,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_82: {
+  s_n_llhttp__internal__n_error_83: {
     state->error = 0x26;
     state->reason = "`on_protocol_complete` callback error";
     state->error_pos = (const char*) p;
@@ -9236,7 +9497,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_66: {
+  s_n_llhttp__internal__n_error_67: {
     state->error = 0x1a;
     state->reason = "`on_url_complete` callback error";
     state->error_pos = (const char*) p;
@@ -9251,7 +9512,7 @@ static llparse_state_t llhttp__internal__run(
       case 21:
         goto s_n_llhttp__internal__n_pause_25;
       default:
-        goto s_n_llhttp__internal__n_error_66;
+        goto s_n_llhttp__internal__n_error_67;
     }
     UNREACHABLE;
   }
@@ -9319,7 +9580,7 @@ static llparse_state_t llhttp__internal__run(
     goto s_n_llhttp__internal__n_url_skip_to_http;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_85: {
+  s_n_llhttp__internal__n_error_86: {
     state->error = 0x7;
     state->reason = "Invalid char in url fragment start";
     state->error_pos = (const char*) p;
@@ -9375,7 +9636,7 @@ static llparse_state_t llhttp__internal__run(
     goto s_n_llhttp__internal__n_url_skip_to_http;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_86: {
+  s_n_llhttp__internal__n_error_87: {
     state->error = 0x7;
     state->reason = "Invalid char in url query";
     state->error_pos = (const char*) p;
@@ -9383,7 +9644,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_87: {
+  s_n_llhttp__internal__n_error_88: {
     state->error = 0x7;
     state->reason = "Invalid char in url path";
     state->error_pos = (const char*) p;
@@ -9487,17 +9748,9 @@ static llparse_state_t llhttp__internal__run(
     goto s_n_llhttp__internal__n_url_skip_to_http;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_88: {
-    state->error = 0x7;
-    state->reason = "Double @ in url";
-    state->error_pos = (const char*) p;
-    state->_current = (void*) (intptr_t) s_error;
-    return s_error;
-    UNREACHABLE;
-  }
   s_n_llhttp__internal__n_error_89: {
     state->error = 0x7;
-    state->reason = "Unexpected char in url server";
+    state->reason = "Double @ in url";
     state->error_pos = (const char*) p;
     state->_current = (void*) (intptr_t) s_error;
     return s_error;
@@ -9513,7 +9766,7 @@ static llparse_state_t llhttp__internal__run(
   }
   s_n_llhttp__internal__n_error_91: {
     state->error = 0x7;
-    state->reason = "Unexpected char in url schema";
+    state->reason = "Unexpected char in url server";
     state->error_pos = (const char*) p;
     state->_current = (void*) (intptr_t) s_error;
     return s_error;
@@ -9528,6 +9781,14 @@ static llparse_state_t llhttp__internal__run(
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_error_93: {
+    state->error = 0x7;
+    state->reason = "Unexpected char in url schema";
+    state->error_pos = (const char*) p;
+    state->_current = (void*) (intptr_t) s_error;
+    return s_error;
+    UNREACHABLE;
+  }
+  s_n_llhttp__internal__n_error_94: {
     state->error = 0x7;
     state->reason = "Unexpected start char in url";
     state->error_pos = (const char*) p;
@@ -9544,7 +9805,7 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_94: {
+  s_n_llhttp__internal__n_error_95: {
     state->error = 0x6;
     state->reason = "Expected space after method";
     state->error_pos = (const char*) p;
@@ -9560,7 +9821,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_113: {
+  s_n_llhttp__internal__n_error_114: {
     state->error = 0x20;
     state->reason = "`on_method_complete` callback error";
     state->error_pos = (const char*) p;
@@ -9591,7 +9852,7 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_114: {
+  s_n_llhttp__internal__n_error_115: {
     state->error = 0x6;
     state->reason = "Invalid method encountered";
     state->error_pos = (const char*) p;
@@ -9599,7 +9860,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_106: {
+  s_n_llhttp__internal__n_error_107: {
     state->error = 0xd;
     state->reason = "Invalid status code";
     state->error_pos = (const char*) p;
@@ -9607,7 +9868,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_104: {
+  s_n_llhttp__internal__n_error_105: {
     state->error = 0xd;
     state->reason = "Invalid status code";
     state->error_pos = (const char*) p;
@@ -9615,7 +9876,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_102: {
+  s_n_llhttp__internal__n_error_103: {
     state->error = 0xd;
     state->reason = "Invalid status code";
     state->error_pos = (const char*) p;
@@ -9631,7 +9892,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_98: {
+  s_n_llhttp__internal__n_error_99: {
     state->error = 0x1b;
     state->reason = "`on_status_complete` callback error";
     state->error_pos = (const char*) p;
@@ -9646,11 +9907,11 @@ static llparse_state_t llhttp__internal__run(
       case 21:
         goto s_n_llhttp__internal__n_pause_27;
       default:
-        goto s_n_llhttp__internal__n_error_98;
+        goto s_n_llhttp__internal__n_error_99;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_97: {
+  s_n_llhttp__internal__n_error_98: {
     state->error = 0xd;
     state->reason = "Invalid response status";
     state->error_pos = (const char*) p;
@@ -9658,16 +9919,16 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_29: {
-    switch (llhttp__internal__c_test_lenient_flags_1(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_30: {
+    switch (llhttp__internal__c_test_lenient_flags(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_invoke_llhttp__on_status_complete;
       default:
-        goto s_n_llhttp__internal__n_error_97;
+        goto s_n_llhttp__internal__n_error_98;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_99: {
+  s_n_llhttp__internal__n_error_100: {
     state->error = 0x2;
     state->reason = "Expected LF after CR";
     state->error_pos = (const char*) p;
@@ -9675,16 +9936,16 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_30: {
-    switch (llhttp__internal__c_test_lenient_flags_8(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_31: {
+    switch (llhttp__internal__c_test_lenient_flags_9(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_invoke_llhttp__on_status_complete;
       default:
-        goto s_n_llhttp__internal__n_error_99;
+        goto s_n_llhttp__internal__n_error_100;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_100: {
+  s_n_llhttp__internal__n_error_101: {
     state->error = 0x19;
     state->reason = "Missing expected CR after response line";
     state->error_pos = (const char*) p;
@@ -9702,11 +9963,11 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) (p + 1);
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_invoke_test_lenient_flags_31;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_invoke_test_lenient_flags_32;
       return s_error;
     }
     p++;
-    goto s_n_llhttp__internal__n_invoke_test_lenient_flags_31;
+    goto s_n_llhttp__internal__n_invoke_test_lenient_flags_32;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_span_end_llhttp__on_status_1: {
@@ -9726,7 +9987,7 @@ static llparse_state_t llhttp__internal__run(
     goto s_n_llhttp__internal__n_res_line_almost_done;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_101: {
+  s_n_llhttp__internal__n_error_102: {
     state->error = 0xd;
     state->reason = "Invalid response status";
     state->error_pos = (const char*) p;
@@ -9737,13 +9998,13 @@ static llparse_state_t llhttp__internal__run(
   s_n_llhttp__internal__n_invoke_mul_add_status_code_2: {
     switch (llhttp__internal__c_mul_add_status_code(state, p, endp, match)) {
       case 1:
-        goto s_n_llhttp__internal__n_error_102;
+        goto s_n_llhttp__internal__n_error_103;
       default:
         goto s_n_llhttp__internal__n_res_status_code_otherwise;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_103: {
+  s_n_llhttp__internal__n_error_104: {
     state->error = 0xd;
     state->reason = "Invalid status code";
     state->error_pos = (const char*) p;
@@ -9754,13 +10015,13 @@ static llparse_state_t llhttp__internal__run(
   s_n_llhttp__internal__n_invoke_mul_add_status_code_1: {
     switch (llhttp__internal__c_mul_add_status_code(state, p, endp, match)) {
       case 1:
-        goto s_n_llhttp__internal__n_error_104;
+        goto s_n_llhttp__internal__n_error_105;
       default:
         goto s_n_llhttp__internal__n_res_status_code_digit_3;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_105: {
+  s_n_llhttp__internal__n_error_106: {
     state->error = 0xd;
     state->reason = "Invalid status code";
     state->error_pos = (const char*) p;
@@ -9771,13 +10032,13 @@ static llparse_state_t llhttp__internal__run(
   s_n_llhttp__internal__n_invoke_mul_add_status_code: {
     switch (llhttp__internal__c_mul_add_status_code(state, p, endp, match)) {
       case 1:
-        goto s_n_llhttp__internal__n_error_106;
+        goto s_n_llhttp__internal__n_error_107;
       default:
         goto s_n_llhttp__internal__n_res_status_code_digit_2;
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_107: {
+  s_n_llhttp__internal__n_error_108: {
     state->error = 0xd;
     state->reason = "Invalid status code";
     state->error_pos = (const char*) p;
@@ -9792,7 +10053,7 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_108: {
+  s_n_llhttp__internal__n_error_109: {
     state->error = 0x9;
     state->reason = "Expected space after version";
     state->error_pos = (const char*) p;
@@ -9808,7 +10069,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_96: {
+  s_n_llhttp__internal__n_error_97: {
     state->error = 0x21;
     state->reason = "`on_version_complete` callback error";
     state->error_pos = (const char*) p;
@@ -9842,10 +10103,10 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_95;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_96;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_error_95;
+    goto s_n_llhttp__internal__n_error_96;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_invoke_load_http_minor_3: {
@@ -9890,8 +10151,8 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_invoke_test_lenient_flags_28: {
-    switch (llhttp__internal__c_test_lenient_flags_25(state, p, endp)) {
+  s_n_llhttp__internal__n_invoke_test_lenient_flags_29: {
+    switch (llhttp__internal__c_test_lenient_flags_26(state, p, endp)) {
       case 1:
         goto s_n_llhttp__internal__n_span_end_llhttp__on_version_6;
       default:
@@ -9902,7 +10163,7 @@ static llparse_state_t llhttp__internal__run(
   s_n_llhttp__internal__n_invoke_store_http_minor_1: {
     switch (llhttp__internal__c_store_http_minor(state, p, endp, match)) {
       default:
-        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_28;
+        goto s_n_llhttp__internal__n_invoke_test_lenient_flags_29;
     }
     UNREACHABLE;
   }
@@ -9916,10 +10177,10 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_109;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_110;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_error_109;
+    goto s_n_llhttp__internal__n_error_110;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_span_end_llhttp__on_version_8: {
@@ -9932,10 +10193,10 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_110;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_111;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_error_110;
+    goto s_n_llhttp__internal__n_error_111;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_invoke_store_http_major_1: {
@@ -9955,13 +10216,13 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_111;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_112;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_error_111;
+    goto s_n_llhttp__internal__n_error_112;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_116: {
+  s_n_llhttp__internal__n_error_117: {
     state->error = 0x8;
     state->reason = "Expected HTTP/, RTSP/ or ICE/";
     state->error_pos = (const char*) p;
@@ -9977,7 +10238,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_115: {
+  s_n_llhttp__internal__n_error_116: {
     state->error = 0x26;
     state->reason = "`on_protocol_complete` callback error";
     state->error_pos = (const char*) p;
@@ -10011,10 +10272,10 @@ static llparse_state_t llhttp__internal__run(
     if (err != 0) {
       state->error = err;
       state->error_pos = (const char*) p;
-      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_117;
+      state->_current = (void*) (intptr_t) s_n_llhttp__internal__n_error_118;
       return s_error;
     }
-    goto s_n_llhttp__internal__n_error_117;
+    goto s_n_llhttp__internal__n_error_118;
     UNREACHABLE;
   }
   s_n_llhttp__internal__n_pause_26: {
@@ -10063,7 +10324,7 @@ static llparse_state_t llhttp__internal__run(
     }
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_112: {
+  s_n_llhttp__internal__n_error_113: {
     state->error = 0x8;
     state->reason = "Invalid word encountered";
     state->error_pos = (const char*) p;
@@ -10129,7 +10390,7 @@ static llparse_state_t llhttp__internal__run(
     return s_error;
     UNREACHABLE;
   }
-  s_n_llhttp__internal__n_error_118: {
+  s_n_llhttp__internal__n_error_119: {
     state->error = 0x1f;
     state->reason = "`on_reset` callback error";
     state->error_pos = (const char*) p;
@@ -10144,7 +10405,7 @@ static llparse_state_t llhttp__internal__run(
       case 21:
         goto s_n_llhttp__internal__n_pause_32;
       default:
-        goto s_n_llhttp__internal__n_error_118;
+        goto s_n_llhttp__internal__n_error_119;
     }
     UNREACHABLE;
   }
