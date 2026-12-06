@@ -622,10 +622,29 @@ asynchronously and report the result through `loadstart`, `progress`, `load`,
 `abort`, `error`, and `loadend` events. `readyState` is `FileReader.EMPTY`
 (`0`), `FileReader.LOADING` (`1`), or `FileReader.DONE` (`2`).
 
+`FileReader` and `FileReaderSync` are not integrated with [`node:fs`][] or
+[`node:vfs`][]. They read {Blob} and {File} objects only, and do not accept
+paths, file descriptors, or {FileHandle} objects. A {File} is not tied to a
+file on disk. To read a file through these APIs, first create a file-backed
+{Blob} with [`fs.openAsBlob()`][]. To read a file without them, use
+[`fsPromises.readFile()`][].
+
+```js
+const { openAsBlob } = require('node:fs');
+
+(async () => {
+  const blob = await openAsBlob(__filename);
+  const reader = new FileReader();
+  reader.onload = () => console.log(reader.result.length);
+  reader.readAsText(blob);
+})();
+```
+
 `readAsDataURL()` produces a base64 `data:` URL. When the blob's type is the
 empty string, the URL has no media type (`data:;base64,...`). Chrome and
-Firefox use `application/octet-stream` in that case. `#`, `?`, `%`, and
-whitespace in a media type are percent-encoded so the result stays one URL.
+Firefox use `application/octet-stream` in that case. `#`, `?`, `%`, `,`, and
+whitespace in a media type are percent-encoded so the result stays one URL that
+[`fetch()`][] reads back to the blob's bytes.
 
 `readAsText()` follows {TextDecoder} for the chosen encoding, including its
 ICU requirement. Labels that the Encoding Standard maps to the replacement
@@ -654,10 +673,10 @@ exposes it only in dedicated and shared workers. Node.js also exposes it on
 the main thread and in [`node:worker_threads`][] when this flag is enabled.
 
 `readAsArrayBuffer()`, `readAsBinaryString()`, `readAsText()`, and
-`readAsDataURL()` read a {Blob} synchronously. A file-backed blob that can
-still be read, such as one returned by [`fs.openAsBlob()`][], throws a
-`NotReadableError`: the blob reader does not finish synchronously. If the
-file has been removed, the error is `NotFoundError`.
+`readAsDataURL()` read a {Blob} synchronously, including file-backed blobs
+returned by [`fs.openAsBlob()`][]. If the underlying file has been removed,
+the error is `NotFoundError`. If the file has changed since the blob was
+created, the error is `NotReadableError`.
 
 ```js
 const text = new FileReaderSync().readAsText(new Blob(['hello']));
@@ -1459,8 +1478,9 @@ accepted and how failures are reported:
 * On the main thread, relative script URLs are resolved against the current
   working directory, because there is no document base URL. Within a worker
   they are resolved against the worker's own URL (as is done in the spec).
-* For `blob:` URLs, the script must be held in memory, so blobs backed by a file,
-  such as those returned by [`fs.openAsBlob()`][], cannot be used.
+* For `blob:` URLs backed by a file, such as those returned by
+  [`fs.openAsBlob()`][], the file is read synchronously when the script is
+  loaded.
 
 [Type stripping][type stripping] only applies to module workers loaded from
 `file:` URLs. The `type` option, not the file extension, decides how an entry is
@@ -1569,7 +1589,6 @@ A browser-compatible implementation of [`WritableStreamDefaultWriter`][].
 [RFC 5646]: https://www.rfc-editor.org/rfc/rfc5646.txt
 [Refable protocol]: process.md#processrefmayberefable
 [Web Crypto API]: webcrypto.md
-[Web Worker]: #class-worker
 [XMLHttpRequest Standard]: https://xhr.spec.whatwg.org/#interface-progressevent
 [`--experimental-eventsource`]: cli.md#--experimental-eventsource
 [`--experimental-fileapi`]: cli.md#--experimental-fileapi
@@ -1625,9 +1644,12 @@ A browser-compatible implementation of [`WritableStreamDefaultWriter`][].
 [`exports`]: modules.md#exports
 [`fetch()`]: https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch
 [`fs.openAsBlob()`]: fs.md#fsopenasblobpath-options
+[`fsPromises.readFile()`]: fs.md#fspromisesreadfilepath-options
 [`globalThis`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/globalThis
 [`localStorage`]: https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage
 [`module`]: modules.md#module
+[`node:fs`]: fs.md
+[`node:vfs`]: vfs.md
 [`node:worker_threads`]: worker_threads.md
 [`perf_hooks.performance`]: perf_hooks.md#perf_hooksperformance
 [`process.nextTick()`]: process.md#processnexttickcallback-args

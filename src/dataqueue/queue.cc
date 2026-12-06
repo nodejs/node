@@ -1039,6 +1039,7 @@ class FdEntry final : public EntryImpl {
       DataQueue::Vec vec;
       vec.base = static_cast<uint8_t*>(store->Data());
       vec.len = static_cast<uint64_t>(nread);
+      bytes_read_ += vec.len;
       std::move(pending.next)(
           bob::STATUS_CONTINUE, &vec, 1, [store](uint64_t) {});
 
@@ -1056,6 +1057,10 @@ class FdEntry final : public EntryImpl {
       if (ended_ || !handle_->IsAlive()) {
         std::move(next)(bob::STATUS_EOS, nullptr, 0, [](uint64_t) {});
         return bob::STATUS_EOS;
+      }
+
+      if (options & bob::OPTIONS_SYNC) {
+        return PullSync(std::move(next));
       }
 
       if (FdEntry::CheckModified(entry_, handle_->GetFD())) {
@@ -1088,8 +1093,52 @@ class FdEntry final : public EntryImpl {
     BaseObjectPtr<fs::FileHandle> handle_;
     FdEntry* entry_;
     std::deque<PendingPull> pending_pulls_;
+    uint64_t bytes_read_ = 0;
     bool reading_ = false;
     bool ended_ = false;
+
+    int PullSync(Next next) {
+      auto self = shared_from_this();
+      if (reading_ || !pending_pulls_.empty()) {
+        std::move(next)(UV_EBUSY, nullptr, 0, [](uint64_t) {});
+        return UV_EBUSY;
+      }
+
+      if (CheckModified(entry_, handle_->GetFD())) {
+        DrainAndClose();
+        std::move(next)(UV_EINVAL, nullptr, 0, [](uint64_t) {});
+        return UV_EINVAL;
+      }
+
+      // FileHandle bounds the read to the remaining slice and advances the
+      // same offset used by asynchronous reads.
+      const uv_buf_t buf = env_->allocate_managed_buffer(65536);
+      std::shared_ptr<v8::BackingStore> store =
+          env_->release_managed_buffer(buf);
+      const int nread = handle_->ReadSync(buf);
+      if (nread == UV_EBUSY) {
+        std::move(next)(nread, nullptr, 0, [](uint64_t) {});
+        return nread;
+      }
+
+      int status = nread;
+      if (nread >= 0 && CheckModified(entry_, handle_->GetFD())) {
+        status = UV_EINVAL;
+      } else if (nread == 0 && bytes_read_ != entry_->end_ - entry_->start_) {
+        status = UV_EINVAL;
+      }
+      if (status <= 0) {
+        DrainAndClose();
+        std::move(next)(status, nullptr, 0, [](uint64_t) {});
+        return status;
+      }
+
+      DataQueue::Vec vec{static_cast<uint8_t*>(store->Data()),
+                         static_cast<uint64_t>(nread)};
+      bytes_read_ += vec.len;
+      std::move(next)(bob::STATUS_CONTINUE, &vec, 1, [store](uint64_t) {});
+      return bob::STATUS_CONTINUE;
+    }
 
     static void cleanup(void* self) {
       auto ptr = static_cast<ReaderImpl*>(self);

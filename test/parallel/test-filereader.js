@@ -36,6 +36,36 @@ const assert = require('node:assert');
 }
 
 {
+  // Receiver checks rely on private brands, so primitives, look-alike
+  // objects, and instances of the other interface are all rejected.
+  const getters = ['readyState', 'result', 'error'].map(
+    (name) => Object.getOwnPropertyDescriptor(FileReader.prototype, name).get);
+  const blob = new Blob(['x']);
+  for (const receiver of [
+    undefined, null, 1, 'x', {}, new EventTarget(), new FileReaderSync(),
+  ]) {
+    assert.throws(() => FileReader.prototype.abort.call(receiver), {
+      code: 'ERR_INVALID_THIS',
+    });
+    assert.throws(() => FileReader.prototype.readAsText.call(receiver, blob), {
+      code: 'ERR_INVALID_THIS',
+    });
+    for (const getter of getters) {
+      assert.throws(() => getter.call(receiver), { code: 'ERR_INVALID_THIS' });
+    }
+  }
+  for (const receiver of [undefined, null, 1, 'x', {}, new FileReader()]) {
+    for (const name of [
+      'readAsArrayBuffer', 'readAsBinaryString', 'readAsText', 'readAsDataURL',
+    ]) {
+      assert.throws(() => FileReaderSync.prototype[name].call(receiver, blob), {
+        code: 'ERR_INVALID_THIS',
+      });
+    }
+  }
+}
+
+{
   const reader = new FileReader();
   const events = [];
   reader.addEventListener('loadstart', common.mustCall((event) => {
