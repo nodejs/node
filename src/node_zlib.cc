@@ -262,8 +262,10 @@ class ZlibContext final : public MemoryRetainer {
   // (Z_STREAM_END). Reported by the synchronous incremental API's `finished`
   // flag. Unlike stream_complete_, this starts false and only becomes true once
   // the end-of-stream marker has actually been decoded/emitted, so it can be
-  // used for both compression and decompression.
-  bool stream_finished_ = false;
+  // used for both compression and decompression. Written on the threadpool
+  // worker during a threaded write and read from the JS thread by
+  // getStreamFinished(), so it must be atomic.
+  std::atomic<bool> stream_finished_ = false;
 
   z_stream strm_;
 };
@@ -308,7 +310,7 @@ class BrotliEncoderContext final : public BrotliContext {
 
  private:
   bool last_result_ = false;
-  bool stream_finished_ = false;
+  std::atomic<bool> stream_finished_ = false;
   DeleteFnPtr<BrotliEncoderState, BrotliEncoderDestroyInstance> state_;
   DeleteFnPtr<BrotliEncoderPreparedDictionary,
               BrotliEncoderDestroyPreparedDictionary>
@@ -335,7 +337,7 @@ class BrotliDecoderContext final : public BrotliContext {
 
  private:
   BrotliDecoderResult last_result_ = BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT;
-  bool stream_finished_ = false;
+  std::atomic<bool> stream_finished_ = false;
   BrotliDecoderErrorCode error_ = BROTLI_DECODER_NO_ERROR;
   std::string error_string_;
   DeleteFnPtr<BrotliDecoderState, BrotliDecoderDestroyInstance> state_;
@@ -397,14 +399,14 @@ class ZstdCompressContext final : public ZstdContext {
 
   uint64_t pledged_src_size_ = ZSTD_CONTENTSIZE_UNKNOWN;
   std::optional<uint64_t> consumed_src_size_;
-  bool frame_ended_ = false;
+  std::atomic<bool> frame_ended_ = false;
 
   // A frame is complete once ZSTD_compressStream2() has been called with
   // ZSTD_e_end and has returned 0. Resetting an incomplete frame is only unsafe
   // once some of that frame has already been written out: those bytes cannot be
   // discarded, and the next frame would be appended to the fragment. Unflushed
   // internal state alone is cancelled by ZSTD_reset_session_only.
-  bool frame_complete_ = true;
+  std::atomic<bool> frame_complete_ = true;
   bool frame_output_emitted_ = false;
 };
 
@@ -435,7 +437,7 @@ class ZstdDecompressContext final : public ZstdContext {
 
  private:
   DeleteFnPtr<ZSTD_DCtx, ZstdDecompressContext::FreeZstd> dctx_;
-  bool frame_complete_ = false;
+  std::atomic<bool> frame_complete_ = false;
   bool decoding_frame_after_complete_ = false;
   bool reject_garbage_after_end_ = false;
   bool ignoring_trailing_input_ = false;
