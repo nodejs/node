@@ -4189,22 +4189,22 @@ methods encode text into bytes.
 
 For valid integer offsets and lengths within the buffer bounds, these methods
 write the same bytes and return the same byte count as
-\[`buf.write(string, offset, length, encoding)`]\[`buf.write()`], without looking up
-an encoding name. \[`buf.write()`]\[] remains the recommended general-purpose API.
+[`buf.write(string, offset, length, encoding)`][`buf.write()`], without looking up
+an encoding name. [`buf.write()`][] remains the recommended general-purpose API.
 These methods can be used when the encoding is known in advance. The `string`
-argument must be a string; otherwise, \[`ERR_INVALID_ARG_TYPE`]\[] is thrown.
+argument must be a string; otherwise, [`ERR_INVALID_ARG_TYPE`][] is thrown.
 
 Bounds checking differs between methods:
 
 * `asciiWrite()`, `latin1Write()`, and `utf8Write()` throw
-  \[`ERR_BUFFER_OUT_OF_BOUNDS`]\[] if `offset` is negative or greater than
+  [`ERR_BUFFER_OUT_OF_BOUNDS`][] if `offset` is negative or greater than
   [`buf.length`][], or if `length` is negative or greater than
   `buf.length - offset`. These checks occur before fractional values are
   truncated toward zero.
 * `base64Write()`, `base64urlWrite()`, `hexWrite()`, and `ucs2Write()` first
   truncate fractional values toward zero. Negative converted values throw
   [`ERR_OUT_OF_RANGE`][]. An `offset` greater than [`buf.length`][] throws
-  \[`ERR_BUFFER_OUT_OF_BOUNDS`]\[]. A `length` greater than the remaining capacity
+  [`ERR_BUFFER_OUT_OF_BOUNDS`][]. A `length` greater than the remaining capacity
   is clamped to `buf.length - offset`.
 
 The returned byte count can be less than `length` if the input produces fewer
@@ -6034,6 +6034,8 @@ or after startup, if the alignment has to hold at run time.
 [`Buffer.from(buffer)`]: #static-method-bufferfrombuffer
 [`Buffer.from(string)`]: #static-method-bufferfromstring-encoding
 [`Buffer.poolSize`]: #bufferpoolsize
+[`ERR_BUFFER_OUT_OF_BOUNDS`]: errors.md#err_buffer_out_of_bounds
+[`ERR_INVALID_ARG_TYPE`]: errors.md#err_invalid_arg_type
 [`ERR_INVALID_BUFFER_SIZE`]: errors.md#err_invalid_buffer_size
 [`ERR_OUT_OF_RANGE`]: errors.md#err_out_of_range
 [`JSON.stringify()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/stringify
@@ -6059,6 +6061,7 @@ or after startup, if the alignment has to hold at run time.
 [`buf.subarray`]: #bufsubarraystart-end
 [`buf.toString()`]: #buftostringencoding-start-end
 [`buf.values()`]: #bufvalues
+[`buf.write()`]: #bufwritestring-offset-length-encoding
 [`buffer.constants.MAX_LENGTH`]: #bufferconstantsmax_length
 [`buffer.constants.MAX_STRING_LENGTH`]: #bufferconstantsmax_string_length
 [`buffer.isAscii()`]: #bufferisasciiinput
