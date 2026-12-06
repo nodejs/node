@@ -431,17 +431,16 @@ for (const dropConfirmation of [false, true]) {
   back.close();
 }
 
-// OpenSSL empties its retransmission queue whenever it finishes reading a
-// new post-handshake message (openssl/openssl#32878). A client that updates
-// its keys as soon as `opened` settles, before the server's tickets have
-// arrived, used to stop resending its KeyUpdate -- and stop waiting for its
-// ACK -- when the first ticket was read; if the KeyUpdate had been lost, the
-// server never read anything the client sent afterwards. The relay holds the
-// server's tickets back and drops the client's KeyUpdate, then lets the
-// tickets through. The client notices that OpenSSL has dropped the
-// KeyUpdate and sends it again: in front of a new one when it did not ask
-// for the server's, and on its own until the server answers when it did.
-// Each ticket drops whatever is outstanding again.
+// A client that updates its keys as soon as `opened` settles, before the
+// server's tickets have arrived, keeps resending a lost KeyUpdate while it
+// reads the tickets. OpenSSL 4.1.0 emptied its retransmission queue whenever
+// it finished reading a new post-handshake message (openssl/openssl#32878),
+// so the client stopped resending its KeyUpdate -- and stopped waiting for
+// its ACK -- when the first ticket was read; 4.1.1, which DTLS 1.3 requires,
+// fixed that. The relay holds the server's tickets back and drops the
+// client's KeyUpdate, then lets the tickets through. OpenSSL retransmits the
+// KeyUpdate itself, so the client does not send one of its own.
+
 for (const requestPeer of [false, true]) {
   const relay = dgram.createSocket('udp4');
   const back = dgram.createSocket('udp4');
@@ -508,10 +507,9 @@ for (const requestPeer of [false, true]) {
   await serverInbox.until(1);
   assert.deepStrictEqual(serverInbox.received, ['after']);
   assert.deepStrictEqual(errors, []);
-  // Without requestPeer: the first KeyUpdate, then one for each ticket that
-  // dropped the one before. With it: the KeyUpdate, sent again until the
-  // server answered, and the confirmation.
-  const [sent, received] = requestPeer ? [2n, 1n] : [3n, 0n];
+  // The KeyUpdate, retransmitted by OpenSSL, and with requestPeer the
+  // server's answer and the client's confirmation.
+  const [sent, received] = requestPeer ? [2n, 1n] : [1n, 0n];
   assert.deepStrictEqual(counts(client), [sent, received]);
   assert.deepStrictEqual(counts(server), [received, sent]);
   await client.close();

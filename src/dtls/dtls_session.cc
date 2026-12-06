@@ -1362,18 +1362,24 @@ bool DTLSSession::FlushDeferredSends() {
 
 void DTLSSession::AnswerKeyUpdateRequest() {
   // A peer's update_requested leaves SSL_get_key_update_type() set to the
-  // update_not_requested KeyUpdate owed in reply. OpenSSL's server sends it
-  // straight away, but its client finishes processing the request and then
-  // leaves the reply for the next SSL_write(), as RFC 8446 section 4.6.3
-  // permits ("prior to sending its next Application Data record"). A session
-  // that only receives would never send it, so the peer's receiving keys
-  // would never change, and one that does send would have that send held
-  // for the round trip. Start the reply now instead: SSL_key_update() with
-  // the type already pending puts the connection back into init, and the
-  // SSL_read() in ClearOut() writes it.
+  // update_not_requested KeyUpdate owed in reply, and since OpenSSL 4.1.1
+  // (openssl/openssl#32934), which DTLS 1.3 requires, puts the connection
+  // back into init. OpenSSL then leaves the reply for the next SSL_write()
+  // or SSL_do_handshake(), as RFC 8446 section 4.6.3 permits ("prior to
+  // sending its next Application Data record"). A session that only
+  // receives would never send it, so the peer's receiving keys would never
+  // change, and one that does send would have that send held for the round
+  // trip. Drive the state machine now instead: it writes the reply and then
+  // waits for its acknowledgement. SSL_key_update() covers a connection that
+  // is not in init, which it puts back into init for the SSL_read() in
+  // ClearOut() to write the reply.
   if (!handshake_complete_ || destroyed_ ||
-      SSL_get_key_update_type(ssl_.get()) == SSL_KEY_UPDATE_NONE ||
-      !SSL_is_init_finished(ssl_.get())) {
+      SSL_get_key_update_type(ssl_.get()) == SSL_KEY_UPDATE_NONE) {
+    return;
+  }
+  if (!SSL_is_init_finished(ssl_.get())) {
+    MarkPopErrorOnReturn mark_pop_error_on_return;
+    SSL_do_handshake(ssl_.get());
     return;
   }
   if (SSL_key_update(ssl_.get(), SSL_get_key_update_type(ssl_.get())) == 1) {
