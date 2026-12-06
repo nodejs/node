@@ -7385,6 +7385,47 @@ Some algorithms that have known weaknesses and are of little relevance in
 practice are only available through the [legacy provider][], which is not
 enabled by default.
 
+### Auditing traditional and post-quantum algorithm use
+
+The [`'crypto.asymmetric.operation'`][] diagnostics channel reports each
+`node:crypto` and Web Crypto operation that uses or generates an asymmetric
+key. An application can combine multiple operations into one scheme, such as
+ECDH with ML-KEM for a hybrid KEM or ECDSA with ML-DSA for a composite
+signature. Each component then produces its own event.
+
+The following example prints a stack trace for each operation that reports a
+traditional algorithm. This can include a component that the application
+intentionally uses as part of a hybrid or composite scheme.
+
+```mjs
+import diagnosticsChannel from 'node:diagnostics_channel';
+
+diagnosticsChannel.subscribe('crypto.asymmetric.operation', (message) => {
+  const { api, operation, algorithm } = message;
+  if (!/^(ml-|slh-|mlkem)/i.test(algorithm)) {
+    // Asynchronous operations carry the stack trace of the call.
+    const stack = message.stack ?? new Error().stack;
+    console.log(`${api} ${operation} ${algorithm}\n${stack}`);
+  }
+});
+```
+
+```cjs
+const diagnosticsChannel = require('node:diagnostics_channel');
+
+diagnosticsChannel.subscribe('crypto.asymmetric.operation', (message) => {
+  const { api, operation, algorithm } = message;
+  if (!/^(ml-|slh-|mlkem)/i.test(algorithm)) {
+    // Asynchronous operations carry the stack trace of the call.
+    const stack = message.stack ?? new Error().stack;
+    console.log(`${api} ${operation} ${algorithm}\n${stack}`);
+  }
+});
+```
+
+TLS connections are not reported on this channel. See
+[`'tls.client.handshake'`][] and [`'tls.server.handshake'`][].
+
 ### CCM mode
 
 CCM is one of the supported [AEAD algorithms][]. Applications which use this
@@ -7985,7 +8026,10 @@ See the [list of SSL OP Flags][] for details.
 [SIV and GCM-SIV modes]: #siv-and-gcm-siv-modes
 [Web Crypto API documentation]: webcrypto.md
 [XTS mode]: #xts-mode
+[`'crypto.asymmetric.operation'`]: diagnostics_channel.md#event-cryptoasymmetricoperation
 [`'crypto.fips.indicator'`]: diagnostics_channel.md#event-cryptofipsindicator
+[`'tls.client.handshake'`]: diagnostics_channel.md#event-tlsclienthandshake
+[`'tls.server.handshake'`]: diagnostics_channel.md#event-tlsserverhandshake
 [`--allow-openssl-store`]: cli.md#--allow-openssl-store
 [`--enable-fips-indicator-events`]: cli.md#--enable-fips-indicator-events
 [`--enable-fips`]: cli.md#--enable-fips

@@ -1700,10 +1700,6 @@ method is called, and goes to the subscribers present when the operation
 completes, in completion order. Operations that never complete are not
 published.
 
-When a `node:crypto` method receives a key that is not a {KeyObject}, for
-example a PEM string, Node.js parses the key a second time to report its type,
-but only while the channel has subscribers.
-
 ```mjs
 import diagnosticsChannel from 'node:diagnostics_channel';
 
