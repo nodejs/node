@@ -1664,6 +1664,28 @@ void MacroAssembler::LoadStackLimit(Register destination, StackLimitKind kind) {
   ldr(destination, MemOperand(kRootRegister, offset));
 }
 
+void MacroAssembler::CompareRealStackLimit(uint32_t stack_space) {
+  ASM_CODE_COMMENT(this);
+  UseScratchRegisterScope temps(this);
+  Register remaining = temps.Acquire();
+  LoadStackLimit(remaining, StackLimitKind::kRealStackLimit);
+  // Compute {sp - real_jslimit}; sets C iff {sp >= real_jslimit}.
+  sub(remaining, sp, remaining, SetCC);
+  // ARM32 immediates only encode an even-shifted 8-bit window and {ip} is our
+  // only scratch register. {Assembler::AddrMode1} splits multi-chunk immediates
+  // only when {!set_flags} (since unconditional {subs} chunks would lose
+  // earlier borrows), so emit the 0..4 chunks (0..3 for < 1 MiB frames)
+  // explicitly as predicated {subscs} instructions: any borrow clears C and
+  // skips the remaining chunks, leaving C set iff {sp >= real_jslimit} and
+  // {sp - real_jslimit >= stack_space}.
+  while (stack_space != 0) {
+    int shift = base::bits::CountTrailingZeros(stack_space) & ~1;
+    uint32_t chunk = stack_space & (0xFFu << shift);
+    sub(remaining, remaining, Operand(chunk), SetCC, cs);
+    stack_space &= ~chunk;
+  }
+}
+
 void MacroAssembler::StackOverflowCheck(Register num_args, Register scratch,
                                         Label* stack_overflow) {
   ASM_CODE_COMMENT(this);
