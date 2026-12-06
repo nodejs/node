@@ -19,6 +19,7 @@ namespace node {
 
 using v8::Array;
 using v8::ArrayBuffer;
+using v8::ArrayBufferBase;
 using v8::ArrayBufferView;
 using v8::BackingStore;
 using v8::BackingStoreInitializationMode;
@@ -34,6 +35,7 @@ using v8::HandleScope;
 using v8::Integer;
 using v8::Isolate;
 using v8::Local;
+using v8::LocalVector;
 using v8::MaybeLocal;
 using v8::Object;
 using v8::PropertyAttribute;
@@ -252,6 +254,13 @@ int StreamBase::Writev(const FunctionCallbackInfo<Value>& args) {
     count = chunks->Length() >> 1;
 
   MaybeStackBuffer<uv_buf_t, 16> bufs(count);
+  // ArrayBuffers that `bufs` points into, collected before dispatch.
+  LocalVector<ArrayBufferBase> array_buffers(isolate);
+  auto add_array_buffer = [&](Local<Value> chunk) {
+    Local<ArrayBufferBase> ab = chunk.As<ArrayBufferView>()->GetBuffer();
+    if (array_buffers.empty() || array_buffers.back() != ab)
+      array_buffers.push_back(ab);
+  };
 
   size_t storage_size = 0;
   size_t offset;
@@ -295,6 +304,7 @@ int StreamBase::Writev(const FunctionCallbackInfo<Value>& args) {
         return -1;
       bufs[i].base = Buffer::Data(chunk);
       bufs[i].len = Buffer::Length(chunk);
+      add_array_buffer(chunk);
     }
   }
 
@@ -315,6 +325,7 @@ int StreamBase::Writev(const FunctionCallbackInfo<Value>& args) {
       if (Buffer::HasInstance(chunk)) {
         bufs[i].base = Buffer::Data(chunk);
         bufs[i].len = Buffer::Length(chunk);
+        add_array_buffer(chunk);
         continue;
       }
 
@@ -340,8 +351,12 @@ int StreamBase::Writev(const FunctionCallbackInfo<Value>& args) {
   }
 
   StreamWriteResult res = Write(*bufs, count, nullptr, req_wrap_obj);
-  if (res.wrap != nullptr && storage_size > 0)
-    res.wrap->SetBackingStore(std::move(bs));
+  if (res.wrap != nullptr) {
+    if (storage_size > 0) res.wrap->SetBackingStore(std::move(bs));
+    res.wrap->ReserveRetainedBackingStores(array_buffers.size());
+    for (Local<ArrayBufferBase> ab : array_buffers)
+      res.wrap->RetainBackingStore(ab->GetBackingStore());
+  }
   return FinishWrite(args, res, lazy_req);
 }
 
@@ -396,6 +411,10 @@ int StreamBase::WriteBuffer(const FunctionCallbackInfo<Value>& args) {
   }
 
   StreamWriteResult res = Write(&buf, 1, send_handle, req_wrap_obj);
+  if (res.wrap != nullptr) {
+    res.wrap->RetainBackingStore(
+        args[1].As<ArrayBufferView>()->GetBuffer()->GetBackingStore());
+  }
   return FinishWrite(args, res, lazy_req);
 }
 
