@@ -6354,14 +6354,14 @@ bool ECDSASigPointer::setParams(BignumPointer&& r, BignumPointer&& s) {
 }
 
 Buffer<unsigned char> ECDSASigPointer::encode() const {
-  if (!sig_)
-    return {
-        .data = nullptr,
-        .len = 0,
-    };
-  Buffer<unsigned char> buf;
-  buf.len = i2d_ECDSA_SIG(sig_.get(), &buf.data);
-  return buf;
+  if (!sig_) return {};
+  unsigned char* data = nullptr;
+  const int len = i2d_ECDSA_SIG(sig_.get(), &data);
+  if (len <= 0) {
+    OPENSSL_free(data);
+    return {};
+  }
+  return {.data = data, .len = static_cast<size_t>(len)};
 }
 
 // ============================================================================
