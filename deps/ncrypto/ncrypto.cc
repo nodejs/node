@@ -3442,7 +3442,7 @@ DataPointer argon2(const Buffer<const char>& pass,
   }
 
   std::vector<OSSL_PARAM> params;
-  params.reserve(9);
+  params.reserve(10);
 
   params.push_back(OSSL_PARAM_construct_octet_string(
       OSSL_KDF_PARAM_PASSWORD,
@@ -3457,6 +3457,8 @@ DataPointer argon2(const Buffer<const char>& pass,
   params.push_back(
       OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_MEMCOST, &memcost));
   params.push_back(OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ITER, &iter));
+  params.push_back(
+      OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_VERSION, &version));
 
   if (ad.len != 0) {
     params.push_back(OSSL_PARAM_construct_octet_string(
