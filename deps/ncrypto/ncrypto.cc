@@ -1993,7 +1993,7 @@ X509Pointer X509View::clone() const {
 Result<X509Pointer, int> X509Pointer::Parse(
     Buffer<const unsigned char> buffer) {
   ClearErrorOnReturn clearErrorOnReturn;
-  BIOPointer bio(BIO_new_mem_buf(buffer.data, buffer.len));
+  auto bio = BIOPointer::New(buffer);
   if (!bio) return Result<X509Pointer, int>(ERR_get_error());
 
   X509Pointer pem(
@@ -2214,7 +2214,15 @@ BIOPointer BIOPointer::New(const BIO_METHOD* method) {
 }
 
 BIOPointer BIOPointer::New(const void* data, size_t len) {
-  return BIOPointer(BIO_new_mem_buf(data, len));
+#if NCRYPTO_USE_BORINGSSL
+  using BioLength = ossl_ssize_t;
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  using BioLength = int;
+#else
+#error "Unsupported crypto backend"
+#endif
+  if (!std::in_range<BioLength>(len)) return {};
+  return BIOPointer(BIO_new_mem_buf(data, static_cast<BioLength>(len)));
 }
 
 BIOPointer BIOPointer::NewFile(const char* filename, const char* mode) {
