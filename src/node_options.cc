@@ -410,6 +410,12 @@ void EnvironmentOptions::CheckOptions(std::vector<std::string>* errors,
     }
   }
 
+  // A count of 1 does not repeat anything, so it is allowed when updating.
+  if (test_runner_repeat > 1 && test_runner_update_snapshots) {
+    errors->push_back("either --experimental-test-repeat or "
+                      "--test-update-snapshots can be used, not both");
+  }
+
   if (test_runner) {
     if (test_isolation == "none") {
       debug_options_.allow_attaching_debugger = true;
@@ -1264,6 +1270,14 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             kDisallowedInEnvvar,
             false,
             OptionNamespaces::kTestRunnerNamespace);
+  AddOption("[has_test_repeat]", "", BOOL_FIELD(has_test_repeat));
+  AddOption("--experimental-test-repeat",
+            "run each test the given number of times",
+            &EnvironmentOptions::test_runner_repeat,
+            kDisallowedInEnvvar,
+            OptionNamespaces::kTestRunnerNamespace,
+            kStrictOptionParsing);
+  Implies("--experimental-test-repeat", "[has_test_repeat]");
   AddOption("--experimental-test-snapshots",
             "",
             NoOp{},
