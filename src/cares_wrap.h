@@ -165,6 +165,7 @@ class ChannelWrap final : public AsyncWrap {
   void EnsureServers();
   void StartTimer();
   void CloseTimer();
+  void RearmTimer();
 
   void ModifyActivityQueryCount(int count);
 

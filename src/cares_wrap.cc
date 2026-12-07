@@ -102,20 +102,18 @@ void ares_poll_cb(uv_poll_t* watcher, int status, int events) {
   NodeAresTask* task = ContainerOf(&NodeAresTask::poll_watcher, watcher);
   ChannelWrap* channel = task->channel;
 
-  /* Reset the idle timer */
-  uv_timer_again(channel->timer_handle());
-
   if (status < 0) {
     /* An error happened. Just pretend that the socket is both readable and */
     /* writable. */
     ares_process_fd(channel->cares_channel(), task->sock, task->sock);
-    return;
+  } else {
+    /* Process DNS responses */
+    ares_process_fd(channel->cares_channel(),
+                    events & UV_READABLE ? task->sock : ARES_SOCKET_BAD,
+                    events & UV_WRITABLE ? task->sock : ARES_SOCKET_BAD);
   }
 
-  /* Process DNS responses */
-  ares_process_fd(channel->cares_channel(),
-                  events & UV_READABLE ? task->sock : ARES_SOCKET_BAD,
-                  events & UV_WRITABLE ? task->sock : ARES_SOCKET_BAD);
+  channel->RearmTimer();
 }
 
 
@@ -892,12 +890,13 @@ GetNameInfoReqWrap::GetNameInfoReqWrap(
     Local<Object> req_wrap_obj)
     : ReqWrap(env, req_wrap_obj, AsyncWrap::PROVIDER_GETNAMEINFOREQWRAP) {}
 
-/* This is called once per second by loop->timer. It is used to constantly */
-/* call back into c-ares for possibly processing timeouts. */
+// Lets c-ares expire the queries whose deadline has passed, then schedules
+// the next call.
 void ChannelWrap::AresTimeout(uv_timer_t* handle) {
   ChannelWrap* channel = static_cast<ChannelWrap*>(handle->data);
   CHECK_EQ(channel->timer_handle(), handle);
   ares_process_fd(channel->cares_channel(), ARES_SOCKET_BAD, ARES_SOCKET_BAD);
+  channel->RearmTimer();
 }
 
 
@@ -978,6 +977,23 @@ void ChannelWrap::StartTimer() {
   // of microseconds but could be longer. An additional allowance of 1 ms helps
   // reduce the chance of missing a timeout.
   uv_timer_start(timer_handle_, AresTimeout, timeout + 1, timeout);
+}
+
+// Schedules the next AresTimeout for the earliest query deadline, capped at the
+// regular interval. c-ares keeps that deadline on its own clock, not libuv's.
+void ChannelWrap::RearmTimer() {
+  // There is no timer while c-ares has no open socket.
+  if (timer_handle_ == nullptr) return;
+  uint64_t interval = uv_timer_get_repeat(timer_handle_);
+  timeval max_tv;
+  max_tv.tv_sec = static_cast<decltype(max_tv.tv_sec)>(interval / 1000);
+  max_tv.tv_usec =
+      static_cast<decltype(max_tv.tv_usec)>(interval % 1000 * 1000);
+  timeval tv;
+  timeval* next = ares_timeout(channel_, &max_tv, &tv);
+  uint64_t ms = static_cast<uint64_t>(next->tv_sec) * 1000 +
+                (static_cast<uint64_t>(next->tv_usec) + 999) / 1000;
+  uv_timer_start(timer_handle_, AresTimeout, ms, interval);
 }
 
 void ChannelWrap::CloseTimer() {
@@ -1846,6 +1862,8 @@ static void Query(const FunctionCallbackInfo<Value>& args) {
   } else {
     // Release ownership of the pointer allowing the ownership to be transferred
     USE(wrap.release());
+    // The new query can expire before the tick the timer is armed for.
+    channel->RearmTimer();
   }
 
   args.GetReturnValue().Set(err);
