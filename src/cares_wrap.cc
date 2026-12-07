@@ -1766,8 +1766,8 @@ int ReverseTraits::Send(QueryReverseWrap* wrap, const char* name) {
   permission::PermissionScope scope = permission::PermissionScope::kNet;
   Environment* env_holder = wrap->env();
 
-  if (!env_holder->permission()->is_granted(env_holder, scope, name))
-      [[unlikely]] {
+  if (!env_holder->permission()->is_granted(env_holder, scope, name) &&
+      !env_holder->permission()->warning_only()) [[unlikely]] {
     wrap->QueuePermissionModelResponseCallback(name);
     // Error will be returned in the callback
     return ARES_SUCCESS;
@@ -2093,8 +2093,8 @@ void GetNameInfo(const FunctionCallbackInfo<Value>& args) {
 
   int err = 0;
   if (!env->permission()->is_granted(
-          env, permission::PermissionScope::kNet, ip.ToStringView()))
-      [[unlikely]] {
+          env, permission::PermissionScope::kNet, ip.ToStringView()) &&
+      !env->permission()->warning_only()) [[unlikely]] {
     req_wrap->InsufficientPermissionError(*ip);
   } else {
     err = req_wrap->Dispatch(uv_getnameinfo,
