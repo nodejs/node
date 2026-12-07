@@ -5,6 +5,7 @@
 #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
 
 #include <cstdint>
+#include <iosfwd>
 #include <optional>
 #include <string_view>
 #include "node_exit_code.h"
@@ -15,6 +16,10 @@ namespace node {
 
 class ExternalReferenceRegistry;
 struct SnapshotData;
+
+NODE_EXTERN_PRIVATE void FormatBlob(std::ostream& ss,
+                                    const SnapshotData* data,
+                                    bool use_array_literals);
 
 std::optional<SnapshotConfig> ReadSnapshotConfig(const char* path);
 
