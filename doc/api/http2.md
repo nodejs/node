@@ -4751,6 +4751,17 @@ deprecated: v13.0.0
 
 See [`response.socket`][].
 
+#### `response.cork()`
+
+<!-- YAML
+added:
+  - v13.2.0
+  - v12.16.0
+-->
+
+Calls `cork()` on the [`Http2Stream`][] backing the response.
+See [`writable.cork()`][].
+
 #### `response.createPushResponse(headers, callback)`
 
 <!-- YAML
@@ -4776,6 +4787,19 @@ Call [`http2stream.pushStream()`][] with the given headers, and wrap the
 given [`Http2Stream`][] on a newly created `Http2ServerResponse` as the callback
 parameter if successful. When `Http2ServerRequest` is closed, the callback is
 called with an error `ERR_HTTP2_INVALID_STREAM`.
+
+#### `response.destroy([error])`
+
+<!-- YAML
+added: v8.4.0
+-->
+
+* `error` {Error}
+
+Calls `destroy()` on the [`Http2Stream`][] backing the response, passing
+`error` to it if provided.
+
+It does nothing if the response was already destroyed.
 
 #### `response.end([data[, encoding]][, callback])`
 
@@ -4817,6 +4841,17 @@ deprecated:
 
 Boolean value that indicates whether the response has completed. Starts
 as `false`. After [`response.end()`][] executes, the value will be `true`.
+
+#### `response.flushHeaders()`
+
+<!-- YAML
+added: v8.4.0
+-->
+
+Flushes the response headers. If they have not been sent yet, this calls
+[`response.writeHead()`][] with the current `response.statusCode`.
+
+It does nothing if the headers were already sent or the response was closed.
 
 #### `response.getHeader(name)`
 
@@ -5125,6 +5160,30 @@ added: v8.4.0
 
 The [`Http2Stream`][] object backing the response.
 
+#### `response.uncork()`
+
+<!-- YAML
+added:
+  - v13.2.0
+  - v12.16.0
+-->
+
+Calls `uncork()` on the [`Http2Stream`][] backing the response.
+See [`writable.uncork()`][].
+
+#### `response.writableCorked`
+
+<!-- YAML
+added:
+  - v13.2.0
+  - v12.16.0
+-->
+
+* Type: {number}
+
+The [`writable.writableCorked`][] value of the [`Http2Stream`][] backing the
+response.
+
 #### `response.writableEnded`
 
 <!-- YAML
@@ -5136,6 +5195,58 @@ added: v12.9.0
 Is `true` after [`response.end()`][] has been called. This property
 does not indicate whether the data has been flushed, for this use
 [`writable.writableFinished`][] instead.
+
+#### `response.writableFinished`
+
+<!-- YAML
+added:
+  - v14.5.0
+  - v12.18.3
+-->
+
+* Type: {boolean}
+
+The [`writable.writableFinished`][] value of the [`Http2Stream`][] backing the
+response. It can become `true` before the `'finish'` event is emitted on the
+response.
+
+#### `response.writableHighWaterMark`
+
+<!-- YAML
+added:
+  - v14.5.0
+  - v12.18.3
+-->
+
+* Type: {number}
+
+The [`writable.writableHighWaterMark`][] value of the [`Http2Stream`][] backing
+the response.
+
+#### `response.writableLength`
+
+<!-- YAML
+added:
+  - v14.5.0
+  - v12.18.3
+-->
+
+* Type: {number}
+
+The [`writable.writableLength`][] value of the [`Http2Stream`][] backing the
+response: the number of bytes queued to be written.
+
+#### `response.writableObjectMode`
+
+<!-- YAML
+added:
+  - v26.1.0
+  - v24.16.0
+-->
+
+* Type: {boolean}
+
+Always `false`.
 
 #### `response.write(chunk[, encoding][, callback])`
 
@@ -5504,5 +5615,10 @@ you need to implement any fall-back behavior yourself.
 [`tls.TLSSocket`]: tls.md#class-tlstlssocket
 [`tls.connect()`]: tls.md#tlsconnectoptions-callback
 [`tls.createServer()`]: tls.md#tlscreateserveroptions-secureconnectionlistener
+[`writable.cork()`]: stream.md#writablecork
+[`writable.uncork()`]: stream.md#writableuncork
+[`writable.writableCorked`]: stream.md#writablewritablecorked
 [`writable.writableFinished`]: stream.md#writablewritablefinished
+[`writable.writableHighWaterMark`]: stream.md#writablewritablehighwatermark
+[`writable.writableLength`]: stream.md#writablewritablelength
 [error code]: #error-codes-for-rst_stream-and-goaway
