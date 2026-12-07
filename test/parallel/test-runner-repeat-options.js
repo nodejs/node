@@ -58,7 +58,7 @@ describe('--experimental-test-repeat', () => {
     assert.strictEqual(code, 0, stderr);
   });
 
-  it('is not allowed in NODE_OPTIONS', async () => {
+  it('is not allowed in NODE_OPTIONS', { skip: process.config.variables.node_without_node_options }, async () => {
     const { code, stderr } = await runWithLog([fixture('root.js')], { NODE_OPTIONS: '--experimental-test-repeat=2' });
     assert.strictEqual(code, 9);
     assert.match(stderr, /--experimental-test-repeat=? is not allowed in NODE_OPTIONS/);

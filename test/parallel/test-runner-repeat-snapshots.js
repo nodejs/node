@@ -106,6 +106,7 @@ describe('repeat with snapshots', () => {
     assert.strictEqual(result.pass, 4);
     assert.match(result.stdout, /not ok \d+ - differs once \[2\/3\]/);
     assert.match(result.stdout, /not ok \d+ - extra assertion \[2\/3\]/);
-    assert.match(result.stdout, /Snapshot 'extra assertion 2' not found/);
+    // TAP escapes the quotes when the snapshot path also contains quotes.
+    assert.match(result.stdout, /Snapshot \\?'extra assertion 2\\?' not found/);
   });
 });
