@@ -681,10 +681,15 @@ std::optional<unsigned long> BignumPointer::getWord()  // NOLINT(runtime/int)
 }
 
 DataPointer BignumPointer::EncodePadded(const BIGNUM* bn, size_t s) {
-  if (bn == nullptr) return DataPointer();
-  size_t size = std::max(s, static_cast<size_t>(GetByteCount(bn)));
+  if (bn == nullptr) return {};
+  const size_t size = std::max(s, static_cast<size_t>(GetByteCount(bn)));
+  if (size > INT_MAX) return {};
+
+  const int width = static_cast<int>(size);
   auto buf = DataPointer::Alloc(size);
-  BN_bn2binpad(bn, reinterpret_cast<unsigned char*>(buf.get()), size);
+  if (!buf || BN_bn2binpad(bn, buf.get<unsigned char>(), width) != width) {
+    return {};
+  }
   return buf;
 }
 size_t BignumPointer::EncodePaddedInto(const BIGNUM* bn,
