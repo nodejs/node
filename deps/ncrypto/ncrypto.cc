@@ -6595,7 +6595,7 @@ DataPointer ECKeyPointer::computeSecret(const ECPointPointer& peer) const {
   auto out = DataPointer::Alloc(out_len);
   if (!out) return {};
   if (ECDH_compute_key(
-          out.get(), out.size(), peer.get(), key_.get(), nullptr) == 0) {
+          out.get(), out.size(), peer.get(), key_.get(), nullptr) <= 0) {
     return {};
   }
   return out;
