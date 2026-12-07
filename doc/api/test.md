@@ -3678,7 +3678,8 @@ Global events are emitted once per test run:
 | [`'test:watch:restarted'`][] | Watch mode only.                     |
 
 The root test also emits [`'test:plan'`][] and [`'test:diagnostic'`][] events
-at the end of the run to report run level totals.
+at the end of the run to report run level totals. These
+[`'test:diagnostic'`][] events have their `kind` property set to `'summary'`.
 
 ### Event lifecycle
 
@@ -3881,6 +3882,13 @@ defined. The corresponding declaration ordered event is `'test:start'`.
     `file` when the test is defined in a module imported by the entry file.
   * `file` {string|undefined} The path of the test file,
     `undefined` if test was run through the REPL.
+  * `kind` {string|undefined} The kind of diagnostic message. It is `undefined`
+    for regular messages, including the ones reported using
+    [`context.diagnostic`][]. Possible values are:
+    * `'summary'`: One of the run level totals (`tests`, `suites`, `pass`,
+      `fail`, `cancelled`, `skipped`, `todo` and `duration_ms`) reported by the
+      root test at the end of the run. The same information is available in a
+      structured form in the [`'test:summary'`][] event.
   * `line` {number|undefined} The line number where the test is defined, or
     `undefined` if the test was run through the REPL.
   * `message` {string} The diagnostic message.
