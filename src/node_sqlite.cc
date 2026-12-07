@@ -3686,11 +3686,23 @@ bool Statement::BindParams(const FunctionCallbackInfo<Value>& args) {
   }
 
   for (int i = anon_start; i < args.Length(); ++i) {
-    while (1) {
+    while (anon_idx <= param_count) {
       const char* param =
           sqlite3_bind_parameter_name(statement_.get(), anon_idx);
       if (param == nullptr || param[0] == '?') break;
       anon_idx++;
+    }
+
+    // Report this before binding, since SQLite's own error for an
+    // out-of-range index ("column index out of range") misleads callers.
+    if (anon_idx > param_count) {
+      THROW_ERR_INVALID_ARG_VALUE(
+          env(),
+          "Too many anonymous parameters: the statement accepts %d, but "
+          "received %d.",
+          i - anon_start,
+          args.Length() - anon_start);
+      return false;
     }
 
     if (!BindValue(args[i], anon_idx)) {

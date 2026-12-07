@@ -1245,6 +1245,12 @@ db.prepare('SELECT ?2 AS a, ?1 AS b').get('first', 'second');
 // { a: 'second', b: 'first' }
 ```
 
+Passing more anonymous arguments than the statement has anonymous parameters
+throws an `ERR_INVALID_ARG_VALUE` error. A `?NNN` placeholder creates every
+index up to `NNN`, and each index not taken by a named parameter is anonymous.
+For example, `SELECT ?3` accepts three anonymous arguments, but
+`SELECT $a, ?3` accepts two.
+
 Named parameters begin with one of the prefix characters `$`, `:`, or `@` in
 SQL. They are bound from an object passed as the first argument. Repeating a
 name in the SQL binds the same value to every occurrence.
@@ -1281,6 +1287,9 @@ bound. Binding any other value throws an `ERR_INVALID_ARG_TYPE` error.
 <!-- YAML
 added: v22.5.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68079
+    description: Passing too many anonymous parameters throws `ERR_INVALID_ARG_VALUE` instead of `ERR_SQLITE_ERROR`.
   - version: v26.10.0
     pr-url: https://github.com/nodejs/node/pull/65709
     description: Bind `undefined` to `NULL`.
@@ -1392,6 +1401,9 @@ execution of this prepared statement. This property is a wrapper around
 <!-- YAML
 added: v22.5.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68079
+    description: Passing too many anonymous parameters throws `ERR_INVALID_ARG_VALUE` instead of `ERR_SQLITE_ERROR`.
   - version: v26.10.0
     pr-url: https://github.com/nodejs/node/pull/65709
     description: Bind `undefined` to `NULL`.
@@ -1435,6 +1447,9 @@ added:
   - v23.4.0
   - v22.13.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68079
+    description: Passing too many anonymous parameters throws `ERR_INVALID_ARG_VALUE` instead of `ERR_SQLITE_ERROR`.
   - version: v26.10.0
     pr-url: https://github.com/nodejs/node/pull/65709
     description: Bind `undefined` to `NULL`.
@@ -1487,6 +1502,9 @@ executions of the same prepared statement.
 <!-- YAML
 added: v22.5.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68079
+    description: Passing too many anonymous parameters throws `ERR_INVALID_ARG_VALUE` instead of `ERR_SQLITE_ERROR`.
   - version: v26.10.0
     pr-url: https://github.com/nodejs/node/pull/65709
     description: Bind `undefined` to `NULL`.

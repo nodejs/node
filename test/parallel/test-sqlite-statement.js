@@ -408,7 +408,7 @@ suite('Statement.prototype.run()', () => {
     t.assert.deepStrictEqual(stmt.run(), { changes: 1, lastInsertRowid: 1 });
   });
 
-  test('SQLite throws when trying to bind too many parameters', (t) => {
+  test('throws when trying to bind too many parameters', (t) => {
     using db = new Database(':memory:');
     const setup = db.exec(
       'CREATE TABLE data(key INTEGER PRIMARY KEY, val INTEGER) STRICT;'
@@ -418,10 +418,42 @@ suite('Statement.prototype.run()', () => {
     t.assert.throws(() => {
       stmt.run(1, 2, 3);
     }, {
-      code: 'ERR_SQLITE_ERROR',
-      message: 'column index out of range',
-      errcode: 25,
-      errstr: 'column index out of range',
+      code: 'ERR_INVALID_ARG_VALUE',
+      message: 'Too many anonymous parameters: the statement accepts 2, ' +
+               'but received 3.',
+    });
+
+    t.assert.throws(() => {
+      db.prepare('SELECT 1').get(5);
+    }, {
+      code: 'ERR_INVALID_ARG_VALUE',
+      message: 'Too many anonymous parameters: the statement accepts 0, ' +
+               'but received 1.',
+    });
+
+    t.assert.throws(() => {
+      db.prepare('SELECT $a, ?').get({ $a: 1 }, 2, 3);
+    }, {
+      code: 'ERR_INVALID_ARG_VALUE',
+      message: 'Too many anonymous parameters: the statement accepts 1, ' +
+               'but received 2.',
+    });
+
+    t.assert.throws(() => {
+      db.prepare('SELECT ?3').get(1, 2, 3, 4);
+    }, {
+      code: 'ERR_INVALID_ARG_VALUE',
+      message: 'Too many anonymous parameters: the statement accepts 3, ' +
+               'but received 4.',
+    });
+
+    // The count is checked before the excess value's type.
+    t.assert.throws(() => {
+      db.prepare('SELECT ?').get(1, {});
+    }, {
+      code: 'ERR_INVALID_ARG_VALUE',
+      message: 'Too many anonymous parameters: the statement accepts 1, ' +
+               'but received 2.',
     });
   });
 

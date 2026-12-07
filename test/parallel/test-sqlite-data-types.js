@@ -134,15 +134,15 @@ suite('data binding and mapping', () => {
     t.assert.throws(() => {
       db.prepare('SELECT $k AS a').get(undefined);
     }, {
-      code: 'ERR_SQLITE_ERROR',
-      message: /column index out of range/,
+      code: 'ERR_INVALID_ARG_VALUE',
+      message: /statement accepts 0, but received 1/,
     });
 
     t.assert.throws(() => {
       db.prepare('SELECT ? AS a').get(1, undefined);
     }, {
-      code: 'ERR_SQLITE_ERROR',
-      message: /column index out of range/,
+      code: 'ERR_INVALID_ARG_VALUE',
+      message: /statement accepts 1, but received 2/,
     });
   });
 
