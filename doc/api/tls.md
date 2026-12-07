@@ -691,7 +691,7 @@ server.on('keylog', (line, tlsSocket) => {
 <!-- YAML
 added: v0.9.2
 changes:
-  - version: REPLACEME
+  - version: v22.24.0
     pr-url: https://github.com/nodejs-private/node-private/pull/951
     description: The `sessionData` is now opaque and bound to the SNI.
   - version: v0.11.12
@@ -773,7 +773,7 @@ An npm module like [asn1.js][] may be used to parse the certificates.
 <!-- YAML
 added: v0.9.2
 changes:
-  - version: REPLACEME
+  - version: v22.24.0
     pr-url: https://github.com/nodejs-private/node-private/pull/951
     description: The `sessionData` is now opaque and bound to the SNI.
 -->

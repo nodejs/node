@@ -109,7 +109,8 @@ release.
 <a href="doc/changelogs/CHANGELOG_V24.md#24.0.0">24.0.0</a><br/>
   </td>
   <td valign="top">
-<b><a href="doc/changelogs/CHANGELOG_V22.md#22.23.5">22.23.5</a></b><br/>
+<b><a href="doc/changelogs/CHANGELOG_V22.md#22.24.0">22.24.0</a></b><br/>
+<a href="doc/changelogs/CHANGELOG_V22.md#22.23.5">22.23.5</a><br/>
 <a href="doc/changelogs/CHANGELOG_V22.md#22.23.4">22.23.4</a><br/>
 <a href="doc/changelogs/CHANGELOG_V22.md#22.23.3">22.23.3</a><br/>
 <a href="doc/changelogs/CHANGELOG_V22.md#22.23.2">22.23.2</a><br/>
