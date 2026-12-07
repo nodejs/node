@@ -1777,8 +1777,12 @@ class ECDSASigPointer final {
   static ECDSASigPointer New();
   static ECDSASigPointer Parse(const Buffer<const unsigned char>& buffer);
 
-  inline const BIGNUM* r() const { return pr_; }
-  inline const BIGNUM* s() const { return ps_; }
+  inline const BIGNUM* r() const {
+    return sig_ ? ECDSA_SIG_get0_r(sig_.get()) : nullptr;
+  }
+  inline const BIGNUM* s() const {
+    return sig_ ? ECDSA_SIG_get0_s(sig_.get()) : nullptr;
+  }
 
   bool setParams(BignumPointer&& r, BignumPointer&& s);
 
@@ -1786,8 +1790,6 @@ class ECDSASigPointer final {
 
  private:
   DeleteFnPtr<ECDSA_SIG, ECDSA_SIG_free> sig_;
-  const BIGNUM* pr_ = nullptr;
-  const BIGNUM* ps_ = nullptr;
 };
 
 class ECGroupPointer final {

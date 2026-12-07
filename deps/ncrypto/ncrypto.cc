@@ -6318,40 +6318,18 @@ bool CipherCtxPointer::getAeadTag(size_t len, unsigned char* out) {
 
 // ============================================================================
 
-ECDSASigPointer::ECDSASigPointer() : sig_(nullptr) {}
-ECDSASigPointer::ECDSASigPointer(ECDSA_SIG* sig) : sig_(sig) {
-  if (sig_) {
-    ECDSA_SIG_get0(sig_.get(), &pr_, &ps_);
-  }
-}
-ECDSASigPointer::ECDSASigPointer(ECDSASigPointer&& other) noexcept
-    : sig_(other.release()) {
-  if (sig_) {
-    ECDSA_SIG_get0(sig_.get(), &pr_, &ps_);
-  }
-}
-
-ECDSASigPointer& ECDSASigPointer::operator=(ECDSASigPointer&& other) noexcept {
-  sig_.reset(other.release());
-  if (sig_) {
-    ECDSA_SIG_get0(sig_.get(), &pr_, &ps_);
-  }
-  return *this;
-}
-
-ECDSASigPointer::~ECDSASigPointer() {
-  reset();
-}
+ECDSASigPointer::ECDSASigPointer() = default;
+ECDSASigPointer::ECDSASigPointer(ECDSA_SIG* sig) : sig_(sig) {}
+ECDSASigPointer::ECDSASigPointer(ECDSASigPointer&& other) noexcept = default;
+ECDSASigPointer& ECDSASigPointer::operator=(ECDSASigPointer&& other) noexcept =
+    default;
+ECDSASigPointer::~ECDSASigPointer() = default;
 
 void ECDSASigPointer::reset(ECDSA_SIG* sig) {
-  sig_.reset();
-  pr_ = nullptr;
-  ps_ = nullptr;
+  sig_.reset(sig);
 }
 
 ECDSA_SIG* ECDSASigPointer::release() {
-  pr_ = nullptr;
-  ps_ = nullptr;
   return sig_.release();
 }
 
@@ -6365,8 +6343,11 @@ ECDSASigPointer ECDSASigPointer::Parse(const Buffer<const unsigned char>& sig) {
 }
 
 bool ECDSASigPointer::setParams(BignumPointer&& r, BignumPointer&& s) {
-  if (!sig_) return false;
-  return ECDSA_SIG_set0(sig_.get(), r.release(), s.release());
+  if (!sig_ || &r == &s) return false;
+  if (ECDSA_SIG_set0(sig_.get(), r.get(), s.get()) != 1) return false;
+  r.release();
+  s.release();
+  return true;
 }
 
 Buffer<unsigned char> ECDSASigPointer::encode() const {
@@ -6399,7 +6380,7 @@ ECGroupPointer::~ECGroupPointer() {
 }
 
 void ECGroupPointer::reset(EC_GROUP* group) {
-  group_.reset();
+  group_.reset(group);
 }
 
 EC_GROUP* ECGroupPointer::release() {
