@@ -561,7 +561,12 @@ KeyObjectData::GetPrivateKeyEncodingFromJs(
         THROW_ERR_OUT_OF_RANGE(env, "passphrase is too big");
         return Nothing<EVPKeyPointer::PrivateKeyEncodingConfig>();
       }
-      config.passphrase = passphrase.ToDataPointer();
+      auto copy = passphrase.ToDataPointer();
+      if (!copy && !passphrase.empty()) [[unlikely]] {
+        THROW_ERR_MEMORY_ALLOCATION_FAILED(env);
+        return Nothing<EVPKeyPointer::PrivateKeyEncodingConfig>();
+      }
+      config.passphrase = std::move(copy);
     } else {
       CHECK(args[*offset]->IsNullOrUndefined() && !needs_passphrase);
     }
@@ -880,7 +885,7 @@ KeyObjectData KeyObjectData::GetPrivateKeyFromJs(
 
     EVPKeyPointer::PrivateKeyEncodingConfig config;
     if (!GetPrivateKeyEncodingFromJs(args, offset, kKeyContextInput)
-             .To(&config)) {
+             .MoveTo(&config)) {
       return {};
     }
 
@@ -954,7 +959,7 @@ KeyObjectData KeyObjectData::GetPublicOrPrivateKeyFromJs(
     EVPKeyPointer::PrivateKeyEncodingConfig config;
     if (!KeyObjectData::GetPrivateKeyEncodingFromJs(
              args, offset, kKeyContextInput)
-             .To(&config)) {
+             .MoveTo(&config)) {
       return {};
     }
 
@@ -1427,7 +1432,7 @@ void KeyObjectHandle::Export(const FunctionCallbackInfo<Value>& args) {
   EVPKeyPointer::PrivateKeyEncodingConfig config;
   if (!KeyObjectData::GetPrivateKeyEncodingFromJs(
            args, &offset, kKeyContextExport)
-           .To(&config)) {
+           .MoveTo(&config)) {
     return;
   }
   CHECK_EQ(offset, static_cast<unsigned int>(args.Length()));
