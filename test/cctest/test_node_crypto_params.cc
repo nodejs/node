@@ -265,4 +265,45 @@ TEST(NodeCryptoParams, Argon2Version) {
   }
 }
 #endif  // defined(OSSL_KDF_PARAM_ARGON2_LANES)
+
+TEST(NodeCryptoParams, RsaOaepIndependentMgf1Digest) {
+  ncrypto::ClearErrorOnReturn clear_errors;
+  auto ctx =
+      ncrypto::EVPKeyCtxPointer::NewFromAlgorithm(ncrypto::KeyAlgorithm::RSA);
+  ASSERT_TRUE(ctx);
+  ASSERT_TRUE(ctx.initForKeygen());
+  ASSERT_TRUE(ctx.setRsaKeygenBits(2048));
+  EVP_PKEY* raw = nullptr;
+  ASSERT_EQ(EVP_PKEY_keygen(ctx.get(), &raw), 1);
+  ncrypto::EVPKeyPointer key(raw);
+
+  const ncrypto::Rsa::CipherParams params{
+      .padding = RSA_PKCS1_OAEP_PADDING,
+      .digest = {},
+      .mgf1_digest = ncrypto::Digest::SHA256,
+      .label = {},
+  };
+  // The legacy cipher supplies the default OAEP digest explicitly.
+  auto reference_params = params;
+  reference_params.digest = ncrypto::Digest::SHA1;
+
+  constexpr char message[] = "OAEP message";
+  const ncrypto::Buffer<const void> plaintext{message, sizeof(message) - 1};
+  const auto sealed =
+      ncrypto::Cipher::encrypt(key, reference_params, plaintext);
+  ASSERT_TRUE(sealed);
+  const auto opened =
+      ncrypto::Rsa::decrypt(key, params, {sealed.get(), sealed.size()});
+  ASSERT_TRUE(opened);
+  ASSERT_EQ(opened.size(), plaintext.len);
+  EXPECT_EQ(std::memcmp(opened.get(), plaintext.data, plaintext.len), 0);
+
+  const auto ciphertext = ncrypto::Rsa::encrypt(key, params, plaintext);
+  ASSERT_TRUE(ciphertext);
+  const auto decrypted = ncrypto::Cipher::decrypt(
+      key, reference_params, {ciphertext.get(), ciphertext.size()});
+  ASSERT_TRUE(decrypted);
+  ASSERT_EQ(decrypted.size(), plaintext.len);
+  EXPECT_EQ(std::memcmp(decrypted.get(), plaintext.data, plaintext.len), 0);
+}
 #endif  // !NCRYPTO_USE_BORINGSSL
