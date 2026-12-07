@@ -514,19 +514,20 @@ void DataPointer::truncate(size_t len) {
 DataPointer DataPointer::resize(size_t len) {
   const size_t actual_len = std::min(len_, len);
   if (actual_len == len_) return std::move(*this);
+  if (data_ == nullptr) return {};
 
-  // Secure allocations cannot be passed to OPENSSL_realloc().
-  if (secure_) {
-    truncate(actual_len);
-    return std::move(*this);
+  if (!secure_ && actual_len != 0) {
+    MarkPopErrorOnReturn mark_pop_error_on_return;
+    if (auto* data = OPENSSL_realloc(data_, actual_len)) {
+      data_ = data;
+      len_ = actual_len;
+      return std::move(*this);
+    }
   }
 
-  auto buf = release();
-  if (actual_len == 0) return DataPointer(buf.data, actual_len);
-
-  buf.data = OPENSSL_realloc(buf.data, actual_len);
-  buf.len = actual_len;
-  return DataPointer(buf);
+  // Keep the allocation when it cannot be resized.
+  truncate(actual_len);
+  return std::move(*this);
 }
 
 // ============================================================================
