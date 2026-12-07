@@ -284,6 +284,13 @@ both to the top-level `node:fs` functions and to the equivalent
 `FileHandle` methods, and currently includes `fsync`/`fdatasync`,
 `fchmod`, `fchown`, and `futimes` (and their synchronous variants).
 
+Creating symbolic links with `fs.symlink()`, `fs.symlinkSync()`, or
+`fsPromises.symlink()` fails with `ERR_ACCESS_DENIED` unless both
+`--allow-fs-read=*` and `--allow-fs-write=*` are granted, because a symbolic
+link can point outside the granted paths. Granting a specific directory to both
+flags is not enough. `fs.symlinkSync()` throws the error, `fs.symlink()` passes
+it to its callback, and `fsPromises.symlink()` rejects with it.
+
 #### Configuration file support
 
 In addition to passing permission flags on the command line, they can also be
