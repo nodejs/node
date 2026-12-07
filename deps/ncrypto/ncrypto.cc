@@ -654,8 +654,7 @@ size_t BignumPointer::encodeInto(unsigned char* out) const {
 }
 
 size_t BignumPointer::encodePaddedInto(unsigned char* out, size_t size) const {
-  if (!bn_) return 0;
-  return BN_bn2binpad(bn_.get(), out, size);
+  return EncodePaddedInto(bn_.get(), out, size);
 }
 
 DataPointer BignumPointer::Encode(const BIGNUM* bn) {
@@ -691,7 +690,8 @@ size_t BignumPointer::EncodePaddedInto(const BIGNUM* bn,
                                        unsigned char* out,
                                        size_t size) {
   if (bn == nullptr) return 0;
-  return BN_bn2binpad(bn, out, size);
+  const int written = BN_bn2binpad(bn, out, size);
+  return written < 0 ? 0 : static_cast<size_t>(written);
 }
 
 int BignumPointer::operator<=>(const BignumPointer& other) const noexcept {
