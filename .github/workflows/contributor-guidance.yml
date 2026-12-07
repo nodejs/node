@@ -69,6 +69,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+      issues: read
     steps:
       - name: Find other open pull requests
         id: other-prs
@@ -78,16 +79,18 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          AUTHOR_ID: ${{ github.event.pull_request.user.id }}
+          AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          # List PRs directly to avoid search-index delays after creation.
-          pull_requests=$(gh api --paginate --slurp \
-            "/repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" |
-            jq -r --argjson author "$AUTHOR_ID" --argjson number "$NUMBER" \
-              '[.[][] | select(.user.id == $author and .number != $number)] |
-               sort_by(.number) | map("#\(.number)") | join(", ")')
-          echo "pull_requests=$pull_requests" >> "$GITHUB_OUTPUT"
+          has_other_prs=$(gh api --method GET --paginate --slurp \
+            "/repos/$GITHUB_REPOSITORY/issues" \
+            -f state=open -f creator="$AUTHOR_LOGIN" -F per_page=100 |
+            jq --argjson number "$NUMBER" \
+              'any(.[][]; .pull_request != null and .number != $number)')
+          if [[ "$has_other_prs" == "true" ]]; then
+            printf 'open_prs_url=%s/%s/pulls/%s\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$AUTHOR_LOGIN" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Scan contributor activity
         id: agentscan
@@ -117,7 +120,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IS_FIRST_TIME: ${{ needs.contributor.outputs.is_first_time }}
           NUMBER: ${{ github.event.pull_request.number }}
-          OTHER_OPEN_PRS: ${{ steps.other-prs.outputs.pull_requests }}
+          OPEN_PRS_URL: ${{ steps.other-prs.outputs.open_prs_url }}
           WELCOME_MESSAGE: >2-
               Welcome to Node.js, and thank you for your first contribution!
 
@@ -153,8 +156,8 @@ jobs:
             [automation policy](https://github.com/nodejs/node/blob/HEAD/CONTRIBUTING.md#automation-and-bots)
             for additional context.
         run: |
-          if [[ "$IS_FIRST_TIME" == "true" && -n "$OTHER_OPEN_PRS" ]]; then
-            WELCOME_MESSAGE+=$'\n\n'"$MULTIPLE_PRS_MESSAGE"$'\n>\n'"> Other open PRs: $OTHER_OPEN_PRS"
+          if [[ "$IS_FIRST_TIME" == "true" && -n "$OPEN_PRS_URL" ]]; then
+            WELCOME_MESSAGE+=$'\n\n'"$MULTIPLE_PRS_MESSAGE"$'\n>\n'"> [Other open PRs]($OPEN_PRS_URL)"
           fi
 
           if [[ "$IS_FIRST_TIME" == "true" && "$ADD_CAUTION" == "true" ]]; then
