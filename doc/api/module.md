@@ -307,7 +307,7 @@ import { stripTypeScriptTypes } from 'node:module';
 const code = 'const a: number = 1;';
 const strippedCode = stripTypeScriptTypes(code, { mode: 'strip', sourceUrl: 'source.ts' });
 console.log(strippedCode);
-// Prints: const a         = 1\n\n//# sourceURL=source.ts;
+// Prints: const a         = 1;\n\n//# sourceURL=source.ts
 ```
 
 ```cjs
@@ -315,7 +315,7 @@ const { stripTypeScriptTypes } = require('node:module');
 const code = 'const a: number = 1;';
 const strippedCode = stripTypeScriptTypes(code, { mode: 'strip', sourceUrl: 'source.ts' });
 console.log(strippedCode);
-// Prints: const a         = 1\n\n//# sourceURL=source.ts;
+// Prints: const a         = 1;\n\n//# sourceURL=source.ts
 ```
 
 ## `module.syncBuiltinESMExports()`
