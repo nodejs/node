@@ -567,6 +567,81 @@ TEST(NodeCrypto, BignumPrimeCheckCancellationSmallPrime) {
 }
 #endif
 
+TEST(NodeCrypto, EcdsaSignatureSetParams) {
+  auto signature = ncrypto::ECDSASigPointer::New();
+  ASSERT_TRUE(signature);
+
+  for (unsigned int word : {1U, 3U}) {
+    auto r = ncrypto::BignumPointer::New();
+    auto s = ncrypto::BignumPointer::New();
+    ASSERT_TRUE(r);
+    ASSERT_TRUE(s);
+    ASSERT_TRUE(r.setWord(word));
+    ASSERT_TRUE(s.setWord(word + 1));
+    const BIGNUM* expected_r = r.get();
+    const BIGNUM* expected_s = s.get();
+    ASSERT_TRUE(signature.setParams(std::move(r), std::move(s)));
+    EXPECT_FALSE(r);
+    EXPECT_FALSE(s);
+    EXPECT_EQ(signature.r(), expected_r);
+    EXPECT_EQ(signature.s(), expected_s);
+  }
+
+  auto replacement_r = ncrypto::BignumPointer::New();
+  ASSERT_TRUE(replacement_r);
+  const BIGNUM* expected_r = replacement_r.get();
+  const BIGNUM* original_r = signature.r();
+  const BIGNUM* original_s = signature.s();
+  EXPECT_FALSE(signature.setParams(std::move(replacement_r), {}));
+  ASSERT_EQ(replacement_r.get(), expected_r);
+  EXPECT_FALSE(
+      signature.setParams(std::move(replacement_r), std::move(replacement_r)));
+  EXPECT_EQ(replacement_r.get(), expected_r);
+  EXPECT_EQ(signature.r(), original_r);
+  EXPECT_EQ(signature.s(), original_s);
+}
+
+TEST(NodeCrypto, EcdsaSignatureResetAndMove) {
+  auto signature = ncrypto::ECDSASigPointer::New();
+  auto replacement = ncrypto::ECDSASigPointer::New();
+  ASSERT_TRUE(signature);
+  ASSERT_TRUE(replacement);
+
+  auto r = ncrypto::BignumPointer::New();
+  auto s = ncrypto::BignumPointer::New();
+  ASSERT_TRUE(r);
+  ASSERT_TRUE(s);
+  ASSERT_TRUE(r.setWord(1));
+  ASSERT_TRUE(s.setWord(2));
+  const BIGNUM* expected_r = r.get();
+  const BIGNUM* expected_s = s.get();
+  ASSERT_TRUE(replacement.setParams(std::move(r), std::move(s)));
+
+  ECDSA_SIG* replacement_ptr = replacement.release();
+  signature.reset(replacement_ptr);
+  ASSERT_EQ(signature.get(), replacement_ptr);
+  EXPECT_EQ(signature.r(), expected_r);
+  EXPECT_EQ(signature.s(), expected_s);
+
+  signature = std::move(replacement);
+  EXPECT_FALSE(signature);
+  EXPECT_EQ(signature.r(), nullptr);
+  EXPECT_EQ(signature.s(), nullptr);
+}
+
+TEST(NodeCrypto, EcGroupReset) {
+  auto group = ncrypto::ECGroupPointer::NewByCurveName(NID_X9_62_prime256v1);
+  auto replacement = ncrypto::ECGroupPointer::NewByCurveName(NID_secp384r1);
+  ASSERT_TRUE(group);
+  ASSERT_TRUE(replacement);
+
+  EC_GROUP* replacement_ptr = replacement.release();
+  group.reset(replacement_ptr);
+  EXPECT_EQ(group.get(), replacement_ptr);
+  group.reset();
+  EXPECT_FALSE(group);
+}
+
 TEST(NodeCrypto, EcKeyComponents) {
   ncrypto::ClearErrorOnReturn clear_errors;
   ncrypto::BignumPointer x;
