@@ -692,6 +692,7 @@ server.on('keylog', (line, tlsSocket) => {
 added: v0.9.2
 changes:
   - version:
+     - v26.15.0
      - v24.24.0
      - v22.24.0
     pr-url: https://github.com/nodejs-private/node-private/pull/951
@@ -776,6 +777,7 @@ An npm module like [asn1.js][] may be used to parse the certificates.
 added: v0.9.2
 changes:
   - version:
+     - v26.15.0
      - v24.24.0
      - v22.24.0
     pr-url: https://github.com/nodejs-private/node-private/pull/951

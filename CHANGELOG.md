@@ -49,7 +49,8 @@ release.
 <a href="doc/changelogs/CHANGELOG_V27.md#27.0.0-alpha.0.0.0">27.0.0-alpha.0.0.0</a><br/>
   </td>
   <td valign="top">
-<b><a href="doc/changelogs/CHANGELOG_V26.md#26.14.0">26.14.0</a></b><br/>
+<b><a href="doc/changelogs/CHANGELOG_V26.md#26.15.0">26.15.0</a></b><br/>
+<a href="doc/changelogs/CHANGELOG_V26.md#26.14.0">26.14.0</a><br/>
 <a href="doc/changelogs/CHANGELOG_V26.md#26.13.1">26.13.1</a><br/>
 <a href="doc/changelogs/CHANGELOG_V26.md#26.13.0">26.13.0</a><br/>
 <a href="doc/changelogs/CHANGELOG_V26.md#26.12.1">26.12.1</a><br/>
