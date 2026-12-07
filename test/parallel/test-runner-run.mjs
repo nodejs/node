@@ -49,6 +49,32 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     assert(infoEvent, 'No diagnostic events with level "info" were emitted');
   });
 
+  for (const isolation of ['process', 'none']) {
+    it(`should only mark run level totals as summary diagnostics (${isolation})`, async () => {
+      const stream = run({
+        files: [join(testFixtures, 'diagnostic-summary-like.js')],
+        isolation,
+      });
+      const diagnostics = [];
+
+      stream.on('test:diagnostic', (event) => {
+        diagnostics.push(event);
+      });
+      for await (const _ of stream);
+
+      // Messages reported by the user are never filtered, even if they look like the run level totals.
+      assert.deepStrictEqual(
+        diagnostics.filter((e) => e.kind === undefined).map((e) => e.message),
+        ['pass 42', 'duration_ms 0'],
+      );
+
+      assert.deepStrictEqual(
+        diagnostics.filter((e) => e.kind === 'summary').map((e) => e.message.split(' ')[0]),
+        ['tests', 'suites', 'pass', 'fail', 'cancelled', 'skipped', 'todo', 'duration_ms'],
+      );
+    });
+  }
+
   const argPrintingFile = join(testFixtures, 'print-arguments.js');
   it('should allow custom arguments via execArgv', async () => {
     const result = await run({ files: [argPrintingFile], execArgv: ['-p', '"Printed"'] }).compose(spec).toArray();
