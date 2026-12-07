@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #ifndef OPENSSL_VERSION_PREREQ
 #define OPENSSL_VERSION_PREREQ(maj, min)                                       \
@@ -1263,6 +1264,21 @@ class EVPKeyPointer final {
         : AsymmetricKeyEncodingConfig(output_key_object, format, type) {}
     PrivateKeyEncodingConfig(const PrivateKeyEncodingConfig&);
     PrivateKeyEncodingConfig& operator=(const PrivateKeyEncodingConfig&);
+    PrivateKeyEncodingConfig(PrivateKeyEncodingConfig&& other) noexcept
+        : AsymmetricKeyEncodingConfig(other),
+          cipher(other.cipher),
+          passphrase(std::move(other.passphrase)) {}
+    PrivateKeyEncodingConfig& operator=(
+        PrivateKeyEncodingConfig&& other) noexcept {
+      AsymmetricKeyEncodingConfig::operator=(other);
+      cipher = other.cipher;
+      passphrase = std::move(other.passphrase);
+      return *this;
+    }
+
+    bool hasFailedPassphrase() const {
+      return passphrase.has_value() && passphrase->size() != 0 && !*passphrase;
+    }
   };
 
   struct StorePrivateKeyConfig {

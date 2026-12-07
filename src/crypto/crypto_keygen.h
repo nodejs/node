@@ -242,7 +242,7 @@ struct KeyPairGenTraits final {
              .To(&params->public_key_encoding) ||
         !KeyObjectData::GetPrivateKeyEncodingFromJs(
              args, offset, kKeyContextGenerate)
-             .To(&params->private_key_encoding)) {
+             .MoveTo(&params->private_key_encoding)) {
       return v8::Nothing<void>();
     }
 

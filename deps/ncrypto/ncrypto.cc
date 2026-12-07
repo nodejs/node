@@ -3488,15 +3488,18 @@ DataPointer argon2(const Buffer<const char>& pass,
 
 EVPKeyPointer::PrivateKeyEncodingConfig::PrivateKeyEncodingConfig(
     const PrivateKeyEncodingConfig& other)
-    : PrivateKeyEncodingConfig(
-          other.output_key_object, other.format, other.type) {
-  cipher = other.cipher;
-  if (other.passphrase.has_value()) {
-    auto& otherPassphrase = other.passphrase.value();
-    auto newPassphrase = DataPointer::Alloc(otherPassphrase.size());
-    memcpy(newPassphrase.get(), otherPassphrase.get(), otherPassphrase.size());
-    passphrase = std::move(newPassphrase);
+    : AsymmetricKeyEncodingConfig(other), cipher(other.cipher) {
+  if (!other.passphrase.has_value()) return;
+  const auto& source = *other.passphrase;
+  if (!source || source.size() == 0) {
+    passphrase.emplace(nullptr, source.size());
+    return;
   }
+  // Keep the length on allocation failure so a failed copy cannot be used
+  // as an empty passphrase.
+  auto copy = DataPointer::Alloc(source.size());
+  if (copy) memcpy(copy.get(), source.get(), source.size());
+  passphrase = std::move(copy);
 }
 
 EVPKeyPointer::AsymmetricKeyEncodingConfig::AsymmetricKeyEncodingConfig(
@@ -4660,6 +4663,9 @@ EVPKeyPointer::ParseKeyResult EVPKeyPointer::TryParsePrivateKey(
     const PrivateKeyEncodingConfig& config,
     const Buffer<const unsigned char>& buffer) {
   ERR_clear_error();
+  if (config.hasFailedPassphrase()) {
+    return ParseKeyResult(PKParseError::FAILED);
+  }
   static constexpr auto keyOrError = [](EVPKeyPointer pkey,
                                         bool had_passphrase = false) {
     if (unsigned long err = ERR_peek_error()) {  // NOLINT(runtime/int)
@@ -4819,7 +4825,7 @@ EVPKeyPointer::ParseKeyResult EVPKeyPointer::TryLoadPrivateKeyFromStore(
 
 Result<BIOPointer, bool> EVPKeyPointer::writePrivateKey(
     const PrivateKeyEncodingConfig& config) const {
-  if (config.format == PKFormatType::JWK) {
+  if (config.format == PKFormatType::JWK || config.hasFailedPassphrase()) {
     return Result<BIOPointer, bool>(false);
   }
 
