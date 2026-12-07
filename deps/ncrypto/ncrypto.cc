@@ -8378,9 +8378,12 @@ DataPointer HMACCtxPointer::digest() {
 }
 
 bool HMACCtxPointer::digestInto(Buffer<void>* buf) {
-  if (!ctx_) return false;
+  if (!ctx_ || HMAC_CTX_get_md(ctx_.get()) == nullptr ||
+      buf->len < HMAC_size(ctx_.get())) {
+    return false;
+  }
 
-  unsigned int len = buf->len;
+  unsigned int len = 0;
   if (!HMAC_Final(ctx_.get(), static_cast<unsigned char*>(buf->data), &len)) {
     return false;
   }
