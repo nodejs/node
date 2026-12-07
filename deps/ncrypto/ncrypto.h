@@ -819,6 +819,8 @@ class DataPointer final {
   // Sets the underlying data buffer to all zeros.
   void zero();
 
+  // Clears the discarded bytes without reallocating.
+  void truncate(size_t len);
   DataPointer resize(size_t len);
 
   // Releases ownership of the underlying data buffer. It is the caller's

@@ -503,9 +503,23 @@ Buffer<void> DataPointer::release() {
   return buf;
 }
 
+void DataPointer::truncate(size_t len) {
+  if (len >= len_) return;
+  if (data_ != nullptr) {
+    OPENSSL_cleanse(static_cast<unsigned char*>(data_) + len, len_ - len);
+  }
+  len_ = len;
+}
+
 DataPointer DataPointer::resize(size_t len) {
   const size_t actual_len = std::min(len_, len);
   if (actual_len == len_) return std::move(*this);
+
+  // Secure allocations cannot be passed to OPENSSL_realloc().
+  if (secure_) {
+    truncate(actual_len);
+    return std::move(*this);
+  }
 
   auto buf = release();
   if (actual_len == 0) return DataPointer(buf.data, actual_len);
@@ -7140,6 +7154,7 @@ DataPointer EVPKeyCtxPointer::derive() const {
           ctx_.get(), static_cast<unsigned char*>(data.get()), &len) != 1) {
     return {};
   }
+  data.truncate(len);
   return data;
 }
 
@@ -8280,6 +8295,7 @@ DataPointer EVPMDCtxPointer::signOneShot(
                       buf.len)) {
     return {};
   }
+  data.truncate(len);
   return data;
 }
 
