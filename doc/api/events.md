@@ -689,7 +689,7 @@ server.on('connection', (stream) => {
   console.log('someone connected!');
 });
 console.log(util.inspect(server.listeners('connection')));
-// Prints: [ [Function] ]
+// Prints: [ [Function (anonymous)] ]
 ```
 
 ### `emitter.off(eventName, listener)`
