@@ -1,9 +1,9 @@
 // Flags: --expose-gc
 'use strict';
-const { skipIfSQLiteMissing } = require('../common');
+const { hasIntl, skipIfSQLiteMissing } = require('../common');
 skipIfSQLiteMissing();
 const assert = require('node:assert');
-const { Database } = require('node:sqlite');
+const { Database, constants } = require('node:sqlite');
 const { suite, test } = require('node:test');
 
 function reverse(a, b) {
@@ -71,7 +71,10 @@ suite('Database.prototype.createCollation()', () => {
       ['zebra', 'ZEBRA']);
   });
 
-  test('receives strings and sorts Unicode text', (t) => {
+  // localeCompare() only sorts accented letters this way with ICU.
+  test('receives strings and sorts Unicode text', {
+    skip: !hasIntl && 'missing Intl',
+  }, (t) => {
     const db = new Database(':memory:');
     t.after(() => db.close());
     const seen = new Set();
@@ -295,17 +298,41 @@ suite('Database.prototype.createCollation()', () => {
         }, error);
         check(db);
       });
+
+      test('while another statement is running', (t) => {
+        const db = indexed(t);
+        db.exec('BEGIN');
+        const iterator = db.prepare('SELECT name FROM t').iterate();
+        iterator.next();
+        // The open iterator keeps the interrupt in effect, so the rollback
+        // fails too.
+        assert.throws(() => {
+          db.prepare("INSERT INTO t VALUES ('x')").run();
+        }, error);
+        assert.throws(() => iterator.next(), {
+          code: 'ERR_SQLITE_ERROR',
+          errcode: 9, // SQLITE_INTERRUPT
+        });
+        // Committing must not keep the insert.
+        assert.throws(() => db.exec('COMMIT'), {
+          code: 'ERR_SQLITE_ERROR',
+          message: /constraint failed/,
+        });
+        check(db);
+      });
     });
 
-    test('do not roll back a transaction for a read', (t) => {
-      const db = setup(t, compare);
-      db.exec("BEGIN; INSERT INTO t VALUES ('x');");
-      assert.throws(() => db.prepare(sql).all(), error);
-      assert.strictEqual(db.isTransaction, true);
-      db.exec('COMMIT');
-      assert.strictEqual(
-        db.prepare('SELECT count(*) AS n FROM t').get().n, 101);
-    });
+    for (const name of ['all', 'exec']) {
+      test(`do not roll back a transaction for a read in ${name}()`, (t) => {
+        const db = setup(t, compare);
+        db.exec("BEGIN; INSERT INTO t VALUES ('x');");
+        assert.throws(() => run[name](db), error);
+        assert.strictEqual(db.isTransaction, true);
+        db.exec('COMMIT');
+        assert.strictEqual(
+          db.prepare('SELECT count(*) AS n FROM t').get().n, 101);
+      });
+    }
 
     test('are not replaced by a function in the same statement', (t) => {
       const db = setup(t, compare);
@@ -313,6 +340,147 @@ suite('Database.prototype.createCollation()', () => {
       assert.throws(() => {
         db.prepare("SELECT f(name) FROM t WHERE name = 'x' COLLATE c").all();
       }, error);
+    });
+
+    test('stop functions in the same statement from being called', (t) => {
+      const db = setup(t, compare);
+      // A query here would fail with "interrupted" and replace the error.
+      const inner = db.prepare('SELECT 1');
+      let calls = 0;
+      db.function('f', (value) => {
+        calls++;
+        inner.get();
+        return value;
+      });
+      db.aggregate('agg', {
+        start: 0,
+        step: (total, value) => {
+          calls++;
+          inner.get();
+          return total + 1;
+        },
+      });
+      for (const select of ['f(name)', 'agg(name)']) {
+        assert.throws(() => {
+          db.prepare(`SELECT ${select} FROM t WHERE name = 'x' COLLATE c`).all();
+        }, error);
+      }
+      assert.strictEqual(calls, 0);
+    });
+
+    test('are thrown by a statement in a callback', (t) => {
+      const db = setup(t, compare);
+      let innerError;
+      db.function('f', (value) => {
+        try {
+          db.prepare(sql).all();
+        } catch (err) {
+          innerError = err;
+        }
+        return value;
+      });
+      assert.throws(() => {
+        db.prepare('SELECT f(name) FROM t').all();
+      }, {
+        code: 'ERR_SQLITE_ERROR',
+        errcode: 9, // SQLITE_INTERRUPT
+      });
+      assert.strictEqual(innerError, error);
+    });
+
+    for (const name of ['changeset', 'patchset']) {
+      test(`are thrown by session.${name}()`, (t) => {
+        let fail = false;
+        const db = setup(t, (a, b) => {
+          if (fail) throw error;
+          return a < b ? -1 : a > b ? 1 : 0;
+        });
+        // Generating the changeset looks up each row by its primary key.
+        db.exec('CREATE TABLE k (name TEXT PRIMARY KEY COLLATE c, v)');
+        const session = db.createSession();
+        db.exec("INSERT INTO k VALUES ('a', 1), ('b', 2)");
+        fail = true;
+        assert.throws(() => session[name](), error);
+        // Nothing is left over for the next statement.
+        fail = false;
+        assert.strictEqual(db.prepare('SELECT 1 AS x').get().x, 1);
+        assert.ok(session[name]().length > 0);
+      });
+    }
+
+    suite('in applyChangeset()', () => {
+      const source = new Database(':memory:');
+      source.exec('CREATE TABLE k (name TEXT PRIMARY KEY, v)');
+      const session = source.createSession();
+      source.exec("INSERT INTO k VALUES ('a', 1), ('b', 2)");
+      const changeset = session.changeset();
+      source.close();
+
+      let fail;
+      function target(t) {
+        fail = false;
+        const db = setup(t, (a, b) => {
+          if (fail) throw error;
+          return a < b ? -1 : a > b ? 1 : 0;
+        });
+        db.exec(`CREATE TABLE k (name TEXT PRIMARY KEY COLLATE c, v);
+                 INSERT INTO k VALUES ('z', 0);`);
+        fail = true;
+        return db;
+      }
+
+      function check(db) {
+        fail = false;
+        assert.strictEqual(db.isTransaction, false);
+        assert.strictEqual(
+          db.prepare('SELECT count(*) AS n FROM t').get().n, 100);
+        // Compare is called again, and changes are committed again.
+        db.exec("INSERT INTO k VALUES ('y', 0)");
+        assert.deepStrictEqual(
+          names(db, 'SELECT name FROM k ORDER BY name COLLATE c'), ['y', 'z']);
+        assert.strictEqual(
+          db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+      }
+
+      test('are thrown and roll back the changeset', (t) => {
+        const db = target(t);
+        assert.throws(() => db.applyChangeset(changeset), error);
+        check(db);
+      });
+
+      test('roll back the open transaction', (t) => {
+        const db = target(t);
+        db.exec("BEGIN; INSERT INTO t VALUES ('x');");
+        assert.throws(() => db.applyChangeset(changeset), error);
+        check(db);
+      });
+
+      test('stop onConflict and filter from being called', (t) => {
+        const db = target(t);
+        let calls = 0;
+        assert.throws(() => db.applyChangeset(changeset, {
+          onConflict: () => {
+            calls++;
+            db.prepare('SELECT 1').get();
+            return constants.SQLITE_CHANGESET_OMIT;
+          },
+          filter: () => {
+            calls++;
+            return true;
+          },
+        }), error);
+        // The filter is called once, for the table, before compare throws.
+        assert.strictEqual(calls, 1);
+        check(db);
+      });
+    });
+
+    test('reject compare functions that return a promise', (t) => {
+      const db = setup(t, async () => 0);
+      assert.throws(() => db.prepare(sql).all(), {
+        code: 'ERR_SQLITE_ERROR',
+        message: /Asynchronous collations are not supported/,
+      });
     });
 
     test('include errors converting the result', (t) => {

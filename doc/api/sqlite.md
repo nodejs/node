@@ -948,14 +948,21 @@ then use it in `COLLATE` clauses and in table and index definitions. This
 method is a wrapper around [`sqlite3_create_collation_v2()`][].
 
 `compare` must always return the same result for the same two strings, as
-SQLite relies on that to keep indexes consistent.
+SQLite relies on that to keep indexes consistent. It must also be synchronous:
+returning a promise is an error.
 
 SQLite has no way for a collation to report an error. If `compare` throws, the
 statement that called it is stopped with [`sqlite3_interrupt()`][], and the
-exception is thrown from the method that ran the statement. As with any
-interrupted statement, if it was changing the database, its changes are rolled
-back, along with the open transaction if there is one. Interrupting also stops
-any other statement that is running on the same connection at the time.
+exception is thrown from the method that ran the statement. User-defined
+functions are not called again for that statement. As with any interrupted
+statement, if it was changing the database, its changes are rolled back, along
+with the open transaction if there is one.
+
+Interrupting also stops any other statement that is running on the same
+connection, such as an unfinished iterator, and new statements fail with an
+"interrupted" error until those statements finish or are reset. If such a
+statement keeps the transaction from being rolled back right away, committing
+it fails and rolls it back instead.
 
 ```cjs
 const { Database } = require('node:sqlite');

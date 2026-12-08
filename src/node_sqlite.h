@@ -308,12 +308,34 @@ class Database : public BaseObject {
   bool ShouldIgnoreSQLiteError();
 
   // Collations have no way to report an error to SQLite, so an exception
-  // thrown by one is stored here and rethrown once the statement returns.
-  bool HasCollationError() const { return !collation_error_.IsEmpty(); }
+  // thrown by one is stored here and rethrown once the SQL that called it
+  // returns. It belongs to the innermost running RunningSQLScope, so SQL run
+  // from a callback in the meantime leaves it alone.
+  void EnterRunningSQL(bool writes) {
+    ++running_sql_depth_;
+    if (writes) ++running_writes_;
+  }
+  void ExitRunningSQL(bool writes) {
+    --running_sql_depth_;
+    if (writes) --running_writes_;
+  }
+  // True after the SQL that is running right now called a compare that threw.
+  // Callbacks then return an error instead of calling into JavaScript.
+  bool IsFailingFromCollation() const {
+    return !collation_error_.IsEmpty() &&
+           collation_error_depth_ == running_sql_depth_;
+  }
+  // True if the SQL that just returned called a compare that threw.
+  bool HasCollationError() const {
+    return !collation_error_.IsEmpty() &&
+           collation_error_depth_ == running_sql_depth_ + 1;
+  }
   void SetCollationError(v8::Isolate* isolate, v8::Local<v8::Value> error);
+  void InterruptForCollation();
   bool ThrowCollationError(v8::Isolate* isolate);
-  void RollbackAfterCollationError();
+  void ResetCollationState();
   static int CommitHook(void* db);
+  static void RollbackHook(void* db);
   void EnableTracing();
   void DisableTracing();
 
@@ -369,6 +391,12 @@ class Database : public BaseObject {
   ConnectionPtr connection_;
   bool ignore_next_sqlite_error_;
   v8::Global<v8::Value> collation_error_;
+  int collation_error_depth_ = 0;
+  int running_sql_depth_ = 0;
+  int running_writes_ = 0;
+  // Set when a collation fails while a statement that writes is running. The
+  // commit hook refuses to commit until the transaction has been rolled back.
+  bool collation_rollback_pending_ = false;
   int callback_depth_ = 0;
   int destructor_depth_ = 0;
   int authorizer_depth_ = 0;
@@ -615,6 +643,24 @@ class TraceEventSuppressionGuard {
 
  private:
   Database* db_;
+};
+
+// Marks SQL that Node.js runs on the connection: a step, exec(), or a
+// session or changeset function. |writes| is for operations that write as a
+// whole, even if the statement running at the time only reads.
+class RunningSQLScope {
+ public:
+  explicit RunningSQLScope(Database* db, bool writes = false)
+      : db_(db), writes_(writes) {
+    db_->EnterRunningSQL(writes_);
+  }
+  ~RunningSQLScope() { db_->ExitRunningSQL(writes_); }
+  RunningSQLScope(const RunningSQLScope&) = delete;
+  RunningSQLScope& operator=(const RunningSQLScope&) = delete;
+
+ private:
+  Database* db_;
+  bool writes_;
 };
 
 class SteppingStatementGuard {
