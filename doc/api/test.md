@@ -1446,7 +1446,7 @@ added:
   - v18.15.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68100
     description: Added the `tree` reporter.
   - version: v23.0.0
     pr-url: https://github.com/nodejs/node/pull/54548
