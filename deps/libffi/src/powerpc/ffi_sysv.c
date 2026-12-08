@@ -38,7 +38,11 @@
 
 
 /* About the SYSV ABI.  */
-#define ASM_NEEDS_REGISTERS 6
+/* Words ffi_call_SYSV keeps above the GPR save area: r28-r31, the
+   closure pointer, and padding.  Keep the total of this and the GPR and
+   FPR save areas a multiple of 16 bytes, as copied structures go
+   directly below and must be 16-byte aligned.  */
+#define ASM_NEEDS_REGISTERS 8
 #define NUM_GPR_ARG_REGISTERS 8
 #define NUM_FPR_ARG_REGISTERS 8
 
@@ -109,6 +113,17 @@ translate_type (int abi, const ffi_type *t)
   if (t->type != FFI_TYPE_COMPLEX)
     return translate_float (abi, t->type);
 
+#if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+  /* ffi_prep_types_sysv resizes ffi_type_complex_longdouble for the abi
+     of the most recent ffi_prep_cif, but this also runs at call and
+     closure time for a cif that may have been prepared for the other
+     long double width.  Decide from the abi, as translate_float does,
+     so that the frame is filled with as many words as were budgeted.  */
+  if (t->elements[0]->type == FFI_TYPE_LONGDOUBLE)
+    return ((abi & FFI_SYSV_LONG_DOUBLE_128) != 0
+	    ? FFI_TYPE_UINT256 : FFI_TYPE_UINT128);
+#endif
+
   switch (t->size)
     {
     case 2:
@@ -121,7 +136,7 @@ translate_type (int abi, const ffi_type *t)
       /* float and int _Complex: two words, like long long.  */
       return FFI_TYPE_UINT64;
     case 16:
-      /* double, long long and 64-bit long double _Complex.  */
+      /* double and long long _Complex.  */
       return FFI_TYPE_UINT128;
     case 32:
       /* 128-bit long double _Complex.  */
@@ -411,6 +426,8 @@ ffi_prep_cif_sysv (ffi_cif *cif)
    |--------------------------------------------|<+ <<<	on entry to
    |   Saved r28-r31			4*4	| |	ffi_call_SYSV
    |--------------------------------------------| |
+   |   Closure pointer, padding		4*4	| |
+   |--------------------------------------------| |
    |   GPR registers r3-r10		8*4	| |	ffi_call_SYSV
    |--------------------------------------------| |
    |   FPR registers f1-f8 (optional)	8*8	| |
@@ -481,7 +498,7 @@ ffi_prep_args_SYSV (extended_cif *ecif, unsigned *const stack)
     float **f;
     double **d;
   } p_argv;
-  size_t struct_copy_size;
+  size_t struct_copy_size, struct_size;
   unsigned gprvalue;
 
   stacktop.c = (char *) stack + bytes;
@@ -623,13 +640,21 @@ ffi_prep_args_SYSV (extended_cif *ecif, unsigned *const stack)
 	  break;
 
 	case FFI_TYPE_STRUCT:
-	  struct_copy_size = ((*ptr)->size + 15) & ~0xF;
+	  struct_size = (*ptr)->size;
+#if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	  /* A long double is only passed like a struct when it is 128 bits,
+	     whatever the most recent ffi_prep_cif made of
+	     ffi_type_longdouble.  */
+	  if ((*ptr)->type == FFI_TYPE_LONGDOUBLE)
+	    struct_size = 16;
+#endif
+	  struct_copy_size = (struct_size + 15) & ~0xF;
 	  copy_space.c -= struct_copy_size;
-	  memcpy (copy_space.c, *p_argv.c, (*ptr)->size);
+	  memcpy (copy_space.c, *p_argv.c, struct_size);
 
 	  gprvalue = (unsigned long) copy_space.c;
 
-	  FFI_ASSERT (copy_space.c > next_arg.c);
+	  FFI_ASSERT (copy_space.c >= next_arg.c);
 	  FFI_ASSERT (flags & FLAG_ARG_NEEDS_COPY);
 	  goto putgpr;
 
@@ -769,9 +794,9 @@ ffi_closure_helper_SYSV (ffi_cif *cif,
   /* Copy the caller's structure return value address so that the closure
      returns the data directly to the caller.
      For FFI_SYSV the result is passed in r3/r4 if the struct size is less
-     or equal 8 bytes.  */
-  if (rtypenum == FFI_TYPE_STRUCT
-      && !((cif->abi & FFI_SYSV_STRUCT_RET) != 0 && size <= 8))
+     or equal 8 bytes.  Use the decision ffi_prep_cif_sysv_core recorded:
+     cif->rtype->size may have changed since for a long double.  */
+  if ((cif->flags & FLAG_RETVAL_REFERENCE) != 0)
     {
       rvalue = (void *) *pgr;
       ng++;
@@ -1027,7 +1052,7 @@ ffi_closure_helper_SYSV (ffi_cif *cif,
     case FFI_TYPE_UINT256:
       return PPC32_LD_R3R10;
     case FFI_TYPE_STRUCT:
-      if (cif->abi & FFI_SYSV_STRUCT_RET)
+      if ((cif->flags & FLAG_RETURNS_SMST) != 0)
 	switch (size)
 	  {
 	  case 1:
