@@ -44,12 +44,16 @@ ffi_prep_args (void *stack, extended_cif *ecif)
 
   argp = stack;
 
+  /* A struct of more than 8 bytes always has a result buffer.  Pass
+     its address even when the result is expected in %fp0: a union
+     described by its long double member looks the same as a struct
+     of one long double, and is returned in memory.  */
   if (
-#ifdef __MINT__
+#if defined(__MINT__) && (FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE)
       (ecif->cif->rtype->type == FFI_TYPE_LONGDOUBLE) ||
 #endif
       (((ecif->cif->rtype->type == FFI_TYPE_STRUCT)
-        && !ecif->cif->flags)))
+        && (!ecif->cif->flags || ecif->cif->rtype->size > 8))))
     struct_value_ptr = ecif->rvalue;
   else
     struct_value_ptr = NULL;
@@ -126,6 +130,29 @@ ffi_prep_args (void *stack, extended_cif *ecif)
 #define CIF_FLAGS_SINT8		256
 #define CIF_FLAGS_SINT16	512
 
+#ifndef __MINT__
+/* Return nonzero if a struct of type TYPE is returned in %d0 or
+   %d0/%d1.  GCC does that only for a struct that has an integer
+   mode: its size must be 1, 2, 4 or 8 bytes, and so must be the size
+   of every struct nested in it, at whatever position or depth.  */
+static int
+struct_returned_in_regs (ffi_type *type)
+{
+  ffi_type **p_el;
+
+  if (type->size != 1 && type->size != 2
+      && type->size != 4 && type->size != 8)
+    return 0;
+
+  for (p_el = type->elements; *p_el != NULL; p_el++)
+    if ((*p_el)->type == FFI_TYPE_STRUCT
+	&& !struct_returned_in_regs (*p_el))
+      return 0;
+
+  return 1;
+}
+#endif
+
 /* Perform machine dependent cif processing */
 ffi_status
 ffi_prep_cif_machdep (ffi_cif *cif)
@@ -138,8 +165,40 @@ ffi_prep_cif_machdep (ffi_cif *cif)
       break;
 
     case FFI_TYPE_STRUCT:
+#if !defined(__MINT__) && (defined(__MC68881__) || defined(__HAVE_68881__))
+      {
+	/* With an FPU, GCC returns a struct that consists of a single
+	   floating-point value, however deeply wrapped, like that
+	   value: in %fp0.  */
+	ffi_type *member = cif->rtype;
+
+	while (member->type == FFI_TYPE_STRUCT
+	       && member->elements[0] != NULL
+	       && member->elements[1] == NULL)
+	  member = member->elements[0];
+
+	if (member->size == cif->rtype->size
+	    && (member->type == FFI_TYPE_FLOAT
+		|| member->type == FFI_TYPE_DOUBLE
+		|| member->type == FFI_TYPE_LONGDOUBLE))
+	  {
+	    if (member->type == FFI_TYPE_FLOAT)
+	      cif->flags = CIF_FLAGS_FLOAT;
+	    else if (member->type == FFI_TYPE_DOUBLE)
+	      cif->flags = CIF_FLAGS_DOUBLE;
+	    else
+	      cif->flags = CIF_FLAGS_LDOUBLE;
+	    break;
+	  }
+      }
+#endif
+
+#ifdef __MINT__
       if (cif->rtype->elements[0]->type == FFI_TYPE_STRUCT &&
           cif->rtype->elements[1])
+#else
+      if (!struct_returned_in_regs (cif->rtype))
+#endif
         {
           cif->flags = 0;
           break;
@@ -222,6 +281,9 @@ void
 ffi_call (ffi_cif *cif, void (*fn) (), void *rvalue, void **avalue)
 {
   extended_cif ecif;
+#ifdef __MINT__
+  UINT64 trvalue;
+#endif
 
   ecif.cif = cif;
   ecif.avalue = avalue;
@@ -233,6 +295,17 @@ ffi_call (ffi_cif *cif, void (*fn) (), void *rvalue, void **avalue)
       && cif->rtype->type == FFI_TYPE_STRUCT
       && cif->rtype->size > 8)
     ecif.rvalue = alloca (cif->rtype->size);
+#ifdef __MINT__
+  /* A struct of 1, 3 or 7 bytes is returned in %d0 or %d0/%d1 like
+     one of 2, 4 or 8 bytes, and ffi_call_SYSV stores the registers
+     whole.  RVALUE need not have room for the extra byte, so take
+     the registers here and copy out only the struct's own size.  */
+  else if (rvalue != NULL
+	   && cif->rtype->type == FFI_TYPE_STRUCT
+	   && cif->flags != 0
+	   && (cif->rtype->size & 1) != 0)
+    ecif.rvalue = &trvalue;
+#endif
   else
     ecif.rvalue = rvalue;
 
@@ -247,6 +320,11 @@ ffi_call (ffi_cif *cif, void (*fn) (), void *rvalue, void **avalue)
       FFI_ASSERT (0);
       break;
     }
+
+#ifdef __MINT__
+  if (ecif.rvalue == (void *) &trvalue)
+    memcpy (rvalue, &trvalue, cif->rtype->size);
+#endif
 }
 
 static void
@@ -266,8 +344,9 @@ ffi_prep_incoming_args_SYSV (char *stack, void **avalue, ffi_cif *cif)
 
       z = (*p_arg)->size;
 #ifdef __MINT__
-      if (cif->flags &&
-          cif->rtype->type == FFI_TYPE_STRUCT &&
+      /* Small structs lie where ffi_prep_args puts them; that depends
+	 on the type of the argument, not on the return type.  */
+      if ((*p_arg)->type == FFI_TYPE_STRUCT &&
           (z == 1 || z == 2))
  	{
 	  *p_argv = (void *) (argp + 2);
@@ -275,8 +354,7 @@ ffi_prep_incoming_args_SYSV (char *stack, void **avalue, ffi_cif *cif)
 	  z = 4;
 	}
       else
-      if (cif->flags &&
-          cif->rtype->type == FFI_TYPE_STRUCT &&
+      if ((*p_arg)->type == FFI_TYPE_STRUCT &&
           (z == 3 || z == 4))
  	{
 	  *p_argv = (void *) (argp);
@@ -336,7 +414,7 @@ ffi_prep_closure_loc (ffi_closure* closure,
   *(unsigned short *)(closure->tramp + 6) = 0x4ef9;
 
   if (
-#ifdef __MINT__
+#if defined(__MINT__) && (FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE)
       (cif->rtype->type == FFI_TYPE_LONGDOUBLE) ||
 #endif
       (((cif->rtype->type == FFI_TYPE_STRUCT)
