@@ -2125,7 +2125,7 @@ const myMIMES = [
   new MIMEType('image/gif'),
 ];
 console.log(JSON.stringify(myMIMES));
-// Prints: ["image/png", "image/gif"]
+// Prints: ["image/png","image/gif"]
 ```
 
 ```cjs
@@ -2136,7 +2136,7 @@ const myMIMES = [
   new MIMEType('image/gif'),
 ];
 console.log(JSON.stringify(myMIMES));
-// Prints: ["image/png", "image/gif"]
+// Prints: ["image/png","image/gif"]
 ```
 
 ### `MIMEType.parse(string)`
