@@ -960,23 +960,27 @@ class RepresentationSelector {
   }
 
   // This function is a generalization of ChangeToPureOp. It can be used to
-  // replace a node that is part of the effect and control chain by a pure node.
-  void ReplaceWithPureNode(Node* node, Node* pure_node) {
-    DCHECK(pure_node->op()->HasProperty(Operator::kPure));
+  // replace a node that is part of the effect and control chain by a value-only
+  // node (one without effect or control outputs).
+  void ReplaceWithValueNode(Node* node, Node* replacement) {
+    DCHECK_EQ(0, replacement->op()->EffectOutputCount());
+    DCHECK_EQ(0, replacement->op()->ControlOutputCount());
     if (node->op()->EffectInputCount() > 0) {
       DCHECK_LT(0, node->op()->ControlInputCount());
-      Node* control = NodeProperties::GetControlInput(node);
-      Node* effect = NodeProperties::GetEffectInput(node);
       if (TypeOf(node).IsNone()) {
-        ChangeToDeadValue(node, effect, control);
+        ChangeToDeadValue(node, NodeProperties::GetEffectInput(node),
+                          NodeProperties::GetControlInput(node));
         return;
       }
-      // Rewire the effect and control chains.
-      ReplaceEffectControlUses(node, effect, control);
     } else {
       DCHECK_EQ(0, node->op()->ControlInputCount());
     }
-    DeferReplacement(node, pure_node);
+    DeferReplacement(node, replacement);
+  }
+
+  void ReplaceWithPureNode(Node* node, Node* pure_node) {
+    DCHECK(pure_node->op()->HasProperty(Operator::kPure));
+    ReplaceWithValueNode(node, pure_node);
   }
 
   void ChangeToPureOp(Node* node, const Operator* new_op) {
@@ -2004,7 +2008,7 @@ class RepresentationSelector {
           CheckedUseInfoAsWord32FromHint(hint, kIdentifyZeros);
       if (truncation.IsUsedAsWord32() && !truncation.check_safe_integer()) {
         VisitBinop<T>(node, lhs_use, rhs_use, MachineRepresentation::kWord32);
-        if (lower<T>()) DeferReplacement(node, lowering->Int32Mod(node));
+        if (lower<T>()) ReplaceWithValueNode(node, lowering->Int32Mod(node));
       } else if (BothInputsAre(node, Type::Unsigned32OrMinusZeroOrNaN())) {
         Type const restriction =
             truncation.IdentifiesZeroAndMinusZero() &&
@@ -3119,7 +3123,9 @@ class RepresentationSelector {
           if (truncation.IsUsedAsWord32() && !truncation.check_safe_integer()) {
             VisitBinop<T>(node, CheckedUseInfoAsWord32FromHint(hint),
                           MachineRepresentation::kWord32);
-            if (lower<T>()) DeferReplacement(node, lowering->Int32Div(node));
+            if (lower<T>()) {
+              ReplaceWithValueNode(node, lowering->Int32Div(node));
+            }
             return;
           } else if (hint != NumberOperationHint::kSignedSmallInputs) {
             VisitBinop<T>(node, CheckedUseInfoAsWord32FromHint(hint),
@@ -5724,7 +5730,7 @@ Node* SimplifiedLowering::Int32Div(Node* const node) {
   if (m.right().Is(-1)) {
     return graph()->NewNode(machine()->Int32Sub(), zero, lhs);
   } else if (m.right().Is(0)) {
-    return rhs;
+    return zero;
   } else if (machine()->Int32DivIsSafe() || m.right().HasResolvedValue()) {
     return graph()->NewNode(machine()->Int32Div(), lhs, rhs, graph()->start());
   }

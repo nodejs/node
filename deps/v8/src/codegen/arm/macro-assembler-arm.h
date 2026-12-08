@@ -970,6 +970,11 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   // ---------------------------------------------------------------------------
   // Stack limit utilities
   void LoadStackLimit(Register destination, StackLimitKind kind);
+  // Checks whether at least {stack_space} bytes are available between {sp} and
+  // the real stack limit without 32-bit wraparound at either end of the address
+  // space. Leaves the carry flag set ({cs}) iff enough stack space is
+  // available.
+  void CompareRealStackLimit(uint32_t stack_space);
   void StackOverflowCheck(Register num_args, Register scratch,
                           Label* stack_overflow);
 

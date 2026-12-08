@@ -326,18 +326,13 @@ void LiftoffAssembler::PatchPrepareStackFrame(
   patching_assembler.Nop(liftoff::kSubSpSize - patching_assembler.pc_offset());
 
   // If the frame is bigger than the stack, we throw the stack overflow
-  // exception unconditionally. Thereby we can avoid the integer overflow
-  // check in the condition code.
+  // exception unconditionally. Otherwise check that at least {max_stack_space}
+  // bytes remain between {esp} and the real stack limit without 32-bit
+  // underflow.
   RecordComment("OOL: stack check for large frame");
   Label continuation;
   if (max_stack_space < v8_flags.stack_size * 1024) {
-    // We do not have a scratch register, so pick any and push it first.
-    Register stack_limit = eax;
-    push(stack_limit);
-    mov(stack_limit, esp);
-    sub(stack_limit, Immediate(max_stack_space));
-    CompareStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
-    pop(stack_limit);
+    CompareRealStackLimit(max_stack_space);
     j(above_equal, &continuation, Label::kNear);
   }
 
