@@ -6,7 +6,13 @@ const { NodeEventTarget } = require('internal/event_target');
 
 const assert = require('assert');
 
-const { on } = require('events');
+const {
+  getEventListeners,
+  getMaxListeners,
+  listenerCount,
+  on,
+  setMaxListeners,
+} = require('events');
 
 {
   const eventTarget = new NodeEventTarget();
@@ -137,6 +143,24 @@ const { on } = require('events');
   target.setMaxListeners(1);
   target.on('foo', () => {});
   target.on('foo', () => {});
+}
+{
+  // Test the top-level node:events helpers with a NodeEventTarget.
+  // Refs: https://github.com/nodejs/node/issues/67916
+  const target = new NodeEventTarget();
+  const fn1 = () => {};
+  const fn2 = () => {};
+  target.on('foo', fn1);
+  target.addEventListener('foo', fn2);
+  assert.deepStrictEqual(getEventListeners(target, 'foo'), [fn1, fn2]);
+  assert.strictEqual(listenerCount(target, 'foo'), 2);
+
+  assert.strictEqual(getMaxListeners(target), NodeEventTarget.defaultMaxListeners);
+  setMaxListeners(3, target);
+  assert.strictEqual(getMaxListeners(target), 3);
+  assert.strictEqual(target.getMaxListeners(), 3);
+  target.setMaxListeners(4);
+  assert.strictEqual(getMaxListeners(target), 4);
 }
 {
   // Test NodeEventTarget emit
