@@ -1,0 +1,49 @@
+
+✖ test/fixtures/test-runner/tree-reporter/crashed.js - Process exited with code 2. (*ms)
+▶ test/fixtures/test-runner/tree-reporter/nested.js
+
+  ▶ suite
+
+    ✔ passes (*ms)
+    ✖ fails (*ms)
+
+      Error: failed
+          at TestContext.<anonymous> (<project-root>/test/fixtures/test-runner/tree-reporter/nested.js:8:11)
+          at <node-internal-frames>
+
+    ▶ nested suite
+
+      ✔ is skipped (*ms) # SKIP: not needed
+      ⚠ is a failing todo (*ms) # TODO: not ready
+
+        Error: failed todo
+            at TestContext.<anonymous> (<project-root>/test/fixtures/test-runner/tree-reporter/nested.js:15:13)
+            at <node-internal-frames>
+
+
+    ✔ nested suite (*ms)
+
+  ✖ suite - 1 subtest failed. (*ms)
+  ✔ with diagnostic (*ms)
+    ℹ first line
+      second line
+
+▶ test/fixtures/test-runner/tree-reporter/passing.js
+
+  ✔ passes (*ms)
+
+▶ Execution FAILED after * seconds with 3 tests passing out of 6 tests over 4 files (1 test was skipped and 1 test was marked as TODO).
+
+✖ Failed tests:
+
+  ▶ test/fixtures/test-runner/tree-reporter/nested.js
+
+    - suite ▶ fails (test/fixtures/test-runner/tree-reporter/nested.js:7)
+    - suite (test/fixtures/test-runner/tree-reporter/nested.js:4)
+
+✖ Files with failures:
+
+  - test/fixtures/test-runner/tree-reporter/crashed.js
+  - test/fixtures/test-runner/tree-reporter/nested.js
+
+
