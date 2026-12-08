@@ -22,17 +22,33 @@ MaglevCompilationUnit::MaglevCompilationUnit(MaglevCompilationInfo* info,
           MakeRef(info->broker(), info->broker()->CanonicalPersistentHandle(
                                       function->shared())),
           MakeRef(info->broker(), info->broker()->CanonicalPersistentHandle(
-                                      function->raw_feedback_cell()))) {}
+                                      function->raw_feedback_cell()))) {
+  DCHECK(info->broker()->IsMainThread());
+}
+
+MaglevCompilationUnit::MaglevCompilationUnit(
+    MaglevCompilationInfo* info, DirectHandle<JSFunction> function,
+    IndirectHandle<SharedFunctionInfo> shared_function_info,
+    IndirectHandle<BytecodeArray> bytecode)
+    : MaglevCompilationUnit(
+          info, nullptr, MakeRef(info->broker(), shared_function_info),
+          MakeRef(info->broker(), function->raw_feedback_cell()), nullptr,
+          nullptr, MakeRef(info->broker(), bytecode)) {
+  DCHECK(info->broker()->IsCanonicalHandle(shared_function_info));
+  DCHECK(info->broker()->IsCanonicalHandle(bytecode));
+}
 
 MaglevCompilationUnit::MaglevCompilationUnit(
     MaglevCompilationInfo* info, const MaglevCompilationUnit* caller,
     compiler::SharedFunctionInfoRef shared_function_info,
     compiler::FeedbackCellRef feedback_cell, ValueNode* context,
-    ValueNode* function)
+    ValueNode* function, compiler::OptionalBytecodeArrayRef bytecode)
     : info_(info),
       caller_(caller),
       shared_function_info_(shared_function_info),
-      bytecode_(shared_function_info.GetBytecodeArray(broker())),
+      bytecode_(bytecode.has_value()
+                    ? bytecode.value()
+                    : shared_function_info.GetBytecodeArray(broker())),
       feedback_cell_(feedback_cell),
       register_count_(bytecode_->register_count()),
       parameter_count_(bytecode_->parameter_count()),
