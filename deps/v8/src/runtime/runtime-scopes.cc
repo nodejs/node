@@ -162,7 +162,7 @@ RUNTIME_FUNCTION(Runtime_DeclareModuleExports) {
     Tagged<Object> value;
     if (IsSmi(decl)) {
       index = Smi::ToInt(decl);
-      value = ReadOnlyRoots(isolate).the_hole_value();
+      value = ReadOnlyRoots(isolate).tdz_hole_value();
     } else {
       DirectHandle<SharedFunctionInfo> sfi(
           Cast<SharedFunctionInfo>(declarations->get(i)), isolate);
@@ -222,10 +222,7 @@ RUNTIME_FUNCTION(Runtime_DeclareGlobals) {
     // Compute the property attributes. According to ECMA-262,
     // the property must be non-configurable except in eval.
     Tagged<Script> script = Cast<Script>(closure->shared()->script());
-    PropertyAttributes attr =
-        script->compilation_type() == Script::CompilationType::kEval
-            ? NONE
-            : DONT_DELETE;
+    PropertyAttributes attr = script->is_eval() ? NONE : DONT_DELETE;
 
     // https://tc39.es/ecma262/#sec-globaldeclarationinstantiation 5.d:
     // If hasRestrictedGlobal is true, throw a SyntaxError exception.
@@ -367,6 +364,17 @@ RUNTIME_FUNCTION(Runtime_HandleExceptionsInDisposeDisposableStack) {
 
 namespace {
 
+#ifdef DEBUG
+bool HasDebugEvaluateContextInChain(Tagged<Context> current,
+                                    Tagged<Context> limit) {
+  while (current != limit) {
+    if (current->IsDebugEvaluateContext()) return true;
+    current = current->previous();
+  }
+  return false;
+}
+#endif  // DEBUG
+
 Tagged<Object> DeclareEvalHelper(Isolate* isolate, Handle<String> name,
                                  Handle<Object> value) {
   // Declarations are always made in a function, native, eval, or script
@@ -375,18 +383,21 @@ Tagged<Object> DeclareEvalHelper(Isolate* isolate, Handle<String> name,
   // context and not the declaration context.
   Handle<Context> context(isolate->context()->declaration_context(), isolate);
 
-  // For debug-evaluate we always use sloppy eval, in which case context could
-  // also be a module context. As module contexts reuse the extension slot
-  // we need to check for this.
-  const bool is_debug_evaluate_in_module =
-      isolate->context()->IsDebugEvaluateContext() &&
-      context->IsModuleContext();
+  // Regular JS inside a module is always strict, so direct sloppy eval can
+  // only reach a ModuleContext via debug-evaluate. Module contexts cannot be
+  // extended (their extension slot holds the SourceTextModule), so disallow
+  // hoisting var/function declarations into them altogether.
+  if (context->IsModuleContext()) {
+    DCHECK(HasDebugEvaluateContextInChain(isolate->context(), *context));
+    THROW_NEW_ERROR_RETURN_FAILURE(
+        isolate,
+        NewEvalError(MessageTemplate::kVarNotAllowedInEvalScope, name));
+  }
 
   DCHECK(context->IsFunctionContext() || IsNativeContext(*context) ||
          context->IsScriptContext() || context->IsEvalContext() ||
          (context->IsBlockContext() &&
-          context->scope_info()->is_declaration_scope()) ||
-         is_debug_evaluate_in_module);
+          context->scope_info()->is_declaration_scope()));
 
   bool is_var = IsUndefined(*value);
   DCHECK_IMPLIES(!is_var, IsJSFunction(*value));
@@ -424,24 +435,48 @@ Tagged<Object> DeclareEvalHelper(Isolate* isolate, Handle<String> name,
   }
 
   if (attributes != ABSENT) {
+    // For regular sloppy eval, conflicts with lexical bindings (and with the
+    // implicit `arguments` binding in a non-simple parameter scope) are caught
+    // at parse time by DeclarationScope::CheckConflictingVarDeclarations.
+    // During debug-evaluate, deserializing a DebugEvaluateContext creates a
+    // DeclarationScope that stops that check before reaching enclosing
+    // contexts, so we can encounter lexical/read-only bindings here.
+    if (IsLexicalVariableMode(mode) || (attributes & READ_ONLY) != 0 ||
+        (index != Context::kNotFound && context->IsFunctionContext() &&
+         !context->scope_info()->HasSimpleParameters())) {
+      DCHECK(HasDebugEvaluateContextInChain(isolate->context(), *context));
+      return ThrowRedeclarationError(isolate, name,
+                                     RedeclarationType::kSyntaxError);
+    }
     DCHECK_EQ(NONE, attributes);
+    DCHECK_EQ(VariableMode::kVar, mode);
+    DCHECK_EQ(kCreatedInitialized, init_flag);
 
     // Skip var re-declarations.
     if (is_var) return ReadOnlyRoots(isolate).undefined_value();
 
     if (index != Context::kNotFound) {
       DCHECK(holder.is_identical_to(context));
+      DCHECK(!context->IsElementTdzHole(index));
       Context::Set(context, index, value, isolate);
+      Tagged<ScopeInfo> scope_info = context->scope_info();
+      int var_index = index - scope_info->ContextHeaderLength();
+      if (scope_info->ContextLocalMaybeAssignedFlag(var_index) ==
+          kNotAssigned) {
+        // Debug-evaluate can overwrite a context slot that was statically
+        // marked kNotAssigned when the enclosing scope was parsed.
+        isolate->MarkContextSlotNotAssignedIsUnreliable();
+      }
       return ReadOnlyRoots(isolate).undefined_value();
     }
 
     object = Cast<JSObject>(holder);
+    DCHECK(IsJSContextExtensionObject(*object));
 
-  } else if (context->has_extension() && !is_debug_evaluate_in_module) {
+  } else if (context->has_extension()) {
     object = direct_handle(context->extension_object(), isolate);
     DCHECK(IsJSContextExtensionObject(*object));
-  } else if (context->scope_info()->HasContextExtensionSlot() &&
-             !is_debug_evaluate_in_module) {
+  } else if (context->scope_info()->HasContextExtensionSlot()) {
     // Sloppy varblock and function contexts might not have an extension object
     // yet. Sloppy eval will never have an extension object, as vars are hoisted
     // out, and lets are known statically.
@@ -554,7 +589,7 @@ DirectHandle<JSObject> NewSloppyArguments(Isolate* isolate,
   CHECK(!IsDerivedConstructor(callee->shared()->kind()));
   CHECK(callee->shared()->has_simple_parameters());
   DirectHandle<JSObject> result =
-      isolate->factory()->NewArgumentsObject(callee, argument_count);
+      isolate->factory()->NewSloppyArgumentsObject(callee, argument_count);
 
   // Allocate the elements if needed.
   const uint32_t parameter_count =
@@ -573,8 +608,10 @@ DirectHandle<JSObject> NewSloppyArguments(Isolate* isolate,
           isolate->factory()->NewSloppyArgumentsElements(
               mapped_count, context, arguments, AllocationType::kYoung);
 
-      result->set_map(isolate,
-                      isolate->native_context()->fast_aliased_arguments_map());
+      Tagged<Map> aliased_map =
+          isolate->native_context()->fast_aliased_arguments_map();
+      CHECK_EQ(aliased_map->instance_size(), result->map()->instance_size());
+      result->set_map(isolate, aliased_map);
       result->set_elements(*parameter_map);
 
       // Loop over the actual parameters backwards.
@@ -721,20 +758,6 @@ RUNTIME_FUNCTION(Runtime_NewClosure) {
               .Build();
 }
 
-RUNTIME_FUNCTION(Runtime_NewClosure_Tenured) {
-  HandleScope scope(isolate);
-  DCHECK_EQ(2, args.length());
-  DirectHandle<SharedFunctionInfo> shared = args.at<SharedFunctionInfo>(0);
-  DirectHandle<FeedbackCell> feedback_cell = args.at<FeedbackCell>(1);
-  DirectHandle<Context> context(isolate->context(), isolate);
-  // The caller ensures that we pretenure closures that are assigned
-  // directly to properties.
-  return *Factory::JSFunctionBuilder{isolate, shared, context}
-              .set_feedback_cell(feedback_cell)
-              .set_allocation_type(AllocationType::kOld)
-              .Build();
-}
-
 RUNTIME_FUNCTION(Runtime_NewFunctionContext) {
   HandleScope scope(isolate);
   DCHECK_EQ(1, args.length());
@@ -827,9 +850,17 @@ MaybeDirectHandle<Object> LoadLookupSlot(
 
   if (!holder.is_null() && IsSourceTextModule(*holder)) {
     Handle<Object> receiver = isolate->factory()->undefined_value();
-    if (receiver_return) *receiver_return = receiver;
-    return SourceTextModule::LoadVariable(
+    Handle<Object> value = SourceTextModule::LoadVariable(
         isolate, Cast<SourceTextModule>(holder), index);
+    // Check for uninitialized bindings. This looks at the value rather than
+    // at {flag}, so that it also covers imports, whose cell belongs to the
+    // exporting module. The hole must never escape as a value.
+    if (IsTdzHole(*value)) {
+      THROW_NEW_ERROR(isolate,
+                      NewReferenceError(MessageTemplate::kNotDefined, name));
+    }
+    if (receiver_return) *receiver_return = receiver;
+    return value;
   }
   if (index != Context::kNotFound) {
     DCHECK(IsContext(*holder));
@@ -839,13 +870,13 @@ MaybeDirectHandle<Object> LoadLookupSlot(
     Handle<Object> receiver = isolate->factory()->undefined_value();
     // Check for uninitialized bindings.
     if (flag == kNeedsInitialization &&
-        holder_context->IsElementTheHole(index)) {
+        holder_context->IsElementTdzHole(index)) {
       THROW_NEW_ERROR(isolate,
                       NewReferenceError(MessageTemplate::kNotDefined, name));
     }
     if (receiver_return) *receiver_return = receiver;
     DirectHandle<Object> value = Context::Get(holder_context, index, isolate);
-    DCHECK(!IsTheHole(*value));
+    DCHECK(!IsTdzHole(*value));
     return value;
   }
 
@@ -947,12 +978,16 @@ MaybeDirectHandle<Object> StoreLookupSlot(
     // In case of JSProxy, an exception might have been thrown.
     if (isolate->has_exception()) return MaybeDirectHandle<Object>();
   } else if (IsSourceTextModule(*holder)) {
-    if ((attributes & READ_ONLY) == 0) {
-      SourceTextModule::StoreVariable(Cast<SourceTextModule>(holder), index,
-                                      value);
-    } else {
+    DirectHandle<SourceTextModule> module = Cast<SourceTextModule>(holder);
+    // Check for uninitialized bindings, see LoadLookupSlot.
+    if (IsTdzHole(*SourceTextModule::LoadVariable(isolate, module, index))) {
       THROW_NEW_ERROR(isolate,
-                      NewTypeError(MessageTemplate::kConstAssign, name));
+                      NewReferenceError(MessageTemplate::kNotDefined, name));
+    }
+    if ((attributes & READ_ONLY) == 0) {
+      SourceTextModule::StoreVariable(module, index, value);
+    } else {
+      THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kConstAssign));
     }
     return value;
   }
@@ -960,15 +995,22 @@ MaybeDirectHandle<Object> StoreLookupSlot(
   if (index != Context::kNotFound) {
     auto holder_context = Cast<Context>(holder);
     if (flag == kNeedsInitialization &&
-        holder_context->IsElementTheHole(index)) {
+        holder_context->IsElementTdzHole(index)) {
       THROW_NEW_ERROR(isolate,
                       NewReferenceError(MessageTemplate::kNotDefined, name));
     }
     if ((attributes & READ_ONLY) == 0) {
       Context::Set(holder_context, index, value, isolate);
+      Tagged<ScopeInfo> scope_info = holder_context->scope_info();
+      int var_index = index - scope_info->ContextHeaderLength();
+      if (scope_info->ContextLocalMaybeAssignedFlag(var_index) ==
+          kNotAssigned) {
+        // Debug-evaluate can overwrite a context slot that was statically
+        // marked kNotAssigned when the enclosing scope was parsed.
+        isolate->MarkContextSlotNotAssignedIsUnreliable();
+      }
     } else if (!is_sloppy_function_name || is_strict(language_mode)) {
-      THROW_NEW_ERROR(isolate,
-                      NewTypeError(MessageTemplate::kConstAssign, name));
+      THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kConstAssign));
     }
     return value;
   }

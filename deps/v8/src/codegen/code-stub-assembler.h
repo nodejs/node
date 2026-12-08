@@ -44,8 +44,8 @@
 #include "src/objects/tagged-index.h"
 #include "src/objects/tagged.h"
 #include "src/objects/templates.h"
-#include "src/objects/trusted-pointer.h"
 #include "src/roots/roots.h"
+#include "src/sandbox/trusted-pointer.h"
 #include "torque-generated/exported-macros-assembler.h"
 
 #if V8_ENABLE_WEBASSEMBLY
@@ -1033,7 +1033,7 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   // Load a trusted pointer field.
   // When the sandbox is enabled, these are indirect pointers using the trusted
   // pointer table. Otherwise they are regular tagged fields.
-  template <IndirectPointerTagRange tag_range>
+  template <TrustedPointerTagRange tag_range>
   inline TNode<TrustedTypeFor<tag_range>> LoadTrustedPointerFromObject(
       TNode<HeapObject> object, int field_offset);
 
@@ -1041,7 +1041,7 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
       TNode<HeapObject> object, int offset, TVariable<Object>* value_out,
       Label* if_empty, Label* if_default,
       const std::initializer_list<std::pair<InstanceType, Label*>>& cases,
-      IndirectPointerTagRange tag_range = kAllIndirectPointerTags);
+      TrustedPointerTagRange tag_range = kAllTrustedPointerTags);
 
   // Load a code pointer field.
   // These are special versions of trusted pointers that, when the sandbox is
@@ -1054,18 +1054,18 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
 
 #ifdef V8_ENABLE_SANDBOX
   // Load an indirect pointer field.
-  TNode<TrustedObject> LoadIndirectPointerFromObject(
-      TNode<HeapObject> object, int offset, IndirectPointerTagRange tag_range);
+  TNode<TrustedObject> LoadTrustedPointerFromObject(
+      TNode<HeapObject> object, int offset, TrustedPointerTagRange tag_range);
 
   // Retrieve the heap object referenced by the given indirect pointer handle.
-  TNode<TrustedObject> ResolveIndirectPointerHandle(
-      TNode<IndirectPointerHandleT> handle, IndirectPointerTagRange tag_range);
+  TNode<TrustedObject> ResolveTrustedPointerHandle(
+      TNode<TrustedPointerHandleT> handle, TrustedPointerTagRange tag_range);
 
-  void ResolveIndirectUnknownPointerHandle(
-      TNode<IndirectPointerHandleT> handle, TVariable<Object>* value_out,
+  void ResolveTrustedUnknownPointerHandle(
+      TNode<TrustedPointerHandleT> handle, TVariable<Object>* value_out,
       TVariable<Uint16T>* type_out, Label* if_default,
       const std::initializer_list<std::pair<InstanceType, Label*>>& cases,
-      IndirectPointerTagRange tag_range = kAllIndirectPointerTags);
+      TrustedPointerTagRange tag_range = kAllTrustedPointerTags);
 #endif
 
   TNode<JSDispatchHandleT> InvalidDispatchHandleConstant();
@@ -1707,6 +1707,17 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   TNode<BoolT> LoadScopeInfoClassScopeHasPrivateBrand(
       TNode<ScopeInfo> scope_info);
   TNode<IntPtrT> LoadScopeInfoContextLocalCount(TNode<ScopeInfo> scope_info);
+  // Returns the index of the named context local, i.e. its context slot
+  // index minus Context::MIN_CONTEXT_SLOTS. Assumes that |name| is
+  // internalized and uses pointer comparisons. Mirrors
+  // ScopeInfo::ContextSlotIndex.
+  TNode<IntPtrT> IndexOfLocalName(TNode<ScopeInfo> scope_info, TNode<Name> name,
+                                  Label* not_found);
+  // Returns the value a freshly allocated function context slot should be
+  // initialized with for the |index|-th context local: the undefined context
+  // cell for locals that may be reassigned, undefined otherwise.
+  TNode<Object> GetFunctionContextSlotInitialValue(TNode<ScopeInfo> scope_info,
+                                                   TNode<IntPtrT> index);
 
   // Context manipulation:
   void StoreContextElementNoWriteBarrier(TNode<Context> context, int slot_index,
@@ -1792,7 +1803,9 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
                                      TNode<Word32T> value);
 
   // Store the floating point value of a HeapNumber.
-  void StoreHeapNumberValue(TNode<HeapNumber> object, TNode<Float64T> value);
+  void StoreHeapNumberValue(
+      TNode<UnionOf<HeapNumber, UninitializedHeapNumber>> object,
+      TNode<Float64T> value);
 
   // Store a field to an object on the heap.
   void StoreObjectField(TNode<HeapObject> object, int offset, TNode<Smi> value);
@@ -1803,41 +1816,29 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   void StoreObjectField(TNode<HeapObject> object, TNode<IntPtrT> offset,
                         TNode<Object> value);
 
-  // Store to an indirect pointer field. This involves loading the index for
-  // the pointer table entry owned by the pointed-to object (which points back
-  // to it) and storing that into the specified field.
-  // Stores that may require a write barrier also need to know the indirect
-  // pointer tag for the field. Otherwise, it is not needed
-  void StoreIndirectPointerField(TNode<HeapObject> object, int offset,
-                                 IndirectPointerTag tag,
-                                 TNode<ExposedTrustedObject> value);
-  void StoreIndirectPointerFieldNoWriteBarrier(
-      TNode<HeapObject> object, int offset, IndirectPointerTag tag,
-      TNode<ExposedTrustedObject> value);
-
   // Store a trusted pointer field.
   // When the sandbox is enabled, these are indirect pointers using the trusted
   // pointer table. Otherwise they are regular tagged fields.
   void StoreTrustedPointerField(TNode<HeapObject> object, int offset,
-                                IndirectPointerTag tag,
+                                TrustedPointerTag tag,
                                 TNode<ExposedTrustedObject> value);
   void StoreTrustedPointerFieldNoWriteBarrier(
-      TNode<HeapObject> object, int offset, IndirectPointerTag tag,
+      TNode<HeapObject> object, int offset, TrustedPointerTag tag,
       TNode<ExposedTrustedObject> value);
 
   void ClearTrustedPointerField(TNode<HeapObject> object, int offset);
 
   // Store a code pointer field.
   // These are special versions of trusted pointers that, when the sandbox is
-  // enabled, reference code objects through the code pointer table.
+  // enabled, reference code objects through the trusted pointer table.
   void StoreCodePointerField(TNode<HeapObject> object, int offset,
                              TNode<Code> value) {
-    StoreTrustedPointerField(object, offset, kCodeIndirectPointerTag, value);
+    StoreTrustedPointerField(object, offset, kCodeTrustedPointerTag, value);
   }
   void StoreCodePointerFieldNoWriteBarrier(TNode<HeapObject> object, int offset,
                                            TNode<Code> value) {
     StoreTrustedPointerFieldNoWriteBarrier(object, offset,
-                                           kCodeIndirectPointerTag, value);
+                                           kCodeTrustedPointerTag, value);
   }
 
   template <class T>
@@ -2074,6 +2075,8 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   void StoreCellValue(TNode<Cell> cell, TNode<Object> value,
                       WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
+  TNode<UninitializedHeapNumber> AllocateUninitializedHeapNumber();
+
   // Allocate a HeapNumber without initializing its value.
   TNode<HeapNumber> AllocateHeapNumber();
   // Allocate a HeapNumber with a specific value.
@@ -2287,6 +2290,8 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
                                   const Function& materialize_target,
                                   bool target_is_new);
 
+  TNode<BoolT> BelongsToSameNativeContextAs(TNode<Map> map,
+                                            TNode<Context> context);
   TNode<NativeContext> GetCreationContextFromMap(TNode<Map> map,
                                                  Label* if_bailout);
   TNode<NativeContext> GetCreationContext(TNode<JSReceiver> receiver,
@@ -2501,6 +2506,13 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
                     TNode<IntPtrT> src_index, TNode<IntPtrT> length,
                     WriteBarrierMode write_barrier = UPDATE_WRITE_BARRIER);
 
+  // Copies |length_in_tagged| tagged values from |src_object| + |src_offset| to
+  // |dst_object| + |dst_offset|. Offsets are measured from the start of the
+  // object (use offsetof).
+  //
+  // The elements type |T| may be Object or Smi (the latter ignores mode and
+  // always skips the barrier).
+  template <class T>
   void CopyRange(TNode<HeapObject> dst_object, int dst_offset,
                  TNode<HeapObject> src_object, int src_offset,
                  TNode<IntPtrT> length_in_tagged,
@@ -2990,6 +3002,7 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   TNode<BoolT> IsMapMap(TNode<Map> map);
   TNode<BoolT> IsMap(TNode<HeapObject> object);
   TNode<BoolT> IsMapInstanceType(TNode<Int32T> instance_type);
+  TNode<BoolT> IsMapOrCustomMap(TNode<HeapObject> object);
   TNode<BoolT> IsName(TNode<HeapObject> object);
   TNode<BoolT> IsNameInstanceType(TNode<Int32T> instance_type);
   TNode<BoolT> IsNullOrJSReceiver(TNode<HeapObject> object);
@@ -3082,10 +3095,11 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
         ExternalReference::address_of_builtin_subclassing_flag());
   }
 
-  TNode<BoolT> HasSharedStringTableFlag() {
-    return LoadRuntimeFlag(
-        ExternalReference::address_of_shared_string_table_flag());
+  TNode<BoolT> HasJsPr3883Flag() {
+    return LoadRuntimeFlag(ExternalReference::address_of_js_pr_3883_flag());
   }
+
+  TNode<BoolT> HasSharedStringTableFlag() { return BoolConstant(false); }
 
   TNode<BoolT> IsAdditiveSafeIntegerFeedbackEnabled() {
     if (Is64()) {
@@ -4287,13 +4301,23 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
                               Builtin fallback_builtin);
 
   void GenerateStringAdd(TNode<Object> lhs, TNode<Object> rhs,
-                         TNode<UintPtrT> feedback_offset,
-                         Builtin fallback_builtin);
+                         TNode<UintPtrT> feedback_offset);
 
   void GenerateBinaryOpAndTryPatchCode(Operation op, TNode<Object> lhs,
                                        TNode<Object> rhs,
                                        TNode<Int32T> current_type_feedback,
                                        TNode<UintPtrT> feedback_offset);
+
+  void GenerateSmiUnaryOp(Operation op, TNode<Object> value,
+                          TNode<UintPtrT> feedback_offset,
+                          Builtin fallback_builtin);
+
+  void GenerateNumberNegate(TNode<Object> value,
+                            TNode<UintPtrT> feedback_offset);
+
+  void GenerateUnaryOpAndTryPatchCode(Operation op, TNode<Object> value,
+                                      TNode<Int32T> current_type_feedback,
+                                      TNode<UintPtrT> feedback_offset);
 #endif  // V8_ENABLE_SPARKPLUG_PLUS
 
   TNode<Boolean> Equal(TNode<Object> lhs, TNode<Object> rhs,
@@ -4361,11 +4385,14 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
                        HasPropertyLookupMode::kHasProperty);
   }
 
-  void ForInPrepare(TNode<HeapObject> enumerator, TNode<UintPtrT> slot,
-                    TNode<HeapObject> maybe_feedback_vector,
-                    TNode<FixedArray>* cache_array_out,
-                    TNode<Smi>* cache_length_out,
-                    UpdateFeedbackMode update_feedback_mode);
+  void ForInPrepare(
+      TNode<HeapObject> enumerator, TNode<UintPtrT> slot,
+      TNode<HeapObject> maybe_feedback_vector,
+      TNode<Union<FixedArray, ForInEnumeratorHolder>>* cache_array_out,
+      TNode<Smi>* cache_length_out, UpdateFeedbackMode update_feedback_mode);
+
+  TNode<BoolT> CheckHolderValidity(TNode<HeapObject> receiver,
+                                   TNode<ForInEnumeratorHolder> holder);
 
   TNode<String> Typeof(
       TNode<Object> value, std::optional<TNode<UintPtrT>> slot_id = {},
@@ -4482,6 +4509,8 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   // Load the parameter count of a JSDispatchTable entry.
   TNode<Uint16T> LoadParameterCountFromJSDispatchTable(
       TNode<JSDispatchHandleT> dispatch_handle);
+  // Load the parameter count of the incoming JS call's dispatch handle.
+  TNode<Uint16T> GetParameterCountFromDispatchHandle();
 
   TNode<UintPtrT> ComputeJSDispatchTableEntryOffset(
       TNode<JSDispatchHandleT> handle);
@@ -4498,31 +4527,19 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   void TailCallJSCode(TNode<Code> code, TNode<Context> context,
                       TNode<JSFunction> function, TNode<Object> new_target,
                       TNode<Int32T> arg_count,
-                      TNode<JSDispatchHandleT> dispatch_handle);
+                      TNode<JSDispatchHandleT> dispatch_handle,
+                      TNode<Uint16T> expected_parameter_count);
   // Same as above, but the code object is loaded from the dispatch table
-  // entry and thus the parameter count check is not necessary.
+  // entry. Still checks that the dispatch table entry's parameter count has
+  // not changed. In regular execution, the dispatch entry is kept alive via
+  // the target JSFunction on the stack, so it cannot be reclaimed during a
+  // runtime call. However, with in-sandbox memory corruption, a dispatch
+  // handle may not be kept alive and its entry could be swept and reallocated
+  // with a different parameter count during a GC.
   void TailCallJSCode(TNode<Context> context, TNode<JSFunction> function,
                       TNode<Object> new_target, TNode<Int32T> arg_count,
-                      TNode<JSDispatchHandleT> dispatch_handle);
-
-  // Indicate that this code must support a dynamic parameter count.
-  //
-  // This is used for builtins that must work on functions with different
-  // parameter counts. In that case, the true JS parameter count is only known
-  // at runtime and must be obtained in order to compute the total number of
-  // arguments (which may include padding arguments). The parameter count is
-  // subsequently available through the corresponding CodeAssembler accessors.
-  // The target function object and the dispatch handle need to be passed in
-  // and are used to obtain the actual parameter count of the called function.
-  //
-  // This should generally be invoked directly at the start of the function.
-  //
-  // TODO(saelo): it would be a bit nicer if this would happen automatically in
-  // the function prologue for functions marked as requiring this (e.g. via the
-  // call descriptor). It's not clear if that's worth the effort though for the
-  // handful of builtins that need this.
-  void SetSupportsDynamicParameterCount(
-      TNode<JSFunction> callee, TNode<JSDispatchHandleT> dispatch_handle);
+                      TNode<JSDispatchHandleT> dispatch_handle,
+                      TNode<Uint16T> expected_parameter_count);
 
   // Figure out the SFI's code object using its data field.
   // If |data_type_out| is provided, the instance type of the function data will
@@ -4758,6 +4775,7 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
 #endif
   }
 
+  void EmitBuiltinProlog(Builtin builtin_id);
   void PerformStackCheck(TNode<Context> context);
 
   void SetPropertyLength(TNode<Context> context, TNode<JSAny> array,
@@ -5000,6 +5018,15 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
 
  private:
   friend class CodeStubArguments;
+
+  // Loads one CopyRange element.
+  template <class T>
+  TNode<T> LoadCopyRangeElement(TNode<HeapObject> object,
+                                TNode<IntPtrT> offset) {
+    TNode<T> value = LoadReference<T>(Reference{object, offset});
+    if constexpr (std::is_same_v<T, Smi>) CSA_DCHECK(this, TaggedIsSmi(value));
+    return value;
+  }
 
   void BigInt64Comparison(Operation op, TNode<Object>& left,
                           TNode<Object>& right, Label* return_true,
@@ -5284,6 +5311,12 @@ class ToDirectStringAssembler : public CodeStubAssembler {
   TNode<RawPtrT> PointerToString(Label* if_bailout) {
     return TryToSequential(PTR_TO_STRING, if_bailout);
   }
+
+  // Jumps to {if_bailout} if the direct string's map changed since the last
+  // TryToDirect, i.e. if a GC thinned it or swapped in an external resource.
+  // Callers must re-check across an allocation before using string(),
+  // PointerToData() or PointerToString().
+  void BailIfTransitioned(Label* if_bailout);
 
   TNode<BoolT> IsOneByte();
 

@@ -9,11 +9,13 @@
 #include "src/base/logging.h"
 #include "src/base/sanitizer/tsan.h"
 #include "src/common/globals.h"
+#include "src/common/scoped-modification.h"
 #include "src/compiler/js-heap-broker.h"
 #include "src/objects/elements-kind.h"
 #include "src/objects/heap-object.h"
 #include "src/objects/instance-type-inl.h"
 #include "src/objects/js-proxy-inl.h"
+#include "src/objects/object-conversions-inl.h"
 #include "src/sandbox/bounded-size-inl.h"
 
 #ifdef ENABLE_SLOW_DCHECKS
@@ -21,6 +23,7 @@
 #endif
 
 #include "src/api/api-inl.h"
+#include "src/codegen/pending-optimization-table.h"
 #include "src/common/assert-scope.h"
 #include "src/compiler/compilation-dependencies.h"
 #include "src/compiler/js-heap-broker-inl.h"
@@ -347,7 +350,13 @@ std::optional<Tagged<Object>> GetOwnFastConstantDataPropertyFromHeap(
     }
 
     if (field_index.is_inobject()) {
+      // The main thread can store into this field while we read it. The race is
+      // benign: the snapshot protocol keeps the load in bounds, and
+      // OwnConstantDataPropertyDependency revalidates the value on the main
+      // thread.
+      TSAN_IGNORE_READS_BEGIN;
       constant = holder.object()->RawInobjectPropertyAt(map, field_index);
+      TSAN_IGNORE_READS_END;
       if (!constant.has_value()) {
         TRACE_BROKER_MISSING(
             broker, "Constant field in " << holder << " is unsafe to read");
@@ -385,7 +394,8 @@ std::optional<Tagged<Object>> GetOwnFastConstantDataPropertyFromHeap(
     // TODO(leszeks): We could instead sleep/yield and spin the load, since the
     // timing on this is tight enough that we wouldn't delay the compiler thread
     // by much.
-    if (IsUninitializedHole(constant.value())) {
+    if (IsUninitializedHole(constant.value()) ||
+        IsUninitializedHeapNumber(constant.value())) {
       TRACE_BROKER_MISSING(broker, "Read uninitialized property.");
       return {};
     }
@@ -500,7 +510,7 @@ class JSFunctionData : public JSObjectData {
                  InstanceType instance_type, IndirectHandle<JSFunction> object,
                  ObjectDataKind kind)
       : JSObjectData(broker, storage, instance_type, object, kind) {
-    Cache(broker);
+    broker->AddToJSFunctionCacheWorklist(this);
   }
 
   bool IsConsistentWithHeapState(JSHeapBroker* broker) const;
@@ -565,7 +575,13 @@ class JSFunctionData : public JSObjectData {
   void set_used_field(UsedField used_field) { used_fields_ |= used_field; }
 
  private:
+  friend class JSHeapBroker;
+
   void Cache(JSHeapBroker* broker);
+
+  // Only used while this data is queued for caching, see
+  // JSHeapBroker::DrainJSFunctionCacheWorklist.
+  JSFunctionData* next_in_cache_worklist_ = nullptr;
 
 #ifdef DEBUG
   bool serialized_ = false;
@@ -642,11 +658,24 @@ class MapData : public HeapObjectData {
 
   InstanceType instance_type() const { return instance_type_; }
   int instance_size() const { return instance_size_; }
-  uint32_t bit_field2() const { return bit_field2_; }
-  uint32_t bit_field3() const { return bit_field3_; }
+  Map::Bits2 bit_field2() const { return bit_field2_; }
+  Map::Bits3 bit_field3() const { return bit_field3_; }
   int in_object_properties() const {
     CHECK(InstanceTypeChecker::IsJSObject(instance_type()));
     return in_object_properties_;
+  }
+  uint8_t GetInObjectPropertiesStartInWords() const {
+    DCHECK(InstanceTypeChecker::IsJSObject(instance_type()));
+    return inobject_properties_start_or_constructor_function_index_;
+  }
+  int GetConstructorFunctionIndex() const {
+#if V8_ENABLE_WEBASSEMBLY
+    DCHECK(instance_type() <= LAST_PRIMITIVE_HEAP_OBJECT_TYPE ||
+           instance_type() == WASM_NULL_TYPE);
+#else
+    DCHECK(instance_type() <= LAST_PRIMITIVE_HEAP_OBJECT_TYPE);
+#endif
+    return inobject_properties_start_or_constructor_function_index_;
   }
   int UnusedPropertyFields() const { return unused_property_fields_; }
   bool is_abandoned_prototype_map() const {
@@ -660,8 +689,9 @@ class MapData : public HeapObjectData {
 
   InstanceType instance_type_;
   int instance_size_;
-  uint32_t bit_field2_;
-  uint32_t bit_field3_;
+  uint8_t inobject_properties_start_or_constructor_function_index_;
+  Map::Bits2 bit_field2_;
+  Map::Bits3 bit_field3_;
   int unused_property_fields_;
   bool is_abandoned_prototype_map_;
   int in_object_properties_;
@@ -704,6 +734,11 @@ int InstanceSizeWithMinSlack(JSHeapBroker* broker, MapRef map) {
 }  // namespace
 
 // IMPORTANT: Keep this sync'd with JSFunctionData::IsConsistentWithHeapState.
+// IMPORTANT: This runs deferred (see
+// JSHeapBroker::DrainJSFunctionCacheWorklist) and must therefore not read
+// cached fields of another JSFunctionData, which may not be cached yet; the
+// DCHECKs in the accessors guard against that. Reading ObjectData kinds and
+// MapData is fine, both are complete once their constructor has run.
 void JSFunctionData::Cache(JSHeapBroker* broker) {
   DCHECK(!serialized_);
 
@@ -740,8 +775,8 @@ void JSFunctionData::Cache(JSHeapBroker* broker) {
       ObjectData* proto_or_map = prototype_or_initial_map_;
       if (proto_or_map->IsTuple2()) {
         Tagged<Tuple2> tuple = Cast<Tuple2>(*proto_or_map->object());
-        proto_or_map =
-            broker->GetOrCreateData(tuple->value1(), kAssumeMemoryFence);
+        proto_or_map = broker->GetOrCreateData(tuple->value1(kAcquireLoad),
+                                               kAssumeMemoryFence);
       }
 
       has_initial_map_ = proto_or_map->IsMap();
@@ -993,12 +1028,11 @@ MapData::MapData(JSHeapBroker* broker, ObjectData** storage,
   JSHeapBroker::MapUpdaterGuardIfNeeded mumd_scope(broker);
 
   // When background serializing the map, we can perform a lite serialization
-  // since the MapRef will read some of the Map's fields can be read directly.
-
-  // Even though MapRefs can read {instance_type} directly, other classes depend
-  // on {instance_type} being serialized.
+  // since the MapRef will read some of the Map's fields directly.
   instance_type_ = object->instance_type();
   instance_size_ = object->instance_size();
+  inobject_properties_start_or_constructor_function_index_ =
+      object->inobject_properties_start_or_constructor_function_index();
 
   bit_field2_ = object->bit_field2();
 
@@ -1012,9 +1046,11 @@ MapData::MapData(JSHeapBroker* broker, ObjectData** storage,
   // lock in more places.
   bit_field3_ = object->relaxed_bit_field3();
   is_abandoned_prototype_map_ = object->is_abandoned_prototype_map();
-  if (IsJSObjectMap(*object)) {
+  if (InstanceTypeChecker::IsJSObject(instance_type_)) {
     unused_property_fields_ = object->UnusedPropertyFields();
-    in_object_properties_ = object->GetInObjectProperties();
+    in_object_properties_ =
+        (instance_size_ >> kTaggedSizeLog2) -
+        inobject_properties_start_or_constructor_function_index_;
   } else {
     unused_property_fields_ = 0;
     in_object_properties_ = 0;
@@ -1211,13 +1247,13 @@ ObjectData* JSHeapBroker::TryGetOrCreateData(IndirectHandle<Object> object,
   ObjectData* object_data;
   InstanceType instance_type = heap_object->map()->instance_type();
 
-#define CREATE_DATA(Name)                                              \
-  if (i::InstanceTypeChecker::Is##Name(instance_type)) {               \
-    entry = refs_->InsertNew(object.address());                        \
-    object_data = zone()->New<ref_traits<Name>::data_type>(            \
-        this, &entry->value, instance_type, TrustedCast<Name>(object), \
-        ObjectDataKindFor(ref_traits<Name>::ref_serialization_kind));  \
-    /* NOLINTNEXTLINE(readability/braces) */                           \
+#define CREATE_DATA(Name)                                                \
+  if (i::InstanceTypeChecker::Is##Name(instance_type)) {                 \
+    entry = refs_->InsertNew(object.address());                          \
+    object_data = zone()->New<ref_traits<Name>::data_type>(              \
+        this, &entry->value, instance_type, UncheckedCast<Name>(object), \
+        ObjectDataKindFor(ref_traits<Name>::ref_serialization_kind));    \
+    /* NOLINTNEXTLINE(readability/braces) */                             \
   } else
   HEAP_BROKER_OBJECT_LIST(CREATE_DATA)
 #undef CREATE_DATA
@@ -1228,7 +1264,32 @@ ObjectData* JSHeapBroker::TryGetOrCreateData(IndirectHandle<Object> object,
   // At this point the entry pointer is not guaranteed to be valid as
   // the refs_ hash hable could be resized by one of the constructors above.
   DCHECK_EQ(object_data, refs_->Lookup(object.address())->value);
+
+  DrainJSFunctionCacheWorklist();
+
   return object_data;
+}
+
+void JSHeapBroker::AddToJSFunctionCacheWorklist(JSFunctionData* data) {
+  DCHECK_NULL(data->next_in_cache_worklist_);
+  data->next_in_cache_worklist_ = js_function_cache_worklist_;
+  js_function_cache_worklist_ = data;
+}
+
+void JSHeapBroker::DrainJSFunctionCacheWorklist() {
+  // Caching creates data for the function's prototype and thus reenters
+  // TryGetOrCreateData. Such nested calls just add to the worklist; the
+  // outermost call below drains it.
+  if (is_draining_js_function_cache_worklist_) return;
+  ScopedModification<bool> is_draining(&is_draining_js_function_cache_worklist_,
+                                       true);
+
+  while (js_function_cache_worklist_ != nullptr) {
+    JSFunctionData* data = js_function_cache_worklist_;
+    js_function_cache_worklist_ = data->next_in_cache_worklist_;
+    data->next_in_cache_worklist_ = nullptr;
+    data->Cache(this);
+  }
 }
 
 #define DEFINE_IS_AND_AS(Name)                                    \
@@ -1275,7 +1336,13 @@ bool MapRef::IsUndefinedMap(JSHeapBroker* broker) const {
   return *this == broker->undefined_map();
 }
 
-
+bool MapRef::IsAnyWasmObjectMap() const {
+#if V8_ENABLE_WEBASSEMBLY
+  return IsWasmObjectMap() || IsWasmCustomMapMap();
+#else
+  return false;
+#endif  // V8_ENABLE_WEBASSEMBLY
+}
 
 bool MapRef::IsStringWrapperMap() const {
   return IsJSPrimitiveWrapperMap() &&
@@ -1283,11 +1350,11 @@ bool MapRef::IsStringWrapperMap() const {
 }
 
 bool MapRef::IsOneByteStringMap() const {
-  return InstanceTypeChecker::IsOneByteString(*object());
+  return InstanceTypeChecker::IsOneByteString(instance_type());
 }
 
 bool MapRef::IsTwoByteStringMap() const {
-  return InstanceTypeChecker::IsTwoByteString(*object());
+  return InstanceTypeChecker::IsTwoByteString(instance_type());
 }
 
 bool MapRef::CanInlineElementAccess() const {
@@ -1480,7 +1547,7 @@ FieldIndex MapRef::GetFieldIndexFor(InternalIndex descriptor_index) const {
 }
 
 int MapRef::GetInObjectPropertyOffset(int i) const {
-  return object()->GetInObjectPropertyOffset(i);
+  return (GetInObjectPropertiesStartInWords() + i) * kTaggedSize;
 }
 
 PropertyDetails MapRef::GetPropertyDetails(
@@ -1771,6 +1838,8 @@ HEAP_ACCESSOR_B(Map, bit_field3, NumberOfOwnDescriptors,
                 Map::Bits3::NumberOfOwnDescriptorsBits)
 HEAP_ACCESSOR_B(Map, bit_field3, is_migration_target,
                 Map::Bits3::IsMigrationTargetBit)
+HEAP_ACCESSOR_B(Map, bit_field3, is_prototype_map,
+                Map::Bits3::IsPrototypeMapBit)
 BIMODAL_ACCESSOR_B(Map, bit_field3, is_extensible, Map::Bits3::IsExtensibleBit)
 BIMODAL_ACCESSOR_B(Map, bit_field3, construction_counter,
                    Map::Bits3::ConstructionCounterBits)
@@ -1877,6 +1946,7 @@ HEAP_ACCESSOR_C(ScopeInfo, bool, HasContextExtensionSlot)
 HEAP_ACCESSOR_C(ScopeInfo, bool, SomeContextHasExtension)
 HEAP_ACCESSOR_C(ScopeInfo, bool, HasOuterScopeInfo)
 HEAP_ACCESSOR_C(ScopeInfo, bool, HasContext)
+HEAP_ACCESSOR_C(ScopeInfo, bool, HasContextCells)
 HEAP_ACCESSOR_C(ScopeInfo, bool, ClassScopeHasPrivateBrand)
 HEAP_ACCESSOR_C(ScopeInfo, bool, SloppyEvalCanExtendVars)
 HEAP_ACCESSOR_C(ScopeInfo, bool, HasAllocatedReceiver)
@@ -1911,6 +1981,13 @@ bool SharedFunctionInfoRef::is_toplevel() const {
   HEAP_ACCESSOR_C(SharedFunctionInfo, type, name)
 BROKER_SFI_FIELDS(DEF_SFI_ACCESSOR)
 #undef DEF_SFI_ACCESSOR
+
+bool SharedFunctionInfoRef::is_eager_inlining_disabled(
+    JSHeapBroker* broker) const {
+  if (!v8_flags.allow_natives_syntax) return false;
+  return ManualOptimizationTable::IsMarkedForDisabledEagerInlining(
+      broker->local_isolate_or_isolate(), *object());
+}
 
 bool SharedFunctionInfoRef::HasBreakInfo(JSHeapBroker* broker) const {
   if (broker->IsMainThread()) {
@@ -1985,6 +2062,13 @@ NativeContextRef MapRef::native_context(JSHeapBroker* broker) const {
   return MakeRefAssumeMemoryFence(broker, object()->native_context());
 }
 
+bool MapRef::BelongsToSameNativeContextAs(JSHeapBroker* broker,
+                                          ContextRef context) const {
+  MapRef this_meta_map = map(broker);
+  MapRef context_meta_map = context.map(broker).map(broker);
+  return this_meta_map.equals(context_meta_map);
+}
+
 OptionalHeapObjectRef MapRef::GetBackPointer(JSHeapBroker* broker) const {
   // Keep in sync with Map::GetBackpointer.
   OptionalObjectRef maybe_bptr =
@@ -2045,20 +2129,26 @@ bool MapRef::IsInobjectSlackTrackingInProgress() const {
 }
 
 int MapRef::constructor_function_index() const {
-  return object()->GetConstructorFunctionIndex();
+  IF_ACCESS_FROM_HEAP_C(GetConstructorFunctionIndex);
+  return data()->AsMap()->GetConstructorFunctionIndex();
 }
 
 bool MapRef::is_stable() const {
   IF_ACCESS_FROM_HEAP_C(is_stable);
-  return !Map::Bits3::IsUnstableBit::decode(data()->AsMap()->bit_field3());
+  return !data()->AsMap()->bit_field3().is_unstable();
 }
 
 bool MapRef::CanBeDeprecated() const { return object()->CanBeDeprecated(); }
 
-bool MapRef::CanTransition() const { return object()->CanTransition(); }
+bool MapRef::CanTransition() const {
+  const InstanceType type = instance_type();
+  return InstanceTypeChecker::IsJSObject(type) &&
+         !InstanceTypeChecker::IsMaybeReadOnlyJSObject(type);
+}
 
 uint8_t MapRef::GetInObjectPropertiesStartInWords() const {
-  return object()->GetInObjectPropertiesStartInWords();
+  IF_ACCESS_FROM_HEAP_C(GetInObjectPropertiesStartInWords);
+  return data()->AsMap()->GetInObjectPropertiesStartInWords();
 }
 
 int MapRef::GetInObjectProperties() const {
@@ -2147,7 +2237,11 @@ bool ObjectRef::IsNull() const { return i::IsNull(*object()); }
 
 bool ObjectRef::IsUndefined() const { return i::IsUndefined(*object()); }
 
+bool ObjectRef::IsAnyHole() const { return i::IsAnyHole(*object()); }
+
 bool ObjectRef::IsTheHole() const { return i::IsTheHole(*object()); }
+
+bool ObjectRef::IsTdzHole() const { return i::IsTdzHole(*object()); }
 
 bool ObjectRef::IsPropertyCellHole() const {
   return i::IsPropertyCellHole(*object());
@@ -2320,10 +2414,6 @@ std::optional<Float64> JSObjectRef::GetOwnFastConstantDoubleProperty(
   Float64 unboxed_value = Float64::FromBits(
       RacyReadHeapNumberBits(Cast<HeapNumber>(constant.value())));
 
-  // Const double fields should not contain values with the hole NaN pattern
-  // unless in-sandbox memory was corrupted.
-  DCHECK_IMPLIES(!v8_flags.expose_memory_corruption_api,
-                 !unboxed_value.is_hole_nan());
   dependencies->DependOnOwnConstantDoubleProperty(*this, map(broker), index,
                                                   unboxed_value);
   return unboxed_value;
@@ -2656,20 +2746,35 @@ int SharedFunctionInfoRef::
 }
 
 OptionalMapRef JSObjectRef::GetObjectCreateMap(JSHeapBroker* broker) const {
-  DirectHandle<Map> map_handle = Cast<Map>(map(broker).object());
+  MapRef map_ref = map(broker);
   // Note: implemented as an acquire-load.
-  if (!map_handle->is_prototype_map()) return {};
+  if (!map_ref.is_prototype_map()) return {};
+  NativeContextRef native_context = broker->target_native_context();
+  if (!map_ref.BelongsToSameNativeContextAs(broker, native_context)) return {};
 
   DirectHandle<Object> maybe_proto_info = broker->CanonicalPersistentHandle(
-      map_handle->prototype_info(kAcquireLoad));
+      map_ref.object()->prototype_info(kAcquireLoad));
   if (!IsPrototypeInfo(*maybe_proto_info)) return {};
 
   Tagged<MaybeObject> maybe_object_create_map =
       Cast<PrototypeInfo>(maybe_proto_info)->ObjectCreateMap(kAcquireLoad);
   if (!maybe_object_create_map.IsWeak()) return {};
 
-  return MapRef(broker->GetOrCreateData(
+  MapRef object_create_map(broker->GetOrCreateData(
       maybe_object_create_map.GetHeapObjectAssumeWeak(), kAssumeMemoryFence));
+  // A JSGlobalProxy might have navigated concurrently on the main thread and
+  // populated PrototypeInfo with a map from a different native context.
+  if (!object_create_map.BelongsToSameNativeContextAs(broker, native_context)) {
+    return {};
+  }
+  if (map_ref.IsJSGlobalProxyMap()) {
+    // Subscribe to map changes on the global proxy so that if it detaches or
+    // navigates to another context, the optimized code is deoptimized and stops
+    // using the pre-navigation ObjectCreateMap.
+    if (!map_ref.is_stable()) return {};
+    broker->dependencies()->DependOnStableMap(map_ref);
+  }
+  return object_create_map;
 }
 
 bool JSObjectRef::IsArrayOrObjectPrototype(JSHeapBroker* broker) const {
@@ -2757,7 +2862,7 @@ bool DataHandlerRef::IsFastProxyHandler() const {
       LoadHandler::Kind::kProxy) {
     return false;
   }
-  return data_field_count() >= LoadHandler::kProxyTrapMethodDataIndex;
+  return data_field_count() == LoadHandler::kProxyDataFieldCount;
 }
 
 #undef BIMODAL_ACCESSOR

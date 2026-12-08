@@ -6,7 +6,7 @@
 #define V8_OBJECTS_OBJECT_LIST_MACROS_H_
 
 #include "src/base/macros.h"  // For IF_WASM.
-#include "torque-generated/instance-types.h"
+#include "src/objects/instance-types-gen.h"
 
 namespace v8 {
 namespace internal {
@@ -99,6 +99,7 @@ namespace internal {
   V(WeakFixedArray)                           \
   V(WeakHomomorphicFixedArray)                \
   IF_WASM(V, WasmArray)                       \
+  IF_WASM(V, WasmCustomMap)                   \
   IF_WASM(V, WasmDispatchTable)               \
   IF_WASM(V, WasmDispatchTableForImports)     \
   IF_WASM(V, WasmStruct)
@@ -119,6 +120,7 @@ namespace internal {
   V(ContextCell)                                \
   V(CoverageInfo)                               \
   V(CppHeapExternalObject)                      \
+  V(CppGCManagedBase)                           \
   V(DataHandler)                                \
   V(DeoptimizationData)                         \
   V(DependentCode)                              \
@@ -142,6 +144,7 @@ namespace internal {
   V(GlobalDictionary)                           \
   V(HashSeedWrapper)                            \
   V(HeapNumber)                                 \
+  V(UninitializedHeapNumber)                    \
   V(InterceptorInfo)                            \
   V(InternalizedString)                         \
   V(JSArgumentsObject)                          \
@@ -152,8 +155,6 @@ namespace internal {
   V(JSAsyncFromSyncIterator)                    \
   V(JSAsyncFunctionObject)                      \
   V(JSAsyncGeneratorObject)                     \
-  V(JSAtomicsCondition)                         \
-  V(JSAtomicsMutex)                             \
   V(JSBoundFunction)                            \
   V(JSCollection)                               \
   V(JSCollectionIterator)                       \
@@ -206,7 +207,6 @@ namespace internal {
   V(JSSharedStruct)                             \
   V(JSSpecialObject)                            \
   V(JSStringIterator)                           \
-  V(JSSynchronizationPrimitive)                 \
   V(JSDetachedTypedArray)                       \
   V(JSTypedArray)                               \
   V(JSValidIteratorWrapper)                     \
@@ -285,6 +285,9 @@ namespace internal {
   V(TurboshaftWord64SetType)                    \
   V(TurboshaftWord64Type)                       \
   IF_WASM(V, WasmArray)                         \
+  IF_WASM(V, WasmContinuationObject)            \
+  IF_WASM(V, WasmCustomMap)                     \
+  IF_WASM(V, WasmCustomMapWrapper)              \
   IF_WASM(V, WasmExceptionPackage)              \
   IF_WASM(V, WasmFastApiCallData)               \
   IF_WASM(V, WasmFuncRef)                       \
@@ -295,11 +298,10 @@ namespace internal {
   IF_WASM(V, WasmNull)                          \
   IF_WASM(V, WasmObject)                        \
   IF_WASM(V, WasmResumeData)                    \
+  IF_WASM(V, WasmStackObject)                   \
   IF_WASM(V, WasmStringViewIter)                \
   IF_WASM(V, WasmStruct)                        \
   IF_WASM(V, WasmSuspendingObject)              \
-  IF_WASM(V, WasmContinuationObject)            \
-  IF_WASM(V, WasmStackObject)                   \
   IF_WASM(V, WasmTableObject)                   \
   IF_WASM(V, WasmTagObject)                     \
   IF_WASM(V, WasmTypeInfo)                      \
@@ -490,6 +492,7 @@ namespace internal {
   V(JSSetIteratorPrototype)                  \
   V(JSStringIteratorPrototype)               \
   V(TypedArrayConstructor)                   \
+  V(Uint8JSTypedArray)                       \
   V(Uint8TypedArrayConstructor)              \
   V(Int8TypedArrayConstructor)               \
   V(Uint16TypedArrayConstructor)             \
@@ -516,11 +519,20 @@ namespace internal {
   V(True, true_value, TrueValue)                \
   V(False, false_value, FalseValue)
 
+#ifdef V8_ENABLE_TDZ_HOLE
+#define TDZ_HOLE_LIST(V) V(TdzHole, tdz_hole_value, TdzHoleValue)
+#else
+// TODO(leszeks): Remove DisabledTdzHole when v8_enable_tdz_hole is removed.
+#define TDZ_HOLE_LIST(V) \
+  V(DisabledTdzHole, disabled_tdz_hole_value, DisabledTdzHoleValue)
+#endif
+
 #define HOLE_LIST(V)                                                   \
   V(TheHole, the_hole_value, TheHoleValue)                             \
   V(PropertyCellHole, property_cell_hole_value, PropertyCellHoleValue) \
   V(HashTableHole, hash_table_hole_value, HashTableHoleValue)          \
   V(PromiseHole, promise_hole_value, PromiseHoleValue)                 \
+  TDZ_HOLE_LIST(V)                                                     \
   V(ExceptionHole, exception, Exception)                               \
   V(TerminationException, termination_exception, TerminationException) \
   V(UninitializedHole, uninitialized_value, UninitializedValue)        \
@@ -537,12 +549,19 @@ namespace internal {
   V(Numeric)
 
 // These forward-declarations expose heap object types to most of our codebase.
-#define DEF_FWD_DECLARATION(Type) class Type;
+#define DEF_FWD_DECLARATION(Type, ...) class Type;
 HEAP_OBJECT_ORDINARY_TYPE_LIST(DEF_FWD_DECLARATION)
 HEAP_OBJECT_TRUSTED_TYPE_LIST(DEF_FWD_DECLARATION)
 HEAP_OBJECT_SPECIALIZED_TYPE_LIST(DEF_FWD_DECLARATION)
 VIRTUAL_OBJECT_TYPE_LIST(DEF_FWD_DECLARATION)
+ODDBALL_LIST(DEF_FWD_DECLARATION)
+HOLE_LIST(DEF_FWD_DECLARATION)
 #undef DEF_FWD_DECLARATION
+
+#ifndef V8_ENABLE_TDZ_HOLE
+class TheHole;
+using TdzHole = TheHole;
+#endif
 
 }  // namespace internal
 }  // namespace v8

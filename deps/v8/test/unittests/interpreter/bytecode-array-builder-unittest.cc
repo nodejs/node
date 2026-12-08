@@ -45,7 +45,7 @@ TEST_F(BytecodeArrayBuilderTest, AllBytecodesGenerated) {
   DeclarationScope scope(zone(), &ast_factory);
 
   Handle<ScopeInfo> scope_info = factory->NewScopeInfo(0);
-  int flags = ScopeInfo::HasContextCellsBit::encode(true);
+  auto flags = ScopeInfo::Flags{}.with_has_context_cells(true);
   scope_info->set_flags(flags, kRelaxedStore);
   scope_info->set_context_local_count(0);
   scope_info->set_parameter_count(0);
@@ -87,6 +87,8 @@ TEST_F(BytecodeArrayBuilderTest, AllBytecodesGenerated) {
       .LoadNull()
       .StoreAccumulatorInRegister(reg)
       .LoadTheHole()
+      .StoreAccumulatorInRegister(reg)
+      .LoadTdzHole()
       .StoreAccumulatorInRegister(reg)
       .LoadTrue()
       .StoreAccumulatorInRegister(reg)
@@ -193,7 +195,7 @@ TEST_F(BytecodeArrayBuilderTest, AllBytecodesGenerated) {
       .PopContext(reg);
 
   Handle<ScopeInfo> scope_info2 = factory->NewScopeInfo(0);
-  int flags2 = ScopeInfo::HasContextCellsBit::encode(false);
+  auto flags2 = ScopeInfo::Flags{}.with_has_context_cells(false);
   scope_info2->set_flags(flags2, kRelaxedStore);
   scope_info2->set_context_local_count(0);
   scope_info2->set_parameter_count(0);
@@ -215,7 +217,7 @@ TEST_F(BytecodeArrayBuilderTest, AllBytecodesGenerated) {
       .PopContext(reg);
 
   Handle<ScopeInfo> scope_info3 = factory->NewScopeInfo(0);
-  int flags3 = ScopeInfo::IsHoistedInContextBit::encode(true);
+  auto flags3 = ScopeInfo::Flags{}.with_is_hoisted_in_context(true);
   scope_info3->set_flags(flags3, kRelaxedStore);
   scope_info3->set_context_local_count(0);
   scope_info3->set_parameter_count(0);
@@ -225,7 +227,7 @@ TEST_F(BytecodeArrayBuilderTest, AllBytecodesGenerated) {
                               scope_info3);
   EXPECT_TRUE(fun_scope3.is_hoisted_in_context());
 
-  int flags4 = ScopeInfo::IsHoistedInContextBit::encode(false);
+  auto flags4 = ScopeInfo::Flags{}.with_is_hoisted_in_context(false);
   scope_info3->set_flags(flags4, kRelaxedStore);
   DeclarationScope fun_scope4(zone(), ScopeType::FUNCTION_SCOPE, &ast_factory,
                               scope_info3);
@@ -245,6 +247,7 @@ TEST_F(BytecodeArrayBuilderTest, AllBytecodesGenerated) {
       .SetKeyedProperty(reg, reg, strict_keyed_store_slot.ToInt(),
                         LanguageMode::kStrict)
       .DefineNamedOwnProperty(reg, name, define_named_own_slot.ToInt())
+      .DefineNamedOwnPropertyInLiteral(reg, name, define_named_own_slot.ToInt())
       .DefineKeyedOwnProperty(reg, reg, DefineKeyedOwnPropertyFlag::kNoFlags,
                               define_named_own_slot.ToInt())
       .StoreInArrayLiteral(reg, reg, store_array_element_slot.ToInt())
@@ -281,7 +284,7 @@ TEST_F(BytecodeArrayBuilderTest, AllBytecodesGenerated) {
       .LoadLookupGlobalSlot(name, TypeofMode::kInside, 1, 0);
 
   // Emit closure operations.
-  builder.CreateClosure(0, 1, static_cast<int>(AllocationType::kYoung));
+  builder.CreateClosure(0, 1, CreateClosureFlags::Encode(false));
 
   // Emit create context operation.
   builder.CreateBlockContext(&scope);
@@ -363,11 +366,11 @@ TEST_F(BytecodeArrayBuilderTest, AllBytecodesGenerated) {
                                  kFeedbackIsEmbedded);
 
   // Emit unary and count operator invocations.
-  builder.UnaryOperation(Token::kInc, 1)
-      .UnaryOperation(Token::kDec, 1)
+  builder.UnaryOperation(Token::kInc, kFeedbackIsEmbedded)
+      .UnaryOperation(Token::kDec, kFeedbackIsEmbedded)
       .UnaryOperation(Token::kAdd, 1)
-      .UnaryOperation(Token::kSub, 1)
-      .UnaryOperation(Token::kBitNot, 1);
+      .UnaryOperation(Token::kSub, kFeedbackIsEmbedded)
+      .UnaryOperation(Token::kBitNot, kFeedbackIsEmbedded);
 
   // Emit unary operator invocations.
   builder.LogicalNot(ToBooleanMode::kConvertToBoolean)
@@ -408,9 +411,9 @@ TEST_F(BytecodeArrayBuilderTest, AllBytecodesGenerated) {
   builder.ThrowIfNotSuperConstructor(reg);
 
   // Hole checks.
-  builder.ThrowReferenceErrorIfHole(name)
-      .ThrowSuperAlreadyCalledIfNotHole()
-      .ThrowSuperNotCalledIfHole();
+  builder.ThrowReferenceErrorIfTdzHole(name)
+      .ThrowSuperAlreadyCalledIfNotTdzHole()
+      .ThrowSuperNotCalledIfTdzHole();
 
   // Short jumps with Imm8 operands
   {
@@ -517,7 +520,7 @@ TEST_F(BytecodeArrayBuilderTest, AllBytecodesGenerated) {
                        LookupHoistingMode::kNormal);
 
   // CreateClosureWide
-  builder.CreateClosure(1000, 321, static_cast<int>(AllocationType::kYoung));
+  builder.CreateClosure(1000, 321, CreateClosureFlags::Encode(false));
 
   // Emit wide variant of literal creation operations.
   builder

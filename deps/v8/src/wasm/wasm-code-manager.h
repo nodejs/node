@@ -21,6 +21,7 @@
 #include "src/base/bit-field.h"
 #include "src/base/logging.h"
 #include "src/base/macros.h"
+#include "src/base/unique-array.h"
 #include "src/base/vector.h"
 #include "src/builtins/builtins.h"
 #include "src/codegen/safepoint-table.h"
@@ -46,6 +47,7 @@ namespace internal {
 class CodeDesc;
 class InstructionStream;
 class Isolate;
+class WritableJitAllocation;
 
 namespace wasm {
 
@@ -469,8 +471,6 @@ class V8_EXPORT_PRIVATE WasmCode final {
     DCHECK_LE(jump_table_info_offset, unpadded_binary_size);
   }
 
-  void TryLoadSourceMap(Isolate* isolate) const;
-
   std::unique_ptr<const uint8_t[]> ConcatenateBytes(
       std::initializer_list<base::Vector<const uint8_t>>);
 
@@ -563,6 +563,7 @@ const char* GetWasmCodeKindAsString(WasmCode::Kind);
 struct UnpublishedWasmCode {
   std::unique_ptr<WasmCode> code;
   std::unique_ptr<AssumptionsJournal> assumptions;
+  bool for_deopt = false;
 
   static constexpr AssumptionsJournal* kNoAssumptions = nullptr;
 };
@@ -641,7 +642,7 @@ class WasmCodeAllocator {
 
 class V8_EXPORT_PRIVATE NativeModule final {
  public:
-  static constexpr ExternalPointerTag kManagedTag = kWasmNativeModuleTag;
+  static constexpr ManagedTypeId kTypeID = ManagedTypeId::kWasmNativeModule;
 
 #if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_S390X || V8_TARGET_ARCH_ARM64 || \
     V8_TARGET_ARCH_PPC64 || V8_TARGET_ARCH_LOONG64 ||                     \
@@ -706,8 +707,9 @@ class V8_EXPORT_PRIVATE NativeModule final {
       base::Vector<const uint8_t> deopt_data, WasmCode::Kind kind,
       ExecutionTier tier, base::Vector<const uint8_t> effect_handlers);
 
-  // Adds anonymous code for testing purposes.
-  WasmCode* AddCodeForTesting(DirectHandle<Code> code,
+  // Adds anonymous code for testing purposes. Requires an active
+  // {WasmCodeRefScope} and a successful {result} without assumptions.
+  WasmCode* AddCodeForTesting(const WasmCompilationResult& result,
                               uint64_t signature_hash) V8_LIFETIME_BOUND;
 
   // Allocates and initializes the {lazy_compile_table_} and initializes the
@@ -765,7 +767,7 @@ class V8_EXPORT_PRIVATE NativeModule final {
   // Log all owned code in the given isolate, using the given script as the
   // containing script. Use this after transferring the module to a new isolate
   // or when enabling a component that needs all code to be logged (profiler).
-  void LogWasmCodes(Isolate*, Tagged<Script>);
+  void LogWasmCodes(Isolate*, DirectHandle<Script>);
 
   CompilationState* compilation_state() const V8_LIFETIME_BOUND {
     return compilation_state_.get();
@@ -783,7 +785,7 @@ class V8_EXPORT_PRIVATE NativeModule final {
   void set_lazy_compile_frozen(bool frozen) { lazy_compile_frozen_ = frozen; }
   bool lazy_compile_frozen() const { return lazy_compile_frozen_; }
   base::Vector<const uint8_t> wire_bytes() const V8_LIFETIME_BOUND {
-    return std::atomic_load(&wire_bytes_)->as_vector();
+    return std::atomic_load(&wire_bytes_)->as_span();
   }
   const WasmModule* module() const V8_LIFETIME_BOUND { return module_.get(); }
   std::shared_ptr<const WasmModule> shared_module() const { return module_; }
@@ -808,7 +810,7 @@ class V8_EXPORT_PRIVATE NativeModule final {
     auto wire_bytes = std::atomic_load(&wire_bytes_);
     return wire_bytes && !wire_bytes->empty();
   }
-  void SetWireBytes(base::OwnedVector<const uint8_t> wire_bytes);
+  void SetWireBytes(base::UniqueArray<const uint8_t> wire_bytes);
 
   void AddLiftoffBailout() {
     liftoff_bailout_count_.fetch_add(1, std::memory_order_relaxed);
@@ -977,6 +979,8 @@ class V8_EXPORT_PRIVATE NativeModule final {
                std::shared_ptr<const WasmModule> module,
                std::shared_ptr<NativeModule>* shared_this);
 
+  void TryLoadSourceMap(Isolate* isolate);
+
   std::unique_ptr<WasmCode> AddCodeWithCodeSpace(
       int index, const CodeDesc& desc, int stack_slots, int ool_spill_count,
       uint32_t tagged_parameter_slots,
@@ -1014,6 +1018,16 @@ class V8_EXPORT_PRIVATE NativeModule final {
                             const CodeSpaceData&, uint32_t slot_index,
                             Address target);
 
+  // Apply relocations to newly copied code in {dst_code_bytes}.
+  // {reserved_code} is the pre-allocated memory for the {WasmCode} object,
+  // needed for self-referential WASM_CODE_POINTER relocations. Does not require
+  // {allocation_mutex_}.
+  void ApplyRelocations(WritableJitAllocation& jit_allocation,
+                        base::Vector<uint8_t> dst_code_bytes,
+                        base::Vector<const uint8_t> reloc_info,
+                        const CodeDesc& desc, const JumpTablesRef& jump_tables,
+                        WasmCode* reserved_code) const;
+
   // Called by the {WasmCodeAllocator} to register a new code space.
   void AddCodeSpaceLocked(base::AddressRegion);
 
@@ -1022,12 +1036,14 @@ class V8_EXPORT_PRIVATE NativeModule final {
   // {NativeModule}. The {AssumptionsJournal} (if provided) will be checked
   // before publishing the code, but should only be deallocated by the caller
   // after releasing the lock, to keep the critical section small.
-  WasmCode* PublishCodeLocked(std::unique_ptr<WasmCode>, AssumptionsJournal*);
+  WasmCode* PublishCodeLocked(std::unique_ptr<WasmCode>, AssumptionsJournal*,
+                              bool for_deopt = false);
 
   // Transfer owned code from {new_owned_code_} to {owned_code_}.
   void TransferNewOwnedCodeLocked() const;
 
-  bool should_update_code_table(WasmCode* new_code, WasmCode* prior_code) const;
+  bool should_update_code_table(WasmCode* new_code, WasmCode* prior_code,
+                                bool for_deopt) const;
 
   // -- Fields of {NativeModule} start here.
 
@@ -1037,10 +1053,6 @@ class V8_EXPORT_PRIVATE NativeModule final {
   // access the engine (like the code allocator), so that it's destructor runs
   // last.
   OperationsBarrier::Token engine_scope_;
-
-  // {WasmCodeAllocator} manages all code reservations and allocations for this
-  // {NativeModule}.
-  WasmCodeAllocator code_allocator_;
 
   // Features enabled for this module. We keep a copy of the features that
   // were enabled at the time of the creation of this native module,
@@ -1056,7 +1068,7 @@ class V8_EXPORT_PRIVATE NativeModule final {
 
   // Wire bytes, held in a shared_ptr so they can be kept alive by the
   // {WireBytesStorage}, held by background compile tasks.
-  std::shared_ptr<base::OwnedVector<const uint8_t>> wire_bytes_;
+  std::shared_ptr<base::UniqueArray<const uint8_t>> wire_bytes_;
 
   // The first allocated jump table. Always used by external calls (from JS).
   // Wasm calls might use one of the other jump tables stored in
@@ -1133,6 +1145,12 @@ class V8_EXPORT_PRIVATE NativeModule final {
 
   std::unique_ptr<NamesProvider> names_provider_;
 
+  // {WasmCodeAllocator} manages all code reservations and allocations for this
+  // {NativeModule}. It must be declared after {owned_code_} so that its
+  // destructor runs before {owned_code_}, removing memory ranges from the
+  // global {WasmCodeManager::lookup_map_} before code objects are freed.
+  WasmCodeAllocator code_allocator_;
+
   DebugState debug_state_ = kNotDebugging;
 
   // End of fields protected by {allocation_mutex_}.
@@ -1164,7 +1182,7 @@ class V8_EXPORT_PRIVATE NativeModule final {
   // The stack wrappers are compiled lazily and shared across modules, but the
   // cache itself only holds weak pointers. Keep strong pointers in the module
   // to keep them alive.
-  base::Mutex stack_wrapper_mutex_;
+  mutable base::Mutex stack_wrapper_mutex_;
   std::unordered_set<std::shared_ptr<WasmWrapperHandle>> stack_entry_wrappers_;
 };
 

@@ -1281,7 +1281,7 @@ destroyed.
 
 <!-- YAML
 added: v8.4.0
-deprecated: REPLACEME
+deprecated: v27.0.0-alpha.0.0.0
 -->
 
 > Stability: 0 - Deprecated. Use `'close'` and `'error'` plus
@@ -1308,7 +1308,7 @@ the `http2stream.rstCode` property.
 <!-- YAML
 added: v8.4.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.0.0
     pr-url: https://github.com/nodejs/node/pull/63249
     description: >-
       Also emitted on peer-initiated resets that arrive before
@@ -1402,7 +1402,7 @@ option must be set for this event to be emitted.
 
 <!-- YAML
 added: v8.4.0
-deprecated: REPLACEME
+deprecated: v27.0.0-alpha.0.0.0
 -->
 
 * Type: {boolean}
@@ -1759,7 +1759,7 @@ stream.on('push', (headers, flags) => {
 <!-- YAML
 added: v8.4.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.0.0
     pr-url: https://github.com/nodejs/node/pull/63249
     description: >-
       If no `'response'` listener is attached when the response headers
@@ -1818,13 +1818,20 @@ used exclusively on HTTP/2 Servers. `Http2Stream` instances on the server
 provide additional methods such as `http2stream.pushStream()` and
 `http2stream.respond()` that are only relevant on the server.
 
-#### `http2stream.additionalHeaders(headers)`
+#### `http2stream.additionalHeaders(headers[, callback])`
 
 <!-- YAML
 added: v8.4.0
+changes:
+  - version: v27.0.0-alpha.0.2.0
+    pr-url: https://github.com/nodejs/node/pull/67470
+    description: Added the `callback` argument.
 -->
 
 * `headers` {HTTP/2 Headers Object}
+* `callback` {Function} Optional, called once the `HEADERS` frame has been
+  written to the socket, or with an error if it could not be written.
+  * `err` {Error|null}
 
 Sends an additional informational `HEADERS` frame to the connected HTTP/2 peer.
 
@@ -2928,9 +2935,12 @@ changes:
     limit to be exceeded, but new `Http2Stream` instances will be rejected
     while this limit is exceeded. The current number of `Http2Stream` sessions,
     the current memory use of the header compression tables, header blocks
-    retained by open streams, current data queued to be sent, and
-    unacknowledged `PING` and `SETTINGS` frames are all counted towards the
-    current limit. **Default:** `10`.
+    retained by open streams, current data queued to be sent, inbound DATA
+    frames retained by undrained streams, and unacknowledged `PING` and
+    `SETTINGS` frames are all counted towards the current limit. When the limit
+    is exceeded the session stops reading from the socket (applying
+    backpressure) until the application consumes the queued data. **Default:**
+    `10`.
   * `maxHeaderListPairs` {number} Sets the maximum number of header entries.
     This is similar to [`server.maxHeadersCount`][] or
     [`request.maxHeadersCount`][] in the `node:http` module. The minimum value
@@ -3160,9 +3170,12 @@ changes:
     limit to be exceeded, but new `Http2Stream` instances will be rejected
     while this limit is exceeded. The current number of `Http2Stream` sessions,
     the current memory use of the header compression tables, header blocks
-    retained by open streams, current data queued to be sent, and
-    unacknowledged `PING` and `SETTINGS` frames are all counted towards the
-    current limit. **Default:** `10`.
+    retained by open streams, current data queued to be sent, inbound DATA
+    frames retained by undrained streams, and unacknowledged `PING`
+    and `SETTINGS` frames are all counted towards the current limit. When the
+    limit is exceeded the session stops reading from the socket (applying
+    backpressure) until the application consumes the queued data. **Default:**
+    `10`.
   * `maxHeaderListPairs` {number} Sets the maximum number of header entries.
     This is similar to [`server.maxHeadersCount`][] or
     [`request.maxHeadersCount`][] in the `node:http` module. The minimum value
@@ -3352,9 +3365,16 @@ changes:
     limit to be exceeded, but new `Http2Stream` instances will be rejected
     while this limit is exceeded. The current number of `Http2Stream` sessions,
     the current memory use of the header compression tables, header blocks
-    retained by open streams, current data queued to be sent, and
+    retained by open streams, current data queued to be sent, inbound DATA
+    frames retained by undrained streams, and
     unacknowledged `PING` and `SETTINGS` frames are all counted towards the
-    current limit. **Default:** `10`.
+    current limit. When the limit is exceeded the session stops reading from the
+    socket (applying backpressure) until the application consumes the queued data.
+    For received headers on locally initiated streams, including
+    informational responses and trailers, queued outbound data across the session
+    is excluded from the memory check. Retained headers still count towards the
+    limit. This exception does not apply to server push streams.
+    **Default:** `10`.
   * `maxHeaderListPairs` {number} Sets the maximum number of header entries.
     This is similar to [`server.maxHeadersCount`][] or
     [`request.maxHeadersCount`][] in the `node:http` module. The minimum value
@@ -3718,7 +3738,7 @@ For incoming headers:
 * The `:status` header is converted to `number`.
 * Duplicates of `:status`, `:method`, `:authority`, `:scheme`, `:path`,
   `:protocol`, `age`, `authorization`, `access-control-allow-credentials`,
-  `access-control-max-age`, `access-control-request-method`, `content-encoding`,
+  `access-control-max-age`, `access-control-request-method`,
   `content-language`, `content-length`, `content-location`, `content-md5`,
   `content-range`, `content-type`, `date`, `dnt`, `etag`, `expires`, `from`,
   `host`, `if-match`, `if-modified-since`, `if-none-match`, `if-range`,
@@ -4261,7 +4281,7 @@ data.
 
 <!-- YAML
 added: v8.4.0
-deprecated: REPLACEME
+deprecated: v27.0.0-alpha.0.0.0
 -->
 
 > Stability: 0 - Deprecated
@@ -4282,7 +4302,7 @@ Just like `'end'`, this event occurs only once per response.
 
 <!-- YAML
 added: v10.1.0
-deprecated: REPLACEME
+deprecated: v27.0.0-alpha.0.0.0
 -->
 
 * Type: {boolean}
@@ -4337,11 +4357,12 @@ added: v8.4.0
 
 * `error` {Error}
 
-Calls `destroy()` on the [`Http2Stream`][] that received
+Destroys the request. If the request has not been read to the end, this also
+calls `destroy()` on the [`Http2Stream`][] that received
 the [`Http2ServerRequest`][]. If `error` is provided, an `'error'` event
 is emitted and `error` is passed as an argument to any listeners on the event.
 
-It does nothing if the stream was already destroyed.
+It does nothing if the request was already destroyed.
 
 #### `request.headers`
 
@@ -4470,6 +4491,53 @@ the server, then [`Http2Stream`][]s are destroyed when they time out. If a
 handler is assigned to the request, the response, or the server's `'timeout'`
 events, timed out sockets must be handled explicitly.
 
+#### `request.signal`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {AbortSignal}
+
+An {AbortSignal} that is aborted when the underlying [`Http2Stream`][] is
+closed before the response has been sent completely. Other streams on the
+same session do not affect the signal.
+The signal is created lazily on first access — no {AbortController} is
+allocated for requests that never use this property.
+
+This is useful for cancelling downstream asynchronous work such as database
+queries or `fetch` calls when a client cancels the request.
+
+```mjs
+import http2 from 'node:http2';
+
+http2.createServer(async (req, res) => {
+  try {
+    const data = await fetch('https://example.com/api', { signal: req.signal });
+    res.end(JSON.stringify(await data.json()));
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    res.statusCode = 500;
+    res.end('Internal Server Error');
+  }
+}).listen(3000);
+```
+
+```cjs
+const http2 = require('node:http2');
+
+http2.createServer(async (req, res) => {
+  try {
+    const data = await fetch('https://example.com/api', { signal: req.signal });
+    res.end(JSON.stringify(await data.json()));
+  } catch (err) {
+    if (err.name === 'AbortError') return;
+    res.statusCode = 500;
+    res.end('Internal Server Error');
+  }
+}).listen(3000);
+```
+
 #### `request.socket`
 
 <!-- YAML
@@ -4596,6 +4664,31 @@ does not imply that the client has received anything yet.
 
 After this event, no more events will be emitted on the response object.
 
+#### Event: `'sendingHeaders'`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Emitted synchronously, exactly once, immediately before the response headers are
+serialized and the `HEADERS` frame is sent. The listener is called with `this`
+bound to the response, while `response.headersSent` is still `false`, so it may
+make final changes to the outgoing message: read or modify headers with
+[`response.setHeader()`][], `response.appendHeader()`, and
+`response.removeHeader()`, or change `response.statusCode`.
+
+The event is reached by every header-flushing path
+([`response.writeHead()`][], implicit headers from the first
+[`response.write()`][] or [`response.end()`][], and `response.flushHeaders()`),
+so independent middleware can each register a listener without coordinating.
+Listeners run in registration order. Node.js calls them synchronously and does
+not wait for promises they return. Header and status changes must happen during
+the synchronous part of the listener: work deferred past an `await` runs after
+the headers are already sent, so only synchronous changes take effect.
+
+This is the HTTP/2 counterpart of the HTTP/1
+[`'sendingHeaders'`](http.md#event-sendingheaders) event.
+
 #### `response.addTrailers(headers)`
 
 <!-- YAML
@@ -4658,6 +4751,17 @@ deprecated: v13.0.0
 
 See [`response.socket`][].
 
+#### `response.cork()`
+
+<!-- YAML
+added:
+  - v13.2.0
+  - v12.16.0
+-->
+
+Calls `cork()` on the [`Http2Stream`][] backing the response.
+See [`writable.cork()`][].
+
 #### `response.createPushResponse(headers, callback)`
 
 <!-- YAML
@@ -4683,6 +4787,19 @@ Call [`http2stream.pushStream()`][] with the given headers, and wrap the
 given [`Http2Stream`][] on a newly created `Http2ServerResponse` as the callback
 parameter if successful. When `Http2ServerRequest` is closed, the callback is
 called with an error `ERR_HTTP2_INVALID_STREAM`.
+
+#### `response.destroy([error])`
+
+<!-- YAML
+added: v8.4.0
+-->
+
+* `error` {Error}
+
+Calls `destroy()` on the [`Http2Stream`][] backing the response, passing
+`error` to it if provided.
+
+It does nothing if the response was already destroyed.
 
 #### `response.end([data[, encoding]][, callback])`
 
@@ -4724,6 +4841,17 @@ deprecated:
 
 Boolean value that indicates whether the response has completed. Starts
 as `false`. After [`response.end()`][] executes, the value will be `true`.
+
+#### `response.flushHeaders()`
+
+<!-- YAML
+added: v8.4.0
+-->
+
+Flushes the response headers. If they have not been sent yet, this calls
+[`response.writeHead()`][] with the current `response.statusCode`.
+
+It does nothing if the headers were already sent or the response was closed.
 
 #### `response.getHeader(name)`
 
@@ -4891,6 +5019,45 @@ const server = http2.createServer((req, res) => {
 });
 ```
 
+#### `response.setHeaders(headers)`
+
+<!-- YAML
+added: v27.0.0-alpha.0.2.0
+-->
+
+* `headers` {Headers|Map}
+
+Sets multiple header values for implicit headers.
+`headers` must be an instance of [`Headers`][] or `Map`.
+If a header already exists in the to-be-sent headers,
+its value will be replaced.
+
+```js
+const headers = new Headers({ foo: 'bar' });
+response.setHeaders(headers);
+```
+
+or
+
+```js
+const headers = new Map([['foo', 'bar']]);
+response.setHeaders(headers);
+```
+
+When headers have been set with [`response.setHeaders()`][],
+they will be merged with any headers passed to [`response.writeHead()`][],
+with the headers passed to [`response.writeHead()`][] given precedence.
+
+```js
+// Returns content-type = text/plain
+const server = http2.createServer((req, res) => {
+  const headers = new Headers({ 'Content-Type': 'text/html' });
+  res.setHeaders(headers);
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('ok');
+});
+```
+
 #### `response.setTimeout(msecs[, callback])`
 
 <!-- YAML
@@ -4993,6 +5160,30 @@ added: v8.4.0
 
 The [`Http2Stream`][] object backing the response.
 
+#### `response.uncork()`
+
+<!-- YAML
+added:
+  - v13.2.0
+  - v12.16.0
+-->
+
+Calls `uncork()` on the [`Http2Stream`][] backing the response.
+See [`writable.uncork()`][].
+
+#### `response.writableCorked`
+
+<!-- YAML
+added:
+  - v13.2.0
+  - v12.16.0
+-->
+
+* Type: {number}
+
+The [`writable.writableCorked`][] value of the [`Http2Stream`][] backing the
+response.
+
 #### `response.writableEnded`
 
 <!-- YAML
@@ -5004,6 +5195,58 @@ added: v12.9.0
 Is `true` after [`response.end()`][] has been called. This property
 does not indicate whether the data has been flushed, for this use
 [`writable.writableFinished`][] instead.
+
+#### `response.writableFinished`
+
+<!-- YAML
+added:
+  - v14.5.0
+  - v12.18.3
+-->
+
+* Type: {boolean}
+
+The [`writable.writableFinished`][] value of the [`Http2Stream`][] backing the
+response. It can become `true` before the `'finish'` event is emitted on the
+response.
+
+#### `response.writableHighWaterMark`
+
+<!-- YAML
+added:
+  - v14.5.0
+  - v12.18.3
+-->
+
+* Type: {number}
+
+The [`writable.writableHighWaterMark`][] value of the [`Http2Stream`][] backing
+the response.
+
+#### `response.writableLength`
+
+<!-- YAML
+added:
+  - v14.5.0
+  - v12.18.3
+-->
+
+* Type: {number}
+
+The [`writable.writableLength`][] value of the [`Http2Stream`][] backing the
+response: the number of bytes queued to be written.
+
+#### `response.writableObjectMode`
+
+<!-- YAML
+added:
+  - v26.1.0
+  - v24.16.0
+-->
+
+* Type: {boolean}
+
+Always `false`.
 
 #### `response.write(chunk[, encoding][, callback])`
 
@@ -5044,23 +5287,40 @@ Returns `true` if the entire data was flushed successfully to the kernel
 buffer. Returns `false` if all or part of the data was queued in user memory.
 `'drain'` will be emitted when the buffer is free again.
 
-#### `response.writeContinue()`
+#### `response.writeContinue([callback])`
 
 <!-- YAML
 added: v8.4.0
+changes:
+  - version: v27.0.0-alpha.0.2.0
+    pr-url: https://github.com/nodejs/node/pull/67470
+    description: Added the `callback` argument.
 -->
+
+* `callback` {Function} Optional, called once the informational headers
+  have been written to the socket, or with an error if they could not be
+  written. It is not called if nothing is sent.
+  * `err` {Error|null}
 
 Sends a status `100 Continue` to the client, indicating that the request body
 should be sent. See the [`'checkContinue'`][] event on `Http2Server` and
 `Http2SecureServer`.
 
-#### `response.writeEarlyHints(hints)`
+#### `response.writeEarlyHints(hints[, callback])`
 
 <!-- YAML
 added: v18.11.0
+changes:
+  - version: v27.0.0-alpha.0.2.0
+    pr-url: https://github.com/nodejs/node/pull/67470
+    description: Added the `callback` argument.
 -->
 
 * `hints` {Object}
+* `callback` {Function} Optional, called once the informational headers
+  have been written to the socket, or with an error if they could not be
+  written. It is not called if nothing is sent.
+  * `err` {Error|null}
 
 Sends a status `103 Early Hints` to the client with a Link header,
 indicating that the user agent can preload/preconnect the linked resources.
@@ -5084,12 +5344,16 @@ response.writeEarlyHints({
 });
 ```
 
-#### `response.writeInformation(statusCode[, headers])`
+#### `response.writeInformation(statusCode[, headers[, callback]])`
 
 <!-- YAML
 added:
   - v26.2.0
   - v24.18.0
+changes:
+  - version: v27.0.0-alpha.0.2.0
+    pr-url: https://github.com/nodejs/node/pull/67470
+    description: Added the `callback` argument.
 -->
 
 * `statusCode` {number} An HTTP 1xx informational status code, between `100`
@@ -5097,14 +5361,18 @@ added:
   allowed in HTTP/2.
 * `headers` {Object} An optional object of headers to send with the
   informational response.
+* `callback` {Function} Optional, called once the informational headers
+  have been written to the socket, or with an error if they could not be
+  written. It is not called if nothing is sent.
+  * `err` {Error|null}
 
 Sends an arbitrary HTTP 1xx informational response, equivalent in HTTP/2 to a
 `HEADERS` frame whose `:status` pseudo-header is a 1xx code. May be called
 multiple times before the final response. After the final response headers
 have been sent, this method is a no-op and returns `false`.
 
-This is the generic equivalent of [`response.writeContinue()`][] and
-[`response.writeEarlyHints()`][].
+This is the generic equivalent of [`response.writeContinue()`][],
+[`response.writeProcessing()`][] and [`response.writeEarlyHints()`][].
 
 ```js
 response.writeInformation(110, { 'X-Progress': '50%' });
@@ -5175,6 +5443,20 @@ const server = http2.createServer((req, res) => {
 
 Attempting to set a header field name or value that contains invalid characters
 will result in a [`TypeError`][] being thrown.
+
+#### `response.writeProcessing([callback])`
+
+<!-- YAML
+added: v27.0.0-alpha.0.2.0
+-->
+
+* `callback` {Function} Optional, called once the informational headers
+  have been written to the socket, or with an error if they could not be
+  written. It is not called if nothing is sent.
+  * `err` {Error|null}
+
+Sends a status `102 Processing` to the client, indicating that the request
+has been received and is still being processed.
 
 ## Collecting HTTP/2 performance metrics
 
@@ -5289,6 +5571,7 @@ you need to implement any fall-back behavior yourself.
 [`Duplex`]: stream.md#class-streamduplex
 [`ERR_HTTP2_STREAM_ABORTED`]: errors.md#err_http2_stream_aborted
 [`ERR_HTTP2_STREAM_ERROR`]: errors.md#err_http2_stream_error
+[`Headers`]: globals.md#class-headers
 [`Http2ServerRequest`]: #class-http2http2serverrequest
 [`Http2ServerResponse`]: #class-http2http2serverresponse
 [`Http2Session` and Sockets]: #http2session-and-sockets
@@ -5317,18 +5600,25 @@ you need to implement any fall-back behavior yourself.
 [`request.socket`]: #requestsocket
 [`response.end()`]: #responseenddata-encoding-callback
 [`response.setHeader()`]: #responsesetheadername-value
+[`response.setHeaders()`]: #responsesetheadersheaders
 [`response.socket`]: #responsesocket
 [`response.writableEnded`]: #responsewritableended
 [`response.write()`]: #responsewritechunk-encoding-callback
 [`response.write(data, encoding)`]: http.md#responsewritechunk-encoding-callback
-[`response.writeContinue()`]: #responsewritecontinue
-[`response.writeEarlyHints()`]: #responsewriteearlyhintshints
+[`response.writeContinue()`]: #responsewritecontinuecallback
+[`response.writeEarlyHints()`]: #responsewriteearlyhintshints-callback
 [`response.writeHead()`]: #responsewriteheadstatuscode-statusmessage-headers
+[`response.writeProcessing()`]: #responsewriteprocessingcallback
 [`server.close()`]: #serverclosecallback
 [`server.maxHeadersCount`]: http.md#servermaxheaderscount
 [`tls.Server.close()`]: tls.md#serverclosecallback
 [`tls.TLSSocket`]: tls.md#class-tlstlssocket
 [`tls.connect()`]: tls.md#tlsconnectoptions-callback
 [`tls.createServer()`]: tls.md#tlscreateserveroptions-secureconnectionlistener
+[`writable.cork()`]: stream.md#writablecork
+[`writable.uncork()`]: stream.md#writableuncork
+[`writable.writableCorked`]: stream.md#writablewritablecorked
 [`writable.writableFinished`]: stream.md#writablewritablefinished
+[`writable.writableHighWaterMark`]: stream.md#writablewritablehighwatermark
+[`writable.writableLength`]: stream.md#writablewritablelength
 [error code]: #error-codes-for-rst_stream-and-goaway

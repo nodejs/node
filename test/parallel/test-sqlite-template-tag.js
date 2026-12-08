@@ -83,7 +83,6 @@ test('queries with no results', () => {
   assert.deepStrictEqual(empty, []);
 
   let count = 0;
-  // eslint-disable-next-line no-unused-vars
   for (const _ of sql.iterate`SELECT * FROM foo WHERE text = ${'notfound'}`) {
     count++;
   }
@@ -293,6 +292,12 @@ test('createTagStore throws on invalid maxSize', () => {
 
 test('sql.db returns the associated Database instance', () => {
   assert.strictEqual(sql.db, db);
+});
+
+test('tag stores share a prototype', () => {
+  const other = new Database(':memory:').createTagStore();
+  assert.strictEqual(Object.getPrototypeOf(other), Object.getPrototypeOf(sql));
+  assert.strictEqual(other.constructor, sql.constructor);
 });
 
 test('sql error messages are descriptive', () => {

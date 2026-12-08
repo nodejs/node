@@ -130,10 +130,7 @@ HeapSnapshot* HeapProfiler::TakeSnapshot(
   // The garbage collection and the filling of references in GenerateSnapshot
   // should scan the same part of the stack.
   heap()->stack().SetMarkerIfNeededAndCallback([this, &options, &result]() {
-    std::optional<CppClassNamesAsHeapObjectNameScope> use_cpp_class_name;
-    if (heap()->cpp_heap()) {
-      use_cpp_class_name.emplace(heap()->cpp_heap());
-    }
+    CppClassNamesAsHeapObjectNameScope use_cpp_class_name(heap()->cpp_heap());
 
     HeapSnapshotGenerator generator(result, options.control,
                                     options.context_name_resolver, heap(),
@@ -224,16 +221,30 @@ std::string HeapProfiler::TakeSnapshotToString(
 
 bool HeapProfiler::StartSamplingHeapProfiler(
     uint64_t sample_interval, int stack_depth,
-    v8::HeapProfiler::SamplingFlags flags) {
+    v8::HeapProfiler::SamplingFlags flags,
+    v8::SampleContextExtractor sample_context_extractor) {
   if (sampling_heap_profiler_) return false;
-  sampling_heap_profiler_.reset(new SamplingHeapProfiler(
-      heap(), names_.get(), sample_interval, stack_depth, flags));
+  sampling_heap_profiler_.reset(
+      new SamplingHeapProfiler(heap(), names_.get(), sample_interval,
+                               stack_depth, flags, sample_context_extractor));
   return true;
 }
 
 void HeapProfiler::StopSamplingHeapProfiler() {
   sampling_heap_profiler_.reset();
   MaybeClearStringsStorage();
+}
+
+void HeapProfiler::SetSamplingHeapProfilerInterval(uint64_t sample_interval) {
+  if (sampling_heap_profiler_) {
+    sampling_heap_profiler_->SetSamplingInterval(sample_interval);
+  }
+}
+
+std::vector<v8::AllocationProfile::Sample>
+HeapProfiler::GetSamplingHeapProfilerSamples() {
+  if (!sampling_heap_profiler_) return {};
+  return sampling_heap_profiler_->GetSamples();
 }
 
 v8::AllocationProfile* HeapProfiler::GetAllocationProfile() {
@@ -330,6 +341,10 @@ DirectHandle<HeapObject> HeapProfiler::FindHeapObjectById(SnapshotObjectId id) {
   for (Tagged<HeapObject> obj = iterator.Next(); !obj.is_null();
        obj = iterator.Next()) {
     if (ids_->FindEntry(obj.address()) == id) {
+      if (IsInaccessible(obj)) {
+        DCHECK(IsWasmNull(obj));  // Currently the only inaccessible object.
+        return isolate()->factory()->null_value();
+      }
       return DirectHandle<HeapObject>(obj, isolate());
     }
   }
@@ -365,6 +380,7 @@ void HeapProfiler::QueryObjects(DirectHandle<Context> context,
           heap(), HeapObjectIterator::kFilterUnreachable);
       for (Tagged<HeapObject> heap_obj = heap_iterator.Next();
            !heap_obj.is_null(); heap_obj = heap_iterator.Next()) {
+        if (IsInaccessible(heap_obj)) continue;
         if (IsFeedbackVector(heap_obj)) {
           Cast<FeedbackVector>(heap_obj)->ClearSlots(isolate());
         } else if (IsJSTypedArray(heap_obj) &&
@@ -388,6 +404,7 @@ void HeapProfiler::QueryObjects(DirectHandle<Context> context,
         heap(), HeapObjectIterator::kFilterUnreachable);
     for (Tagged<HeapObject> heap_obj = heap_iterator.Next();
          !heap_obj.is_null(); heap_obj = heap_iterator.Next()) {
+      if (IsInaccessible(heap_obj)) continue;
       if (!IsJSObject(heap_obj) || IsJSExternalObject(heap_obj)) continue;
       v8::Local<v8::Object> v8_obj(
           Utils::ToLocal(direct_handle(Cast<JSObject>(heap_obj), isolate())));

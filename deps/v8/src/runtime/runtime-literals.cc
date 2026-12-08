@@ -20,6 +20,7 @@
 #include "src/objects/literal-objects-inl.h"
 #include "src/objects/lookup.h"
 #include "src/objects/map-updater.h"
+#include "src/objects/object-conversions-inl.h"
 #include "src/objects/objects.h"
 #include "src/objects/property-descriptor-object.h"
 #include "src/objects/property-descriptor.h"
@@ -131,8 +132,13 @@ MaybeHandle<JSObject> JSObjectWalkVisitor<ContextObject>::StructureWalk(
                                      VisitElementOrProperty(copy, value));
           if (copying) copy->FastPropertyAtPut(index, *value);
         } else if (copying && details.representation().IsDouble()) {
-          uint64_t double_value = Cast<HeapNumber>(raw)->value_as_bits();
-          auto value = isolate->factory()->NewHeapNumberFromBits(double_value);
+          Handle<UnionOf<HeapNumber, UninitializedHeapNumber>> value;
+          if (IsUninitializedHeapNumber(raw)) {
+            value = isolate->factory()->NewUninitializedHeapNumber();
+          } else {
+            uint64_t bits = Cast<HeapNumber>(raw)->value_as_bits();
+            value = isolate->factory()->NewHeapNumberFromBits(bits);
+          }
           copy->FastPropertyAtPut(index, *value);
         }
       }
@@ -150,15 +156,22 @@ MaybeHandle<JSObject> JSObjectWalkVisitor<ContextObject>::StructureWalk(
           if (copying) dict->ValueAtPut(i, *value);
         }
       } else {
+        // Iterate in enumeration order so traversal stays in sync with the
+        // nested AllocationSite list built by DeepWalk if a fast boilerplate is
+        // later normalized to a NameDictionary by JSObject::MigrateInstance.
         DirectHandle<NameDictionary> dict(copy->property_dictionary(), isolate);
-        for (InternalIndex i : dict->IterateEntries()) {
-          Tagged<Object> raw = dict->ValueAt(i);
+        DirectHandle<FixedArray> key_indices =
+            NameDictionary::IterationIndices(isolate, dict);
+        uint32_t key_indices_len = key_indices->ulength().value();
+        for (uint32_t i = 0; i < key_indices_len; i++) {
+          InternalIndex key_index(Smi::ToInt(key_indices->get(i)));
+          Tagged<Object> raw = dict->ValueAt(key_index);
           if (!IsJSObject(raw)) continue;
-          DCHECK(IsName(dict->KeyAt(i)));
+          DCHECK(IsName(dict->KeyAt(key_index)));
           Handle<JSObject> value(Cast<JSObject>(raw), isolate);
           ASSIGN_RETURN_ON_EXCEPTION(isolate, value,
                                      VisitElementOrProperty(copy, value));
-          if (copying) dict->ValueAtPut(i, *value);
+          if (copying) dict->ValueAtPut(key_index, *value);
         }
       }
     }
@@ -855,6 +868,14 @@ static bool IsDefaultFunctionPrototype(DirectHandle<JSObject> js_proto,
   // Object function prototype's map.
   Tagged<Map> proto_map = js_proto->map();
 
+  // Check that the prototype is a plain JSObject with no elements.
+  if (proto_map->instance_type() != JS_OBJECT_TYPE) {
+    return false;
+  }
+  if (js_proto->elements() != ReadOnlyRoots(isolate).empty_fixed_array()) {
+    return false;
+  }
+
   // Check that given function.prototype object has a default initial state:
   // it's extensible.
   if (!proto_map->is_extensible()) {
@@ -867,13 +888,24 @@ static bool IsDefaultFunctionPrototype(DirectHandle<JSObject> js_proto,
   }
 
   // it has exactly one "constructor" property installed.
-  if (js_proto->property_dictionary()->NumberOfElements() != 1) {
-    return false;
-  }
-  if (js_proto->property_dictionary()
-          ->FindEntry(isolate, isolate->factory()->constructor_string())
-          .is_not_found()) {
-    return false;
+  if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
+    if (js_proto->property_dictionary_swiss()->NumberOfElements() != 1) {
+      return false;
+    }
+    if (js_proto->property_dictionary_swiss()
+            ->FindEntry(isolate, isolate->factory()->constructor_string())
+            .is_not_found()) {
+      return false;
+    }
+  } else {
+    if (js_proto->property_dictionary()->NumberOfElements() != 1) {
+      return false;
+    }
+    if (js_proto->property_dictionary()
+            ->FindEntry(isolate, isolate->factory()->constructor_string())
+            .is_not_found()) {
+      return false;
+    }
   }
 
   // its prototype is the original and unmodified Object.prototype object.
@@ -906,7 +938,7 @@ RUNTIME_FUNCTION(Runtime_SetPrototypeProperties) {
   }
 
   DirectHandle<JSFunction> acc_fun = Cast<JSFunction>(obj);
-  if (!acc_fun->has_prototype_slot()) {
+  if (!acc_fun->has_prototype_slot() || !acc_fun->has_prototype_property()) {
     RETURN_RESULT_OR_FAILURE(
         isolate, SetPrototypePropertiesSlow(isolate, context, obj,
                                             object_boilerplate_description,
@@ -936,18 +968,21 @@ RUNTIME_FUNCTION(Runtime_SetPrototypeProperties) {
                                             feedback_cell_array, current_slot));
   }
 
-  if (IsSpecialReceiverMap(js_proto->map())) {
-    RETURN_RESULT_OR_FAILURE(
-        isolate, SetPrototypePropertiesSlow(isolate, context, obj,
-                                            object_boilerplate_description,
-                                            feedback_cell_array, current_slot));
-  }
-
-  if (!JSObject::IsExtensible(isolate, js_proto)) {
-    RETURN_RESULT_OR_FAILURE(
-        isolate, SetPrototypePropertiesSlow(isolate, context, obj,
-                                            object_boilerplate_description,
-                                            feedback_cell_array, current_slot));
+  // Use the slow path for exotic receivers, interceptors, or access checks.
+  {
+    Tagged<Map> js_proto_map = js_proto->map();
+    if (IsCustomElementsReceiverMap(js_proto_map) ||
+        IsJSTypedArrayMap(js_proto_map) ||
+        IsAlwaysSharedSpaceJSObjectMap(js_proto_map) ||
+        js_proto_map->is_access_check_needed() ||
+        js_proto_map->has_named_interceptor() ||
+        js_proto_map->has_indexed_interceptor() ||
+        !JSObject::IsExtensible(isolate, js_proto)) {
+      RETURN_RESULT_OR_FAILURE(
+          isolate, SetPrototypePropertiesSlow(
+                       isolate, context, obj, object_boilerplate_description,
+                       feedback_cell_array, current_slot));
+    }
   }
 
   bool is_default_func_prototype =
@@ -976,13 +1011,14 @@ RUNTIME_FUNCTION(Runtime_SetPrototypeProperties) {
         DirectHandle<AccessorInfo> accessor_info =
             isolate->factory()->lazy_closure_accessor();
 
-        JSObject::SetAccessor(js_proto, name, accessor_info,
-                              PropertyAttributes::NONE)
-            .Check();
+        RETURN_FAILURE_ON_EXCEPTION(
+            isolate, JSObject::SetAccessor(js_proto, name, accessor_info,
+                                           PropertyAttributes::NONE));
       } else {
-        Object::TransitionAndWriteDataProperty(
-            &it, value, NONE, Just(kDontThrow), StoreOrigin::kNamed)
-            .Check();
+        MAYBE_RETURN(
+            Object::TransitionAndWriteDataProperty(
+                &it, value, NONE, Just(kDontThrow), StoreOrigin::kNamed),
+            ReadOnlyRoots(isolate).exception());
       }
       result = value;
     }
@@ -1028,7 +1064,8 @@ RUNTIME_FUNCTION(Runtime_SetPrototypeProperties) {
           current_slot++;
         }
         it.UpdateProtector();
-        Object::SetDataProperty(&it, value).Check();
+        MAYBE_RETURN(Object::SetDataProperty(&it, value),
+                     ReadOnlyRoots(isolate).exception());
       } else {
         value = InstantiateIfSharedFunctionInfo(
             context, isolate, js_proto, value, feedback_cell_array,
@@ -1041,13 +1078,15 @@ RUNTIME_FUNCTION(Runtime_SetPrototypeProperties) {
           // doesn't invalidate protectors, so do it here for e.g. `then` or
           // `next` added to a watched prototype.
           it.UpdateProtector();
-          JSObject::SetAccessor(js_proto, Cast<Name>(key), accessor_info,
-                                PropertyAttributes::NONE)
-              .Check();
+          RETURN_FAILURE_ON_EXCEPTION(
+              isolate,
+              JSObject::SetAccessor(js_proto, Cast<Name>(key), accessor_info,
+                                    PropertyAttributes::NONE));
         } else {
-          Object::TransitionAndWriteDataProperty(
-              &it, value, NONE, Just(kDontThrow), StoreOrigin::kNamed)
-              .Check();
+          MAYBE_RETURN(
+              Object::TransitionAndWriteDataProperty(
+                  &it, value, NONE, Just(kDontThrow), StoreOrigin::kNamed),
+              ReadOnlyRoots(isolate).exception());
         }
       }
       result = value;

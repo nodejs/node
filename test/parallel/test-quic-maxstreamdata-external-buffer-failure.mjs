@@ -7,6 +7,7 @@
 import { hasQuic, skip } from '../common/index.mjs';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { dump } from 'node:stream/iter';
 
 if (!hasQuic) {
   skip('QUIC is not enabled');
@@ -33,8 +34,8 @@ const serverMayRead = new Promise((resolve) => { letServerRead = resolve; });
 const endpoint = await listen((session) => {
   session.onstream = async (stream) => {
     await serverMayRead;
-    // eslint-disable-next-line no-unused-vars
-    for await (const _ of stream) { /* reading extends the window */ }
+    // Reading extends the window
+    await dump(stream);
   };
 }, {
   alpn: 'foo',
@@ -53,7 +54,7 @@ const session = await connect(endpoint.address, {
 await session.opened;
 
 // Budget well above the window, so the window is what stops the writer.
-const stream = await session.createBidirectionalStream({ budget: 1024 * 1024 });
+const stream = session.createBidirectionalStream({ budget: 1024 * 1024 });
 
 const writer = stream.writer;
 writer.writeSync(new Uint8Array(BODY));

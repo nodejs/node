@@ -483,6 +483,16 @@ UTEST_AMO_WITH_RES(amominu_w, false, false, uint32_t, 0xFBB1A75C, 0xA75C0A9C,
 UTEST_AMO_WITH_RES(amomaxu_w, false, false, uint32_t, 0xFBB1A75C, 0xA75C0A9C,
                    std::max((uint32_t)0xFBB1A75C, (uint32_t)0xA75C0A9C))
 
+TEST_F(AssemblerRISCV64Test, RISCV_UTEST_amo_w_sign_extends_result) {
+  auto fn = [](MacroAssembler& assm) {
+    __ amoswap_w(false, false, a1, a0, a2);
+    __ srli(a1, a1, 32);
+    __ sw(a1, a0, 0);
+  };
+  auto res = GenAndRunTestForAMO<uint32_t, int64_t>(0xFBB1A75C, 0xA75C0A9C, fn);
+  CHECK_EQ(-1, res);
+}
+
 // -- RV64A Standard Extension (in addition to RV32A) --
 UTEST_LR_SC(lr_d, sc_d, false, false, int64_t, 0xFBB10A9Cbfb76aa6)
 UTEST_AMO_WITH_RES(amoswap_d, false, false, int64_t, 0xFBB10A9Cbfb76aa6,
@@ -3208,6 +3218,111 @@ TEST_F(AssemblerRISCV64Test, RVC_CB_BRANCH) {
   CHECK_EQ(1, t.result);
 }
 
+#ifdef USE_SIMULATOR  // Remove it when v8 can detect zcb.
+TEST_F(AssemblerRISCV64Test, RVC_ZCB) {
+  // Test RV64C extension Zcb instructions.
+
+  Isolate* isolate = i_isolate();
+  HandleScope scope(isolate);
+
+  // Test c.lbu / c.sb.
+  {
+    uint8_t mem[4];
+    auto fn = [](MacroAssembler& assm) {
+      __ c_lbu(a1, a0, 0);
+      __ c_lbu(a2, a0, 3);
+      __ c_sb(a1, a0, 1);
+      __ c_sb(a2, a0, 2);
+    };
+    auto f = AssembleCode<F3>(isolate, fn);
+
+    mem[0] = 0xAB;
+    mem[1] = 0;
+    mem[2] = 0;
+    mem[3] = 0x80;
+    f.Call(mem, 0, 0, 0, 0);
+    CHECK_EQ(0xAB, mem[1]);
+    CHECK_EQ(0x80, mem[2]);
+  }
+
+  // Test c.lhu / c.lh / c.sh.
+  {
+    uint8_t mem[4];
+    auto fn = [](MacroAssembler& assm) {
+      __ c_lhu(a1, a0, 0);  // a1 = zext(mem[0:1])
+      __ addi(a1, a1, 1);
+      __ c_sh(a1, a0, 0);   // mem[0:1] = a1.
+      __ c_lh(a2, a0, 2);   // a2 = sext(mem[2:3])
+      __ srli(a2, a2, 63);  // a2 = 1 if sign-extended.
+      __ c_sb(a2, a0, 1);
+    };
+    auto f = AssembleCode<F3>(isolate, fn);
+
+    mem[0] = 0x34;
+    mem[1] = 0x12;
+    mem[2] = 0x00;
+    mem[3] = 0x80;
+    f.Call(mem, 0, 0, 0, 0);
+    CHECK_EQ(0x35, mem[0]);
+    CHECK_EQ(0x01, mem[1]);
+    CHECK_EQ(0x00, mem[2]);
+    CHECK_EQ(0x80, mem[3]);
+  }
+
+  // Test c.mul
+  {
+    auto fn = [](MacroAssembler& assm) {
+      __ RV_li(a1, 6);
+      __ c_mul(a0, a1);
+    };
+    auto res = GenAndRunTest<int64_t>(7, fn);
+    CHECK_EQ(42, res);
+  }
+
+  // Test c.zext.b
+  {
+    auto fn = [](MacroAssembler& assm) { __ c_zext_b(a0); };
+    auto res = GenAndRunTest<int64_t>(0x1234'5678'9ABC'DEFF, fn);
+    CHECK_EQ(0xFF, res);
+  }
+
+  // Test c.sext.b
+  {
+    auto fn = [](MacroAssembler& assm) { __ c_sext_b(a0); };
+    auto res = GenAndRunTest<int64_t>(0x80, fn);
+    CHECK_EQ(-128, res);
+  }
+
+  // Test c.zext.h
+  {
+    auto fn = [](MacroAssembler& assm) { __ c_zext_h(a0); };
+    auto res = GenAndRunTest<int64_t>(0x1234'5678'9ABC'DEFF, fn);
+    CHECK_EQ(0xDEFF, res);
+  }
+
+  // Test c.sext.h
+  {
+    auto fn = [](MacroAssembler& assm) { __ c_sext_h(a0); };
+    auto res = GenAndRunTest<int64_t>(0x1234'5678'9ABC'8000, fn);
+    CHECK_EQ(static_cast<int64_t>(0xFFFFFFFFFFFF8000), res);
+  }
+
+  // Test c.zext.w
+  {
+    auto fn = [](MacroAssembler& assm) { __ c_zext_w(a0); };
+    auto res = GenAndRunTest<int64_t>(0x1234'5678'9ABC'DEFF, fn);
+    CHECK_EQ(static_cast<int64_t>(0x9ABCDEFF), res);
+  }
+
+  // Test c.not
+  {
+    auto fn = [](MacroAssembler& assm) { __ c_not(a0); };
+    auto res = GenAndRunTest<int64_t>(0x1234, fn);
+    CHECK_EQ(static_cast<int64_t>(0xFFFFFFFFFFFFEDCB), res);
+  }
+}
+#endif
+
 TEST_F(AssemblerRISCV64Test, TARGET_ADDR) {
   Isolate* isolate = i_isolate();
   HandleScope scope(isolate);
@@ -4448,6 +4563,141 @@ UTEST_RVV_VFW_REDSUM_VV_FORM_WITH_RES(vfwredusum_vs)
 UTEST_RVV_VFW_REDSUM_VV_FORM_WITH_RES(vfwredosum_vs)
 
 #undef UTEST_RVV_VFW_REDSUM_VV_FORM_WITH_RES
+
+// Regression tests for the FP16 fused multiply-add (SEW=16). The product-sum
+// must be rounded only once to Float16; computing it in float and converting
+// the result to Float16 double-rounds.
+//
+// Operands are passed as float values (all exactly representable in FP16) and
+// converted with Float16::FromFloat32:
+//   vd  = -1025/1024 = -1.0009765625  (accumulator)
+//   vs1 =  3/2       =  1.5
+//   vs2 = -2^-24     = -0x1p-24f = -5.9604645e-08
+// The exact product-sum lies just below the FP16 rounding midpoint between the
+// 1.5009765625 and 1.501953125 results, so vfnmsub_vv must round it down to
+// 1.5009765625; a float intermediate double-rounds it up to 1.501953125.
+#define UTEST_RVV_F16_FMA_VV(instr_name, vd, vs1, vs2, expected)            \
+  TEST_F(AssemblerRISCV64Test, RISCV_UTEST_F16_##instr_name) {              \
+    if (!CpuFeatures::IsSupported(RVV)) {                                   \
+      return;                                                               \
+    }                                                                       \
+                                                                            \
+    uint16_t result[kMaxElements] = {0};                                    \
+    auto fn = [&result](MacroAssembler& assm) {                             \
+      __ VU.set(t0, zero_reg, VSew::E16, m1);                               \
+      __ vmv_vx(v0, a0);                                                    \
+      __ vmv_vx(v1, a1);                                                    \
+      __ vmv_vx(v2, a2);                                                    \
+      __ instr_name(v0, v1, v2);                                            \
+      __ li(a3, Operand(int64_t(result)));                                  \
+      __ vs(v0, a3, 0, E16);                                                \
+    };                                                                      \
+    GenAndRunTest<uint32_t, uint32_t>(Float16::FromFloat32(vd).get_bits(),  \
+                                      Float16::FromFloat32(vs1).get_bits(), \
+                                      Float16::FromFloat32(vs2).get_bits(), \
+                                      fn);                                  \
+    uint16_t expected_bits = Float16::FromFloat32(expected).get_bits();     \
+    for (unsigned i = 0; i < CpuFeatures::vlen() / 16; i++) {               \
+      CHECK_EQ(expected_bits, result[i]);                                   \
+    }                                                                       \
+  }
+
+//                            vd              vs1    vs2              expected
+UTEST_RVV_F16_FMA_VV(vfmadd_vv, -1.0009765625f, 1.5f, -0x1p-24f, -1.501953125f)
+UTEST_RVV_F16_FMA_VV(vfnmadd_vv, -1.0009765625f, 1.5f, -0x1p-24f, 1.501953125f)
+UTEST_RVV_F16_FMA_VV(vfmsub_vv, -1.0009765625f, 1.5f, -0x1p-24f, -1.5009765625f)
+UTEST_RVV_F16_FMA_VV(vfnmsub_vv, -1.0009765625f, 1.5f, -0x1p-24f, 1.5009765625f)
+UTEST_RVV_F16_FMA_VV(vfmacc_vv, -1.0009765625f, 1.5f, -0x1p-24f, -1.0009765625f)
+UTEST_RVV_F16_FMA_VV(vfnmacc_vv, -1.0009765625f, 1.5f, -0x1p-24f, 1.0009765625f)
+UTEST_RVV_F16_FMA_VV(vfmsac_vv, -1.0009765625f, 1.5f, -0x1p-24f, 1.0009765625f)
+UTEST_RVV_F16_FMA_VV(vfnmsac_vv, -1.0009765625f, 1.5f, -0x1p-24f,
+                     -1.0009765625f)
+
+#undef UTEST_RVV_F16_FMA_VV
+
+// Direct test for the widening floating-point sum reduction with SEW=16
+// (F16 -> F32): the masked-off elements must be skipped.
+TEST_F(AssemblerRISCV64Test, RISCV_UTEST_F16_VFWREDUSUM_VS) {
+  if (!CpuFeatures::IsSupported(RVV)) return;
+
+  const unsigned n = CpuFeatures::vlen() / 16;
+  struct T {
+    uint16_t src[kMaxElements] = {0};
+  } t;
+  float expected = 0.0f;
+  for (unsigned i = 0; i < n; i++) {
+    float v = static_cast<float>(i + 1);
+    t.src[i] = Float16::FromFloat32(v).get_bits();
+    expected += v;
+  }
+
+  auto fn = [](MacroAssembler& assm) {
+    __ fmv_w_x(fa0, zero_reg);
+    __ VU.set(t0, zero_reg, VSew::E32, m1);
+    __ vfmv_vf(v4, fa0);  // vs1 = 0.0 (F32)
+    __ VU.set(t0, zero_reg, VSew::E16, m1);
+    __ vl(v2, a0, 0, E16);  // vs2 = F16 input
+    __ vfwredusum_vs(v0, v2, v4);
+    __ VU.set(t0, zero_reg, VSew::E32, m1);
+    __ vfmv_fs(fa0, v0);
+  };
+  float res = GenAndRunTest<float, int64_t>((int64_t)&t.src[0], fn);
+  CHECK_FLOAT_EQ(expected, res);
+}
+
+// Same reduction with a mask: only the element at index 1 is active, so the
+// masked-off elements must not contribute to the result.
+TEST_F(AssemblerRISCV64Test, RISCV_UTEST_F16_VFWREDUSUM_VS_MASK) {
+  if (!CpuFeatures::IsSupported(RVV)) return;
+
+  const unsigned n = CpuFeatures::vlen() / 16;
+  struct T {
+    uint16_t src[kMaxElements] = {0};
+  } t;
+  for (unsigned i = 0; i < n; i++) {
+    t.src[i] = Float16::FromFloat32(static_cast<float>(i + 1)).get_bits();
+  }
+
+  auto fn = [](MacroAssembler& assm) {
+    __ fmv_w_x(fa0, zero_reg);
+    __ VU.set(t0, zero_reg, VSew::E16, m1);
+    __ vid_v(v1, NoMask);
+    __ li(a1, Operand(1));
+    __ vmseq_vx(v0, v1, a1);  // mask = (element index == 1)
+    __ vl(v2, a0, 0, E16);
+    __ VU.set(t0, zero_reg, VSew::E32, m1);
+    __ vfmv_vf(v4, fa0);  // vs1 = 0.0 (F32)
+    __ VU.set(t0, zero_reg, VSew::E16, m1);
+    __ vfwredusum_vs(v8, v2, v4, Mask);
+    __ VU.set(t0, zero_reg, VSew::E32, m1);
+    __ vfmv_fs(fa0, v8);
+  };
+  float res = GenAndRunTest<float, int64_t>((int64_t)&t.src[0], fn);
+  CHECK_FLOAT_EQ(2.0f, res);
+}
+
+// When vl == 0 the destination must not be modified by the reduction.
+TEST_F(AssemblerRISCV64Test, RISCV_UTEST_F16_VFWREDUSUM_VS_VL0) {
+  if (!CpuFeatures::IsSupported(RVV)) return;
+
+  float result[kMaxElements] = {0};
+
+  auto fn = [&result](MacroAssembler& assm) {
+    __ li(t1, Operand(0x42280000));  // 42.0f
+    __ fmv_w_x(fa0, t1);
+    __ VU.set(t0, zero_reg, VSew::E32, m1);  // vl = VLMAX
+    __ vfmv_vf(v8, fa0);                     // vd[0] = 42.0 sentinel
+    __ li(t1, Operand(0));
+    __ VU.set(t0, t1, VSew::E16, m1);  // vl = 0
+    __ vfwredusum_vs(v8, v2, v4);
+    __ VU.set(t0, zero_reg, VSew::E32, m1);  // vl = VLMAX
+    __ li(a3, Operand(int64_t(result)));
+    __ vs(v8, a3, 0, E32);
+  };
+  GenAndRunTest(fn);
+  CHECK_FLOAT_EQ(42.0f, result[0]);
+}
+
 // calculate the value of r used in rounding
 static inline uint8_t get_round(int vxrm, uint64_t v, uint8_t shift) {
   // uint8_t d = extract64(v, shift, 1);

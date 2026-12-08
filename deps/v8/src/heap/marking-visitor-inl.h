@@ -30,9 +30,10 @@
 #include "src/objects/slots.h"
 #include "src/objects/smi.h"
 #include "src/objects/string.h"
+#include "src/sandbox/check.h"
 #include "src/sandbox/external-pointer-inl.h"
-#include "src/sandbox/indirect-pointer-tag.h"
 #include "src/sandbox/js-dispatch-table-inl.h"
+#include "src/sandbox/trusted-pointer-tag.h"
 
 // Has to be the last include (doesn't have include guards):
 #include "src/objects/object-macros.h"
@@ -264,7 +265,7 @@ void MarkingVisitorBase<ConcreteVisitor>::VisitExternalPointer(
                   : heap_->old_external_pointer_space();
     }
   }
-  table->Mark(space, handle, slot.address());
+  table->Mark(space, handle, slot.address(), slot.tag_range());
   if (slot.tag_range() != kArrayBufferExtensionTag) {
     return;
   }
@@ -278,7 +279,12 @@ void MarkingVisitorBase<ConcreteVisitor>::VisitExternalPointer(
   if (maybe_extension) {
     ArrayBufferExtension* extension =
         reinterpret_cast<ArrayBufferExtension*>(maybe_extension);
-    extension->InitializationBarrier();
+#ifdef V8_COMPRESS_POINTERS
+    SBXCHECK_EQ(space == heap_->young_external_pointer_space()
+                    ? ArrayBufferExtension::Age::kYoung
+                    : ArrayBufferExtension::Age::kOld,
+                extension->age());
+#endif  // V8_COMPRESS_POINTERS
     extension->Mark();
   }
 }
@@ -307,11 +313,10 @@ void MarkingVisitorBase<ConcreteVisitor>::VisitCppHeapPointer(
 }
 
 template <typename ConcreteVisitor>
-void MarkingVisitorBase<ConcreteVisitor>::VisitIndirectPointer(
-    Tagged<HeapObject> host, IndirectPointerSlot slot,
-    IndirectPointerMode mode) {
+void MarkingVisitorBase<ConcreteVisitor>::VisitTrustedPointer(
+    Tagged<HeapObject> host, TrustedPointerSlot slot, TrustedPointerMode mode) {
 #ifdef V8_ENABLE_SANDBOX
-  if (mode == IndirectPointerMode::kStrong) {
+  if (mode == TrustedPointerMode::kStrong) {
     // Load the referenced object (if the slot is initialized) and mark it as
     // alive if necessary. Indirect pointers never have to be added to a
     // remembered set because the referenced object will update the pointer
@@ -336,7 +341,7 @@ void MarkingVisitorBase<ConcreteVisitor>::VisitIndirectPointer(
 
 template <typename ConcreteVisitor>
 void MarkingVisitorBase<ConcreteVisitor>::VisitTrustedPointerTableEntry(
-    Tagged<HeapObject> host, IndirectPointerSlot slot) {
+    Tagged<HeapObject> host, TrustedPointerSlot slot) {
   concrete_visitor()->MarkPointerTableEntry(host, slot);
 }
 
@@ -474,12 +479,12 @@ size_t MarkingVisitorBase<ConcreteVisitor>::VisitSharedFunctionInfo(
     // If the SharedFunctionInfo doesn't have old bytecode visit the function
     // data strongly.
 #ifdef V8_ENABLE_SANDBOX
-    VisitIndirectPointer(
+    VisitTrustedPointer(
         shared_info,
-        shared_info->RawIndirectPointerField(
+        shared_info->RawTrustedPointerField(
             offsetof(SharedFunctionInfo, trusted_function_data_),
-            SharedFunctionInfo::kTrustedDataIndirectPointerRange),
-        IndirectPointerMode::kStrong);
+            SharedFunctionInfo::kTrustedDataTrustedPointerRange),
+        TrustedPointerMode::kStrong);
 #else
     VisitPointer(shared_info, shared_info->RawField(offsetof(
                                   SharedFunctionInfo, trusted_function_data_)));
@@ -550,47 +555,30 @@ bool MarkingVisitorBase<ConcreteVisitor>::ShouldFlushCode(
 template <typename ConcreteVisitor>
 bool MarkingVisitorBase<ConcreteVisitor>::IsOld(
     Tagged<SharedFunctionInfo> sfi) const {
-  if (v8_flags.flush_code_based_on_time) {
-    return sfi->age() >= v8_flags.bytecode_old_time;
-  } else if (v8_flags.flush_code_based_on_tab_visibility) {
-    return isolate_in_background_ ||
-           V8_UNLIKELY(sfi->age() == SharedFunctionInfo::kMaxAge);
-  } else {
-    return sfi->age() >= v8_flags.bytecode_old_age;
-  }
+  return sfi->age() >= v8_flags.bytecode_old_time;
 }
 
 template <typename ConcreteVisitor>
 void MarkingVisitorBase<ConcreteVisitor>::MakeOlder(
     Tagged<SharedFunctionInfo> sfi) const {
-  if (v8_flags.flush_code_based_on_time) {
-    if (code_flushing_increase_ == 0) {
-      return;
-    }
-
-    uint16_t current_age;
-    uint16_t updated_age;
-    do {
-      current_age = sfi->age();
-      // When the age is 0, it was reset by the function prologue in
-      // Ignition/Sparkplug. But that might have been some time after the last
-      // full GC. So in this case we don't increment the value like we normally
-      // would but just set the age to 1. All non-0 values can be incremented as
-      // expected (we add the number of seconds since the last GC) as they were
-      // definitely last executed before the last full GC.
-      updated_age = current_age == 0
-                        ? 1
-                        : SaturateAdd(current_age, code_flushing_increase_);
-    } while (sfi->CompareExchangeAge(current_age, updated_age) != current_age);
-  } else if (v8_flags.flush_code_based_on_tab_visibility) {
-    // No need to increment age.
-  } else {
-    uint16_t age = sfi->age();
-    if (age < v8_flags.bytecode_old_age) {
-      sfi->CompareExchangeAge(age, age + 1);
-    }
-    DCHECK_LE(sfi->age(), v8_flags.bytecode_old_age);
+  if (code_flushing_increase_ == 0) {
+    return;
   }
+
+  uint16_t current_age;
+  uint16_t updated_age;
+  do {
+    current_age = sfi->age();
+    // When the age is 0, it was reset by the function prologue in
+    // Ignition/Sparkplug. But that might have been some time after the last
+    // full GC. So in this case we don't increment the value like we normally
+    // would but just set the age to 1. All non-0 values can be incremented as
+    // expected (we add the number of seconds since the last GC) as they were
+    // definitely last executed before the last full GC.
+    updated_age = current_age == 0
+                      ? 1
+                      : SaturateAdd(current_age, code_flushing_increase_);
+  } while (sfi->CompareExchangeAge(current_age, updated_age) != current_age);
 }
 
 template <typename ConcreteVisitor>
@@ -857,15 +845,15 @@ size_t MarkingVisitorBase<ConcreteVisitor>::VisitTransitionArray(
 
 template <typename ConcreteVisitor>
 void FullMarkingVisitorBase<ConcreteVisitor>::MarkPointerTableEntry(
-    Tagged<HeapObject> host, IndirectPointerSlot slot) {
+    Tagged<HeapObject> host, TrustedPointerSlot slot) {
 #ifdef V8_ENABLE_SANDBOX
-  IndirectPointerTagRange tag_range = slot.tag_range();
+  TrustedPointerTagRange tag_range = slot.tag_range();
 
-  IndirectPointerHandle handle = slot.Relaxed_LoadHandle();
+  TrustedPointerHandle handle = slot.Relaxed_LoadHandle();
 
   // We must not see an uninitialized 'self' indirect pointer as we might
   // otherwise fail to mark the table entry as alive.
-  DCHECK_NE(handle, kNullIndirectPointerHandle);
+  DCHECK_NE(handle, kNullTrustedPointerHandle);
 
   const bool use_shared_table = IsSharedTrustedPointerType(tag_range);
   DCHECK_EQ(use_shared_table, HeapLayout::InWritableSharedSpace(host));

@@ -351,7 +351,7 @@ L(UW13):
 	FFI_CLOSURE_SAVE_REGS
 	FFI_CLOSURE_COPY_TRAMP_DATA
 
-	/* Entry point from preceeding Go closures.  */
+	/* Entry point from preceding Go closures.  */
 L(do_closure_i386):
 
 	FFI_CLOSURE_PREP_CALL
@@ -486,7 +486,7 @@ L(do_closure_REGISTER):
 
 	FFI_CLOSURE_COPY_TRAMP_DATA
 
-	/* Entry point from preceeding Go closure.  */
+	/* Entry point from preceding Go closure.  */
 L(do_closure_STDCALL):
 
 	FFI_CLOSURE_PREP_CALL
@@ -804,6 +804,23 @@ L(UW46):
 	movl	%ebx, (%esp)
 	call	*FFI_TRAMPOLINE_SIZE+4(%eax)		/* call cl->fun */
 
+	/* The callee pops its stack arguments, and we also pop the %ecx
+	   slot pushed above.  ffi_prep_raw_closure_loc accepts only cifs
+	   whose first argument, if any, is the one passed in %ecx and whose
+	   argument area has no padding, so that is cif->bytes bytes, or 4
+	   when there are no arguments.  Move the return address to the top
+	   of the popped area, as ffi_closure_STDCALL does, and remember
+	   where it is for L(e5).  */
+	movl	16(%ebx), %ecx				/* load cif->bytes */
+	cmpl	$4, %ecx
+	jae	L(raw_T_pop)
+	movl	$4, %ecx
+L(raw_T_pop):
+	leal	raw_closure_T_FS(%esp, %ecx), %ecx	/* compute popped esp */
+	movl	raw_closure_T_FS(%esp), %edx		/* move return address */
+	movl	%edx, (%ecx)
+	movl	%ecx, raw_closure_T_FS-8(%esp)
+
 	movl	20(%ebx), %eax				/* load cif->flags */
 	andl	$X86_RET_TYPE_MASK, %eax
 #ifdef __PIC__
@@ -850,11 +867,11 @@ E(L(load_table5), X86_RET_INT32)
 	/* fallthru */
 E(L(load_table5), X86_RET_VOID)
 L(e5):
-	addl	$raw_closure_T_FS, %esp
+	/* Pop the frame, the %ecx slot and the stack arguments.  */
+	movl	raw_closure_T_FS-8(%esp), %esp
 L(UW48):
 	/* cfi_adjust_cfa_offset(-raw_closure_T_FS) */
-	/* Remove the extra %ecx argument we pushed.  */
-	ret	$4
+	ret
 L(UW49):
 	/* cfi_adjust_cfa_offset(raw_closure_T_FS) */
 E(L(load_table5), X86_RET_STRUCTPOP)
@@ -882,6 +899,32 @@ E(L(load_table5), X86_RET_UNUSED15)
 L(UW52):
 	/* cfi_endproc */
 ENDF(C(ffi_closure_raw_THISCALL))
+
+#if defined(FFI_EXEC_STATIC_TRAMP)
+/* Static-trampoline entry points for the raw closures.  The static
+   trampoline leaves the closure pointer at 4(%esp); load it into %eax
+   (where ffi_closure_raw_* expect it), restore the stack, and jump to the
+   normal body.  Mirrors ffi_closure_i386_alt.  */
+	.balign	16
+	.globl	C(ffi_closure_raw_SYSV_alt)
+	FFI_HIDDEN(C(ffi_closure_raw_SYSV_alt))
+C(ffi_closure_raw_SYSV_alt):
+	_CET_ENDBR
+	movl	4(%esp), %eax			/* Load closure in eax */
+	add	$8, %esp			/* Restore the stack */
+	jmp	C(ffi_closure_raw_SYSV)
+ENDF(C(ffi_closure_raw_SYSV_alt))
+
+	.balign	16
+	.globl	C(ffi_closure_raw_THISCALL_alt)
+	FFI_HIDDEN(C(ffi_closure_raw_THISCALL_alt))
+C(ffi_closure_raw_THISCALL_alt):
+	_CET_ENDBR
+	movl	4(%esp), %eax			/* Load closure in eax */
+	add	$8, %esp			/* Restore the stack */
+	jmp	C(ffi_closure_raw_THISCALL)
+ENDF(C(ffi_closure_raw_THISCALL_alt))
+#endif /* FFI_EXEC_STATIC_TRAMP */
 
 #endif /* !FFI_NO_RAW_API */
 

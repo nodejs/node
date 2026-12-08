@@ -24,6 +24,7 @@
 #include "include/v8-container.h"
 #include "include/v8-template.h"
 #include "src/api/api.h"
+#include "src/base/unique-array.h"
 
 namespace v8 {
 
@@ -163,12 +164,8 @@ class ExecArgs {
  public:
   ExecArgs() { exec_args_[0] = nullptr; }
   bool Init(Isolate* isolate, Local<Value> arg0, Local<Array> command_args) {
-    String::Utf8Value prog(isolate, arg0);
-    if (*prog == nullptr) {
-      ThrowError(isolate,
-                 "os.system(): String conversion of program name failed");
-      return false;
-    }
+    SafeUtf8Value prog(isolate, arg0);
+    if (!prog) return false;
     {
       size_t len = prog.length() + 3;
       char* c_arg = new char[len];
@@ -177,15 +174,16 @@ class ExecArgs {
     }
     int i = 1;
     for (unsigned j = 0; j < command_args->Length(); i++, j++) {
-      Local<Value> arg(
-          command_args
-              ->Get(isolate->GetCurrentContext(), Integer::New(isolate, j))
-              .ToLocalChecked());
-      String::Utf8Value utf8_arg(isolate, arg);
-      if (*utf8_arg == nullptr) {
+      Local<Value> arg;
+      if (!command_args
+               ->Get(isolate->GetCurrentContext(), Integer::New(isolate, j))
+               .ToLocal(&arg)) {
+        exec_args_[i] = nullptr;
+        return false;
+      }
+      SafeUtf8Value utf8_arg(isolate, arg);
+      if (!utf8_arg) {
         exec_args_[i] = nullptr;  // Consistent state for destructor.
-        ThrowError(isolate,
-                   "os.system(): String conversion of argument failed.");
         return false;
       }
       size_t len = utf8_arg.length() + 1;
@@ -568,11 +566,8 @@ void Shell::MakeDirectory(const v8::FunctionCallbackInfo<v8::Value>& info) {
     ThrowError(isolate, "mkdirp() takes one or two arguments");
     return;
   }
-  String::Utf8Value directory(isolate, info[0]);
-  if (*directory == nullptr) {
-    ThrowError(isolate, "os.mkdirp(): String conversion of argument failed.");
-    return;
-  }
+  SafeUtf8Value directory(isolate, info[0]);
+  if (!directory) return;
   mkdirp(isolate, *directory, mask);
 }
 
@@ -583,11 +578,8 @@ void Shell::RemoveDirectory(const v8::FunctionCallbackInfo<v8::Value>& info) {
     ThrowError(isolate, "rmdir() takes one arguments");
     return;
   }
-  String::Utf8Value directory(isolate, info[0]);
-  if (*directory == nullptr) {
-    ThrowError(isolate, "os.rmdir(): String conversion of argument failed.");
-    return;
-  }
+  SafeUtf8Value directory(isolate, info[0]);
+  if (!directory) return;
   rmdir(*directory);
 }
 
@@ -598,18 +590,10 @@ void Shell::SetEnvironment(const v8::FunctionCallbackInfo<v8::Value>& info) {
     ThrowError(isolate, "setenv() takes two arguments");
     return;
   }
-  String::Utf8Value var(isolate, info[0]);
-  String::Utf8Value value(isolate, info[1]);
-  if (*var == nullptr) {
-    ThrowError(isolate,
-               "os.setenv(): String conversion of variable name failed.");
-    return;
-  }
-  if (*value == nullptr) {
-    ThrowError(isolate,
-               "os.setenv(): String conversion of variable contents failed.");
-    return;
-  }
+  SafeUtf8Value var(isolate, info[0]);
+  if (!var) return;
+  SafeUtf8Value value(isolate, info[1]);
+  if (!value) return;
   setenv(*var, *value, 1);
 }
 
@@ -620,22 +604,19 @@ void Shell::UnsetEnvironment(const v8::FunctionCallbackInfo<v8::Value>& info) {
     ThrowError(isolate, "unsetenv() takes one argument");
     return;
   }
-  String::Utf8Value var(isolate, info[0]);
-  if (*var == nullptr) {
-    ThrowError(isolate,
-               "os.setenv(): String conversion of variable name failed.");
-    return;
-  }
+  SafeUtf8Value var(isolate, info[0]);
+  if (!var) return;
   unsetenv(*var);
 }
 
-base::OwnedVector<char> Shell::ReadCharsFromTcpPort(const char* name) {
+std::optional<base::UniqueArray<char>> Shell::ReadCharsFromTcpPort(
+    const char* name) {
   DCHECK_GE(Shell::options.read_from_tcp_port, 0);
 
   int sockfd = socket(PF_INET, SOCK_STREAM, 0);
   if (sockfd < 0) {
     fprintf(stderr, "Failed to create IPv4 socket\n");
-    return {};
+    return std::nullopt;
   }
 
   // Create an address for localhost:PORT where PORT is specified by the shell
@@ -651,7 +632,7 @@ base::OwnedVector<char> Shell::ReadCharsFromTcpPort(const char* name) {
     fprintf(stderr, "Failed to connect to localhost:%d\n",
             Shell::options.read_from_tcp_port.get());
     close(sockfd);
-    return {};
+    return std::nullopt;
   }
 
   // The file server follows the simple protocol for requesting and receiving
@@ -679,7 +660,7 @@ base::OwnedVector<char> Shell::ReadCharsFromTcpPort(const char* name) {
       fprintf(stderr, "Failed to send %s to localhost:%d\n", name,
               Shell::options.read_from_tcp_port.get());
       close(sockfd);
-      return {};
+      return std::nullopt;
     }
     sent_len += sent_now;
   }
@@ -696,7 +677,7 @@ base::OwnedVector<char> Shell::ReadCharsFromTcpPort(const char* name) {
     fprintf(stderr, "Failed to receive %s's length from localhost:%d\n", name,
             Shell::options.read_from_tcp_port.get());
     close(sockfd);
-    return {};
+    return std::nullopt;
   }
   // Reinterpretet the received file length as a signed big-endian integer.
   int32_t file_length = base::bit_cast<int32_t>(htonl(big_endian_file_length));
@@ -705,29 +686,28 @@ base::OwnedVector<char> Shell::ReadCharsFromTcpPort(const char* name) {
     fprintf(stderr, "Received length %d for %s from localhost:%d\n",
             file_length, name, Shell::options.read_from_tcp_port.get());
     close(sockfd);
-    return {};
+    return std::nullopt;
   }
 
   // Allocate the output array.
-  char* chars = new char[file_length];
+  auto chars = base::UniqueArray<char>::NewForOverwrite(file_length);
 
   // Now keep receiving and copying until the whole file is received.
   ssize_t total_received = 0;
   while (total_received < file_length) {
-    received =
-        recv(sockfd, chars + total_received, file_length - total_received, 0);
+    received = recv(sockfd, chars.data() + total_received,
+                    file_length - total_received, 0);
     if (received < 0) {
       fprintf(stderr, "Failed to receive %s from localhost:%d\n", name,
               Shell::options.read_from_tcp_port.get());
       close(sockfd);
-      delete[] chars;
-      return {};
+      return std::nullopt;
     }
     total_received += received;
   }
 
   close(sockfd);
-  return base::OwnedVector<char>(std::unique_ptr<char[]>(chars), file_length);
+  return chars;
 }
 
 void Shell::AddOSMethods(Isolate* isolate, Local<ObjectTemplate> os_templ) {
@@ -753,12 +733,8 @@ void Shell::FileExists(const v8::FunctionCallbackInfo<v8::Value>& info) {
     ThrowError(isolate, "exists() takes one argument");
     return;
   }
-  String::Utf8Value file_name(isolate, info[0]);
-  if (*file_name == nullptr) {
-    ThrowError(isolate,
-               "d8.file.exists(): String conversion of argument failed.");
-    return;
-  }
+  SafeUtf8Value file_name(isolate, info[0]);
+  if (!file_name) return;
 
   struct stat stat_buf;
   bool exists = (stat(*file_name, &stat_buf) == 0);

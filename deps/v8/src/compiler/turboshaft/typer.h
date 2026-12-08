@@ -12,6 +12,7 @@
 #include "src/compiler/turboshaft/operations.h"
 #include "src/compiler/turboshaft/representations.h"
 #include "src/compiler/turboshaft/types.h"
+#include "src/numbers/ieee754.h"
 
 namespace v8::internal::compiler::turboshaft {
 
@@ -423,9 +424,6 @@ struct FloatOperationTyper {
 
   static type_t Set(std::vector<float_t> elements, uint32_t special_values,
                     Zone* zone) {
-    base::sort(elements);
-    elements.erase(std::unique(elements.begin(), elements.end()),
-                   elements.end());
     if (base::erase_if(elements, [](float_t v) { return std::isnan(v); }) > 0) {
       special_values |= type_t::kNaN;
     }
@@ -433,9 +431,15 @@ struct FloatOperationTyper {
         0) {
       special_values |= type_t::kMinusZero;
     }
+    base::sort(elements);
+    elements.erase(std::unique(elements.begin(), elements.end()),
+                   elements.end());
     if (elements.empty()) {
       DCHECK_NE(0, special_values);
       return type_t::OnlySpecialValues(special_values);
+    }
+    if (elements.size() > type_t::kMaxSetSize) {
+      return Range(elements.front(), elements.back(), special_values, zone);
     }
     return type_t::Set(elements, special_values, zone);
   }
@@ -935,7 +939,10 @@ struct FloatOperationTyper {
                               l.special_values();
 
     // If both sides are decently small sets, we produce the product set.
-    auto combine = [](float_t a, float_t b) { return std::pow(a, b); };
+    // Use the same pow implementation as the runtime and constant folding.
+    auto combine = [](float_t a, float_t b) {
+      return static_cast<float_t>(math::pow(a, b));
+    };
     if (l.is_set() && r.is_set()) {
       auto result = ProductSet(l, r, special_values, zone, combine);
       if (!result.IsInvalid()) return result;

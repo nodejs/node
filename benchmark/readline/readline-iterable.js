@@ -74,7 +74,6 @@ async function main({ n, type }) {
 
   const readlineIterable = type === 'old' ? oldWay.call(iterable) : iterable;
 
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of readlineIterable) {
     lineCount++;
   }

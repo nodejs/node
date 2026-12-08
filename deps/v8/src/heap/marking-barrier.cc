@@ -41,7 +41,7 @@ MarkingBarrier::MarkingBarrier(LocalHeap* local_heap)
 
 MarkingBarrier::~MarkingBarrier() { DCHECK(typed_slots_map_.empty()); }
 
-void MarkingBarrier::Write(Tagged<HeapObject> host, IndirectPointerSlot slot) {
+void MarkingBarrier::Write(Tagged<HeapObject> host, TrustedPointerSlot slot) {
 #ifdef V8_ENABLE_SANDBOX
   DCHECK(IsCurrentMarkingBarrier(host));
   DCHECK(is_activated_ || shared_heap_worklists_.has_value());
@@ -50,7 +50,10 @@ void MarkingBarrier::Write(Tagged<HeapObject> host, IndirectPointerSlot slot) {
   // An indirect pointer slot can only contain a Smi if it is uninitialized (in
   // which case the vaue will be Smi::zero()). However, at this point the slot
   // must have been initialized because it was just written to.
-  Tagged<HeapObject> value = Cast<HeapObject>(slot.load(isolate()));
+  // During deserialization, the referenced object may not yet have been
+  // published. We can still mark it here.
+  Tagged<HeapObject> value =
+      Cast<HeapObject>(slot.Relaxed_Load_AllowUnpublished(isolate()));
 
   // If the host is in shared space, the target must be in the shared trusted
   // space. No other edges indirect pointers are currently possible in shared
@@ -172,7 +175,7 @@ void SetGenerationPageFlags(Space* space, MarkingMode marking_mode) {
                        std::is_same_v<Space, TrustedLargeObjectSpace> ||
                        std::is_same_v<Space, CodeLargeObjectSpace>) {
     for (auto* p : *space) {
-      DCHECK(p->Chunk()->IsLargePage());
+      DCHECK(p->is_large());
       p->SetOldGenerationPageFlags(marking_mode);
     }
   } else if constexpr (std::is_same_v<Space, NewSpace>) {
@@ -182,7 +185,7 @@ void SetGenerationPageFlags(Space* space, MarkingMode marking_mode) {
   } else {
     static_assert(std::is_same_v<Space, NewLargeObjectSpace>);
     for (auto* p : *space) {
-      DCHECK(p->Chunk()->IsLargePage());
+      DCHECK(p->is_large());
       p->SetYoungGenerationPageFlags(marking_mode);
     }
   }

@@ -145,7 +145,10 @@ enum class BreakReason : uint8_t {
 };
 typedef base::EnumSet<BreakReason> BreakReasons;
 
-void PrepareStep(Isolate* isolate, StepAction action);
+// If {enter_functions} is set, a StepOver also enters every function for
+// which DebugDelegate::ShouldEnterFunction returns true.
+V8_EXPORT_PRIVATE void PrepareStep(Isolate* isolate, StepAction action,
+                                   bool enter_functions = false);
 bool PrepareRestartFrame(Isolate* isolate, int callFrameOrdinal);
 void ClearStepping(Isolate* isolate);
 V8_EXPORT_PRIVATE void BreakRightNow(
@@ -161,26 +164,6 @@ V8_EXPORT_PRIVATE void SetTerminateOnResume(Isolate* isolate);
 bool CanBreakProgram(Isolate* isolate);
 
 class Script;
-
-struct LiveEditResult {
-  enum Status {
-    OK,
-    COMPILE_ERROR,
-    BLOCKED_BY_RUNNING_GENERATOR,
-    BLOCKED_BY_ACTIVE_FUNCTION,
-    BLOCKED_BY_TOP_LEVEL_ES_MODULE_CHANGE,
-    FEATURE_DISABLED,
-  };
-  Status status = OK;
-  bool stack_changed = false;
-  // Available only for OK.
-  v8::Local<v8::debug::Script> script;
-  bool restart_top_frame_required = false;
-  // Fields below are available only for COMPILE_ERROR.
-  v8::Local<v8::String> message;
-  int line_number = -1;
-  int column_number = -1;
-};
 
 /**
  * An internal representation of the source for a given
@@ -235,9 +218,6 @@ class V8_EXPORT_PRIVATE Script {
       const debug::Location& location,
       GetSourceOffsetMode mode = GetSourceOffsetMode::kStrict) const;
   v8::debug::Location GetSourceLocation(int offset) const;
-  bool SetScriptSource(v8::Local<v8::String> newSource, bool preview,
-                       bool allow_top_frame_live_editing,
-                       LiveEditResult* result) const;
   bool SetBreakpoint(v8::Local<v8::String> condition, debug::Location* location,
                      BreakpointId* id) const;
 #if V8_ENABLE_WEBASSEMBLY
@@ -306,7 +286,7 @@ enum ExceptionType { kException, kPromiseRejection };
 class DebugDelegate {
  public:
   virtual ~DebugDelegate() = default;
-  virtual void ScriptCompiled(v8::Local<Script> script, bool is_live_edited,
+  virtual void ScriptCompiled(v8::Local<Script> script,
                               bool has_compile_error) {}
   // |inspector_break_points_hit| contains id of breakpoints installed with
   // debug::Script::SetBreakpoint API.
@@ -335,6 +315,13 @@ class DebugDelegate {
   }
   virtual bool ShouldBeSkipped(v8::Local<v8::debug::Script> script, int line,
                                int column) {
+    return false;
+  }
+  // Only called during a StepOver prepared with {enter_functions}. Returns
+  // whether the step should enter the function spanning [start, end).
+  virtual bool ShouldEnterFunction(v8::Local<debug::Script> script,
+                                   const debug::Location& start,
+                                   const debug::Location& end) {
     return false;
   }
 
@@ -506,6 +493,15 @@ class V8_EXPORT_PRIVATE ScopeIterator {
     ScopeTypeWasmExpressionStack
   };
 
+  enum class VariableInfo {
+    // The scope does not declare any variables.
+    kEmpty,
+    // The scope declares variables, but none of their values are available.
+    kAllUnavailable,
+    // The scope declares at least one variable with an available value.
+    kAvailable,
+  };
+
   virtual bool Done() = 0;
   virtual void Advance() = 0;
   virtual ScopeType GetType() = 0;
@@ -515,6 +511,9 @@ class V8_EXPORT_PRIVATE ScopeIterator {
   virtual bool HasLocationInfo() = 0;
   virtual debug::Location GetStartLocation() = 0;
   virtual debug::Location GetEndLocation() = 0;
+  // Whether the scope declares any variables and whether their values are
+  // available.
+  virtual VariableInfo GetVariableInfo() = 0;
 
   virtual bool SetVariableValue(v8::Local<v8::String> name,
                                 v8::Local<v8::Value> value) = 0;
@@ -544,8 +543,11 @@ class V8_EXPORT_PRIVATE StackTraceIterator {
   virtual bool CanBeRestarted() const = 0;
 
   virtual v8::MaybeLocal<v8::Value> Evaluate(v8::Local<v8::String> source,
-                                             bool throw_on_side_effect) = 0;
+                                             bool throw_on_side_effect,
+                                             int scope_index = 0) = 0;
 };
+
+V8_EXPORT_PRIVATE bool IsAPIFunctionWithSideEffects(v8::Local<v8::Value> value);
 
 void GlobalLexicalScopeNames(v8::Local<v8::Context> context,
                              std::vector<v8::Global<v8::String>>* names);
@@ -613,6 +615,17 @@ class V8_NODISCARD DisableBreakScope {
 
  private:
   std::unique_ptr<i::DisableBreak> scope_;
+};
+
+class V8_NODISCARD SideEffectCheckScope {
+ public:
+  explicit SideEffectCheckScope(v8::Isolate* isolate);
+  ~SideEffectCheckScope();
+  static bool IsActive(v8::Isolate* isolate);
+
+ private:
+  i::Isolate* isolate_;
+  std::unique_ptr<i::DisableBreak> disable_break_scope_;
 };
 
 class EphemeronTable : public v8::Object {

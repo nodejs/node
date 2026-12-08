@@ -13,8 +13,8 @@
 
 #include "absl/functional/overload.h"
 #include "include/v8config.h"
-#include "src/base/logging.h"
 #include "simdutf.h"
+#include "src/base/logging.h"
 #include "src/common/assert-scope.h"
 #include "src/common/globals.h"
 #include "src/execution/isolate-utils-inl.h"
@@ -715,6 +715,11 @@ bool String::IsEqualTo(base::Vector<const Char> str) const {
                                 SharedStringAccessGuardIfNeeded::NotNeeded());
 }
 
+template <String::EqualityType kEqType>
+bool String::IsEqualTo(std::string_view str) const {
+  return IsEqualTo<kEqType>(base::Vector<const char>(str.data(), str.size()));
+}
+
 template <String::EqualityType kEqType, typename Char>
 bool String::IsEqualTo(base::Vector<const Char> str,
                        LocalIsolate* isolate) const {
@@ -814,9 +819,7 @@ bool String::IsConsStringEqualToImpl(
   return true;
 }
 
-bool String::IsOneByteEqualTo(base::Vector<const char> str) {
-  return IsEqualTo(str);
-}
+bool String::IsOneByteEqualTo(std::string_view str) { return IsEqualTo(str); }
 
 template <typename Char>
 const Char* String::GetDirectStringChars(
@@ -832,8 +835,16 @@ template <typename Char>
 const Char* String::GetDirectStringChars(
     const DisallowGarbageCollection& no_gc V8_LIFETIME_BOUND,
     const SharedStringAccessGuardIfNeeded& access_guard) const {
-  DCHECK(StringShape(this).IsDirect());
-  return StringShape(this).IsExternal()
+  return GetDirectStringChars<Char>(StringShape(this), no_gc, access_guard);
+}
+
+template <typename Char>
+const Char* String::GetDirectStringChars(
+    StringShape shape, const DisallowGarbageCollection& no_gc V8_LIFETIME_BOUND,
+    const SharedStringAccessGuardIfNeeded& access_guard) const {
+  DCHECK(shape.IsValidFor(this));
+  DCHECK(shape.IsDirect());
+  return shape.IsExternal()
              ? Cast<typename CharTraits<Char>::ExternalString>(this)->GetChars()
              : Cast<typename CharTraits<Char>::String>(this)->GetChars(
                    no_gc, access_guard);
@@ -1484,8 +1495,12 @@ Address ExternalString::resource_as_address() const {
   return resource_as_address(isolate);
 }
 
-void ExternalString::set_address_as_resource(Isolate* isolate, Address value) {
-  resource_.store(isolate, value);
+void ExternalString::InitResourceDataAfterDeserialization(Isolate* isolate) {
+  if (!is_uncached()) {
+    DCHECK_EQ(resource_data_.load_encoded(), kNullExternalPointer);
+    resource_data_.Init(address(), isolate, kNullAddress);
+  }
+  Address value = resource_as_address(isolate);
   if (Is<ExternalOneByteString>(this)) {
     Cast<ExternalOneByteString>(this)->update_data_cache(
         isolate, reinterpret_cast<ExternalOneByteString::Resource*>(value));
@@ -1495,20 +1510,10 @@ void ExternalString::set_address_as_resource(Isolate* isolate, Address value) {
   }
 }
 
-uint32_t ExternalString::GetResourceRefForDeserialization() {
-  return static_cast<uint32_t>(resource_.load_encoded());
-}
-
-void ExternalString::SetResourceRefForSerialization(uint32_t ref) {
-  resource_.store_encoded(static_cast<ExternalPointer_t>(ref));
-  if (is_uncached()) return;
-  resource_data_.store_encoded(kNullExternalPointer);
-}
-
 void ExternalString::DisposeResource(Isolate* isolate) {
   DisallowGarbageCollection no_gc;
 
-  Address value = resource_.load(isolate);
+  Address value = resource_.exchange(isolate, kNullAddress);
   v8::String::ExternalStringResourceBase* resource =
       reinterpret_cast<v8::String::ExternalStringResourceBase*>(value);
 
@@ -1519,7 +1524,6 @@ void ExternalString::DisposeResource(Isolate* isolate) {
     }
     DisableGCMole no_gc_mole;
     resource->Dispose();
-    resource_.store(isolate, kNullAddress);
   }
 }
 
@@ -1540,10 +1544,6 @@ void ExternalOneByteString::update_data_cache(
 void ExternalOneByteString::SetResource(
     Isolate* isolate, const ExternalOneByteString::Resource* resource) {
   set_resource(isolate, resource);
-  size_t new_payload = resource == nullptr ? 0 : resource->length();
-  if (new_payload > 0) {
-    isolate->heap()->UpdateExternalString(this, 0, new_payload);
-  }
 }
 
 void ExternalOneByteString::set_resource(
@@ -1553,6 +1553,12 @@ void ExternalOneByteString::set_resource(
     update_data_cache(isolate,
                       const_cast<ExternalOneByteString::Resource*>(resource));
   }
+}
+
+const ExternalOneByteString::Resource* ExternalOneByteString::ExchangeResource(
+    Isolate* isolate, const ExternalOneByteString::Resource* resource) {
+  return reinterpret_cast<const Resource*>(
+      resource_.exchange(isolate, reinterpret_cast<Address>(resource)));
 }
 
 const uint8_t* ExternalOneByteString::GetChars() const {
@@ -1602,10 +1608,6 @@ void ExternalTwoByteString::update_data_cache(
 void ExternalTwoByteString::SetResource(
     Isolate* isolate, const ExternalTwoByteString::Resource* resource) {
   set_resource(isolate, resource);
-  size_t new_payload = resource == nullptr ? 0 : resource->length() * 2;
-  if (new_payload > 0) {
-    isolate->heap()->UpdateExternalString(this, 0, new_payload);
-  }
 }
 
 void ExternalTwoByteString::set_resource(
@@ -1615,6 +1617,12 @@ void ExternalTwoByteString::set_resource(
     update_data_cache(isolate,
                       const_cast<ExternalTwoByteString::Resource*>(resource));
   }
+}
+
+const ExternalTwoByteString::Resource* ExternalTwoByteString::ExchangeResource(
+    Isolate* isolate, const ExternalTwoByteString::Resource* resource) {
+  return reinterpret_cast<const Resource*>(
+      resource_.exchange(isolate, reinterpret_cast<Address>(resource)));
 }
 
 const uint16_t* ExternalTwoByteString::GetChars() const {

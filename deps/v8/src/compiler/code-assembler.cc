@@ -389,8 +389,7 @@ TNode<HeapObject> CodeAssembler::UntypedHeapConstantHole(
 }
 
 TNode<String> CodeAssembler::StringConstant(const char* str) {
-  Handle<String> internalized_string =
-      factory()->InternalizeString(base::OneByteVector(str));
+  Handle<String> internalized_string = factory()->InternalizeString(str);
   CanonicalizeEmbeddedBuiltinsConstantIfNeeded(internalized_string);
   return UncheckedCast<String>(HeapConstantNoHole(internalized_string));
 }
@@ -521,6 +520,21 @@ TNode<Context> CodeAssembler::GetJSContextParameter() {
       static_cast<int>(call_descriptor->JSParameterCount())));
 }
 
+#ifdef V8_JS_LINKAGE_INCLUDES_DISPATCH_HANDLE
+TNode<JSDispatchHandleT> CodeAssembler::GetJSDispatchHandleParameter() {
+  auto call_descriptor = raw_assembler()->call_descriptor();
+  DCHECK(call_descriptor->IsJSFunctionCall());
+  // In JS call descriptors, implicit register parameters (new.target, argc,
+  // dispatch_handle, context) are indexed immediately after the formal JS stack
+  // parameters (0 .. JSParameterCount() - 1).
+  return UncheckedParameter<JSDispatchHandleT>(
+      Linkage::GetJSCallDispatchHandleParamIndex(
+          static_cast<int>(call_descriptor->JSParameterCount())));
+}
+#endif
+
+bool CodeAssembler::IsAtStart() const { return raw_assembler()->IsAtStart(); }
+
 bool CodeAssembler::HasDynamicJSParameterCount() {
   return raw_assembler()->dynamic_js_parameter_count() != nullptr;
 }
@@ -532,14 +546,12 @@ TNode<Uint16T> CodeAssembler::DynamicJSParameterCount() {
 
 void CodeAssembler::SetDynamicJSParameterCount(TNode<Uint16T> parameter_count) {
   DCHECK(!HasDynamicJSParameterCount());
-  // For code to support a dynamic parameter count, it's static parameter count
-  // must currently be zero, i.e. varargs. Otherwise we'd also need to ensure
-  // that the dynamic parameter count is not smaller than the static one.
-  //
-  // TODO(saelo): it would probably be a bit nicer if we could assert here that
-  // IsJSFunctionCall() is true and then use the JSParameterCount() of the
-  // descriptor instead, but that doesn't work because not all users of this
-  // feature are TFJ builtins (some are TFC builtins).
+  DCHECK(IsJSFunctionCall());
+  // For code to support a dynamic parameter count, its static parameter count
+  // must currently be zero (kDontAdaptArgumentsSentinel), i.e. varargs.
+  // Otherwise we'd also need to ensure that the dynamic parameter count is not
+  // smaller than the static one.
+  DCHECK_EQ(raw_assembler()->call_descriptor()->JSParameterCount(), 0);
   DCHECK_EQ(raw_assembler()->call_descriptor()->ParameterSlotCount(), 0);
   raw_assembler()->set_dynamic_js_parameter_count(parameter_count);
 }
@@ -886,6 +898,14 @@ Node* CodeAssembler::Load(MachineType type, Node* base, Node* offset) {
   return raw_assembler()->Load(type, base, offset);
 }
 
+Node* CodeAssembler::LoadImmutable(MachineType type, Node* base) {
+  return raw_assembler()->LoadImmutable(type, base);
+}
+
+Node* CodeAssembler::LoadImmutable(MachineType type, Node* base, Node* offset) {
+  return raw_assembler()->LoadImmutable(type, base, offset);
+}
+
 TNode<Object> CodeAssembler::LoadFullTagged(Node* base) {
   return BitcastWordToTagged(Load<RawPtrT>(base));
 }
@@ -958,14 +978,11 @@ TNode<Object> CodeAssembler::LoadRoot(RootIndex root_index) {
     }
   }
 
-  // TODO(jgruber): In theory we could generate better code for this by
-  // letting the macro assembler decide how to load from the roots list. In most
-  // cases, it would boil down to loading from a fixed kRootRegister offset.
-  TNode<ExternalReference> isolate_root =
-      ExternalConstant(ExternalReference::isolate_root(isolate()));
-  int offset = IsolateData::root_slot_offset(root_index);
+  TNode<ExternalReference> roots_table =
+      IsolateField(IsolateFieldId::kRootsTable);
+  int offset = RootsTable::offset_of(root_index);
   return UncheckedCast<Object>(
-      LoadFullTagged(isolate_root, IntPtrConstant(offset)));
+      LoadFullTagged(roots_table, IntPtrConstant(offset)));
 }
 
 Node* CodeAssembler::UnalignedLoad(MachineType type, TNode<RawPtrT> base,
@@ -1009,18 +1026,18 @@ void CodeAssembler::OptimizedStoreField(MachineRepresentation rep,
                                        WriteBarrierKind::kFullWriteBarrier);
 }
 
-void CodeAssembler::OptimizedStoreIndirectPointerField(TNode<HeapObject> object,
-                                                       int offset,
-                                                       IndirectPointerTag tag,
-                                                       Node* value) {
-  raw_assembler()->OptimizedStoreIndirectPointerField(
+void CodeAssembler::OptimizedStoreTrustedPointerField(TNode<HeapObject> object,
+                                                      int offset,
+                                                      TrustedPointerTag tag,
+                                                      Node* value) {
+  raw_assembler()->OptimizedStoreTrustedPointerField(
       object, offset, tag, value,
-      WriteBarrierKind::kIndirectPointerWriteBarrier);
+      WriteBarrierKind::kTrustedPointerWriteBarrier);
 }
 
-void CodeAssembler::OptimizedStoreIndirectPointerFieldNoWriteBarrier(
-    TNode<HeapObject> object, int offset, IndirectPointerTag tag, Node* value) {
-  raw_assembler()->OptimizedStoreIndirectPointerField(
+void CodeAssembler::OptimizedStoreTrustedPointerFieldNoWriteBarrier(
+    TNode<HeapObject> object, int offset, TrustedPointerTag tag, Node* value) {
+  raw_assembler()->OptimizedStoreTrustedPointerField(
       object, offset, tag, value, WriteBarrierKind::kNoWriteBarrier);
 }
 
@@ -1198,10 +1215,14 @@ void CodeAssembler::MemoryBarrier(AtomicMemoryOrder order) {
 
 void CodeAssembler::StoreRoot(RootIndex root_index, TNode<Object> value) {
   DCHECK(!RootsTable::IsImmortalImmovable(root_index));
-  TNode<ExternalReference> isolate_root =
-      ExternalConstant(ExternalReference::isolate_root(isolate()));
-  int offset = IsolateData::root_slot_offset(root_index);
-  StoreFullTaggedNoWriteBarrier(isolate_root, IntPtrConstant(offset), value);
+  TNode<ExternalReference> roots_table =
+      IsolateField(IsolateFieldId::kRootsTable);
+  int offset = RootsTable::offset_of(root_index);
+  StoreFullTaggedNoWriteBarrier(roots_table, IntPtrConstant(offset), value);
+}
+
+void CodeAssembler::Retain(TNode<Object> value) {
+  raw_assembler()->Retain(value);
 }
 
 Node* CodeAssembler::Projection(int index, Node* value) {

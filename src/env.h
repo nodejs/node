@@ -63,6 +63,7 @@
 #include <ostream>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <variant>
@@ -83,9 +84,42 @@ void FreeRootCertStore(RootCertStore* root_certs);
 }  // namespace crypto
 #endif  // HAVE_OPENSSL
 
-namespace shadow_realm {
-class ShadowRealm;
+namespace diagnostics_channel {
+class Channel;
 }
+
+struct ThreadPoolWorkChannel {
+  BaseObjectWeakPtr<diagnostics_channel::Channel> channel;
+  bool active = false;
+};
+
+enum class ThreadPoolWorkType : uint8_t {
+  kCrypto,
+  kFsCp,
+  kFsReadFile,
+  kFsWriteFile,
+  kGlob,
+  kHistogramQrde,
+  kNodeApi,
+  kReadDirRecursive,
+  kSQLiteBackup,
+  kZlib,
+  kCount,
+};
+
+inline constexpr std::array<std::string_view,
+                            static_cast<size_t>(ThreadPoolWorkType::kCount)>
+    kThreadPoolWorkNames = {"crypto",
+                            "fs.cp",
+                            "fs.readfile",
+                            "fs.writefile",
+                            "glob",
+                            "histogram.qrde",
+                            "node_api",
+                            "readdir_recursive",
+                            "node_sqlite3.BackupJob",
+                            "zlib"};
+
 namespace contextify {
 class ContextifyScript;
 class CompiledFnEntry;
@@ -322,11 +356,12 @@ class EnabledDebugList;
 class StreamReadSlab {
  public:
   // Sized to match the read buffer size that libuv suggests for stream
-  // reads: a slab typically serves a single large read (still avoiding the
-  // copy that right-sizing the buffer would need), or many small ones.
-  // Larger slabs amortize allocations further, but stay alive (pinned by
-  // chunk views) long enough to be promoted to V8's old generation, where
-  // their external memory is only reclaimed by major GCs.
+  // reads: a slab serves a single large read (still avoiding the copy that
+  // right-sizing the buffer would need), or is reused for small reads that
+  // are copied out of it. Larger slabs amortize allocations further, but
+  // stay alive (pinned by chunk views) long enough to be promoted to V8's
+  // old generation, where their external memory is only reclaimed by major
+  // GCs.
   static constexpr size_t kSlabSize = 64 * 1024;
 
   // Reserve `suggested` bytes. Starts a new slab if the current one does
@@ -375,6 +410,8 @@ extern std::shared_ptr<KVStore> system_environment;
 
 struct EnvSerializeInfo;
 
+class InternalCallbackScope;
+
 class AsyncHooks : public MemoryRetainer {
  public:
   SET_MEMORY_INFO_NAME(AsyncHooks)
@@ -393,6 +430,7 @@ class AsyncHooks : public MemoryRetainer {
     kCheck,
     kStackLength,
     kUsesExecutionAsyncResource,
+    kLazyScopes,
     kFieldsCount,
   };
 
@@ -433,7 +471,7 @@ class AsyncHooks : public MemoryRetainer {
   void push_async_context(
       double async_id,
       double trigger_async_id,
-      std::variant<v8::Local<v8::Object>*, v8::Global<v8::Object>*>
+      const std::variant<v8::Local<v8::Object>*, v8::Global<v8::Object>*>&
           execution_async_resource);
   bool pop_async_context(double async_id);
   void clear_async_id_stack();  // Used in fatal exceptions.
@@ -509,6 +547,13 @@ class AsyncHooks : public MemoryRetainer {
   const SerializeInfo* info_ = nullptr;
 
   std::array<v8::Global<v8::Function>, 4> js_promise_hooks_;
+
+ public:
+  // Innermost InternalCallbackScope that swapped the ids without the stack,
+  // for executionAsyncResource(). Counted in fields_[kLazyScopes].
+  InternalCallbackScope* lazy_top_ = nullptr;
+  // Close of a scope that skipped the stack: the same check as pop.
+  void CheckLazyClose(double async_id, uint32_t depth);
 };
 
 class ImmediateInfo : public MemoryRetainer {
@@ -714,8 +759,7 @@ class Cleanable {
 
 /**
  * Environment is a per-isolate data structure that represents an execution
- * environment. Each environment has a principal realm. An environment can
- * create multiple subsidiary synthetic realms.
+ * environment. Each environment has a principal realm.
  */
 class Environment final : public MemoryRetainer {
  public:
@@ -744,6 +788,11 @@ class Environment final : public MemoryRetainer {
   void RunDeserializeRequests();
   // Should be called before InitializeInspector()
   void InitializeDiagnostics();
+  void InitializeThreadPoolWorkChannels();
+  inline ThreadPoolWorkChannel* threadpool_work_channel(
+      ThreadPoolWorkType type) {
+    return &threadpool_work_channels_[static_cast<size_t>(type)];
+  }
 
 #if HAVE_INSPECTOR
   // If the environment is created for a worker, pass parent_handle and
@@ -801,8 +850,6 @@ class Environment final : public MemoryRetainer {
                        Realm* realm,
                        const ContextInfo& info);
   void UnassignFromContext(v8::Local<v8::Context> context);
-  void TrackShadowRealm(shadow_realm::ShadowRealm* realm);
-  void UntrackShadowRealm(shadow_realm::ShadowRealm* realm);
 
   void StartProfilerIdleNotifier();
 
@@ -1067,6 +1114,12 @@ class Environment final : public MemoryRetainer {
     return current_value;
   }
 
+  inline bool EmitURLPatternListWarning() {
+    bool current_value = emit_url_pattern_list_warning_;
+    emit_url_pattern_list_warning_ = false;
+    return current_value;
+  }
+
   // cb will be called as cb(env) on the next event loop iteration.
   // Unlike the JS setImmediate() function, nested SetImmediate() calls will
   // be run without returning control to the event loop, similar to nextTick().
@@ -1117,6 +1170,10 @@ class Environment final : public MemoryRetainer {
   static void BuildEmbedderGraph(v8::Isolate* isolate,
                                  v8::EmbedderGraph* graph,
                                  void* data);
+  static void PointerCompressionHeapWarningCallback(v8::Isolate* isolate,
+                                                    v8::GCType type,
+                                                    v8::GCCallbackFlags flags,
+                                                    void* data);
 
   inline std::shared_ptr<EnvironmentOptions> options();
   inline std::shared_ptr<ExclusiveAccess<HostPort>> inspector_host_port();
@@ -1170,8 +1227,10 @@ class Environment final : public MemoryRetainer {
   void InitializeCompileCache();
   // Enable built-in compile cache if it has not yet been enabled.
   // The cache will be persisted to disk on exit.
-  CompileCacheEnableResult EnableCompileCache(const std::string& cache_dir,
-                                              EnableOption option);
+  CompileCacheEnableResult EnableCompileCache(
+      const std::string& cache_dir,
+      EnableOption option,
+      const std::string& key_root = std::string());
   void FlushCompileCache();
 
   void RunAndClearNativeImmediates(bool only_refed = false);
@@ -1205,6 +1264,28 @@ class Environment final : public MemoryRetainer {
 
   inline void AddHeapProfileNearHeapLimitCallback();
   inline void RemoveHeapProfileNearHeapLimitCallback(size_t heap_limit);
+
+  // The heap of a single isolate cannot grow beyond the 4 GiB pointer
+  // compression cage in builds that enable pointer compression. In builds
+  // that do not, warn once per Environment when the heap that survives a full
+  // garbage collection suggests that it would not fit:
+  // - Pointer compression shrinks a heap by at most half (only tagged slots
+  //   shrink), so a heap of twice the cage size or more will not fit.
+  // - V8 reports typical savings of about 40%, so a heap of about 6.5 GiB or
+  //   more (4 GiB / 0.6) is likely not to fit.
+  static constexpr uint64_t kPointerCompressionCageSize = uint64_t{1} << 32;
+  static constexpr uint64_t kPointerCompressionHeapLikelyThreshold =
+      uint64_t{13} << 29;  // 6.5 GiB
+  static constexpr uint64_t kPointerCompressionHeapCertainThreshold =
+      2 * kPointerCompressionCageSize;  // 8 GiB
+  static constexpr const char* kPointerCompressionHeapWarningCode =
+      "HEAP_EXCEEDS_POINTER_COMPRESSION_LIMIT";
+  bool ShouldWarnAboutPointerCompressionHeap() const;
+  void AddPointerCompressionHeapWarningCallback();
+  void RemovePointerCompressionHeapWarningCallback();
+  // Used by tests to trigger the warning without allocating a large heap.
+  inline void set_pointer_compression_heap_warning_thresholds(
+      uint64_t likely_bytes, uint64_t certain_bytes);
 
   v8::CpuProfilingResult StartCpuProfile(const CpuProfileOptions& options);
   v8::CpuProfile* StopCpuProfile(v8::ProfilerId profile_id);
@@ -1262,6 +1343,9 @@ class Environment final : public MemoryRetainer {
   AliasedInt32Array timeout_info_;
   TickInfo tick_info_;
   permission::Permission permission_;
+  std::array<ThreadPoolWorkChannel,
+             static_cast<size_t>(ThreadPoolWorkType::kCount)>
+      threadpool_work_channels_;
   const uint64_t timer_base_;
   std::shared_ptr<KVStore> env_vars_;
   int ipc_channel_fd_ = -1;
@@ -1269,11 +1353,11 @@ class Environment final : public MemoryRetainer {
   bool trace_sync_io_ = false;
   bool emit_env_nonstring_warning_ = true;
   bool emit_err_name_warning_ = true;
+  bool emit_url_pattern_list_warning_ = true;
   bool source_maps_enabled_ = false;
 
   size_t async_callback_scope_depth_ = 0;
   std::vector<double> destroy_async_id_list_;
-  std::unordered_set<shadow_realm::ShadowRealm*> shadow_realms_;
 
 #if HAVE_INSPECTOR
   std::unique_ptr<profiler::V8CoverageConnection> coverage_connection_;
@@ -1311,6 +1395,15 @@ class Environment final : public MemoryRetainer {
   uint32_t heap_limit_profile_taken_ = 0;
   uint32_t heap_profile_near_heap_limit_ = 0;
   bool heap_profile_near_heap_limit_callback_added_ = false;
+
+  bool pointer_compression_heap_warning_callback_added_ = false;
+  // Set once the warning has been scheduled, so that later GCs that run
+  // before the callback is removed do not schedule it again.
+  bool pointer_compression_heap_warning_scheduled_ = false;
+  uint64_t pointer_compression_heap_likely_threshold_ =
+      kPointerCompressionHeapLikelyThreshold;
+  uint64_t pointer_compression_heap_certain_threshold_ =
+      kPointerCompressionHeapCertainThreshold;
 
   uint32_t module_id_counter_ = 0;
   uint32_t script_id_counter_ = 0;

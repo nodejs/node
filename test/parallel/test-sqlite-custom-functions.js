@@ -1,5 +1,5 @@
 'use strict';
-const { skipIfSQLiteMissing, mustCall } = require('../common');
+const { skipIfSQLiteMissing, mustCall, enoughTestMem } = require('../common');
 skipIfSQLiteMissing();
 const assert = require('node:assert');
 const { Database } = require('node:sqlite');
@@ -322,6 +322,30 @@ suite('Database.prototype.function()', () => {
       });
     });
 
+    test('empty buffers are returned as empty blobs, not NULL', () => {
+      using db = new Database(':memory:');
+      db.function('retEmptyArrayBuffer', () => new ArrayBuffer(0));
+      db.function('retEmptySharedArrayBuffer', () => new SharedArrayBuffer(0));
+      db.function('retEmptyUint8Array', () => {
+        return new Uint8Array(new ArrayBuffer(0));
+      });
+      using stmt = db.prepare(`SELECT
+        typeof(retEmptyArrayBuffer()) AS arrayBufferType,
+        typeof(retEmptySharedArrayBuffer()) AS sharedArrayBufferType,
+        typeof(retEmptyUint8Array()) AS uint8ArrayType,
+        retEmptyArrayBuffer() AS arrayBuffer,
+        retEmptySharedArrayBuffer() AS sharedArrayBuffer
+      `);
+      assert.deepStrictEqual(stmt.get(), {
+        __proto__: null,
+        arrayBufferType: 'blob',
+        sharedArrayBufferType: 'blob',
+        uint8ArrayType: 'blob',
+        arrayBuffer: new Uint8Array(),
+        sharedArrayBuffer: new Uint8Array(),
+      });
+    });
+
     test('throws if returned BigInt is too large for SQLite', () => {
       const db = new Database(':memory:');
       db.function('retBigInt', () => {
@@ -345,6 +369,28 @@ suite('Database.prototype.function()', () => {
         code: 'ERR_SQLITE_ERROR',
         message: /Asynchronous user-defined functions are not supported/,
       });
+    });
+
+    test('throws if returned buffer exceeds INT_MAX bytes', {
+      skip: !enoughTestMem && 'insufficient memory',
+    }, (t) => {
+      const db = new Database(':memory:');
+      for (const size of [2 ** 31, 2 ** 32 + 5]) {
+        let buf;
+        try {
+          buf = new ArrayBuffer(size);
+        } catch {
+          return t.skip('insufficient memory');
+        }
+        db.function('retLargeBuffer', () => buf);
+        const stmt = db.prepare('SELECT retLargeBuffer() AS retLargeBuffer');
+        assert.throws(() => {
+          stmt.get();
+        }, {
+          code: 'ERR_SQLITE_ERROR',
+          message: /string or blob too big/,
+        });
+      }
     });
 
     test('throws on unsupported return types', () => {

@@ -44,6 +44,9 @@ class SwitchInfo;
 struct CaseInfo;
 class TurbofanStateObjectDeduplicator;
 class TurboshaftStateObjectDeduplicator;
+namespace compare_chain {
+class CompareSequence;
+}  // namespace compare_chain
 
 // The flags continuation is a way to combine a branch or a materialization
 // of a boolean value with an instruction that sets the flags register.
@@ -385,6 +388,13 @@ struct PushParameter {
 
   turboshaft::OpIndex node;
   LinkageLocation location;
+#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+  // For Wasm return values in registers that need pointer decompression, `op`
+  // holds the temporary operand at the return location so `EmitPrepareResults`
+  // can decompress it into `node`'s virtual register.
+  InstructionOperand op;
+  bool needs_decompression = false;
+#endif  // V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
 };
 
 enum class FrameStateInputKind { kAny, kStackSlot };
@@ -609,8 +619,6 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   // to the roots register.
   bool CanAddressRelativeToRootsRegister(
       const ExternalReference& reference) const;
-  // Check if we can use the roots register to access GC roots.
-  bool CanUseRootsRegister() const;
 
   Isolate* isolate() const { return sequence()->isolate(); }
 
@@ -686,6 +694,8 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   bool IsLoopHeader(const turboshaft::Block* block) const {
     return block->IsLoop();
   }
+
+  const turboshaft::Block* current_block() const { return current_block_; }
 
   size_t PredecessorCount(const turboshaft::Block* block) const {
     return block->PredecessorCount();
@@ -776,29 +786,9 @@ class V8_EXPORT_PRIVATE InstructionSelector final
       DCHECK_NOT_NULL(load_);
       return load_->result_rep;
     }
-    bool is_trapping(bool* traps_on_null) const {
-      if (kind().with_trap_handler) {
-        if (load_) {
-          *traps_on_null = load_->kind.trap_on_null;
-#if V8_ENABLE_SIMD128
-        } else {
-#if V8_ENABLE_SIMD256
-          DCHECK(
-              (load_transform_ && !load_transform_->load_kind.trap_on_null) ||
-              (load_transform256_ &&
-               !load_transform256_->load_kind.trap_on_null));
-#else
-          DCHECK(load_transform_);
-          DCHECK(!load_transform_->load_kind.trap_on_null);
-#endif  // V8_ENABLE_SIMD256
-          *traps_on_null = false;
-#endif  // V8_ENABLE_SIMD128
-        }
-        return true;
-      }
-      return false;
-    }
+    bool is_trapping() const { return kind().with_trap_handler; }
     bool is_atomic() const { return kind().is_atomic; }
+    bool has_shared_base() const { return kind().shared_base; }
 
     turboshaft::OpIndex base() const {
       if (load_) return load_->base();
@@ -915,8 +905,8 @@ class V8_EXPORT_PRIVATE InstructionSelector final
     turboshaft::OpIndex base() const { return op_->base(); }
     turboshaft::OptionalOpIndex index() const { return op_->index(); }
     turboshaft::OpIndex value() const { return op_->value(); }
-    IndirectPointerTag indirect_pointer_tag() const {
-      return static_cast<IndirectPointerTag>(op_->indirect_pointer_tag());
+    TrustedPointerTag trusted_pointer_tag() const {
+      return static_cast<TrustedPointerTag>(op_->trusted_pointer_tag());
     }
     int32_t displacement() const {
       static_assert(
@@ -935,9 +925,6 @@ class V8_EXPORT_PRIVATE InstructionSelector final
       return op_->element_size_log2;
     }
 
-    bool is_store_trap_on_null() const {
-      return op_->kind.with_trap_handler && op_->kind.trap_on_null;
-    }
 
     operator turboshaft::OpIndex() const { return node_; }
 
@@ -969,7 +956,7 @@ class V8_EXPORT_PRIVATE InstructionSelector final
       return true;
     }
 
-    const uint8_t* data() const { return op128_->shuffle; }
+    const uint8_t* data() const { return op128_->shuffle.data(); }
 
     turboshaft::OpIndex input(int index) const {
       DCHECK_LT(index, op128_->input_count);
@@ -1131,6 +1118,9 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   // Visit the node and generate code for IEEE 754 functions.
   void VisitFloat64Ieee754Binop(turboshaft::OpIndex, InstructionCode code);
   void VisitFloat64Ieee754Unop(turboshaft::OpIndex, InstructionCode code);
+
+  void EmitDecompressTaggedParam(turboshaft::OpIndex node,
+                                 InstructionOperand temp_op);
 
 #define DECLARE_GENERATOR_T(x) void Visit##x(turboshaft::OpIndex node);
   DECLARE_GENERATOR_T(Word32And)
@@ -1400,6 +1390,7 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   void VisitWord64MulWide(turboshaft::OpIndex node, bool is_signed);
   void VisitUint64Add128(turboshaft::OpIndex node);
   void VisitUint64Sub128(turboshaft::OpIndex node);
+  void VisitUint64Add3WithCarry(turboshaft::OpIndex node);
 
   void TryPrepareScheduleFirstProjection(turboshaft::OpIndex maybe_projection);
 
@@ -1634,6 +1625,43 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   // for non-phi nodes.
   ZoneVector<Upper32BitsState> phi_states_;
 #endif
+
+#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+  ZoneVector<std::pair<turboshaft::OpIndex, int>> params_to_decompress_;
+  int param_instructions_start_ = -1;
+#endif  // V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+
+// CCMP branch-cascade fusion is compiled only where a ccmp emission path
+// exists: ARM64 (native) and x64 with APX (runtime-gated on APX availability).
+#if V8_TARGET_ARCH_ARM64 || defined(V8_ENABLE_APX_F)
+  struct CascadeCcmpInfo {
+    turboshaft::Block* true_target;
+    turboshaft::Block* final_false;
+  };
+  // Arch-independent driver: detects the `x==C1 ? T1 : x==C2 ? T2 : F` cascade
+  // and rewrites it into a ccmp chain. Driver and Case-2 emission live in
+  // instruction-selector.cc; only the hooks below are per-arch.
+  bool TryCascadeCcmpFuseOrEmit(turboshaft::OpIndex node,
+                                turboshaft::Block* tbranch,
+                                turboshaft::Block* fbranch);
+  void EmitCascadeCcmpBranch(turboshaft::OpIndex head_branch_node);
+  // Per-arch hooks (in instruction-selector-<arch>.cc). Whether ccmp chains can
+  // be emitted at all (APX-gated on x64, always true on ARM64).
+  bool SupportsCcmpBranchCascade() const;
+  // Whether the constant fits the immediate range for its role, so it can be
+  // folded into the chain. `is_ccmp_operand` selects the fused compare's
+  // narrower ccmp range vs the initial compare's regular cmp range; a constant
+  // outside its range would be emitted as a register operand that the now-dead
+  // fused block never materializes (use without a definition).
+  bool CcmpCascadeConstantOk(turboshaft::OpIndex node, bool is_ccmp_operand);
+  // Arch integer-compare opcode seeding the chain.
+  InstructionCode CcmpCmpOpcode(turboshaft::RegisterRepresentation rep) const;
+  // Emits the arch ccmp compare-chain for the built sequence.
+  void EmitCcmpCompareChain(compare_chain::CompareSequence& sequence,
+                            turboshaft::RegisterRepresentation rep,
+                            FlagsContinuation* cont);
+  ZoneUnorderedMap<uint32_t, CascadeCcmpInfo> ccmp_cascade_info_;
+#endif  // V8_TARGET_ARCH_ARM64 || V8_ENABLE_APX_F
 };
 
 }  // namespace compiler

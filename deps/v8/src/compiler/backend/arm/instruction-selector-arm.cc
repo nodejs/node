@@ -685,7 +685,7 @@ void InstructionSelector::VisitLoad(OpIndex node) {
     case MachineRepresentation::kCompressedPointer:  // Fall through.
     case MachineRepresentation::kCompressed:         // Fall through.
     case MachineRepresentation::kProtectedPointer:   // Fall through.
-    case MachineRepresentation::kIndirectPointer:    // Fall through.
+    case MachineRepresentation::kTrustedPointer:     // Fall through.
     case MachineRepresentation::kSandboxedPointer:   // Fall through.
     case MachineRepresentation::kWord64:             // Fall through.
     case MachineRepresentation::kMapWord:            // Fall through.
@@ -729,7 +729,7 @@ ArchOpcode GetStoreOpcode(MachineRepresentation rep) {
     case MachineRepresentation::kCompressedPointer:  // Fall through.
     case MachineRepresentation::kCompressed:         // Fall through.
     case MachineRepresentation::kProtectedPointer:   // Fall through.
-    case MachineRepresentation::kIndirectPointer:    // Fall through.
+    case MachineRepresentation::kTrustedPointer:     // Fall through.
     case MachineRepresentation::kSandboxedPointer:   // Fall through.
     case MachineRepresentation::kWord64:             // Fall through.
     case MachineRepresentation::kMapWord:            // Fall through.
@@ -807,12 +807,11 @@ void VisitStoreCommon(InstructionSelector* selector, OpIndex node,
 
       if (!atomic_order) {
         code = kArchStoreWithWriteBarrier;
-        code |= RecordWriteModeField::encode(record_write_mode);
       } else {
         code = kArchAtomicStoreWithWriteBarrier;
         code |= AtomicMemoryOrderField::encode(*atomic_order);
-        code |= AtomicStoreRecordWriteModeField::encode(record_write_mode);
       }
+      code |= RecordWriteModeField::encode(record_write_mode);
     }
 
     InstructionOperand temps[1];
@@ -1665,6 +1664,10 @@ void InstructionSelector::VisitWord64MulWide(OpIndex node, bool is_signed) {
 void InstructionSelector::VisitUint64Add128(OpIndex node) { UNIMPLEMENTED(); }
 
 void InstructionSelector::VisitUint64Sub128(OpIndex node) { UNIMPLEMENTED(); }
+
+void InstructionSelector::VisitUint64Add3WithCarry(OpIndex node) {
+  UNREACHABLE();
+}
 
 void InstructionSelector::VisitUint32MulHigh(OpIndex node) {
   auto [left, right] = Inputs<WordBinopOp>(node);
@@ -2934,7 +2937,7 @@ void InstructionSelector::VisitS128Const(OpIndex node) {
   ArmOperandGenerator g(this);
   uint32_t val[kSimd128Size / sizeof(uint32_t)];
   const Simd128ConstantOp& constant = Cast<Simd128ConstantOp>(node);
-  memcpy(val, constant.value, kSimd128Size);
+  memcpy(val, constant.value.data(), kSimd128Size);
   // If all bytes are zeros, avoid emitting code for generic constants.
   bool all_zeros = !(val[0] || val[1] || val[2] || val[3]);
   bool all_ones = val[0] == UINT32_MAX && val[1] == UINT32_MAX &&
@@ -3639,6 +3642,11 @@ InstructionSelector::AlignmentRequirements() {
   req_aligned.Add(MachineRepresentation::kFloat64);
   return MachineOperatorBuilder::AlignmentRequirements::
       SomeUnalignedAccessUnsupported(req_aligned, req_aligned);
+}
+
+void InstructionSelector::EmitDecompressTaggedParam(
+    OpIndex node, InstructionOperand temp_op) {
+  UNREACHABLE();
 }
 
 }  // namespace compiler

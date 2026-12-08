@@ -13,6 +13,7 @@
 #include "src/api/api-natives.h"
 #include "src/base/bits.h"
 #include "src/base/strong-alias.h"
+#include "src/builtins/builtins-inl.h"
 #include "src/codegen/interface-descriptors-inl.h"
 #include "src/codegen/linkage-location.h"
 #include "src/codegen/maglev-safepoint-table.h"
@@ -32,6 +33,7 @@
 #include "src/objects/smi.h"
 #include "src/objects/visitors.h"
 #include "src/roots/roots.h"
+#include "src/sandbox/check.h"
 #include "src/snapshot/embedded/embedded-data-inl.h"
 #include "src/strings/string-stream.h"
 
@@ -161,7 +163,15 @@ class StackHandlerIterator {
 // -------------------------------------------------------------------------
 
 StackFrameIteratorBase::StackFrameIteratorBase(Isolate* isolate)
-    : isolate_(isolate), frame_(nullptr), handler_(nullptr) {}
+    : isolate_(isolate),
+      frame_(nullptr),
+      handler_(nullptr)
+#if V8_ENABLE_WEBASSEMBLY
+      ,
+      wasm_stack_(isolate->isolate_data()->active_stack())
+#endif
+{
+}
 
 StackFrameIterator::StackFrameIterator(Isolate* isolate)
     : StackFrameIterator(isolate, isolate->thread_local_top()) {}
@@ -258,33 +268,23 @@ StackFrame* StackFrameIterator::Reframe() {
 }
 
 namespace {
-StackFrame::Type GetStateForFastCCallCallerFP(Isolate* isolate, Address fp,
-                                              Address pc, Address pc_address,
-                                              StackFrame::State* state) {
+StackFrame::Type GetStateForFastCCallCallerFP(
+    const StackFrameIteratorBase* frame_iter, Address fp, Address pc_address,
+    StackFrame::State* state) {
   // 'Fast C calls' are a special type of C call where we call directly from
   // JS to C without an exit frame in between. The CEntryStub is responsible
   // for setting Isolate::c_entry_fp, meaning that it won't be set for fast C
   // calls. To keep the stack iterable, we store the FP and PC of the caller
-  // of the fast C call on the isolate. This is guaranteed to be the topmost
-  // JS frame, because fast C calls cannot call back into JS. We start
-  // iterating the stack from this topmost JS frame.
-  DCHECK_NE(kNullAddress, pc);
+  // of the fast C call on the isolate.
+  // We start iterating the stack from this topmost JS frame.
+  DCHECK_NE(kNullAddress, StackFrame::unauthenticated_pc(
+                              reinterpret_cast<Address*>(pc_address)));
   state->fp = fp;
   state->sp = kNullAddress;
   state->pc_address = reinterpret_cast<Address*>(pc_address);
   state->callee_pc = kNullAddress;
   state->constant_pool_address = nullptr;
-#if V8_ENABLE_WEBASSEMBLY
-  if (wasm::WasmCode* code =
-          wasm::GetWasmCodeManager()->LookupCode(isolate, pc)) {
-    if (code->kind() == wasm::WasmCode::kWasmToJsWrapper) {
-      return StackFrame::WASM_TO_JS;
-    }
-    DCHECK_EQ(code->kind(), wasm::WasmCode::kWasmFunction);
-    return StackFrame::WASM;
-  }
-#endif  // V8_ENABLE_WEBASSEMBLY
-  return StackFrame::TURBOFAN_JS;
+  return frame_iter->ComputeStackFrameType(state);
 }
 }  // namespace
 
@@ -295,11 +295,10 @@ void StackFrameIterator::Reset(ThreadLocalTop* top) {
   const Address fast_c_call_caller_fp =
       isolate_->isolate_data()->fast_c_call_caller_fp();
   if (fast_c_call_caller_fp != kNullAddress) {
-    const Address caller_pc = isolate_->isolate_data()->fast_c_call_caller_pc();
     const Address caller_pc_address =
         isolate_->isolate_data()->fast_c_call_caller_pc_address();
-    type = GetStateForFastCCallCallerFP(isolate_, fast_c_call_caller_fp,
-                                        caller_pc, caller_pc_address, &state);
+    type = GetStateForFastCCallCallerFP(this, fast_c_call_caller_fp,
+                                        caller_pc_address, &state);
   } else {
     type = ExitFrame::GetStateForFramePointer(Isolate::c_entry_fp(top), &state);
   }
@@ -472,11 +471,19 @@ std::optional<bool> IsInterpreterFramePc(Isolate* isolate, Address pc,
     } else if (!isolate->heap()->InSpaceSlow(pc, CODE_SPACE)) {
       return false;
     }
-    if (!ThreadIsolation::CanLookupStartOfJitAllocationAt(pc)) {
+    std::optional<Address> istream_address =
+        ThreadIsolation::TryLookupStartOfJitAllocationAt(
+            pc, ThreadIsolation::JitAllocationType::kInstructionStream);
+    if (!istream_address.has_value()) {
       return {};
     }
-    Tagged<Code> interpreter_entry_trampoline =
-        isolate->heap()->FindCodeForInnerPointer(pc);
+    Tagged<InstructionStream> istream = UncheckedCast<InstructionStream>(
+        HeapObject::FromAddress(*istream_address));
+    Tagged<Code> interpreter_entry_trampoline;
+    if (!istream->TryGetCodeUnchecked(&interpreter_entry_trampoline,
+                                      kAcquireLoad)) {
+      return {};
+    }
     return interpreter_entry_trampoline->is_interpreter_trampoline_builtin();
   } else {
     return false;
@@ -518,12 +525,7 @@ StackFrameIteratorForProfiler::StackFrameIteratorForProfiler(
       high_bound_(js_entry_sp),
       top_frame_type_(StackFrame::NO_FRAME_TYPE),
       external_callback_scope_(isolate->external_callback_scope()),
-      top_link_register_(lr)
-#if V8_ENABLE_WEBASSEMBLY
-      ,
-      wasm_stacks_(isolate->wasm_stacks())
-#endif
-{
+      top_link_register_(lr) {
   if (!isolate->isolate_data()->stack_is_iterable()) {
     // The stack is not iterable in a short time interval during deoptimization.
     // See also: ExternalReference::stack_is_iterable_address.
@@ -695,6 +697,24 @@ bool StackFrameIteratorForProfiler::IsValidState(
 bool StackFrameIteratorForProfiler::HasValidExitIfEntryFrame(
     const StackFrame* frame) const {
   if (!frame->is_entry() && !frame->is_construct_entry()) return true;
+
+  // See EntryFrame::GetCallerState. It checks the fast C call caller FP
+  // and if it's not null, it uses it. We need to be sure that caller FP
+  // address is valid to avoid an unaligned read in
+  // GetStateForFastCCallCallerFP.
+  Address next_fast_c_call_fp_address =
+      frame->fp() + EntryFrameConstants::kNextFastCallFrameFPOffset;
+  MSAN_MEMORY_IS_INITIALIZED(next_fast_c_call_fp_address, kSystemPointerSize);
+  Address next_fast_c_call_fp = Memory<Address>(next_fast_c_call_fp_address);
+  if (next_fast_c_call_fp != kNullAddress) {
+    if (!IsAligned(next_fast_c_call_fp, kSystemPointerSize) ||
+        !IsValidStackAddress(next_fast_c_call_fp)) {
+      return false;
+    }
+    // EntryFrame::GetCallerState will use this FP and won't read the
+    // next_exit_frame_fp, so we don't need to validate it.
+    return true;
+  }
 
   // See EntryFrame::GetCallerState. It computes the caller FP address
   // and calls ExitFrame::GetStateForFramePointer on it. We need to be
@@ -883,7 +903,6 @@ StackFrame::Type SafeStackFrameType(StackFrame::Type candidate) {
     case StackFrame::WASM_EXIT:
     case StackFrame::WASM_LIFTOFF_SETUP:
     case StackFrame::WASM_TO_JS:
-    case StackFrame::WASM_SEGMENT_START:
     case StackFrame::WASM_STACK_ENTRY:
     case StackFrame::WASM_STACK_EXIT:
 #if V8_ENABLE_DRUMBRAKE
@@ -929,7 +948,9 @@ StackFrame::Type StackFrameIterator::ComputeStackFrameType(
   }
 #endif
 
-  const Address pc = StackFrame::ReadPC(state->pc_address);
+  // We use unauthenticated_pc because it may come from
+  // fast_c_call_caller_pc_address, for which authentication does not work.
+  const Address pc = StackFrame::unauthenticated_pc(state->pc_address);
 
 #if V8_ENABLE_WEBASSEMBLY
   // If the {pc} does not point into WebAssembly code we can rely on the
@@ -1116,9 +1137,8 @@ StackFrame::Type EntryFrame::GetCallerState(State* state) const {
   if (fast_c_call_caller_fp != kNullAddress) {
     Address caller_pc_address =
         fp() + EntryFrameConstants::kNextFastCallFramePCOffset;
-    Address caller_pc = Memory<Address>(caller_pc_address);
-    return GetStateForFastCCallCallerFP(isolate(), fast_c_call_caller_fp,
-                                        caller_pc, caller_pc_address, state);
+    return GetStateForFastCCallCallerFP(iterator_, fast_c_call_caller_fp,
+                                        caller_pc_address, state);
   }
   Address next_exit_frame_fp =
       Memory<Address>(fp() + EntryFrameConstants::kNextExitFrameFPOffset);
@@ -1678,6 +1698,44 @@ void VisitSpillSlots(Isolate* isolate, RootVisitor* v,
   }
 }
 
+#ifdef V8_ENABLE_WEBASSEMBLY
+void VisitWasmParameterSlot(RootVisitor* v, FullObjectSlot param_slot) {
+  DisallowGarbageCollection no_gc;
+#if defined(V8_COMPRESS_POINTERS) && defined(V8_ENABLE_SANDBOX)
+  // Incoming Wasm parameter slots on the stack (or spilled by
+  // WasmLiftoffSetupFrame / GenericWasmToJSWrapper before parameter processing)
+  // may contain arbitrary upper 32 bits if an attacker redirected an indirect
+  // call or passed an untagged value. Unconditionally treat the lower 32 bits
+  // as a compressed tagged value and write back the sanitized 64-bit value.
+  Tagged_t compressed_value = static_cast<Tagged_t>(*param_slot.location());
+  if (HAS_SMI_TAG(compressed_value)) {
+    *param_slot.location() = static_cast<Address>(compressed_value);
+    return;
+  }
+  Address decompressed =
+      V8HeapCompressionScheme::DecompressTagged(compressed_value);
+  FullObjectSlot local_slot(&decompressed);
+  {
+    DisableGCMole no_gcmole;
+    v->VisitRootPointer(Root::kStackRoots, nullptr, local_slot);
+  }
+  *param_slot.location() = decompressed;
+#else
+  {
+    DisableGCMole no_gcmole;
+    v->VisitRootPointer(Root::kStackRoots, nullptr, param_slot);
+  }
+#endif
+}
+
+void VisitWasmParameterSlots(RootVisitor* v, FullObjectSlot start,
+                             FullObjectSlot end) {
+  for (FullObjectSlot slot = start; slot < end; ++slot) {
+    VisitWasmParameterSlot(v, slot);
+  }
+}
+#endif  // V8_ENABLE_WEBASSEMBLY
+
 SafepointEntry& GetSafepointEntryFromCodeCache(
     Isolate* isolate, Address inner_pointer,
     InnerPointerToCodeCache::Entry* entry) {
@@ -1825,8 +1883,7 @@ void WasmFrame::Iterate(RootVisitor* v) const {
       Memory<intptr_t>(fp() + CommonFrameConstants::kContextOrFrameTypeOffset);
   DCHECK(StackFrame::IsTypeMarker(marker));
   StackFrame::Type type = StackFrame::MarkerToType(marker);
-  DCHECK(type == WASM_TO_JS || type == WASM || type == WASM_EXIT ||
-         type == WASM_SEGMENT_START);
+  DCHECK(type == WASM_TO_JS || type == WASM || type == WASM_EXIT);
 #endif
 
   // Determine the fixed header and spill slot area size.
@@ -1895,10 +1952,35 @@ void WasmFrame::Iterate(RootVisitor* v) const {
   bool has_tagged_outgoing_params =
       wasm_code->kind() != wasm::WasmCode::kWasmFunction &&
       wasm_code->kind() != wasm::WasmCode::kWasmToCapiWrapper;
-  if (!InFastCCall() && has_tagged_outgoing_params) {
-    FullObjectSlot parameters_base(&Memory<Address>(sp()));
-    v->VisitRootPointers(Root::kStackRoots, nullptr, parameters_base,
-                         parameters_limit);
+  if (!InFastCCall()) {
+    if (has_tagged_outgoing_params) {
+      FullObjectSlot parameters_base(&Memory<Address>(sp()));
+      v->VisitRootPointers(Root::kStackRoots, nullptr, parameters_base,
+                           parameters_limit);
+    } else if (wasm_code->kind() == wasm::WasmCode::kWasmFunction &&
+               callee_pc() != kNullAddress) {
+      // If a Wasm function calls a builtin with tagged stack parameters,
+      // visit those parameters. (Calls to other Wasm functions or to
+      // WasmToJsWrapperCSA have their tagged stack parameters visited by the
+      // callee frame instead.)
+      Builtin builtin =
+          OffHeapInstructionStream::TryLookupCode(isolate(), callee_pc());
+      if (Builtins::IsBuiltinId(builtin)) {
+        CallInterfaceDescriptor descriptor =
+            Builtins::CallInterfaceDescriptorFor(builtin);
+        DCHECK(!descriptor.AllowVarArgs());
+        if (!(descriptor.flags() & CallInterfaceDescriptorData::kNoStackScan)) {
+          int stack_params = descriptor.GetStackParameterCount();
+          DCHECK_IMPLIES(builtin == Builtin::kWasmToJsWrapperCSA,
+                         stack_params == 0);
+          if (stack_params > 0) {
+            FullObjectSlot parameters_base(&Memory<Address>(sp()));
+            v->VisitRootPointers(Root::kStackRoots, nullptr, parameters_base,
+                                 parameters_base + stack_params);
+          }
+        }
+      }
+    }
   }
 
   // Visit pointer spill slots and locals.
@@ -1919,8 +2001,7 @@ void WasmFrame::Iterate(RootVisitor* v) const {
     FullObjectSlot tagged_parameter_limit =
         tagged_parameter_base + wasm_code->num_tagged_parameter_slots();
 
-    v->VisitRootPointers(Root::kStackRoots, nullptr, tagged_parameter_base,
-                         tagged_parameter_limit);
+    VisitWasmParameterSlots(v, tagged_parameter_base, tagged_parameter_limit);
   }
 
   // Visit the instance object.
@@ -2001,7 +2082,7 @@ void TypedFrame::IterateParamsOfGenericWasmToJSWrapper(RootVisitor* v) const {
       FullObjectSlot param_start(fp() +
                                  param_start_offset * kSystemPointerSize);
       FullObjectSlot tagged_slot = param_start + slot_offset;
-      VisitSpillSlot(isolate(), v, tagged_slot);
+      VisitWasmParameterSlot(v, tagged_slot);
     } else {
       // Caller frame slots have negative indices and start at -1. Flip it
       // back to a positive offset (to be added to the frame's FP to find the
@@ -2028,7 +2109,7 @@ void TypedFrame::IterateParamsOfGenericWasmToJSWrapper(RootVisitor* v) const {
       FullObjectSlot param_start(fp() +
                                  param_start_offset * kSystemPointerSize);
       FullObjectSlot tagged_slot = param_start + slot_offset;
-      VisitSpillSlot(isolate(), v, tagged_slot);
+      VisitWasmParameterSlot(v, tagged_slot);
     }
   }
 }
@@ -2057,8 +2138,9 @@ void TypedFrame::Iterate(RootVisitor* v) const {
   //  |  return addr    |                                v
   //  +-----------------+-----------------------------------------
 
-  // Find the code and compute the safepoint information.
-  Address inner_pointer = pc();
+  // Find the code and compute the safepoint information. The pc is
+  // unauthenticated when it comes from IsolateData, i.e. during a fast C call.
+  Address inner_pointer = maybe_unauthenticated_pc();
   InnerPointerToCodeCache::Entry* entry =
       isolate()->inner_pointer_to_code_cache()->GetCacheEntry(inner_pointer);
   CHECK(entry->code.has_value());
@@ -2092,56 +2174,57 @@ void TypedFrame::Iterate(RootVisitor* v) const {
   FullObjectSlot frame_header_base(&Memory<Address>(fp() - frame_header_size));
   FullObjectSlot frame_header_limit(
       &Memory<Address>(fp() - StandardFrameConstants::kCPSlotSize));
-  // Parameters passed to the callee.
-#if V8_ENABLE_WEBASSEMBLY
-  // Frame layout without stack switching (stack grows upwards):
-  //
-  //         | callee      |
-  //         | frame       |
-  //         |-------------| <- sp()
-  //         | out params  |
-  //         |-------------| <- frame_header_base - spill_slot_space
-  //         | spill slots |
-  //         |-------------| <- frame_header_base
-  //         | frame header|
-  //         |-------------| <- fp()
-  //
-  // With stack-switching:
-  //
-  //        Secondary stack:      Central stack:
-  //
-  //                              | callee     |
-  //                              | frame      |
-  //                              |------------| <- sp()
-  //                              | out params |
-  //        |-------------|       |------------| <- maybe_stack_switch.target_sp
-  //        | spill slots |
-  //        |-------------| <- frame_header_base
-  //        | frame header|
-  //        |-------------| <- fp()
-  //
-  // The base (lowest address) of the outgoing stack parameters area is always
-  // sp(), and the limit (highest address) is either {frame_header_base -
-  // spill_slot_size} or {maybe_stack_switch.target_sp} depending on
-  // stack-switching.
-  wasm::StackMemory::StackSwitchInfo maybe_stack_switch;
-  if (iterator_->wasm_stack() != nullptr) {
-    maybe_stack_switch = iterator_->wasm_stack()->stack_switch_info();
-  }
-  FullObjectSlot parameters_limit(
-      maybe_stack_switch.has_value() && maybe_stack_switch.source_fp == fp()
-          ? maybe_stack_switch.target_sp
-          : frame_header_base.address() - spill_slots_size);
-#else
-  FullObjectSlot parameters_limit(frame_header_base.address() -
-                                  spill_slots_size);
-#endif
-  FullObjectSlot parameters_base(&Memory<Address>(sp()));
   FullObjectSlot spill_slots_end(frame_header_base.address() -
                                  spill_slots_size);
 
-  // Visit the rest of the parameters.
-  if (HasTaggedOutgoingParams(code)) {
+  // Visit the rest of the parameters. A fast C call has no outgoing parameters
+  // to visit, and its sp() is unknown.
+  if (!InFastCCall() && HasTaggedOutgoingParams(code)) {
+    // Parameters passed to the callee.
+#if V8_ENABLE_WEBASSEMBLY
+    // Frame layout without stack switching (stack grows upwards):
+    //
+    //         | callee      |
+    //         | frame       |
+    //         |-------------| <- sp()
+    //         | out params  |
+    //         |-------------| <- frame_header_base - spill_slot_space
+    //         | spill slots |
+    //         |-------------| <- frame_header_base
+    //         | frame header|
+    //         |-------------| <- fp()
+    //
+    // With stack-switching:
+    //
+    //        Secondary stack:      Central stack:
+    //
+    //                              | callee     |
+    //                              | frame      |
+    //                              |------------| <- sp()
+    //                              | out params |
+    //        |-------------|       |------------|
+    //        | spill slots |       ^ maybe_stack_switch.target_sp
+    //        |-------------| <- frame_header_base
+    //        | frame header|
+    //        |-------------| <- fp()
+    //
+    // The base (lowest address) of the outgoing stack parameters area is always
+    // sp(), and the limit (highest address) is either {frame_header_base -
+    // spill_slot_size} or {maybe_stack_switch.target_sp} depending on
+    // stack-switching.
+    wasm::StackMemory::StackSwitchInfo maybe_stack_switch;
+    if (iterator_->wasm_stack() != nullptr) {
+      maybe_stack_switch = iterator_->wasm_stack()->stack_switch_info();
+    }
+    FullObjectSlot parameters_limit(
+        maybe_stack_switch.has_value() && maybe_stack_switch.source_fp == fp()
+            ? maybe_stack_switch.target_sp
+            : frame_header_base.address() - spill_slots_size);
+#else
+    FullObjectSlot parameters_limit(frame_header_base.address() -
+                                    spill_slots_size);
+#endif
+    FullObjectSlot parameters_base(&Memory<Address>(sp()));
     v->VisitRootPointers(Root::kStackRoots, nullptr, parameters_base,
                          parameters_limit);
   }
@@ -2833,8 +2916,7 @@ FrameSummary::JavaScriptFrameSummary::CreateStackFrameInfo() const {
   DirectHandle<Script> script(Cast<Script>(shared->script()), isolate());
   DirectHandle<String> function_name =
       JSFunction::GetDebugName(isolate(), function_);
-  if (function_name->length() == 0 &&
-      script->compilation_type() == Script::CompilationType::kEval) {
+  if (function_name->length() == 0 && script->is_eval()) {
     function_name = isolate()->factory()->eval_string();
   }
   int bytecode_offset = code_offset();
@@ -3543,6 +3625,12 @@ void InterpretedFrame::PatchBytecodeArray(
   SetExpression(index, bytecode_array);
 }
 
+Tagged<BytecodeArray> InterpretedFrame::GetOriginalBytecodeArray() const {
+  auto bytecodes = function()->shared()->GetBytecodeArrays(isolate());
+  SBXCHECK_EQ(bytecodes.active, GetBytecodeArray());
+  return bytecodes.original;
+}
+
 int BaselineFrame::GetBytecodeOffset() const {
   Tagged<Code> code = LookupCode();
   return code->GetBytecodeOffsetForBaselinePC(this->pc(), GetBytecodeArray());
@@ -3571,6 +3659,34 @@ uint32_t BuiltinFrame::ComputeParametersCount() const {
 }
 
 #if V8_ENABLE_WEBASSEMBLY
+void TypedFrame::UnwindWasmReturnFromSegment(State* state) const {
+  if (v8_flags.wasm_growable_stacks && iterator_->wasm_stack() != nullptr &&
+      state->fp != kNullAddress && *state->pc_address != kNullAddress) {
+    Address raw_pc = PointerAuthentication::StripPAC(*state->pc_address);
+    Address trampoline =
+        Builtins::EntryOf(Builtin::kWasmReturnFromSegment, isolate());
+    Address current_fp = fp();
+    while (raw_pc == trampoline) {
+      Address old_fp =
+          iterator_->wasm_stack()->GetParentSegmentOldFP(current_fp);
+      CHECK_NE(old_fp, 0);
+      state->pc_address =
+          ResolveReturnAddressLocation(reinterpret_cast<Address*>(
+              old_fp + StandardFrameConstants::kCallerPCOffset));
+      raw_pc = PointerAuthentication::StripPAC(*state->pc_address);
+      current_fp = old_fp;
+    }
+    if (current_fp != fp()) {
+      state->sp = current_fp + StandardFrameConstants::kCallerSPOffset;
+    }
+  }
+}
+
+void WasmFrame::ComputeCallerState(State* state) const {
+  TypedFrame::ComputeCallerState(state);
+  UnwindWasmReturnFromSegment(state);
+}
+
 void WasmFrame::Print(StringStream* accumulator, PrintMode mode, int index,
                       AllowAllocation allow_allocation) const {
   PrintIndex(accumulator, mode, index);
@@ -3586,7 +3702,7 @@ void WasmFrame::Print(StringStream* accumulator, PrintMode mode, int index,
 
   if (wasm_code()->index() == wasm::kAnonymousFuncIndex) {
     accumulator->Add("Anonymous wasm wrapper [pc: %p]\n",
-                     reinterpret_cast<void*>(pc()));
+                     reinterpret_cast<void*>(maybe_unauthenticated_pc()));
     return;
   }
   wasm::WasmCodeRefScope code_ref_scope;
@@ -3608,9 +3724,11 @@ void WasmFrame::Print(StringStream* accumulator, PrintMode mode, int index,
   int func_code_offset = module->functions[func_index].code.offset();
   accumulator->Add(
       "], function #%u ('%s'), pc=%p (+0x%x), pos=%d (+%d) instance=%p\n",
-      func_index, func_name, reinterpret_cast<void*>(pc()),
-      static_cast<int>(pc() - top_summary.code()->instruction_start()), pos,
-      pos - func_code_offset,
+      func_index, func_name,
+      reinterpret_cast<void*>(maybe_unauthenticated_pc()),
+      static_cast<int>(maybe_unauthenticated_pc() -
+                       top_summary.code()->instruction_start()),
+      pos, pos - func_code_offset,
       reinterpret_cast<void*>(trusted_instance_data()->ptr()));
   if (mode != OVERVIEW) accumulator->Add("\n");
 }
@@ -3645,7 +3763,8 @@ Tagged<Script> WasmFrame::script() const { return module_object()->script(); }
 std::tuple<SourcePosition, int>
 WasmFrame::GetInnermostSourcePositionAndFunctionIndex() const {
   wasm::WasmCode* code = wasm_code();
-  int offset = static_cast<int>(pc() - code->instruction_start());
+  int offset =
+      static_cast<int>(maybe_unauthenticated_pc() - code->instruction_start());
   SourcePosition pos = code->GetSourcePositionBefore(offset);
   int func_index = code->index();
   if (pos.isInlined()) {
@@ -3715,11 +3834,12 @@ FrameSummaries WasmFrame::Summarize(AllowAllocation allow_allocation) const {
 }
 
 int WasmFrame::LookupExceptionHandlerInTable() {
-  wasm::WasmCode* code =
-      wasm::GetWasmCodeManager()->LookupCode(isolate(), pc());
+  wasm::WasmCode* code = wasm::GetWasmCodeManager()->LookupCode(
+      isolate(), maybe_unauthenticated_pc());
   if (!code->IsAnonymous() && code->handler_table_size() > 0) {
     HandlerTable table(code);
-    int pc_offset = static_cast<int>(pc() - code->instruction_start());
+    int pc_offset = static_cast<int>(maybe_unauthenticated_pc() -
+                                     code->instruction_start());
     return table.LookupReturn(pc_offset);
   }
   return -1;
@@ -3727,9 +3847,18 @@ int WasmFrame::LookupExceptionHandlerInTable() {
 
 void WasmDebugBreakFrame::Iterate(RootVisitor* v) const {
   DCHECK(caller_pc());
-  auto pair = wasm::GetWasmCodeManager()->LookupCodeAndSafepoint(isolate(),
-                                                                 caller_pc());
-  SafepointEntry& safepoint_entry = pair.second;
+  auto [code, safepoint_entry] =
+      wasm::GetWasmCodeManager()->LookupCodeAndSafepoint(isolate(),
+                                                         caller_pc());
+  if (!safepoint_entry.is_initialized()) {
+    // Trap handler traps from non-debugging code also enter a WASM_DEBUG_BREAK
+    // frame via kWasmTrapHandlerThrowTrap, but do not emit safepoints with
+    // callee-saved registers. In that case, there are no tagged registers to
+    // iterate. Debugging code, however, must always have an initialized
+    // safepoint.
+    DCHECK(!code || !code->for_debugging());
+    return;
+  }
   uint32_t tagged_register_indexes = safepoint_entry.tagged_register_indexes();
 
   while (tagged_register_indexes != 0) {
@@ -3963,6 +4092,7 @@ Address WasmLiftoffSetupFrame::CallingPC() const {
 
 void WasmLiftoffSetupFrame::ComputeCallerState(State* state) const {
   TypedFrame::ComputeCallerState(state);
+  UnwindWasmReturnFromSegment(state);
   // Unlike {CallingPC}, which only runs at safepoints, this can run on a
   // profiler tick: the setup builtin sets the frame marker a few instructions
   // before it signs and spills the calling PC, so the slot can still be
@@ -4020,7 +4150,7 @@ void WasmLiftoffSetupFrame::Iterate(RootVisitor* v) const {
         fp() + WasmLiftoffSetupFrameConstants::kParameterSpillsOffset
                    [num_int_params_in_registers + i]);
 
-    v->VisitRootPointer(Root::kStackRoots, "register parameter", spill_slot);
+    VisitWasmParameterSlot(v, spill_slot);
   }
 
   // Next we scan the slots of stack parameters.
@@ -4039,8 +4169,7 @@ void WasmLiftoffSetupFrame::Iterate(RootVisitor* v) const {
     FullObjectSlot tagged_parameter_limit =
         tagged_parameter_base + num_tagged_stack_slots;
 
-    v->VisitRootPointers(Root::kStackRoots, "stack parameter",
-                         tagged_parameter_base, tagged_parameter_limit);
+    VisitWasmParameterSlots(v, tagged_parameter_base, tagged_parameter_limit);
   }
 }
 #endif  // V8_ENABLE_WEBASSEMBLY

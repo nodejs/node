@@ -329,7 +329,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
                       JumpMode jump_mode = JumpMode::kJump);
 
   // Convenience functions to call/jmp to the code of a JSFunction object.
-  void CallJSFunction(Register function_object, uint16_t argument_count);
+  void CallJSFunction(Register function_object,
+                      uint16_t expected_parameter_count);
   void JumpJSFunction(Register function_object,
                       JumpMode jump_mode = JumpMode::kJump);
   void CallJSDispatchEntry(JSDispatchHandle dispatch_handle,
@@ -425,9 +426,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void CallEphemeronKeyBarrier(Register object, Operand offset,
                                SaveFPRegsMode fp_mode);
-  void CallIndirectPointerBarrier(Register object, Operand offset,
-                                  SaveFPRegsMode fp_mode,
-                                  IndirectPointerTag tag);
+  void CallTrustedPointerBarrier(Register object, Operand offset,
+                                 SaveFPRegsMode fp_mode, TrustedPointerTag tag);
   void CallRecordWriteStubSaveRegisters(
       Register object, Operand offset, SaveFPRegsMode fp_mode,
       StubCallMode mode = StubCallMode::kCallBuiltinPointer);
@@ -810,10 +810,21 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void Popcnt32(Register rd, Register rs, Register scratch);
 
 #if V8_TARGET_ARCH_RISCV64
-  void SignExtendWord(Register rd, Register rs) { sext_w(rd, rs); }
+  void SignExtendWord(Register rd, Register rs) {
+    if (rd == rs && IsRvcReg(rs) && CpuFeatures::IsSupported(ZCB)) {
+      c_sext_w(rd);
+    } else {
+      sext_w(rd, rs);
+    }
+  }
+
   void ZeroExtendWord(Register rd, Register rs) {
     if (CpuFeatures::IsSupported(ZBA)) {
-      zextw(rd, rs);
+      if (rd == rs && IsRvcReg(rs) && CpuFeatures::IsSupported(ZCB)) {
+        c_zext_w(rd);
+      } else {
+        zextw(rd, rs);
+      }
     } else {
       Sll64(rd, rs, 32);
       Srl64(rd, rd, 32);
@@ -1184,6 +1195,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   // Load an object from the root table.
   void LoadRoot(Register destination, RootIndex index) final;
   void LoadTaggedRoot(Register destination, RootIndex index);
+  void StoreTaggedRoot(const MemOperand& destination, RootIndex index);
   void LoadCompressedTaggedRoot(Register destination, RootIndex index);
 
   void LoadMap(Register destination, Register object);
@@ -1369,8 +1381,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   // When the sandbox is enabled, these are indirect pointers using the trusted
   // pointer table. Otherwise they are regular tagged fields.
   void LoadTrustedPointerField(Register destination, MemOperand field_operand,
-                               IndirectPointerTag tag);
-  // As above, but for kUnknownIndirectPointerTag. The type of the loaded object
+                               TrustedPointerTagRange tag_range);
+  // As above, but for kUnknownTrustedPointerTag. The type of the loaded object
   // is unknown, so this helper will check for a series of expected types and
   // jump to the given labels if the loaded object has a matching type. If the
   // field is null (with enabled sandbox) or a Smi (with disabled sandbox) and
@@ -1385,13 +1397,14 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
       const std::initializer_list<std::tuple<InstanceType, Label*>>& cases,
       Label* is_unavailable = nullptr);
   // Store a trusted pointer field.
-  void StoreTrustedPointerField(Register value, MemOperand dst_field_operand);
+  void StoreTrustedPointerField(
+      Register value, MemOperand dst_field_operand,
+      Trapper&& trapper = [](int) {});
   // Load a code pointer field.
   // These are special versions of trusted pointers that, when the sandbox is
-  // enabled, reference code objects through the code pointer table.
+  // enabled, reference code objects through the trusted pointer table.
   void LoadCodePointerField(Register destination, MemOperand field_operand) {
-    LoadTrustedPointerField(destination, field_operand,
-                            kCodeIndirectPointerTag);
+    LoadTrustedPointerField(destination, field_operand, kCodeTrustedPointerTag);
   }
   // Store a code pointer field.
   void StoreCodePointerField(Register value, MemOperand dst_field_operand) {
@@ -1451,7 +1464,6 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   // Transform a SandboxedPointer from/to its encoded form, which is used when
   // the pointer is stored on the heap and ensures that the pointer will always
   // point into the sandbox.
-  void DecodeSandboxedPointer(Register value);
   void LoadSandboxedPointerField(Register destination,
                                  const MemOperand& field_operand,
                                  Trapper&& trapper = [](int){});
@@ -1459,21 +1471,10 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
                                   const MemOperand& dst_field_operand,
                                   Trapper&& trapper = [](int){});
 
-  // Loads an indirect pointer field.
-  // Only available when the sandbox is enabled, but always visible to avoid
-  // having to place the #ifdefs into the caller.
-  void LoadIndirectPointerField(Register destination, MemOperand field_operand,
-                                IndirectPointerTagRange tag_range);
-  // Store an indirect pointer field.
-  // Only available when the sandbox is enabled, but always visible to avoid
-  // having to place the #ifdefs into the caller.
-  void StoreIndirectPointerField(Register value, MemOperand dst_field_operand,
-                                 Trapper&& trapper = [](int){});
-
 #ifdef V8_ENABLE_SANDBOX
-  // Retrieve the heap object referenced by the given indirect pointer handle.
-  void ResolveIndirectPointerHandle(Register destination, Register handle,
-                                    IndirectPointerTagRange tag_range);
+  // Retrieve the heap object referenced by the given trusted pointer handle.
+  void ResolveTrustedPointerHandle(Register destination, Register handle,
+                                   TrustedPointerTagRange tag_range);
 #endif
 
   void AtomicDecompressTaggedSigned(Register dst, const MemOperand& src,
@@ -1946,6 +1947,10 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void LoadEntrypointAndParameterCountFromJSDispatchTable(
       Register entrypoint, Register parameter_count, Register dispatch_handle,
       Register scratch);
+  void PushDispatchHandle(Register dispatch_handle, Register scratch1,
+                          Register scratch2);
+  void PopDispatchHandle(Register dispatch_handle, Register scratch1,
+                         Register scratch2);
 #endif  // V8_TARGET_ARCH_RISCV64
   // Load a protected pointer field.
   void LoadProtectedPointerField(Register destination,

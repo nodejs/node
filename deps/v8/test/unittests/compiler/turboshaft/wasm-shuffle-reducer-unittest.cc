@@ -5,13 +5,15 @@
 #include "src/compiler/turboshaft/wasm-shuffle-reducer.h"
 
 #include "src/base/vector.h"
+#include "src/compiler/backend/simd-shuffle.h"
 #include "src/compiler/turboshaft/assembler.h"
 #include "src/compiler/turboshaft/copying-phase.h"
 #include "src/compiler/turboshaft/dead-code-elimination-reducer.h"
+#include "src/compiler/turboshaft/loop-unrolling-reducer.h"
 #include "src/compiler/turboshaft/operations.h"
 #include "src/compiler/turboshaft/representations.h"
 #include "src/compiler/turboshaft/required-optimization-reducer.h"
-#include "test/common/flag-utils.h"
+#include "test/common/wasm/flag-utils.h"
 #include "test/unittests/compiler/turboshaft/reducer-test.h"
 
 namespace v8::internal::compiler::turboshaft {
@@ -225,6 +227,152 @@ TEST_F(ReducerTest, BinaryExtLowShuffle) {
                     .IsLow(kSimd128HalfSize));
     test.Run<WasmShuffleReducer>();
   }
+}
+
+TEST_F(ReducerTest, BinaryPassThruShuffleWidensToLaneBoundary) {
+  FLAG_SCOPE(future_wasm_simd_opt);
+  auto test = CreateFromGraph(1, [&](auto& Asm) {
+    auto ShuffleKind = Simd128ShuffleOp::Kind::kI8x16;
+    auto zero =
+        __ Simd128Splat(__ Word32Constant(0), Simd128SplatOp::Kind::kI32x4);
+    auto one =
+        __ Simd128Splat(__ Word32Constant(1), Simd128SplatOp::Kind::kI32x4);
+    auto two =
+        __ Simd128Splat(__ Word32Constant(2), Simd128SplatOp::Kind::kI32x4);
+    auto three =
+        __ Simd128Splat(__ Word32Constant(3), Simd128SplatOp::Kind::kI32x4);
+    auto four =
+        __ Simd128Splat(__ Word32Constant(4), Simd128SplatOp::Kind::kI32x4);
+    auto five =
+        __ Simd128Splat(__ Word32Constant(5), Simd128SplatOp::Kind::kI32x4);
+    constexpr uint8_t shuffle_bytes[kSimd128Size] = {0, 1, 2, 3, 4, 5, 6, 7,
+                                                     0, 0, 0, 0, 0, 0, 0, 0};
+
+    V<Simd128> unary_shuffle =
+        Asm.Capture(__ Simd128Shuffle(zero, one, ShuffleKind, shuffle_bytes),
+                    "unary_shuffle");
+    V<Simd128> binary_left_shuffle =
+        Asm.Capture(__ Simd128Shuffle(one, two, ShuffleKind, shuffle_bytes),
+                    "binary_left_shuffle");
+    V<Simd128> binary_right_shuffle =
+        Asm.Capture(__ Simd128Shuffle(two, three, ShuffleKind, shuffle_bytes),
+                    "binary_right_shuffle");
+    V<Simd128> ternary_first_shuffle =
+        Asm.Capture(__ Simd128Shuffle(three, four, ShuffleKind, shuffle_bytes),
+                    "ternary_first_shuffle");
+    V<Simd128> ternary_second_shuffle =
+        Asm.Capture(__ Simd128Shuffle(four, five, ShuffleKind, shuffle_bytes),
+                    "ternary_second_shuffle");
+    V<Simd128> ternary_third_shuffle =
+        Asm.Capture(__ Simd128Shuffle(five, zero, ShuffleKind, shuffle_bytes),
+                    "ternary_third_shuffle");
+
+    OpIndex unary =
+        __ Simd128Unary(unary_shuffle, Simd128UnaryOp::Kind::kI8x16Abs);
+    OpIndex binary = __ Simd128Binop(binary_left_shuffle, binary_right_shuffle,
+                                     Simd128BinopOp::Kind::kI16x8Add);
+    OpIndex ternary = __ Simd128Ternary(
+        ternary_first_shuffle, ternary_second_shuffle, ternary_third_shuffle,
+        Simd128TernaryOp::Kind::kI64x2RelaxedLaneSelect);
+
+    OpIndex unary_binary =
+        __ Simd128Binop(unary, binary, Simd128BinopOp::Kind::kS128Or);
+    OpIndex result =
+        __ Simd128Binop(unary_binary, ternary, Simd128BinopOp::Kind::kS128Or);
+    __ Return(
+        __ Simd128ExtractLane(result, Simd128ExtractLaneOp::Kind::kI8x16S, 0));
+  });
+
+  WasmShuffleAnalyzer analyzer(test.zone(), test.graph());
+  analyzer.Run();
+  EXPECT_TRUE(analyzer.ShouldReduce());
+  EXPECT_TRUE(analyzer.GetDemandedBytes(test.GetCapture("unary_shuffle").Get())
+                  .IsLow(1));
+  EXPECT_TRUE(
+      analyzer.GetDemandedBytes(test.GetCapture("binary_left_shuffle").Get())
+          .IsLow(2));
+  EXPECT_TRUE(
+      analyzer.GetDemandedBytes(test.GetCapture("binary_right_shuffle").Get())
+          .IsLow(2));
+  EXPECT_TRUE(
+      analyzer.GetDemandedBytes(test.GetCapture("ternary_first_shuffle").Get())
+          .IsLow(8));
+  EXPECT_TRUE(
+      analyzer.GetDemandedBytes(test.GetCapture("ternary_second_shuffle").Get())
+          .IsLow(8));
+  EXPECT_TRUE(
+      analyzer.GetDemandedBytes(test.GetCapture("ternary_third_shuffle").Get())
+          .IsLow(8));
+  test.Run<WasmShuffleReducer>();
+}
+
+TEST_F(ReducerTest, PassThruDepthLimit) {
+  FLAG_SCOPE(future_wasm_simd_opt);
+  constexpr uint8_t kLimit = DemandedByteAnalysis::kMaxPassThruDepth;
+  auto test_depth = std::to_array<uint8_t>({kLimit, kLimit + 1});
+
+  for (uint8_t depth : test_depth) {
+    SCOPED_TRACE(static_cast<int>(depth));
+    auto test = CreateFromGraph(1, [depth](auto& Asm) {
+      auto ShuffleKind = Simd128ShuffleOp::Kind::kI8x16;
+      auto left =
+          __ Simd128Splat(__ Word32Constant(1), Simd128SplatOp::Kind::kI32x4);
+      auto right =
+          __ Simd128Splat(__ Word32Constant(0), Simd128SplatOp::Kind::kI32x4);
+      constexpr uint8_t shuffle_bytes[kSimd128Size] = {0, 1, 2, 3, 4, 5, 6, 7,
+                                                       0, 0, 0, 0, 0, 0, 0, 0};
+      OpIndex shuffle = Asm.Capture(
+          __ Simd128Shuffle(left, right, ShuffleKind, shuffle_bytes),
+          "shuffle");
+      OpIndex value = shuffle;
+      for (uint8_t i = 0; i < depth; ++i) {
+        value = __ Simd128Unary(value, Simd128UnaryOp::Kind::kS128Not);
+      }
+      __ Return(
+          __ Simd128ExtractLane(value, Simd128ExtractLaneOp::Kind::kI8x16S, 0));
+    });
+
+    WasmShuffleAnalyzer analyzer(test.zone(), test.graph());
+    analyzer.Run();
+    if (depth <= kLimit) {
+      EXPECT_TRUE(analyzer.ShouldReduce());
+      EXPECT_TRUE(
+          analyzer.GetDemandedBytes(test.GetCapture("shuffle").Get()).IsLow(1));
+    } else {
+      EXPECT_FALSE(analyzer.ShouldReduce());
+    }
+    test.Run<WasmShuffleReducer>();
+  }
+}
+
+TEST_F(ReducerTest, LowHalfOpsDoNotConsumePassThruDepth) {
+  FLAG_SCOPE(future_wasm_simd_opt);
+  constexpr uint8_t kLimit = DemandedByteAnalysis::kMaxPassThruDepth;
+
+  auto test = CreateFromGraph(1, [](auto& Asm) {
+    auto ShuffleKind = Simd128ShuffleOp::Kind::kI8x16;
+    auto left =
+        __ Simd128Splat(__ Word32Constant(1), Simd128SplatOp::Kind::kI32x4);
+    auto right =
+        __ Simd128Splat(__ Word32Constant(0), Simd128SplatOp::Kind::kI32x4);
+    constexpr uint8_t shuffle_bytes[kSimd128Size] = {0, 1, 2, 3, 4, 5, 6, 7,
+                                                     0, 0, 0, 0, 0, 0, 0, 0};
+    OpIndex shuffle = Asm.Capture(
+        __ Simd128Shuffle(left, right, ShuffleKind, shuffle_bytes), "shuffle");
+    OpIndex value = shuffle;
+    for (uint8_t i = 0; i < kLimit; ++i) {
+      value = __ Simd128Unary(value, Simd128UnaryOp::Kind::kS128Not);
+    }
+    __ Return(
+        __ Simd128Unary(value, Simd128UnaryOp::Kind::kI16x8SConvertI8x16Low));
+  });
+
+  WasmShuffleAnalyzer analyzer(test.zone(), test.graph());
+  analyzer.Run();
+  EXPECT_TRUE(analyzer.ShouldReduce());
+  EXPECT_TRUE(
+      analyzer.GetDemandedBytes(test.GetCapture("shuffle").Get()).IsLow(8));
+  test.Run<WasmShuffleReducer>();
 }
 
 TEST_F(ReducerTest, BinaryExtLowUnaryShuffle) {
@@ -727,6 +875,119 @@ TEST_F(ReducerTest, ShuffleOfShuffleRejectsRoundedWindowPastInputEnd) {
   EXPECT_EQ(reduced_inner->kind, Simd128ShuffleOp::Kind::kI8x16);
 }
 
+TEST_F(ReducerTest, ShuffleOfShuffleShiftsOnce) {
+  // Test that the analysis is only run once.
+  constexpr std::array<uint8_t, kSimd128Size> shuffle0 = {
+      24, 13, 2, 30, 28, 31, 13, 31, 17, 27, 2, 0, 19, 31, 31, 0};
+  constexpr std::array<uint8_t, kSimd128Size> shuffle1 = {
+      2, 28, 0, 31, 24, 31, 5, 25, 30, 26, 0, 5, 0, 11, 6, 18};
+  constexpr std::array<uint8_t, kSimd128Size> shuffle2 = {
+      31, 31, 28, 4, 31, 11, 19, 22, 31, 20, 0, 3, 15, 30, 3, 0};
+  constexpr std::array<uint8_t, kSimd128Size> shuffle5 = {
+      3, 1, 21, 31, 16, 2, 9, 10, 22, 0, 31, 29, 0, 1, 0, 1};
+
+  auto test = CreateFromGraph(1, [&](auto& Asm) {
+    auto ShuffleKind = Simd128ShuffleOp::Kind::kI8x16;
+    auto a =
+        __ Simd128Splat(__ Word32Constant(0), Simd128SplatOp::Kind::kI32x4);
+    auto b =
+        __ Simd128Splat(__ Word32Constant(1), Simd128SplatOp::Kind::kI32x4);
+    auto c =
+        __ Simd128Splat(__ Word32Constant(2), Simd128SplatOp::Kind::kI32x4);
+    auto d =
+        __ Simd128Splat(__ Word32Constant(3), Simd128SplatOp::Kind::kI32x4);
+
+    OpIndex x0 = Asm.Capture(
+        __ Simd128Shuffle(a, b, ShuffleKind, shuffle0.data()), "x0");
+    OpIndex y0 = __ Simd128Shuffle(c, d, ShuffleKind, shuffle1.data());
+    OpIndex z0 = Asm.Capture(
+        __ Simd128Shuffle(x0, y0, ShuffleKind, shuffle2.data()), "z0");
+
+    OpIndex x1 = Asm.Capture(
+        __ Simd128Shuffle(b, c, ShuffleKind, shuffle0.data()), "x1");
+    OpIndex y1 = __ Simd128Shuffle(d, a, ShuffleKind, shuffle1.data());
+    OpIndex z1 = Asm.Capture(
+        __ Simd128Shuffle(x1, y1, ShuffleKind, shuffle5.data()), "z1");
+
+    OpIndex extmul =
+        __ Simd128Binop(z0, z1, Simd128BinopOp::Kind::kI64x2ExtMulLowI32x4S);
+    __ Return(
+        __ Simd128Unary(extmul, Simd128UnaryOp::Kind::kI32x4UConvertI16x8Low));
+  });
+
+  test.Run<WasmShuffleReducer>();
+
+  const Simd128ShuffleOp* reduced_x0 =
+      test.GetCapture("x0").GetAs<Simd128ShuffleOp>();
+  ASSERT_TRUE(reduced_x0);
+  const Simd128ShuffleOp* reduced_z0 =
+      test.GetCapture("z0").GetAs<Simd128ShuffleOp>();
+  ASSERT_TRUE(reduced_z0);
+  const Simd128ShuffleOp* reduced_x1 =
+      test.GetCapture("x1").GetAs<Simd128ShuffleOp>();
+  ASSERT_TRUE(reduced_x1);
+  const Simd128ShuffleOp* reduced_z1 =
+      test.GetCapture("z1").GetAs<Simd128ShuffleOp>();
+  ASSERT_TRUE(reduced_z1);
+
+  if (v8_flags.future_wasm_simd_opt) {
+    // z0 only needs bytes {31, 31, 28, 4} from x0/y0. Since byte 28 comes from
+    // x0, x0 can be shifted once to expose that byte as its byte zero.
+    EXPECT_EQ(reduced_x0->kind, Simd128ShuffleOp::Kind::kI8x1);
+    EXPECT_EQ(reduced_x0->shuffle[0], 28);
+
+    EXPECT_EQ(reduced_z0->kind, Simd128ShuffleOp::Kind::kI8x4);
+    EXPECT_EQ(reduced_z0->shuffle[0], 31);
+    EXPECT_EQ(reduced_z0->shuffle[1], 31);
+    EXPECT_EQ(reduced_z0->shuffle[2], 28);
+    EXPECT_EQ(reduced_z0->shuffle[3], 0);
+
+    // z1 needs a four-byte window from x1, so x1 is shifted once and z1 is
+    // rewritten to address the shifted x1 bytes. If the analysis runs twice,
+    // x1 is incorrectly shifted a second time to {2, 30, 28, 28}, while z1 is
+    // still written for the once-shifted producer.
+    EXPECT_EQ(reduced_x1->kind, Simd128ShuffleOp::Kind::kI8x4);
+    EXPECT_EQ(reduced_x1->shuffle[0], 13);
+    EXPECT_EQ(reduced_x1->shuffle[1], 2);
+    EXPECT_EQ(reduced_x1->shuffle[2], 30);
+    EXPECT_EQ(reduced_x1->shuffle[3], 28);
+
+    EXPECT_EQ(reduced_z1->kind, Simd128ShuffleOp::Kind::kI8x4);
+    EXPECT_EQ(reduced_z1->shuffle[0], 2);
+    EXPECT_EQ(reduced_z1->shuffle[1], 0);
+    EXPECT_EQ(reduced_z1->shuffle[2], 21);
+    EXPECT_EQ(reduced_z1->shuffle[3], 31);
+  } else {
+    EXPECT_EQ(reduced_x0->kind, Simd128ShuffleOp::Kind::kI8x8);
+    EXPECT_EQ(reduced_x0->shuffle[0], 24);
+    EXPECT_EQ(reduced_x0->shuffle[1], 13);
+    EXPECT_EQ(reduced_x0->shuffle[2], 2);
+    EXPECT_EQ(reduced_x0->shuffle[3], 30);
+    EXPECT_EQ(reduced_x0->shuffle[4], 28);
+    EXPECT_EQ(reduced_x0->shuffle[5], 31);
+    EXPECT_EQ(reduced_x0->shuffle[6], 13);
+    EXPECT_EQ(reduced_x0->shuffle[7], 31);
+
+    EXPECT_EQ(reduced_z0->kind, Simd128ShuffleOp::Kind::kI8x4);
+    EXPECT_EQ(reduced_z0->shuffle[0], 31);
+    EXPECT_EQ(reduced_z0->shuffle[1], 31);
+    EXPECT_EQ(reduced_z0->shuffle[2], 28);
+    EXPECT_EQ(reduced_z0->shuffle[3], 4);
+
+    EXPECT_EQ(reduced_x1->kind, Simd128ShuffleOp::Kind::kI8x4);
+    EXPECT_EQ(reduced_x1->shuffle[0], 24);
+    EXPECT_EQ(reduced_x1->shuffle[1], 13);
+    EXPECT_EQ(reduced_x1->shuffle[2], 2);
+    EXPECT_EQ(reduced_x1->shuffle[3], 30);
+
+    EXPECT_EQ(reduced_z1->kind, Simd128ShuffleOp::Kind::kI8x4);
+    EXPECT_EQ(reduced_z1->shuffle[0], 3);
+    EXPECT_EQ(reduced_z1->shuffle[1], 1);
+    EXPECT_EQ(reduced_z1->shuffle[2], 21);
+    EXPECT_EQ(reduced_z1->shuffle[3], 31);
+  }
+}
+
 TEST_F(ReducerTest, ExtractLaneNarrowsShuffle) {
   using ExtractCase = std::tuple<Simd128ExtractLaneOp::Kind, uint8_t,
                                  Simd128ShuffleOp::Kind, DemandedBytes>;
@@ -865,11 +1126,15 @@ TEST_F(ReducerTest, ShuffleShuffle) {
     });
     WasmShuffleAnalyzer analyzer(test.zone(), test.graph());
     analyzer.Run();
-    EXPECT_TRUE(analyzer.ShouldReduce());
-    const Simd128ShuffleOp* input_shuffle =
-        test.GetCapture("input_shuffle").GetAs<Simd128ShuffleOp>();
-    EXPECT_TRUE(
-        analyzer.GetDemandedBytes(input_shuffle).IsLow(demanded.bytes()));
+    if (demanded.bytes() != 16) {
+      EXPECT_TRUE(analyzer.ShouldReduce());
+      const Simd128ShuffleOp* input_shuffle =
+          test.GetCapture("input_shuffle").GetAs<Simd128ShuffleOp>();
+      EXPECT_TRUE(
+          analyzer.GetDemandedBytes(input_shuffle).IsLow(demanded.bytes()));
+    } else {
+      EXPECT_FALSE(analyzer.ShouldReduce());
+    }
     test.Run<WasmShuffleReducer>();
   }
 }
@@ -972,6 +1237,574 @@ TEST_F(ReducerTest, ShuffleTwoShuffles) {
               demanded_right.bytes());
     test.Run<WasmShuffleReducer>();
   }
+}
+
+namespace {
+SimdShuffle::ShuffleArray<kSimd128Size> Mask(
+    const SimdShuffle::CanonicalShuffle shuffle) {
+  const std::optional<SimdShuffle::ShuffleArray<kSimd128Size>> byte_mask =
+      SimdShuffle::TryGetCanonicalMask(shuffle);
+  CHECK(byte_mask.has_value());
+  return *byte_mask;
+}
+}  // namespace
+
+TEST_F(ReducerTest, NarrowShuffle) {
+  using Unary = Simd128UnaryOp::Kind;
+  using Binary = Simd128BinopOp::Kind;
+  using Shuffle = SimdShuffle::ShuffleArray<>;
+  using CanonicalShuffle = SimdShuffle::CanonicalShuffle;
+
+  struct Config {
+    Unary left_extend;
+    Unary right_extend;
+    Shuffle lower_shuffle;
+    Shuffle upper_shuffle;
+    Binary narrow;
+    bool expect_reduced;
+    Shuffle expected_shuffle{};
+  };
+
+  const Shuffle zip8_low = Mask(CanonicalShuffle::kS8x16InterleaveLowHalves);
+  const Shuffle zip16_low = Mask(CanonicalShuffle::kS16x8InterleaveLowHalves);
+  const Shuffle zip16_high = Mask(CanonicalShuffle::kS16x8InterleaveHighHalves);
+  const Shuffle zip32_low = Mask(CanonicalShuffle::kS32x4InterleaveLowHalves);
+  const Shuffle zip32_high = Mask(CanonicalShuffle::kS32x4InterleaveHighHalves);
+
+  const Config configs[] = {
+      {Unary::kI16x8SConvertI8x16Low, Unary::kI16x8SConvertI8x16Low, zip16_low,
+       zip16_high, Binary::kI8x16SConvertI16x8, true, zip8_low},
+      {Unary::kI16x8UConvertI8x16Low, Unary::kI16x8UConvertI8x16Low, zip16_low,
+       zip16_high, Binary::kI8x16UConvertI16x8, true, zip8_low},
+      {Unary::kI32x4SConvertI16x8Low, Unary::kI32x4SConvertI16x8Low, zip32_low,
+       zip32_high, Binary::kI16x8SConvertI32x4, true, zip16_low},
+      {Unary::kI32x4UConvertI16x8Low, Unary::kI32x4UConvertI16x8Low, zip32_low,
+       zip32_high, Binary::kI16x8UConvertI32x4, true, zip16_low},
+      // Right extend's signedness mismatches from narrowing.
+      {Unary::kI16x8SConvertI8x16Low, Unary::kI16x8UConvertI8x16Low, zip16_low,
+       zip16_high, Binary::kI8x16SConvertI16x8, false},
+      // Right extend's lane size mismatches from narrowing.
+      {Unary::kI16x8SConvertI8x16Low, Unary::kI32x4SConvertI16x8Low, zip16_low,
+       zip16_high, Binary::kI8x16SConvertI16x8, false},
+      // Both extends' lane size mismatches from narrowing.
+      {Unary::kI16x8SConvertI8x16Low, Unary::kI16x8SConvertI8x16Low, zip16_low,
+       zip16_high, Binary::kI16x8SConvertI32x4, false},
+      // Lower/upper shuffle's lane size mismatches from widening operations.
+      {Unary::kI32x4SConvertI16x8Low, Unary::kI32x4SConvertI16x8Low, zip16_low,
+       zip32_high, Binary::kI16x8SConvertI32x4, false},
+      {Unary::kI32x4SConvertI16x8Low, Unary::kI32x4SConvertI16x8Low, zip32_low,
+       zip16_high, Binary::kI16x8SConvertI32x4, false}};
+
+  const RegisterRepresentation reps[] = {RegisterRepresentation::Simd128(),
+                                         RegisterRepresentation::Simd128()};
+
+  for (const Config& config : configs) {
+    SCOPED_TRACE(config.left_extend);
+    SCOPED_TRACE(config.right_extend);
+    SCOPED_TRACE(::testing::PrintToString(config.lower_shuffle));
+    SCOPED_TRACE(::testing::PrintToString(config.upper_shuffle));
+    SCOPED_TRACE(config.narrow);
+
+    auto test = CreateFromGraph(base::VectorOf(reps), [&](auto& Asm) {
+      constexpr auto kind = Simd128ShuffleOp::Kind::kI8x16;
+      OpIndex lhs = Asm.Capture(Asm.template GetParameter<Simd128>(0), "lhs");
+      OpIndex rhs = Asm.Capture(Asm.template GetParameter<Simd128>(1), "rhs");
+      OpIndex wide_left = __ Simd128Unary(lhs, config.left_extend);
+      OpIndex wide_right = __ Simd128Unary(rhs, config.right_extend);
+      OpIndex first_shuffle = __ Simd128Shuffle(wide_left, wide_right, kind,
+                                                config.lower_shuffle.data());
+      OpIndex second_shuffle = __ Simd128Shuffle(wide_left, wide_right, kind,
+                                                 config.upper_shuffle.data());
+      OpIndex narrow = Asm.Capture(
+          __ Simd128Binop(first_shuffle, second_shuffle, config.narrow),
+          "narrow");
+      __ Return(narrow);
+    });
+
+    WasmShuffleAnalyzer analyzer(test.zone(), test.graph());
+    analyzer.Run();
+    const auto* narrow = test.GetCapture("narrow").GetAs<Simd128BinopOp>();
+    ASSERT_NE(narrow, nullptr);
+    EXPECT_EQ(analyzer.GetNarrowShuffleCandidate(test.graph().Index(*narrow))
+                  .has_value(),
+              config.expect_reduced);
+    test.Run<WasmShuffleReducer>();
+    test.Run<DeadCodeEliminationReducer>();
+
+    if (!config.expect_reduced) {
+      EXPECT_TRUE(test.GetCapture("narrow").GetAs<Simd128BinopOp>());
+      continue;
+    }
+    const auto* shuffle = test.GetCapture("narrow").GetAs<Simd128ShuffleOp>();
+    ASSERT_TRUE(shuffle);
+    EXPECT_EQ(shuffle->kind, Simd128ShuffleOp::Kind::kI8x16);
+    EXPECT_EQ(shuffle->shuffle, config.expected_shuffle);
+    EXPECT_TRUE(test.GetCapture("lhs").Is(shuffle->left()));
+    EXPECT_TRUE(test.GetCapture("rhs").Is(shuffle->right()));
+    EXPECT_EQ(test.CountOp(Opcode::kSimd128Binop), 0u);
+    EXPECT_EQ(test.CountOp(Opcode::kSimd128Unary), 0u);
+    EXPECT_EQ(test.CountOp(Opcode::kSimd128Shuffle), 1u);
+    EXPECT_TRUE(analyzer.ShouldReduce());
+  }
+}
+
+TEST_F(ReducerTest, I32x4AddReduceOfDotI8x16S) {
+  auto test = CreateFromGraph(1, [](auto& Asm) {
+    constexpr auto SplatKind = Simd128SplatOp::Kind::kI8x16;
+    constexpr auto ShuffleKind = Simd128ShuffleOp::Kind::kI8x16;
+    constexpr auto DotKind = Simd128BinopOp::Kind::kI32x4DotI8x16S;
+    constexpr auto AddKind = Simd128BinopOp::Kind::kI32x4Add;
+    constexpr uint8_t shuffle_bytes[kSimd128Size] = {
+        0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15};
+
+    V<Simd128> left_input0 = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(16), SplatKind), "left_input0");
+    V<Simd128> right_input0 = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(17), SplatKind), "right_input0");
+    V<Simd128> left_input1 = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(18), SplatKind), "left_input1");
+    V<Simd128> right_input1 = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(19), SplatKind), "right_input1");
+    V<Simd128> left_input2 = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(20), SplatKind), "left_input2");
+    V<Simd128> right_input2 = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(21), SplatKind), "right_input2");
+    V<Simd128> initial_accumulator =
+        __ Simd128Splat(__ Word32Constant(0), Simd128SplatOp::Kind::kI32x4);
+
+    Block* loop = __ NewLoopHeader();
+    Block *done = __ NewBlock(), *backedge = __ NewBlock();
+    V<Word32> initial_iteration = __ Word32Constant(0);
+
+    __ Goto(loop);
+    __ Bind(loop);
+    OpIndex accumulator_phi = __ PendingLoopPhi(
+        initial_accumulator, RegisterRepresentation::Simd128());
+    OpIndex iteration_phi =
+        __ PendingLoopPhi(initial_iteration, RegisterRepresentation::Word32());
+
+    V<Simd128> left_shuffle0 =
+        __ Simd128Shuffle(left_input0, left_input0, ShuffleKind, shuffle_bytes);
+    V<Simd128> right_shuffle0 = __ Simd128Shuffle(right_input0, right_input0,
+                                                  ShuffleKind, shuffle_bytes);
+    V<Simd128> dot0 = Asm.Capture(
+        __ Simd128Binop(left_shuffle0, right_shuffle0, DotKind), "dot0");
+
+    V<Simd128> left_shuffle1 =
+        __ Simd128Shuffle(left_input1, left_input1, ShuffleKind, shuffle_bytes);
+    V<Simd128> right_shuffle1 = __ Simd128Shuffle(right_input1, right_input1,
+                                                  ShuffleKind, shuffle_bytes);
+    V<Simd128> dot1 = Asm.Capture(
+        __ Simd128Binop(left_shuffle1, right_shuffle1, DotKind), "dot1");
+
+    V<Simd128> left_shuffle2 =
+        __ Simd128Shuffle(left_input2, left_input2, ShuffleKind, shuffle_bytes);
+    V<Simd128> right_shuffle2 = __ Simd128Shuffle(right_input2, right_input2,
+                                                  ShuffleKind, shuffle_bytes);
+    V<Simd128> dot2 = Asm.Capture(
+        __ Simd128Binop(left_shuffle2, right_shuffle2, DotKind), "dot2");
+
+    V<Simd128> dot_chain =
+        __ Simd128Binop(__ Simd128Binop(dot0, dot1, AddKind), dot2, AddKind);
+    V<Simd128> next_accumulator =
+        __ Simd128Binop(V<Simd128>::Cast(accumulator_phi), dot_chain, AddKind);
+    V<Word32> next_iteration = __ Word32Add(V<Word32>::Cast(iteration_phi), 1);
+    __ Branch(__ Word32Equal(next_iteration, 4), done, backedge);
+
+    __ Bind(backedge);
+    __ Goto(loop);
+
+    __ Bind(done);
+    V<Simd128> reduce = __ Simd128Reduce(
+        next_accumulator, Simd128ReduceOp::Kind::kI32x4AddReduce);
+    __ Return(
+        __ Simd128ExtractLane(reduce, Simd128ExtractLaneOp::Kind::kI32x4, 0));
+
+    __ output_graph().template Replace<PhiOp>(
+        accumulator_phi,
+        base::VectorOf<OpIndex>({initial_accumulator, next_accumulator}),
+        RegisterRepresentation::Simd128());
+    __ output_graph().template Replace<PhiOp>(
+        iteration_phi,
+        base::VectorOf<OpIndex>({initial_iteration, next_iteration}),
+        RegisterRepresentation::Word32());
+  });
+
+  test.Run<WasmShuffleReducer>();
+  test.Run<DeadCodeEliminationReducer>();
+
+  ASSERT_EQ(test.CountOp(Opcode::kSimd128Reduce), 1u);
+  ASSERT_EQ(test.CountOp(Opcode::kSimd128Shuffle), 0u);
+
+  struct DotExpectation {
+    const char* dot;
+    const char* left;
+    const char* right;
+  };
+  for (const DotExpectation expectation :
+       {DotExpectation{"dot0", "left_input0", "right_input0"},
+        DotExpectation{"dot1", "left_input1", "right_input1"},
+        DotExpectation{"dot2", "left_input2", "right_input2"}}) {
+    const Simd128BinopOp* dot =
+        test.GetCapture(expectation.dot).GetAs<Simd128BinopOp>();
+    ASSERT_TRUE(dot);
+    EXPECT_EQ(dot->kind, Simd128BinopOp::Kind::kI32x4DotI8x16S);
+    EXPECT_FALSE(test.graph().Get(dot->left()).Is<Simd128ShuffleOp>());
+    EXPECT_FALSE(test.graph().Get(dot->right()).Is<Simd128ShuffleOp>());
+    EXPECT_TRUE(test.GetCapture(expectation.left).Is(dot->left()));
+    EXPECT_TRUE(test.GetCapture(expectation.right).Is(dot->right()));
+  }
+}
+
+TEST_F(ReducerTest, I32x4AddReduceOfDotI8x16SInUnrolledLoop) {
+  auto test = CreateFromGraph(1, [](auto& Asm) {
+    constexpr auto SplatKind = Simd128SplatOp::Kind::kI8x16;
+    constexpr auto ShuffleKind = Simd128ShuffleOp::Kind::kI8x16;
+    constexpr auto DotKind = Simd128BinopOp::Kind::kI32x4DotI8x16S;
+    constexpr auto AddKind = Simd128BinopOp::Kind::kI32x4Add;
+    constexpr uint8_t shuffle_bytes[kSimd128Size] = {
+        0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15};
+
+    V<Simd128> left_input = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(16), SplatKind), "left_input");
+    V<Simd128> right_input = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(17), SplatKind), "right_input");
+    V<Simd128> initial_accumulator =
+        __ Simd128Splat(__ Word32Constant(0), Simd128SplatOp::Kind::kI32x4);
+
+    Block* loop = __ NewLoopHeader();
+    Block* done = __ NewBlock();
+    V<Word32> initial_iteration = __ Word32Constant(0);
+
+    __ Goto(loop);
+    __ Bind(loop);
+    OpIndex accumulator_phi = __ PendingLoopPhi(
+        initial_accumulator, RegisterRepresentation::Simd128());
+    OpIndex iteration_phi =
+        __ PendingLoopPhi(initial_iteration, RegisterRepresentation::Word32());
+
+    V<Simd128> left_shuffle =
+        __ Simd128Shuffle(left_input, left_input, ShuffleKind, shuffle_bytes);
+    V<Simd128> right_shuffle =
+        __ Simd128Shuffle(right_input, right_input, ShuffleKind, shuffle_bytes);
+    V<Simd128> dot = Asm.Capture(
+        __ Simd128Binop(left_shuffle, right_shuffle, DotKind), "dot");
+
+    V<Simd128> next_accumulator =
+        __ Simd128Binop(V<Simd128>::Cast(accumulator_phi), dot, AddKind);
+    V<Word32> next_iteration = __ Word32Add(V<Word32>::Cast(iteration_phi), 1);
+    __ Branch(__ Word32Equal(next_iteration, 4), done, loop);
+
+    __ Bind(done);
+    V<Simd128> reduce = __ Simd128Reduce(
+        next_accumulator, Simd128ReduceOp::Kind::kI32x4AddReduce);
+    __ Return(
+        __ Simd128ExtractLane(reduce, Simd128ExtractLaneOp::Kind::kI32x4, 0));
+
+    __ output_graph().template Replace<PhiOp>(
+        accumulator_phi,
+        base::VectorOf<OpIndex>({initial_accumulator, next_accumulator}),
+        RegisterRepresentation::Simd128());
+    __ output_graph().template Replace<PhiOp>(
+        iteration_phi,
+        base::VectorOf<OpIndex>({initial_iteration, next_iteration}),
+        RegisterRepresentation::Word32());
+  });
+
+  LoopUnrollingAnalyzer analyzer(test.zone(), &test.graph(), true);
+  ASSERT_TRUE(analyzer.CanUnrollAtLeastOneLoop());
+  test.graph().set_loop_unrolling_analyzer(&analyzer);
+  test.Run<LoopUnrollingReducer>();
+
+  test.Run<WasmShuffleReducer>();
+  test.Run<DeadCodeEliminationReducer>();
+
+  ASSERT_EQ(test.CountOp(Opcode::kSimd128Reduce), 1u);
+  ASSERT_EQ(test.CountOp(Opcode::kSimd128Shuffle), 0u);
+
+  const auto& dots = test.GetCapture("dot").generated_output;
+  ASSERT_FALSE(dots.empty());
+  for (OpIndex dot_index : dots) {
+    const Simd128BinopOp* dot =
+        test.graph().Get(dot_index).TryCast<Simd128BinopOp>();
+    ASSERT_TRUE(dot);
+    EXPECT_EQ(dot->kind, Simd128BinopOp::Kind::kI32x4DotI8x16S);
+    EXPECT_FALSE(test.graph().Get(dot->left()).Is<Simd128ShuffleOp>());
+    EXPECT_FALSE(test.graph().Get(dot->right()).Is<Simd128ShuffleOp>());
+    EXPECT_TRUE(
+        test.GetCapture("left_input").generated_output.contains(dot->left()));
+    EXPECT_TRUE(
+        test.GetCapture("right_input").generated_output.contains(dot->right()));
+  }
+}
+
+TEST_F(ReducerTest, I32x4AddReduceOfDotI8x16SWithoutPhi) {
+  auto test = CreateFromGraph(1, [](auto& Asm) {
+    constexpr auto SplatKind = Simd128SplatOp::Kind::kI8x16;
+    constexpr auto ShuffleKind = Simd128ShuffleOp::Kind::kI8x16;
+    constexpr auto DotKind = Simd128BinopOp::Kind::kI32x4DotI8x16S;
+    constexpr uint8_t shuffle_bytes[kSimd128Size] = {
+        0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15};
+
+    V<Simd128> left_input = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(16), SplatKind), "left_input");
+    V<Simd128> right_input = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(17), SplatKind), "right_input");
+    V<Simd128> left_shuffle =
+        __ Simd128Shuffle(left_input, left_input, ShuffleKind, shuffle_bytes);
+    V<Simd128> right_shuffle =
+        __ Simd128Shuffle(right_input, right_input, ShuffleKind, shuffle_bytes);
+    V<Simd128> dot = Asm.Capture(
+        __ Simd128Binop(left_shuffle, right_shuffle, DotKind), "dot");
+    V<Simd128> reduce =
+        __ Simd128Reduce(dot, Simd128ReduceOp::Kind::kI32x4AddReduce);
+    __ Return(
+        __ Simd128ExtractLane(reduce, Simd128ExtractLaneOp::Kind::kI32x4, 0));
+  });
+
+  test.Run<WasmShuffleReducer>();
+  test.Run<DeadCodeEliminationReducer>();
+
+  ASSERT_EQ(test.CountOp(Opcode::kSimd128Reduce), 1u);
+  ASSERT_EQ(test.CountOp(Opcode::kSimd128Shuffle), 0u);
+
+  const Simd128BinopOp* dot = test.GetCapture("dot").GetAs<Simd128BinopOp>();
+  ASSERT_TRUE(dot);
+  EXPECT_EQ(dot->kind, Simd128BinopOp::Kind::kI32x4DotI8x16S);
+  EXPECT_FALSE(test.graph().Get(dot->left()).Is<Simd128ShuffleOp>());
+  EXPECT_FALSE(test.graph().Get(dot->right()).Is<Simd128ShuffleOp>());
+  EXPECT_TRUE(test.GetCapture("left_input").Is(dot->left()));
+  EXPECT_TRUE(test.GetCapture("right_input").Is(dot->right()));
+}
+
+TEST_F(ReducerTest, I32x4AddReduceOfDotI8x16SWithUnsafeShuffle) {
+  const RegisterRepresentation simd128 = RegisterRepresentation::Simd128();
+  std::array reps = {simd128, simd128};
+  auto test = CreateFromGraph(base::VectorOf(reps), [](auto& Asm) {
+    constexpr auto ShuffleKind = Simd128ShuffleOp::Kind::kI8x16;
+    constexpr auto DotKind = Simd128BinopOp::Kind::kI32x4DotI8x16S;
+    constexpr uint8_t shuffle_bytes[kSimd128Size] = {0, 1, 2, 3, 4, 5, 6, 7,
+                                                     0, 0, 0, 0, 0, 0, 0, 0};
+
+    V<Simd128> left_input = Asm.template GetParameter<Simd128>(0);
+    V<Simd128> right_input = Asm.template GetParameter<Simd128>(1);
+    V<Simd128> left_shuffle = Asm.Capture(
+        __ Simd128Shuffle(left_input, left_input, ShuffleKind, shuffle_bytes),
+        "left_shuffle");
+    V<Simd128> right_shuffle = Asm.Capture(
+        __ Simd128Shuffle(right_input, right_input, ShuffleKind, shuffle_bytes),
+        "right_shuffle");
+    V<Simd128> dot = Asm.Capture(
+        __ Simd128Binop(left_shuffle, right_shuffle, DotKind), "dot");
+    V<Simd128> reduce =
+        __ Simd128Reduce(dot, Simd128ReduceOp::Kind::kI32x4AddReduce);
+    __ Return(
+        __ Simd128ExtractLane(reduce, Simd128ExtractLaneOp::Kind::kI32x4, 0));
+  });
+
+  test.Run<WasmShuffleReducer>();
+  test.Run<DeadCodeEliminationReducer>();
+
+  ASSERT_EQ(test.CountOp(Opcode::kSimd128Reduce), 1u);
+  ASSERT_EQ(test.CountOp(Opcode::kSimd128Shuffle), 2u);
+
+  const Simd128BinopOp* dot = test.GetCapture("dot").GetAs<Simd128BinopOp>();
+  ASSERT_TRUE(dot);
+  EXPECT_EQ(dot->kind, Simd128BinopOp::Kind::kI32x4DotI8x16S);
+  EXPECT_TRUE(test.GetCapture("left_shuffle").Is(dot->left()));
+  EXPECT_TRUE(test.GetCapture("right_shuffle").Is(dot->right()));
+}
+
+TEST_F(ReducerTest, I32x4AddReduceOfTwoDotsWithoutPhi) {
+  auto test = CreateFromGraph(1, [](auto& Asm) {
+    constexpr auto SplatKind = Simd128SplatOp::Kind::kI8x16;
+    constexpr auto ShuffleKind = Simd128ShuffleOp::Kind::kI8x16;
+    constexpr auto DotKind = Simd128BinopOp::Kind::kI32x4DotI8x16S;
+    constexpr auto AddKind = Simd128BinopOp::Kind::kI32x4Add;
+    constexpr uint8_t shuffle_bytes[kSimd128Size] = {
+        0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15};
+
+    V<Simd128> left_input0 = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(16), SplatKind), "left_input0");
+    V<Simd128> right_input0 = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(17), SplatKind), "right_input0");
+    V<Simd128> left_input1 = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(18), SplatKind), "left_input1");
+    V<Simd128> right_input1 = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(19), SplatKind), "right_input1");
+
+    V<Simd128> left_shuffle0 =
+        __ Simd128Shuffle(left_input0, left_input0, ShuffleKind, shuffle_bytes);
+    V<Simd128> right_shuffle0 = __ Simd128Shuffle(right_input0, right_input0,
+                                                  ShuffleKind, shuffle_bytes);
+    V<Simd128> dot0 = Asm.Capture(
+        __ Simd128Binop(left_shuffle0, right_shuffle0, DotKind), "dot0");
+
+    V<Simd128> left_shuffle1 =
+        __ Simd128Shuffle(left_input1, left_input1, ShuffleKind, shuffle_bytes);
+    V<Simd128> right_shuffle1 = __ Simd128Shuffle(right_input1, right_input1,
+                                                  ShuffleKind, shuffle_bytes);
+    V<Simd128> dot1 = Asm.Capture(
+        __ Simd128Binop(left_shuffle1, right_shuffle1, DotKind), "dot1");
+
+    V<Simd128> reduce =
+        __ Simd128Reduce(__ Simd128Binop(dot0, dot1, AddKind),
+                         Simd128ReduceOp::Kind::kI32x4AddReduce);
+    __ Return(
+        __ Simd128ExtractLane(reduce, Simd128ExtractLaneOp::Kind::kI32x4, 0));
+  });
+
+  test.Run<WasmShuffleReducer>();
+  test.Run<DeadCodeEliminationReducer>();
+
+  ASSERT_EQ(test.CountOp(Opcode::kSimd128Reduce), 1u);
+  ASSERT_EQ(test.CountOp(Opcode::kSimd128Shuffle), 0u);
+
+  struct DotExpectation {
+    const char* dot;
+    const char* left;
+    const char* right;
+  };
+  for (const DotExpectation expectation :
+       {DotExpectation{"dot0", "left_input0", "right_input0"},
+        DotExpectation{"dot1", "left_input1", "right_input1"}}) {
+    const Simd128BinopOp* dot =
+        test.GetCapture(expectation.dot).GetAs<Simd128BinopOp>();
+    ASSERT_TRUE(dot);
+    EXPECT_EQ(dot->kind, Simd128BinopOp::Kind::kI32x4DotI8x16S);
+    EXPECT_FALSE(test.graph().Get(dot->left()).Is<Simd128ShuffleOp>());
+    EXPECT_FALSE(test.graph().Get(dot->right()).Is<Simd128ShuffleOp>());
+    EXPECT_TRUE(test.GetCapture(expectation.left).Is(dot->left()));
+    EXPECT_TRUE(test.GetCapture(expectation.right).Is(dot->right()));
+  }
+}
+
+TEST_F(ReducerTest, I32x4AddReduceOfTwoDotsWithSideReduce) {
+  auto test = CreateFromGraph(1, [](auto& Asm) {
+    constexpr auto SplatKind = Simd128SplatOp::Kind::kI8x16;
+    constexpr auto ShuffleKind = Simd128ShuffleOp::Kind::kI8x16;
+    constexpr auto DotKind = Simd128BinopOp::Kind::kI32x4DotI8x16S;
+    constexpr auto AddKind = Simd128BinopOp::Kind::kI32x4Add;
+    constexpr uint8_t shuffle_bytes[kSimd128Size] = {
+        0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15};
+
+    V<Simd128> left_input0 = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(16), SplatKind), "left_input0");
+    V<Simd128> right_input0 = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(17), SplatKind), "right_input0");
+    V<Simd128> left_input1 = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(18), SplatKind), "left_input1");
+    V<Simd128> right_input1 = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(19), SplatKind), "right_input1");
+
+    V<Simd128> left_shuffle0 =
+        __ Simd128Shuffle(left_input0, left_input0, ShuffleKind, shuffle_bytes);
+    V<Simd128> right_shuffle0 = __ Simd128Shuffle(right_input0, right_input0,
+                                                  ShuffleKind, shuffle_bytes);
+    V<Simd128> dot0 = Asm.Capture(
+        __ Simd128Binop(left_shuffle0, right_shuffle0, DotKind), "dot0");
+
+    V<Simd128> left_shuffle1 =
+        __ Simd128Shuffle(left_input1, left_input1, ShuffleKind, shuffle_bytes);
+    V<Simd128> right_shuffle1 = __ Simd128Shuffle(right_input1, right_input1,
+                                                  ShuffleKind, shuffle_bytes);
+    V<Simd128> dot1 = Asm.Capture(
+        __ Simd128Binop(left_shuffle1, right_shuffle1, DotKind), "dot1");
+
+    V<Simd128> reduce0 =
+        __ Simd128Reduce(__ Simd128Binop(dot0, dot1, AddKind),
+                         Simd128ReduceOp::Kind::kI32x4AddReduce);
+    V<Simd128> reduce1 =
+        __ Simd128Reduce(dot0, Simd128ReduceOp::Kind::kI32x4AddReduce);
+    V<Word32> extract0 = V<Word32>::Cast(
+        __ Simd128ExtractLane(reduce0, Simd128ExtractLaneOp::Kind::kI32x4, 0));
+    V<Word32> extract1 = V<Word32>::Cast(
+        __ Simd128ExtractLane(reduce1, Simd128ExtractLaneOp::Kind::kI32x4, 0));
+    __ Return(__ Word32Add(extract0, extract1));
+  });
+
+  test.Run<WasmShuffleReducer>();
+  test.Run<DeadCodeEliminationReducer>();
+
+  ASSERT_EQ(test.CountOp(Opcode::kSimd128Reduce), 2u);
+  ASSERT_EQ(test.CountOp(Opcode::kSimd128Shuffle), 0u);
+
+  struct DotExpectation {
+    const char* dot;
+    const char* left;
+    const char* right;
+  };
+  for (const DotExpectation expectation :
+       {DotExpectation{"dot0", "left_input0", "right_input0"},
+        DotExpectation{"dot1", "left_input1", "right_input1"}}) {
+    const Simd128BinopOp* dot =
+        test.GetCapture(expectation.dot).GetAs<Simd128BinopOp>();
+    ASSERT_TRUE(dot);
+    EXPECT_EQ(dot->kind, Simd128BinopOp::Kind::kI32x4DotI8x16S);
+    EXPECT_FALSE(test.graph().Get(dot->left()).Is<Simd128ShuffleOp>());
+    EXPECT_FALSE(test.graph().Get(dot->right()).Is<Simd128ShuffleOp>());
+    EXPECT_TRUE(test.GetCapture(expectation.left).Is(dot->left()));
+    EXPECT_TRUE(test.GetCapture(expectation.right).Is(dot->right()));
+  }
+}
+
+TEST_F(ReducerTest, I32x4AddReduceOfSharedDotThroughTwoAdds) {
+  auto test = CreateFromGraph(1, [](auto& Asm) {
+    constexpr auto SplatKind = Simd128SplatOp::Kind::kI8x16;
+    constexpr auto ShuffleKind = Simd128ShuffleOp::Kind::kI8x16;
+    constexpr auto DotKind = Simd128BinopOp::Kind::kI32x4DotI8x16S;
+    constexpr auto AddKind = Simd128BinopOp::Kind::kI32x4Add;
+    constexpr uint8_t shuffle_bytes[kSimd128Size] = {
+        0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15};
+
+    V<Simd128> left_input = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(16), SplatKind), "left_input");
+    V<Simd128> right_input = Asm.Capture(
+        __ Simd128Splat(__ Word32Constant(17), SplatKind), "right_input");
+    V<Simd128> acc0 =
+        __ Simd128Splat(__ Word32Constant(18), Simd128SplatOp::Kind::kI32x4);
+    V<Simd128> acc1 =
+        __ Simd128Splat(__ Word32Constant(19), Simd128SplatOp::Kind::kI32x4);
+
+    V<Simd128> left_shuffle =
+        __ Simd128Shuffle(left_input, left_input, ShuffleKind, shuffle_bytes);
+    V<Simd128> right_shuffle =
+        __ Simd128Shuffle(right_input, right_input, ShuffleKind, shuffle_bytes);
+    V<Simd128> dot = Asm.Capture(
+        __ Simd128Binop(left_shuffle, right_shuffle, DotKind), "dot");
+
+    V<Simd128> reduce0 =
+        __ Simd128Reduce(__ Simd128Binop(dot, acc0, AddKind),
+                         Simd128ReduceOp::Kind::kI32x4AddReduce);
+    V<Simd128> reduce1 =
+        __ Simd128Reduce(__ Simd128Binop(dot, acc1, AddKind),
+                         Simd128ReduceOp::Kind::kI32x4AddReduce);
+    V<Word32> extract0 = V<Word32>::Cast(
+        __ Simd128ExtractLane(reduce0, Simd128ExtractLaneOp::Kind::kI32x4, 0));
+    V<Word32> extract1 = V<Word32>::Cast(
+        __ Simd128ExtractLane(reduce1, Simd128ExtractLaneOp::Kind::kI32x4, 0));
+    __ Return(__ Word32Add(extract0, extract1));
+  });
+
+  test.Run<WasmShuffleReducer>();
+  test.Run<DeadCodeEliminationReducer>();
+
+  ASSERT_EQ(test.CountOp(Opcode::kSimd128Reduce), 2u);
+  // The Dot is used by two Adds and our current checks only directly test for
+  // other AddReduce users so the analysis can't prove the legality.
+  ASSERT_EQ(test.CountOp(Opcode::kSimd128Shuffle), 2u);
+
+  const Simd128BinopOp* dot = test.GetCapture("dot").GetAs<Simd128BinopOp>();
+  ASSERT_TRUE(dot);
+  EXPECT_EQ(dot->kind, Simd128BinopOp::Kind::kI32x4DotI8x16S);
+  const Simd128ShuffleOp* left_shuffle =
+      test.graph().Get(dot->left()).TryCast<Simd128ShuffleOp>();
+  const Simd128ShuffleOp* right_shuffle =
+      test.graph().Get(dot->right()).TryCast<Simd128ShuffleOp>();
+  ASSERT_TRUE(left_shuffle);
+  ASSERT_TRUE(right_shuffle);
+  EXPECT_TRUE(test.GetCapture("left_input").Is(left_shuffle->left()));
+  EXPECT_TRUE(test.GetCapture("right_input").Is(right_shuffle->left()));
 }
 
 namespace {

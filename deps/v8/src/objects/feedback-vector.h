@@ -16,6 +16,7 @@
 #include "src/base/small-vector.h"
 #include "src/builtins/builtins.h"
 #include "src/common/globals.h"
+#include "src/objects/bit-field-group.h"
 #include "src/objects/code-kind.h"
 #include "src/objects/feedback-cell.h"
 #include "src/objects/map.h"
@@ -30,6 +31,7 @@ namespace v8::internal {
 
 class IsCompiledScope;
 class FeedbackVectorSpec;
+class SimpleNameDictionary;
 
 enum class UpdateFeedbackMode {
   kOptionalFeedback,
@@ -293,6 +295,7 @@ V8_OBJECT class ClosureFeedbackCellArray
 
  public:
   // length_ / optional_padding_ live in FixedArrayBase.
+  V8_TQ_TAIL_LENGTH(length);
   FLEXIBLE_ARRAY_MEMBER(typename Super::ElementMemberT, objects);
 } V8_OBJECT_END;
 
@@ -302,19 +305,43 @@ class NexusConfig;
 // of length determined by the feedback metadata.
 V8_OBJECT class FeedbackVector : public HeapObject {
  public:
-  // Bit positions in |osr_state|.
-  using OsrUrgencyBits = base::BitField<uint32_t, 0, 3, uint8_t>;
-  using MaybeHasMaglevOsrCodeBit = OsrUrgencyBits::Next<bool, 1>;
-  using MaybeHasTurbofanOsrCodeBit = MaybeHasMaglevOsrCodeBit::Next<bool, 1>;
-  using DontUseTheseBitsUnlessBeneficialBits =
-      MaybeHasTurbofanOsrCodeBit::Next<uint32_t, 3>;
-  // Bit positions in |flags|.
-  using TieringInProgressBit = base::BitField<bool, 0, 1, uint16_t>;
-  using OsrTieringInProgressBit = TieringInProgressBit::Next<bool, 1>;
-  using InterruptBudgetResetByIcChangeBit =
-      OsrTieringInProgressBit::Next<bool, 1>;
-  using AllYourBitsAreBelongToJgruberBits =
-      InterruptBudgetResetByIcChangeBit::Next<uint32_t, 13>;
+  inline FeedbackVector(
+      const AllocationWitness& witness, int32_t length,
+      Tagged<SharedFunctionInfo> shared_function_info,
+      Tagged<ClosureFeedbackCellArray> closure_feedback_cell_array,
+      Tagged<FeedbackCell> parent_feedback_cell);
+
+  struct OsrState : BitFieldGroup<OsrState, uint8_t> {
+    using BitFieldGroup::BitFieldGroup;
+
+    using OsrUrgencyBits = First<uint32_t, 3>;
+    using MaybeHasTurbofanOsrCodeBit = OsrUrgencyBits::Next<bool, 1>;
+    using MaybeHasMaglevOsrCodeBit = MaybeHasTurbofanOsrCodeBit::Next<bool, 1>;
+    using DontUseTheseBitsUnlessBeneficialBits =
+        MaybeHasMaglevOsrCodeBit::Next<uint32_t, 3>;
+
+    BIT_FIELD_GROUP_ACCESSORS(osr_urgency, OsrUrgencyBits)
+    BIT_FIELD_GROUP_ACCESSORS(maybe_has_turbofan_osr_code,
+                              MaybeHasTurbofanOsrCodeBit)
+    BIT_FIELD_GROUP_ACCESSORS(maybe_has_maglev_osr_code,
+                              MaybeHasMaglevOsrCodeBit)
+  };
+
+  struct Flags : BitFieldGroup<Flags, uint16_t> {
+    using BitFieldGroup::BitFieldGroup;
+
+    using TieringInProgressBit = First<bool, 1>;
+    using OsrTieringInProgressBit = TieringInProgressBit::Next<bool, 1>;
+    using InterruptBudgetResetByIcChangeBit =
+        OsrTieringInProgressBit::Next<bool, 1>;
+    using AllYourBitsAreBelongToJgruberBits =
+        InterruptBudgetResetByIcChangeBit::Next<uint32_t, 13>;
+
+    BIT_FIELD_GROUP_ACCESSORS(tiering_in_progress, TieringInProgressBit)
+    BIT_FIELD_GROUP_ACCESSORS(osr_tiering_in_progress, OsrTieringInProgressBit)
+    BIT_FIELD_GROUP_ACCESSORS(interrupt_budget_reset_by_ic_change,
+                              InterruptBudgetResetByIcChangeBit)
+  };
 
   inline bool is_empty() const;
 
@@ -324,7 +351,6 @@ V8_OBJECT class FeedbackVector : public HeapObject {
   DECL_ACQUIRE_GETTER(metadata, Tagged<FeedbackMetadata>)
 
   inline SafeHeapObjectSize length() const;
-  inline void set_length(int32_t value);
 
   inline int32_t invocation_count() const;
   inline int32_t invocation_count(RelaxedLoadTag) const;
@@ -338,25 +364,17 @@ V8_OBJECT class FeedbackVector : public HeapObject {
   inline void set_invocation_count_before_stable(uint8_t value,
                                                  RelaxedStoreTag);
 
-  inline uint8_t osr_state() const;
-  inline void set_osr_state(uint8_t value);
+  inline OsrState osr_state() const;
+  inline void set_osr_state(OsrState value);
 
-  inline uint16_t flags() const;
-  inline void set_flags(uint16_t value);
+  inline Flags flags() const;
+  inline void set_flags(Flags value);
 
   inline Tagged<SharedFunctionInfo> shared_function_info() const;
-  inline void set_shared_function_info(
-      Tagged<SharedFunctionInfo> value,
-      WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
   inline Tagged<ClosureFeedbackCellArray> closure_feedback_cell_array() const;
-  inline void set_closure_feedback_cell_array(
-      Tagged<ClosureFeedbackCellArray> value,
-      WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
   inline Tagged<FeedbackCell> parent_feedback_cell() const;
-  inline void set_parent_feedback_cell(
-      Tagged<FeedbackCell> value, WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
   // In case a function deoptimizes we set invocation_count_before_stable to
   // this sentinel.
@@ -366,7 +384,7 @@ V8_OBJECT class FeedbackVector : public HeapObject {
   // the function becomes hotter. When the current loop depth is less than the
   // osr_urgency, JumpLoop calls into runtime to attempt OSR optimization.
   static constexpr int kMaxOsrUrgency = 6;
-  static_assert(OsrUrgencyBits::is_valid(kMaxOsrUrgency));
+  static_assert(OsrState::OsrUrgencyBits::is_valid(kMaxOsrUrgency));
   inline int osr_urgency() const;
   inline void set_osr_urgency(int urgency);
   inline void reset_osr_urgency();
@@ -381,16 +399,22 @@ V8_OBJECT class FeedbackVector : public HeapObject {
   inline bool maybe_has_optimized_osr_code() const;
   inline void set_maybe_has_optimized_osr_code(bool value, CodeKind code_kind);
 
-  // The `osr_state` contains the osr_urgency and maybe_has_optimized_osr_code.
-  inline void reset_osr_state();
-
   // Optimized OSR'd code is cached in JumpLoop feedback vector slots. The
   // slots either contain a Code object or the ClearedValue.
+  //
+  // These all run on the main thread only, which is the sole writer of feedback
+  // slots, so reading a slot needs no synchronization. Writing one does:
+  // background compilation threads read JumpLoop slots as a pair under
+  // feedback_vector_access (NexusConfig::GetFeedbackPair), so every write has
+  // to hold that mutex. Note that GetOptimizedOsrCode writes too: it clears the
+  // slot if the cached code was deoptimized.
   inline std::optional<Tagged<Code>> GetOptimizedOsrCode(
       Isolate* isolate, Handle<BytecodeArray> bytecode_array,
       FeedbackSlot slot);
   void SetOptimizedOsrCode(Isolate* isolate, FeedbackSlot slot,
                            Tagged<Code> code);
+  // Acquires feedback_vector_access whenever it has to clear a slot, so it must
+  // not be called while holding it.
   inline void RecomputeOptimizedOsrCodeFlags(
       Isolate* isolate, Handle<BytecodeArray> bytecode_array);
 
@@ -410,14 +434,13 @@ V8_OBJECT class FeedbackVector : public HeapObject {
   inline bool was_once_deoptimized() const;
   inline void set_was_once_deoptimized();
 
-  void reset_flags();
-
   // Conversion from a slot to an integer index to the underlying array.
   static int GetIndex(FeedbackSlot slot) { return slot.ToInt(); }
 
   // Conversion from an integer index to the underlying array to a slot.
   static inline FeedbackSlot ToSlot(intptr_t index);
 
+  // Use only for 1-sized slots. For longer slots, use FeedbackNexus helpers.
   inline Tagged<MaybeObject> SynchronizedGet(FeedbackSlot slot) const;
   inline void SynchronizedSet(FeedbackSlot slot, Tagged<MaybeObject> value,
                               WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
@@ -543,23 +566,25 @@ V8_OBJECT class FeedbackVector : public HeapObject {
   friend NexusConfig;
 
  public:
-  int32_t length_;
-  std::atomic<int32_t> invocation_count_;
+  V8_TQ_CONST const int32_t length_;
+  std::atomic<int32_t> invocation_count_ = 0;
 #if TAGGED_SIZE_8_BYTES
-  uint32_t optional_padding_;
+  const uint32_t optional_padding_ = 0;
 #endif
-  std::atomic<uint8_t> invocation_count_before_stable_;
-  uint8_t osr_state_;
-  uint16_t flags_;
-  TaggedMember<SharedFunctionInfo> shared_function_info_;
-  TaggedMember<ClosureFeedbackCellArray> closure_feedback_cell_array_;
-  TaggedMember<FeedbackCell> parent_feedback_cell_;
+  std::atomic<uint8_t> invocation_count_before_stable_ = 0;
+  OsrState osr_state_;
+  Flags flags_;
+  const TaggedMember<SharedFunctionInfo> shared_function_info_;
+  const TaggedMember<ClosureFeedbackCellArray> closure_feedback_cell_array_;
+  const TaggedMember<FeedbackCell> parent_feedback_cell_;
 
  private:
   // Variable-length tail: each slot is a maybe-weak feedback value. Access
   // goes through Get/SynchronizedGet/Set; callers should not reach the tail
   // directly.
-  FLEXIBLE_ARRAY_MEMBER(TaggedMember<MaybeObject>, raw_feedback_slots);
+  V8_TQ_TAIL_LENGTH(length);
+  FLEXIBLE_ARRAY_MEMBER(TaggedMember<MaybeObject>, raw_feedback_slots,
+                        V8_TQ_RELAXED);
 } V8_OBJECT_END;
 
 inline constexpr int FeedbackVector::kHeaderSize =
@@ -753,9 +778,11 @@ class SharedFeedbackSlot {
 // after the int32s of the slots.
 V8_OBJECT class FeedbackMetadata : public HeapObject {
  public:
+  inline FeedbackMetadata(const AllocationWitness& witness, int32_t slot_count,
+                          int32_t create_closure_slot_count);
+
   // The number of slots that this metadata contains. Stored as an int32.
   inline int32_t slot_count() const { return slot_count_; }
-  inline void set_slot_count(int32_t value) { slot_count_ = value; }
 
   // The number of feedback cells required for create closures. Stored as an
   // int32.
@@ -763,9 +790,6 @@ V8_OBJECT class FeedbackMetadata : public HeapObject {
   // can save 4 bytes.
   inline int32_t create_closure_slot_count() const {
     return create_closure_slot_count_;
-  }
-  inline void set_create_closure_slot_count(int32_t value) {
-    create_closure_slot_count_ = value;
   }
 
   // Get slot_count using an acquire load.
@@ -839,8 +863,8 @@ V8_OBJECT class FeedbackMetadata : public HeapObject {
                            kInt32Size * kBitsPerByte, uint32_t>;
 
  public:
-  int32_t slot_count_;
-  int32_t create_closure_slot_count_;
+  const int32_t slot_count_;
+  const int32_t create_closure_slot_count_;
 } V8_OBJECT_END;
 
 inline constexpr int FeedbackMetadata::kHeaderSize = sizeof(FeedbackMetadata);
@@ -945,6 +969,12 @@ class V8_EXPORT_PRIVATE NexusConfig {
                        Tagged<MaybeObject> feedback, WriteBarrierMode mode,
                        Tagged<MaybeObject> feedback_extra,
                        WriteBarrierMode mode_extra) const;
+  // Writes only the extra slot, leaving the main slot as it is. Like
+  // SetFeedbackPair, this takes the feedback_vector_access mutex, which is what
+  // readers of the slot group rely on.
+  void SetFeedbackExtra(Tagged<FeedbackVector> vector, FeedbackSlot start_slot,
+                        Tagged<MaybeObject> feedback_extra,
+                        WriteBarrierMode mode_extra) const;
 
  private:
   explicit NexusConfig(Isolate* isolate)
@@ -1087,6 +1117,10 @@ class V8_EXPORT_PRIVATE FeedbackNexus final {
       SpeculationModeField::Next<CallFeedbackContent, 1>;
   using CallCountField = CallFeedbackContentField::Next<uint32_t, 29>;
 
+  // For JumpLoop.
+  std::optional<Tagged<Code>> GetOptimizedOsrCode(
+      IsolateForSandbox isolate) const;
+
   // For InstanceOf ICs.
   MaybeDirectHandle<JSObject> GetConstructorFeedback() const;
 
@@ -1101,6 +1135,9 @@ class V8_EXPORT_PRIVATE FeedbackNexus final {
   static constexpr uint32_t kCloneObjectPolymorphicEntrySize = 2;
   void ConfigureCloneObject(DirectHandle<Map> source_map,
                             const MaybeObjectHandle& handler);
+
+  // For StringAddAndInternalize ICs.
+  void ConfigureStringAddInternalizeCache(Tagged<SimpleNameDictionary> cache);
 
 // Bit positions in a smi that encodes lexical environment variable access.
 #define LEXICAL_MODE_BIT_FIELDS(V, _)  \
@@ -1122,6 +1159,10 @@ class V8_EXPORT_PRIVATE FeedbackNexus final {
   inline void SetFeedback(Tagged<FeedbackType> feedback, WriteBarrierMode mode,
                           Tagged<FeedbackExtraType> feedback_extra,
                           WriteBarrierMode mode_extra = UPDATE_WRITE_BARRIER);
+  template <typename FeedbackExtraType>
+  inline void SetFeedbackExtra(
+      Tagged<FeedbackExtraType> feedback_extra,
+      WriteBarrierMode mode_extra = UPDATE_WRITE_BARRIER);
 
   inline Tagged<MaybeObject> UninitializedSentinel() const;
   inline Tagged<MaybeObject> MegamorphicSentinel() const;

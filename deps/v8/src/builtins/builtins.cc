@@ -344,8 +344,8 @@ void Builtins::PrintBuiltinCode() {
   for (Builtin builtin = Builtins::kFirst; builtin <= Builtins::kLast;
        ++builtin) {
     const char* builtin_name = name(builtin);
-    if (PassesFilter(base::CStrVector(builtin_name),
-                     base::CStrVector(v8_flags.print_builtin_code_filter))) {
+    if (PassesFilter(builtin_name,
+                     v8_flags.print_builtin_code_filter.value())) {
       CodeTracer::Scope trace_scope(isolate_->GetCodeTracer());
       OFStream os(trace_scope.file());
       Tagged<Code> builtin_code = code(builtin);
@@ -631,9 +631,16 @@ Builtins::JSBuiltinStateFlags Builtins::GetJSBuiltinState(Builtin builtin) {
   }
 
   switch (builtin) {
+    case Builtin::kConstructFunction:
+      // Technically ConstructFunction belongs in the section below (helper
+      // builtin with JS calling convention never supposed to be called directly
+      // from user JS code).
+      // We classify it as (unconditionally) flag dependent just for testing.
+      // See test/mjsunit/sandbox/regress/regress-435630464-disabled.js
+      RETURN_FLAG_DEPENDENT_BUILTIN_STATE(false);
+
     // Helper builtins with JS calling convention which are not supposed to be
     // called directly from user JS code.
-    case Builtin::kConstructFunction:
     case Builtin::kConstructBoundFunction:
     case Builtin::kConstructedNonConstructable:
     case Builtin::kConstructProxy:
@@ -654,6 +661,7 @@ Builtins::JSBuiltinStateFlags Builtins::GetJSBuiltinState(Builtin builtin) {
     case Builtin::kFunctionLogNextExecution:
     case Builtin::kMarkReoptimizeLazyDeoptimized:
     case Builtin::kMarkLazyDeoptimized:
+    case Builtin::kMarkFlushed:
     // All *DeoptContinuation builtins.
     case Builtin::kArrayEveryLoopEagerDeoptContinuation:
     case Builtin::kArrayEveryLoopLazyDeoptContinuation:
@@ -829,64 +837,9 @@ Builtins::JSBuiltinStateFlags Builtins::GetJSBuiltinState(Builtin builtin) {
     case Builtin::kSharedStructTypeIsSharedStruct:
     case Builtin::kSharedArrayConstructor:
     case Builtin::kSharedArrayIsSharedArray:
-    case Builtin::kAtomicsMutexConstructor:
-    case Builtin::kAtomicsMutexLock:
-    case Builtin::kAtomicsMutexLockWithTimeout:
-    case Builtin::kAtomicsMutexTryLock:
-    case Builtin::kAtomicsMutexIsMutex:
-    case Builtin::kAtomicsConditionConstructor:
-    case Builtin::kAtomicsConditionWait:
-    case Builtin::kAtomicsConditionNotify:
-    case Builtin::kAtomicsConditionIsCondition:
       RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.harmony_struct);
     case Builtin::kSharedStructConstructor:
       RETURN_FLAG_DEPENDENT_LAZY_BUILTIN_STATE(v8_flags.harmony_struct);
-
-    // --js-promise-try
-    case Builtin::kPromiseTry:
-      RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_promise_try);
-
-    // --js-atomics-pause
-    case Builtin::kAtomicsPause:
-      RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_atomics_pause);
-
-    // --js-error-iserror
-    case Builtin::kErrorIsError:
-      RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_error_iserror);
-
-    // --js-regexp-escape
-    case Builtin::kRegExpEscape:
-      RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_regexp_escape);
-
-    // --js-explicit-resource-management
-    case Builtin::kSuppressedErrorConstructor:
-    case Builtin::kDisposableStackConstructor:
-    case Builtin::kDisposableStackPrototypeUse:
-    case Builtin::kDisposableStackPrototypeDispose:
-    case Builtin::kDisposableStackPrototypeAdopt:
-    case Builtin::kDisposableStackPrototypeDefer:
-    case Builtin::kDisposableStackPrototypeMove:
-    case Builtin::kDisposableStackPrototypeGetDisposed:
-    case Builtin::kAsyncDisposableStackConstructor:
-    case Builtin::kAsyncDisposableStackPrototypeUse:
-    case Builtin::kAsyncDisposableStackPrototypeDisposeAsync:
-    case Builtin::kAsyncDisposableStackPrototypeAdopt:
-    case Builtin::kAsyncDisposableStackPrototypeDefer:
-    case Builtin::kAsyncDisposableStackPrototypeMove:
-    case Builtin::kAsyncDisposableStackPrototypeGetDisposed:
-    case Builtin::kIteratorPrototypeDispose:
-    case Builtin::kAsyncIteratorPrototypeAsyncDispose:
-      RETURN_FLAG_DEPENDENT_BUILTIN_STATE(
-          v8_flags.js_explicit_resource_management);
-
-    // --js-base-64
-    case Builtin::kUint8ArrayFromBase64:
-    case Builtin::kUint8ArrayFromHex:
-    case Builtin::kUint8ArrayPrototypeToBase64:
-    case Builtin::kUint8ArrayPrototypeSetFromBase64:
-    case Builtin::kUint8ArrayPrototypeToHex:
-    case Builtin::kUint8ArrayPrototypeSetFromHex:
-      RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_base_64);
 
     // --js-iterator-sequencing:
     case Builtin::kIteratorConcat:
@@ -897,22 +850,11 @@ Builtins::JSBuiltinStateFlags Builtins::GetJSBuiltinState(Builtin builtin) {
     case Builtin::kIteratorZipKeyed:
       RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_joint_iteration);
 
-    // --js-upsert
-    case Builtin::kMapPrototypeGetOrInsert:
-    case Builtin::kMapPrototypeGetOrInsertComputed:
-    case Builtin::kWeakMapPrototypeGetOrInsert:
-    case Builtin::kWeakMapPrototypeGetOrInsertComputed:
-      RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_upsert);
-
     // --js-immutable-arraybuffer
     case Builtin::kArrayBufferPrototypeGetImmutable:
     case Builtin::kArrayBufferPrototypeTransferToImmutable:
     case Builtin::kArrayBufferPrototypeSliceToImmutable:
       RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_immutable_arraybuffer);
-
-    // --js-sum-precise
-    case Builtin::kMathSumPrecise:
-      RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_sum_precise);
 
     // --enable-queue-microtask
     case Builtin::kGlobalQueueMicrotask:
@@ -925,12 +867,6 @@ Builtins::JSBuiltinStateFlags Builtins::GetJSBuiltinState(Builtin builtin) {
     // --js-iterator-includes
     case Builtin::kIteratorPrototypeIncludes:
       RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_iterator_includes);
-
-#ifdef V8_INTL_SUPPORT
-    // --js-intl-locale-variants
-    case Builtin::kLocalePrototypeVariants:
-      RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_intl_locale_variants);
-#endif  // V8_INTL_SUPPORT
 
     default: {
       // Treat all other JS builtins as mandatory core JS language builtins.
@@ -962,7 +898,7 @@ void Builtins::VerifyGetJSBuiltinState(bool allow_non_initial_state) {
   // JSFunctions.
   for (Tagged<HeapObject> obj = iterator.Next(); !obj.is_null();
        obj = iterator.Next()) {
-    if (IsAnyHole(obj)) continue;
+    if (IsInaccessible(obj)) continue;
 
     Tagged<JSFunction> func;
     if (!TryCast(obj, &func)) continue;

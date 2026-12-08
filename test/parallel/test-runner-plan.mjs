@@ -43,7 +43,6 @@ describe('test planning', () => {
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall(1));
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -55,7 +54,6 @@ describe('test planning', () => {
     stream.on('test:fail', common.mustCall(1));
     stream.on('test:pass', common.mustNotCall());
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -67,7 +65,6 @@ describe('test planning', () => {
     stream.on('test:fail', common.mustCall(1));
     stream.on('test:pass', common.mustNotCall());
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -79,7 +76,6 @@ describe('test planning', () => {
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall(2)); // Parent + child test
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -91,7 +87,6 @@ describe('test planning', () => {
     stream.on('test:fail', common.mustCall(1));
     stream.on('test:pass', common.mustCall(1));
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -103,7 +98,6 @@ describe('test planning', () => {
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall(1));
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -115,7 +109,6 @@ describe('test planning', () => {
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall(3)); // Parent + 2 levels of nesting
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -128,7 +121,6 @@ describe('test planning', () => {
       stream.on('test:fail', common.mustCall(1));
       stream.on('test:pass', common.mustCall(1));
 
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
     });
 
@@ -140,7 +132,6 @@ describe('test planning', () => {
       stream.on('test:fail', common.mustCall(1));
       stream.on('test:pass', common.mustNotCall());
 
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
     });
 
@@ -152,7 +143,6 @@ describe('test planning', () => {
       stream.on('test:fail', common.mustCall(1));
       stream.on('test:pass', common.mustCall(1));
 
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
     });
 
@@ -164,7 +154,6 @@ describe('test planning', () => {
       stream.on('test:fail', common.mustCall(1)); // Fails because plan is not met immediately
       stream.on('test:pass', common.mustNotCall());
 
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
     });
   });

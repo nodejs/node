@@ -8,7 +8,6 @@
 #include "src/debug/debug-coverage.h"
 #include "src/debug/debug-scopes.h"
 #include "src/debug/debug.h"
-#include "src/debug/liveedit.h"
 #include "src/execution/frames-inl.h"
 #include "src/execution/isolate-inl.h"
 #include "src/interpreter/bytecodes.h"
@@ -19,6 +18,7 @@
 #include "src/objects/js-promise-inl.h"
 #include "src/objects/js-proxy-inl.h"
 #include "src/objects/js-weak-refs-inl.h"
+#include "src/objects/module-inl.h"
 #include "src/runtime/runtime-utils.h"
 #include "src/runtime/runtime.h"
 #include "src/snapshot/embedded/embedded-data.h"
@@ -79,7 +79,6 @@ RUNTIME_FUNCTION(Runtime_IterableForEach) {
 RUNTIME_FUNCTION_RETURN_PAIR(Runtime_DebugBreakOnBytecode) {
   using interpreter::Bytecode;
   using interpreter::Bytecodes;
-  using interpreter::OperandScale;
 
   SealHandleScope shs(isolate);
   DCHECK_EQ(1, args.length());
@@ -111,16 +110,25 @@ RUNTIME_FUNCTION_RETURN_PAIR(Runtime_DebugBreakOnBytecode) {
   InterpretedFrame* interpreted_frame =
       reinterpret_cast<InterpretedFrame*>(it.frame());
 
-  bool side_effect_check_failed = false;
   if (isolate->debug_execution_mode() == DebugInfo::kSideEffects) {
-    side_effect_check_failed =
+    bool side_effect_check_failed =
         !isolate->debug()->PerformSideEffectCheckAtBytecode(interpreted_frame);
+    if (side_effect_check_failed) {
+      return MakePair(ReadOnlyRoots(isolate).exception(),
+                      Smi::FromInt(static_cast<uint8_t>(Bytecode::kIllegal)));
+    }
   }
 
-  // Make sure to only access these objects after the side effect check, as the
-  // check can allocate on failure.
-  Tagged<SharedFunctionInfo> shared = interpreted_frame->function()->shared();
-  Tagged<BytecodeArray> bytecode_array = shared->GetBytecodeArray(isolate);
+  Tagged<Object> interrupt_object = isolate->stack_guard()->HandleInterrupts();
+  if (IsExceptionHole(interrupt_object)) {
+    return MakePair(interrupt_object,
+                    Smi::FromInt(static_cast<uint8_t>(Bytecode::kIllegal)));
+  }
+
+  // Make sure to only access these objects after the side effect check and
+  // interrupt handling, as both can allocate or modify debugger state.
+  Tagged<BytecodeArray> bytecode_array =
+      interpreted_frame->GetOriginalBytecodeArray();
   int bytecode_offset = interpreted_frame->GetBytecodeOffset();
   Bytecode bytecode = Bytecodes::FromByte(bytecode_array->get(bytecode_offset));
 
@@ -132,23 +140,6 @@ RUNTIME_FUNCTION_RETURN_PAIR(Runtime_DebugBreakOnBytecode) {
     interpreted_frame->PatchBytecodeArray(bytecode_array);
   }
 
-  // We do not have to deal with operand scale here. If the bytecode at the
-  // break is prefixed by operand scaling, we would have patched over the
-  // scaling prefix. We now simply dispatch to the handler for the prefix.
-  // We need to deserialize now to ensure we don't hit the debug break again
-  // after deserializing.
-  OperandScale operand_scale = OperandScale::kSingle;
-  isolate->interpreter()->GetBytecodeHandler(bytecode, operand_scale);
-
-  if (side_effect_check_failed) {
-    return MakePair(ReadOnlyRoots(isolate).exception(),
-                    Smi::FromInt(static_cast<uint8_t>(bytecode)));
-  }
-  Tagged<Object> interrupt_object = isolate->stack_guard()->HandleInterrupts();
-  if (IsExceptionHole(interrupt_object)) {
-    return MakePair(interrupt_object,
-                    Smi::FromInt(static_cast<uint8_t>(bytecode)));
-  }
   return MakePair(isolate->debug()->return_value(),
                   Smi::FromInt(static_cast<uint8_t>(bytecode)));
 }
@@ -170,6 +161,9 @@ RUNTIME_FUNCTION(Runtime_DebugBreakAtEntry) {
   if (!it.done() &&
       it.frame()->fp() < isolate->thread_local_top()->last_api_entry_) {
     isolate->debug()->Break(it.frame(), function);
+    if (isolate->debug()->IsRestartFrameScheduled()) {
+      return isolate->TerminateExecution();
+    }
   }
 
   return function->shared()->GetCode(isolate);
@@ -354,6 +348,39 @@ MaybeHandle<JSArray> Runtime::GetInternalProperties(
         isolate, result,
         isolate->factory()->NewStringFromAsciiChecked("[[WeakRefTarget]]"),
         direct_handle(js_weak_ref->target(), isolate));
+  } else if (IsJSDeferredModuleNamespace(*object)) {
+    auto ns = Cast<JSDeferredModuleNamespace>(object);
+
+    const char* status = nullptr;
+    switch (ns->module()->status()) {
+      case Module::kUnlinked:
+        status = "unlinked";
+        break;
+      case Module::kPreLinking:
+      case Module::kLinking:
+        status = "linking";
+        break;
+      case Module::kLinked:
+        status = "linked";
+        break;
+      case Module::kEvaluating:
+        status = "evaluating";
+        break;
+      case Module::kEvaluatingAsync:
+        status = "evaluating-async";
+        break;
+      case Module::kEvaluated:
+        status = "evaluated";
+        break;
+      case Module::kEvaluatedError:
+        status = "errored";
+        break;
+    }
+
+    result = ArrayList::Add(
+        isolate, result,
+        isolate->factory()->NewStringFromAsciiChecked("[[ModuleStatus]]"),
+        isolate->factory()->NewStringFromAsciiChecked(status));
   } else if (IsJSArrayBuffer(*object)) {
     DirectHandle<JSArrayBuffer> js_array_buffer = Cast<JSArrayBuffer>(object);
     if (js_array_buffer->was_detached()) {
@@ -747,14 +774,18 @@ RUNTIME_FUNCTION(Runtime_DebugOnFunctionCall) {
     // Ensure that the callee will perform debug check on function call too.
     DirectHandle<SharedFunctionInfo> shared(fun->shared(), isolate);
     isolate->debug()->DeoptimizeFunction(shared);
-    if (isolate->debug()->last_step_action() >= StepInto ||
-        isolate->debug()->break_on_next_function_call()) {
-      DCHECK_EQ(isolate->debug_execution_mode(), DebugInfo::kBreakpoints);
+    if (isolate->debug_execution_mode() == DebugInfo::kSideEffects) {
+      // Side-effect free evaluation always runs with breaks disabled, so
+      // there is no need to prepare stepping, even if stepping or a pause on
+      // the next function call was requested before the evaluation started.
+      DCHECK(isolate->debug()->break_disabled());
+      if (!isolate->debug()->PerformSideEffectCheck(fun, receiver)) {
+        return ReadOnlyRoots(isolate).exception();
+      }
+    } else if (isolate->debug()->last_step_action() >= StepInto ||
+               isolate->debug()->step_over_enters_functions() ||
+               isolate->debug()->break_on_next_function_call()) {
       isolate->debug()->PrepareStepIn(fun);
-    }
-    if (isolate->debug_execution_mode() == DebugInfo::kSideEffects &&
-        !isolate->debug()->PerformSideEffectCheck(fun, receiver)) {
-      return ReadOnlyRoots(isolate).exception();
     }
   }
   return ReadOnlyRoots(isolate).undefined_value();
@@ -858,7 +889,7 @@ RUNTIME_FUNCTION(Runtime_DebugCollectWasmCoverage) {
     const CoverageScript& script_data = coverage->at(i);
     Handle<Script> script = script_data.script;
     DCHECK_EQ(script->type(), Script::Type::kWasm);
-    Managed<wasm::NativeModule>::Ptr native_module =
+    CppGCManaged<wasm::NativeModule>::Ptr native_module =
         script->wasm_native_module();
     const wasm::WasmModule* module = native_module->module();
 
@@ -975,40 +1006,6 @@ RUNTIME_FUNCTION(Runtime_DebugPromiseThen) {
     isolate->OnPromiseThen(Cast<JSPromise>(promise));
   }
   return *promise;
-}
-
-RUNTIME_FUNCTION(Runtime_LiveEditPatchScript) {
-  HandleScope scope(isolate);
-  DCHECK_EQ(2, args.length());
-  DirectHandle<JSFunction> script_function = args.at<JSFunction>(0);
-  Handle<String> new_source = args.at<String>(1);
-
-  Handle<Script> script(Cast<Script>(script_function->shared()->script()),
-                        isolate);
-  v8::debug::LiveEditResult result;
-  isolate->debug()->SetScriptSource(script, new_source, /* preview */ false,
-                                    /* allow_top_frame_live_editing */ false,
-                                    &result);
-  switch (result.status) {
-    case v8::debug::LiveEditResult::COMPILE_ERROR:
-      return isolate->Throw(*isolate->factory()->NewStringFromAsciiChecked(
-          "LiveEdit failed: COMPILE_ERROR"));
-    case v8::debug::LiveEditResult::BLOCKED_BY_RUNNING_GENERATOR:
-      return isolate->Throw(*isolate->factory()->NewStringFromAsciiChecked(
-          "LiveEdit failed: BLOCKED_BY_RUNNING_GENERATOR"));
-    case v8::debug::LiveEditResult::BLOCKED_BY_ACTIVE_FUNCTION:
-      return isolate->Throw(*isolate->factory()->NewStringFromAsciiChecked(
-          "LiveEdit failed: BLOCKED_BY_ACTIVE_FUNCTION"));
-    case v8::debug::LiveEditResult::BLOCKED_BY_TOP_LEVEL_ES_MODULE_CHANGE:
-      return isolate->Throw(*isolate->factory()->NewStringFromAsciiChecked(
-          "LiveEdit failed: BLOCKED_BY_TOP_LEVEL_ES_MODULE_CHANGE"));
-    case v8::debug::LiveEditResult::FEATURE_DISABLED:
-      return isolate->Throw(*isolate->factory()->NewStringFromAsciiChecked(
-          "LiveEdit failed: FEATURE_DISABLED"));
-    case v8::debug::LiveEditResult::OK:
-      return ReadOnlyRoots(isolate).undefined_value();
-  }
-  return ReadOnlyRoots(isolate).undefined_value();
 }
 
 RUNTIME_FUNCTION(Runtime_ProfileCreateSnapshotDataBlob) {

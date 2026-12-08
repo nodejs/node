@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <array>
 #include <iomanip>
 #include <memory>
 #include <optional>
@@ -11,6 +12,7 @@
 #include "src/base/logging.h"
 #include "src/common/assert-scope.h"
 #include "src/common/globals.h"
+#include "src/common/scoped-modification.h"
 #include "src/diagnostics/disasm.h"
 #include "src/diagnostics/disassembler.h"
 #include "src/execution/frames-inl.h"
@@ -278,6 +280,13 @@ void HeapObject::PrintHeader(std::ostream& os, const char* id) {
 }
 
 void HeapObject::HeapObjectPrint(std::ostream& os) {
+#if V8_ENABLE_WEBASSEMBLY
+  if (IsWasmNull(Tagged<HeapObject>(this))) {
+    os << "WasmNull";
+    return;
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
+
   InstanceType instance_type = map()->instance_type();
 
   if (instance_type < FIRST_NONSTRING_TYPE) {
@@ -392,6 +401,9 @@ void HeapObject::HeapObjectPrint(std::ostream& os) {
     case WASM_EXCEPTION_PACKAGE_TYPE:
       Cast<WasmExceptionPackage>(this)->WasmExceptionPackagePrint(os);
       break;
+    case WASM_NULL_TYPE:
+      // Handled before the switch.
+      UNREACHABLE();
 #endif  // V8_ENABLE_WEBASSEMBLY
     case INSTRUCTION_STREAM_TYPE:
       TrustedCast<InstructionStream>(this)->InstructionStreamPrint(os);
@@ -411,15 +423,16 @@ void HeapObject::HeapObjectPrint(std::ostream& os) {
     case JS_MAP_VALUE_ITERATOR_TYPE:
       Cast<JSMapIterator>(this)->JSMapIteratorPrint(os);
       break;
-#define MAKE_TORQUE_CASE(Name, TYPE)          \
-  case TYPE:                                  \
-    TrustedCast<Name>(this)->Name##Print(os); \
+#define MAKE_PRINT_CASE(Name, TYPE)                    \
+  case TYPE:                                           \
+    if constexpr (is_subtype_v<Name, TrustedObject>) { \
+      TrustedCast<Name>(this)->Name##Print(os);        \
+    } else {                                           \
+      Cast<Name>(this)->Name##Print(os);               \
+    }                                                  \
     break;
-      // Every class that has its fields defined in a .tq file and corresponds
-      // to exactly one InstanceType value is included in the following list.
-      TORQUE_INSTANCE_CHECKERS_SINGLE_FULLY_DEFINED(MAKE_TORQUE_CASE)
-      TORQUE_INSTANCE_CHECKERS_MULTIPLE_FULLY_DEFINED(MAKE_TORQUE_CASE)
-#undef MAKE_TORQUE_CASE
+      HEAP_OBJECT_DIAGNOSTIC_DISPATCH_LIST(MAKE_PRINT_CASE)
+#undef MAKE_PRINT_CASE
 
     case HOLE_TYPE:
       Cast<Hole>(this)->HolePrint(os);
@@ -494,11 +507,12 @@ void PrintByteArrayElements(std::ostream& os, const T* array) {
   uint32_t length = array->ulength().value();
   uint32_t i = 0;
   while (i < length) {
-    os << "   0x" << std::setfill('0') << std::setw(4) << std::hex << i << ":";
+    os << "   0x" << std::setfill('0') << std::setw(4) << std::hex << i
+       << std::dec << ":";
     uint32_t line_end = std::min(i + 16, length);
     for (; i < line_end; ++i) {
       os << " " << std::setfill('0') << std::setw(2) << std::hex
-         << static_cast<int>(array->get(i));
+         << static_cast<int>(array->get(i)) << std::dec;
     }
     os << "\n";
   }
@@ -764,7 +778,7 @@ void PrintSloppyArgumentElements(std::ostream& os, ElementsKind kind,
   }
 }
 
-void PrintEmbedderData(IsolateForSandbox isolate, std::ostream& os,
+void PrintEmbedderData(IsolateForPointerCompression isolate, std::ostream& os,
                        EmbedderDataSlot slot) {
   DisallowGarbageCollection no_gc;
   Tagged<Object> value = slot.load_tagged();
@@ -882,11 +896,10 @@ void JSObjectPrintBody(std::ostream& os, Tagged<JSObject> obj,
   }
   int embedder_fields = obj->GetEmbedderFieldCount();
   if (embedder_fields > 0) {
-    IsolateForSandbox isolate = GetCurrentIsolateForSandbox();
     os << " - embedder fields = {";
     for (int i = 0; i < embedder_fields; i++) {
       os << "\n    ";
-      PrintEmbedderData(isolate, os, EmbedderDataSlot(obj, i));
+      PrintEmbedderData(Isolate::Current(), os, EmbedderDataSlot(obj, i));
     }
     os << "\n }\n";
   }
@@ -942,15 +955,24 @@ void JSGeneratorObject::JSGeneratorObjectPrint(std::ostream& os) {
     os << "\n - debug pos: " << Brief(input_or_debug_pos());
   }
   const char* mode = "(invalid)";
-  switch (resume_mode()) {
+  switch (static_cast<ResumeMode>(resume_mode())) {
     case kNext:
       mode = ".next()";
+      break;
+    case kNextTrySkipAlloc:
+      mode = ".next() (try skip alloc)";
       break;
     case kReturn:
       mode = ".return()";
       break;
     case kThrow:
       mode = ".throw()";
+      break;
+    case kRethrow:
+      mode = ".throw() (rethrow)";
+      break;
+    case kNextAllocSkipped:
+      mode = ".next() (alloc skipped)";
       break;
   }
   os << "\n - resume mode: " << mode;
@@ -1240,14 +1262,13 @@ void RegExpBoilerplateDescription::RegExpBoilerplateDescriptionPrint(
 }
 
 void EmbedderDataArray::EmbedderDataArrayPrint(std::ostream& os) {
-  IsolateForSandbox isolate = GetCurrentIsolateForSandbox();
   PrintHeader(os, "EmbedderDataArray");
   os << "\n - length: " << length();
   EmbedderDataSlot start(this, 0);
   EmbedderDataSlot end(this, length());
   for (EmbedderDataSlot slot = start; slot < end; ++slot) {
     os << "\n    ";
-    PrintEmbedderData(isolate, os, slot);
+    PrintEmbedderData(Isolate::Current(), os, slot);
   }
   os << "\n";
 }
@@ -1400,6 +1421,8 @@ void InterceptorInfo::InterceptorInfoPrint(std::ostream& os) {
     os << "\n - enumerator: " << AS_PTR(indexed_enumerator(isolate));
     os << "\n - definer: " << AS_PTR(indexed_definer(isolate));
     os << "\n - index_of: " << AS_PTR(indexed_index_of(isolate));
+    os << "\n - iterable_to_list: "
+       << AS_PTR(indexed_iterable_to_list(isolate));
   }
 
   os << "\n --- flags: ";
@@ -1766,7 +1789,7 @@ void OrderedNameDictionary::OrderedNameDictionaryPrint(std::ostream& os) {
 
 void print_hex_byte(std::ostream& os, int value) {
   os << "0x" << std::setfill('0') << std::setw(2) << std::right << std::hex
-     << (value & 0xff) << std::setfill(' ');
+     << (value & 0xff) << std::dec << std::setfill(' ');
 }
 
 void SwissNameDictionary::SwissNameDictionaryPrint(std::ostream& os) {
@@ -1779,7 +1802,7 @@ void SwissNameDictionary::SwissNameDictionaryPrint(std::ostream& os) {
 
   std::ios_base::fmtflags sav_flags = os.flags();
   os << "\n - ctrl table (omitting buckets where key is hole value): {";
-  for (int i = 0; i < this->Capacity() + kGroupWidth; i++) {
+  for (uint32_t i = 0; i < this->Capacity() + kGroupWidth; i++) {
     ctrl_t ctrl = CtrlTable()[i];
 
     if (ctrl == Ctrl::kEmpty) continue;
@@ -1805,14 +1828,15 @@ void SwissNameDictionary::SwissNameDictionaryPrint(std::ostream& os) {
   os << "\n }";
 
   os << "\n - enumeration table: {";
-  for (int enum_index = 0; enum_index < this->UsedCapacity(); enum_index++) {
-    int entry = EntryForEnumerationIndex(enum_index);
+  for (uint32_t enum_index = 0; enum_index < this->UsedCapacity();
+       enum_index++) {
+    uint32_t entry = EntryForEnumerationIndex(enum_index);
     os << "\n   " << std::setw(12) << std::dec << enum_index << ": " << entry;
   }
   os << "\n }";
 
   os << "\n - data table (omitting slots where key is the hole): {";
-  for (int bucket = 0; bucket < this->Capacity(); ++bucket) {
+  for (uint32_t bucket = 0; bucket < this->Capacity(); ++bucket) {
     Tagged<Object> k;
     if (!this->ToKey(GetReadOnlyRoots(), bucket, &k)) continue;
 
@@ -2304,16 +2328,16 @@ void JSDate::JSDatePrint(std::ostream& os) {
     os << "\n - time = NaN\n";
   } else {
     // TODO(svenpanne) Add some basic formatting to our streams.
-    auto buf = base::OwnedVector<char>::NewForOverwrite(100);
-    SNPrintF(buf.as_vector(), "\n - time = %s %04d/%02d/%02d %02d:%02d:%02d\n",
-             weekdays[IsSmi(weekday()) ? Smi::ToInt(weekday()) + 1 : 0],
-             IsSmi(year()) ? Smi::ToInt(year()) : -1,
-             IsSmi(month()) ? Smi::ToInt(month()) : -1,
-             IsSmi(day()) ? Smi::ToInt(day()) : -1,
-             IsSmi(hour()) ? Smi::ToInt(hour()) : -1,
-             IsSmi(min()) ? Smi::ToInt(min()) : -1,
-             IsSmi(sec()) ? Smi::ToInt(sec()) : -1);
-    os << buf.begin();
+    std::array<char, 100> buf;
+    base::SNPrintF(buf, "\n - time = %s %04d/%02d/%02d %02d:%02d:%02d\n",
+                   weekdays[IsSmi(weekday()) ? Smi::ToInt(weekday()) + 1 : 0],
+                   IsSmi(year()) ? Smi::ToInt(year()) : -1,
+                   IsSmi(month()) ? Smi::ToInt(month()) : -1,
+                   IsSmi(day()) ? Smi::ToInt(day()) : -1,
+                   IsSmi(hour()) ? Smi::ToInt(hour()) : -1,
+                   IsSmi(min()) ? Smi::ToInt(min()) : -1,
+                   IsSmi(sec()) ? Smi::ToInt(sec()) : -1);
+    os << buf.data();
   }
   JSObjectPrintBody(os, this);
 }
@@ -2397,25 +2421,6 @@ void JSSharedStruct::JSSharedStructPrint(std::ostream& os) {
   if (HeapLayout::InWritableSharedSpace(Tagged<HeapObject>(this))) {
     os << " (shared)";
   }
-  JSObjectPrintBody(os, this);
-}
-
-void JSAtomicsMutex::JSAtomicsMutexPrint(std::ostream& os) {
-  JSObjectPrintHeader(os, this, "JSAtomicsMutex");
-  if (HeapLayout::InWritableSharedSpace(Tagged<HeapObject>(this))) {
-    os << " (shared)";
-  }
-  os << "\n - state: " << this->state();
-  os << "\n - owner_thread_id: " << this->owner_thread_id();
-  JSObjectPrintBody(os, this);
-}
-
-void JSAtomicsCondition::JSAtomicsConditionPrint(std::ostream& os) {
-  JSObjectPrintHeader(os, this, "JSAtomicsCondition");
-  if (HeapLayout::InWritableSharedSpace(Tagged<HeapObject>(this))) {
-    os << " (shared)";
-  }
-  os << "\n - state: " << this->state();
   JSObjectPrintBody(os, this);
 }
 
@@ -2807,7 +2812,13 @@ void SharedFunctionInfo::SharedFunctionInfoPrint(std::ostream& os) {
   os << "\n - untrusted_function_data: " << Brief(GetUntrustedData());
   os << "\n - code (from function_data): ";
   Isolate* isolate;
-  if (GetIsolateFromHeapObject(Tagged<SharedFunctionInfo>(this), &isolate)) {
+  if (GetIsolateFromHeapObject(Tagged<SharedFunctionInfo>(this), &isolate)
+#if V8_ENABLE_WEBASSEMBLY
+      // WasmFunctionData does not store a Code object; see
+      // SharedFunctionInfo::GetCode().
+      && !HasWasmFunctionData(isolate)
+#endif  // V8_ENABLE_WEBASSEMBLY
+  ) {
     os << Brief(GetCode(isolate));
   } else {
     os << kUnavailableString;
@@ -2961,6 +2972,11 @@ void Foreign::ForeignPrint(std::ostream& os) {
   PrintHeader(os, "Foreign");
   os << "\n - foreign address: "
      << reinterpret_cast<void*>(foreign_address_unchecked());
+  os << "\n";
+}
+
+void CppGCManagedBase::CppGCManagedBasePrint(std::ostream& os) {
+  PrintHeader(os, "CppGCManagedBase");
   os << "\n";
 }
 
@@ -3212,20 +3228,21 @@ void WasmTypeInfo::WasmTypeInfoPrint(std::ostream& os) {
   os << "\n";
 }
 
-void WasmStruct::WasmStructPrint(std::ostream& os) {
-  PrintHeader(os, "WasmStruct");
+namespace {
+void WasmStructPrintImpl(std::ostream& os, HeapObject* obj, int header_size) {
   const wasm::CanonicalStructType* struct_type =
       wasm::GetTypeCanonicalizer()->LookupStruct(
-          map()->wasm_type_info()->type_index());
-  if (struct_type->is_descriptor()) {
-    os << "\n - describes RTT: " << Brief(described_rtt());
+          obj->map()->wasm_type_info()->type_index());
+  if (!v8_flags.wasm_merged_descriptors && struct_type->is_descriptor()) {
+    os << "\n - describes RTT: "
+       << Brief(Cast<WasmStruct>(obj)->described_rtt());
   }
   os << "\n - fields (" << struct_type->field_count() << "):";
   for (uint32_t i = 0; i < struct_type->field_count(); i++) {
     wasm::CanonicalValueType field = struct_type->field(i);
     os << "\n   - " << field.short_name() << ": ";
-    uint32_t field_offset = struct_type->field_offset(i);
-    Address field_address = RawFieldAddress(field_offset);
+    uint32_t field_offset = header_size + struct_type->field_offset(i);
+    Address field_address = obj->GetFieldAddress(field_offset);
     switch (field.kind()) {
       case wasm::kI32:
         os << base::ReadUnalignedValue<int32_t>(field_address);
@@ -3253,11 +3270,11 @@ void WasmStruct::WasmStructPrint(std::ostream& os) {
       case wasm::kRefNull: {
         Tagged_t raw = base::ReadUnalignedValue<Tagged_t>(field_address);
 #if V8_COMPRESS_POINTERS
-        Address obj = V8HeapCompressionScheme::DecompressTagged(raw);
+        Address value = V8HeapCompressionScheme::DecompressTagged(raw);
 #else
-        Address obj = raw;
+        Address value = raw;
 #endif
-        os << Brief(Tagged<Object>(obj));
+        os << Brief(Tagged<Object>(value));
         break;
       }
       case wasm::kS128:
@@ -3280,6 +3297,24 @@ void WasmStruct::WasmStructPrint(std::ostream& os) {
   }
   os << "\n";
 }
+}  // namespace
+
+void WasmStruct::WasmStructPrint(std::ostream& os) {
+  PrintHeader(os, "WasmStruct");
+  WasmStructPrintImpl(os, this, WasmStruct::kHeaderSize);
+}
+void WasmCustomMap::WasmCustomMapPrint(std::ostream& os) {
+  PrintHeader(os, "WasmCustomMap");
+  MapPrint(os);
+  os << "\n - JS wrapper: " << Brief(js_wrapper());
+  os << "\n - native context: " << Brief(native_context_for_wrapper());
+  WasmStructPrintImpl(os, this, WasmCustomMap::kHeaderSize);
+}
+
+void WasmCustomMapWrapper::WasmCustomMapWrapperPrint(std::ostream& os) {
+  PrintHeader(os, "WasmCustomMapWrapper");
+  os << "\n - wrapped: " << Brief(wrapped());
+}
 
 void WasmArray::WasmArrayPrint(std::ostream& os) {
   PrintHeader(os, "WasmArray");
@@ -3288,7 +3323,7 @@ void WasmArray::WasmArrayPrint(std::ostream& os) {
   uint32_t len = length();
   os << "\n - element type: " << element_type.name();
   os << "\n - length: " << len;
-  Address data_ptr = ptr() + WasmArray::kHeaderSize - kHeapObjectTag;
+  Address data_ptr = ElementAddress(0);
   switch (element_type.kind()) {
     case wasm::kI32:
       PrintTypedArrayElements(os, reinterpret_cast<int32_t*>(data_ptr), len,
@@ -3436,7 +3471,7 @@ void WasmTrustedInstanceData::WasmTrustedInstanceDataPrint(std::ostream& os) {
   PRINT_WASM_INSTANCE_FIELD(feedback_vectors, Brief);
   PRINT_WASM_INSTANCE_FIELD(well_known_imports, Brief);
   PRINT_WASM_INSTANCE_FIELD(memory0_start, to_void_ptr);
-  PRINT_WASM_INSTANCE_FIELD(memory0_size, +);
+  PRINT_WASM_INSTANCE_FIELD(memory0_size_or_address, to_void_ptr);
 #if V8_ENABLE_DRUMBRAKE
   PRINT_WASM_INSTANCE_FIELD(imported_function_indices, Brief);
 #endif  // V8_ENABLE_DRUMBRAKE
@@ -3446,6 +3481,7 @@ void WasmTrustedInstanceData::WasmTrustedInstanceDataPrint(std::ostream& os) {
   PRINT_WASM_INSTANCE_FIELD(hook_on_function_call_address, to_void_ptr);
   PRINT_WASM_INSTANCE_FIELD(tiering_budget_array, to_void_ptr);
   PRINT_WASM_INSTANCE_FIELD(memory_bases_and_sizes, Brief);
+  PRINT_WASM_INSTANCE_FIELD(shared_memory_backing_stores, Brief);
   PRINT_WASM_INSTANCE_FIELD(break_on_entry, static_cast<int>);
   os << "\n";
 
@@ -3490,10 +3526,8 @@ void WasmDispatchTableForImports::WasmDispatchTableForImportsPrint(
 
 // Never called directly, as WasmFunctionData is an "abstract" class.
 void WasmFunctionData::WasmFunctionDataPrint(std::ostream& os) {
-  IsolateForSandbox isolate = GetCurrentIsolateForSandbox();
   os << "\n - func_ref: " << Brief(func_ref());
   os << "\n - internal: " << Brief(internal());
-  os << "\n - wrapper_code: " << Brief(wrapper_code(isolate));
   os << "\n - js_promise_flags: " << js_promise_flags();
   // No newline here; the caller prints it after printing additional fields.
 }
@@ -3530,9 +3564,6 @@ void WasmImportData::WasmImportDataPrint(std::ostream& os) {
   }
   os << "\n - suspend: " << static_cast<int>(suspend());
   os << "\n - wrapper_budget: " << wrapper_budget()->value();
-  if (has_call_origin()) {
-    os << "\n - call_origin: " << Brief(call_origin());
-  }
   os << "\n - sig: " << sig() << " (" << sig()->parameter_count() << " params, "
      << sig()->return_count() << " returns)";
   os << "\n";
@@ -3648,10 +3679,26 @@ void PrototypeSharedClosureInfo::PrototypeSharedClosureInfoPrint(
   os << '\n';
 }
 
+void UninitializedHeapNumber::UninitializedHeapNumberPrint(std::ostream& os) {
+  PrintHeader(os, "UninitializedHeapNumber");
+  os << "\n - value: ";
+  PrintDouble(os, value());
+  os << '\n';
+}
+
 void Tuple2::Tuple2Print(std::ostream& os) {
   this->PrintHeader(os, "Tuple2");
   os << "\n - value1: " << Brief(this->value1());
   os << "\n - value2: " << Brief(this->value2());
+  os << '\n';
+}
+
+void ForInEnumeratorHolder::ForInEnumeratorHolderPrint(std::ostream& os) {
+  this->PrintHeader(os, "ForInEnumeratorHolder");
+  os << "\n - enum_cache_map: " << Brief(this->enum_cache_map());
+  os << "\n - named_keys: " << Brief(this->named_keys());
+  os << "\n - elements_length: " << this->elements_length();
+  os << "\n - cache_length: " << this->cache_length();
   os << '\n';
 }
 
@@ -3727,6 +3774,13 @@ void ErrorStackData::ErrorStackDataPrint(std::ostream& os) {
   os << "\n - raw_data_for_call_site_infos_or_formatted_stack: "
      << Brief(this->raw_data_for_call_site_infos_or_formatted_stack());
   os << "\n - stack_trace: " << Brief(this->stack_trace());
+  os << "\n";
+}
+
+void DebugScriptScopeInfo::DebugScriptScopeInfoPrint(std::ostream& os) {
+  this->PrintHeader(os, "DebugScriptScopeInfo");
+  os << "\n - numeric_data: " << Brief(this->numeric_data());
+  os << "\n - string_table: " << Brief(this->string_table());
   os << "\n";
 }
 
@@ -3903,7 +3957,7 @@ void Script::ScriptPrint(std::ostream& os) {
   os << "\n - source_url: " << Brief(source_url());
   os << "\n - source_mapping_url: " << Brief(source_mapping_url());
   os << "\n - host_defined_options: " << Brief(host_defined_options());
-  os << "\n - compilation type: " << static_cast<int>(compilation_type());
+  os << "\n - compilation kind: " << ToString(compilation_kind());
   os << "\n - compiled lazy function positions: "
      << compiled_lazy_function_positions();
   bool is_wasm = false;
@@ -4050,8 +4104,7 @@ void JSPluralRules::JSPluralRulesPrint(std::ostream& os) {
   JSObjectPrintHeader(os, this, "JSPluralRules");
   os << "\n - locale: " << Brief(locale());
   os << "\n - type: " << TypeAsString(Isolate::Current());
-  os << "\n - icu plural rules: " << Brief(icu_plural_rules());
-  os << "\n - icu_number_formatter: " << Brief(icu_number_formatter());
+  os << "\n - internal: " << Brief(internal());
   JSObjectPrintBody(os, this);
 }
 
@@ -4119,7 +4172,7 @@ void ScopeInfo::ScopeInfoPrint(std::ostream& os) {
     os << "\n - empty\n";
     return;
   }
-  int flags = Flags();
+  const Flags flags = this->flags();
 
   os << "\n - parameters: " << ParameterCount();
   os << "\n - context locals : " << ContextLocalCount();
@@ -4138,7 +4191,7 @@ void ScopeInfo::ScopeInfoPrint(std::ostream& os) {
   os << "\n - language mode: " << language_mode();
   if (is_declaration_scope()) os << "\n - declaration scope";
   if (HasReceiver()) {
-    os << "\n - receiver: " << ReceiverVariableBits::decode(flags);
+    os << "\n - receiver: " << flags.receiver_variable();
   }
   if (ClassScopeHasPrivateBrand()) os << "\n - class scope has private brand";
   if (HasSavedClassVariable()) os << "\n - has saved class variable";
@@ -4146,7 +4199,7 @@ void ScopeInfo::ScopeInfoPrint(std::ostream& os) {
     os << "\n - can only access fixed formal parameters";
   }
   if (HasFunctionName()) {
-    os << "\n - function name(" << FunctionVariableBits::decode(flags) << "): ";
+    os << "\n - function name(" << flags.function_variable() << "): ";
     ShortPrint(FunctionName(), os);
   }
   if (HasSimpleParameters()) os << "\n - simple parameters";
@@ -4167,10 +4220,8 @@ void ScopeInfo::ScopeInfoPrint(std::ostream& os) {
     os << "\n - has context extension slot";
   }
 
-  if (HasPositionInfo()) {
-    os << "\n - start position: " << StartPosition();
-    os << "\n - end position: " << EndPosition();
-  }
+  os << "\n - start position: " << StartPosition();
+  os << "\n - end position: " << EndPosition();
   os << "\n - length: " << length();
   if (length() > 0) {
     PrintScopeInfoList(this, os, "context slots", ContextLocalCount());
@@ -4275,6 +4326,29 @@ void HeapObject::Print(Tagged<Object> obj, std::ostream& os) {
 void HeapObject::HeapObjectShortPrint(std::ostream& os) {
   os << AsHex::Address(this->ptr()) << " ";
 
+#ifdef V8_ENABLE_SANDBOX
+  // ShortPrint of various object types (e.g. JSPrimitiveWrapper, Tuple2, Cell,
+  // PropertyCell, ContextCell, etc.) recursively calls ShortPrint on nested
+  // tagged fields. With in-sandbox memory corruption, an attacker can construct
+  // arbitrarily deep chains or cycles of such objects to exhaust the native
+  // stack during diagnostic printing. Limit the recursion depth to prevent
+  // stack overflows.
+  thread_local int recursion_depth = 0;
+  constexpr int kMaxShortPrintRecursionDepth = 4;
+  if (recursion_depth >= kMaxShortPrintRecursionDepth) {
+    os << "<...>";
+    return;
+  }
+  ScopedModification<int> recursion_guard(&recursion_depth,
+                                          recursion_depth + 1);
+#endif  // V8_ENABLE_SANDBOX
+
+#if V8_ENABLE_WEBASSEMBLY
+  if (IsWasmNull(Tagged<HeapObject>(this))) {
+    os << "WasmNull";
+    return;
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
   if (Is<String>(this)) {
     HeapStringAllocator allocator;
     StringStream accumulator(&allocator);
@@ -4515,6 +4589,10 @@ void HeapObject::HeapObjectShortPrint(std::ostream& os) {
       break;
     }
 
+    case UNINITIALIZED_HEAP_NUMBER_TYPE:
+      os << "<UninitializedHeapNumber>";
+      break;
+
     case SHARED_FUNCTION_INFO_TYPE: {
       Tagged<SharedFunctionInfo> shared = Cast<SharedFunctionInfo>(this);
       std::unique_ptr<char[]> debug_name = shared->DebugNameCStr();
@@ -4663,6 +4741,11 @@ void HeapObject::HeapObjectShortPrint(std::ostream& os) {
       break;
     }
 #if V8_ENABLE_WEBASSEMBLY
+    case WASM_CUSTOM_MAP_TYPE:
+      os << "<WasmCustomMap [canonical type "
+         << Cast<WasmCustomMap>(this)->wasm_type_info()->type_index().index
+         << "]>";
+      break;
     case WASM_DISPATCH_TABLE_TYPE:
       os << "<WasmDispatchTable["
          << TrustedCast<WasmDispatchTable>(this)->length() << "]>";
@@ -4698,17 +4781,17 @@ void Name::NameShortPrint() {
 }
 
 // TODO(cbruni): remove once the new maptracer is in place.
-int Name::NameShortPrint(base::Vector<char> str) {
+int Name::NameShortPrint(std::span<char> str) {
   if (Is<String>(this)) {
-    return SNPrintF(str, "%s", Cast<String>(this)->ToCString().get());
+    return base::SNPrintF(str, "%s", Cast<String>(this)->ToCString().get());
   } else {
     DCHECK(Is<Symbol>(this));
     Tagged<Symbol> s = Cast<Symbol>(this);
     if (IsUndefined(s->description())) {
-      return SNPrintF(str, "#<%s>", s->PrivateSymbolToName());
+      return base::SNPrintF(str, "#<%s>", s->PrivateSymbolToName());
     } else {
-      return SNPrintF(str, "<%s>",
-                      Cast<String>(s->description())->ToCString().get());
+      return base::SNPrintF(str, "<%s>",
+                            Cast<String>(s->description())->ToCString().get());
     }
   }
 }
@@ -4735,17 +4818,21 @@ void Map::MapPrint(std::ostream& os) {
   bool is_meta_map = IsMetaMap(this);
   bool is_extended_map = Is<ExtendedMap>(this);
 #if V8_ENABLE_WEBASSEMBLY
-  bool is_wasm_map = IsWasmObjectMap(this);
+  bool is_wasm_map = IsAnyWasmObjectMap(this);
+  bool is_custom_map = IsWasmCustomMap(Tagged<HeapObject>(this));
 #else
   constexpr bool is_wasm_map = false;
+  constexpr bool is_custom_map = false;
 #endif  // V8_ENABLE_WEBASSEMBLY
 #ifdef OBJECT_PRINT
   PrintHeader(os, is_meta_map       ? "MetaMap"
                   : is_extended_map ? "ExtendedMap"
+                  : is_custom_map   ? "WasmCustomMap"
                                     : "Map");
 #else
   os << (is_meta_map       ? "MetaMap="
          : is_extended_map ? "ExtendedMap="
+         : is_custom_map   ? "WasmCustomMap="
                            : "Map=")
      << reinterpret_cast<void*>(ptr());
 #endif
@@ -4942,8 +5029,6 @@ void TransitionsAccessor::PrintOneTransition(std::ostream& os, Tagged<Name> key,
   } else if (key == roots.elements_transition_symbol()) {
     os << "(transition to " << ElementsKindToString(target->elements_kind())
        << ")";
-  } else if (key == roots.strict_function_transition_symbol()) {
-    os << " (transition to strict function)";
   } else if (key == roots.detached_symbol()) {
     os << " (transition to detached array buffer view)";
   } else {
@@ -5054,8 +5139,6 @@ void TransitionsAccessor::PrintTransitionTree(
           os << "to frozen";
         } else if (key == roots.elements_transition_symbol()) {
           os << "to " << ElementsKindToString(target->elements_kind());
-        } else if (key == roots.strict_function_transition_symbol()) {
-          os << "to strict function";
         } else if (key == roots.detached_symbol()) {
           os << "to detached array buffer view";
         } else {

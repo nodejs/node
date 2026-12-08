@@ -41,8 +41,8 @@ class Operator;
 struct JSOperatorGlobalCache;
 
 // Macro lists.
-#define JS_UNOP_WITH_FEEDBACK(V) \
-  JS_BITWISE_UNOP_LIST(V)        \
+#define JS_UNOP_WITH_EMBEDDED_FEEDBACK(V) \
+  JS_BITWISE_UNOP_LIST(V)                 \
   JS_ARITH_UNOP_LIST(V)
 
 #define JS_BINOP_WITH_FEEDBACK(V) \
@@ -58,18 +58,6 @@ struct JSOperatorGlobalCache;
 // Predicates.
 class JSOperator final : public AllStatic {
  public:
-  static constexpr bool IsUnaryWithFeedback(Operator::Opcode opcode) {
-#define CASE(Name, ...)   \
-  case IrOpcode::k##Name: \
-    return true;
-    switch (opcode) {
-      JS_UNOP_WITH_FEEDBACK(CASE);
-      default:
-        return false;
-    }
-#undef CASE
-  }
-
   static constexpr bool IsBinaryWithFeedback(Operator::Opcode opcode) {
 #define CASE(Name, ...)   \
   case IrOpcode::k##Name: \
@@ -88,6 +76,18 @@ class JSOperator final : public AllStatic {
     return true;
     switch (opcode) {
       JS_BINOP_WITH_EMBEDDED_FEEDBACK(CASE);
+      default:
+        return false;
+    }
+#undef CASE
+  }
+
+  static constexpr bool IsUnaryWithEmbeddedFeedback(Operator::Opcode opcode) {
+#define CASE(Name, ...)   \
+  case IrOpcode::k##Name: \
+    return true;
+    switch (opcode) {
+      JS_UNOP_WITH_EMBEDDED_FEEDBACK(CASE);
       default:
         return false;
     }
@@ -418,13 +418,16 @@ CreateFunctionContextParameters const& CreateFunctionContextParametersOf(
 // Defines parameters for JSDefineNamedOwnProperty operator.
 class DefineNamedOwnPropertyParameters final {
  public:
-  DefineNamedOwnPropertyParameters(NameRef name, FeedbackSource const& feedback)
-      : name_(name), feedback_(feedback) {}
+  DefineNamedOwnPropertyParameters(bool in_literal, NameRef name,
+                                   FeedbackSource const& feedback)
+      : in_literal_(in_literal), name_(name), feedback_(feedback) {}
 
   NameRef name() const { return name_; }
   FeedbackSource const& feedback() const { return feedback_; }
+  bool in_literal() const { return in_literal_; }
 
  private:
+  bool in_literal_;
   const NameRef name_;
   FeedbackSource const feedback_;
 
@@ -744,36 +747,6 @@ class CreateBoundFunctionParameters final {
 const CreateBoundFunctionParameters& CreateBoundFunctionParametersOf(
     const Operator* op);
 
-// Defines shared information for the closure that should be created. This is
-// used as a parameter by JSCreateClosure operators.
-class CreateClosureParameters final {
- public:
-  CreateClosureParameters(SharedFunctionInfoRef shared_info, CodeRef code,
-                          AllocationType allocation)
-      : shared_info_(shared_info), code_(code), allocation_(allocation) {}
-
-  SharedFunctionInfoRef shared_info() const { return shared_info_; }
-  CodeRef code() const { return code_; }
-  AllocationType allocation() const { return allocation_; }
-
- private:
-  const SharedFunctionInfoRef shared_info_;
-  const CodeRef code_;
-  AllocationType const allocation_;
-
-  friend bool operator==(CreateClosureParameters const&,
-                         CreateClosureParameters const&);
-  friend bool operator!=(CreateClosureParameters const&,
-                         CreateClosureParameters const&);
-
-  friend size_t hash_value(CreateClosureParameters const&);
-
-  friend std::ostream& operator<<(std::ostream&,
-                                  CreateClosureParameters const&);
-};
-
-const CreateClosureParameters& CreateClosureParametersOf(const Operator* op);
-
 class GetTemplateObjectParameters final {
  public:
   GetTemplateObjectParameters(TemplateObjectDescriptionRef description,
@@ -930,6 +903,18 @@ std::ostream& operator<<(std::ostream&, ForOfNextParameters const&);
 
 const ForOfNextParameters& ForOfNextParametersOf(const Operator* op);
 
+// Distinguishes explicit ToObject conversions (e.g. Object(x), where a boxed
+// primitive wrapper can escape and acquire own properties) from implicit
+// Bytecode::kToObject conversions emitted for for..in / with statements.
+enum class ToObjectMode : uint8_t {
+  kExplicit,
+  kForInOrWith,
+};
+size_t hash_value(ToObjectMode);
+V8_EXPORT_PRIVATE std::ostream& operator<<(std::ostream&, ToObjectMode);
+V8_EXPORT_PRIVATE ToObjectMode ToObjectModeOf(const Operator* op)
+    V8_WARN_UNUSED_RESULT;
+
 enum class ForInMode : uint8_t {
   kUseEnumCacheKeysAndIndices,
   kUseEnumCacheKeys,
@@ -958,7 +943,7 @@ std::ostream& operator<<(std::ostream&, ForInParameters const&);
 const ForInParameters& ForInParametersOf(const Operator* op);
 
 #if V8_ENABLE_WEBASSEMBLY
-class JSWasmCallParameters {
+class JSWasmCallParameters final {
  public:
   explicit JSWasmCallParameters(wasm::NativeModule* native_module,
                                 int function_index,
@@ -991,6 +976,9 @@ int RegisterCountOf(Operator const* op) V8_WARN_UNUSED_RESULT;
 
 int GeneratorStoreValueCountOf(const Operator* op) V8_WARN_UNUSED_RESULT;
 int RestoreRegisterIndexOf(const Operator* op) V8_WARN_UNUSED_RESULT;
+
+SharedFunctionInfoRef SharedFunctionInfoOf(const Operator* op)
+    V8_WARN_UNUSED_RESULT;
 
 ScopeInfoRef ScopeInfoOf(const Operator* op) V8_WARN_UNUSED_RESULT;
 
@@ -1044,10 +1032,10 @@ class V8_EXPORT_PRIVATE JSOperatorBuilder final
   const Operator* ShiftRight(BinaryOperationHint hint);
   const Operator* ShiftRightLogical(BinaryOperationHint hint);
 
-  const Operator* BitwiseNot(FeedbackSource const& feedback);
-  const Operator* Decrement(FeedbackSource const& feedback);
-  const Operator* Increment(FeedbackSource const& feedback);
-  const Operator* Negate(FeedbackSource const& feedback);
+  const Operator* BitwiseNot(BinaryOperationHint hint);
+  const Operator* Decrement(BinaryOperationHint hint);
+  const Operator* Increment(BinaryOperationHint hint);
+  const Operator* Negate(BinaryOperationHint hint);
 
   const Operator* ToLength();
   const Operator* ToName();
@@ -1056,7 +1044,8 @@ class V8_EXPORT_PRIVATE JSOperatorBuilder final
   const Operator* ToBigInt();
   const Operator* ToBigIntConvertNumber();
   const Operator* ToNumeric();
-  const Operator* ToObject();
+  const Operator* ToObject() { return ToObject(ToObjectMode::kExplicit); }
+  const Operator* ToObject(ToObjectMode mode);
   const Operator* ToString();
 
   const Operator* Create();
@@ -1067,9 +1056,7 @@ class V8_EXPORT_PRIVATE JSOperatorBuilder final
   const Operator* CreateAsyncFunctionObject(int register_count);
   const Operator* CreateCollectionIterator(CollectionKind, IterationKind);
   const Operator* CreateBoundFunction(size_t arity, MapRef map);
-  const Operator* CreateClosure(
-      SharedFunctionInfoRef shared_info, CodeRef code,
-      AllocationType allocation = AllocationType::kYoung);
+  const Operator* CreateClosure(SharedFunctionInfoRef shared_info);
   const Operator* CreateIterResultObject();
   const Operator* CreateStringIterator();
   const Operator* CreateKeyValueArray();
@@ -1157,7 +1144,7 @@ class V8_EXPORT_PRIVATE JSOperatorBuilder final
   const Operator* SetNamedProperty(LanguageMode language_mode, NameRef name,
                                    FeedbackSource const& feedback);
 
-  const Operator* DefineNamedOwnProperty(NameRef name,
+  const Operator* DefineNamedOwnProperty(bool in_literal, NameRef name,
                                          FeedbackSource const& feedback);
   const Operator* DefineKeyedOwnPropertyInLiteral(
       const FeedbackSource& feedback);
@@ -1287,23 +1274,6 @@ class JSNodeWrapperBase : public NodeWrapper {
     return TNode<Type>::UncheckedCast(                     \
         NodeProperties::GetValueInput(node(), TheIndex));  \
   }
-
-class JSUnaryOpNode final : public JSNodeWrapperBase {
- public:
-  explicit constexpr JSUnaryOpNode(Node* node) : JSNodeWrapperBase(node) {
-    DCHECK(JSOperator::IsUnaryWithFeedback(node->opcode()));
-  }
-
-#define INPUTS(V)            \
-  V(Value, value, 0, Object) \
-  V(FeedbackVector, feedback_vector, 1, HeapObject)
-  INPUTS(DEFINE_INPUT_ACCESSORS)
-#undef INPUTS
-};
-
-#define V(JSName, ...) using JSName##Node = JSUnaryOpNode;
-JS_UNOP_WITH_FEEDBACK(V)
-#undef V
 
 class JSBinaryOpNode final : public JSNodeWrapperBase {
  public:
@@ -1891,8 +1861,8 @@ class JSCreateClosureNode final : public JSNodeWrapperBase {
     DCHECK_EQ(IrOpcode::kJSCreateClosure, node->opcode());
   }
 
-  const CreateClosureParameters& Parameters() const {
-    return CreateClosureParametersOf(node()->op());
+  SharedFunctionInfoRef shared_info() const {
+    return SharedFunctionInfoOf(node()->op());
   }
 
 #define INPUTS(V) V(FeedbackCell, feedback_cell, 0, FeedbackCell)

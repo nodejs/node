@@ -14,6 +14,8 @@
 
 #include <inttypes.h>
 
+#include <bit>
+
 #include "src/base/bounds.h"
 #include "src/base/small-vector.h"
 #include "src/base/strings.h"
@@ -208,6 +210,18 @@ V8_INLINE void DecodeError(Decoder* decoder, const char* str, Args&&... args) {
 
 namespace value_type_reader {
 
+#ifdef V8_ENABLE_DRUMBRAKE
+template <typename ValidationTag>
+bool IsExnRefUnsupportedByDrumBrake(Decoder* decoder, const uint8_t* pc) {
+  if (!VALIDATE(!v8_flags.wasm_jitless || v8_flags.drumbrake_exnref)) {
+    DecodeError<ValidationTag>(decoder, pc,
+                               "exnref not supported by the Wasm interpreter");
+    return true;
+  }
+  return false;
+}
+#endif  // V8_ENABLE_DRUMBRAKE
+
 template <typename ValidationTag>
 std::pair<HeapType, uint32_t> read_heap_type(Decoder* decoder,
                                              const uint8_t* pc,
@@ -218,12 +232,15 @@ std::pair<HeapType, uint32_t> read_heap_type(Decoder* decoder,
   Exactness exactness = Exactness::kAnySubtype;
   uint32_t type_index;
   if (heap_index < 0) {
-    int64_t min_1_byte_leb128 = -64;
-    if (!VALIDATE(heap_index >= min_1_byte_leb128)) {
+    // Concrete type indices (heap_index >= 0) are encoded as multi-byte s33
+    // LEB128, whereas abstract heap types and type prefixes ('shared', 'exact')
+    // are encoded as single bytes.
+    if (!VALIDATE(length == 1)) {
       DecodeError<ValidationTag>(decoder, pc, "Unknown heap type %" PRId64,
                                  heap_index);
       return {kWasmBottom, length};
     }
+    DCHECK_GE(heap_index, -64);
     uint8_t uint_7_mask = 0x7F;
     uint8_t code = static_cast<ValueTypeCode>(heap_index) & uint_7_mask;
     SharedFlag is_shared = SharedFlag{false};
@@ -234,8 +251,10 @@ std::pair<HeapType, uint32_t> read_heap_type(Decoder* decoder,
             kSharedFlagCode);
         return {kWasmBottom, length};
       }
-      code = decoder->read_u8<ValidationTag>(pc + length, "heap type");
-      length++;
+      // 'shared' can only be followed by an abstract heap type, which is
+      // encoded as a single byte.
+      code = decoder->read_u8<ValidationTag>(pc + 1, "heap type");
+      length = 2;
       is_shared = SharedFlag{true};
     }
     switch (code) {
@@ -261,6 +280,11 @@ std::pair<HeapType, uint32_t> read_heap_type(Decoder* decoder,
         return {HeapType::from_code(code, is_shared), length};
       case kNoExnCode:
       case kExnRefCode:
+#ifdef V8_ENABLE_DRUMBRAKE
+        if (IsExnRefUnsupportedByDrumBrake<ValidationTag>(decoder, pc)) {
+          return {kWasmBottom, 0};
+        }
+#endif  // V8_ENABLE_DRUMBRAKE
         if (!VALIDATE(!detected->has_legacy_eh() ||
                       v8_flags.wasm_allow_mixed_eh_for_testing)) {
           DecodeError<ValidationTag>(
@@ -331,6 +355,16 @@ std::pair<HeapType, uint32_t> read_heap_type(Decoder* decoder,
                                      "--wasm-custom-descriptors");
           return {kWasmBottom, 0};
         }
+        if (!VALIDATE(!is_shared)) {
+          DecodeError<ValidationTag>(
+              decoder, pc,
+              "invalid heap type 'shared exact', 'shared' is only allowed on "
+              "abstract heap types");
+          return {kWasmBottom, 0};
+        }
+        // 'exact' is a single-byte prefix followed by a concrete type index
+        // encoded as a (potentially multi-byte) u32v.
+        DCHECK_EQ(1, length);
         auto [nested_index, index_length] =
             decoder->read_u32v<ValidationTag>(pc + 1, "type index");
         type_index = nested_index;
@@ -344,6 +378,7 @@ std::pair<HeapType, uint32_t> read_heap_type(Decoder* decoder,
         return {kWasmBottom, length};
     }
   } else {
+    // Concrete type indices are encoded as non-negative s33 LEB128 values.
     type_index = static_cast<uint32_t>(heap_index);
   }
   if (!VALIDATE(type_index < kV8MaxWasmTypes)) {
@@ -390,6 +425,11 @@ std::pair<ValueType, uint32_t> read_value_type(Decoder* decoder,
               1};
     case kNoExnCode:
     case kExnRefCode:
+#ifdef V8_ENABLE_DRUMBRAKE
+      if (IsExnRefUnsupportedByDrumBrake<ValidationTag>(decoder, pc)) {
+        return {kWasmBottom, 0};
+      }
+#endif  // V8_ENABLE_DRUMBRAKE
       if (!VALIDATE(!detected->has_legacy_eh() ||
                     v8_flags.wasm_allow_mixed_eh_for_testing)) {
         DecodeError<ValidationTag>(
@@ -427,7 +467,8 @@ std::pair<ValueType, uint32_t> read_value_type(Decoder* decoder,
             HeapType::from_code(code, SharedFlag{false}).name().c_str());
         return {kWasmBottom, 0};
       }
-      return {ValueType::Ref(HeapType::from_code(code, SharedFlag{false})), 1};
+      return {ValueType::RefNull(HeapType::from_code(code, SharedFlag{false})),
+              1};
     }
     case kContRefCode:
     case kNoContCode:
@@ -465,7 +506,7 @@ std::pair<ValueType, uint32_t> read_value_type(Decoder* decoder,
     case kS128Code: {
       if (!VALIDATE(CheckHardwareSupportsSimd())) {
         if (v8_flags.correctness_fuzzer_suppressions) {
-          FATAL("Aborting on missing Wasm SIMD support");
+          base::FatalNoSecurityImpact("Aborting on missing Wasm SIMD support");
         }
         DecodeError<ValidationTag>(decoder, pc, "Wasm SIMD unsupported");
         return {kWasmBottom, 0};
@@ -751,7 +792,7 @@ struct SelectTypeImmediate {
   SelectTypeImmediate(WasmEnabledFeatures enabled,
                       WasmDetectedFeatures* detected, Decoder* decoder,
                       const uint8_t* pc, ValidationTag = {}) {
-    uint8_t num_types;
+    uint32_t num_types;
     std::tie(num_types, length) =
         decoder->read_u32v<ValidationTag>(pc, "number of select types");
     if (!VALIDATE(num_types == 1)) {
@@ -792,14 +833,15 @@ struct BlockTypeImmediate {
     std::tie(block_type, length) =
         decoder->read_i33v<ValidationTag>(pc, "block type");
     if (block_type < 0) {
-      // All valid negative types are 1 byte in length, so we check against the
-      // minimum 1-byte LEB128 value.
-      constexpr int64_t min_1_byte_leb128 = -64;
-      if (!VALIDATE(block_type >= min_1_byte_leb128)) {
+      // Concrete type indices (block_type >= 0) are encoded as multi-byte s33
+      // LEB128, whereas kVoidCode (0x40) and value type opcodes are single
+      // bytes.
+      if (!VALIDATE(length == 1)) {
         DecodeError<ValidationTag>(decoder, pc, "invalid block type %" PRId64,
                                    block_type);
         return;
       }
+      DCHECK_GE(block_type, -64);
       if (static_cast<ValueTypeCode>(block_type & 0x7F) != kVoidCode) {
         sig = FunctionSig{1, 0, single_return_sig_storage};
         std::tie(single_return_sig_storage[0], length) =
@@ -1566,6 +1608,7 @@ struct ControlBase : public PcForErrors<ValidationTag::validate> {
   F(AtomicOp, WasmOpcode opcode, const Value args[], const size_t argc,        \
     const MemoryAccessImmediate& imm, Value* result)                           \
   F(AtomicFence, const MemoryOrderImmediate& imm)                              \
+  F(Publish, const Value& value)                                               \
   F(Pause)                                                                     \
   F(MemoryInit, const MemoryInitImmediate& imm, const Value& dst,              \
     const Value& src, const Value& size)                                       \
@@ -1601,6 +1644,9 @@ struct ControlBase : public PcForErrors<ValidationTag::validate> {
     AtomicMemoryOrder order, Value* result)                                    \
   F(StructWait, const Value& struct_obj, const FieldImmediate& imm,            \
     const Value& waitqueue, const Value& expected_value,                       \
+    const Value& timeout_ns, Value* result)                                    \
+  F(ArrayWait, const Value& array_obj, const ArrayIndexImmediate& imm,         \
+    const Value& waitqueue, const Value& index, const Value& expected_value,   \
     const Value& timeout_ns, Value* result)                                    \
   F(WaitqueueNotify, const Value& waitqueue, const Value& max_waiters,         \
     Value* result)                                                             \
@@ -1799,8 +1845,8 @@ class FastZoneVector {
 
  private:
   V8_NOINLINE V8_PRESERVE_MOST void Grow(int slots_needed, Zone* zone) {
-    size_t new_capacity = std::max(
-        size_t{8}, base::bits::RoundUpToPowerOfTwo(size() + slots_needed));
+    size_t new_capacity =
+        std::max(size_t{8}, std::bit_ceil(size_t{size()} + slots_needed));
     CHECK_GE(kMaxUInt32, new_capacity);
     DCHECK_LT(capacity_end_ - begin_, new_capacity);
     T* new_begin = zone->template AllocateArray<T>(new_capacity);
@@ -2816,6 +2862,7 @@ class WasmDecoder : public Decoder {
             (ios.MemoryOrder(memory_order), ...);
             return length + memory_order.length;
           }
+          case kExprPublish:
           case kExprPause:
           case kExprWaitqueueNew:
           case kExprWaitqueueNotify:
@@ -2842,6 +2889,11 @@ class WasmDecoder : public Decoder {
             FieldImmediate field(decoder, pc + length, validate);
             (ios.Field(field), ...);
             return length + field.length;
+          }
+          case kExprArrayWait: {
+            ArrayIndexImmediate array(decoder, pc + length, validate);
+            (ios.TypeIndex(array), ...);
+            return length + array.length;
           }
           case kExprArrayAtomicGet:
           case kExprArrayAtomicGetS:
@@ -3784,6 +3836,12 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
   }
 
   DECODE(TryTable) {
+#ifdef V8_ENABLE_DRUMBRAKE
+    if (value_type_reader::IsExnRefUnsupportedByDrumBrake<ValidationTag>(
+            this, this->pc_)) {
+      return 0;
+    }
+#endif  // V8_ENABLE_DRUMBRAKE
     this->detected_->add_exnref();
     if (!VALIDATE(!this->detected_->has_legacy_eh() ||
                   v8_flags.wasm_allow_mixed_eh_for_testing)) {
@@ -3867,6 +3925,12 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
   }
 
   DECODE(ThrowRef) {
+#ifdef V8_ENABLE_DRUMBRAKE
+    if (value_type_reader::IsExnRefUnsupportedByDrumBrake<ValidationTag>(
+            this, this->pc_)) {
+      return 0;
+    }
+#endif  // V8_ENABLE_DRUMBRAKE
     this->detected_->add_exnref();
     if (!VALIDATE(!this->detected_->has_legacy_eh() ||
                   v8_flags.wasm_allow_mixed_eh_for_testing)) {
@@ -5000,14 +5064,14 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
     const base::Vector<const ValueType> cont_args = cont_sig->parameters();
 
     if (!VALIDATE(cont_args.size() >= 1 &&
-                  IsSubtypeOf(cont_args.last(), kWasmContRef, this->module_))) {
+                  IsSubtypeOf(cont_args.back(), kWasmContRef, this->module_))) {
       this->DecodeError(
           "expecting a (ref null? cont) as last parameter of type %d",
           contimm.index.index);
       return 0;
     }
 
-    const ValueType return_type = cont_args.last();
+    const ValueType return_type = cont_args.back();
 
     if (!VALIDATE(return_type.has_index() &&
                   this->module_->has_cont_type(return_type.ref_index()))) {
@@ -5025,7 +5089,7 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
       this->DecodeError(
           "tag %d's return types should be a subtype of return continuation "
           "%d's return types",
-          tagimm.index, cont_args.last().ref_index().index);
+          tagimm.index, return_type.ref_index().index);
       return 0;
     }
 
@@ -5056,7 +5120,7 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
     this->detected_->add_simd();
     if (!CheckHardwareSupportsSimd()) {
       if (v8_flags.correctness_fuzzer_suppressions) {
-        FATAL("Aborting on missing Wasm SIMD support");
+        base::FatalNoSecurityImpact("Aborting on missing Wasm SIMD support");
       }
       this->DecodeError("Wasm SIMD unsupported");
       return 0;
@@ -5811,6 +5875,7 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
     switch (opcode) {
       case kExprStructNew:
       case kExprStructNewDesc: {
+        this->detected_->add_gc_allocation();
         StructIndexImmediate imm(this, this->pc_ + opcode_length, validate);
         if (!this->Validate(this->pc_ + opcode_length, imm)) return 0;
         Value descriptor =
@@ -5824,6 +5889,7 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
       }
       case kExprStructNewDefault:
       case kExprStructNewDefaultDesc: {
+        this->detected_->add_gc_allocation();
         StructIndexImmediate imm(this, this->pc_ + opcode_length, validate);
         if (!this->Validate(this->pc_ + opcode_length, imm)) return 0;
         if (ValidationTag::validate) {
@@ -5907,6 +5973,7 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
         return opcode_length + field.length;
       }
       case kExprArrayNew: {
+        this->detected_->add_gc_allocation();
         ArrayIndexImmediate imm(this, this->pc_ + opcode_length, validate);
         if (!this->Validate(this->pc_ + opcode_length, imm)) return 0;
         auto [initial_value, length] =
@@ -5918,6 +5985,7 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
         return opcode_length + imm.length;
       }
       case kExprArrayNewDefault: {
+        this->detected_->add_gc_allocation();
         ArrayIndexImmediate imm(this, this->pc_ + opcode_length, validate);
         if (!this->Validate(this->pc_ + opcode_length, imm)) return 0;
         if (!VALIDATE(imm.array_type->element_type().is_defaultable())) {
@@ -5936,6 +6004,7 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
       case kExprArrayNewData: {
         // TODO(14616): Add check that array sharedness == segment sharedness?
         NON_CONST_ONLY
+        this->detected_->add_gc_allocation();
         ArrayIndexImmediate array_imm(this, this->pc_ + opcode_length,
                                       validate);
         if (!this->Validate(this->pc_ + opcode_length, array_imm)) return 0;
@@ -5964,6 +6033,7 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
       case kExprArrayNewElem: {
         // TODO(14616): Add check that array sharedness == segment sharedness?
         NON_CONST_ONLY
+        this->detected_->add_gc_allocation();
         ArrayIndexImmediate array_imm(this, this->pc_ + opcode_length,
                                       validate);
         if (!this->Validate(this->pc_ + opcode_length, array_imm)) return 0;
@@ -6196,6 +6266,7 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
         return opcode_length + array_imm.length;
       }
       case kExprArrayNewFixed: {
+        this->detected_->add_gc_allocation();
         ArrayIndexImmediate array_imm(this, this->pc_ + opcode_length,
                                       validate);
         if (!this->Validate(this->pc_ + opcode_length, array_imm)) return 0;
@@ -6282,8 +6353,9 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
           // All other generic types would have failed validation above.
           DCHECK(ref.type.has_index());
           // Exactness is only propagated if the actual type on the stack
-          // exactly matched the type immediate.
-          if (ref.type.ref_index() != imm.index) {
+          // is equivalent to the type immediate.
+          if (!EquivalentIndices(ref.type.ref_index(), imm.index,
+                                 this->module_)) {
             result_exactness = kAnySubtype;
           }
         }
@@ -7401,7 +7473,6 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
         return opcode_length + field.length + memory_order.length;
       }
       case kExprStructWait: {
-        // TODO(475455008): Implement other field types.
         CHECK_PROTOTYPE_OPCODE(shared);
         NON_CONST_ONLY
         FieldImmediate field(this, this->pc_ + opcode_length, validate);
@@ -7410,23 +7481,61 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
         }
         const StructType* struct_type = field.struct_imm.struct_type;
         ValueType field_type = struct_type->field(field.field_imm.index);
-        if (field_type != kWasmI32) {
+        if (!VALIDATE(field_type == kWasmI32 || field_type == kWasmI64 ||
+                      IsSubtypeOf(field_type.AsNonShared(), kWasmEqRef,
+                                  this->module_))) {
           this->DecodeError(
-              "%s: Field %d of type %d must be of type i32, found %s "
-              "instead",
+              "%s: Field %d of type %d must be of type i32, i64, or subtype "
+              "of eqref, found %s instead",
               WasmOpcodes::OpcodeName(opcode), field.struct_imm.index,
               field.field_imm.index, field_type.name().c_str());
           return 0;
         }
 
+        ValueType expected_type =
+            field_type.is_ref()
+                ? (field_type.is_shared() ? kWasmSharedEqRef : kWasmEqRef)
+                : field_type;
         auto [struct_obj, waitqueue, expected_value, timeout_ns] =
             Pop(ValueType::RefNull(field.struct_imm.heap_type()),
-                kWasmWaitqueueRef, kWasmI32, kWasmI64);
+                kWasmWaitqueueRef, expected_type, kWasmI64);
         Value* result = Push(kWasmI32);
         CALL_INTERFACE_IF_OK_AND_REACHABLE(StructWait, struct_obj, field,
                                            waitqueue, expected_value,
                                            timeout_ns, result);
         return opcode_length + field.length;
+      }
+      case kExprArrayWait: {
+        CHECK_PROTOTYPE_OPCODE(shared);
+        NON_CONST_ONLY
+        ArrayIndexImmediate imm(this, this->pc_ + opcode_length, validate);
+        if (!this->Validate(this->pc_ + opcode_length, imm)) {
+          return 0;
+        }
+        ValueType element_type = imm.array_type->element_type();
+        if (!VALIDATE(element_type == kWasmI32 || element_type == kWasmI64 ||
+                      IsSubtypeOf(element_type.AsNonShared(), kWasmEqRef,
+                                  this->module_))) {
+          this->DecodeError(
+              "%s: Array type %d must have element type i32, i64, or subtype "
+              "of eqref, found %s instead",
+              WasmOpcodes::OpcodeName(opcode), imm.index.index,
+              element_type.name().c_str());
+          return 0;
+        }
+
+        ValueType expected_type =
+            element_type.is_ref()
+                ? (element_type.is_shared() ? kWasmSharedEqRef : kWasmEqRef)
+                : element_type;
+        auto [array_obj, waitqueue, index, expected_value, timeout_ns] =
+            Pop(ValueType::RefNull(imm.heap_type()), kWasmWaitqueueRef,
+                kWasmI32, expected_type, kWasmI64);
+        Value* result = Push(kWasmI32);
+        CALL_INTERFACE_IF_OK_AND_REACHABLE(ArrayWait, array_obj, imm, waitqueue,
+                                           index, expected_value, timeout_ns,
+                                           result);
+        return opcode_length + imm.length;
       }
       case kExprWaitqueueNotify: {
         CHECK_PROTOTYPE_OPCODE(shared);
@@ -7441,6 +7550,27 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
         CHECK_PROTOTYPE_OPCODE(shared);
         Value* result = Push(kWasmWaitqueueRef.AsNonNull());
         CALL_INTERFACE_IF_OK_AND_REACHABLE(WaitqueueNew, result);
+        return opcode_length;
+      }
+      case kExprPublish: {
+        CHECK_PROTOTYPE_OPCODE(shared);
+        NON_CONST_ONLY
+        Value value = Peek();
+        if (!VALIDATE(value.type.is_ref() || value.type == kWasmBottom)) {
+          PopTypeError(0, value, "reference type");
+          return 0;
+        }
+        // No-op for unshared types.
+        if (!value.type.is_shared()) {
+          return opcode_length;
+        }
+        // No-op for references to anything that cannot be a struct or array.
+        RefTypeKind kind = value.type.ref_type_kind();
+        if (kind == RefTypeKind::kStruct || kind == RefTypeKind::kArray ||
+            value.type.is_reference_to(GenericKind::kEq) ||
+            value.type.is_reference_to(GenericKind::kAny)) {
+          CALL_INTERFACE_IF_OK_AND_REACHABLE(Publish, value);
+        }
         return opcode_length;
       }
       case kExprArrayAtomicGet: {
@@ -7503,9 +7633,15 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
         auto [array_obj, index] =
             Pop(ValueType::RefNull(imm.heap_type()), kWasmI32);
         Value* value = Push(element_type.Unpacked());
-        CALL_INTERFACE_IF_OK_AND_REACHABLE(ArrayGet, array_obj, imm, index,
-                                           opcode == kExprArrayAtomicGetS,
-                                           value);
+        const bool is_signed = opcode == kExprArrayAtomicGetS;
+        if (array_obj.type.is_shared()) {
+          CALL_INTERFACE_IF_OK_AND_REACHABLE(ArrayAtomicGet, array_obj, imm,
+                                             index, is_signed,
+                                             memory_order.order, value);
+        } else {
+          CALL_INTERFACE_IF_OK_AND_REACHABLE(ArrayGet, array_obj, imm, index,
+                                             is_signed, value);
+        }
         return opcode_length + memory_order.length + imm.length;
       }
       case kExprArrayAtomicSet: {
@@ -7792,7 +7928,7 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
               "invalid numeric opcode: 0x%x, enable with --wasm-fp16", opcode);
           return 0;
         }
-        return DecodeLoadMem(LoadType::kF32LoadF16, 2);
+        return DecodeLoadMem(LoadType::kF32LoadF16, opcode_length);
       }
       case kExprF32StoreMemF16: {
         if (!this->enabled_.has_fp16()) {
@@ -7800,7 +7936,7 @@ class WasmFullDecoder : public WasmDecoder<ValidationTag, decoding_mode> {
               "invalid numeric opcode: 0x%x, enable with --wasm-fp16", opcode);
           return 0;
         }
-        return DecodeStoreMem(StoreType::kF32StoreF16, 2);
+        return DecodeStoreMem(StoreType::kF32StoreF16, opcode_length);
       }
       case kExprI64Add128: {
         CHECK_PROTOTYPE_OPCODE(wide_arithmetic);

@@ -68,18 +68,14 @@ class CppgcWrapperList
  * with a global object and a set of intrinsic objects. An ECMAScript realm has
  * a [[HostDefined]] field, which contains the node::Realm object.
  *
- * Realm can be a principal realm or a synthetic realm. A principal realm is
- * created with an Environment as its principal global environment to evaluate
- * scripts. A synthetic realm is created with JS APIs like ShadowRealm.
- *
- * Native bindings and builtin modules can be evaluated in either a principal
- * realm or a synthetic realm.
+ * Each Environment has a principal realm used to evaluate scripts. Native
+ * bindings and builtin modules are evaluated in that realm. No Realm is
+ * created for the Context of a vm.Context.
  */
 class Realm : public MemoryRetainer {
  public:
   enum Kind {
     kPrincipal,
-    kShadowRealm,
   };
 
   static inline Realm* GetCurrent(v8::Isolate* isolate);
@@ -128,6 +124,13 @@ class Realm : public MemoryRetainer {
   // GetBindingData<T>(args) later.
   template <std::derived_from<BaseObject> T, typename... Args>
   T* AddBindingData(v8::Local<v8::Object> target, Args&&... args);
+  // Recreates binding data of type T on `holder` in the realm of `context`
+  // when deserializing a snapshot. Used to implement the static Deserialize()
+  // method of snapshotable binding data.
+  template <std::derived_from<BaseObject> T, typename... Args>
+  static void DeserializeBindingData(v8::Local<v8::Context> context,
+                                     v8::Local<v8::Object> holder,
+                                     Args&&... args);
   template <typename T, typename U>
   static inline T* GetBindingData(const v8::PropertyCallbackInfo<U>& info);
   template <typename T>

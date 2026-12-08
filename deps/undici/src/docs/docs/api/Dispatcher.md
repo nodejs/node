@@ -205,10 +205,16 @@ added: v4.0.0
 -->
 
 * `options` {Object}
-  * `origin` {string|URL} (optional) The origin to dispatch the request to.
+  * `origin` {string|URL} The origin to dispatch the request to. Optional for a
+    dispatcher that is already bound to a single origin, such as `Client` or
+    `Pool`, which then use their own origin. Required on `Agent`, which is not
+    bound to one origin and throws an `InvalidArgumentError` when it is missing.
   * `path` {string} The request path.
   * `method` {string} The HTTP method, e.g. `'GET'` or `'POST'`.
   * `body` {string|Buffer|Uint8Array|Readable|FormData|null} The request body.
+    Undici's network clients require a `FormData` body created by the same
+    undici package instance. A body from another source, including Node.js's
+    built-in `FormData`, is rejected with an `InvalidArgumentError`.
     **Default:** `null`.
   * `headers` {UndiciHeaders} Request headers. **Default:** `null`.
   * `query` {Object} Query string parameters embedded into the request URL. Both
@@ -237,6 +243,12 @@ added: v4.0.0
   * `expectContinue` {boolean} For HTTP/2, appends the `expect: 100-continue`
     header and halts the request body until a `100 Continue` is received from the
     remote server. **Default:** `false`.
+  * `servername` {string} The TLS server name (SNI) to use for this request on
+    `https:` origins. **Default:** the hostname of the `host` header, if any
+    (IP addresses are not used). A client reconnects when the server name of the
+    next queued request differs from the one of its current connection, and
+    waits for any running requests to finish first. Set this to share one
+    connection across requests with different `host` headers.
 * `handler` {Object} A set of callbacks invoked over the request lifecycle.
   * `onRequestStart` {Function} Invoked before the request is dispatched on the
     socket. May be invoked multiple times when the request is retried.
@@ -699,6 +711,26 @@ The order of the interceptors matters: the last interceptor in the chain is the
 first to be called. Forking the chain of interceptors can lead to unexpected
 results.
 
+Because interceptors wrap each other, ordering is the end-user's responsibility.
+Certain built-in interceptors are order-sensitive and will throw an
+`InvalidArgumentError` if composed in an unsafe order. In particular, the
+`cache` interceptor must be composed **after** the `redirect` interceptor. When
+`cache` is composed before `redirect`, the cache handler is wrapped *above* the
+redirect handler, so it never observes the redirect history and its
+cross-origin / credential-bearing redirect guards are silently disabled.
+This allows an attacker-controlled or cross-principal redirect response to be
+stored under the trusted origin's cache key and replayed to unrelated callers
+(see GHSA-75VM-9G8F-99J4, GHSA-MQG3-3V4R-CM32, GHSA-4W7W-5XRC-9H26 and
+GHSA-7XG3-FPHP-28HG).
+
+```js
+// Correct: cache is composed after redirect.
+new Agent().compose(interceptors.redirect({ maxRedirections: 5 }), interceptors.cache({}))
+
+// Throws an InvalidArgumentError: cache composed before redirect.
+new Agent().compose(interceptors.cache({}), interceptors.redirect({ maxRedirections: 5 }))
+```
+
 ```text
 compose([interceptor1, interceptor2, interceptor3])
 
@@ -805,7 +837,7 @@ For the full reference of built-in interceptors (`dump`, `retry`, `redirect`,
 see [Interceptors](Interceptors.md).
 
 [Fastify]: https://fastify.dev
-[GOAWAY frame]: https://webconcepts.info/concepts/http2-frame-type/0x7
+[GOAWAY frame]: https://www.rfc-editor.org/rfc/rfc9113.html#section-6.8
 [HTTP `CONNECT`]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/CONNECT
 [MDN: Protocol upgrade mechanism]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Protocol_upgrade_mechanism
 [`.arrayBuffer()`]: https://fetch.spec.whatwg.org/#dom-body-arraybuffer

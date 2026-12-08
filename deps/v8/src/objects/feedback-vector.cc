@@ -15,7 +15,9 @@
 #include "src/heap/local-factory-inl.h"
 #include "src/ic/handler-configuration-inl.h"
 #include "src/ic/ic-inl.h"
+#include "src/objects/code-inl.h"
 #include "src/objects/data-handler-inl.h"
+#include "src/objects/dictionary.h"
 #include "src/objects/feedback-cell.h"
 #include "src/objects/feedback-vector-inl.h"
 #include "src/objects/hash-table-inl.h"
@@ -390,35 +392,34 @@ void FeedbackVector::AddToVectorsForProfilingTools(
 }
 
 void FeedbackVector::set_tiering_in_progress(bool in_progress) {
-  set_flags(TieringInProgressBit::update(flags(), in_progress));
-}
-
-void FeedbackVector::reset_flags() {
-  set_flags(
-      TieringInProgressBit::encode(false) |
-      OsrTieringInProgressBit::encode(false) |
-      MaybeHasMaglevOsrCodeBit::encode(false) |
-      MaybeHasTurbofanOsrCodeBit::encode(false));
+  set_flags(flags().with_tiering_in_progress(in_progress));
 }
 
 void FeedbackVector::SetOptimizedOsrCode(Isolate* isolate, FeedbackSlot slot,
                                          Tagged<Code> code) {
   DCHECK(CodeKindIsOptimizedJSFunction(code->kind()));
   DCHECK(!slot.IsInvalid());
+
+  // The synchronization mechanism to use here depends on the slot size:
+  DCHECK_EQ(GetKind(slot), FeedbackSlotKind::kJumpLoop);
+  DCHECK_GT(FeedbackMetadata::GetSlotSize(FeedbackSlotKind::kJumpLoop), 1);
+
   auto current = GetOptimizedOsrCode(isolate, {}, slot);
   if (V8_UNLIKELY(current && current.value()->kind() > code->kind())) {
     return;
   }
+
+  base::MutexGuard mutex_guard(isolate->feedback_vector_access());
   Set(slot, MakeWeak(code->wrapper()));
   set_maybe_has_optimized_osr_code(true, code->kind());
 }
 
 bool FeedbackVector::osr_tiering_in_progress() {
-  return OsrTieringInProgressBit::decode(flags());
+  return flags().osr_tiering_in_progress();
 }
 
 void FeedbackVector::set_osr_tiering_in_progress(bool osr_in_progress) {
-  set_flags(OsrTieringInProgressBit::update(flags(), osr_in_progress));
+  set_flags(flags().with_osr_tiering_in_progress(osr_in_progress));
 }
 
 bool FeedbackVector::ClearSlots(Isolate* isolate, ClearBehavior behavior) {
@@ -487,14 +488,42 @@ void NexusConfig::SetFeedbackPair(Tagged<FeedbackVector> vector,
                                   WriteBarrierMode mode_extra) const {
   CHECK(can_write());
   CHECK_GT(vector->length().value(), start_slot.WithOffset(1).ToInt());
+
+  // This function (and locking the feedback_vector_access mutex) only makes
+  // sense for slots longer than 1.
+  DCHECK_NE(FeedbackSlotKind::kInvalid, vector->GetKind(start_slot));
+  DCHECK_GE(FeedbackMetadata::GetSlotSize(vector->GetKind(start_slot)), 2);
+
   base::MutexGuard mutex_guard(isolate()->feedback_vector_access());
   vector->Set(start_slot, feedback, mode);
+  vector->Set(start_slot.WithOffset(1), feedback_extra, mode_extra);
+}
+
+void NexusConfig::SetFeedbackExtra(Tagged<FeedbackVector> vector,
+                                   FeedbackSlot start_slot,
+                                   Tagged<MaybeObject> feedback_extra,
+                                   WriteBarrierMode mode_extra) const {
+  CHECK(can_write());
+  CHECK_GT(vector->length().value(), start_slot.WithOffset(1).ToInt());
+
+  // This function (and locking the feedback_vector_access mutex) only makes
+  // sense for slots longer than 1.
+  DCHECK_NE(FeedbackSlotKind::kInvalid, vector->GetKind(start_slot));
+  DCHECK_GE(FeedbackMetadata::GetSlotSize(vector->GetKind(start_slot)), 2);
+
+  base::MutexGuard mutex_guard(isolate()->feedback_vector_access());
   vector->Set(start_slot.WithOffset(1), feedback_extra, mode_extra);
 }
 
 std::pair<Tagged<MaybeObject>, Tagged<MaybeObject>>
 NexusConfig::GetFeedbackPair(Tagged<FeedbackVector> vector,
                              FeedbackSlot slot) const {
+  // This function (and locking the feedback_vector_access mutex) only makes
+  // sense for slots longer than 1.
+  DCHECK_NE(FeedbackSlotKind::kInvalid, vector->GetKind(slot, kAcquireLoad));
+  DCHECK_GE(FeedbackMetadata::GetSlotSize(vector->GetKind(slot, kAcquireLoad)),
+            2);
+
   base::MutexGuardIf guard(isolate()->feedback_vector_access(),
                            mode() == BackgroundThread);
   Tagged<MaybeObject> feedback = vector->Get(slot);
@@ -1042,7 +1071,7 @@ void FeedbackNexus::ConfigureCloneObject(
         for (uint32_t j = 0; j < array_len; ++j) {
           new_array->set(j, array->get(j));
         }
-        SetFeedback(*new_array);
+        SetFeedback(*new_array, UPDATE_WRITE_BARRIER, kClearedWeakValue);
         array = new_array;
       }
 
@@ -1054,6 +1083,15 @@ void FeedbackNexus::ConfigureCloneObject(
     default:
       UNREACHABLE();
   }
+}
+
+void FeedbackNexus::ConfigureStringAddInternalizeCache(
+    Tagged<SimpleNameDictionary> cache) {
+  DisallowGarbageCollection no_gc;
+  DCHECK_EQ(kind(), FeedbackSlotKind::kStringAddAndInternalize);
+  // The cache is stored in the extra slot; the binary operation hint in the
+  // main slot is left as it is.
+  SetFeedbackExtra(cache);
 }
 
 int FeedbackNexus::GetCallCount() {
@@ -1072,11 +1110,7 @@ void FeedbackNexus::SetSpeculationMode(SpeculationMode mode) {
   CHECK(IsSmi(call_count));
   uint32_t count = static_cast<uint32_t>(Smi::ToInt(call_count));
   count = SpeculationModeField::update(count, mode);
-  Tagged<MaybeObject> feedback = GetFeedback();
-  // We could've skipped WB here (since we set the slot to the same value again)
-  // but we don't to make WB verification happy.
-  SetFeedback(feedback, UPDATE_WRITE_BARRIER, Smi::FromInt(count),
-              SKIP_WRITE_BARRIER);
+  SetFeedbackExtra(Smi::FromInt(count), SKIP_WRITE_BARRIER);
 }
 
 void FeedbackNexus::NextSpeculationMode(SpeculationMode mode) {
@@ -1095,6 +1129,21 @@ SpeculationMode FeedbackNexus::GetSpeculationMode() {
   CHECK(IsSmi(call_count));
   uint32_t value = static_cast<uint32_t>(Smi::ToInt(call_count));
   return SpeculationModeField::decode(value);
+}
+
+std::optional<Tagged<Code>> FeedbackNexus::GetOptimizedOsrCode(
+    IsolateForSandbox isolate) const {
+  DCHECK_EQ(kind(), FeedbackSlotKind::kJumpLoop);
+  Tagged<MaybeObject> maybe_code = GetFeedback();
+  Tagged<HeapObject> heap_object;
+  if (maybe_code.GetHeapObjectIfWeak(&heap_object)) {
+    Tagged<CodeWrapper> code_wrapper = Cast<CodeWrapper>(heap_object);
+    Tagged<Code> code = code_wrapper->code(isolate, kAcquireLoad);
+    if (!code->marked_for_deoptimization()) {
+      return code;
+    }
+  }
+  return {};
 }
 
 CallFeedbackContent FeedbackNexus::GetCallFeedbackContent() {
@@ -1385,14 +1434,14 @@ KeyedAccessStoreMode FeedbackNexus::GetKeyedAccessStoreMode() const {
 
 bool FeedbackNexus::IsOneMapManyNames() const {
   // "1 map, many names" mode is currently only used for Wasm maps, and
-  // {IsWasmObjectMap} is currently only defined for Wasm-enabled builds.
+  // {IsAnyWasmObjectMap} is currently only defined for Wasm-enabled builds.
 #if V8_ENABLE_WEBASSEMBLY
   if (!IsKeyedLoadICKind(kind()) && !IsKeyedStoreICKind(kind())) return false;
   auto pair = GetFeedbackPair();
   Tagged<HeapObject> heap_object;
   if (!pair.first.GetHeapObjectIfWeak(&heap_object)) return false;
   if (!IsMap(heap_object)) return false;
-  if (!IsWasmObjectMap(Cast<Map>(heap_object))) return false;
+  if (!IsAnyWasmObjectMap(Cast<Map>(heap_object))) return false;
   if (!IsSmi(pair.second)) return false;
   Tagged<Smi> handler = pair.second.ToSmi();
   return handler == LoadHandler::LoadGeneric() ||

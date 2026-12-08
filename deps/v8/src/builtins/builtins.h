@@ -5,6 +5,7 @@
 #ifndef V8_BUILTINS_BUILTINS_H_
 #define V8_BUILTINS_BUILTINS_H_
 
+#include "include/v8-object.h"
 #include "src/base/bounds.h"
 #include "src/base/flags.h"
 #include "src/base/vector.h"
@@ -156,6 +157,12 @@ class Builtins {
   static constexpr Builtin kLastTier0 =
       static_cast<Builtin>(kBuiltinTier0Count - 1);
 
+#ifdef V8_METAGEN_GENERATION_PASS
+  static constexpr int kFirstWideBytecodeHandler = 0;
+  static constexpr int kFirstExtraWideBytecodeHandler = 0;
+  static constexpr int kLastBytecodeHandlerPlusOne = 0;
+  static constexpr bool kBytecodeHandlersAreSortedLast = true;
+#else
   static constexpr int kFirstWideBytecodeHandler =
       static_cast<int>(Builtin::kFirstBytecodeHandler) +
       kNumberOfBytecodeHandlers;
@@ -165,6 +172,7 @@ class Builtins {
       kFirstExtraWideBytecodeHandler + kNumberOfWideBytecodeHandlers;
   static constexpr bool kBytecodeHandlersAreSortedLast =
       kLastBytecodeHandlerPlusOne == kBuiltinCount;
+#endif  // V8_METAGEN_GENERATION_PASS
   static_assert(kBytecodeHandlersAreSortedLast);
 
 #if V8_ENABLE_GEARBOX
@@ -272,8 +280,7 @@ class Builtins {
   // Convenience wrappers.
   //
   static inline constexpr Builtin RecordWrite(SaveFPRegsMode fp_mode);
-  static inline constexpr Builtin IndirectPointerBarrier(
-      SaveFPRegsMode fp_mode);
+  static inline constexpr Builtin TrustedPointerBarrier(SaveFPRegsMode fp_mode);
   static inline constexpr Builtin EphemeronKeyBarrier(SaveFPRegsMode fp_mode);
 
   static inline constexpr Builtin AdaptorWithBuiltinExitFrame(
@@ -429,7 +436,9 @@ class Builtins {
       DirectHandle<FunctionTemplateInfo> function,
       DirectHandle<Object> receiver,
       base::Vector<const DirectHandle<Object>> args,
-      DirectHandle<HeapObject> new_target);
+      DirectHandle<HeapObject> new_target,
+      SideEffectType overrider_side_effect_type =
+          SideEffectType::kHasSideEffect);
 
   static void Generate_Adaptor(MacroAssembler* masm, int formal_parameter_count,
                                Address builtin_address);
@@ -728,6 +737,11 @@ DEFINE_TYPED_OP_CHECKER(BitwiseAnd, None, SignedSmall)
 DEFINE_TYPED_OP_CHECKER(ShiftLeft, None, SignedSmall)
 DEFINE_TYPED_OP_CHECKER(ShiftRight, None, SignedSmall)
 DEFINE_TYPED_OP_CHECKER(ShiftRightLogical, None, SignedSmall)
+// Unary op typed-stub families.
+DEFINE_TYPED_OP_CHECKER(Increment, None, SignedSmall)
+DEFINE_TYPED_OP_CHECKER(Decrement, None, SignedSmall)
+DEFINE_TYPED_OP_CHECKER(Negate, None, Number)
+DEFINE_TYPED_OP_CHECKER(BitwiseNot, None, SignedSmall)
 #undef DEFINE_TYPED_OP_CHECKER
 #endif  // V8_ENABLE_SPARKPLUG_PLUS
 

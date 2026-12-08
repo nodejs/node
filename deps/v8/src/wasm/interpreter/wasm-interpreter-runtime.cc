@@ -650,10 +650,8 @@ bool WasmInterpreterRuntime::MemoryFill(const uint8_t*& current_code,
 void WasmInterpreterRuntime::UnpackException(
     uint32_t* sp, const WasmTag& tag, DirectHandle<Object> exception_object,
     uint32_t first_param_slot_index, uint32_t first_param_ref_stack_index) {
-  DirectHandle<Object> values_obj = WasmExceptionPackage::GetExceptionValues(
+  DirectHandle<FixedArray> encoded_values = GetExceptionValuesField(
       isolate_, TrustedCast<WasmExceptionPackage>(exception_object));
-  SBXCHECK(IsFixedArray(*values_obj));
-  DirectHandle<FixedArray> encoded_values = Cast<FixedArray>(values_obj);
   SBXCHECK_LE(WasmExceptionPackage::GetEncodedSize(module_, &tag),
               static_cast<uint32_t>(encoded_values->length()));
   // Decode the exception values from the given exception package and push
@@ -717,9 +715,14 @@ void WasmInterpreterRuntime::UnpackException(
       case kRefNull: {
         DirectHandle<Object> ref(encoded_values->get(encoded_index++),
                                  isolate_);
-        if (sig->GetParam(i).value_type_code() == wasm::kFuncRefCode &&
-            i::IsNull(*ref)) {
-          ref = isolate_->factory()->wasm_null();
+        // Exception payloads use the same null representation as Wasm values
+        // (WasmNull for internal types, JS null for extern types). The
+        // encoded values live in the sandbox, so fail closed on a mismatch:
+        // a wrong null would bypass the interpreter's typed null checks.
+        if (sig->GetParam(i).use_wasm_null()) {
+          SBXCHECK(!i::IsNull(*ref));
+        } else {
+          SBXCHECK(!i::IsWasmNull(*ref));
         }
         StoreWasmRef(first_param_ref_stack_index++, ref);
         base::WriteUnalignedValue<WasmRef>(reinterpret_cast<Address>(p), ref);
@@ -739,6 +742,15 @@ void RedirectCodeToUnwindHandler(const uint8_t*& code) {
   // Resume execution from s2s_Unwind, which unwinds the Wasm stack frames
   code = reinterpret_cast<uint8_t*>(&s_unwind_code);
 }
+
+// Invalidates the caller's published reentry frame pointer on every return path
+// from a callout. A legitimate reentry re-publishes its own frame geometry
+// before calling out; one that does not fails BeginExecution's range check
+// instead of reusing a stale pointer.
+struct InvalidateActivationFrameOnReturn {
+  WasmInterpreterThread* thread;
+  ~InvalidateActivationFrameOnReturn() { thread->InvalidateActivationFrame(); }
+};
 }  // namespace
 
 // Allocate a new exception.
@@ -754,6 +766,31 @@ WasmInterpreterRuntime::CreateWasmExceptionPackage(uint32_t tag_index) const {
   DirectHandle<WasmExceptionPackage> exception_object =
       WasmExceptionPackage::New(isolate_, exception_tag, encoded_size);
   return exception_object;
+}
+
+// static
+DirectHandle<Object> WasmInterpreterRuntime::GetExceptionTagField(
+    Isolate* isolate, DirectHandle<WasmExceptionPackage> exception_package) {
+  // Read the in-object field directly instead of through a property lookup, so
+  // a rewritten accessor descriptor can't run JS during exception handling.
+  // WasmExceptionPackage::New stores this field the same way.
+  Tagged<JSObject> object = Cast<JSObject>(*exception_package);
+  return direct_handle(
+      object->InObjectPropertyAtOffset(
+          object->GetInObjectPropertyOffset(WasmExceptionPackage::kTagIndex)),
+      isolate);
+}
+
+// static
+DirectHandle<FixedArray> WasmInterpreterRuntime::GetExceptionValuesField(
+    Isolate* isolate, DirectHandle<WasmExceptionPackage> exception_package) {
+  Tagged<JSObject> object = Cast<JSObject>(*exception_package);
+  Tagged<Object> values = object->InObjectPropertyAtOffset(
+      object->GetInObjectPropertyOffset(WasmExceptionPackage::kValuesIndex));
+  // The slot offset comes from the map, so check the type before the callers
+  // encode or decode payload values through it.
+  SBXCHECK(IsFixedArray(values));
+  return direct_handle(Cast<FixedArray>(values), isolate);
 }
 
 // Throw a Wasm exception.
@@ -823,9 +860,8 @@ WasmInterpreterRuntime::HandleException(uint32_t* sp,
         } else if (IsWasmExceptionPackage(*exception)) {
           // The exception was thrown by Wasm code and it's wrapped in a
           // WasmExceptionPackage.
-          DirectHandle<Object> caught_tag =
-              WasmExceptionPackage::GetExceptionTag(
-                  isolate_, TrustedCast<WasmExceptionPackage>(exception));
+          DirectHandle<Object> caught_tag = GetExceptionTagField(
+              isolate_, TrustedCast<WasmExceptionPackage>(exception));
           DirectHandle<Object> expected_tag(
               trusted_data->tags_table()->get(catch_handler.tag_index),
               isolate_);
@@ -973,6 +1009,28 @@ int32_t WasmInterpreterRuntime::I64AtomicWait(uint64_t buffer_offset,
   return result.ToSmi().value();
 }
 
+void WasmInterpreterThread::Activation::CheckReentryStackFramePointer(
+    uint8_t* interpreter_fp) const {
+  // `interpreter_fp` (== NextFrameAddress()) is where a reentrant JS->Wasm call
+  // starts its native frame. A legitimate reentry publishes its geometry from
+  // the live caller frame, so it starts at or above that frame's base and
+  // within this thread's interpreter stack reservation. Reject anything
+  // outside that range: BeginExecution computes `stack_limit - interpreter_fp`,
+  // which is only defined for a pointer inside the allocation.
+  const Address reentry = reinterpret_cast<Address>(interpreter_fp);
+  const Address stack_base = reinterpret_cast<Address>(thread_->stack_mem());
+  const Address stack_end =
+      stack_base + static_cast<Address>(kInterpreterStackReservationSize);
+  // Lower bound: live caller frame base, or the stack base if this activation
+  // has no bytecode frame (e.g. entered through an imported function).
+  const Address lower_bound =
+      current_frame_state_.current_function_ != nullptr
+          ? reinterpret_cast<Address>(current_frame_state_.current_sp_)
+          : stack_base;
+  SBXCHECK_LE(lower_bound, reentry);
+  SBXCHECK_LE(reentry, stack_end);
+}
+
 void WasmInterpreterRuntime::BeginExecution(
     WasmInterpreterThread* thread, uint32_t func_index, Address frame_pointer,
     uint8_t* interpreter_fp, uint32_t ref_stack_offset,
@@ -980,7 +1038,11 @@ void WasmInterpreterRuntime::BeginExecution(
   current_thread_ = thread;
   start_function_index_ = func_index;
 
-  thread->StartActivation(this, frame_pointer, interpreter_fp, current_frame_);
+  // Validate the published reentry frame pointer stays within the top caller
+  // activation's live frame before we write arguments and slots there.
+  thread->ValidateReentrantStackFramePointer(interpreter_fp);
+
+  thread->StartActivation(this, frame_pointer, current_frame_);
 
   current_frame_.current_function_ = nullptr;
   current_frame_.previous_frame_ = nullptr;
@@ -995,18 +1057,21 @@ void WasmInterpreterRuntime::BeginExecution(
   const FunctionSig* sig = module_->functions[func_index].sig;
   size_t args_count = 0;
   uint32_t rets_slots_size = 0;
+  uint32_t args_slots_size = 0;
   uint32_t ref_rets_count = 0;
   uint32_t ref_args_count = 0;
   WasmBytecode* target_function = GetFunctionBytecode(func_index);
   if (target_function) {
     args_count = target_function->args_count();
     rets_slots_size = target_function->rets_slots_size();
+    args_slots_size = target_function->args_slots_size();
     ref_rets_count = target_function->ref_rets_count();
     ref_args_count = target_function->ref_args_count();
   } else {
     // We begin execution by calling an imported function.
     args_count = sig->parameter_count();
     rets_slots_size = WasmBytecode::RetsSizeInSlots(sig);
+    args_slots_size = WasmBytecode::ArgsSizeInSlots(sig);
     ref_rets_count = WasmBytecode::RefRetsCount(sig);
     ref_args_count = WasmBytecode::RefArgsCount(sig);
   }
@@ -1023,19 +1088,43 @@ void WasmInterpreterRuntime::BeginExecution(
 
   uint8_t* p = interpreter_fp + rets_slots_size * kSlotSize;
 
-  // Check stack overflow.
+  // The interpreter stack frame holds slots for return values, arguments,
+  // locals, constants and the result of each instruction (the SSA-like
+  // registers). For an imported function we don't enter a new interpreter
+  // frame, so only the args+rets we write here need to fit.
+  size_t required_frame_size =
+      target_function ? target_function->frame_size()
+                      : (rets_slots_size + args_slots_size) * kSlotSize;
   const uint8_t* stack_limit = thread->StackLimitAddress();
-  if (V8_UNLIKELY(p + (ref_rets_count + ref_args_count) * sizeof(WasmRef) >=
-                  stack_limit)) {
+  if (V8_UNLIKELY(stack_limit <= interpreter_fp ||
+                  static_cast<size_t>(stack_limit - interpreter_fp) <
+                      required_frame_size)) {
     size_t additional_required_size =
-        p + (ref_rets_count + ref_args_count) * sizeof(WasmRef) - stack_limit;
+        required_frame_size - (stack_limit - interpreter_fp);
     if (!thread->ExpandStack(additional_required_size)) {
       // TODO(paolosev@microsoft.com) - Calculate initial function offset.
-      SealHandleScope shs(isolate_);
-      isolate_->StackOverflow();
+      {
+        // Raising the stack-overflow RangeError allocates. Both entries into
+        // the interpreter hold a DisallowHeapAllocation across this call:
+        // Runtime_WasmRunInterpreter, to protect the raw arg buffer, and
+        // CallExternalWasmFunction, to protect the raw ref args that
+        // StoreRefArgsIntoStackSlots just wrote into the callee's (unscanned)
+        // interpreter stack slots. Re-enabling allocation is safe here only
+        // because this branch returns without reading either raw buffer again:
+        // the JS entry has already boxed its ref arguments into handles, and
+        // the cross-instance entry abandons the callee frame it just filled.
+        // Keep the allowance as narrow as possible so the invariant stays in
+        // force for the rest of the function. Handles created below belong to
+        // the HandleScope opened above.
+        AllowHeapAllocation allow_allocation;
+        isolate_->StackOverflow();
+      }
       const pc_t trap_pc = 0;
       SetTrap(MessageTemplate::kWasmTrapUnreachable, trap_pc);
       thread->FinishActivation();
+      // Restore the caller's frame state.
+      const FrameState* frame_state = thread->GetCurrentActivationFor(this);
+      current_frame_ = frame_state ? *frame_state : FrameState();
       return;
     }
   }
@@ -2221,10 +2310,9 @@ void WasmInterpreterRuntime::ExecuteCallRef(
 
     // Use the callee's declared canonical signature for JS return-value
     // validation, matching compiled code's per-import wrapper behavior.
-    // {actual_sig_index} (computed above) is the actual callee's canonical
-    // signature index.
     const CanonicalSig* callee_canonical_sig =
-        GetTypeCanonicalizer()->LookupFunctionSignature(actual_sig_index);
+        GetTypeCanonicalizer()->LookupFunctionSignature(
+            internal->sig()->index());
 
     ExternalCallResult result = CallExternalJSFunction(
         current_code, module_, func_ref, signature,
@@ -2429,6 +2517,9 @@ ExternalCallResult WasmInterpreterRuntime::CallExternalJSFunction(
     DirectHandle<Object> object_ref, const FunctionSig* callsite_sig,
     uint32_t* sp, uint32_t return_slot_offset,
     const CanonicalSig* callee_canonical_sig) {
+  // Invalidate the published reentry frame pointer on every return path.
+  InvalidateActivationFrameOnReturn invalidate_on_return{current_thread_};
+
   // TODO(paolosev@microsoft.com) Cache IsJSCompatibleSignature result?
   if (!IsJSCompatibleSignature(
           reinterpret_cast<const wasm::CanonicalSig*>(callsite_sig))) {
@@ -2507,7 +2598,7 @@ ExternalCallResult WasmInterpreterRuntime::CallExternalJSFunction(
   {
     // Packing the raw refs must not allocate; the only allocation in this
     // block is the JS call below, which re-enables GC via its own nested
-    // {AllowGarbageCollection} scope.
+    // {AllowHeapAllocation} scope.
     DisallowGarbageCollection no_gc_packing;
     size_t ref_idx = 0;
     uint32_t* p = sp + WasmBytecode::RetsSizeInSlots(callsite_sig);
@@ -2547,6 +2638,13 @@ ExternalCallResult WasmInterpreterRuntime::CallExternalJSFunction(
     DCHECK_NOT_NULL(current_thread_);
     current_thread_->StopExecutionTimer();
     {
+      // The enclosing {no_gc_packing} scope is a DisallowGarbageCollection,
+      // which disables both heap allocation AND safepoints. Calling into JS
+      // runs arbitrary code that must be allowed to allocate and to safepoint
+      // (GC). AllowHeapAllocation only re-enables allocation, leaving
+      // safepoints disallowed, so an allocation inside the JS callee trips
+      // DCHECK(AllowSafepoints::IsAllowed()) in LocalHeap::Safepoint. Use
+      // AllowGarbageCollection to re-enable both for the duration of the call.
       AllowGarbageCollection allow_gc;
       CallWasmToJSBuiltin(isolate_, object_ref, packer.argv(), callsite_sig);
     }
@@ -2623,27 +2721,14 @@ ExternalCallResult WasmInterpreterRuntime::CallExternalJSFunction(
           continue;
         }
         DirectHandle<Object>& ref = ref_returns[ref_idx++];
-
-        // Normalize JS null -> wasm_null for funcref returns (funcref uses
-        // wasm_null, not JS null).
-        bool is_funcref =
-            callee_canonical_sig
-                ? callee_canonical_sig->GetReturn(i).value_type_code() ==
-                      wasm::kFuncRefCode
-                : callsite_sig->GetReturn(i).value_type_code() ==
-                      wasm::kFuncRefCode;
-        if (is_funcref && i::IsNull(*ref)) {
-          ref = isolate_->factory()->wasm_null();
-        }
-
         // Coerce against the callee's declared type when available,
-        // otherwise fall back to the callsite type.
+        // otherwise fall back to the callsite type. {ref} is a JS value here;
+        // JSToWasmObject() itself maps JS null to wasm_null where needed.
         if (callee_canonical_sig) {
           ref = JSToWasmObject(ref, callee_canonical_sig->GetReturn(i));
         } else {
           ref = JSToWasmObject(ref, callsite_sig->GetReturn(i));
         }
-
         if (isolate_->has_exception()) {
           return ExternalCallResult::EXTERNAL_EXCEPTION;
         }
@@ -2685,8 +2770,8 @@ ExternalCallResult WasmInterpreterRuntime::CallExternalJSFunction(
           case kRefNull:
             packer
                 .Pop<Address>();  // Advance offset to stay in sync with PASS 1
-            *reinterpret_cast<DirectHandle<Object>*>(sp) =
-                ref_returns[ref_idx++];
+            base::WriteUnalignedValue<WasmRef>(reinterpret_cast<Address>(sp),
+                                               ref_returns[ref_idx++]);
             sp += sizeof(WasmRef) / kSlotSize;
             break;
           case kS128:
@@ -2717,6 +2802,9 @@ ExternalCallResult WasmInterpreterRuntime::CallExternalWasmFunction(
     uint32_t target_function_index, DirectHandle<Object> object_ref,
     const FunctionSig* sig, uint32_t* sp, uint32_t return_slot_offset,
     uint32_t ref_stack_fp_offset) {
+  // Invalidate the published reentry frame pointer on every return path.
+  InvalidateActivationFrameOnReturn invalidate_on_return{current_thread_};
+
 #ifdef V8_ENABLE_DRUMBRAKE_TRACING
   if (v8_flags.trace_drumbrake_execution) {
     Trace("  => Calling external wasm function\n");
@@ -2786,9 +2874,10 @@ ExternalCallResult WasmInterpreterRuntime::CallExternalWasmFunction(
 DirectHandle<Map> WasmInterpreterRuntime::RttCanon(uint32_t type_index) const {
   // {managed_object_maps} holds the canonical RTTs for all (shared and
   // non-shared) types on the single trusted instance data.
-  DirectHandle<WasmTrustedInstanceData> data = wasm_trusted_instance_data();
   DirectHandle<Map> rtt{
-      TrustedCast<Map>(data->managed_object_maps()->get(type_index)), isolate_};
+      TrustedCast<Map>(
+          wasm_trusted_instance_data()->managed_object_maps()->get(type_index)),
+      isolate_};
   return rtt;
 }
 
@@ -2833,7 +2922,8 @@ WasmInterpreterRuntime::ArrayNewUninitialized(uint32_t length,
       needs_write_barrier};
 }
 
-WasmRef WasmInterpreterRuntime::WasmArrayNewSegment(uint32_t array_index,
+WasmRef WasmInterpreterRuntime::WasmArrayNewSegment(bool is_element,
+                                                    uint32_t array_index,
                                                     uint32_t segment_index,
                                                     uint32_t offset,
                                                     uint32_t length) {
@@ -2846,11 +2936,15 @@ WasmRef WasmInterpreterRuntime::WasmArrayNewSegment(uint32_t array_index,
   //                      |      length      |
   //                      |      offset      |
   //                      |  segment_index   |
+  //                      |    is_element    |
   //    first_arg_addr -> | trusted_instance |
   //
-  constexpr size_t kArgsLength = 5;
-  Address args[kArgsLength] = {rtt->ptr(), IntToSmi(length), IntToSmi(offset),
+  constexpr size_t kArgsLength = 6;
+  Address args[kArgsLength] = {rtt->ptr(),
+                               IntToSmi(length),
+                               IntToSmi(offset),
                                IntToSmi(segment_index),
+                               IntToSmi(is_element ? 1 : 0),
                                wasm_trusted_instance_data()->ptr()};
   Address* first_arg_addr = &args[kArgsLength - 1];
 
@@ -2865,11 +2959,9 @@ WasmRef WasmInterpreterRuntime::WasmArrayNewSegment(uint32_t array_index,
   return direct_handle(Tagged<Object>(result), isolate_);
 }
 
-bool WasmInterpreterRuntime::WasmArrayInitSegment(uint32_t segment_index,
-                                                  WasmRef wasm_array,
-                                                  uint32_t array_offset,
-                                                  uint32_t segment_offset,
-                                                  uint32_t length) {
+bool WasmInterpreterRuntime::WasmArrayInitSegment(
+    bool is_element, uint32_t segment_index, WasmRef wasm_array,
+    uint32_t array_offset, uint32_t segment_offset, uint32_t length) {
   // Call runtime function Runtime_WasmArrayInitSegment. Store the arguments in
   // reverse order and pass a pointer to the first argument, which is the last
   // on the stack.
@@ -2879,13 +2971,17 @@ bool WasmInterpreterRuntime::WasmArrayInitSegment(uint32_t segment_index,
   //                      |   array_offset    |
   //                      |    wasm_array     |
   //                      |   segment_index   |
+  //                      |    is_element     |
   //    first_arg_addr -> | trusted_instance  |
   //
-  constexpr size_t kArgsLength = 6;
-  Address args[kArgsLength] = {
-      IntToSmi(length),        IntToSmi(segment_offset),
-      IntToSmi(array_offset),  (*wasm_array).ptr(),
-      IntToSmi(segment_index), wasm_trusted_instance_data()->ptr()};
+  constexpr size_t kArgsLength = 7;
+  Address args[kArgsLength] = {IntToSmi(length),
+                               IntToSmi(segment_offset),
+                               IntToSmi(array_offset),
+                               (*wasm_array).ptr(),
+                               IntToSmi(segment_index),
+                               IntToSmi(is_element ? 1 : 0),
+                               wasm_trusted_instance_data()->ptr()};
   Address* first_arg_addr = &args[kArgsLength - 1];
 
   // A runtime function can throw, therefore we need to make sure that the
@@ -2952,6 +3048,8 @@ WasmRef WasmInterpreterRuntime::WasmJSToWasmObject(
 
 WasmRef WasmInterpreterRuntime::JSToWasmObject(WasmRef extern_ref,
                                                ValueType type) const {
+  // {extern_ref} must be a JS value.
+  DCHECK(!IsWasmNull(*extern_ref));
   DirectHandle<Object> result;
   const char* error_message;
   if (wasm::JSToWasmObject(isolate_, module_, extern_ref, type, &error_message)
@@ -2971,6 +3069,7 @@ WasmRef WasmInterpreterRuntime::JSToWasmObject(WasmRef extern_ref,
 
 WasmRef WasmInterpreterRuntime::JSToWasmObject(WasmRef extern_ref,
                                                CanonicalValueType type) const {
+  DCHECK(!IsWasmNull(*extern_ref));
   DirectHandle<Object> result;
   const char* error_message;
   if (wasm::JSToWasmObject(isolate_, extern_ref, type, &error_message)
@@ -2989,6 +3088,9 @@ WasmRef WasmInterpreterRuntime::JSToWasmObject(WasmRef extern_ref,
 }
 
 WasmRef WasmInterpreterRuntime::WasmToJSObject(WasmRef value) const {
+  if (IsWasmNull(*value) || i::IsNull(*value)) {
+    return direct_handle(ReadOnlyRoots(isolate_).null_value(), isolate_);
+  }
   if (Is<WasmFuncRef>(*value)) {
     Tagged<WasmFuncRef> wasm_func_ref = Cast<WasmFuncRef>(*value);
     value = direct_handle(wasm_func_ref->internal(isolate_), isolate_);
@@ -2999,9 +3101,6 @@ WasmRef WasmInterpreterRuntime::WasmToJSObject(WasmRef value) const {
     DirectHandle<WasmInternalFunction> internal =
         direct_handle(wasm_internal_function, isolate_);
     return WasmInternalFunction::GetOrCreateExternal(internal);
-  }
-  if (IsWasmNull(*value)) {
-    return direct_handle(ReadOnlyRoots(isolate_).null_value(), isolate_);
   }
   return value;
 }
@@ -3042,7 +3141,7 @@ bool WasmInterpreterRuntime::SubtypeCheck(const WasmRef obj,
   // Skip the null check if casting from any and not {null_succeeds}.
   // In that case the instance type check will identify null as not being a
   // wasm object and fail.
-  if (obj_type.is_nullable() && (!is_cast_from_any || null_succeeds)) {
+  if (obj_type.is_nullable()) {
     if (obj_type == kWasmExternRef || obj_type == kWasmNullExternRef) {
       if (i::IsNull(*obj)) return null_succeeds;
     } else {
@@ -3091,9 +3190,8 @@ using TypeChecker = bool (*)(const WasmRef obj);
 template <TypeChecker type_checker>
 bool AbstractTypeCast(Isolate* isolate, const WasmRef obj,
                       const ValueType obj_type, bool null_succeeds) {
-  if (null_succeeds && obj_type.is_nullable() &&
-      WasmInterpreterRuntime::IsNull(isolate, obj, obj_type)) {
-    return true;
+  if (WasmInterpreterRuntime::IsNull(isolate, obj, obj_type)) {
+    return null_succeeds;
   }
   return type_checker(obj);
 }
@@ -3104,6 +3202,7 @@ static bool EqCheck(const WasmRef obj) {
   }
   Tagged<HeapObject> heap_obj;
   if (!TryCast(*obj, &heap_obj)) return false;
+  if (i::IsWasmNull(heap_obj)) return false;
   InstanceType instance_type = heap_obj->map()->instance_type();
   return instance_type >= FIRST_WASM_OBJECT_TYPE &&
          instance_type <= LAST_WASM_OBJECT_TYPE;
@@ -3127,6 +3226,7 @@ static bool StructCheck(const WasmRef obj) {
   }
   Tagged<HeapObject> heap_obj;
   if (!TryCast(*obj, &heap_obj)) return false;
+  if (i::IsWasmNull(heap_obj)) return false;
   InstanceType instance_type = heap_obj->map()->instance_type();
   return instance_type == WASM_STRUCT_TYPE;
 }
@@ -3142,6 +3242,7 @@ static bool ArrayCheck(const WasmRef obj) {
   }
   Tagged<HeapObject> heap_obj;
   if (!TryCast(*obj, &heap_obj)) return false;
+  if (i::IsWasmNull(heap_obj)) return false;
   InstanceType instance_type = heap_obj->map()->instance_type();
   return instance_type == WASM_ARRAY_TYPE;
 }
@@ -3157,6 +3258,7 @@ static bool StringCheck(const WasmRef obj) {
   }
   Tagged<HeapObject> heap_obj;
   if (!TryCast(*obj, &heap_obj)) return false;
+  if (i::IsWasmNull(heap_obj)) return false;
   InstanceType instance_type = heap_obj->map()->instance_type();
   return instance_type < FIRST_NONSTRING_TYPE;
 }

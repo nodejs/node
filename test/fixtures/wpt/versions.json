@@ -28,7 +28,7 @@
     "path": "fetch/data-urls/resources"
   },
   "FileAPI": {
-    "commit": "7f5130188818b6c12c636491186b459ec2bf131f",
+    "commit": "5878c7a7c0201cef04904f098351825c5c671d3f",
     "path": "FileAPI"
   },
   "hr-time": {
@@ -76,7 +76,7 @@
     "path": "streams"
   },
   "url": {
-    "commit": "c48d58747e1f211527fb695fd60548a997fae617",
+    "commit": "d29e99bec8fbf722fda01122834433e967427c6d",
     "path": "url"
   },
   "urlpattern": {
@@ -100,7 +100,7 @@
     "path": "web-locks"
   },
   "WebCryptoAPI": {
-    "commit": "3127c3a492e63578ed2bf76e3d4bda805183b5a3",
+    "commit": "4ba9d1b8e4b714685cc82e6ed0e432e917d85573",
     "path": "WebCryptoAPI"
   },
   "webidl": {

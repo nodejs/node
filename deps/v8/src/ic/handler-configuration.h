@@ -26,6 +26,8 @@ class JSProxy;
 // that represents load handlers that can't be encoded in a Smi.
 // TODO(ishell): move to load-handler.h
 V8_OBJECT class LoadHandler final : public DataHandler {
+  V8_IT_NO_AUTO_DISPATCH;
+
  public:
   DECL_PRINTER(LoadHandler)
   DECL_VERIFIER(LoadHandler)
@@ -255,6 +257,8 @@ V8_OBJECT class LoadHandler final : public DataHandler {
 // that represents store handlers that can't be encoded in a Smi.
 // TODO(ishell): move to store-handler.h
 V8_OBJECT class StoreHandler final : public DataHandler {
+  V8_IT_NO_AUTO_DISPATCH;
+
  public:
   DECL_PRINTER(StoreHandler)
   DECL_VERIFIER(StoreHandler)
@@ -364,10 +368,6 @@ V8_OBJECT class StoreHandler final : public DataHandler {
                                    DirectHandle<Map> receiver_map,
                                    Handle<JSProxy> proxy,
                                    DirectHandle<JSReceiver> receiver);
-
-  // Creates a handler for storing a property to the property cell of a global
-  // object.
-  static MaybeObjectHandle StoreGlobal(Handle<PropertyCell> cell);
 
   // Creates a Smi-handler for storing a property to a global proxy object.
   static inline DirectHandle<Smi> StoreGlobalProxy(Isolate* isolate);

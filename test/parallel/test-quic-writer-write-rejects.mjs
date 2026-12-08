@@ -4,6 +4,7 @@
 
 import { hasQuic, skip, mustCall } from '../common/index.mjs';
 import assert from 'node:assert';
+import { dump } from 'node:stream/iter';
 
 if (!hasQuic) {
   skip('QUIC is not enabled');
@@ -28,7 +29,7 @@ const clientSession = await connect(serverEndpoint.address);
 await clientSession.opened;
 
 // Use a small budget to trigger backpressure easily.
-const stream = await clientSession.createBidirectionalStream({
+const stream = clientSession.createBidirectionalStream({
   budget: 1024,
 });
 const w = stream.writer;
@@ -58,7 +59,7 @@ assert.ok(w.canWrite === true);
 await w.write(new Uint8Array(100));
 
 w.endSync();
-for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+await dump(stream);
 await Promise.all([stream.closed, serverDone.promise]);
 await clientSession.close();
 await serverEndpoint.close();

@@ -30,6 +30,7 @@
 #include "src/objects/js-segment-iterator-inl.h"
 #include "src/objects/js-segmenter-inl.h"
 #include "src/objects/js-segments-inl.h"
+#include "src/objects/object-conversions-inl.h"
 #include "src/objects/objects-inl.h"
 #include "src/objects/option-utils.h"
 #include "src/objects/property-descriptor.h"
@@ -240,7 +241,7 @@ DirectHandle<JSFunction> CreateBoundFunction(Isolate* isolate,
           isolate->factory()->empty_string(), builtin, len, kAdapt);
 
   return Factory::JSFunctionBuilder{isolate, info, context}
-      .set_map(isolate->strict_function_without_prototype_map())
+      .set_map(isolate->function_without_prototype_map())
       .Build();
 }
 
@@ -1036,8 +1037,9 @@ bool IsFastLocale(Tagged<Object> maybe_locale) {
   }
   char first = chars[0] | 0x20;
   char second = chars[1] | 0x20;
-  return (first != 'a' || second != 'z') && (first != 'e' || second != 'l') &&
-         (first != 'l' || second != 't') && (first != 't' || second != 'r');
+  char language[] = {first, second};
+  return !Intl::LocaleRequiresSpecialCaseMapping(
+      std::string_view(language, arraysize(language)));
 }
 
 // https://tc39.es/ecma402/#sup-string.prototype.tolocaleuppercase
@@ -1045,7 +1047,11 @@ BUILTIN(StringPrototypeToLocaleUpperCase) {
   HandleScope scope(isolate);
   DirectHandle<Object> maybe_locale = args.atOrUndefined(isolate, 1);
   TO_THIS_STRING(string, "String.prototype.toLocaleUpperCase");
-  if (IsUndefined(*maybe_locale) || IsFastLocale(*maybe_locale)) {
+  bool can_use_fast_path =
+      IsUndefined(*maybe_locale)
+          ? !isolate->DefaultLocaleMayRequireSpecialCaseMapping()
+          : IsFastLocale(*maybe_locale);
+  if (can_use_fast_path) {
     string = String::Flatten(isolate, string);
     RETURN_RESULT_OR_FAILURE(isolate, Intl::ConvertToUpper(isolate, string));
   } else {
@@ -1325,7 +1331,7 @@ BUILTIN(SegmentsPrototypeIterator) {
   HandleScope scope(isolate);
   CHECK_RECEIVER(JSSegments, segments, method_name);
 
-  Managed<IcuBreakIteratorWithText>::Ptr iterator_with_text =
+  CppGCManaged<IcuBreakIteratorWithText>::Ptr iterator_with_text =
       segments->icu_iterator_with_text()->ptr();
 
   RETURN_RESULT_OR_FAILURE(

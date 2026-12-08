@@ -8,6 +8,7 @@
 #include <optional>
 
 #include "src/base/bits.h"
+#include "src/base/platform/mutex.h"
 #include "src/execution/isolate.h"
 #include "src/handles/global-handles.h"
 #include "src/logging/counters.h"
@@ -102,8 +103,9 @@ size_t BackingStore::GetWasmReservationSize(HasGuardRegions has_guard_regions,
 }
 
 // The backing store for a Wasm shared memory remembers all the isolates
-// with which it has been shared.
+// with which it has been shared, and serializes concurrent grow operations.
 struct SharedWasmMemoryData {
+  base::Mutex grow_mutex_;
   std::vector<Isolate*> isolates_;
 };
 
@@ -325,6 +327,7 @@ std::unique_ptr<BackingStore> BackingStore::TryAllocateAndPartiallyCommitMemory(
 
   auto gc_retry = [&](const auto& fn) {
     if (fn()) return true;
+    if (isolate == nullptr) return false;
     // Collect garbage and retry.
     did_retry = true;
     return isolate->heap()->allocator()->RetryCustomAllocate(
@@ -519,14 +522,12 @@ std::optional<size_t> BackingStore::GrowWasmMemoryInPlace(Isolate* isolate,
   // * changing the permissions of additional {delta_pages} pages to kReadWrite;
   // * increment {byte_length_};
   //
-  // As this code is executed concurrently, the following steps are executed:
-  // 1) Read the current value of {byte_length_};
-  // 2) Change the permission of all pages from {buffer_start_} to
-  //    {byte_length_} + {delta_pages} * {page_size} to kReadWrite;
-  //    * This operation may be executed racefully. The OS takes care of
-  //      synchronization.
-  // 3) Try to update {byte_length_} with a compare_exchange;
-  // 4) Repeat 1) to 3) until the compare_exchange in 3) succeeds;
+  // Concurrent grows of shared Wasm memory are serialized via {grow_mutex_} in
+  // {SharedWasmMemoryData}. Without serialization, a racing grow could set
+  // {kReadWrite} permissions on pages beyond {byte_length_} and then fail if
+  // another grow succeeded in between and caused it to exceed {max_pages},
+  // leaving out-of-bounds pages accessible to Wasm trap-handler loads/stores
+  // and potentially non-zeroed for subsequent grows.
   //
   // The result of this function is the {byte_length_} before growing in pages.
   // The result of this function appears like the result of an RMW-update on
@@ -539,58 +540,41 @@ std::optional<size_t> BackingStore::GrowWasmMemoryInPlace(Isolate* isolate,
   //   also have kReadWrite permission.
   // * {byte_length_} is always lower or equal than the amount of memory with
   //   permissions set to kReadWrite;
-  //     * This is guaranteed by incrementing {byte_length_} with a
-  //       compare_exchange after changing the permissions.
-  //     * This invariant is the reason why we cannot use a fetch_add.
+  //     * This is guaranteed by incrementing {byte_length_} after changing the
+  //       permissions.
   DCHECK(is_wasm_memory());
   max_pages = std::min(max_pages, byte_capacity_ / wasm::kWasmPageSize);
 
-  // Do a compare-exchange loop, because we also need to adjust page
-  // permissions. Note that multiple racing grows both try to set page
-  // permissions for the entire range (to be RW), so the operating system
-  // should deal with that raciness. We know we succeeded when we can
-  // compare/swap the old length with the new length.
-  size_t old_length = byte_length_.load(std::memory_order_relaxed);
-
   if (delta_pages == 0) {
-    return {old_length / wasm::kWasmPageSize};  // degenerate grow.
+    return {byte_length_.load(std::memory_order_seq_cst) /
+            wasm::kWasmPageSize};  // degenerate grow.
   }
-  if (delta_pages > max_pages) return {};       // would never work.
+  if (delta_pages > max_pages) return {};  // would never work.
 
-  size_t new_length = 0;
-  while (true) {
-    size_t current_pages = old_length / wasm::kWasmPageSize;
-
-    // Check if we have exceed the supplied maximum.
-    if (current_pages > (max_pages - delta_pages)) return {};
-
-    new_length = (current_pages + delta_pages) * wasm::kWasmPageSize;
-
-    // Try to adjust the permissions on the memory.
-    if (!i::SetPermissions(GetPlatformPageAllocator(), buffer_start_,
-                           new_length, PageAllocator::kReadWrite)) {
-      // This is a nondeterministic failure; mark as such in the WasmEngine (for
-      // differential fuzzing).
-      wasm::WasmEngine::set_had_nondeterminism();
-      return {};
-    }
-    if (byte_length_.compare_exchange_weak(old_length, new_length,
-                                           std::memory_order_acq_rel)) {
-      // Successfully updated both the length and permissions.
-      break;
-    }
+  std::optional<base::MutexGuard> mutex_guard;
+  if (is_shared()) {
+    mutex_guard.emplace(&get_shared_wasm_memory_data()->grow_mutex_);
   }
 
-  return {old_length / wasm::kWasmPageSize};
-}
+  size_t old_length = byte_length_.load(std::memory_order_seq_cst);
+  size_t current_pages = old_length / wasm::kWasmPageSize;
 
-void BackingStore::AttachSharedWasmMemoryObject(
-    Isolate* isolate, DirectHandle<WasmMemoryObject> memory_object) {
-  DCHECK(is_wasm_memory());
-  DCHECK(is_shared());
-  // We need to take the global registry lock for this operation.
-  GlobalBackingStoreRegistry::AddSharedWasmMemoryObject(isolate, this,
-                                                        memory_object);
+  // Check if we have exceeded the supplied maximum.
+  if (current_pages > (max_pages - delta_pages)) return {};
+
+  size_t new_length = (current_pages + delta_pages) * wasm::kWasmPageSize;
+
+  // Try to adjust the permissions on the memory.
+  if (!i::SetPermissions(GetPlatformPageAllocator(), buffer_start_, new_length,
+                         PageAllocator::kReadWrite)) {
+    // This is a nondeterministic failure; mark as such in the WasmEngine (for
+    // differential fuzzing).
+    wasm::WasmEngine::set_had_nondeterminism();
+    return {};
+  }
+
+  byte_length_.store(new_length, std::memory_order_seq_cst);
+  return {current_pages};
 }
 
 void BackingStore::BroadcastSharedWasmMemoryGrow(Isolate* isolate) const {
@@ -804,23 +788,6 @@ DEFINE_LAZY_LEAKY_OBJECT_GETTER(GlobalBackingStoreRegistryImpl,
                                 GetGlobalBackingStoreRegistryImpl)
 }  // namespace
 
-void GlobalBackingStoreRegistry::Register(
-    std::shared_ptr<BackingStore> backing_store) {
-  if (!backing_store || !backing_store->buffer_start()) return;
-  // Only wasm memory backing stores need to be registered globally.
-  CHECK(backing_store->is_wasm_memory());
-
-  GlobalBackingStoreRegistryImpl* impl = GetGlobalBackingStoreRegistryImpl();
-  base::MutexGuard scope_lock(&impl->mutex_);
-  if (backing_store->globally_registered()) return;
-  TRACE_BS("BS:reg    bs=%p mem=%p (length=%zu, capacity=%zu)\n",
-           backing_store.get(), backing_store->buffer_start(),
-           backing_store->byte_length(), backing_store->byte_capacity());
-  std::weak_ptr<BackingStore> weak = backing_store;
-  auto result = impl->map_.insert({backing_store->buffer_start(), weak});
-  CHECK(result.second);
-  backing_store->set_flag(BackingStore::kGloballyRegistered);
-}
 
 void GlobalBackingStoreRegistry::Unregister(BackingStore* backing_store) {
   if (!backing_store->globally_registered()) return;
@@ -871,14 +838,29 @@ void GlobalBackingStoreRegistry::Purge(Isolate* isolate) {
 
 #if V8_ENABLE_WEBASSEMBLY
 void GlobalBackingStoreRegistry::AddSharedWasmMemoryObject(
-    Isolate* isolate, BackingStore* backing_store,
+    Isolate* isolate, std::shared_ptr<BackingStore> backing_store,
     DirectHandle<WasmMemoryObject> memory_object) {
+  DCHECK(backing_store->is_wasm_memory());
+  DCHECK(backing_store->is_shared());
+
   // Add to the weak array list of shared memory objects in the isolate.
   isolate->AddSharedWasmMemory(memory_object);
 
-  // Add the isolate to the list of isolates sharing this backing store.
   GlobalBackingStoreRegistryImpl* impl = GetGlobalBackingStoreRegistryImpl();
   base::MutexGuard scope_lock(&impl->mutex_);
+
+  // Register this backing store globally.
+  if (!backing_store->globally_registered() && backing_store->buffer_start()) {
+    TRACE_BS("BS:reg    bs=%p mem=%p (length=%zu, capacity=%zu)\n",
+             backing_store.get(), backing_store->buffer_start(),
+             backing_store->byte_length(), backing_store->byte_capacity());
+    std::weak_ptr<BackingStore> weak = backing_store;
+    auto result = impl->map_.insert({backing_store->buffer_start(), weak});
+    CHECK(result.second);
+    backing_store->set_flag(BackingStore::kGloballyRegistered);
+  }
+
+  // Add the isolate to the list of isolates sharing this backing store.
   SharedWasmMemoryData* shared_data =
       backing_store->get_shared_wasm_memory_data();
   auto& isolates = shared_data->isolates_;
@@ -932,7 +914,6 @@ void GlobalBackingStoreRegistry::UpdateSharedWasmMemoryObjects(
 
     Tagged<WasmMemoryObject> memory_object = Cast<WasmMemoryObject>(obj);
 
-    memory_object->UpdateInstances(isolate);
     if (Tagged<JSArrayBuffer> shared_ab;
         TryCast<JSArrayBuffer>(memory_object->array_buffer(), &shared_ab) &&
         !shared_ab->is_resizable_by_js()) {

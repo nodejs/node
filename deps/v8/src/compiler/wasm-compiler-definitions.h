@@ -10,10 +10,10 @@
 #endif  // !V8_ENABLE_WEBASSEMBLY
 
 #include <ostream>
+#include <string_view>
 
 #include "src/base/hashing.h"
 #include "src/base/strong-alias.h"
-#include "src/base/vector.h"
 #include "src/codegen/linkage-location.h"
 #include "src/codegen/signature.h"
 #include "src/wasm/signature-hashing.h"
@@ -70,6 +70,9 @@ struct WasmTypeCheckConfig {
            from.is_ref() && to.is_ref() &&
            wasm::IsSameTypeHierarchy(from.heap_type(), to.heap_type());
   }
+
+  friend bool operator==(const WasmTypeCheckConfig&,
+                         const WasmTypeCheckConfig&) = default;
 };
 
 V8_INLINE std::ostream& operator<<(std::ostream& os,
@@ -78,12 +81,8 @@ V8_INLINE std::ostream& operator<<(std::ostream& os,
 }
 
 V8_INLINE size_t hash_value(WasmTypeCheckConfig const& p) {
-  return base::hash_combine(p.from.raw_bit_field(), p.to.raw_bit_field());
-}
-
-V8_INLINE bool operator==(const WasmTypeCheckConfig& p1,
-                          const WasmTypeCheckConfig& p2) {
-  return p1.from == p2.from && p1.to == p2.to;
+  return base::hash_combine(p.from.raw_bit_field(), p.to.raw_bit_field(),
+                            p.exactness);
 }
 
 static constexpr int kCharWidthBailoutSentinel = 3;
@@ -113,10 +112,9 @@ std::ostream& operator<<(std::ostream& os, CheckForNull null_check);
 
 V8_EXPORT_PRIVATE TrapId GetTrapIdForTrap(wasm::TrapReason reason);
 
-base::Vector<const char> GetDebugName(Zone* zone,
-                                      const wasm::WasmModule* module,
-                                      const wasm::WireBytesStorage* wire_bytes,
-                                      int index);
+std::string_view GetDebugName(Zone* zone, const wasm::WasmModule* module,
+                              const wasm::WireBytesStorage* wire_bytes,
+                              int index);
 enum WasmCallKind {
   kWasmFunction,
   kWasmIndirectFunction,

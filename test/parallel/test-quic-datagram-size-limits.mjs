@@ -49,13 +49,13 @@ assert.ok(maxSize < 200);
 
 // DGRAM-03 / DGIMP-10: Datagram too large — returns 0n.
 const oversized = new Uint8Array(maxSize + 1);
-const tooLargeId = await clientSession.sendDatagram(oversized);
+const tooLargeId = clientSession.sendDatagram(oversized);
 assert.strictEqual(tooLargeId, 0n);
 
 // Datagram at exactly maxDatagramSize — accepted and delivered.
 const exactMax = new Uint8Array(maxSize);
 exactMax[0] = 42;
-const exactId = await clientSession.sendDatagram(exactMax);
+const exactId = clientSession.sendDatagram(exactMax);
 assert.notStrictEqual(exactId, 0n);
 
 await Promise.all([serverGot.promise, clientSession.closed]);

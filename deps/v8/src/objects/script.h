@@ -36,6 +36,16 @@ class NativeModule;
 // Script describes a script which has been added to the VM.
 V8_OBJECT class Script : public Struct {
  public:
+  inline Script(const AllocationWitness& witness,
+                Tagged<UnionOf<String, Undefined>> source, int script_id);
+  inline Script(const AllocationWitness& witness, Tagged<Script> old_script,
+                Tagged<String> source, int script_id
+#ifdef V8_SCRIPTORMODULE_LEGACY_LIFETIME
+                ,
+                Tagged<ArrayList> script_or_modules
+#endif
+  );
+
   // Script ID used for temporary scripts, which shouldn't be added to the
   // script list.
   static constexpr int kTemporaryScriptId = -2;
@@ -51,11 +61,17 @@ V8_OBJECT class Script : public Struct {
     kInspector = 4
   };
 
-  // Script compilation types.
-  enum class CompilationType { kHost = 0, kEval = 1 };
-
   // Script compilation state.
   enum class CompilationState { kInitial = 0, kCompiled = 1 };
+
+  // Script compilation kinds.
+  enum class CompilationKind {
+    kHost = 0,
+    kDirectEval = 1,
+    kIndirectEval = 2,
+    kFunctionConstructor = 3,
+    kWrapped = 4,
+  };
 
   // [source]: the script source.
   inline Tagged<UnionOf<String, Undefined>> source() const;
@@ -94,13 +110,15 @@ V8_OBJECT class Script : public Struct {
   inline int id() const;
   inline void set_id(int value);
 
-  inline Tagged<Object> eval_from_shared_or_wrapped_arguments() const;
+  inline Tagged<UnionOf<FixedArray, SharedFunctionInfo, Undefined>>
+  eval_from_shared_or_wrapped_arguments() const;
   inline void set_eval_from_shared_or_wrapped_arguments(
-      Tagged<Object> value, WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
+      Tagged<UnionOf<FixedArray, SharedFunctionInfo, Undefined>> value,
+      WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
   // [eval_from_shared]: for eval scripts the shared function info for the
   // function from which eval was called.
-  Tagged<SharedFunctionInfo> eval_from_shared() const;
+  V8_EXPORT_PRIVATE Tagged<SharedFunctionInfo> eval_from_shared() const;
   void set_eval_from_shared(Tagged<SharedFunctionInfo> shared,
                             WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
@@ -111,6 +129,25 @@ V8_OBJECT class Script : public Struct {
 
   // Whether the script is implicitly wrapped in a function.
   inline bool is_wrapped() const;
+
+  // Whether the script was compiled via eval (direct or indirect).
+  inline bool is_eval() const;
+
+  // Whether the script originated from an eval or Function constructor.
+  inline bool has_eval_origin() const;
+
+  // Whether the script is a top-level host script.
+  inline bool is_host() const;
+
+  // [compilation_kind]: how the script was compiled (host, direct/indirect
+  // eval, Function constructor, or wrapped). Encoded in the 'flags' field.
+  inline CompilationKind compilation_kind() const;
+  inline void set_compilation_kind(CompilationKind kind);
+
+  // [outer_language_mode]: the lexical language mode of the enclosing scope.
+  // Encoded in the 'flags' field.
+  inline LanguageMode outer_language_mode() const;
+  inline void set_outer_language_mode(LanguageMode mode);
 
   // Whether the eval_from_shared field is set with a shared function info
   // for the eval site.
@@ -123,8 +160,8 @@ V8_OBJECT class Script : public Struct {
   inline void set_eval_from_position(int value);
 
   inline Tagged<Object> eval_from_scope_info() const;
-  inline void set_eval_from_scope_info(
-      Tagged<Object> value, WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
+  void set_eval_from_scope_info(Tagged<Object> value,
+                                WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
   inline bool has_eval_from_scope_info() const;
 
@@ -142,15 +179,16 @@ V8_OBJECT class Script : public Struct {
   inline void set_wasm_breakpoint_infos(
       Tagged<FixedArray> value, WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
-  inline bool has_wasm_breakpoint_infos() const;
+  bool has_wasm_breakpoint_infos() const;
 
   // [wasm_native_module]: the wasm {NativeModule} this script belongs to.
   // This must only be called if the type of this script is TYPE_WASM.
   inline Tagged<Object> wasm_managed_native_module() const;
-  inline void set_wasm_managed_native_module(
+  void set_wasm_managed_native_module(
       Tagged<Object> value, WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
-  inline Managed<wasm::NativeModule>::Ptr wasm_native_module() const;
+  V8_EXPORT_PRIVATE CppGCManaged<wasm::NativeModule>::Ptr wasm_native_module()
+      const;
 
   // [wasm_weak_instance_list]: the list of all {WasmInstanceObject} being
   // affected by breakpoints that are managed via this script.
@@ -173,11 +211,6 @@ V8_OBJECT class Script : public Struct {
   // main thread.
   inline uint32_t flags() const;
   inline void set_flags(uint32_t new_flags);
-
-  // [compilation_type]: how the script was compiled. Encoded in the
-  // 'flags' field.
-  inline CompilationType compilation_type() const;
-  inline void set_compilation_type(CompilationType type);
 
   inline bool produce_compile_hints() const;
   inline void set_produce_compile_hints(bool produce_compile_hints);
@@ -235,18 +268,18 @@ V8_OBJECT class Script : public Struct {
 
   // If script source is an external string, check that the underlying
   // resource is accessible. Otherwise, always return true.
-  inline bool HasValidSource();
+  bool HasValidSource();
 
   // If the script has a non-empty sourceURL comment.
-  inline bool HasSourceURLComment() const;
+  bool HasSourceURLComment() const;
 
   // If the script has a non-empty sourceMappingURL comment.
-  inline bool HasSourceMappingURLComment() const;
+  bool HasSourceMappingURLComment() const;
 
   // Streaming compilation only attaches the source to the Script upon
   // finalization. This predicate returns true, if this script may still be
   // unfinalized.
-  inline bool IsMaybeUnfinalized(Isolate* isolate) const;
+  bool IsMaybeUnfinalized(Isolate* isolate) const;
 
   Tagged<Object> GetNameOrSourceURL();
   static DirectHandle<String> GetScriptHash(Isolate* isolate,
@@ -366,12 +399,13 @@ V8_OBJECT class Script : public Struct {
   TaggedMember<Smi> script_type_;
   TaggedMember<UnionOf<FixedArray, Smi>> line_ends_;
   TaggedMember<Smi> id_;
-  TaggedMember<Object> eval_from_shared_or_wrapped_arguments_;
-  TaggedMember<UnionOf<Smi, Foreign>> eval_from_position_;
+  TaggedMember<UnionOf<FixedArray, SharedFunctionInfo, Undefined>>
+      eval_from_shared_or_wrapped_arguments_;
+  TaggedMember<UnionOf<Smi, CppGCManagedBase>> eval_from_position_;
   TaggedMember<UnionOf<ScopeInfo, Undefined>> eval_from_scope_info_;
   TaggedMember<UnionOf<WeakFixedArray, WeakArrayList>> infos_;
   TaggedMember<UnionOf<ArrayList, Undefined>> compiled_lazy_function_positions_;
-  TaggedMember<Smi> flags_;
+  TaggedMember<Smi> flags_ V8_TQ_TYPE(SmiTagged<ScriptFlags>);
   TaggedMember<UnionOf<String, Undefined>> source_url_;
   TaggedMember<Object> source_mapping_url_;
   TaggedMember<UnionOf<String, Undefined>> debug_id_;
@@ -393,15 +427,16 @@ V8_OBJECT class Script : public Struct {
   friend class TorqueGeneratedBitFieldAsserts;
 
   // Bit positions in the flags field.
-  using CompilationTypeBit =
-      base::BitField<Script::CompilationType, 0, 1, uint32_t>;
+  using CompilationKindBits =
+      base::BitField<Script::CompilationKind, 0, 3, uint32_t>;
   using CompilationStateBit =
-      CompilationTypeBit::Next<Script::CompilationState, 1>;
+      CompilationKindBits::Next<Script::CompilationState, 1>;
   using IsReplModeBit = CompilationStateBit::Next<bool, 1>;
   using OriginOptionsBits = IsReplModeBit::Next<int32_t, 4>;
   using BreakOnEntryBit = OriginOptionsBits::Next<bool, 1>;
   using ProduceCompileHintsBit = BreakOnEntryBit::Next<bool, 1>;
   using DeserializedBit = ProduceCompileHintsBit::Next<bool, 1>;
+  using OuterLanguageModeBit = DeserializedBit::Next<LanguageMode, 1>;
 
   template <typename IsolateT>
   EXPORT_TEMPLATE_DECLARE(V8_EXPORT_PRIVATE)
@@ -410,8 +445,8 @@ V8_OBJECT class Script : public Struct {
 } V8_OBJECT_END;
 
 V8_EXPORT_PRIVATE const char* ToString(Script::Type type);
-V8_EXPORT_PRIVATE const char* ToString(Script::CompilationType type);
 V8_EXPORT_PRIVATE const char* ToString(Script::CompilationState type);
+V8_EXPORT_PRIVATE const char* ToString(Script::CompilationKind type);
 
 }  // namespace internal
 }  // namespace v8

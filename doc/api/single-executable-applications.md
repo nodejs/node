@@ -7,6 +7,9 @@ added:
   - v19.7.0
   - v18.16.0
 changes:
+  - version: v27.0.0-alpha.0.1.0
+    pr-url: https://github.com/nodejs/node/pull/66768
+    description: Allowed "useCodeCache" together with "useVfs".
   - version: v25.5.0
     pr-url: https://github.com/nodejs/node/pull/61167
     description: Added built-in single executable application generation via the CLI flag `--build-sea`.
@@ -220,6 +223,13 @@ The VFS supports the `node:fs` operations for reading files and directories.
 Since the SEA VFS is read-only, write operations fail with `EROFS`. See the
 [VFS documentation][] for the full list of supported operations.
 
+`useVfs` does for a single executable application what [`--vfs-load`][] does
+for `node`: the entry point is its `"main"`, and modules resolve against its
+own files. `--vfs-load` therefore cannot be used in a single executable
+application, whether or not it uses `useVfs`: `--build-sea` rejects it in
+`"execArgv"`, and the executable rejects it at startup when it comes from
+`--node-options` or from the `execArgv` of a worker.
+
 #### Loading modules from the VFS in a SEA
 
 When `useVfs` is enabled, the main script is executed from inside the
@@ -261,6 +271,26 @@ Module format detection works the same way as on the real file
 system: name bundled ES modules with the `.mjs` extension (or provide the
 relevant `package.json` files as assets) so they are interpreted as ESM.
 
+#### Worker threads
+
+The virtual file system is mounted at the mount point reserved for
+[`--vfs-load`][], which is the same in every thread, and worker threads mount
+it as well. A path into it, such as the main script's
+`__filename` or a worker script bundled as an asset, can therefore be loaded
+in a [`Worker`][], which reaches the other assets the same way the main
+script does:
+
+```cjs
+const { Worker } = require('node:worker_threads');
+const path = require('node:path');
+
+// worker.js is bundled as an asset, at the root of the mount.
+new Worker(path.join(__dirname, 'worker.js'));
+```
+
+A virtual file system mounted with [`vfs.mount()`][] in one thread is not
+mounted in the others, so a worker cannot load a script from it.
+
 #### Serving the assets from a ZIP archive with `"vfsArchive"`
 
 Instead of listing individual `"assets"`, the configuration can point
@@ -296,20 +326,120 @@ executable only embeds the archive; read the files through the file system
 APIs instead. `"vfsArchive"` requires `"useVfs": true` and cannot be
 combined with `"assets"`.
 
-#### Snapshot and code caching limitations
+The archive is mounted at the same mount point as the assets would be, and
+in [worker threads](#worker-threads) as well. A path into the archive, such
+as the main script's `__filename`, can therefore be loaded in a worker:
 
-`"useVfs": true` cannot be used together with `"useSnapshot": true` or
-`"useCodeCache": true`. The code cache limitation is due to incomplete
-implementation, not a technical impossibility. Consider bundling the
-application if startup performance matters and do not rely on module loading
-from the VFS in that case.
+```cjs
+const { Worker, isMainThread } = require('node:worker_threads');
 
-#### Native addon limitations
+if (isMainThread) {
+  new Worker(__filename);
+} else {
+  // The worker runs the same script, from the same archive.
+  console.log(require('./lib/math.js').add(2, 3));
+}
+```
 
-Native addons (`.node` files) cannot be loaded directly from the VFS because
-`process.dlopen()` requires files on the real file system. To use native
-addons in a SEA with VFS, write the asset to a temporary file first. See
-[Using native addons in the injected main script][] for an example.
+#### Code cache for the modules in the VFS
+
+When `"useCodeCache": true` is combined with `"useVfs": true`, the code cache
+is not limited to the main script: `--build-sea` compiles every JavaScript
+module in the virtual file system (and every TypeScript module, when type
+stripping is enabled), including the main script and the modules under
+`node_modules`, and embeds their V8 code cache into the preparation blob.
+The modules are compiled without being run, so the build has no side
+effects. A module that fails to compile is left out of the cache and fails
+the same way at run time if the application loads it.
+
+The cache is keyed by the path of each module inside the mount and verified
+against its source, so it is used by the executable whenever the modules are
+loaded from the VFS, and ignored if they changed. The cache is
+platform-specific, like the code cache of the main script.
+
+#### Source maps in the VFS
+
+[Source Map v3][] maps work in a SEA using `"useVfs": true` exactly as they do
+on the real file system, provided the maps are bundled as assets (or inside
+the `"vfsArchive"` archive) and source map support is enabled in the generated
+executable. The `.map` file is read from inside the mount point, and the
+`"sources"` of the map and the original sources are resolved against the mount
+point too. As a result, [`module.findSourceMap()`][], source-mapped stack
+traces, and the source line shown above an uncaught error all resolve against
+the bundled assets rather than the real file system.
+
+Source maps are enabled in a SEA the same way as in a regular Node.js process
+with [`--enable-source-maps`][]. The flag is not consumed when it is
+passed as a command-line argument to the executable: with the default
+`"execArgvExtension": "env"`, command-line arguments are handed to the
+application. Set it in `"execArgv"` (or in [`NODE_OPTIONS`][]) instead:
+
+```json
+{
+  "main": "sea.js",
+  "output": "sea",
+  "useVfs": true,
+  "execArgv": ["--enable-source-maps"],
+  "assets": {
+    "sea.js.map": "dist/sea.js.map",
+    "original.js": "src/original.js"
+  }
+}
+```
+
+The bundled source must end with a `sourceMappingURL` magic comment that points
+at the map. A relative path resolves against the location of the script inside
+the mount, so no mount-point path needs to be hard-coded:
+
+<!-- eslint-disable no-restricted-syntax, @stylistic/js/spaced-comment -->
+
+```cjs
+// sea.js
+'use strict';
+
+function boom() {
+  throw new Error('boom from the original source');
+}
+
+boom();
+//# sourceMappingURL=sea.js.map
+```
+
+If the map embeds `sourcesContent`, the original source lines are taken from
+the map itself. Otherwise the original sources must also be bundled (as
+assets, or as entries in the `"vfsArchive"` archive) so that the error source
+preview can be read back through the VFS, as in the configuration above. With
+`--enable-source-maps` enabled, throwing the error above maps the stack frame
+back to `original.js` and shows the original source line:
+
+```text
+…/vfs/1/original.js:5
+    throw new Error('boom from the original source');
+    ^
+
+Error: boom from the original source
+    at boom (…/vfs/1/original.js:5:5)
+```
+
+The `…` stands in for the reserved mount point, which is chosen at runtime and
+cannot exist on the real file system. When the application is transpiled, the
+bundler typically emits the map next to the bundled file; make sure to bundle
+it with `"assets"` (or include it in the `"vfsArchive"` archive), because the
+VFS never shadows the real file system and the `.map` file must therefore be
+reachable inside the mount.
+
+#### Snapshot limitations
+
+`"useVfs": true` cannot be used together with `"useSnapshot": true`.
+
+#### Native addons
+
+Native addons (`.node` files) bundled as assets can be loaded from the VFS
+with `require()` or `process.dlopen()`. The operating system's dynamic loader
+cannot open a virtual path, so the addon is loaded from a private,
+self-cleaning temporary image instead. See [module loader integration][] for
+details. Without `useVfs`, see
+[Using native addons in the injected main script][].
 
 ### Startup snapshot support
 
@@ -351,6 +481,9 @@ the preparation blob and get injected into the final executable. When the single
 executable application is launched, instead of compiling the `main` script from
 scratch, Node.js would use the code cache to speed up the compilation, then
 execute the script, which would improve the startup performance.
+
+When `useVfs` is also set to `true`, the code cache covers every module in the
+virtual file system, see [Code cache for the modules in the VFS][].
 
 ### Execution arguments
 
@@ -777,15 +910,22 @@ Suggestions for other resource injection tools/workflows are welcomed. Please
 start a discussion at <https://github.com/nodejs/single-executable/discussions>
 to help us document them.
 
+[Code cache for the modules in the VFS]: #code-cache-for-the-modules-in-the-vfs
 [CommonJS]: modules.md#modules-commonjs-modules
 [ECMAScript Modules]: esm.md#modules-ecmascript-modules
 [ELF]: https://en.wikipedia.org/wiki/Executable_and_Linkable_Format
 [Generating single executable preparation blobs]: #1-generating-single-executable-preparation-blobs
 [Mach-O]: https://en.wikipedia.org/wiki/Mach-O
 [PE]: https://en.wikipedia.org/wiki/Portable_Executable
+[Source Map v3]: https://tc39.es/ecma426/
 [Using native addons in the injected main script]: #using-native-addons-in-the-injected-main-script
 [VFS documentation]: vfs.md
 [Windows SDK]: https://developer.microsoft.com/en-us/windows/downloads/windows-sdk/
+[`--enable-source-maps`]: cli.md#--enable-source-maps
+[`--vfs-load`]: cli.md#--vfs-loadsource
+[`NODE_OPTIONS`]: cli.md#node_optionsoptions
+[`Worker`]: worker_threads.md#class-worker
+[`module.findSourceMap()`]: module.md#modulefindsourcemappath
 [`node:zlib`]: zlib.md
 [`process.execPath`]: process.md#processexecpath
 [`require()`]: modules.md#requireid
@@ -796,6 +936,7 @@ to help us document them.
 [`sea.getRawAsset()`]: #seagetrawassetkey
 [`v8.startupSnapshot.setDeserializeMainFunction()`]: v8.md#v8startupsnapshotsetdeserializemainfunctioncallback-data
 [`v8.startupSnapshot` API]: v8.md#startup-snapshot-api
+[`vfs.mount()`]: vfs.md#vfsmount
 [documentation about startup snapshot support in Node.js]: cli.md#--build-snapshot
 [fuse]: https://www.electronjs.org/docs/latest/tutorial/fuses
 [module loader integration]: vfs.md#module-loader-integration

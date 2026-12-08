@@ -82,19 +82,13 @@ class BasicBlock {
 
   // Moves all nodes after |node| to the resulting ZoneVector, while keeping all
   // nodes before |node| (inclusive) in the basic block.
-  ZoneVector<Node*> Split(Node* node, Zone* zone) {
-    size_t split = 0;
-    for (; split < nodes_.size(); split++) {
-      if (nodes_[split] == node) break;
-    }
-    DCHECK_NE(split, nodes_.size());
-    ZoneVector<Node*> result(nodes_.size() - split, zone);
-    for (size_t i = 0; i < result.size(); i++) {
-      result[i] = nodes_[i + split];
-    }
-    nodes_.resize(split);
-    return result;
-  }
+  ZoneVector<Node*> Split(Node* node, Zone* zone);
+
+  // Truncates the basic block to end just before |node|, dropping |node| and
+  // all subsequent nodes.
+  void TruncateAt(Node* node);
+
+  void OverwriteControlWithAbort(AbortReason reason);
 
   bool has_phi() const { return has_state() && state_->has_phi(); }
 
@@ -157,14 +151,6 @@ class BasicBlock {
     state_->phis()->Add(phi);
   }
 
-  ExceptionHandlerInfo::List& exception_handlers() {
-    return exception_handlers_;
-  }
-
-  void AddExceptionHandler(ExceptionHandlerInfo* handler) {
-    exception_handlers_.Add(handler);
-  }
-
   int predecessor_count() const {
     if (type_ == kEdgeSplit || type_ == kOther) {
       DCHECK_NOT_NULL(predecessor());
@@ -183,6 +169,14 @@ class BasicBlock {
   BasicBlock* predecessor_at(int i) const {
     DCHECK(has_state());
     return state_->predecessor_at(i);
+  }
+
+  // Only loop headers of non-resumable loops are guaranteed to have a forward
+  // edge; a resumable loop can be entered through its resume edges alone.
+  BasicBlock* forward_predecessor() const {
+    DCHECK(is_loop());
+    DCHECK_EQ(predecessor_count(), 2);
+    return predecessor_at(0);
   }
 
   BasicBlock* backedge_predecessor() const {
@@ -365,7 +359,7 @@ class BasicBlock {
     }
     bool has_register_merge = false;
 #ifdef V8_ENABLE_MAGLEV
-    if (!state()->register_state().is_initialized()) {
+    if (!state()->has_register_state()) {
       // This can happen when the graph has disconnected blocks; bail out and
       // don't jump thread them.
       return true;
@@ -400,7 +394,6 @@ class BasicBlock {
 
   ZoneVector<Node*> nodes_;
   ControlNode* control_node_;
-  ExceptionHandlerInfo::List exception_handlers_;
 
   union {
     MergePointInterpreterFrameState* state_;

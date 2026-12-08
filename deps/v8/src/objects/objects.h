@@ -15,6 +15,7 @@
 #include "src/base/flags.h"
 #include "src/base/logging.h"
 #include "src/base/memory.h"
+#include "src/base/sanitizer/tsan.h"
 #include "src/codegen/constants-arch.h"
 #include "src/common/assert-scope.h"
 #include "src/common/checks.h"
@@ -165,12 +166,7 @@ class Object : public AllStatic {
   V8_WARN_UNUSED_RESULT static inline Maybe<double> IntegerValue(
       Isolate* isolate, HandleType<T> input);
 
-  // Selects optimal representation and constness for a given value.
-  // Usually, the constness stays unmodified unless the value is a HeapNumber
-  // with the hole NaN pattern. This is necessary to distinguish between
-  // initialized and non-initialized double fields.
-  static inline std::pair<Representation, PropertyConstness>
-  OptimalRepresentation(Tagged<Object> obj, PropertyConstness constness);
+  static inline Representation OptimalRepresentation(Tagged<Object> obj);
 
   static inline ElementsKind OptimalElementsKind(Tagged<Object> obj);
 
@@ -187,9 +183,10 @@ class Object : public AllStatic {
                                              Isolate* isolate,
                                              Representation representation);
 
-  V8_EXPORT_PRIVATE static Handle<UnionOf<JSAny, Hole>> NewStorageFor(
-      Isolate* isolate, Handle<UnionOf<JSAny, Hole>> object,
-      Representation representation);
+  V8_EXPORT_PRIVATE static Handle<UnionOf<JSAny, Hole, UninitializedHeapNumber>>
+  NewStorageFor(Isolate* isolate,
+                Handle<UnionOf<JSAny, Hole, UninitializedHeapNumber>> object,
+                Representation representation);
 
   template <AllocationType allocation_type = AllocationType::kYoung,
             typename IsolateT>
@@ -427,9 +424,14 @@ class Object : public AllStatic {
 
   V8_WARN_UNUSED_RESULT static MaybeHandle<JSAny> GetPropertyWithAccessor(
       LookupIterator* it);
+  V8_WARN_UNUSED_RESULT static MaybeHandle<JSAny> GetPropertyWithAccessor(
+      LookupIterator* it, DirectHandle<AccessorInfo> info);
   V8_WARN_UNUSED_RESULT static Maybe<bool> SetPropertyWithAccessor(
-      LookupIterator* it, DirectHandle<Object> value,
-      Maybe<ShouldThrow> should_throw);
+      LookupIterator* it, DirectHandle<Object> structure,
+      DirectHandle<Object> value, Maybe<ShouldThrow> should_throw);
+  V8_WARN_UNUSED_RESULT static Maybe<bool> SetPropertyWithAccessor(
+      LookupIterator* it, DirectHandle<AccessorInfo> info,
+      DirectHandle<Object> value, Maybe<ShouldThrow> should_throw);
 
   V8_WARN_UNUSED_RESULT static MaybeHandle<JSAny> GetPropertyWithDefinedGetter(
       DirectHandle<JSAny> receiver, DirectHandle<JSReceiver> getter);
@@ -638,8 +640,9 @@ class Object : public AllStatic {
       Isolate* isolate, HandleType<Object> input);
   template <template <typename> typename HandleType>
     requires(std::is_convertible_v<HandleType<Object>, DirectHandle<Object>>)
-  V8_WARN_UNUSED_RESULT static HandleType<Number>::MaybeType ConvertToUint32(
-      Isolate* isolate, HandleType<Object> input);
+  EXPORT_TEMPLATE_DECLARE(V8_EXPORT_PRIVATE)
+  V8_WARN_UNUSED_RESULT static typename HandleType<Number>::MaybeType
+      ConvertToUint32(Isolate* isolate, HandleType<Object> input);
   V8_EXPORT_PRIVATE V8_WARN_UNUSED_RESULT static MaybeHandle<Number>
   ConvertToLength(Isolate* isolate, DirectHandle<Object> input);
   template <template <typename> typename HandleType>
@@ -796,20 +799,27 @@ class V8_NODISCARD SharedObjectSafePublishGuard final {
 };
 
 // Like `SharedObjectsSafePublishGuard`, but only applies the fence
-// if `apply_fence_` is shared.
+// if `apply_fence_` is shared. Also, applies TSAN_RELEASE after the release
+// fence to disable TSAN false positives.
 class V8_NODISCARD SharedObjectConditionalSafePublishGuard final {
  public:
-  explicit SharedObjectConditionalSafePublishGuard(SharedFlag apply_fence)
-      : apply_fence_(apply_fence) {}
-  explicit SharedObjectConditionalSafePublishGuard(AllocationType allocation)
-      : apply_fence_(IsSharedAllocationType(allocation)) {}
+  explicit SharedObjectConditionalSafePublishGuard(Tagged<HeapObject> object,
+                                                   SharedFlag apply_fence)
+      : object_(object), apply_fence_(apply_fence) {}
+  explicit SharedObjectConditionalSafePublishGuard(Tagged<HeapObject> object,
+                                                   AllocationType allocation)
+      : object_(object), apply_fence_(IsSharedAllocationType(allocation)) {}
   ~SharedObjectConditionalSafePublishGuard() {
     if (apply_fence_) {
       std::atomic_thread_fence(std::memory_order_release);
+      TSAN_RELEASE(object_.address());
     }
   }
 
  private:
+  // Required due to the raw Tagged<HeapObject> below.
+  DisallowGarbageCollection no_gc;
+  Tagged<HeapObject> object_;
   SharedFlag apply_fence_;
 };
 

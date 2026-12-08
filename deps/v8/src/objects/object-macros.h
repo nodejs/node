@@ -75,6 +75,104 @@
   ;                               \
   V8_OBJECT_PUSH static_assert(true)
 
+// Instance-type markers for V8_OBJECT classes. They exist solely for the
+// libclang-driven instance-type generator, which harvests them to drive
+// `instance-type.h` emission, and they reach no other build: outside the
+// harvest's parse they expand to a static_assert. Mirror the meanings of
+// the Torque annotations they replace (see `src/torque/...` and the IT
+// solver).
+//
+// Usage -- one per line in the class body, in any order:
+//
+//   V8_OBJECT class JSReceiver : public HeapObject {
+//    public:
+//     V8_IT_ABSTRACT;
+//     ...
+//   } V8_OBJECT_END;
+//
+// Only the harvest's parse declares anything here, and it has to: an
+// attribute must appertain to a declaration, and a bare `[[...]];` in a
+// class body declares nothing, so the attribute rides an alias -- the
+// carrier that adds no value, enumerator or function to the class.
+// Everywhere else the marker's own `;` terminates a static_assert and
+// the class is left untouched.
+#ifdef V8_METAGEN_GENERATION_PASS
+#define V8_IT_MARK(NAME, PAYLOAD) \
+  using V8IT_##NAME [[clang::annotate(PAYLOAD)]] = void
+#else
+#define V8_IT_MARK(NAME, PAYLOAD) static_assert(true)
+#endif
+#define V8_IT_ABSTRACT V8_IT_MARK(Abstract, "V8_IT_ABSTRACT")
+#define V8_IT_REUSE_PARENT V8_IT_MARK(ReuseParent, "V8_IT_REUSE_PARENT")
+#define V8_IT_FIXED_VALUE(N) V8_IT_MARK(FixedValue, "V8_IT_FIXED_VALUE(" #N ")")
+#define V8_IT_FLAG_BITS(N) V8_IT_MARK(FlagBits, "V8_IT_FLAG_BITS(" #N ")")
+#define V8_IT_ORDER(POS) V8_IT_MARK(Order, "V8_IT_ORDER(" #POS ")")
+// Explicit participation marker for concrete classes that also have
+// concrete subclasses among the IT participants (concrete
+// non-leaves). The default discovery rule -- "leaf in the candidate
+// set OR carries any V8_IT_* annotation" -- treats unannotated
+// intermediates as inheritance bookkeeping, not IT participants. A
+// concrete intermediate that wants its own _TYPE value emitted has
+// to opt in via this annotation.
+//
+// Examples: Map (has Map sub-types as children), JSArray (parent of
+// TemplateLiteralObject), FixedArray (parent of FixedArrayExact),
+// HashTable (parent of EphemeronHashTable / NameToIndexHashTable /
+// RegisteredSymbolTable), etc.
+//
+// Pure-leaf classes don't need this -- they auto-participate.
+// Abstract non-leaves use V8_IT_ABSTRACT (no own value, range
+// markers only). V8_IT_REUSE_PARENT classes share the parent's IT.
+#define V8_IT_OWN_TYPE V8_IT_MARK(OwnType, "V8_IT_OWN_TYPE")
+// Excludes the class from metagen's generated checker bucket lists. By
+// default it also excludes the class from the instance-type harvest entirely,
+// so it gets no instance-type value of its own. Combine it with
+// V8_IT_OWN_TYPE to retain the class and its own instance-type value while
+// suppressing only its generated checker entries.
+//
+// Used for classes with a hand-written `IsX(...)` predicate (in
+// instance-type-checker.h's INSTANCE_TYPE_CHECKERS_CUSTOM list, in the
+// SINGLE/RANGE manual extras, or via DEF_HEAP_OBJECT_PREDICATE across src/)
+// whose auto-emitted definition would collide with it.
+#define V8_IT_NO_AUTO_CHECKER V8_IT_MARK(NoAutoChecker, "V8_IT_NO_AUTO_CHECKER")
+// Excludes the class from the generated
+// HEAP_OBJECT_DIAGNOSTIC_DISPATCH_LIST even though it declares both
+// Name##Print and Name##Verify. Carriers are dispatched by hand-written
+// cases in HeapObject::HeapObjectPrint (objects-printer.cc) and
+// HeapObject::HeapObjectVerify (objects-debug.cc); without this marker
+// the generated entry would produce a duplicate case label there
+// (which is also the loud failure mode if the marker is forgotten).
+#define V8_IT_NO_AUTO_DISPATCH \
+  V8_IT_MARK(NoAutoDispatch, "V8_IT_NO_AUTO_DISPATCH")
+
+// Metagen exports the layouts defined in C++ to Torque. These annotations
+// describe properties not encoded in C++ types, such as Torque accessor
+// semantics, custom weak marking, semantic types, and field names.
+// Class annotations omit the flexible tail (V8_TQ_NO_TAIL) or specify its
+// Torque length expression (V8_TQ_TAIL_LENGTH).
+// Field annotations apply to the flexible array member.
+//
+// Metagen passes each optional annotation argument to Torque without parsing
+// it.
+//
+// Ordinary compilation removes these annotations.
+#ifdef V8_METAGEN_GENERATION_PASS
+#define V8_TQ_FIELD_MARK(PAYLOAD) [[clang::annotate(PAYLOAD)]]
+#else
+#define V8_TQ_FIELD_MARK(PAYLOAD)
+#endif
+#define V8_TQ_TAIL_LENGTH(...) \
+  V8_IT_MARK(TqTailLength, "V8_TQ_TAIL_LENGTH(" #__VA_ARGS__ ")")
+#define V8_TQ_NO_TAIL V8_IT_MARK(TqNoTail, "V8_TQ_NO_TAIL")
+#define V8_TQ_CONST V8_TQ_FIELD_MARK("V8_TQ_CONST")
+#define V8_TQ_RELAXED V8_TQ_FIELD_MARK("V8_TQ_RELAXED")
+#define V8_TQ_ACQ_REL V8_TQ_FIELD_MARK("V8_TQ_ACQ_REL")
+#define V8_TQ_CUSTOM_WEAK V8_TQ_FIELD_MARK("V8_TQ_CUSTOM_WEAK")
+#define V8_TQ_TYPE(...) V8_TQ_FIELD_MARK("V8_TQ_TYPE(" #__VA_ARGS__ ")")
+#define V8_TQ_NAME(...) V8_TQ_FIELD_MARK("V8_TQ_NAME(" #__VA_ARGS__ ")")
+#define V8_TQ_EXTENT_NAME(...) \
+  V8_TQ_FIELD_MARK("V8_TQ_EXTENT_NAME(" #__VA_ARGS__ ")")
+
 #define DECL_PRIMITIVE_GETTER(name, type) inline type name() const;
 
 #define DECL_PRIMITIVE_SETTER(name, type) inline void set_##name(type value);
@@ -716,7 +814,7 @@
 #define DECL_CODE_POINTER_ACCESSORS(name) \
   DECL_TRUSTED_POINTER_ACCESSORS(name, Code)
 #define CODE_POINTER_ACCESSORS(holder, name, offset) \
-  TRUSTED_POINTER_ACCESSORS(holder, name, Code, offset, kCodeIndirectPointerTag)
+  TRUSTED_POINTER_ACCESSORS(holder, name, Code, offset, kCodeTrustedPointerTag)
 
 // Accessors for "protected" pointers, i.e. references from one trusted object
 // to another trusted object. For these pointers it can be assumed that neither
@@ -767,6 +865,14 @@
   }                                                                         \
   void holder::clear_##name(ReleaseStoreTag tag) {                          \
     return ClearProtectedPointerField(offset, tag);                         \
+  }
+
+// Defines accessors for one bit field of a BitFieldGroup.
+#define BIT_FIELD_GROUP_ACCESSORS(name, Bit)                                  \
+  constexpr typename Bit::FieldType name() const { return get<Bit>(); }       \
+  V8_NODISCARD constexpr GroupType with_##name(typename Bit::FieldType value) \
+      const {                                                                 \
+    return with<Bit>(value);                                                  \
   }
 
 #define BIT_FIELD_ACCESSORS2(holder, get_field, set_field, name, BitField) \
@@ -838,26 +944,26 @@
 #endif
 
 #ifdef V8_DISABLE_WRITE_BARRIERS
-#define EXTERNAL_POINTER_WRITE_BARRIER(object, offset, tag)
+#define EXTERNAL_POINTER_WRITE_BARRIER(object, offset, tag, handle)
 #else
-#define EXTERNAL_POINTER_WRITE_BARRIER(object, offset, tag)           \
-  do {                                                                \
-    DCHECK(TrustedHeapLayout::IsOwnedByAnyHeap(object));              \
-    WriteBarrier::ForExternalPointer(                                 \
-        object, Tagged(object)->RawExternalPointerField(offset, tag), \
-        UPDATE_WRITE_BARRIER);                                        \
+#define EXTERNAL_POINTER_WRITE_BARRIER(object, offset, tag, handle)           \
+  do {                                                                        \
+    DCHECK(TrustedHeapLayout::IsOwnedByAnyHeap(object));                      \
+    WriteBarrier::ForExternalPointer(                                         \
+        object, Tagged(object)->RawExternalPointerField(offset, tag), handle, \
+        UPDATE_WRITE_BARRIER);                                                \
   } while (false)
 #endif
 
 #ifdef V8_DISABLE_WRITE_BARRIERS
-#define INDIRECT_POINTER_WRITE_BARRIER(object, offset, tag, value)
+#define TRUSTED_POINTER_WRITE_BARRIER(object, offset, tag, value)
 #else
-#define INDIRECT_POINTER_WRITE_BARRIER(object, offset, tag, value)           \
-  do {                                                                       \
-    DCHECK(TrustedHeapLayout::IsOwnedByAnyHeap(object));                     \
-    WriteBarrier::ForIndirectPointer(                                        \
-        object, Tagged(object)->RawIndirectPointerField(offset, tag), value, \
-        UPDATE_WRITE_BARRIER);                                               \
+#define TRUSTED_POINTER_WRITE_BARRIER(object, offset, tag, value)           \
+  do {                                                                      \
+    DCHECK(TrustedHeapLayout::IsOwnedByAnyHeap(object));                    \
+    WriteBarrier::ForTrustedPointer(                                        \
+        object, Tagged(object)->RawTrustedPointerField(offset, tag), value, \
+        UPDATE_WRITE_BARRIER);                                              \
   } while (false)
 #endif
 
@@ -888,33 +994,31 @@
 #endif
 
 #ifdef V8_DISABLE_WRITE_BARRIERS
-#define CONDITIONAL_EXTERNAL_POINTER_WRITE_BARRIER(object, offset, tag, mode)
+#define CONDITIONAL_EXTERNAL_POINTER_WRITE_BARRIER(object, offset, tag, \
+                                                   handle, mode)
 #else
-#define CONDITIONAL_EXTERNAL_POINTER_WRITE_BARRIER(object, offset, tag, mode) \
+#define CONDITIONAL_EXTERNAL_POINTER_WRITE_BARRIER(object, offset, tag,       \
+                                                   handle, mode)              \
   do {                                                                        \
     DCHECK(TrustedHeapLayout::IsOwnedByAnyHeap(object));                      \
     WriteBarrier::ForExternalPointer(                                         \
-        object, Tagged(object)->RawExternalPointerField(offset, tag), mode);  \
-  } while (false)
-#endif
-#ifdef V8_DISABLE_WRITE_BARRIERS
-#define CONDITIONAL_INDIRECT_POINTER_WRITE_BARRIER(object, offset, tag, value, \
-                                                   mode)
-#else
-#define CONDITIONAL_INDIRECT_POINTER_WRITE_BARRIER(object, offset, tag, value, \
-                                                   mode)                       \
-  do {                                                                         \
-    DCHECK(TrustedHeapLayout::IsOwnedByAnyHeap(object));                       \
-    WriteBarrier::ForIndirectPointer(                                          \
-        object, Tagged(object)->RawIndirectPointerField(offset, tag), value,   \
-        mode);                                                                 \
+        object, Tagged(object)->RawExternalPointerField(offset, tag), handle, \
+        mode);                                                                \
   } while (false)
 #endif
 
-#ifdef V8_ENABLE_SANDBOX
+#ifdef V8_DISABLE_WRITE_BARRIERS
+#define CONDITIONAL_TRUSTED_POINTER_WRITE_BARRIER(object, offset, tag, value, \
+                                                  mode)
+#elif defined(V8_ENABLE_SANDBOX)
 #define CONDITIONAL_TRUSTED_POINTER_WRITE_BARRIER(object, offset, tag, value, \
                                                   mode)                       \
-  CONDITIONAL_INDIRECT_POINTER_WRITE_BARRIER(object, offset, tag, value, mode)
+  do {                                                                        \
+    DCHECK(TrustedHeapLayout::IsOwnedByAnyHeap(object));                      \
+    WriteBarrier::ForTrustedPointer(                                          \
+        object, Tagged(object)->RawTrustedPointerField(offset, tag), value,   \
+        mode);                                                                \
+  } while (false)
 #else
 #define CONDITIONAL_TRUSTED_POINTER_WRITE_BARRIER(object, offset, tag, value, \
                                                   mode)                       \
@@ -922,7 +1026,7 @@
 #endif  // V8_ENABLE_SANDBOX
 #define CONDITIONAL_CODE_POINTER_WRITE_BARRIER(object, offset, value, mode) \
   CONDITIONAL_TRUSTED_POINTER_WRITE_BARRIER(                                \
-      object, offset, kCodeIndirectPointerTag, value, mode)
+      object, offset, kCodeTrustedPointerTag, value, mode)
 
 #define CONDITIONAL_PROTECTED_POINTER_WRITE_BARRIER(object, offset, value, \
                                                     mode)                  \

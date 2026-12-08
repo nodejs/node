@@ -35,6 +35,7 @@ void ExplicitManagementImpl::FreeUnreferencedObject(HeapHandle& heap_handle,
   }
 
   auto& header = HeapObjectHeader::FromObject(object);
+  HeapBase::From(heap_handle).RemoveSampledObject(&header);
   header.Finalize();
 
   // `object` is guaranteed to be of type GarbageCollected, so getting the
@@ -92,6 +93,7 @@ bool Grow(HeapObjectHeader& header, BasePage& base_page, size_t new_size,
           size_t size_delta) {
   DCHECK_GE(new_size, header.AllocatedSize() + kAllocationGranularity);
   DCHECK_GE(size_delta, kAllocationGranularity);
+  DCHECK_LT(new_size, kLargeObjectSizeThreshold);
   DCHECK(!base_page.is_large());
 
   auto& normal_space = *static_cast<NormalPageSpace*>(&base_page.space());
@@ -120,6 +122,7 @@ bool Shrink(HeapObjectHeader& header, BasePage& base_page, size_t new_size,
             size_t size_delta) {
   DCHECK_GE(header.AllocatedSize(), new_size + kAllocationGranularity);
   DCHECK_GE(size_delta, kAllocationGranularity);
+  DCHECK_GE(new_size, sizeof(HeapObjectHeader));
   DCHECK(!base_page.is_large());
 
   auto& normal_space = *static_cast<NormalPageSpace*>(&base_page.space());
@@ -176,9 +179,24 @@ bool ExplicitManagementImpl::Resize(void* object, size_t new_object_size) {
 
   const size_t new_size = RoundUp<kAllocationGranularity>(
       sizeof(HeapObjectHeader) + new_object_size);
+  // Size should not overflow.
+  static_assert(sizeof(HeapObjectHeader) >= kAllocationGranularity);
+  // On 64-bit systems, new_object_size can be at most 33 bits, so we know that
+  // adding sizeof(HeapObjectHeader) to it can't overflow. On 32-bit systems, we
+  // need to check it.
+#if !defined(V8_HOST_ARCH_64_BIT)
+  if (new_size < new_object_size) {
+    return false;
+  }
+#endif
+
+  DCHECK_GT(new_size, sizeof(HeapObjectHeader));
+  if (new_size >= kLargeObjectSizeThreshold) {
+    return false;
+  }
+
   auto& header = HeapObjectHeader::FromObject(object);
   const size_t old_size = header.AllocatedSize();
-
   if (new_size > old_size) {
     return Grow(header, *base_page, new_size, new_size - old_size);
   } else if (old_size > new_size) {

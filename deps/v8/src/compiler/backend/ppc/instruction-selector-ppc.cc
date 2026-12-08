@@ -247,10 +247,7 @@ ArchOpcode SelectLoadOpcode(MemoryRepresentation loaded_rep,
       *mode = kNoImmediate;
       return kPPC_LoadSimd128;
     case MemoryRepresentation::TrustedPointer():
-      // Only LoadTrustedPointer uses this representation.
-      UNREACHABLE();
     case MemoryRepresentation::ProtectedPointer():
-    case MemoryRepresentation::IndirectPointer():
     case MemoryRepresentation::SandboxedPointer():
     case MemoryRepresentation::Simd256():
       UNREACHABLE();
@@ -305,7 +302,7 @@ ArchOpcode SelectLoadOpcode(LoadRepresentation load_rep, ImmediateMode* mode) {
       case MachineRepresentation::kFloat16:
         UNIMPLEMENTED();
       case MachineRepresentation::kProtectedPointer:  // Fall through.
-      case MachineRepresentation::kIndirectPointer:   // Fall through.
+      case MachineRepresentation::kTrustedPointer:    // Fall through.
       case MachineRepresentation::kSandboxedPointer:  // Fall through.
       case MachineRepresentation::kSimd256:  // Fall through.
       case MachineRepresentation::kMapWord:  // Fall through.
@@ -492,9 +489,6 @@ void VisitStoreCommon(InstructionSelector* selector, OpIndex node,
         mode = kNoImmediate;
         break;
       case MemoryRepresentation::TrustedPointer():
-        // Only LoadTrustedPointer uses this representation.
-        UNREACHABLE();
-      case MemoryRepresentation::IndirectPointer():
       case MemoryRepresentation::SandboxedPointer():
       case MemoryRepresentation::Simd256():
         UNREACHABLE();
@@ -1193,6 +1187,10 @@ void InstructionSelector::VisitWord64MulWide(OpIndex node, bool is_signed) {
 void InstructionSelector::VisitUint64Add128(OpIndex node) { UNIMPLEMENTED(); }
 
 void InstructionSelector::VisitUint64Sub128(OpIndex node) { UNIMPLEMENTED(); }
+
+void InstructionSelector::VisitUint64Add3WithCarry(OpIndex node) {
+  UNREACHABLE();
+}
 
 void InstructionSelector::VisitUint32MulHigh(OpIndex node) {
   PPCOperandGenerator g(this);
@@ -2724,7 +2722,7 @@ void InstructionSelector::VisitS128Const(OpIndex node) {
   uint32_t val[kSimd128Size / sizeof(uint32_t)];
   const Simd128ConstantOp& constant =
       this->Get(node).template Cast<Simd128ConstantOp>();
-  memcpy(val, constant.value, kSimd128Size);
+  memcpy(val, constant.value.data(), kSimd128Size);
   // If all bytes are zeros, avoid emitting code for generic constants.
   bool all_zeros = !(val[0] || val[1] || val[2] || val[3]);
   bool all_ones = val[0] == UINT32_MAX && val[1] == UINT32_MAX &&
@@ -2925,6 +2923,11 @@ MachineOperatorBuilder::AlignmentRequirements
 InstructionSelector::AlignmentRequirements() {
   return MachineOperatorBuilder::AlignmentRequirements::
       FullUnalignedAccessSupport();
+}
+
+void InstructionSelector::EmitDecompressTaggedParam(
+    OpIndex node, InstructionOperand temp_op) {
+  UNREACHABLE();
 }
 
 }  // namespace compiler

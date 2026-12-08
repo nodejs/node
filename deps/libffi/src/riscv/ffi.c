@@ -84,6 +84,8 @@ typedef struct {
     char as_elements, type1, offset2, type2;
 } float_struct_info;
 
+#define IS_AGGREGATE(type) ((type) == FFI_TYPE_STRUCT || (type) == FFI_TYPE_COMPLEX)
+
 #if ABI_FLEN >= 64
 #define IS_FLOAT(type) ((type) >= FFI_TYPE_FLOAT && (type) <= FFI_TYPE_DOUBLE)
 #else
@@ -93,7 +95,12 @@ typedef struct {
 static ffi_type **flatten_struct(ffi_type *in, ffi_type **out, ffi_type **out_end) {
     int i;
     if (out == out_end) return out;
-    if (in->type != FFI_TYPE_STRUCT) {
+    if (in->type == FFI_TYPE_COMPLEX) {
+        /* the psABI passes a complex number like a struct of two reals */
+        *(out++) = in->elements[0];
+        if (out == out_end) return out;
+        *(out++) = in->elements[0];
+    } else if (in->type != FFI_TYPE_STRUCT) {
         *(out++) = in;
     } else {
         for (i = 0; in->elements[i]; i++)
@@ -102,9 +109,9 @@ static ffi_type **flatten_struct(ffi_type *in, ffi_type **out, ffi_type **out_en
     return out;
 }
 
-/* Structs with at most two fields after flattening, one of which is of
-   floating point type, are passed in multiple registers if sufficient
-   registers are available. */
+/* Structs and complex numbers with at most two fields after flattening,
+   one of which is of floating point type, are passed in multiple registers
+   if sufficient registers are available. */
 static float_struct_info struct_passed_as_elements(call_builder *cb, ffi_type *top) {
     float_struct_info ret = {0, 0, 0, 0};
     ffi_type *fields[3];
@@ -112,7 +119,7 @@ static float_struct_info struct_passed_as_elements(call_builder *cb, ffi_type *t
     int num_fields = flatten_struct(top, fields, fields + 3) - fields;
 
     if (num_fields == 1) {
-        if (IS_FLOAT(fields[0]->type)) {
+        if (IS_FLOAT(fields[0]->type) && cb->used_float < NARGREG) {
             ret.as_elements = 1;
             ret.type1 = fields[0]->type;
         }
@@ -124,6 +131,11 @@ static float_struct_info struct_passed_as_elements(call_builder *cb, ffi_type *t
         if (cb->used_float + num_floats > NARGREG || cb->used_integer + (2 - num_floats) > NARGREG)
             return ret;
         if (!IS_FLOAT(fields[0]->type) && !IS_FLOAT(fields[1]->type))
+            return ret;
+        /* The second field must lie within the aggregate.  It does not when
+           the caller supplied the size to emulate a union whose members
+           overlap; the psABI passes unions in integer registers. */
+        if (FFI_ALIGN(fields[0]->size, fields[1]->alignment) + fields[1]->size > top->size)
             return ret;
 
         ret.type1 = fields[0]->type;
@@ -247,7 +259,7 @@ static void marshal(call_builder *cb, ffi_type *type, int var, void *data) {
     size_t realign[2];
 
 #if ABI_FLEN
-    if (!var && type->type == FFI_TYPE_STRUCT) {
+    if (!var && IS_AGGREGATE(type->type)) {
         float_struct_info fsi = struct_passed_as_elements(cb, type);
         if (fsi.as_elements) {
             marshal_atom(cb, fsi.type1, data);
@@ -295,7 +307,7 @@ static void *unmarshal(call_builder *cb, ffi_type *type, int var, void *data) {
     void *pointer;
 
 #if ABI_FLEN
-    if (!var && type->type == FFI_TYPE_STRUCT) {
+    if (!var && IS_AGGREGATE(type->type)) {
         float_struct_info fsi = struct_passed_as_elements(cb, type);
         if (fsi.as_elements) {
             unmarshal_atom(cb, fsi.type1, data);
@@ -340,7 +352,7 @@ static void *unmarshal(call_builder *cb, ffi_type *type, int var, void *data) {
 
 static int passed_by_ref(call_builder *cb, ffi_type *type, int var) {
 #if ABI_FLEN
-    if (!var && type->type == FFI_TYPE_STRUCT) {
+    if (!var && IS_AGGREGATE(type->type)) {
         float_struct_info fsi = struct_passed_as_elements(cb, type);
         if (fsi.as_elements) return 0;
     }
@@ -377,7 +389,14 @@ ffi_call_int (ffi_cif *cif, void (*fn) (void), void *rvalue, void **avalue,
     /* Allocate space for copies of big structures.  */
     size_t struct_bytes = FFI_ALIGN (cif->bytes, STKALIGN);
     size_t rval_bytes = 0;
-    if (rvalue == NULL && cif->rtype->size > 2*__SIZEOF_POINTER__)
+    call_builder cb;
+    cb.used_float = cb.used_integer = 0;
+    int return_by_ref = passed_by_ref(&cb, cif->rtype, 0);
+    /* A discarded return value only needs scratch space if the callee
+       writes it through a hidden pointer.  One returned in registers,
+       which may be larger than 2*XLEN when it is passed as elements,
+       is simply not unmarshalled.  */
+    if (rvalue == NULL && return_by_ref)
         rval_bytes = FFI_ALIGN(cif->rtype->size, STKALIGN);
     size_t alloc_size = arg_bytes + rval_bytes + struct_bytes + sizeof(call_context);
 
@@ -397,13 +416,17 @@ ffi_call_int (ffi_cif *cif, void (*fn) (void), void *rvalue, void **avalue,
     if (rval_bytes)
         rvalue = (void*)(alloc_base + arg_bytes);
 
-    call_builder cb;
-    cb.used_float = cb.used_integer = 0;
     cb.aregs = (call_context*)(alloc_base + arg_bytes + rval_bytes + struct_bytes);
     cb.used_stack = (void*)alloc_base;
     cb.struct_stack = (void *) (alloc_base + arg_bytes + rval_bytes);
 
-    int return_by_ref = passed_by_ref(&cb, cif->rtype, 0);
+    /* ffi_call_asm loads every argument register from this image, and
+       a0, a1, fa0 and fa1 are also the return registers.  Clear it, so
+       that registers which carry no argument do not pass stale stack
+       contents to the callee or back into a struct result the callee
+       only partly writes.  */
+    memset(cb.aregs, 0, sizeof(call_context));
+
     if (return_by_ref)
         marshal(&cb, &ffi_type_pointer, 0, &rvalue);
 
@@ -414,7 +437,7 @@ ffi_call_int (ffi_cif *cif, void (*fn) (void), void *rvalue, void **avalue,
     ffi_call_asm ((void *) alloc_base, cb.aregs, fn, closure);
 
     cb.used_float = cb.used_integer = 0;
-    if (!return_by_ref && rvalue)
+    if (!return_by_ref && rvalue && cif->rtype->type != FFI_TYPE_VOID)
       {
 	if (IS_INT(cif->rtype->type)
 	    && cif->rtype->size < sizeof (ffi_arg))

@@ -27,7 +27,7 @@ const serverEndpoint = await listen(mustCall((serverSession) => {
   assert.ok(sessionStatsInspect.includes('QuicSessionStats'));
 
   serverSession.onstream = mustCall(async (stream) => {
-    for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+    for await (const _ of stream) { /* drain */ }
     stream.writer.endSync();
     await stream.closed;
     serverSession.close();
@@ -54,10 +54,10 @@ assert.strictEqual(typeof clientStatsJson.createdAt, 'string');
 const clientStatsInspect = inspect(clientSession.stats);
 assert.ok(clientStatsInspect.includes('QuicSessionStats'));
 
-const stream = await clientSession.createBidirectionalStream({
+const stream = clientSession.createBidirectionalStream({
   body: new TextEncoder().encode('test'),
 });
-for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+for await (const _ of stream) { /* drain */ }
 
 await Promise.all([stream.closed, serverDone.promise]);
 

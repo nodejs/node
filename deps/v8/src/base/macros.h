@@ -627,16 +627,6 @@ static_assert(V8_ENABLE_SIMD128);
 #define IF_NO_V8_WASM_RANDOM_FUZZERS(V, ...) EXPAND(V(__VA_ARGS__))
 #endif  // V8_WASM_RANDOM_FUZZERS
 
-#ifdef V8_FUNCTION_ARGUMENTS_CALLER_ARE_OWN_PROPS
-#define IF_FUNCTION_ARGUMENTS_CALLER_ARE_OWN_PROPS(V, ...) \
-  EXPAND(V(__VA_ARGS__))
-#define IF_FUNCTION_ARGUMENTS_CALLER_ARE_ON_PROTOTYPE(V, ...)
-#else
-#define IF_FUNCTION_ARGUMENTS_CALLER_ARE_OWN_PROPS(V, ...)
-#define IF_FUNCTION_ARGUMENTS_CALLER_ARE_ON_PROTOTYPE(V, ...) \
-  EXPAND(V(__VA_ARGS__))
-#endif  // V8_FUNCTION_ARGUMENTS_CALLER_ARE_OWN_PROPS
-
 #ifdef GOOGLE3
 // Disable FRIEND_TEST macro in Google3.
 #define FRIEND_TEST(test_case_name, test_name)
@@ -668,8 +658,7 @@ static_assert(V8_ENABLE_SIMD128);
 #endif  // defined(__clang__)
 
 // Disable/enable -Wlifetime-safety warnings in code.
-#if defined(__clang__)
-#if defined(__has_warning) && __has_warning("-Wlifetime-safety")
+#if V8_HAS_WARNING("-Wlifetime-safety")
 #define START_IGNORE_LIFETIME_SAFETY_WARNINGS() \
   _Pragma("clang diagnostic push")              \
       _Pragma("clang diagnostic ignored \"-Wlifetime-safety\"")
@@ -677,15 +666,10 @@ static_assert(V8_ENABLE_SIMD128);
 #else
 #define START_IGNORE_LIFETIME_SAFETY_WARNINGS()
 #define END_IGNORE_LIFETIME_SAFETY_WARNINGS()
-#endif  // __has_warning("-Wlifetime-safety")
-#else
-#define START_IGNORE_LIFETIME_SAFETY_WARNINGS()
-#define END_IGNORE_LIFETIME_SAFETY_WARNINGS()
-#endif  // defined(__clang__)
+#endif  // V8_HAS_WARNING("-Wlifetime-safety")
 
 // Disable/enable -Wreturn-stack-address warnings in code.
-#if defined(__clang__)
-#if defined(__has_warning) && __has_warning("-Wreturn-stack-address")
+#if V8_HAS_WARNING("-Wreturn-stack-address")
 #define START_IGNORE_RETURN_STACK_ADDRESS_WARNINGS() \
   _Pragma("clang diagnostic push")                   \
       _Pragma("clang diagnostic ignored \"-Wreturn-stack-address\"")
@@ -694,10 +678,6 @@ static_assert(V8_ENABLE_SIMD128);
 #else
 #define START_IGNORE_RETURN_STACK_ADDRESS_WARNINGS()
 #define END_IGNORE_RETURN_STACK_ADDRESS_WARNINGS()
-#endif  // __has_warning("-Wreturn-stack-address")
-#else
-#define START_IGNORE_RETURN_STACK_ADDRESS_WARNINGS()
-#define END_IGNORE_RETURN_STACK_ADDRESS_WARNINGS()
-#endif  // defined(__clang__)
+#endif  // V8_HAS_WARNING("-Wreturn-stack-address")
 
 #endif  // V8_BASE_MACROS_H_

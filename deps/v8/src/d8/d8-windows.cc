@@ -14,6 +14,7 @@
 #include "src/api/api.h"
 #include "src/base/platform/platform-win32.h"
 #include "src/base/platform/platform.h"
+#include "src/base/unique-array.h"
 #include "src/d8/d8.h"
 
 namespace v8 {
@@ -43,9 +44,10 @@ void Shell::PreProcessUnicodeFilenameArg(char* argv[], int i) {
 
 void Shell::AddOSMethods(Isolate* isolate, Local<ObjectTemplate> os_templ) {}
 
-base::OwnedVector<char> Shell::ReadCharsFromTcpPort(const char* name) {
+std::optional<base::UniqueArray<char>> Shell::ReadCharsFromTcpPort(
+    const char* name) {
   // TODO(leszeks): No reason this shouldn't exist on windows.
-  return {};
+  return std::nullopt;
 }
 
 void Shell::FileExists(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -55,12 +57,8 @@ void Shell::FileExists(const v8::FunctionCallbackInfo<v8::Value>& info) {
     ThrowError(isolate, "exists() takes one argument");
     return;
   }
-  String::Utf8Value file_name(isolate, info[0]);
-  if (*file_name == nullptr) {
-    ThrowError(isolate,
-               "d8.file.exists(): String conversion of argument failed.");
-    return;
-  }
+  SafeUtf8Value file_name(isolate, info[0]);
+  if (!file_name) return;
 
   std::wstring wide_name = v8::base::OS::ConvertUtf8StringToUtf16(*file_name);
   DWORD attr = GetFileAttributesW(wide_name.c_str());

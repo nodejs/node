@@ -42,11 +42,14 @@ class Null;
 // JSReceiver includes types on which properties can be defined, i.e.,
 // JSObject and JSProxy.
 V8_OBJECT class JSReceiver : public HeapObject {
+  V8_IT_ABSTRACT;
+  V8_IT_ORDER(LAST);
+
  public:
   using Properties =
       UnionOf<SwissNameDictionary, FixedArrayBase, PropertyArray>;
-  using PropertiesOrHash = UnionOf<SwissNameDictionary, FixedArrayBase,
-                                   PropertyArray, Smi, GlobalDictionary>;
+  using PropertiesOrHash =
+      UnionOf<SwissNameDictionary, FixedArrayBase, PropertyArray, Smi>;
 
   // Returns true if there is no slow (ie, dictionary) backing store.
   DECL_GETTER(HasFastProperties, bool)
@@ -299,6 +302,8 @@ V8_OBJECT class JSReceiver : public HeapObject {
   GetCreationContext() const;
   V8_EXPORT_PRIVATE inline MaybeDirectHandle<NativeContext> GetCreationContext(
       Isolate* isolate) const;
+  V8_EXPORT_PRIVATE static Tagged<NativeContext> GetCreationContext_Slow(
+      Tagged<Map> map);
 
   V8_WARN_UNUSED_RESULT static inline Maybe<PropertyAttributes>
   GetPropertyAttributes(Isolate* isolate, DirectHandle<JSReceiver> object,
@@ -326,12 +331,19 @@ V8_OBJECT class JSReceiver : public HeapObject {
       DirectHandle<Object> value, bool from_javascript,
       ShouldThrow should_throw);
 
-  inline static Handle<Object> GetDataProperty(Isolate* isolate,
-                                               DirectHandle<JSReceiver> object,
-                                               DirectHandle<Name> name);
+  inline static Handle<Object> GetDataProperty(
+      Isolate* isolate, DirectHandle<JSReceiver> object,
+      DirectHandle<Name> name,
+      AllowAllocation allow_allocation = AllowAllocation{true});
   V8_EXPORT_PRIVATE static Handle<Object> GetDataProperty(
       LookupIterator* it,
       AllowAllocation allow_allocation = AllowAllocation{true});
+
+  // Like GetDataProperty, but returns an empty handle (without throwing) if
+  // the lookup doesn't end at a data property, or if completing it would
+  // require calling an interceptor, a proxy trap or any getter other than a
+  // side-effect free AccessorInfo getter.
+  static MaybeHandle<Object> TryGetDataProperty(LookupIterator* it);
 
   // Retrieves a permanent object identity hash code. The undefined value might
   // be returned in case no hash was created yet.
@@ -377,6 +389,9 @@ V8_OBJECT class JSReceiver : public HeapObject {
 // Note that the map of JSObject changes during execution to enable inline
 // caching.
 V8_OBJECT class JSObject : public JSReceiver {
+  V8_IT_FIXED_VALUE(0x421);
+  V8_IT_ORDER(LAST);
+
  public:
   static const int kEndOfStrongFieldsOffset;
   static const int kHeaderSize;
@@ -1052,11 +1067,21 @@ static_assert(JSObject::kHeaderSize + JSObject::kMaxEmbedderFields *
                                           kEmbedderDataSlotSizeInTaggedSlots <=
               JSObject::kMaxInstanceSize);
 
+// JSObject alias added only because of IsJSObjectExact() predicate, which
+// checks for the exact instance type JS_OBJECT_TYPE instead of a range check:
+// [FIRST_JS_OBJECT_TYPE, LAST_JS_OBJECT_TYPE].
+V8_OBJECT
+class JSObjectExact final : public JSObject {
+  V8_IT_NO_AUTO_CHECKER;
+} V8_OBJECT_END;
+
 // An abstract superclass for JSObjects that may contain EmbedderDataSlots.
 // Carries no fields itself; the in-instance tail ([embedder fields] followed
 // by [in-object properties]) is managed by the Map + BodyDescriptor and never
 // shows up as a C++ member.
 V8_OBJECT class JSObjectWithEmbedderSlots : public JSObject {
+  V8_IT_OWN_TYPE;
+
  public:
   DECL_PRINTER(JSObjectWithEmbedderSlots)
   DECL_VERIFIER(JSObjectWithEmbedderSlots)
@@ -1074,6 +1099,8 @@ static_assert(JSObjectWithEmbedderSlots::kHeaderSize == JSObject::kHeaderSize);
 // [embedder fields] + [in-object properties] tail is managed by the Map +
 // BodyDescriptor.
 V8_OBJECT class JSAPIObjectWithEmbedderSlots : public JSObject {
+  V8_IT_ABSTRACT;
+
  public:
   class BodyDescriptor;
 
@@ -1091,6 +1118,9 @@ inline constexpr int JSAPIObjectWithEmbedderSlots::kHeaderSize =
 // functionality but allows function classes to be identified in the type
 // system.
 V8_OBJECT class JSCustomElementsObject : public JSObject {
+  V8_IT_ABSTRACT;
+  V8_IT_ORDER(FIRST);
+
  public:
   static const int kHeaderSize;
 } V8_OBJECT_END;
@@ -1107,6 +1137,9 @@ static_assert(JSCustomElementsObject::kHeaderSize == JSObject::kHeaderSize);
 // can access both sibling hierarchies at the same offset (see the
 // static_assert in cpp-heap-object-wrapper.h).
 V8_OBJECT class JSSpecialObject : public JSCustomElementsObject {
+  V8_IT_ABSTRACT;
+  V8_IT_ORDER(FIRST);
+
  public:
   static const int kHeaderSize;
 
@@ -1150,6 +1183,8 @@ V8_OBJECT class JSExternalObject : public JSObject {
 // "enumerable" and "configurable" properties, as assigned by the
 // FromPropertyDescriptor function for regular accessor properties.
 class JSAccessorPropertyDescriptor : public JSObject {
+  V8_IT_REUSE_PARENT;
+
  public:
   // Layout description.
 #define JS_ACCESSOR_PROPERTY_DESCRIPTOR_FIELDS(V) \
@@ -1173,6 +1208,8 @@ class JSAccessorPropertyDescriptor : public JSObject {
 // "enumerable" and "configurable" properties, as assigned by the
 // FromPropertyDescriptor function for regular data properties.
 class JSDataPropertyDescriptor : public JSObject {
+  V8_IT_REUSE_PARENT;
+
  public:
   // Layout description.
 #define JS_DATA_PROPERTY_DESCRIPTOR_FIELDS(V) \
@@ -1195,6 +1232,8 @@ class JSDataPropertyDescriptor : public JSObject {
 // This initial map adds in-object properties for "done" and "value",
 // as specified by ES6 section 25.1.1.3 The IteratorResult Interface.
 class JSIteratorResult : public JSObject {
+  V8_IT_REUSE_PARENT;
+
  public:
   DECL_ACCESSORS(value, Tagged<Object>)
 
@@ -1231,6 +1270,14 @@ V8_OBJECT class JSGlobalProxy : public JSSpecialObject {
   inline bool IsDetached() const;
 
   static int SizeWithEmbedderFields(int embedder_field_count);
+
+  // Migrates |global_proxy| to a new contextless map configured with the given
+  // |prototype| and |constructor|.
+  static void MigrateToContextlessMap(
+      Isolate* isolate, DirectHandle<JSGlobalProxy> global_proxy,
+      DirectHandle<JSPrototype> prototype,
+      DirectHandle<UnionOf<FunctionTemplateInfo, Null>> constructor,
+      const char* reason);
 
   // Dispatched behavior.
   DECL_PRINTER(JSGlobalProxy)
@@ -1391,6 +1438,7 @@ V8_OBJECT class JSDate : public JSObject {
     kMillisecondUTC,
     kDaysUTC,
     kTimeInDayUTC,
+    // In milliseconds, see JSDate::GetUTCField.
     kTimezoneOffset
   };
 
@@ -1407,14 +1455,14 @@ V8_OBJECT class JSDate : public JSObject {
 
  public:
   UnalignedDoubleMember value_;
-  TaggedMember<UnionOf<Smi, HeapNumber>> year_;
-  TaggedMember<UnionOf<Smi, HeapNumber>> month_;
-  TaggedMember<UnionOf<Smi, HeapNumber>> day_;
-  TaggedMember<UnionOf<Smi, HeapNumber>> weekday_;
-  TaggedMember<UnionOf<Smi, HeapNumber>> hour_;
-  TaggedMember<UnionOf<Smi, HeapNumber>> min_;
-  TaggedMember<UnionOf<Smi, HeapNumber>> sec_;
-  TaggedMember<UnionOf<Smi, HeapNumber>> cache_stamp_;
+  TaggedMember<UnionOf<Smi, NaN>> year_;
+  TaggedMember<UnionOf<Smi, NaN>> month_;
+  TaggedMember<UnionOf<Smi, NaN>> day_;
+  TaggedMember<UnionOf<Smi, NaN>> weekday_;
+  TaggedMember<UnionOf<Smi, NaN>> hour_;
+  TaggedMember<UnionOf<Smi, NaN>> min_;
+  TaggedMember<UnionOf<Smi, NaN>> sec_;
+  TaggedMember<UnionOf<Smi, NaN>> cache_stamp_;
 } V8_OBJECT_END;
 
 // Representation of message objects used for error reporting through
@@ -1466,8 +1514,8 @@ V8_OBJECT class JSMessageObject : public JSObject {
   inline void set_script(Tagged<Script> value,
                          WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
-  inline Tagged<UnionOf<StackTraceInfo, Hole>> stack_trace() const;
-  inline void set_stack_trace(Tagged<UnionOf<StackTraceInfo, Hole>> value,
+  inline Tagged<UnionOf<StackTraceInfo, TheHole>> stack_trace() const;
+  inline void set_stack_trace(Tagged<UnionOf<StackTraceInfo, TheHole>> value,
                               WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
   inline int error_level() const;
@@ -1512,7 +1560,7 @@ V8_OBJECT class JSMessageObject : public JSObject {
   TaggedMember<Smi> message_type_;
   TaggedMember<Object> argument_;
   TaggedMember<Script> script_;
-  TaggedMember<UnionOf<StackTraceInfo, Hole>> stack_trace_;
+  TaggedMember<UnionOf<StackTraceInfo, TheHole>> stack_trace_;
   TaggedMember<UnionOf<SharedFunctionInfo, Smi>> shared_info_;
   // Raw data fields below (treated as non-pointers by BodyDescriptor).
   TaggedMember<Smi> bytecode_offset_;
@@ -1574,6 +1622,13 @@ V8_OBJECT class JSStringIterator : public JSObject {
 // actual iterator with %Iterator.prototype%.
 V8_OBJECT class JSValidIteratorWrapper : public JSObject {
  public:
+  // Match iterator::IteratorRecord as one struct-typed field. Keep it nested
+  // because the CSA record already uses v8::internal::IteratorRecord.
+  struct IteratorRecord {
+    TaggedMember<JSReceiver> object_;
+    TaggedMember<JSAny> next_;
+  };
+
   // The [[Iterated]] slot, modelled as the two fields of an
   // iterator::IteratorRecord struct (object + next).
   inline Tagged<JSReceiver> underlying_object() const;
@@ -1588,14 +1643,15 @@ V8_OBJECT class JSValidIteratorWrapper : public JSObject {
   DECL_VERIFIER(JSValidIteratorWrapper)
 
  public:
-  TaggedMember<JSReceiver> underlying_object_;
-  TaggedMember<JSAny> underlying_next_;
+  IteratorRecord underlying_;
 } V8_OBJECT_END;
 
 // JSPromiseWithResolversResult is just a JSObject with a specific initial map.
 // This initial map adds in-object properties for "promise", "resolve", and
 // "reject", in that order.
 class JSPromiseWithResolversResult : public JSObject {
+  V8_IT_REUSE_PARENT;
+
  public:
   DECL_ACCESSORS(promise, Tagged<Object>)
 
@@ -1627,6 +1683,8 @@ class JSPromiseWithResolversResult : public JSObject {
 // JSUint8ArraySetFromResult is just a JSObject with a specific initial map.
 // This initial map adds in-object properties for "read" and "written",
 class JSUint8ArraySetFromResult : public JSObject {
+  V8_IT_REUSE_PARENT;
+
  public:
   DECL_ACCESSORS(read, Tagged<Object>)
 
@@ -1652,6 +1710,7 @@ class JSUint8ArraySetFromResult : public JSObject {
 };
 
 V8_OBJECT class JSInternalPrototypeBase : public JSObject {
+  V8_IT_ABSTRACT;
 } V8_OBJECT_END;
 V8_OBJECT class JSObjectPrototype : public JSInternalPrototypeBase {
 } V8_OBJECT_END;
@@ -1675,15 +1734,14 @@ V8_OBJECT class JSStringIteratorPrototype : public JSInternalPrototypeBase {
 } V8_OBJECT_END;
 
 V8_OBJECT class JSApiObject : public JSAPIObjectWithEmbedderSlots {
+  V8_IT_FIXED_VALUE(0x422);
 } V8_OBJECT_END;
-// TODO(jgruber): This only exists to widen the JSApiObject instance type into
-// the embedder-reservable range [kFirstJSApiObjectType, kLastJSApiObjectType],
-// by pinning the upper bound at kLastJSApiObjectType. Removing it requires a
-// way to reserve an arbitrary-width instance type range for a childless class
-// in the instance type generator.
 V8_OBJECT class JSLastDummyApiObject : public JSApiObject {
+  V8_IT_ORDER(LAST);
+  V8_IT_FIXED_VALUE(0x80a);
 } V8_OBJECT_END;
 V8_OBJECT class JSSpecialApiObject : public JSSpecialObject {
+  V8_IT_FIXED_VALUE(0x410);
 } V8_OBJECT_END;
 
 V8_OBJECT class JSContextExtensionObject : public JSObject {

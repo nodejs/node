@@ -162,7 +162,8 @@ class TestModuleBuilder {
 
   HeapType AddArray(ValueType type, bool mutability,
                     SharedFlag is_shared = SharedFlag{false}) {
-    ArrayType* array = mod.signature_storage.New<ArrayType>(type, mutability);
+    ArrayType* array =
+        mod.signature_storage.New<ArrayType>(type, mutability, is_shared);
     const bool is_final = true;
     mod.AddArrayTypeForTesting(array, kNoSuperType, is_final, is_shared);
     GetTypeCanonicalizer()->AddRecursiveSingletonGroup(module());
@@ -812,11 +813,33 @@ TEST_F(FunctionBodyDecoderTest, BlockBrBinop) {
 }
 
 TEST_F(FunctionBodyDecoderTest, VoidBlockTypeVariants) {
-  // Valid kVoidCode encoded in 2 bytes.
-  ExpectValidates(sigs.v_v(), {kExprBlock, kVoidCode | 0x80, 0x7F, kExprEnd});
+  // Single-byte kVoidCode is valid.
+  ExpectValidates(sigs.v_v(), {kExprBlock, kVoidCode, kExprEnd});
+  // Multi-byte s33 encodings of kVoidCode (-64) are invalid.
+  ExpectFailure(sigs.v_v(), {kExprBlock, kVoidCode | 0x80, 0x7F, kExprEnd},
+                kAppendEnd, "invalid block type -64");
+  ExpectFailure(sigs.v_v(),
+                {kExprBlock, kVoidCode | 0x80, 0xFF, 0x7F, kExprEnd},
+                kAppendEnd, "invalid block type -64");
+  ExpectFailure(
+      sigs.v_v(),
+      {kExprBlock, kVoidCode | 0x80, 0xFF, 0xFF, 0xFF, 0x7F, kExprEnd},
+      kAppendEnd, "invalid block type -64");
+  // Multi-byte s33 encodings of value type opcodes (e.g. kI32Code = -1) are
+  // invalid.
+  ExpectFailure(sigs.i_v(),
+                {kExprBlock, kI32Code | 0x80, 0x7F, WASM_ZERO, kExprEnd},
+                kAppendEnd, "invalid block type -1");
   // Invalid code, whose last 7 bits coincide with kVoidCode.
   ExpectFailure(sigs.v_v(), {kExprBlock, kVoidCode | 0x80, 0x45, kExprEnd},
                 kAppendEnd, "invalid block type");
+  // Concrete signature indices (non-negative s33) can use 1- to 5-byte LEB128.
+  ModuleTypeIndex sig_index = builder.AddSignature(sigs.v_v());
+  ASSERT_EQ(0u, sig_index.index);
+  ExpectValidates(sigs.v_v(), {kExprBlock, 0x00, kExprEnd});
+  ExpectValidates(sigs.v_v(), {kExprBlock, 0x80, 0x00, kExprEnd});
+  ExpectValidates(sigs.v_v(),
+                  {kExprBlock, 0x80, 0x80, 0x80, 0x80, 0x00, kExprEnd});
 }
 
 TEST_F(FunctionBodyDecoderTest, If_empty1) {
@@ -2879,6 +2902,12 @@ TEST_F(FunctionBodyDecoderTest, SelectWithType_fail) {
                 {WASM_SELECT_L(WASM_F64(0.0), WASM_F64(0.0), WASM_ZERO)});
   ExpectFailure(sigs.l_l(),
                 {WASM_SELECT_I(WASM_I64V_1(0), WASM_I64V_1(0), WASM_ZERO)});
+  // Select with type count > 255 whose low byte is 1 (e.g. 257 = 0x81, 0x02).
+  ExpectFailure(sigs.i_i(),
+                {WASM_LOCAL_GET(0), WASM_LOCAL_GET(0), WASM_ZERO,
+                 kExprSelectWithType, U32V_2(257), kI32Code},
+                kAppendEnd,
+                "Invalid number of types. Select accepts exactly one type");
 }
 
 TEST_F(FunctionBodyDecoderTest, Throw) {
@@ -3900,6 +3929,35 @@ TEST_F(FunctionBodyDecoderTest, RefNull) {
   // It fails for undeclared types.
   ExpectFailure(sigs.v_v(), {WASM_REF_NULL(42), kExprDrop}, kAppendEnd,
                 "Type index 42 is out of bounds");
+}
+
+TEST_F(FunctionBodyDecoderTest, ExactHeapTypeEncoding) {
+  WASM_FEATURE_SCOPE(custom_descriptors);
+  WASM_FEATURE_SCOPE(shared);
+  HeapType struct_heap_type = builder.AddStruct({F(kWasmI32, true)});
+  uint8_t struct_index = struct_heap_type.ref_index().index;
+  const ValueType exact_type = ValueType::RefNull(struct_heap_type.AsExact());
+  const FunctionSig sig(1, 0, &exact_type);
+
+  // 1-byte kExactCode followed by 1-byte or multi-byte u32v type index.
+  ExpectValidates(&sig, {kExprRefNull, kExactCode, struct_index});
+  ExpectValidates(&sig, {kExprRefNull, kExactCode, U32V_2(struct_index)});
+
+  // Multi-byte encodings of kExactCode (0x62 = -30) are invalid.
+  ExpectFailure(
+      sigs.v_v(),
+      {kExprRefNull, kExactCode | 0x80, 0x7f, struct_index, kExprDrop},
+      kAppendEnd, "Unknown heap type -30");
+  ExpectFailure(sigs.v_v(),
+                {kExprRefNull, kExactCode | 0x80, 0xff, 0xff, 0xff, 0x7f,
+                 struct_index, kExprDrop},
+                kAppendEnd, "Unknown heap type -30");
+
+  // 'shared' prefix before 'exact' is invalid.
+  ExpectFailure(
+      sigs.v_v(),
+      {kExprRefNull, kSharedFlagCode, kExactCode, struct_index, kExprDrop},
+      kAppendEnd, "invalid heap type 'shared exact'");
 }
 
 TEST_F(FunctionBodyDecoderTest, RefIsNull) {
@@ -5432,6 +5490,9 @@ TEST_F(WasmOpcodeLengthTest, Atomics) {
 
   // kExprAtomicNotify: prefix + opcode + align + offset.
   ExpectLength(4, kAtomicPrefix, kExprAtomicNotify & 0xFF, 0x02, 0x00);
+
+  // kExprPublish: prefix + opcode.
+  ExpectLength(2, kAtomicPrefix, static_cast<uint8_t>(kExprPublish));
 }
 
 class TypeReaderTest : public TestWithZone {
@@ -5452,32 +5513,53 @@ class TypeReaderTest : public TestWithZone {
 TEST_F(TypeReaderTest, HeapTypeDecodingTest) {
   HeapType heap_func = kWasmFuncRef;
   HeapType heap_bottom = kWasmBottom;
+  HeapType heap_index_0 =
+      HeapType::Index(ModuleTypeIndex{0}, SharedFlag{false},
+                      RefTypeKind::kOther, Exactness::kAnySubtype);
 
-  // 1- to 5-byte representation of kFuncRefCode.
+  // Abstract heap types must be encoded as a single byte; multi-byte s33
+  // encodings of kFuncRefCode are invalid.
   {
     const uint8_t data[] = {kFuncRefCode};
     HeapType result = DecodeHeapType(data, data + sizeof(data));
-    EXPECT_TRUE(result == heap_func);
+    EXPECT_EQ(result, heap_func);
   }
   {
     const uint8_t data[] = {kFuncRefCode | 0x80, 0x7F};
     HeapType result = DecodeHeapType(data, data + sizeof(data));
-    EXPECT_EQ(result, heap_func);
+    EXPECT_EQ(result, heap_bottom);
   }
   {
     const uint8_t data[] = {kFuncRefCode | 0x80, 0xFF, 0x7F};
     HeapType result = DecodeHeapType(data, data + sizeof(data));
-    EXPECT_EQ(result, heap_func);
+    EXPECT_EQ(result, heap_bottom);
   }
   {
     const uint8_t data[] = {kFuncRefCode | 0x80, 0xFF, 0xFF, 0x7F};
     HeapType result = DecodeHeapType(data, data + sizeof(data));
-    EXPECT_EQ(result, heap_func);
+    EXPECT_EQ(result, heap_bottom);
   }
   {
     const uint8_t data[] = {kFuncRefCode | 0x80, 0xFF, 0xFF, 0xFF, 0x7F};
     HeapType result = DecodeHeapType(data, data + sizeof(data));
-    EXPECT_EQ(result, heap_func);
+    EXPECT_EQ(result, heap_bottom);
+  }
+
+  // Concrete type indices (non-negative s33) can use 1- to 5-byte LEB128.
+  {
+    const uint8_t data[] = {0x00};
+    HeapType result = DecodeHeapType(data, data + sizeof(data));
+    EXPECT_EQ(result, heap_index_0);
+  }
+  {
+    const uint8_t data[] = {0x80, 0x00};
+    HeapType result = DecodeHeapType(data, data + sizeof(data));
+    EXPECT_EQ(result, heap_index_0);
+  }
+  {
+    const uint8_t data[] = {0x80, 0x80, 0x80, 0x80, 0x00};
+    HeapType result = DecodeHeapType(data, data + sizeof(data));
+    EXPECT_EQ(result, heap_index_0);
   }
 
   {
@@ -7204,6 +7286,146 @@ TEST_F(FunctionBodyDecoderTest, Waitqueue) {
       &impl::kSig_i_v,
       {WASM_REF_TEST_NULL(WASM_REF_NULL(kWaitqueueRefCode), struct_type_index)},
       kAppendEnd, "Invalid types for ref.test null");
+}
+
+template <typename Subclass,
+          typename ValidationTag = Decoder::FullValidationTag>
+class EmptyInterfaceBase {
+ public:
+  static constexpr DecodingMode decoding_mode = kFunctionBody;
+  static constexpr bool kUsesPoppedArgs = false;
+  using Value = ValueBase<ValidationTag>;
+  using Control = ControlBase<Value, ValidationTag>;
+  using FullDecoder = WasmFullDecoder<ValidationTag, Subclass>;
+
+#define DEFINE_EMPTY_CALLBACK(name, ...) \
+  void name(FullDecoder* decoder, ##__VA_ARGS__) {}
+  INTERFACE_FUNCTIONS(DEFINE_EMPTY_CALLBACK)
+#undef DEFINE_EMPTY_CALLBACK
+};
+
+class PublishTrackingInterface
+    : public EmptyInterfaceBase<PublishTrackingInterface> {
+ public:
+  bool publish_called = false;
+  void Publish(FullDecoder* decoder, const Value& value) {
+    publish_called = true;
+  }
+};
+
+TEST_F(FunctionBodyDecoderTest, Publish) {
+  ValueType any_shared =
+      ValueType::Generic(GenericKind::kAny, kNonNullable, SharedFlag{true});
+  ValueType any_shared_params[] = {any_shared};
+  FunctionSig any_shared_sig(0, 1, any_shared_params);
+
+  // 0. Decoding fails without --wasm-shared.
+  ExpectFailure(&any_shared_sig,
+                {WASM_LOCAL_GET(0), kAtomicPrefix,
+                 static_cast<uint8_t>(kExprPublish), WASM_DROP},
+                kAppendEnd, "enable with --wasm-shared");
+
+  WASM_FEATURE_SCOPE(shared);
+
+  // Non-reference types (e.g. i32) fail validation.
+  ExpectFailure(sigs.v_i(),
+                {WASM_LOCAL_GET(0), kAtomicPrefix,
+                 static_cast<uint8_t>(kExprPublish), WASM_DROP},
+                kAppendEnd, "expected reference type");
+
+  // Empty stack fails validation.
+  ExpectFailure(sigs.v_v(), {kAtomicPrefix, static_cast<uint8_t>(kExprPublish)},
+                kAppendEnd, "not enough arguments on the stack for publish");
+
+  auto ExpectPublish = [&](const FunctionSig* sig,
+                           std::initializer_list<const uint8_t> raw_code) {
+    base::Vector<const uint8_t> code =
+        PrepareBytecode(CodeToVector(raw_code), kAppendEnd);
+    FunctionBody body(sig, 0, code.begin(), code.end());
+    WasmDetectedFeatures detected_features;
+    WasmFullDecoder<Decoder::FullValidationTag, PublishTrackingInterface>
+        decoder(this->zone(), module, enabled_features_, &detected_features,
+                body);
+    decoder.Decode();
+    EXPECT_TRUE(decoder.ok());
+    return decoder.interface().publish_called;
+  };
+
+  auto TestPublish = [&](ValueType type) {
+    ValueType params[] = {type};
+    FunctionSig sig(0, 1, params);
+    return ExpectPublish(&sig, {WASM_LOCAL_GET(0), kAtomicPrefix,
+                                static_cast<uint8_t>(kExprPublish), WASM_DROP});
+  };
+
+  // 1. Indexed types: struct, array, func
+  HeapType shared_struct =
+      builder.AddStruct({{kWasmI32, true}}, kNoSuperType, SharedFlag{true});
+  HeapType unshared_struct =
+      builder.AddStruct({{kWasmI32, true}}, kNoSuperType, SharedFlag{false});
+  HeapType shared_array = builder.AddArray(kWasmI32, true, SharedFlag{true});
+  HeapType unshared_array = builder.AddArray(kWasmI32, true, SharedFlag{false});
+  HeapType unshared_func = FuncHeapType(builder.AddSignature(sigs.v_v()));
+
+  // Publish is only emitted for shared references that can possibly be structs
+  // or arrays.
+  EXPECT_TRUE(TestPublish(ValueType::Ref(shared_struct)));
+  EXPECT_FALSE(TestPublish(ValueType::Ref(unshared_struct)));
+
+  EXPECT_TRUE(TestPublish(ValueType::Ref(shared_array)));
+  EXPECT_FALSE(TestPublish(ValueType::Ref(unshared_array)));
+
+  EXPECT_FALSE(TestPublish(ValueType::Ref(unshared_func)));
+
+  // Nullable types accepted.
+  EXPECT_TRUE(TestPublish(ValueType::RefNull(shared_struct)));
+
+  // any
+  EXPECT_TRUE(TestPublish(
+      ValueType::Generic(GenericKind::kAny, kNonNullable, SharedFlag{true})));
+  EXPECT_FALSE(TestPublish(
+      ValueType::Generic(GenericKind::kAny, kNonNullable, SharedFlag{false})));
+
+  // eq
+  EXPECT_TRUE(TestPublish(
+      ValueType::Generic(GenericKind::kEq, kNonNullable, SharedFlag{true})));
+  EXPECT_FALSE(TestPublish(
+      ValueType::Generic(GenericKind::kEq, kNonNullable, SharedFlag{false})));
+
+  // struct
+  EXPECT_TRUE(TestPublish(ValueType::Generic(GenericKind::kStruct, kNonNullable,
+                                             SharedFlag{true})));
+  EXPECT_FALSE(TestPublish(ValueType::Generic(
+      GenericKind::kStruct, kNonNullable, SharedFlag{false})));
+
+  // array
+  EXPECT_TRUE(TestPublish(
+      ValueType::Generic(GenericKind::kArray, kNonNullable, SharedFlag{true})));
+  EXPECT_FALSE(TestPublish(ValueType::Generic(GenericKind::kArray, kNonNullable,
+                                              SharedFlag{false})));
+
+  // i31 (publish is a no-op)
+  EXPECT_FALSE(TestPublish(
+      ValueType::Generic(GenericKind::kI31, kNonNullable, SharedFlag{true})));
+  EXPECT_FALSE(TestPublish(
+      ValueType::Generic(GenericKind::kI31, kNonNullable, SharedFlag{false})));
+
+  // none (publish is a no-op)
+  EXPECT_FALSE(TestPublish(
+      ValueType::Generic(GenericKind::kNone, kNonNullable, SharedFlag{true})));
+  EXPECT_FALSE(TestPublish(
+      ValueType::Generic(GenericKind::kNone, kNonNullable, SharedFlag{false})));
+
+  // extern (publish is a no-op)
+  EXPECT_FALSE(TestPublish(ValueType::Generic(GenericKind::kExtern,
+                                              kNonNullable, SharedFlag{true})));
+  EXPECT_FALSE(TestPublish(ValueType::Generic(
+      GenericKind::kExtern, kNonNullable, SharedFlag{false})));
+
+  // Bottom type from unreachable does not require a publish.
+  EXPECT_FALSE(ExpectPublish(sigs.v_v(),
+                             {kExprUnreachable, kAtomicPrefix,
+                              static_cast<uint8_t>(kExprPublish), WASM_DROP}));
 }
 
 #undef B1

@@ -1,4 +1,4 @@
-// Flags: --experimental-vfs
+// Flags: --disable-warning=ExperimentalWarning
 'use strict';
 
 // Exercise the VirtualDir handle returned by opendirSync.
@@ -88,7 +88,6 @@ myVfs.opendir('/d', common.mustSucceed((dir) => {
   // entries() iteration on a closed dir rejects with ERR_DIR_CLOSED
   (async () => {
     await assert.rejects(
-      // eslint-disable-next-line no-unused-vars
       (async () => { for await (const _ of dir.entries()); })(),
       { code: 'ERR_DIR_CLOSED' });
   })().then(common.mustCall());

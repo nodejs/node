@@ -4,14 +4,14 @@
 // environment variable.
 
 require('../common');
-const { spawnSyncAndAssert } = require('../common/child_process');
+const { spawnSyncAndAssert } = require('../common/compile-cache');
 const assert = require('assert');
 const fs = require('fs');
 const tmpdir = require('../common/tmpdir');
 const path = require('path');
 
 tmpdir.refresh();
-const workDir = path.join(tmpdir.path, 'work');
+const workDir = tmpdir.resolve('work');
 const cacheRel = '.compile_cache_dir';
 fs.mkdirSync(workDir, { recursive: true });
 

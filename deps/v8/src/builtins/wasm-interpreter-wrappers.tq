@@ -69,11 +69,8 @@ macro LocationAllocatorForWasmInterpreterReturns(stack: RawPtr):
 
 
 transitioning javascript builtin JSToWasmInterpreterWrapper(
-    js-implicit context: NativeContext, receiver: JSAny, target: JSFunction,
-    dispatchHandle: DispatchHandle)(...arguments): JSAny {
-  // This is a generic builtin that can be installed on functions with different
-  // parameter counts, so we need to support that.
-  SetSupportsDynamicParameterCount(target, dispatchHandle);
+    js-implicit context: NativeContext, receiver: JSAny, target: JSFunction)(
+    ...arguments): JSAny {
   const functionData = target.shared_function_info.wasm_exported_function_data;
 
   const internalFunction = functionData.internal;
@@ -87,6 +84,13 @@ transitioning javascript builtin JSToWasmInterpreterWrapper(
 
   const sigTypes = torque_internal::unsafe::NewOffHeapConstSlice(
       %RawDownCast<RawPtr<uint32>>(reps), paramCount + returnCount);
+
+  let sigIt = sigTypes.Iterator();
+  while (!sigIt.Empty()) {
+    if (sigIt.NextNotEmpty() == kWasmS128Type) {
+      ThrowTypeError(MessageTemplate::kWasmTrapJSTypeError);
+    }
+  }
 
   // If the return count is greater than 1, then the return values are returned
   // as a JSArray. After returning from the call to wasm, the return values are

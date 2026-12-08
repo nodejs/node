@@ -56,6 +56,7 @@ namespace node {
 namespace Buffer {
 
 using v8::ArrayBuffer;
+using v8::ArrayBufferBase;
 using v8::ArrayBufferView;
 using v8::BackingStore;
 using v8::BackingStoreInitializationMode;
@@ -257,7 +258,7 @@ bool HasInstance(Local<Object> obj) {
 char* Data(Local<Value> val) {
   CHECK(val->IsArrayBufferView());
   Local<ArrayBufferView> ui = val.As<ArrayBufferView>();
-  return static_cast<char*>(ui->Buffer()->Data()) + ui->ByteOffset();
+  return static_cast<char*>(ui->GetBuffer()->Data()) + ui->ByteOffset();
 }
 
 
@@ -279,9 +280,8 @@ size_t Length(Local<Object> obj) {
   return ui->ByteLength();
 }
 
-
 MaybeLocal<Uint8Array> New(Environment* env,
-                           Local<ArrayBuffer> ab,
+                           Local<ArrayBufferBase> ab,
                            size_t byte_offset,
                            size_t length) {
   CHECK(!env->buffer_prototype_object().IsEmpty());
@@ -584,7 +584,7 @@ void StringSlice(const FunctionCallbackInfo<Value>& args) {
   size_t length = end - start;
 
   std::unique_ptr<char[]> data_copy;
-  if (view->Buffer()->IsSharedArrayBuffer()) {
+  if (view->GetBuffer()->IsSharedArrayBuffer()) {
     data_copy = std::make_unique_for_overwrite<char[]>(length);
     memcpy(data_copy.get(), data_ptr + start, length);
     data_ptr = data_copy.get();
@@ -609,8 +609,8 @@ size_t CopyImpl(Local<Value> source_obj,
   Local<ArrayBufferView> source = source_obj.As<ArrayBufferView>();
   Local<ArrayBufferView> target = target_obj.As<ArrayBufferView>();
 
-  Local<ArrayBuffer> source_ab = source->Buffer();
-  Local<ArrayBuffer> target_ab = target->Buffer();
+  Local<ArrayBufferBase> source_ab = source->GetBuffer();
+  Local<ArrayBufferBase> target_ab = target->GetBuffer();
 
   const size_t source_offset = source->ByteOffset() + source_start;
   const size_t target_offset = target->ByteOffset() + target_start;
@@ -768,6 +768,12 @@ start_fill:
   }
 }
 
+// Kept out of line so the string write paths stay small.
+void COLD_NOINLINE ThrowImmutableWriteError(Isolate* isolate) {
+  THROW_ERR_INVALID_ARG_VALUE(
+      isolate,
+      "The argument 'buffer' must not be backed by an immutable ArrayBuffer");
+}
 
 template <encoding encoding>
 void StringWrite(const FunctionCallbackInfo<Value>& args) {
@@ -796,6 +802,10 @@ void StringWrite(const FunctionCallbackInfo<Value>& args) {
       ParseArrayIndex(env, args[3], ts_obj_length - offset, &max_length));
 
   max_length = std::min(ts_obj_length - offset, max_length);
+
+  if (ts_obj_buffer->IsImmutable()) [[unlikely]] {
+    return ThrowImmutableWriteError(env->isolate());
+  }
 
   if (max_length == 0)
     return args.GetReturnValue().Set(0);
@@ -826,39 +836,27 @@ void SlowByteLengthUtf8(const FunctionCallbackInfo<Value>& args) {
   args.GetReturnValue().Set(static_cast<uint64_t>(str->Utf8LengthV2(isolate)));
 }
 
-uint32_t FastByteLengthUtf8(
-    Local<Value> receiver,
-    Local<Value> sourceValue,
-    FastApiCallbackOptions& options) {  // NOLINT(runtime/references)
-  TRACK_V8_FAST_API_CALL("Buffer::FastByteLengthUtf8");
-  auto isolate = options.isolate;
-  HandleScope handleScope(isolate);
-  CHECK(sourceValue->IsString());
-  Local<String> sourceStr = sourceValue.As<String>();
+// The fast API's slow fallback must not flatten strings either: it uses the
+// same unsupported lazy-deoptimization continuation as the fast callback.
+// Return a Smi sentinel so JavaScript can make a separate ordinary API call.
+void ByteLengthUtf8FastFallback(const FunctionCallbackInfo<Value>& args) {
+  args.GetReturnValue().Set(-1);
+}
 
-  if (!sourceStr->IsExternalOneByte()) {
-    // Below ~512 units, or for one-byte, V8's Utf8LengthV2 is faster.
-    if (sourceStr->Length() >= 512 && !sourceStr->IsOneByte()) {
-      String::ValueView view(isolate, sourceStr);
-      if (!view.is_one_byte()) {
-        // with_replacement matches Buffer.from's U+FFFD for lone surrogates.
-        return simdutf::utf8_length_from_utf16_with_replacement(
-                   reinterpret_cast<const char16_t*>(view.data16()),
-                   view.length())
-            .count;
-      }
-    }
-    return sourceStr->Utf8LengthV2(isolate);
-  }
-  auto source = sourceStr->GetExternalOneByteStringResource();
+int32_t FastByteLengthUtf8(Local<Value> receiver,
+                           const FastOneByteString& source) {
+  TRACK_V8_FAST_API_CALL("Buffer::FastByteLengthUtf8");
+  // Even two UTF-8 bytes per Latin-1 code unit fit in a 31-bit Smi.
+  static_assert(String::kMaxLength <= INT32_MAX / 4);
   // For short inputs, the function call overhead to simdutf is maybe
   // not worth it, reserve simdutf for long strings.
-  if (source->length() > 128) {
-    return simdutf::utf8_length_from_latin1(source->data(), source->length());
+  if (source.length > 128) {
+    return static_cast<int32_t>(
+        simdutf::utf8_length_from_latin1(source.data, source.length));
   }
 
-  uint32_t length = source->length();
-  const auto input = reinterpret_cast<const uint8_t*>(source->data());
+  uint32_t length = source.length;
+  const auto input = reinterpret_cast<const uint8_t*>(source.data);
 
   uint32_t answer = length;
   uint32_t i = 0;
@@ -889,7 +887,7 @@ uint32_t FastByteLengthUtf8(
     answer += input[i] >> 7;
   }
 
-  return answer;
+  return static_cast<int32_t>(answer);
 }
 
 static CFunction fast_byte_length_utf8(CFunction::Make(FastByteLengthUtf8));
@@ -1025,6 +1023,68 @@ int64_t IndexOfOffset(size_t length,
   }
 }
 
+// Resolves the range searched by IndexOfString() and IndexOfBuffer(). Returns
+// false if the result is known without searching, in which case
+// `*early_result` holds the value to return. Otherwise, sets `*offset` to the
+// position to start searching from and `*search_end` to the exclusive upper
+// bound of the search range. If `align_ucs2_offset` is true, forward UCS-2
+// searches start at an even byte offset.
+bool GetIndexOfSearchRange(size_t haystack_length,
+                           size_t needle_length,
+                           int64_t offset_i64,
+                           int64_t end_i64,
+                           bool is_forward,
+                           enum encoding enc,
+                           bool align_ucs2_offset,
+                           size_t* offset_out,
+                           size_t* search_end_out,
+                           double* early_result) {
+  *early_result = -1;
+
+  // search_end is the exclusive upper bound of the search range.
+  size_t search_end = static_cast<size_t>(std::min(
+      std::max(end_i64, int64_t{0}), static_cast<int64_t>(haystack_length)));
+  if (enc == UCS2) search_end &= ~static_cast<size_t>(1);
+
+  int64_t opt_offset = IndexOfOffset(haystack_length,
+                                     offset_i64,
+                                     needle_length,
+                                     is_forward);
+
+  if (needle_length == 0) {
+    // Match String#indexOf() and String#lastIndexOf() behavior,
+    // but clamp to search_end.
+    int64_t clamped = std::min(opt_offset, static_cast<int64_t>(search_end));
+    *early_result = static_cast<double>(clamped);
+    return false;
+  }
+
+  if (haystack_length == 0 || opt_offset <= -1) {
+    return false;
+  }
+  size_t offset = static_cast<size_t>(opt_offset);
+  // For backward search, clamp start to within the search range.
+  if (!is_forward && offset >= search_end) {
+    if (search_end == 0) return false;
+    offset = search_end - 1;
+  } else if (is_forward && offset >= search_end) {
+    return false;
+  }
+  if (align_ucs2_offset && enc == UCS2 && is_forward) {
+    offset += offset % sizeof(uint16_t);
+    if (offset >= search_end) return false;
+  }
+  CHECK_LT(offset, haystack_length);
+  if ((is_forward && needle_length + offset > search_end) ||
+      needle_length > search_end) {
+    return false;
+  }
+
+  *offset_out = offset;
+  *search_end_out = search_end;
+  return true;
+}
+
 void IndexOfString(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
   Isolate* isolate = env->isolate();
@@ -1047,53 +1107,27 @@ void IndexOfString(const FunctionCallbackInfo<Value>& args) {
 
   const char* haystack = buffer.data();
   // Round down to the nearest multiple of 2 in case of UCS2.
-  const size_t haystack_length = (enc == UCS2) ?
-      buffer.length() &~ 1 : buffer.length();  // NOLINT(whitespace/operators)
+  const size_t haystack_length =
+      (enc == UCS2) ? buffer.length() & ~1
+                    : buffer.length();  // NOLINT(whitespace/operators)
 
   size_t needle_length;
   if (!StringBytes::Size(isolate, needle, enc).To(&needle_length)) return;
 
-  // search_end is the exclusive upper bound of the search range.
-  size_t search_end = static_cast<size_t>(std::min(
-      std::max(end_i64, int64_t{0}), static_cast<int64_t>(haystack_length)));
-  if (enc == UCS2) search_end &= ~static_cast<size_t>(1);
-
-  int64_t opt_offset = IndexOfOffset(haystack_length,
-                                     offset_i64,
-                                     needle_length,
-                                     is_forward);
-
-  if (needle_length == 0) {
-    // Match String#indexOf() and String#lastIndexOf() behavior,
-    // but clamp to search_end.
-    int64_t clamped = std::min(opt_offset, static_cast<int64_t>(search_end));
-    args.GetReturnValue().Set(static_cast<double>(clamped));
-    return;
-  }
-
-  if (haystack_length == 0) {
-    return args.GetReturnValue().Set(-1);
-  }
-
-  if (opt_offset <= -1) {
-    return args.GetReturnValue().Set(-1);
-  }
-  size_t offset = static_cast<size_t>(opt_offset);
-  // For backward search, clamp start to within the search range.
-  if (!is_forward && offset >= search_end) {
-    if (search_end == 0) return args.GetReturnValue().Set(-1);
-    offset = search_end - 1;
-  } else if (is_forward && offset >= search_end) {
-    return args.GetReturnValue().Set(-1);
-  }
-  if (enc == UCS2 && is_forward) {
-    offset += offset % sizeof(uint16_t);
-    if (offset >= search_end) return args.GetReturnValue().Set(-1);
-  }
-  CHECK_LT(offset, haystack_length);
-  if ((is_forward && needle_length + offset > search_end) ||
-      needle_length > search_end) {
-    return args.GetReturnValue().Set(-1);
+  size_t offset;
+  size_t search_end;
+  double early_result;
+  if (!GetIndexOfSearchRange(haystack_length,
+                             needle_length,
+                             offset_i64,
+                             end_i64,
+                             is_forward,
+                             enc,
+                             true,
+                             &offset,
+                             &search_end,
+                             &early_result)) {
+    return args.GetReturnValue().Set(early_result);
   }
 
   size_t result = search_end;
@@ -1184,43 +1218,20 @@ void IndexOfBuffer(const FunctionCallbackInfo<Value>& args) {
   const char* needle = needle_contents.data();
   const size_t needle_length = needle_contents.length();
 
-  // search_end is the exclusive upper bound of the search range.
-  size_t search_end = static_cast<size_t>(std::min(
-      std::max(end_i64, int64_t{0}), static_cast<int64_t>(haystack_length)));
-  if (enc == UCS2) search_end &= ~static_cast<size_t>(1);
-
-  int64_t opt_offset = IndexOfOffset(haystack_length,
-                                     offset_i64,
-                                     needle_length,
-                                     is_forward);
-
-  if (needle_length == 0) {
-    // Match String#indexOf() and String#lastIndexOf() behavior,
-    // but clamp to search_end.
-    int64_t clamped = std::min(opt_offset, static_cast<int64_t>(search_end));
-    args.GetReturnValue().Set(static_cast<double>(clamped));
-    return;
-  }
-
-  if (haystack_length == 0) {
-    return args.GetReturnValue().Set(-1);
-  }
-
-  if (opt_offset <= -1) {
-    return args.GetReturnValue().Set(-1);
-  }
-  size_t offset = static_cast<size_t>(opt_offset);
-  // For backward search, clamp start to within the search range.
-  if (!is_forward && offset >= search_end) {
-    if (search_end == 0) return args.GetReturnValue().Set(-1);
-    offset = search_end - 1;
-  } else if (is_forward && offset >= search_end) {
-    return args.GetReturnValue().Set(-1);
-  }
-  CHECK_LT(offset, haystack_length);
-  if ((is_forward && needle_length + offset > search_end) ||
-      needle_length > search_end) {
-    return args.GetReturnValue().Set(-1);
+  size_t offset;
+  size_t search_end;
+  double early_result;
+  if (!GetIndexOfSearchRange(haystack_length,
+                             needle_length,
+                             offset_i64,
+                             end_i64,
+                             is_forward,
+                             enc,
+                             false,
+                             &offset,
+                             &search_end,
+                             &early_result)) {
+    return args.GetReturnValue().Set(early_result);
   }
 
   size_t result = search_end;
@@ -1501,7 +1512,7 @@ static bool MaskArgs(Local<Value> source_obj,
                      uint32_t mask) {
   CHECK(destination_obj->IsArrayBufferView());
   Local<ArrayBufferView> destination = destination_obj.As<ArrayBufferView>();
-  Local<ArrayBuffer> destination_ab = destination->Buffer();
+  Local<ArrayBufferBase> destination_ab = destination->GetBuffer();
   if (destination_ab->IsImmutable()) return false;
   if (length == 0) return true;
   const size_t destination_length = destination->ByteLength();
@@ -1964,6 +1975,10 @@ void SlowWriteString(const FunctionCallbackInfo<Value>& args) {
 
   max_length = std::min(ts_obj_length - offset, max_length);
 
+  if (ts_obj_buffer->IsImmutable()) [[unlikely]] {
+    return ThrowImmutableWriteError(env->isolate());
+  }
+
   if (max_length == 0) return args.GetReturnValue().Set(0);
 
   uint32_t written = 0;
@@ -2003,6 +2018,12 @@ uint32_t FastWriteString(Local<Value> receiver,
   CHECK(dst_length - offset <= std::numeric_limits<uint32_t>::max());
   TRACK_V8_FAST_API_CALL("buffer.writeString");
 
+  // Throw before `src` is read, as creating the error may trigger a GC.
+  if (dst_buffer->IsImmutable()) [[unlikely]] {
+    ThrowImmutableWriteError(options.isolate);
+    return 0;
+  }
+
   return WriteOneByteString<encoding>(
       src.data,
       src.length,
@@ -2029,10 +2050,11 @@ void Initialize(Local<Object> target,
 
   SetMethod(context, target, "setBufferPrototype", SetBufferPrototype);
 
+  SetMethodNoSideEffect(context, target, "byteLengthUtf8", SlowByteLengthUtf8);
   SetFastMethodNoSideEffect(context,
                             target,
-                            "byteLengthUtf8",
-                            SlowByteLengthUtf8,
+                            "byteLengthUtf8Fast",
+                            ByteLengthUtf8FastFallback,
                             &fast_byte_length_utf8);
   SetFastMethod(context, target, "copy", SlowCopy, &fast_copy);
   SetFastMethodNoSideEffect(context, target, "compare", Compare, &fast_compare);
@@ -2123,6 +2145,7 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(SetBufferPrototype);
 
   registry->Register(SlowByteLengthUtf8);
+  registry->Register(ByteLengthUtf8FastFallback);
   registry->Register(fast_byte_length_utf8);
   registry->Register(SlowCopy);
   registry->Register(fast_copy);

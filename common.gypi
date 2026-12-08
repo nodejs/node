@@ -26,7 +26,13 @@
     'node_module_version%': '',
     'node_with_ltcg%': '',
     'node_shared_openssl%': 'false',
+    'node_shared_openssl_include_dirs%': [],
     'openssl_is_boringssl%': 'false',
+
+    'node_shared_libuv_include_dirs%': [],
+    'node_shared_sqlite%': 'false',
+    'node_shared_sqlite_include_dirs%': [],
+    'node_shared_zlib_include_dirs%': [],
 
     'node_tag%': '',
     'uv_library%': 'static_library',
@@ -44,7 +50,7 @@
 
     # Reset this number to 0 on major V8 upgrades.
     # Increment by one for each non-official patch applied to deps/v8.
-    'v8_embedder_string': '-node.22',
+    'v8_embedder_string': '-node.4',
 
     ##### V8 defaults for Node.js #####
 
@@ -90,6 +96,8 @@
     'v8_enable_sandbox%': 0,
     'v8_enable_v8_checks%': 0,
     'v8_use_perfetto%': 0,
+    # Must be greater than NODE_CONTEXT_TAG in src/node_context_data.h.
+    'v8_embedder_data_array_size%': 40,
     'tsan%': 0,
 
     ##### end V8 defaults #####
@@ -229,7 +237,8 @@
             # frames otherwise, even with --call-graph dwarf.
             'cflags': [ '-fno-omit-frame-pointer' ],
           }],
-          ['OS=="linux" or OS=="openharmony"', {
+          # PGO settings are specific to Node, not addons built with node-gyp.
+          ['(OS=="linux" or OS=="openharmony") and configuring_node', {
             'conditions': [
               ['enable_pgo_generate=="true"', {
                 'cflags': ['<(pgo_generate)'],
@@ -241,7 +250,7 @@
               },],
             ],
           },],
-          ['OS=="mac"', {
+          ['OS=="mac" and configuring_node', {
             'conditions': [
               ['enable_pgo_generate=="true"', {
                 'xcode_settings': {
@@ -306,7 +315,7 @@
               },],
             ],
             'target_conditions': [
-              ['_toolset=="target"', {
+              ['_toolset=="target" and <(configuring_node)', {
                 'conditions': [
                   ['enable_pgo_generate=="true"', {
                     'msvs_settings': {
@@ -563,6 +572,11 @@
       ['v8_use_perfetto == 1', {
         'defines': ['V8_USE_PERFETTO',],
       }],
+      ['v8_embedder_data_array_size != 0', {
+        'defines': [
+          'V8_EMBEDDER_DATA_ARRAY_SIZE=<(v8_embedder_data_array_size)',
+        ],
+      }],
       ['v8_enable_map_packing == 1', {
         'defines': ['V8_MAP_PACKING',],
       }],
@@ -582,6 +596,13 @@
           '_HAS_EXCEPTIONS=0',
           'BUILDING_V8_SHARED=1',
           'BUILDING_UV_SHARED=1',
+          # Node.js is built with clang-cl but native addons may be built
+          # with MSVC, which does not support preserve_most.
+          # As preserve_most changes the mangled name of a function in the
+          # Microsoft C++ ABI, the addons would fail to link against the
+          # exported symbols. So this define must be consistely set for
+          # both the V8 build and addon builds.
+          'V8_DISABLE_PRESERVE_MOST',
           # Stop <windows.h> from defining macros that conflict with
           # std::min() and std::max().  We don't use <windows.h> (much)
           # but we still inherit it from uv.h.
@@ -685,6 +706,23 @@
           [ 'node_shared=="true" or node_enable_v8debughelper=="true"', {
             'cflags': [ '-fPIC' ],
             'ldflags': [ '-fPIC' ],
+          }],
+          # Link executables as PIE so that ASLR randomizes the executable
+          # image too. Every object in a PIE must be built with `-fPIC` or
+          # `-fPIE`. PIE flags should not apply to shared library objects,
+          # like addons. `--fully-static` uses `-static-pie`, see configure.py.
+          [ 'OS=="linux" and configuring_node', {
+            'target_conditions': [
+              ['_type=="executable"', {
+                'ldflags': [ '-pie' ],
+              }],
+            ],
+            'conditions': [
+              # Use `-fPIE` unless the condition above uses `-fPIC`.
+              [ 'node_shared!="true" and node_enable_v8debughelper!="true"', {
+                'cflags': [ '-fPIE' ],
+              }],
+            ],
           }],
         ],
       }],

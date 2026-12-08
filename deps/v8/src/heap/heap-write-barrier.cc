@@ -65,12 +65,14 @@ void WriteBarrier::MarkingSlowFromTracedHandle(Tagged<HeapObject> value) {
   marking_barrier->WriteWithoutHost(value);
 }
 
+// This is currently a combined barrier for marking both the CppHeapPointerTable
+// entry and the referenced object (if any).
+//
 // static
 void WriteBarrier::MarkingSlowFromCppHeapWrappable(
     Heap* heap, Tagged<CppHeapPointerWrapperObjectT> host,
     CppHeapPointerSlot slot, void* object) {
-  // Note: this is currently a combined barrier for marking both the
-  // CppHeapPointerTable entry and the referenced object (if any).
+  DCHECK(heap->cpp_heap());
 
 #ifdef V8_COMPRESS_POINTERS
   MarkingBarrier* marking_barrier = CurrentMarkingBarrier(host);
@@ -87,7 +89,7 @@ void WriteBarrier::MarkingSlowFromCppHeapWrappable(
               reinterpret_cast<Address>(object));
 #endif  // V8_COMPRESS_POINTERS
 
-  if (heap->cpp_heap() && object) {
+  if (object) {
     CppHeap::From(heap->cpp_heap())->WriteBarrier(object);
   }
 }
@@ -139,9 +141,12 @@ void WriteBarrier::MarkingSlow(Tagged<JSArrayBuffer> host,
 }
 
 void WriteBarrier::MarkingSlow(Tagged<HeapObject> host,
-                               ExternalPointerSlot slot) {
+                               ExternalPointerSlot slot,
+                               ExternalPointerHandle handle) {
 #ifdef V8_COMPRESS_POINTERS
   if (!slot.HasExternalPointerHandle()) return;
+
+  DCHECK_EQ(handle, slot.Relaxed_LoadHandle());
 
   MarkingBarrier* marking_barrier = CurrentMarkingBarrier(host);
   IsolateForPointerCompression isolate(marking_barrier->heap()->isolate());
@@ -152,8 +157,7 @@ void WriteBarrier::MarkingSlow(Tagged<HeapObject> host,
       isolate.GetExternalPointerTableSpaceFor(slot.tag_range(), host.address());
   DCHECK(!space->is_internal_read_only_space());
 
-  ExternalPointerHandle handle = slot.Relaxed_LoadHandle();
-  table.Mark(space, handle, slot.address());
+  table.Mark(space, handle, slot.address(), slot.tag_range());
 
   if (marking_barrier->is_minor() && HeapLayout::InYoungGeneration(host)) {
     MutablePage* host_page =
@@ -165,7 +169,7 @@ void WriteBarrier::MarkingSlow(Tagged<HeapObject> host,
 }
 
 void WriteBarrier::MarkingSlow(Tagged<HeapObject> host,
-                               IndirectPointerSlot slot) {
+                               TrustedPointerSlot slot) {
   MarkingBarrier* marking_barrier = CurrentMarkingBarrier(host);
   marking_barrier->Write(host, slot);
 }
@@ -239,13 +243,13 @@ int WriteBarrier::MarkingFromCode(Address raw_host, Address raw_slot) {
   return 0;
 }
 
-int WriteBarrier::IndirectPointerMarkingFromCode(Address raw_host,
-                                                 Address raw_slot,
-                                                 Address raw_tag) {
+int WriteBarrier::TrustedPointerMarkingFromCode(Address raw_host,
+                                                Address raw_slot,
+                                                Address raw_tag) {
   Tagged<HeapObject> host = Cast<HeapObject>(Tagged<Object>(raw_host));
-  IndirectPointerTag tag = static_cast<IndirectPointerTag>(raw_tag);
-  DCHECK(IsValidIndirectPointerTag(tag));
-  IndirectPointerSlot slot(raw_slot, tag);
+  TrustedPointerTag tag = static_cast<TrustedPointerTag>(raw_tag);
+  DCHECK(IsValidTrustedPointerTag(tag));
+  TrustedPointerSlot slot(raw_slot, tag);
 
 #if DEBUG
   DCHECK(!HeapLayout::InWritableSharedSpace(host));

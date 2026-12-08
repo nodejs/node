@@ -25,6 +25,8 @@
 #include "src/objects/js-array-inl.h"
 #include "src/objects/js-collection-inl.h"
 #include "src/objects/literal-objects-inl.h"
+#include "src/objects/object-conversions-inl.h"
+#include "src/objects/oddball-predicates-inl.h"
 #include "src/objects/prototype-info.h"
 #include "src/objects/slots.h"
 #include "src/objects/templates.h"
@@ -877,15 +879,17 @@ void ObjectStatsCollectorImpl::CollectStatistics(
   DisallowGarbageCollection no_gc;
   Tagged<Map> map = obj->map();
   InstanceType instance_type = map->instance_type();
+  SBXCHECK_IMPLIES(InstanceTypeChecker::IsTrustedObject(instance_type),
+                   OutsideSandboxOrInReadonlySpace(obj));
   switch (phase) {
     case kPhase1:
       if (InstanceTypeChecker::IsFeedbackVector(instance_type)) {
         RecordVirtualFeedbackVectorDetails(Cast<FeedbackVector>(obj));
       } else if (InstanceTypeChecker::IsMap(instance_type)) {
         RecordVirtualMapDetails(Cast<Map>(obj));
-      } else if (Is<BytecodeArray>(obj)) {
+      } else if (InstanceTypeChecker::IsBytecodeArray(instance_type)) {
         RecordVirtualBytecodeArrayDetails(TrustedCast<BytecodeArray>(obj));
-      } else if (Is<InstructionStream>(obj)) {
+      } else if (InstanceTypeChecker::IsInstructionStream(instance_type)) {
         RecordVirtualCodeDetails(TrustedCast<InstructionStream>(obj));
       } else if (InstanceTypeChecker::IsFunctionTemplateInfo(instance_type)) {
         RecordVirtualFunctionTemplateInfoDetails(
@@ -954,6 +958,8 @@ void ObjectStatsCollectorImpl::CollectGlobalStatistics() {
   RecordSimpleVirtualObjectStats({}, heap_->double_string_cache(),
                                  StatsEnum::NUMBER_STRING_CACHE_TYPE);
   RecordSimpleVirtualObjectStats({}, heap_->string_split_cache(),
+                                 StatsEnum::STRING_SPLIT_CACHE_TYPE);
+  RecordSimpleVirtualObjectStats({}, heap_->regexp_split_cache(),
                                  StatsEnum::STRING_SPLIT_CACHE_TYPE);
   RecordSimpleVirtualObjectStats({}, heap_->regexp_multiple_cache(),
                                  StatsEnum::REGEXP_MULTIPLE_CACHE_TYPE);
@@ -1025,7 +1031,7 @@ void ObjectStatsCollectorImpl::RecordVirtualMapDetails(Tagged<Map> map) {
   if (Tagged<DescriptorArray> array;
       map->owns_descriptors() &&
 #if V8_ENABLE_WEBASSEMBLY
-      !IsWasmObjectMap(map) &&
+      !IsAnyWasmObjectMap(map) &&
 #endif  // V8_ENABLE_WEBASSEMBLY
       (array = map->instance_descriptors()) !=
           ReadOnlyRoots(heap_).empty_descriptor_array()) {
@@ -1131,6 +1137,7 @@ void ObjectStatsCollectorImpl::
     RecordVirtualObjectsForConstantPoolOrEmbeddedObjects(
         Tagged<HeapObject> parent, Tagged<HeapObject> object,
         ObjectStats::VirtualInstanceType type) {
+  if (IsInaccessible(object)) return;
   if (!RecordSimpleVirtualObjectStats(parent, object, type)) return;
   if (IsFixedArrayExact(object)) {
     Tagged<FixedArray> array = Cast<FixedArray>(object);
@@ -1210,7 +1217,8 @@ void ObjectStatsCollectorImpl::RecordVirtualCodeDetails(
   int const mode_mask = RelocInfo::EmbeddedObjectModeMask();
   for (RelocIterator it(code, mode_mask); !it.done(); it.next()) {
     DCHECK(RelocInfo::IsEmbeddedObjectMode(it.rinfo()->rmode()));
-    Tagged<Object> target = it.rinfo()->target_object();
+    Tagged<HeapObject> target = it.rinfo()->target_object();
+    if (IsInaccessible(target)) continue;
     if (IsFixedArrayExact(target)) {
       RecordVirtualObjectsForConstantPoolOrEmbeddedObjects(
           istream, Cast<HeapObject>(target), StatsEnum::EMBEDDED_OBJECT_TYPE);
@@ -1272,6 +1280,7 @@ void IterateHeap(Heap* heap, ObjectStatsVisitor* visitor) {
   CombinedHeapObjectIterator iterator(heap);
   for (Tagged<HeapObject> obj = iterator.Next(); !obj.is_null();
        obj = iterator.Next()) {
+    if (IsInaccessible(obj)) continue;
     visitor->Visit(obj);
   }
 }

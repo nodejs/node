@@ -118,9 +118,11 @@ Scope::Scope(Zone* zone, Scope* outer_scope, ScopeType scope_type)
   DCHECK(!is_script_scope());
   SetDefaults();
   set_language_mode(outer_scope->language_mode());
-  set_private_name_lookup_skips_outer_class(
-      outer_scope->is_class_scope() &&
-      outer_scope->AsClassScope()->IsParsingHeritage());
+  if (outer_scope->is_class_scope() &&
+      outer_scope->AsClassScope()->IsParsingHeritage()) {
+    set_private_name_lookup_skips_outer_class(true);
+    outer_scope->GetClosureScope()->RecordNeedsPrivateNameContextChainRecalc();
+  }
   outer_scope_->AddInnerScope(this);
 }
 
@@ -180,6 +182,9 @@ DeclarationScope::DeclarationScope(Zone* zone, Scope* outer_scope,
       params_(4, zone) {
   DCHECK(!is_script_scope());
   SetDefaults();
+  if (V8_UNLIKELY(private_name_lookup_skips_outer_class())) {
+    RecordNeedsPrivateNameContextChainRecalc();
+  }
 }
 
 ModuleScope::ModuleScope(DeclarationScope* script_scope,
@@ -232,17 +237,18 @@ ClassScope::ClassScope(IsolateT* isolate, Zone* zone,
     DCHECK_EQ(scope_info->ContextLocalInitFlag(index),
               InitializationFlag::kNeedsInitialization);
     DCHECK_EQ(scope_info->ContextLocalMaybeAssignedFlag(index),
-              MaybeAssignedFlag::kNotAssigned);
+              MaybeAssignedFlag::kMaybeAssigned);
     Variable* var = DeclareClassVariable(
         ast_value_factory,
         ast_value_factory->GetString(name,
                                      SharedStringAccessGuardIfNeeded(isolate)),
         scope_info->EndPosition());
+    var->set_maybe_assigned();
     var->AllocateTo(VariableLocation::CONTEXT,
                     Context::MIN_CONTEXT_SLOTS + index);
   }
 
-  DCHECK(scope_info->HasPositionInfo());
+  DCHECK(!scope_info->IsEmpty());
   set_start_position(scope_info->StartPosition());
   set_end_position(scope_info->EndPosition());
 }
@@ -265,7 +271,6 @@ Scope::Scope(Zone* zone, ScopeType scope_type,
   already_resolved_ = true;
 #endif
   set_language_mode(scope_info->language_mode());
-  DCHECK_EQ(ContextHeaderLength(), num_heap_slots_);
   set_private_name_lookup_skips_outer_class(
       scope_info->PrivateNameLookupSkipsOuterClass());
   // We don't really need to use the preparsed scope data; this is just to
@@ -305,18 +310,17 @@ DeclarationScope::DeclarationScope(Zone* zone, ScopeType scope_type,
     DCHECK(IsClassConstructor(function_kind()));
     set_class_scope_has_private_brand(true);
   }
+  if (is_function_scope() && !scope_info->HasSimpleParameters()) {
+    SetHasNonSimpleParameters();
+  }
+  if (V8_UNLIKELY(private_name_lookup_skips_outer_class())) {
+    RecordNeedsPrivateNameContextChainRecalc();
+  }
 }
 
 Scope::Scope(Zone* zone, const AstRawString* catch_variable_name,
              MaybeAssignedFlag maybe_assigned, Handle<ScopeInfo> scope_info)
-    : outer_scope_(nullptr),
-      variables_(zone),
-      scope_info_(scope_info),
-      scope_type_(CATCH_SCOPE) {
-  SetDefaults();
-#ifdef DEBUG
-  already_resolved_ = true;
-#endif
+    : Scope(zone, CATCH_SCOPE, nullptr, scope_info) {
   // Cache the catch variable, even though it's also available via the
   // scope_info, as the parser expects that a catch scope always has the catch
   // variable as first and only variable.
@@ -326,7 +330,6 @@ Scope::Scope(Zone* zone, const AstRawString* catch_variable_name,
               kCreatedInitialized, maybe_assigned, &was_added);
   DCHECK(was_added);
   AllocateHeapSlot(variable);
-  set_is_hoisted_in_context(scope_info->is_hoisted_in_context());
 }
 
 void DeclarationScope::SetDefaults() {
@@ -345,6 +348,7 @@ void DeclarationScope::SetDefaults() {
                            is_module_scope());
   set_needs_private_name_context_chain_recalc(false);
   set_class_scope_has_private_brand(false);
+  set_class_initializer_allows_await(false);
   receiver_ = nullptr;
   new_target_ = nullptr;
   function_ = nullptr;
@@ -395,7 +399,7 @@ void Scope::SetDefaults() {
            IsHoistedInContextField::encode(false);
 
   num_stack_slots_ = 0;
-  num_heap_slots_ = ContextHeaderLength();
+  num_heap_slots_ = 0;
 
   set_language_mode(LanguageMode::kSloppy);
 }
@@ -426,6 +430,7 @@ Scope* Scope::DeserializeScopeChain(
   Scope* current_scope = nullptr;
   Scope* innermost_scope = nullptr;
   Scope* outer_scope = nullptr;
+  bool has_debug_evaluate_scope = false;
 
   while (!scope_info.is_null()) {
     if (scope_info == eval_outer_info) {
@@ -449,14 +454,18 @@ Scope* Scope::DeserializeScopeChain(
       DeclarationScope* eval_scope =
           zone->New<DeclarationScope>(zone, EVAL_SCOPE, ast_value_factory,
                                       isolate->factory()->empty_scope_info());
-      eval_scope->num_heap_slots_ = 0;
       int position = script->eval_from_position();
       eval_scope->set_start_position(position);
       eval_scope->set_end_position(position);
       eval_scope->set_eval_position(position);
-
       if (current_scope != nullptr) {
+        eval_scope->set_private_name_lookup_skips_outer_class(
+            current_scope->private_name_lookup_skips_outer_class());
+        current_scope->set_private_name_lookup_skips_outer_class(false);
         eval_scope->AddInnerScope(current_scope);
+      } else if (parse_info != nullptr) {
+        eval_scope->set_private_name_lookup_skips_outer_class(
+            parse_info->flags().private_name_lookup_skips_outer_class());
       }
       current_scope = eval_scope;
       if (innermost_scope == nullptr) innermost_scope = current_scope;
@@ -471,10 +480,6 @@ Scope* Scope::DeserializeScopeChain(
         eval_outer_info = Tagged<ScopeInfo>();
       }
       continue;
-    }
-
-    if (parse_info && IsGeneratorFunction(scope_info->function_kind())) {
-      parse_info->set_has_generator_in_scope_chain();
     }
 
     if (scope_info->scope_type() == FUNCTION_SCOPE) {
@@ -501,6 +506,10 @@ Scope* Scope::DeserializeScopeChain(
       if (deserialization_mode == DeserializationMode::kIncludingVariables) {
         script_scope->SetScriptScopeInfo(handle(scope_info, isolate));
       }
+      script_scope->set_has_context_cells(scope_info->HasContextCells());
+      script_scope->set_is_hoisted_in_context(
+          scope_info->is_hoisted_in_context());
+      script_scope->num_heap_slots_ = scope_info->ContextLength();
       script_scope->set_start_position(scope_info->StartPosition());
       script_scope->set_end_position(scope_info->EndPosition());
       DCHECK(!scope_info->HasOuterScopeInfo());
@@ -525,6 +534,7 @@ Scope* Scope::DeserializeScopeChain(
             zone->New<DeclarationScope>(zone, FUNCTION_SCOPE, ast_value_factory,
                                         handle(scope_info, isolate));
         outer_scope->set_is_dynamic_scope();
+        has_debug_evaluate_scope = true;
       } else {
         // For scope analysis, debug-evaluate is equivalent to a with scope.
         outer_scope = zone->New<Scope>(zone, WITH_SCOPE, ast_value_factory,
@@ -533,7 +543,7 @@ Scope* Scope::DeserializeScopeChain(
     } else if (scope_info->scope_type() == MODULE_SCOPE) {
       outer_scope = zone->New<ModuleScope>(handle(scope_info, isolate),
                                            ast_value_factory);
-      if (parse_info) {
+      if (parse_info && has_debug_evaluate_scope) {
         parse_info->set_has_module_in_scope_chain();
       }
     } else {
@@ -559,6 +569,7 @@ Scope* Scope::DeserializeScopeChain(
     if (current_scope != nullptr) {
       outer_scope->AddInnerScope(current_scope);
     }
+    outer_scope->num_heap_slots_ = scope_info->ContextLength();
     outer_scope->set_start_position(scope_info->StartPosition());
     outer_scope->set_end_position(scope_info->EndPosition());
 
@@ -620,11 +631,6 @@ DeclarationScope* Scope::AsDeclarationScope() {
 const DeclarationScope* Scope::AsDeclarationScope() const {
   SBXCHECK(is_declaration_scope());
   return static_cast<const DeclarationScope*>(this);
-}
-
-FunctionKind Scope::scope_closure_function_kind() const {
-  if (!scope_info_.is_null()) return scope_info_->function_kind();
-  return GetClosureScope()->function_kind();
 }
 
 ModuleScope* Scope::AsModuleScope() {
@@ -707,6 +713,7 @@ void DeclarationScope::HoistSloppyBlockFunctions(AstNodeFactory* factory) {
 
     if (!should_hoist) continue;
 
+    Variable* var;
     if (factory) {
       DCHECK(!is_being_lazily_parsed_);
       int pos = sloppy_block_function->position();
@@ -728,7 +735,7 @@ void DeclarationScope::HoistSloppyBlockFunctions(AstNodeFactory* factory) {
       // Redeclarations for vars do not create new bindings, but the
       // redeclarations' initializers are still run. That is, shadowed FiB will
       // result in multiple assignments to the same synthesized var.
-      Variable* var = DeclareVariable(
+      var = DeclareVariable(
           declaration, name, pos, VariableMode::kVar, NORMAL_VARIABLE,
           Variable::DefaultInitializationFlag(VariableMode::kVar), &was_added,
           nullptr, &ok);
@@ -744,18 +751,12 @@ void DeclarationScope::HoistSloppyBlockFunctions(AstNodeFactory* factory) {
     } else {
       DCHECK(is_being_lazily_parsed_);
       bool was_added;
-      Variable* var = DeclareVariableName(name, VariableMode::kVar, &was_added);
-      if (sloppy_block_function->init() == Token::kAssign) {
-        var->SetMaybeAssigned();
-      }
+      var = DeclareVariableName(name, VariableMode::kVar, &was_added);
+    }
+    if (sloppy_block_function->init() == Token::kAssign) {
+      var->SetMaybeAssigned();
     }
   }
-}
-
-void DeclarationScope::TakeUnresolvedReferencesFromParent() {
-  DCHECK(outer_scope_->reparsing_for_class_initializer_);
-  unresolved_list_.MoveTail(&outer_scope_->unresolved_list_,
-                            outer_scope_->unresolved_list_.begin());
 }
 
 bool DeclarationScope::Analyze(ParseInfo* info) {
@@ -857,12 +858,15 @@ void DeclarationScope::DeclareArguments(AstValueFactory* ast_value_factory) {
   // According to https://tc39.es/ecma262/#sec-functiondeclarationinstantiation
   // step 18 we should set argumentsObjectNeeded to false if has lexical
   // declared arguments only when hasParameterExpressions is false
-  if (!was_added && IsLexicalVariableMode(arguments_->mode()) &&
-      has_simple_parameters()) {
-    // Check if there's lexically declared variable named arguments to avoid
-    // redeclaration. See
-    // https://tc39.es/ecma262/#sec-functiondeclarationinstantiation, step 20.
-    arguments_ = nullptr;
+  if (!was_added) {
+    if (IsLexicalVariableMode(arguments_->mode()) && has_simple_parameters()) {
+      // Check if there's lexically declared variable named arguments to avoid
+      // redeclaration. See
+      // https://tc39.es/ecma262/#sec-functiondeclarationinstantiation, step 20.
+      arguments_ = nullptr;
+    } else {
+      arguments_->SetMaybeAssigned();
+    }
   }
 }
 
@@ -894,15 +898,16 @@ Variable* DeclarationScope::DeclareFunctionVar(const AstRawString* name,
   if (cache == nullptr) {
     DCHECK_NULL(function_);
     cache = this;
-  } else if (function_ != nullptr) {
-    return function_;
   }
   DCHECK(this->IsOuterScopeOf(cache));
   DCHECK_NULL(cache->variables_.Lookup(name));
-  VariableKind kind = is_sloppy(language_mode()) ? SLOPPY_FUNCTION_NAME_VARIABLE
-                                                 : NORMAL_VARIABLE;
-  function_ = zone()->New<Variable>(this, name, VariableMode::kConst, kind,
-                                    kCreatedInitialized);
+  if (function_ == nullptr) {
+    VariableKind kind = is_sloppy(language_mode())
+                            ? SLOPPY_FUNCTION_NAME_VARIABLE
+                            : NORMAL_VARIABLE;
+    function_ = zone()->New<Variable>(this, name, VariableMode::kConst, kind,
+                                      kCreatedInitialized);
+  }
   if (sloppy_eval_can_extend_vars()) {
     cache->NonLocal(name, VariableMode::kDynamic);
   } else {
@@ -946,6 +951,7 @@ Scope* Scope::FinalizeBlockScope() {
       scope->outer_scope_ = outer_scope();
       if (private_name_lookup_skips_outer_class()) {
         scope->set_private_name_lookup_skips_outer_class(true);
+        scope->GetClosureScope()->RecordNeedsPrivateNameContextChainRecalc();
       }
       if (scope->is_function_scope()) {
         scope->set_is_hoisted_in_context(false);
@@ -975,7 +981,7 @@ Scope* Scope::FinalizeBlockScope() {
          !AsDeclarationScope()->sloppy_eval_can_extend_vars());
 
   // This block does not need a context.
-  num_heap_slots_ = 0;
+  DCHECK_EQ(0, num_heap_slots_);
 
   // Mark scope as removed by making it its own sibling.
 #ifdef DEBUG
@@ -1003,12 +1009,14 @@ void Scope::Snapshot::Reparent(DeclarationScope* new_parent) {
     for (; inner_scope->sibling() != top_inner_scope_;
          inner_scope = inner_scope->sibling()) {
       inner_scope->outer_scope_ = new_parent;
+      inner_scope->set_private_name_lookup_skips_outer_class(false);
       if (inner_scope->inner_scope_calls_eval()) {
         new_parent->set_inner_scope_calls_eval(true);
       }
       DCHECK_NE(inner_scope, new_parent);
     }
     inner_scope->outer_scope_ = new_parent;
+    inner_scope->set_private_name_lookup_skips_outer_class(false);
     if (inner_scope->inner_scope_calls_eval()) {
       new_parent->set_inner_scope_calls_eval(true);
     }
@@ -1038,39 +1046,9 @@ void Scope::Snapshot::Reparent(DeclarationScope* new_parent) {
   if (outer_scope_->calls_eval()) {
     new_parent->RecordEvalCall();
     outer_scope_->set_calls_eval(false);
+    declaration_scope_->set_calls_eval(false);
     declaration_scope_->set_sloppy_eval_can_extend_vars(false);
     declaration_scope_->set_is_dynamic_scope(false);
-  }
-}
-
-void Scope::MarkUnresolvedVariablesAsInsideTryCatch() {
-  // While proxy marking is generic, we only actually call this when nested in a
-  // generator because that's the only place we care about variables escaping
-  // try-catch blocks (for hole check elision and resume logic).
-  for (VariableProxy* proxy : unresolved_list_) {
-    proxy->set_is_inside_try_catch();
-  }
-  for (Scope* inner = inner_scope_; inner; inner = inner->sibling_) {
-    if (inner->is_closure_scope()) continue;
-    inner->MarkUnresolvedVariablesAsInsideTryCatch();
-  }
-}
-
-void Scope::Snapshot::MarkUnresolvedVariablesAsInsideTryCatch() {
-  // While proxy marking is generic, we only actually call this when nested in a
-  // generator because that's the only place we care about variables escaping
-  // try-catch blocks (for hole check elision and resume logic).
-  auto it = top_unresolved_;
-  auto end = outer_scope_->unresolved_list_.end();
-
-  while (it != end) {
-    (*it)->set_is_inside_try_catch();
-    ++it;
-  }
-  for (Scope* inner = outer_scope_->inner_scope_; inner != top_inner_scope_;
-       inner = inner->sibling_) {
-    if (inner->is_closure_scope()) continue;
-    inner->MarkUnresolvedVariablesAsInsideTryCatch();
   }
 }
 
@@ -1434,17 +1412,17 @@ Declaration* DeclarationScope::CheckConflictingVarDeclarations(
           current->LookupInScopeOrScopeInfo(decl->var()->raw_name(), current);
       if (other_var != nullptr && !current->is_catch_scope()) {
         // If this is a VAR, then we know that it doesn't conflict with
-        // anything, so we can't conflict with anything either. The one
-        // exception is the binding variable in catch scopes, which is handled
-        // by the if above.
-        if (!IsLexicalVariableMode(other_var->mode())) {
-          if (current->sloppy_eval_can_extend_vars()) {
-            // See the comment for RemoveDynamic. In addition to removing
-            // dynamic variables we also need to remove function_ since
-            // otherwise we won't recreate a masking dynamic variable during
-            // scope resolution, causing divergent compilation.
-            current->AsDeclarationScope()->function_ = nullptr;
-          }
+        // anything, so we can't conflict with anything either. The two
+        // exceptions are:
+        // - the binding variable in catch scopes, which is handled by the if
+        //   above, and
+        // - the implicit 'arguments' binding in the parameter scope of a
+        //   function with non-simple parameters, which has kVar mode even
+        //   though var declarations in direct eval inside parameter
+        //   initializers conflict with it.
+        if (!IsLexicalVariableMode(other_var->mode()) &&
+            !(current->is_function_scope() &&
+              !current->AsDeclarationScope()->has_simple_parameters())) {
           break;
         }
         return decl;
@@ -1453,6 +1431,25 @@ Declaration* DeclarationScope::CheckConflictingVarDeclarations(
     } while (current != end);
   }
   return nullptr;
+}
+
+bool DeclarationScope::HasConflictingArgumentsVarDeclaration(
+    AstValueFactory* ast_value_factory) {
+  DCHECK(is_eval_scope());
+  if (!is_sloppy(language_mode())) return false;
+
+  Variable* var = LookupLocal(ast_value_factory->arguments_string());
+  if (var == nullptr || IsLexicalVariableMode(var->mode())) return false;
+
+  // During parameter initialization, the parameter environment of a
+  // non-arrow function with non-simple parameters contains an implicit
+  // `arguments` binding between the eval's lexical and variable environments.
+  DeclarationScope* var_scope = outer_scope()->GetNonEvalDeclarationScope();
+  if (!var_scope->is_function_scope() || var_scope->is_arrow_scope()) {
+    return false;
+  }
+  DCHECK(var_scope->from_scope_info());
+  return !var_scope->scope_info()->HasSimpleParameters();
 }
 
 const AstRawString* Scope::FindVariableDeclaredIn(Scope* scope,
@@ -1500,7 +1497,12 @@ bool DeclarationScope::AllocateVariables(ParseInfo* info) {
   }
 
   // Don't allocate variables of preparsed scopes.
-  if (!was_lazily_parsed()) AllocateVariablesRecursively();
+  if (!was_lazily_parsed()) {
+    AllocateVariablesRecursively();
+    if (needs_private_name_context_chain_recalc()) {
+      RecalcPrivateNameContextChain();
+    }
+  }
 
   return true;
 }
@@ -1612,18 +1614,6 @@ DeclarationScope* Scope::GetClosureScope() {
   return scope->AsDeclarationScope();
 }
 
-bool Scope::HasOuterGenerator() const {
-  const Scope* scope = GetClosureScope()->outer_scope();
-  while (scope != nullptr) {
-    scope = scope->GetClosureScope();
-    if (IsGeneratorFunction(scope->AsDeclarationScope()->function_kind())) {
-      return true;
-    }
-    scope = scope->outer_scope();
-  }
-  return false;
-}
-
 bool Scope::NeedsScopeInfo() const {
   DCHECK(!already_resolved_);
   DCHECK(GetClosureScope()->ShouldEagerCompile());
@@ -1634,7 +1624,8 @@ bool Scope::NeedsScopeInfo() const {
 }
 
 bool Scope::ShouldBanArguments() {
-  return GetReceiverScope()->should_ban_arguments();
+  return GetReceiverScope()->should_ban_arguments() &&
+         !GetClosureScope()->from_scope_info();
 }
 
 DeclarationScope* Scope::GetReceiverScope() {
@@ -1754,20 +1745,21 @@ void Scope::AnalyzePartially(DeclarationScope* max_outer_scope,
                              bool maybe_in_arrowhead) {
   this->ForEach([max_outer_scope, ast_node_factory, new_unresolved_list,
                  maybe_in_arrowhead](Scope* scope) {
-    // Skip already lazily parsed scopes. This can only happen to functions
-    // inside arrowheads.
-    if (WasLazilyParsed(scope)) {
-      DCHECK(max_outer_scope->is_arrow_scope());
-      return Iteration::kContinue;
-    }
+    // Functions inside arrowheads may have already been lazily parsed. Their
+    // unresolved variables were already resolved against their own scope, so
+    // continue resolving them from their outer scope.
+    bool was_lazily_parsed = WasLazilyParsed(scope);
+    DCHECK_IMPLIES(was_lazily_parsed, max_outer_scope->is_arrow_scope());
+    Scope* lookup_scope = was_lazily_parsed ? scope->outer_scope() : scope;
 
     for (VariableProxy* proxy = scope->unresolved_list_.first();
          proxy != nullptr; proxy = proxy->next_unresolved()) {
       if (proxy->is_removed_from_unresolved()) continue;
       DCHECK(!proxy->is_resolved());
       int access_position = proxy->position();
-      Variable* var = Lookup<kParsedScope>(
-          proxy, scope, max_outer_scope->outer_scope(), &access_position);
+      Variable* var = Lookup<kParsedScope>(proxy, lookup_scope,
+                                           max_outer_scope->outer_scope(),
+                                           &access_position);
       if (var == nullptr) {
         // Don't copy unresolved references to the script scope, unless it's a
         // reference to a private name or method. In that case keep it so we
@@ -1779,13 +1771,13 @@ void Scope::AnalyzePartially(DeclarationScope* max_outer_scope,
         }
       } else {
         var->set_is_used();
-        UpdateVariableMaybeAssigned(var, proxy, scope);
+        if (proxy->is_assigned()) var->SetMaybeAssigned();
       }
     }
 
     // Clear unresolved_list_ as it's in an inconsistent state.
     scope->unresolved_list_.Clear();
-    return Iteration::kDescend;
+    return was_lazily_parsed ? Iteration::kContinue : Iteration::kDescend;
   });
 }
 
@@ -1803,6 +1795,8 @@ void DeclarationScope::ResetAfterPreparsing(AstValueFactory* ast_value_factory,
   sloppy_block_functions_.Clear();
   rare_data_ = nullptr;
   set_has_rest(false);
+  set_has_using_declaration(false);
+  set_has_await_using_declaration(false);
   function_ = nullptr;
 
   DCHECK_NE(zone(), ast_value_factory->single_parse_zone());
@@ -2389,6 +2383,12 @@ Variable* Scope::LookupSloppyEval(VariableProxy* proxy, Scope* scope,
   if (cache_scope != nullptr) cache_scope->variables_.Remove(invalidated);
 
   Scope* target = cache_scope == nullptr ? scope : cache_scope;
+  if (invalidated->IsReplGlobal()) {
+    // Top-level lexical variables in REPL mode can be redeclared across
+    // scripts and are looked up globally via the ScriptContextTable rather
+    // than at a fixed context slot index, so treat them as kDynamicGlobal.
+    return target->NonLocal(proxy->raw_name(), VariableMode::kDynamicGlobal);
+  }
   var = target->NonLocal(proxy->raw_name(), VariableMode::kDynamicLocal);
   var->set_local_if_not_shadowed(invalidated);
 
@@ -2468,11 +2468,20 @@ bool UpdateNeedsHoleCheck(Variable* var, VariableProxy* proxy, Scope* scope,
     // but the variable they shadow might need a hole check, which we want to do
     // if we decide that no shadowing variable was dynamically introduced.
     DCHECK_EQ(kCreatedInitialized, var->initialization_flag());
+    Variable* target = var->local_if_not_shadowed();
+    if (target->scope()->IsOuterScopeUpToClosureScopeOf(var->scope())) {
+      // When the shadowed variable is in the same closure scope as the
+      // kDynamicLocal variable (e.g., a non-simple parameter in FUNCTION_SCOPE
+      // shadowed by a kDynamicLocal in the body's VarBlock), HoleCheckState is
+      // not scope-independent because the kDynamicLocal variable can be shared
+      // across references in the body and references in inner closures.
+      return UpdateNeedsHoleCheck(target, proxy, scope, access_position);
+    }
     // The access_position passed to the recursive call is the closest access
     // position to the underlying variable (since it was updated during the
     // lookup traversal).
-    bool needs_check = UpdateNeedsHoleCheck(var->local_if_not_shadowed(), proxy,
-                                            scope, access_position);
+    bool needs_check =
+        UpdateNeedsHoleCheck(target, proxy, scope, access_position);
     if (needs_check) {
       var->set_hole_check_state(Variable::HoleCheckState::kForce);
     } else {
@@ -2535,36 +2544,11 @@ bool UpdateNeedsHoleCheck(Variable* var, VariableProxy* proxy, Scope* scope,
 
 }  // anonymous namespace
 
-void Scope::UpdateVariableMaybeAssigned(Variable* var, VariableProxy* proxy,
-                                        Scope* current_scope) {
-  if (proxy->is_assigned()) {
-    var->SetMaybeAssigned();
-    return;
-  }
-
-  if (proxy->is_inside_try_catch()) {
-    Variable* true_var = var;
-    while (true_var->has_local_if_not_shadowed()) {
-      true_var = true_var->local_if_not_shadowed();
-    }
-    if (!true_var->scope()->IsOuterScopeUpToClosureScopeOf(current_scope) &&
-        IsGeneratorFunction(true_var->scope()->scope_closure_function_kind())) {
-      // We treat variables captured by generator yields in a try-catch as
-      // maybe_assigned since the context allocation and assignment might be
-      // skipped when resuming from a yield.
-      // See test/mjsunit/maglev/context-inverted-generator2.js.
-      true_var->SetMaybeAssigned();
-    }
-  }
-}
-
 void Scope::ResolveTo(VariableProxy* proxy, Variable* var,
                       int access_position) {
   DCHECK_NOT_NULL(var);
   UpdateNeedsHoleCheck(var, proxy, this, access_position);
   proxy->BindTo(var);
-
-  UpdateVariableMaybeAssigned(var, proxy, this);
 }
 
 void Scope::ResolvePreparsedVariable(VariableProxy* proxy, Scope* scope,
@@ -2576,7 +2560,7 @@ void Scope::ResolvePreparsedVariable(VariableProxy* proxy, Scope* scope,
       var->set_is_used();
       if (!var->is_dynamic()) {
         var->ForceContextAllocation();
-        UpdateVariableMaybeAssigned(var, proxy, scope);
+        if (proxy->is_assigned()) var->SetMaybeAssigned();
         return;
       }
     }
@@ -2656,7 +2640,8 @@ void Scope::AllocateStackSlot(Variable* var) {
 
 
 void Scope::AllocateHeapSlot(Variable* var) {
-  var->AllocateTo(VariableLocation::CONTEXT, num_heap_slots_++);
+  var->AllocateTo(VariableLocation::CONTEXT,
+                  ContextHeaderLength() + num_heap_slots_++);
 }
 
 void DeclarationScope::AllocateParameterLocals() {
@@ -2840,10 +2825,7 @@ void Scope::AllocateVariablesRecursively() {
   this->ForEach([](Scope* scope) -> Iteration {
     DCHECK(!scope->already_resolved_);
     if (WasLazilyParsed(scope)) return Iteration::kContinue;
-    if (scope->sloppy_eval_can_extend_vars()) {
-      scope->num_heap_slots_ = Context::MIN_CONTEXT_EXTENDED_SLOTS;
-    }
-    DCHECK_EQ(scope->ContextHeaderLength(), scope->num_heap_slots_);
+    DCHECK_EQ(0, scope->num_heap_slots_);
 
     // Allocate variables for this scope.
     // Parameters must be allocated first, if any.
@@ -2855,24 +2837,11 @@ void Scope::AllocateVariablesRecursively() {
     }
     scope->AllocateNonParameterLocalsAndDeclaredGlobals();
 
-    // Force allocation of a context for this scope if necessary. For a 'with'
-    // scope and for a function scope that makes an 'eval' call we need a
-    // context, even if no local variables were statically allocated in the
-    // scope. Likewise for modules. Also force a context, if the scope is
-    // stricter than the outer scope.
-    bool must_have_context =
-        scope->is_with_scope() || scope->is_module_scope() ||
-        scope->ForceContextForLanguageMode() ||
-        (scope->is_function_scope() &&
-         scope->AsDeclarationScope()->sloppy_eval_can_extend_vars()) ||
-        (scope->is_block_scope() && scope->is_declaration_scope() &&
-         scope->AsDeclarationScope()->sloppy_eval_can_extend_vars());
-
-    // If we didn't allocate any locals in the local context, then we only
-    // need the minimal number of slots if we must have a context.
-    if (scope->num_heap_slots_ == scope->ContextHeaderLength() &&
-        !must_have_context) {
-      scope->num_heap_slots_ = 0;
+    // If we need a context, ensure num_heap_slots_ includes space for the
+    // context header.
+    if (scope->num_heap_slots_ > 0 || scope->HasContextExtensionSlot() ||
+        scope->ForceContextForLanguageMode()) {
+      scope->num_heap_slots_ += scope->ContextHeaderLength();
     }
 
     // If the number of context slots are over the function context threshold,
@@ -2882,9 +2851,6 @@ void Scope::AllocateVariablesRecursively() {
       scope->set_has_context_cells(false);
     }
 
-    // Allocation done.
-    DCHECK(scope->num_heap_slots_ == 0 ||
-           scope->num_heap_slots_ >= scope->ContextHeaderLength());
     return Iteration::kDescend;
   });
 }
@@ -2892,8 +2858,7 @@ void Scope::AllocateVariablesRecursively() {
 template <typename IsolateT>
 void Scope::AllocateScopeInfosRecursively(
     IsolateT* isolate, MaybeHandle<ScopeInfo> outer_scope,
-    std::unordered_map<int, IndirectHandle<ScopeInfo>>& scope_infos_to_reuse,
-    FunctionKind closure_function_kind) {
+    std::unordered_map<int, IndirectHandle<ScopeInfo>>& scope_infos_to_reuse) {
   DCHECK(scope_info_.is_null());
   MaybeHandle<ScopeInfo> next_outer_scope = outer_scope;
 
@@ -2915,8 +2880,7 @@ void Scope::AllocateScopeInfosRecursively(
     it->second = {};
 #endif
   } else if (NeedsScopeInfo()) {
-    scope_info_ = ScopeInfo::Create(isolate, zone(), this, outer_scope,
-                                    closure_function_kind);
+    scope_info_ = ScopeInfo::Create(isolate, zone(), this, outer_scope);
 #ifdef DEBUG
     // Mark this ID as being used.
     scope_infos_to_reuse[UniqueIdInScript()] = {};
@@ -2940,12 +2904,8 @@ void Scope::AllocateScopeInfosRecursively(
     }
     if (!scope->is_function_scope() ||
         scope->AsDeclarationScope()->ShouldEagerCompile()) {
-      FunctionKind inner_closure_kind =
-          scope->is_closure_scope()
-              ? scope->AsDeclarationScope()->function_kind()
-              : closure_function_kind;
-      scope->AllocateScopeInfosRecursively(
-          isolate, next_outer_scope, scope_infos_to_reuse, inner_closure_kind);
+      scope->AllocateScopeInfosRecursively(isolate, next_outer_scope,
+                                           scope_infos_to_reuse);
     } else {
       auto scope_it = scope_infos_to_reuse.find(scope->UniqueIdInScript());
       if (scope_it != scope_infos_to_reuse.end()) {
@@ -2963,14 +2923,12 @@ template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE) void Scope::
     AllocateScopeInfosRecursively<Isolate>(
         Isolate* isolate, MaybeHandle<ScopeInfo> outer_scope,
         std::unordered_map<int, IndirectHandle<ScopeInfo>>&
-            scope_infos_to_reuse,
-        FunctionKind closure_function_kind);
+            scope_infos_to_reuse);
 template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE) void Scope::
     AllocateScopeInfosRecursively<LocalIsolate>(
         LocalIsolate* isolate, MaybeHandle<ScopeInfo> outer_scope,
         std::unordered_map<int, IndirectHandle<ScopeInfo>>&
-            scope_infos_to_reuse,
-        FunctionKind closure_function_kind);
+            scope_infos_to_reuse);
 
 void DeclarationScope::RecalcPrivateNameContextChain() {
   // The outermost scope in a class heritage expression is marked to skip the
@@ -3028,11 +2986,8 @@ void DeclarationScope::AllocateScopeInfos(ParseInfo* parse_info,
     if (Scope* outer = scope->GetOuterScopeWithContext()) {
       DCHECK((std::is_same_v<Isolate, v8::internal::Isolate>));
       outer_scope = outer->scope_info_;
+      CHECK(!outer_scope.ToHandleChecked()->IsEmpty());
     }
-  }
-
-  if (scope->needs_private_name_context_chain_recalc()) {
-    scope->RecalcPrivateNameContextChain();
   }
 
   Tagged<WeakFixedArray> infos = script->infos();
@@ -3054,7 +3009,7 @@ void DeclarationScope::AllocateScopeInfos(ParseInfo* parse_info,
         Tagged<ScopeInfo> scope_info;
         if (Is<SharedFunctionInfo>(info)) {
           Tagged<SharedFunctionInfo> sfi = Cast<SharedFunctionInfo>(info);
-          if (!sfi->scope_info()->IsEmpty()) {
+          if (sfi->HasScopeInfo()) {
             scope_info = sfi->scope_info();
           } else if (sfi->HasOuterScopeInfo()) {
             scope_info = sfi->GetOuterScopeInfo();
@@ -3063,6 +3018,7 @@ void DeclarationScope::AllocateScopeInfos(ParseInfo* parse_info,
           }
         } else {
           scope_info = Cast<ScopeInfo>(info);
+          DCHECK(!scope_info->IsEmpty());
         }
         while (true) {
           if (scope_info == outer) break;
@@ -3074,8 +3030,7 @@ void DeclarationScope::AllocateScopeInfos(ParseInfo* parse_info,
             // TODO(crbug.com/401059828): remove once crashes are gone.
             int last_checked_field_index = 0;
             bool equal_scopes =
-                it->second->Equals(scope_info, parse_info_sfi->live_edited(),
-                                   &last_checked_field_index);
+                it->second->Equals(scope_info, &last_checked_field_index);
 
             std::unique_ptr<char[]> script_name_or_url;
             size_t script_name_or_url_length = 0;
@@ -3179,25 +3134,16 @@ void DeclarationScope::AllocateScopeInfos(ParseInfo* parse_info,
     }
   }
 
-  scope->AllocateScopeInfosRecursively(
-      isolate, outer_scope, scope_infos_to_reuse,
-      scope->GetClosureScope()->function_kind());
+  scope->AllocateScopeInfosRecursively(isolate, outer_scope,
+                                       scope_infos_to_reuse);
 
   // The debugger expects all shared function infos to contain a scope info.
   // Since the top-most scope will end up in a shared function info, make sure
   // it has one, even if it doesn't need a scope info.
   // TODO(yangguo): Remove this requirement.
   if (scope->scope_info_.is_null()) {
-    scope->scope_info_ = ScopeInfo::Create(isolate, scope->zone(), scope,
-                                           outer_scope, scope->function_kind());
-  }
-
-  // Ensuring that the outer script scope has a scope info avoids having
-  // special case for native contexts vs other contexts.
-  if (parse_info->script_scope() &&
-      parse_info->script_scope()->scope_info_.is_null()) {
-    parse_info->script_scope()->scope_info_ =
-        isolate->factory()->empty_scope_info();
+    scope->scope_info_ =
+        ScopeInfo::Create(isolate, scope->zone(), scope, outer_scope);
   }
 }
 

@@ -241,6 +241,8 @@ class BytecodeGraphBuilder {
     kSet,
     // Define value to the receiver without checking the prototype chain.
     kDefineOwn,
+    // Like kDefineOwn, but inside an object literal
+    kDefineOwnInLiteral
   };
   void BuildNamedStore(NamedStoreMode store_mode);
   void BuildLdaLookupSlot(TypeofMode typeof_mode);
@@ -254,7 +256,7 @@ class BytecodeGraphBuilder {
                  std::initializer_list<Node*> args, FeedbackSource source) {
     BuildCall(receiver_mode, args.begin(), args.size(), source);
   }
-  void BuildUnaryOp(const Operator* op);
+  void BuildUnaryOpWithEmbeddedFeedback(const Operator* op);
   void BuildCompareOp(const Operator* op);
   void BuildCompareOpWithEmbeddedFeedback(const Operator* op);
   void BuildBinaryOpWithEmbeddedFeedback(const Operator* op);
@@ -267,8 +269,10 @@ class BytecodeGraphBuilder {
   // Optional early lowering to the simplified operator level.  Note that
   // the result has already been wired into the environment just like
   // any other invocation of {NewNode} would do.
-  JSTypeHintLowering::LoweringResult TryBuildSimplifiedUnaryOp(
+  JSTypeHintLowering::LoweringResult TryBuildSimplifiedTypeOf(
       const Operator* op, Node* operand, FeedbackSlot slot);
+  JSTypeHintLowering::LoweringResult TryBuildSimplifiedUnaryOp(
+      const Operator* op, Node* operand);
   JSTypeHintLowering::LoweringResult TryBuildSimplifiedBinaryOp(
       const Operator* op, Node* left, Node* right, FeedbackSlot slot);
   JSTypeHintLowering::LoweringResult TryBuildSimplifiedBinaryOp(
@@ -540,7 +544,6 @@ class BytecodeGraphBuilder {
   static constexpr int kBinaryOperationHintIndex = 1;
   static constexpr int kCompareOperationHintIndex = 1;
   static constexpr int kCountOperationHintIndex = 0;
-  static constexpr int kUnaryOperationHintIndex = 0;
 };
 
 // The abstract execution environment simulates the content of the interpreter
@@ -1374,6 +1377,7 @@ void BytecodeGraphBuilder::BuildFunctionEntryStackCheck() {
 }
 
 void BytecodeGraphBuilder::BuildIterationBodyStackCheck() {
+  if (V8_UNLIKELY(v8_flags.disable_loop_stack_checks)) return;
   Node* node =
       NewNode(javascript()->StackCheck(StackCheckKind::kJSIterationBody));
   environment()->RecordAfterState(node, Environment::kAttachFrameState);
@@ -1568,6 +1572,11 @@ void BytecodeGraphBuilder::VisitLdaTheHole() {
   environment()->BindAccumulator(node);
 }
 
+void BytecodeGraphBuilder::VisitLdaTdzHole() {
+  Node* node = jsgraph()->TdzHoleConstant();
+  environment()->BindAccumulator(node);
+}
+
 void BytecodeGraphBuilder::VisitLdaTrue() {
   Node* node = jsgraph()->TrueConstant();
   environment()->BindAccumulator(node);
@@ -1724,9 +1733,13 @@ void BytecodeGraphBuilder::VisitLdaContextSlot() {
 }
 
 void BytecodeGraphBuilder::VisitLdaImmutableContextSlot() {
+  // LdaImmutableContextSlot is emitted for kNotAssigned context slots, which
+  // the debugger may still mutate at runtime.
+  bool immutable =
+      !broker()->isolate()->is_context_slot_not_assigned_unreliable();
   const Operator* op = javascript()->LoadContextNoCell(
       bytecode_iterator().GetUnsignedImmediateOperand(2),
-      bytecode_iterator().GetContextSlotOperand(1), true);
+      bytecode_iterator().GetContextSlotOperand(1), immutable);
   Node* node = NewNode(op);
   Node* context =
       environment()->LookupRegister(bytecode_iterator().GetRegisterOperand(0));
@@ -1749,8 +1762,12 @@ void BytecodeGraphBuilder::VisitLdaCurrentContextSlot() {
 }
 
 void BytecodeGraphBuilder::VisitLdaImmutableCurrentContextSlot() {
+  // LdaImmutableCurrentContextSlot is emitted for kNotAssigned context slots,
+  // which the debugger may still mutate at runtime.
+  bool immutable =
+      !broker()->isolate()->is_context_slot_not_assigned_unreliable();
   const Operator* op = javascript()->LoadContextNoCell(
-      0, bytecode_iterator().GetContextSlotOperand(0), true);
+      0, bytecode_iterator().GetContextSlotOperand(0), immutable);
   Node* node = NewNode(op);
   environment()->BindAccumulator(node);
 }
@@ -2187,7 +2204,12 @@ void BytecodeGraphBuilder::BuildNamedStore(NamedStoreMode store_mode) {
     DCHECK_EQ(FeedbackSlotKind::kDefineNamedOwn,
               broker()->GetFeedbackSlotKind(feedback));
 
-    op = javascript()->DefineNamedOwnProperty(name, feedback);
+    op = javascript()->DefineNamedOwnProperty(false, name, feedback);
+  } else if (store_mode == NamedStoreMode::kDefineOwnInLiteral) {
+    DCHECK_EQ(FeedbackSlotKind::kDefineNamedOwn,
+              broker()->GetFeedbackSlotKind(feedback));
+
+    op = javascript()->DefineNamedOwnProperty(true, name, feedback);
   } else {
     DCHECK_EQ(NamedStoreMode::kSet, store_mode);
     LanguageMode language_mode =
@@ -2309,6 +2331,10 @@ void BytecodeGraphBuilder::VisitDefineNamedOwnProperty() {
   BuildNamedStore(NamedStoreMode::kDefineOwn);
 }
 
+void BytecodeGraphBuilder::VisitDefineNamedOwnPropertyInLiteral() {
+  BuildNamedStore(NamedStoreMode::kDefineOwnInLiteral);
+}
+
 void BytecodeGraphBuilder::VisitSetKeyedProperty() {
   PrepareEagerCheckpoint();
   Node* value = environment()->LookupAccumulator();
@@ -2412,15 +2438,7 @@ void BytecodeGraphBuilder::VisitPopContext() {
 void BytecodeGraphBuilder::VisitCreateClosure() {
   SharedFunctionInfoRef shared_info =
       MakeRefForConstantPoolOperand<SharedFunctionInfo>(0);
-  AllocationType allocation =
-      interpreter::CreateClosureFlags::PretenuredBit::decode(
-          bytecode_iterator().GetFlag8Operand(2))
-          ? AllocationType::kOld
-          : AllocationType::kYoung;
-  CodeRef compile_lazy =
-      MakeRef(broker(), *BUILTIN_CODE(jsgraph()->isolate(), CompileLazy));
-  const Operator* op =
-      javascript()->CreateClosure(shared_info, compile_lazy, allocation);
+  const Operator* op = javascript()->CreateClosure(shared_info);
   Node* closure = NewNode(
       op, BuildLoadFeedbackCell(bytecode_iterator().GetFeedbackSlotOperand(1)));
   environment()->BindAccumulator(closure);
@@ -3069,27 +3087,27 @@ void BytecodeGraphBuilder::BuildHoleCheckAndThrow(
   environment()->BindAccumulator(accumulator);
 }
 
-void BytecodeGraphBuilder::VisitThrowReferenceErrorIfHole() {
+void BytecodeGraphBuilder::VisitThrowReferenceErrorIfTdzHole() {
   Node* accumulator = environment()->LookupAccumulator();
   Node* check_for_hole = NewNode(simplified()->ReferenceEqual(), accumulator,
-                                 jsgraph()->TheHoleConstant());
+                                 jsgraph()->TdzHoleConstant());
   Node* name =
       jsgraph()->ConstantNoHole(MakeRefForConstantPoolOperand(0), broker());
   BuildHoleCheckAndThrow(check_for_hole,
                          Runtime::kThrowAccessedUninitializedVariable, name);
 }
 
-void BytecodeGraphBuilder::VisitThrowSuperNotCalledIfHole() {
+void BytecodeGraphBuilder::VisitThrowSuperNotCalledIfTdzHole() {
   Node* accumulator = environment()->LookupAccumulator();
   Node* check_for_hole = NewNode(simplified()->ReferenceEqual(), accumulator,
-                                 jsgraph()->TheHoleConstant());
+                                 jsgraph()->TdzHoleConstant());
   BuildHoleCheckAndThrow(check_for_hole, Runtime::kThrowSuperNotCalled);
 }
 
-void BytecodeGraphBuilder::VisitThrowSuperAlreadyCalledIfNotHole() {
+void BytecodeGraphBuilder::VisitThrowSuperAlreadyCalledIfNotTdzHole() {
   Node* accumulator = environment()->LookupAccumulator();
   Node* check_for_hole = NewNode(simplified()->ReferenceEqual(), accumulator,
-                                 jsgraph()->TheHoleConstant());
+                                 jsgraph()->TdzHoleConstant());
   Node* check_for_not_hole =
       NewNode(simplified()->BooleanNot(), check_for_hole);
   BuildHoleCheckAndThrow(check_for_not_hole,
@@ -3121,15 +3139,14 @@ void BytecodeGraphBuilder::VisitThrowIfNotSuperConstructor() {
                               constructor);
 }
 
-void BytecodeGraphBuilder::BuildUnaryOp(const Operator* op) {
-  DCHECK(JSOperator::IsUnaryWithFeedback(op->opcode()));
+void BytecodeGraphBuilder::BuildUnaryOpWithEmbeddedFeedback(
+    const Operator* op) {
+  DCHECK(JSOperator::IsUnaryWithEmbeddedFeedback(op->opcode()));
   PrepareEagerCheckpoint();
   Node* operand = environment()->LookupAccumulator();
 
-  FeedbackSlot slot =
-      bytecode_iterator().GetSlotOperand(kUnaryOperationHintIndex);
   JSTypeHintLowering::LoweringResult lowering =
-      TryBuildSimplifiedUnaryOp(op, operand, slot);
+      TryBuildSimplifiedUnaryOp(op, operand);
   if (lowering.IsExit()) return;
 
   Node* node = nullptr;
@@ -3138,7 +3155,7 @@ void BytecodeGraphBuilder::BuildUnaryOp(const Operator* op) {
   } else {
     DCHECK(!lowering.Changed());
     DCHECK(IrOpcode::IsFeedbackCollectingOpcode(op->opcode()));
-    node = NewNode(op, operand, feedback_vector_node());
+    node = NewNode(op, operand);
   }
 
   environment()->BindAccumulator(node, Environment::kAttachFrameState);
@@ -3214,27 +3231,31 @@ CallFeedbackRelation BytecodeGraphBuilder::ComputeCallFeedbackRelation(
 }
 
 void BytecodeGraphBuilder::VisitBitwiseNot() {
-  FeedbackSource feedback = CreateFeedbackSource(
-      bytecode_iterator().GetSlotOperand(kUnaryOperationHintIndex));
-  BuildUnaryOp(javascript()->BitwiseNot(feedback));
+  const BinaryOperationHint hint =
+      bytecode_iterator()
+          .GetEmbeddedOperationHint<v8::internal::BinaryOperationFeedback>();
+  BuildUnaryOpWithEmbeddedFeedback(javascript()->BitwiseNot(hint));
 }
 
 void BytecodeGraphBuilder::VisitDec() {
-  FeedbackSource feedback = CreateFeedbackSource(
-      bytecode_iterator().GetSlotOperand(kUnaryOperationHintIndex));
-  BuildUnaryOp(javascript()->Decrement(feedback));
+  const BinaryOperationHint hint =
+      bytecode_iterator()
+          .GetEmbeddedOperationHint<v8::internal::BinaryOperationFeedback>();
+  BuildUnaryOpWithEmbeddedFeedback(javascript()->Decrement(hint));
 }
 
 void BytecodeGraphBuilder::VisitInc() {
-  FeedbackSource feedback = CreateFeedbackSource(
-      bytecode_iterator().GetSlotOperand(kUnaryOperationHintIndex));
-  BuildUnaryOp(javascript()->Increment(feedback));
+  const BinaryOperationHint hint =
+      bytecode_iterator()
+          .GetEmbeddedOperationHint<v8::internal::BinaryOperationFeedback>();
+  BuildUnaryOpWithEmbeddedFeedback(javascript()->Increment(hint));
 }
 
 void BytecodeGraphBuilder::VisitNegate() {
-  FeedbackSource feedback = CreateFeedbackSource(
-      bytecode_iterator().GetSlotOperand(kUnaryOperationHintIndex));
-  BuildUnaryOp(javascript()->Negate(feedback));
+  const BinaryOperationHint hint =
+      bytecode_iterator()
+          .GetEmbeddedOperationHint<v8::internal::BinaryOperationFeedback>();
+  BuildUnaryOpWithEmbeddedFeedback(javascript()->Negate(hint));
 }
 
 void BytecodeGraphBuilder::VisitAdd() {
@@ -3469,7 +3490,7 @@ void BytecodeGraphBuilder::VisitTypeOf() {
 
   FeedbackSlot slot = bytecode_iterator().GetSlotOperand(0);
   JSTypeHintLowering::LoweringResult lowering =
-      TryBuildSimplifiedUnaryOp(simplified()->TypeOf(), operand, slot);
+      TryBuildSimplifiedTypeOf(simplified()->TypeOf(), operand, slot);
   if (lowering.IsExit()) return;
 
   Node* node = nullptr;
@@ -3734,7 +3755,7 @@ void BytecodeGraphBuilder::VisitToName() {
 }
 
 void BytecodeGraphBuilder::VisitToObject() {
-  BuildCastOperator(javascript()->ToObject());
+  BuildCastOperator(javascript()->ToObject(ToObjectMode::kForInOrWith));
 }
 
 void BytecodeGraphBuilder::VisitToString() {
@@ -4440,14 +4461,26 @@ void BytecodeGraphBuilder::BuildJumpIfForInDone() {
 }
 
 JSTypeHintLowering::LoweringResult
-BytecodeGraphBuilder::TryBuildSimplifiedUnaryOp(const Operator* op,
-                                                Node* operand,
-                                                FeedbackSlot slot) {
+BytecodeGraphBuilder::TryBuildSimplifiedTypeOf(const Operator* op,
+                                               Node* operand,
+                                               FeedbackSlot slot) {
   Node* effect = environment()->GetEffectDependency();
   Node* control = environment()->GetControlDependency();
   JSTypeHintLowering::LoweringResult result =
-      type_hint_lowering().ReduceUnaryOperation(op, operand, effect, control,
-                                                slot);
+      type_hint_lowering().ReduceTypeOfOperation(op, operand, effect, control,
+                                                 slot);
+  ApplyEarlyReduction(result);
+  return result;
+}
+
+JSTypeHintLowering::LoweringResult
+BytecodeGraphBuilder::TryBuildSimplifiedUnaryOp(const Operator* op,
+                                                Node* operand) {
+  Node* effect = environment()->GetEffectDependency();
+  Node* control = environment()->GetControlDependency();
+  JSTypeHintLowering::LoweringResult result =
+      type_hint_lowering().ReduceUnaryOperationWithEmbeddedHint(
+          op, operand, effect, control);
   ApplyEarlyReduction(result);
   return result;
 }

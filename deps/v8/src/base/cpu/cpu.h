@@ -97,6 +97,7 @@ class V8_BASE_EXPORT CPU final {
   bool has_lzcnt() const { return has_lzcnt_; }
   bool has_popcnt() const { return has_popcnt_; }
   bool has_apx_f() const { return has_apx_f_; }
+  bool has_avx10_1() const { return has_avx10_1_; }
   bool is_atom() const { return is_atom_; }
   bool has_intel_jcc_erratum() const { return has_intel_jcc_erratum_; }
   bool has_cetss() const { return has_cetss_; }
@@ -131,7 +132,9 @@ class V8_BASE_EXPORT CPU final {
   bool has_cssc() const { return has_cssc_; }
   bool has_mops() const { return has_mops_; }
   bool has_sve() const { return has_sve_; }
+  bool has_sve2() const { return has_sve2_; }
   bool has_svebitperm() const { return has_svebitperm_; }
+  bool has_lrcpc2() const { return has_lrcpc2_; }
 
   // mips features
   bool is_fp64_mode() const { return is_fp64_mode_; }
@@ -145,6 +148,8 @@ class V8_BASE_EXPORT CPU final {
   bool has_zbs() const { return has_zbs_; }
   bool has_zfa() const { return has_zfa_; }
   bool has_rvc() const { return has_rvc_; }
+  bool has_zfh() const { return has_zfh_; }
+  bool has_zvfh() const { return has_zvfh_; }
   enum class RV_MMU_MODE {
     kRiscvSV39,
     kRiscvSV48,
@@ -202,6 +207,7 @@ class V8_BASE_EXPORT CPU final {
   bool has_lzcnt_ = false;
   bool has_popcnt_ = false;
   bool has_apx_f_ = false;
+  bool has_avx10_1_ = false;
   bool has_idiva_ = false;
   bool has_neon_ = false;
   bool has_thumb2_ = false;
@@ -219,7 +225,9 @@ class V8_BASE_EXPORT CPU final {
   bool has_cssc_ = false;
   bool has_mops_ = false;
   bool has_sve_ = false;
+  bool has_sve2_ = false;
   bool has_svebitperm_ = false;
+  bool has_lrcpc2_ = false;
   bool is_fp64_mode_ = false;
   bool has_non_stop_time_stamp_counter_ = false;
   bool is_running_in_vm_ = false;
@@ -231,6 +239,8 @@ class V8_BASE_EXPORT CPU final {
   bool has_zbb_ = false;
   bool has_zbs_ = false;
   bool has_zfa_ = false;
+  bool has_zfh_ = false;
+  bool has_zvfh_ = false;
   bool has_rvc_ = false;
   bool has_lsx_ = false;
   bool has_lasx_ = false;

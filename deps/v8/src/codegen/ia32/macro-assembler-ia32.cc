@@ -1083,13 +1083,6 @@ void MacroAssembler::LeaveFrame(StackFrame::Type type) {
     cmp(Operand(ebp, CommonFrameConstants::kContextOrFrameTypeOffset),
         Immediate(StackFrame::TypeToMarker(type)));
     j(equal, &ok, Label::kNear);
-#if V8_ENABLE_WEBASSEMBLY
-    if (type == StackFrame::WASM && v8_flags.wasm_growable_stacks) {
-      cmp(Operand(ebp, CommonFrameConstants::kContextOrFrameTypeOffset),
-          Immediate(StackFrame::TypeToMarker(StackFrame::WASM_SEGMENT_START)));
-      j(equal, &ok, Label::kNear);
-    }
-#endif
     Abort(AbortReason::kStackFrameTypesMustMatch);
     bind(&ok);
   }
@@ -1270,6 +1263,31 @@ Operand MacroAssembler::StackLimitAsOperand(StackLimitKind kind) {
 void MacroAssembler::CompareStackLimit(Register with, StackLimitKind kind) {
   ASM_CODE_COMMENT(this);
   cmp(with, StackLimitAsOperand(kind));
+}
+
+void MacroAssembler::CompareRealStackLimit(uint32_t stack_space) {
+  ASM_CODE_COMMENT(this);
+  if (stack_space == 0) {
+    CompareStackLimit(esp, StackLimitKind::kRealStackLimit);
+    return;
+  }
+  push(eax);
+  if (stack_space < 4 * KB) {
+    // Page 0 is never mapped, so {esp >= 4 * KB} and {esp - stack_space}
+    // cannot underflow (e.g. compiled JS-to-Wasm wrappers).
+    lea(eax, Operand(esp, -static_cast<int32_t>(stack_space)));
+    CompareStackLimit(eax, StackLimitKind::kRealStackLimit);
+  } else {
+    Label underflow;
+    mov(eax, esp);
+    sub(eax, Immediate(static_cast<int32_t>(stack_space)));
+    // On underflow ({esp < stack_space}), {sub} leaves CF = 1; skip the
+    // compare so {pop} preserves CF = 1 ({below}).
+    j(below, &underflow, Label::kNear);
+    CompareStackLimit(eax, StackLimitKind::kRealStackLimit);
+    bind(&underflow);
+  }
+  pop(eax);
 }
 
 void MacroAssembler::StackOverflowCheck(Register num_args, Register scratch,
@@ -2087,7 +2105,7 @@ void MacroAssembler::LoadEntrypointFromJSDispatchTable(
 }
 
 void MacroAssembler::CallJSFunction(Register function_object,
-                                    uint16_t argument_count) {
+                                    uint16_t expected_parameter_count) {
   static_assert(kJavaScriptCallCodeStartRegister == ecx, "ABI mismatch");
   mov(ecx,
       FieldOperand(function_object, offsetof(JSFunction, dispatch_handle_)));

@@ -34,11 +34,13 @@ FieldAccess AccessBuilder::ForExternalIntPtr() {
 }
 
 // static
-FieldAccess AccessBuilder::ForMap(WriteBarrierKind write_barrier) {
+FieldAccess AccessBuilder::ForMap(WriteBarrierKind write_barrier,
+                                  SharedFlag shared_base) {
   FieldAccess access = {kTaggedBase,           offsetof(HeapObject, map_),
                         MaybeHandle<Name>(),   OptionalMapRef(),
                         Type::OtherInternal(), MachineType::MapInHeader(),
                         write_barrier,         "Map"};
+  access.shared_base = shared_base;
   return access;
 }
 
@@ -282,32 +284,6 @@ FieldAccess AccessBuilder::ForJSFunctionPrototypeOrInitialMap() {
 }
 
 // static
-FieldAccess AccessBuilder::ForJSProxyTarget() {
-  FieldAccess access = {kTaggedBase,
-                        offsetof(JSProxy, target_),
-                        MaybeHandle<Name>(),
-                        OptionalMapRef(),
-                        Type::ReceiverOrNull(),
-                        MachineType::TaggedPointer(),
-                        kPointerWriteBarrier,
-                        "JSProxyTarget"};
-  return access;
-}
-
-// static
-FieldAccess AccessBuilder::ForJSProxyHandler() {
-  FieldAccess access = {kTaggedBase,
-                        offsetof(JSProxy, handler_),
-                        MaybeHandle<Name>(),
-                        OptionalMapRef(),
-                        Type::ReceiverOrNull(),
-                        MachineType::TaggedPointer(),
-                        kPointerWriteBarrier,
-                        "JSProxyHandler"};
-  return access;
-}
-
-// static
 FieldAccess AccessBuilder::ForJSFunctionContext() {
   FieldAccess access = {kTaggedBase,          offsetof(JSFunction, context_),
                         MaybeHandle<Name>(),  OptionalMapRef(),
@@ -324,6 +300,7 @@ FieldAccess AccessBuilder::ForJSFunctionSharedFunctionInfo() {
       Handle<Name>(),        OptionalMapRef(),
       Type::OtherInternal(), MachineType::TaggedPointer(),
       kPointerWriteBarrier,  "JSFunctionSharedFunctionInfo"};
+  access.is_immutable = true;
   return access;
 }
 
@@ -334,8 +311,8 @@ FieldAccess AccessBuilder::ForJSFunctionFeedbackCell() {
       Handle<Name>(),       OptionalMapRef(),
       Type::Internal(),     MachineType::TaggedPointer(),
       kPointerWriteBarrier, "JSFunctionFeedbackCell"};
-  // The feedback cell is only set when the JSFunction is allocated, or via
-  // LiveEdit, but that doesn't concern optimized code, so treat it as const.
+  // The feedback cell is only set when the JSFunction is allocated, so treat
+  // it as const.
   access.is_immutable = true;
   return access;
 }
@@ -413,10 +390,10 @@ FieldAccess AccessBuilder::ForJSGeneratorObjectFunction() {
 // static
 FieldAccess AccessBuilder::ForJSGeneratorObjectReceiver() {
   FieldAccess access = {
-      kTaggedBase,          offsetof(JSGeneratorObject, receiver_),
-      Handle<Name>(),       OptionalMapRef(),
-      Type::Internal(),     MachineType::AnyTagged(),
-      kPointerWriteBarrier, "JSGeneratorObjectReceiver"};
+      kTaggedBase,       offsetof(JSGeneratorObject, receiver_),
+      Handle<Name>(),    OptionalMapRef(),
+      Type::Any(),       MachineType::AnyTagged(),
+      kFullWriteBarrier, "JSGeneratorObjectReceiver"};
   return access;
 }
 
@@ -758,13 +735,13 @@ FieldAccess AccessBuilder::ForJSRegExpData() {
                         MaybeHandle<Name>(),
                         OptionalMapRef(),
                         Type::OtherInternal(),
-                        MachineType::IndirectPointer(),
-                        kIndirectPointerWriteBarrier,
+                        MachineType::TrustedPointer(),
+                        kTrustedPointerWriteBarrier,
                         "JSRegExpData",
                         ConstFieldInfo::None(),
                         false,
                         kExternalPointerNullTag,
-                        kRegExpDataIndirectPointerTag,
+                        kRegExpDataTrustedPointerTag,
                         false,
                         false};
   return access;

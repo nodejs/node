@@ -72,6 +72,7 @@
 #include "src/objects/megadom-handler-inl.h"
 #include "src/objects/microtask-inl.h"
 #include "src/objects/module-inl.h"
+#include "src/objects/object-conversions-inl.h"
 #include "src/objects/objects-body-descriptors-inl.h"
 #include "src/objects/objects-inl.h"
 #include "src/objects/promise-inl.h"
@@ -230,14 +231,18 @@ DirectHandle<FieldType> Object::OptimalType(Tagged<Object> obj,
   return FieldType::Any(isolate);
 }
 
-Handle<UnionOf<JSAny, Hole>> Object::NewStorageFor(
-    Isolate* isolate, Handle<UnionOf<JSAny, Hole>> object,
+Handle<UnionOf<JSAny, Hole, UninitializedHeapNumber>> Object::NewStorageFor(
+    Isolate* isolate,
+    Handle<UnionOf<JSAny, Hole, UninitializedHeapNumber>> object,
     Representation representation) {
   if (!representation.IsDouble()) return object;
-  Handle<HeapNumber> result = isolate->factory()->NewHeapNumberWithHoleNaN();
+  DCHECK(!IsUninitializedHeapNumber(*object));
+  if (IsUninitializedHeapNumber(*object)) return object;
   if (IsUninitializedHole(*object)) {
-    result->set_value_as_bits(kHoleNanInt64);
-  } else if (IsHeapNumber(*object)) {
+    return isolate->factory()->NewUninitializedHeapNumber();
+  }
+  Handle<HeapNumber> result = isolate->factory()->NewHeapNumberFromBits(0);
+  if (IsHeapNumber(*object)) {
     // Ensure that all bits of the double value are preserved.
     result->set_value_as_bits(Cast<HeapNumber>(*object)->value_as_bits());
   } else {
@@ -409,17 +414,14 @@ template <template <typename> typename HandleType>
 typename HandleType<Number>::MaybeType Object::ConvertToUint32(
     Isolate* isolate, HandleType<Object> input) {
   ASSIGN_RETURN_ON_EXCEPTION(isolate, input, ConvertToNumber(isolate, input));
-  if (IsSmi(*input)) {
-    return typename HandleType<Number>::MaybeType(
-        Smi::ToUint32Smi(Cast<Smi>(*input)), isolate);
-  }
+  if (IsSmi(*input) && Smi::ToInt(*input) >= 0) return Cast<Smi>(input);
   return isolate->factory()->NewNumberFromUint(
-      DoubleToUint32(Cast<HeapNumber>(*input)->value()));
+      DoubleToUint32(Object::NumberValue(Cast<Number>(*input))));
 }
 
-template MaybeDirectHandle<Number> Object::ConvertToUint32(
+template V8_EXPORT_PRIVATE MaybeDirectHandle<Number> Object::ConvertToUint32(
     Isolate* isolate, DirectHandle<Object> input);
-template MaybeIndirectHandle<Number> Object::ConvertToUint32(
+template V8_EXPORT_PRIVATE MaybeIndirectHandle<Number> Object::ConvertToUint32(
     Isolate* isolate, IndirectHandle<Object> input);
 
 // static
@@ -478,6 +480,16 @@ template <template <typename> typename HandleType>
 typename HandleType<String>::MaybeType Object::ConvertToString(
     Isolate* isolate, HandleType<Object> input) {
   while (true) {
+#if V8_ENABLE_WEBASSEMBLY
+    // We generally don't let the WasmNull escape into the JavaScript world,
+    // but some builtins may encounter it when called directly from Wasm code.
+    // This must be checked first, because WasmNull is entirely inaccessible,
+    // even its map, so we have to compare it by pointer before loading
+    // anything from it.
+    if (IsWasmNull(*input)) {
+      return isolate->factory()->null_string();
+    }
+#endif
     if (IsOddball(*input)) {
       HandleType<String> result(Cast<Oddball>(input)->to_string(), isolate);
       return result;
@@ -491,13 +503,6 @@ typename HandleType<String>::MaybeType Object::ConvertToString(
     if (IsBigInt(*input)) {
       return BigInt::ToString(isolate, Cast<BigInt>(input));
     }
-#if V8_ENABLE_WEBASSEMBLY
-    // We generally don't let the WasmNull escape into the JavaScript world,
-    // but some builtins may encounter it when called directly from Wasm code.
-    if (IsWasmNull(*input)) {
-      return isolate->factory()->null_string();
-    }
-#endif
     ASSIGN_RETURN_ON_EXCEPTION(
         isolate, input,
         JSReceiver::ToPrimitive(isolate, Cast<JSReceiver>(input),
@@ -1364,6 +1369,7 @@ MaybeHandle<Object> Object::GetProperty(LookupIterator* it,
               isolate, it->GetHolder<JSDeferredModuleNamespace>());
           RETURN_EXCEPTION_IF_EXCEPTION(isolate);
         }
+        JSModuleNamespace::MaybeCountMissingDefaultWithStarExport(it);
         continue;
       }
       case LookupIterator::ACCESSOR:
@@ -1456,10 +1462,10 @@ MaybeHandle<JSAny> JSProxy::GetProperty(Isolate* isolate,
       isolate, trap_result,
       Execution::Call(isolate, trap, handler, base::VectorOf(args)));
 
-  MaybeHandle<JSAny> result =
+  MaybeDirectHandle<JSAny> result =
       JSProxy::CheckGetSetTrapResult(isolate, name, target, trap_result, kGet);
   if (result.is_null()) {
-    return result;
+    return {};
   }
 
   // 11. Return trap_result
@@ -1467,7 +1473,7 @@ MaybeHandle<JSAny> JSProxy::GetProperty(Isolate* isolate,
 }
 
 // static
-MaybeHandle<JSAny> JSProxy::CheckGetSetTrapResult(
+MaybeDirectHandle<JSAny> JSProxy::CheckGetSetTrapResult(
     Isolate* isolate, DirectHandle<Name> name, DirectHandle<JSReceiver> target,
     DirectHandle<Object> trap_result, AccessKind access_kind) {
   // 9. Let targetDesc be ? target.[[GetOwnProperty]](P).
@@ -1522,7 +1528,7 @@ MaybeHandle<JSAny> JSProxy::CheckGetSetTrapResult(
       }
     }
   }
-  return isolate->factory()->undefined_value();
+  return Cast<JSAny>(trap_result);
 }
 
 // static
@@ -1601,6 +1607,26 @@ MaybeDirectHandle<JSPrototype> JSProxy::GetPrototype(
   return handler_proto;
 }
 
+MaybeHandle<JSAny> Object::GetPropertyWithAccessor(
+    LookupIterator* it, DirectHandle<AccessorInfo> info) {
+  Isolate* isolate = it->isolate();
+  DirectHandle<Name> name = it->GetName();
+
+  if (!info->has_getter(isolate)) {
+    return isolate->factory()->undefined_value();
+  }
+
+  PropertyCallbackArguments args(isolate, it->GetHolderForApi());
+  DirectHandle<JSAny> result = args.CallAccessorGetter(isolate, info, name);
+  RETURN_EXCEPTION_IF_EXCEPTION(isolate);
+  Handle<JSAny> reboxed_result(*result, isolate);
+  if (info->replace_on_access()) {
+    RETURN_ON_EXCEPTION(isolate, Accessors::ReplaceAccessorWithDataProperty(
+                                     isolate, args.holder(), name, result));
+  }
+  return reboxed_result;
+}
+
 MaybeHandle<JSAny> Object::GetPropertyWithAccessor(LookupIterator* it) {
   Isolate* isolate = it->isolate();
   DirectHandle<Object> structure = it->GetAccessors();
@@ -1611,22 +1637,7 @@ MaybeHandle<JSAny> Object::GetPropertyWithAccessor(LookupIterator* it) {
 
   // API style callbacks.
   if (IsAccessorInfo(*structure)) {
-    DirectHandle<Name> name = it->GetName();
-    auto info = Cast<AccessorInfo>(structure);
-
-    if (!info->has_getter(isolate)) {
-      return isolate->factory()->undefined_value();
-    }
-
-    PropertyCallbackArguments args(isolate, it->GetHolderForApi());
-    DirectHandle<JSAny> result = args.CallAccessorGetter(isolate, info, name);
-    RETURN_EXCEPTION_IF_EXCEPTION(isolate);
-    Handle<JSAny> reboxed_result(*result, isolate);
-    if (info->replace_on_access()) {
-      RETURN_ON_EXCEPTION(isolate, Accessors::ReplaceAccessorWithDataProperty(
-                                       isolate, args.holder(), name, result));
-    }
-    return reboxed_result;
+    return GetPropertyWithAccessor(it, Cast<AccessorInfo>(structure));
   }
 
   auto accessor_pair = Cast<AccessorPair>(structure);
@@ -1662,10 +1673,37 @@ MaybeHandle<JSAny> Object::GetPropertyWithAccessor(LookupIterator* it) {
 }
 
 Maybe<bool> Object::SetPropertyWithAccessor(LookupIterator* it,
+                                            DirectHandle<AccessorInfo> info,
                                             DirectHandle<Object> value,
                                             Maybe<ShouldThrow> should_throw) {
   Isolate* isolate = it->isolate();
-  DirectHandle<Object> structure = it->GetAccessors();
+  DirectHandle<Name> name = it->GetName();
+
+  if (!info->has_setter(isolate)) {
+    // TODO(verwaest): We should not get here anymore once all AccessorInfos
+    // are marked as special_data_property. They cannot both be writable and
+    // not have a setter.
+    return Just(true);
+  }
+
+  PropertyCallbackArguments args(isolate, it->GetHolderForApi(), should_throw);
+  bool result = args.CallAccessorSetter(isolate, info, name, value);
+  RETURN_VALUE_IF_EXCEPTION(isolate, Nothing<bool>());
+  if (!result) {
+    // Make sure TypeError is thrown if necessary in case the callback
+    // failed to set the property.
+    RETURN_FAILURE(isolate, GetShouldThrow(isolate, should_throw),
+                   NewTypeError(MessageTemplate::kStrictCannotSetProperty,
+                                it->GetName(), args.holder()));
+  }
+  return Just(result);
+}
+
+Maybe<bool> Object::SetPropertyWithAccessor(LookupIterator* it,
+                                            DirectHandle<Object> structure,
+                                            DirectHandle<Object> value,
+                                            Maybe<ShouldThrow> should_throw) {
+  Isolate* isolate = it->isolate();
 
   // We should never get here to initialize a const with the hole value since a
   // const declaration would conflict with the setter.
@@ -1673,28 +1711,8 @@ Maybe<bool> Object::SetPropertyWithAccessor(LookupIterator* it,
 
   // API style callbacks.
   if (IsAccessorInfo(*structure)) {
-    DirectHandle<Name> name = it->GetName();
-    auto info = Cast<AccessorInfo>(structure);
-
-    if (!info->has_setter(isolate)) {
-      // TODO(verwaest): We should not get here anymore once all AccessorInfos
-      // are marked as special_data_property. They cannot both be writable and
-      // not have a setter.
-      return Just(true);
-    }
-
-    PropertyCallbackArguments args(isolate, it->GetHolderForApi(),
+    return SetPropertyWithAccessor(it, Cast<AccessorInfo>(structure), value,
                                    should_throw);
-    bool result = args.CallAccessorSetter(isolate, info, name, value);
-    RETURN_VALUE_IF_EXCEPTION(isolate, Nothing<bool>());
-    if (!result) {
-      // Make sure TypeError is thrown if necessary in case the callback
-      // failed to set the property.
-      RETURN_FAILURE(isolate, GetShouldThrow(isolate, should_throw),
-                     NewTypeError(MessageTemplate::kStrictCannotSetProperty,
-                                  it->GetName(), args.holder()));
-    }
-    return Just(result);
   }
 
   // Regular accessor.
@@ -2020,7 +2038,7 @@ int HeapObject::SizeFromMap(Tagged<Map> map) const {
   if (instance_size != kVariableSizeSentinel) return instance_size;
   // Only inline the most frequent cases.
   InstanceType instance_type = map->instance_type();
-  if (InstanceTypeChecker::IsMap(instance_type)) {
+  if (instance_type == MAP_TYPE) {
     return UncheckedCast<Map>(this)->AllocatedSize();
   }
   if (base::IsInRange(instance_type, FIRST_FIXED_ARRAY_TYPE,
@@ -2142,6 +2160,10 @@ int HeapObject::SizeFromMap(Tagged<Map> map) const {
         UncheckedCast<WasmTypeInfo>(this)->supertypes_length());
   }
   if (instance_type == WASM_STRUCT_TYPE) {
+    return WasmStruct::GcSafeSize(map);
+  }
+  if (instance_type == WASM_CUSTOM_MAP_TYPE) {
+    // Not a typo: WasmCustomMap reuses some WasmStruct infrastructure.
     return WasmStruct::GcSafeSize(map);
   }
   if (instance_type == WASM_ARRAY_TYPE) {
@@ -2496,7 +2518,7 @@ Maybe<bool> Object::SetPropertyInternal(LookupIterator* it,
           *found = false;
           return Nothing<bool>();
         }
-        return SetPropertyWithAccessor(it, value, should_throw);
+        return SetPropertyWithAccessor(it, accessors, value, should_throw);
       }
       case LookupIterator::TYPED_ARRAY_INDEX_NOT_FOUND: {
         // IntegerIndexedElementSet converts value to a Number/BigInt prior to
@@ -2636,15 +2658,17 @@ Maybe<bool> Object::SetSuperProperty(LookupIterator* it,
         }
         continue;
 
-      case LookupIterator::ACCESSOR:
-        if (IsAccessorInfo(*own_lookup.GetAccessors())) {
+      case LookupIterator::ACCESSOR: {
+        DirectHandle<Object> accessors = own_lookup.GetAccessors();
+        if (IsAccessorInfo(*accessors)) {
           if (own_lookup.IsReadOnly()) {
             return WriteToReadOnlyProperty(&own_lookup, value, should_throw);
           }
-          return Object::SetPropertyWithAccessor(&own_lookup, value,
-                                                 should_throw);
+          return Object::SetPropertyWithAccessor(
+              &own_lookup, Cast<AccessorInfo>(accessors), value, should_throw);
         }
         [[fallthrough]];
+      }
       case LookupIterator::TYPED_ARRAY_INDEX_NOT_FOUND:
         return RedefineIncompatibleProperty(isolate, it->GetName(), value,
                                             should_throw);
@@ -3189,7 +3213,7 @@ Maybe<bool> JSProxy::SetProperty(DirectHandle<JSProxy> proxy,
                                 trap_name, name));
   }
 
-  MaybeDirectHandle<Object> result =
+  MaybeDirectHandle<JSAny> result =
       JSProxy::CheckGetSetTrapResult(isolate, name, target, value, kSet);
 
   if (result.is_null()) {
@@ -4079,7 +4103,7 @@ void DescriptorArray::Initialize(Tagged<EnumCache> empty_enum_cache,
   set_number_of_all_descriptors(nof_descriptors + slack, kReleaseStore);
   set_number_of_descriptors(nof_descriptors);
   set_enum_cache(empty_enum_cache, SKIP_WRITE_BARRIER);
-  set_flags(FastIterableBits::encode(FastIterableState::kUnknown),
+  set_flags(Flags().with_fast_iterable(FastIterableState::kUnknown),
             kRelaxedStore);
   MemsetTagged(GetDescriptorSlot(0), undefined_value,
                number_of_all_descriptors() * kEntrySize);
@@ -4431,7 +4455,18 @@ void WriteChunkListToFlat(Tagged<FixedArray> chunk_list_head,
         const uint32_t string_length = string->length();
 
         DCHECK(string_length == 0 || sink < sink_end);
-        String::WriteToFlat(string, sink, 0, string_length);
+        // WriteToFlat is not inlined even with PGO and ThinLTO, so we handle
+        // the common sequential cases here to avoid the call overhead.
+        StringShape shape(string);
+        if (shape.IsSequentialOneByte()) {
+          CopyChars(sink, Cast<SeqOneByteString>(string)->GetChars(no_gc),
+                    string_length);
+        } else if (shape.IsSequentialTwoByte()) {
+          CopyChars(sink, Cast<SeqTwoByteString>(string)->GetChars(no_gc),
+                    string_length);
+        } else {
+          String::WriteToFlat(string, sink, 0, string_length);
+        }
         sink += string_length;
 
         // Next string element, needs at least one separator preceding it.
@@ -4482,25 +4517,6 @@ Address JSArray::ArrayJoinConcatToSequentialString(
 }
 
 END_PROHIBIT_SIGN_CONVERSION()
-
-void Oddball::Initialize(Isolate* isolate, DirectHandle<Oddball> oddball,
-                         const char* to_string, DirectHandle<Number> to_number,
-                         const char* type_of, uint8_t kind) {
-  DirectHandle<String> internalized_to_string =
-      isolate->factory()->InternalizeUtf8String(to_string);
-  DirectHandle<String> internalized_type_of =
-      isolate->factory()->InternalizeUtf8String(type_of);
-  if (IsHeapNumber(*to_number)) {
-    oddball->set_to_number_raw_as_bits(
-        Cast<HeapNumber>(to_number)->value_as_bits());
-  } else {
-    oddball->set_to_number_raw(Object::NumberValue(*to_number));
-  }
-  oddball->set_to_number(*to_number);
-  oddball->set_to_string(*internalized_to_string);
-  oddball->set_type_of(*internalized_type_of);
-  oddball->set_kind(kind);
-}
 
 
 
@@ -4663,14 +4679,13 @@ const char* Symbol::PrivateSymbolToName() const {
 }
 
 v8::Promise::PromiseState JSPromise::status() const {
-  int value = flags() & StatusBits::kMask;
+  v8::Promise::PromiseState value = flags().status();
   DCHECK(value == 0 || value == 1 || value == 2);
-  return static_cast<v8::Promise::PromiseState>(value);
+  return value;
 }
 
 void JSPromise::set_status(Promise::PromiseState status) {
-  int value = flags() & ~StatusBits::kMask;
-  set_flags(value | status);
+  set_flags(flags().with_status(status));
 }
 
 // static
@@ -4747,7 +4762,12 @@ Handle<Object> JSPromise::Reject(DirectHandle<JSPromise> promise,
 
   MoveMessageToPromise(isolate, promise);
 
-  if (debug_event) isolate->debug()->OnPromiseReject(promise, reason);
+  if (debug_event) {
+    isolate->debug()->OnPromiseReject(promise, reason);
+    if (isolate->debug()->IsRestartFrameScheduled()) {
+      return isolate->factory()->undefined_value();
+    }
+  }
   isolate->RunAllPromiseHooks(PromiseHookType::kResolve, promise,
                               isolate->factory()->undefined_value());
 
@@ -5042,9 +5062,9 @@ MaybeHandle<JSPromise> JSPromise::PerformPromiseAll(
     DirectHandle<JSArray> empty_array =
         factory->NewJSArrayWithElements(factory->empty_fixed_array());
     DirectHandle<Object> resolve_args[] = {empty_array};
-    Execution::Call(isolate, capability_resolve, factory->undefined_value(),
-                    base::VectorOf(resolve_args))
-        .ToHandleChecked();
+    RETURN_ON_EXCEPTION(isolate, Execution::Call(isolate, capability_resolve,
+                                                 factory->undefined_value(),
+                                                 base::VectorOf(resolve_args)));
     return capability_promise;
   }
 
@@ -5052,9 +5072,9 @@ MaybeHandle<JSPromise> JSPromise::PerformPromiseAll(
     DirectHandle<Object> error = factory->NewRangeError(
         MessageTemplate::kTooManyElementsInPromiseCombinator,
         factory->NewStringFromAsciiChecked("all"));
-    Execution::Call(isolate, capability_reject, factory->undefined_value(),
-                    base::VectorOf(&error, 1))
-        .ToHandleChecked();
+    RETURN_ON_EXCEPTION(isolate, Execution::Call(isolate, capability_reject,
+                                                 factory->undefined_value(),
+                                                 base::VectorOf(&error, 1)));
     return capability_promise;
   }
 
@@ -5078,19 +5098,9 @@ MaybeHandle<JSPromise> JSPromise::PerformPromiseAll(
                                                         i + 1);
     DirectHandle<Object> args[] = {resolve_element, capability_reject,
                                    factory->undefined_value()};
-    if (V8_UNLIKELY(Execution::CallBuiltin(isolate,
-                                           isolate->perform_promise_then(),
-                                           promise, base::VectorOf(args))
-                        .is_null())) {
-      CHECK(isolate->has_exception());
-      DirectHandle<Object> reject_args[] = {
-          direct_handle(isolate->exception(), isolate)};
-      isolate->clear_exception();
-      Execution::Call(isolate, capability_reject, factory->undefined_value(),
-                      base::VectorOf(reject_args))
-          .ToHandleChecked();
-      return capability_promise;
-    }
+    RETURN_ON_EXCEPTION(isolate, Execution::CallBuiltin(
+                                     isolate, isolate->perform_promise_then(),
+                                     promise, base::VectorOf(args)));
     // For catch prediction, mark that rejections here are
     // semantically handled by the combined Promise.
     if (isolate->debug()->is_active()) {

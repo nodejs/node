@@ -34,6 +34,12 @@ declare_args() {
   # Turns on compiler optimizations in V8 in Debug build.
   v8_optimized_debug = true
 
+  # Metagen reads the v8 object hierarchy from C++ headers via libclang. It
+  # produces instance-type definitions and object-layout files, used as inputs
+  # during the remaining build. During a transition period, it can be switched
+  # off using this flag (ie take the old torque paths).
+  v8_use_metagen = true
+
   # Support for backtrace_symbols on linux.
   v8_enable_backtrace = ""
 
@@ -42,6 +48,7 @@ declare_args() {
   v8_use_external_startup_data = ""
 
   # Includes profiles to optimize builtins.
+  # Sets -DV8_ENABLE_BUILTINS_OPTIMIZATION.
   v8_enable_builtins_optimization = ""
 
   # Turns on all V8 debug features. Enables running V8 in a pseudo debug mode
@@ -87,19 +94,15 @@ declare_args() {
   v8_expose_symbols = false
 
   # Implement tracing using Perfetto (https://perfetto.dev).
-  v8_use_perfetto = false
+  # Chromium is configured to use the perfetto client library, v8 should also
+  # use perfetto for tracing.
+  v8_use_perfetto = build_with_chromium && !use_fuzzing_engine
 
   # Use Perfetto JSON Export.
   v8_use_perfetto_json_export = ""
 
   # Use Perfetto SDK headers.
   v8_use_perfetto_sdk = false
-
-  # Enable definition of v8::MicrotaskQueue as a cppgc object.
-  # TODO(https://crbug.com/515252150): remove this flag once the old
-  # v8::MicrotaskQueue::New() returning std::unique_ptr<> gets through
-  # the V8 API deprecation process.
-  v8_cppgc_microtask_queue = true
 
   # Override global symbol level setting for v8.
   v8_symbol_level = symbol_level
@@ -223,8 +226,7 @@ declare_args() {
 
   # Enable object names in cppgc for profiling purposes.
   cppgc_enable_object_names =
-      !(is_component_build && is_win) &&
-      (is_chrome_for_testing || (!is_android && !is_fuchsia))
+      is_chrome_for_testing || (!is_android && !is_fuchsia)
 
   # Enable young generation in cppgc.
   cppgc_enable_young_generation = false
@@ -294,6 +296,13 @@ declare_args() {
 declare_args() {
   # Enable more (costly) verification features that help to detect bugs.
   v8_enable_verification_features = v8_enable_debugging_features
+
+  # Enable ICU4X implementations for ECMA-402 (Intl) features. Enabling this
+  # feature will add a dependency on the icu_capi Rust library.
+  # Functionality is still controlled by runtime flags (e.g.
+  # --ecma402-icu4x-plural-rules).
+  v8_enable_ecma402_icu4x =
+      v8_enable_i18n_support && !(defined(build_with_node) && build_with_node)
 }
 
 assert(!v8_enable_debugging_features || v8_enable_verification_features,
@@ -311,12 +320,6 @@ if (v8_enable_backtrace == "") {
 
 if (v8_use_perfetto_sdk) {
   # When using perfetto SDK, we also need to enable perfetto support.
-  v8_use_perfetto = true
-}
-
-# Chromium is configured to use the perfetto client library, v8 should also
-# use perfetto for tracing.
-if (build_with_chromium && !use_fuzzing_engine) {
   v8_use_perfetto = true
 }
 
@@ -463,6 +466,7 @@ template("v8_source_set") {
   } else {
     link_target_type = "source_set"
   }
+
   target(link_target_type, target_name) {
     forward_variables_from(invoker,
                            "*",

@@ -406,12 +406,9 @@ class V8_EXPORT_PRIVATE Pipeline {
 
     RUN_MAYBE_ABORT(FrameElisionPhase);
 
-    // TODO(mtrofin): move this off to the register allocator.
-    bool generate_frame_at_start =
-        data_->sequence()->instruction_blocks().front()->must_construct_frame();
     // Optimimize jumps.
     if (v8_flags.turbo_jt) {
-      RUN_MAYBE_ABORT(JumpThreadingPhase, generate_frame_at_start);
+      RUN_MAYBE_ABORT(JumpThreadingPhase);
     }
 
     EndPhaseKind();
@@ -470,6 +467,18 @@ class V8_EXPORT_PRIVATE Pipeline {
 
     data()->ClearInstructionComponent();
     EndPhaseKind();
+
+    if (data()->broker() != nullptr) {
+      data()->broker()->DetachCanonicalHandles(info());
+      if (!data()->code_generator()->has_background_code()) {
+        if (info()->bailout_reason() == BailoutReason::kNoReason) {
+          info()->AbortOptimization(
+              BailoutReason::kTurbofanCodeGenerationFailed);
+        }
+        return false;
+      }
+    }
+
     return !info()->was_cancelled();
   }
 

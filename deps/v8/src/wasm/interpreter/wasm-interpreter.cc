@@ -5,6 +5,7 @@
 #include "src/wasm/interpreter/wasm-interpreter.h"
 
 #include <atomic>
+#include <bit>
 #include <limits>
 #include <optional>
 #include <type_traits>
@@ -224,6 +225,15 @@ void WasmInterpreter::CodeMap::Preprocess(uint32_t function_index) {
   // Compute the control targets map and the local declarations.
   BytecodeIterator it(code->start, code->end, &code->locals, zone_);
 
+  // {BytecodeIterator} decodes the local declarations without a module, so
+  // indexed reference types are left with a default {RefTypeKind::kOther}.
+  // Populate them now that the module is available, otherwise subtyping checks
+  // performed while generating the bytecode (e.g. for ref.cast/ref.test) would
+  // hit an UNREACHABLE in {UpcastToStandardType}.
+  for (uint32_t i = 0; i < code->locals.num_locals; i++) {
+    value_type_reader::Populate(&code->locals.local_types[i], module_);
+  }
+
   WasmBytecodeGenerator bytecode_generator(function_index, code, module_);
   code->bytecode = bytecode_generator.GenerateBytecode();
 
@@ -261,14 +271,18 @@ WasmInterpreterThreadMap* WasmInterpreterThread::thread_interpreter_map_s =
 WasmInterpreterThread* WasmInterpreterThreadMap::GetCurrentInterpreterThread(
     Isolate* isolate) {
   const int current_thread_id = ThreadId::Current().ToInteger();
+  // Key by both the OS thread id and the isolate: the same OS thread can run
+  // wasm for different isolates over time (v8::Locker multiplexing), and each
+  // isolate needs its own WasmInterpreterThread so that isolate_,
+  // reference_stack_ and stack_mem_ are never reused across isolates.
+  const std::pair<int, Isolate*> key(current_thread_id, isolate);
   {
     base::MutexGuard guard(&mutex_);
 
-    auto it = map_.find(current_thread_id);
+    auto it = map_.find(key);
     if (it == map_.end()) {
-      map_[current_thread_id] =
-          std::make_unique<WasmInterpreterThread>(isolate);
-      it = map_.find(current_thread_id);
+      map_[key] = std::make_unique<WasmInterpreterThread>(isolate);
+      it = map_.find(key);
     }
     return it->second.get();
   }
@@ -537,7 +551,12 @@ WasmInterpreterThread::WasmInterpreterThread(Isolate* isolate)
       current_ref_stack_size_(0),
       execution_timer_(isolate, true) {
   PageAllocator* page_allocator = GetPlatformPageAllocator();
-  stack_mem_ = AllocatePages(page_allocator, kMaxStackSize,
+  // Reserve kMaxStackSize bytes of growable stack plus a permanently
+  // inaccessible guard region of kInterpreterStackGuardSize bytes at the top.
+  // The guard region is never committed, so any OOB write past kMaxStackSize
+  // faults deterministically instead of touching memory belonging to another
+  // allocation.
+  stack_mem_ = AllocatePages(page_allocator, kInterpreterStackReservationSize,
                              page_allocator->AllocatePageSize(),
                              PageAllocator::kNoAccess);
   if (!stack_mem_ ||
@@ -552,12 +571,13 @@ WasmInterpreterThread::WasmInterpreterThread(Isolate* isolate)
 
 WasmInterpreterThread::~WasmInterpreterThread() {
   GlobalHandles::Destroy(reference_stack_.location());
-  FreePages(GetPlatformPageAllocator(), stack_mem_, kMaxStackSize);
+  FreePages(GetPlatformPageAllocator(), stack_mem_,
+            kInterpreterStackReservationSize);
 }
 
 void WasmInterpreterThread::EnsureRefStackSpace(size_t new_size) {
   if (V8_LIKELY(current_ref_stack_size_ >= new_size)) return;
-  size_t requested_size = base::bits::RoundUpToPowerOfTwo64(new_size);
+  size_t requested_size = std::bit_ceil(new_size);
   new_size = std::max(size_t{8},
                       std::max(2 * current_ref_stack_size_, requested_size));
   int grow_by = static_cast<int>(new_size - current_ref_stack_size_);
@@ -4896,9 +4916,13 @@ class Handlers : public HandlersBase {
   UNOP_CASE(F32x4NearestInt, f32x4, float32x4, 4, nearbyintf(a))
   UNOP_CASE(I64x2Neg, i64x2, int64x2, 2, base::NegateWithWraparound(a))
   UNOP_CASE(I32x4Neg, i32x4, int32x4, 4, base::NegateWithWraparound(a))
-  // Use llabs which will work correctly on both 64-bit and 32-bit.
-  UNOP_CASE(I64x2Abs, i64x2, int64x2, 2, std::llabs(a))
-  UNOP_CASE(I32x4Abs, i32x4, int32x4, 4, std::abs(a))
+  // abs(INT_MIN) wraps to INT_MIN per the Wasm SIMD spec. Using std::abs /
+  // std::llabs on INT_MIN is undefined behavior, so route the negative case
+  // through NegateWithWraparound.
+  UNOP_CASE(I64x2Abs, i64x2, int64x2, 2,
+            a < 0 ? base::NegateWithWraparound(a) : a)
+  UNOP_CASE(I32x4Abs, i32x4, int32x4, 4,
+            a < 0 ? base::NegateWithWraparound(a) : a)
   UNOP_CASE(S128Not, i32x4, int32x4, 4, ~a)
   UNOP_CASE(I16x8Neg, i16x8, int16x8, 8, base::NegateWithWraparound(a))
   UNOP_CASE(I16x8Abs, i16x8, int16x8, 8, std::abs(a))
@@ -5655,8 +5679,9 @@ class Handlers : public HandlersBase {
 
       DirectHandle<WasmExceptionPackage> exception_object =
           wasm_runtime->CreateWasmExceptionPackage(tag_index);
-      DirectHandle<FixedArray> encoded_values = TrustedCast<FixedArray>(
-          WasmExceptionPackage::GetExceptionValues(isolate, exception_object));
+      DirectHandle<FixedArray> encoded_values =
+          WasmInterpreterRuntime::GetExceptionValuesField(isolate,
+                                                          exception_object);
 
       // Encode the exception values on the operand stack into the exception
       // package allocated above.
@@ -5696,10 +5721,9 @@ class Handlers : public HandlersBase {
           }
           case kRef:
           case kRefNull: {
+            // Store refs unchanged (as Liftoff does): internal-type nulls stay
+            // WasmNull and extern-type nulls stay JS null.
             DirectHandle<Object> ref = pop<WasmRef>(sp, code, wasm_runtime);
-            if (IsWasmNull(*ref)) {
-              ref = direct_handle(ReadOnlyRoots(isolate).null_value(), isolate);
-            }
             encoded_values->set(encoded_index++, *ref);
             break;
           }
@@ -6498,8 +6522,10 @@ class Handlers : public HandlersBase {
       TRAP(MessageTemplate::kWasmTrapArrayTooLarge)
     }
 
-    WasmRef result = wasm_runtime->WasmArrayNewSegment(array_index, data_index,
-                                                       offset, length);
+    constexpr bool is_element =
+        OutOfBoundsError == MessageTemplate::kWasmTrapElementSegmentOutOfBounds;
+    WasmRef result = wasm_runtime->WasmArrayNewSegment(
+        is_element, array_index, data_index, offset, length);
     if (V8_UNLIKELY(result.is_null())) {
       MessageTemplate reason = WasmInterpreterThread::GetRuntimeLastWasmError(
           wasm_runtime->GetIsolate());
@@ -6556,8 +6582,8 @@ class Handlers : public HandlersBase {
       TRAP(MessageTemplate::kWasmTrapNullDereference)
     }
 
-    bool ok = wasm_runtime->WasmArrayInitSegment(data_index, array, dest_offset,
-                                                 src_offset, size);
+    bool ok = wasm_runtime->WasmArrayInitSegment(!init_data, data_index, array,
+                                                 dest_offset, src_offset, size);
     if (V8_UNLIKELY(!ok)) {
       MessageTemplate reason = WasmInterpreterThread::GetRuntimeLastWasmError(
           wasm_runtime->GetIsolate());
@@ -7884,8 +7910,6 @@ void WasmBytecodeGenerator::StoreBlockParamsIntoSlots(
       if (update_stack) {
         DCHECK_EQ(GetParamType(target_block_data, i),
                   slots_[first_param_slot_index + i].value_type);
-        DCHECK_EQ(GetParamType(target_block_data, i),
-                  slots_[first_param_slot_index + i].value_type);
         UpdateStack(stack_top_index() - (params_count - 1) + i,
                     first_param_slot_index + i);
 
@@ -7949,8 +7973,6 @@ void WasmBytecodeGenerator::StoreBlockParamsAndResultsIntoSlots(
     stack_.resize(new_stack_height);
 
     for (uint32_t i = 0; i < rets_count; i++) {
-      DCHECK_EQ(GetReturnType(target_block_data, i),
-                slots_[target_block_data.first_block_index_ + i].value_type);
       DCHECK_EQ(GetReturnType(target_block_data, i),
                 slots_[target_block_data.first_block_index_ + i].value_type);
       UpdateStack(target_block_data.stack_size_ - params_count + i,
@@ -8308,18 +8330,18 @@ WasmInstruction WasmBytecodeGenerator::DecodeInstruction(pc_t pc,
       break;
     }
 
-#define LOAD_CASE(name, ctype, mtype, rep, type, opcode)                       \
-  case kExpr##name: {                                                          \
-    bool is_rmw = WasmOpcodes::IsAtomicRmwOpcode(opcode);                      \
-    MemoryAccessImmediate imm(&decoder, wasm_code_->at(pc + 1), sizeof(ctype), \
-                              false,                                           \
-                              is_rmw ? MemoryAccessImmediate::kAtomicRMW       \
-                                     : MemoryAccessImmediate::kNonAtomic,      \
-                              Decoder::kNoValidation);                         \
-    len = 1 + imm.length;                                                      \
-    optional.memory_access.offset = imm.offset;                                \
-    optional.memory_access.memory_index = imm.mem_index;                       \
-    break;                                                                     \
+#define LOAD_CASE(name, ctype, mtype, rep, type, opcode)        \
+  case kExpr##name: {                                           \
+    bool is_rmw = WasmOpcodes::IsAtomicRmwOpcode(opcode);       \
+    MemoryAccessImmediate imm(                                  \
+        &decoder, wasm_code_->at(pc + 1), sizeof(ctype), false, \
+        is_rmw ? MemoryAccessImmediate::Kind::kAtomicRMW        \
+               : MemoryAccessImmediate::Kind::kNonAtomic,       \
+        Decoder::kNoValidation);                                \
+    len = 1 + imm.length;                                       \
+    optional.memory_access.offset = imm.offset;                 \
+    optional.memory_access.memory_index = imm.mem_index;        \
+    break;                                                      \
   }
       LOAD_CASE(I32LoadMem8S, int32_t, int8_t, kWord8, I32, opcode);
       LOAD_CASE(I32LoadMem8U, int32_t, uint8_t, kWord8, I32, opcode);
@@ -8337,18 +8359,18 @@ WasmInstruction WasmBytecodeGenerator::DecodeInstruction(pc_t pc,
       LOAD_CASE(F64LoadMem, Float64, uint64_t, kFloat64, F64, opcode);
 #undef LOAD_CASE
 
-#define STORE_CASE(name, ctype, mtype, rep, type, opcode)                      \
-  case kExpr##name: {                                                          \
-    bool is_rmw = WasmOpcodes::IsAtomicRmwOpcode(opcode);                      \
-    MemoryAccessImmediate imm(&decoder, wasm_code_->at(pc + 1), sizeof(ctype), \
-                              false,                                           \
-                              is_rmw ? MemoryAccessImmediate::kAtomicRMW       \
-                                     : MemoryAccessImmediate::kNonAtomic,      \
-                              Decoder::kNoValidation);                         \
-    len = 1 + imm.length;                                                      \
-    optional.memory_access.offset = imm.offset;                                \
-    optional.memory_access.memory_index = imm.mem_index;                       \
-    break;                                                                     \
+#define STORE_CASE(name, ctype, mtype, rep, type, opcode)       \
+  case kExpr##name: {                                           \
+    bool is_rmw = WasmOpcodes::IsAtomicRmwOpcode(opcode);       \
+    MemoryAccessImmediate imm(                                  \
+        &decoder, wasm_code_->at(pc + 1), sizeof(ctype), false, \
+        is_rmw ? MemoryAccessImmediate::Kind::kAtomicRMW        \
+               : MemoryAccessImmediate::Kind::kNonAtomic,       \
+        Decoder::kNoValidation);                                \
+    len = 1 + imm.length;                                       \
+    optional.memory_access.offset = imm.offset;                 \
+    optional.memory_access.memory_index = imm.mem_index;        \
+    break;                                                      \
   }
       STORE_CASE(I32StoreMem8, int32_t, int8_t, kWord8, I32, opcode);
       STORE_CASE(I32StoreMem16, int32_t, int16_t, kWord16, I32, opcode);
@@ -8777,12 +8799,12 @@ void WasmBytecodeGenerator::DecodeAtomicOp(WasmOpcode opcode,
   case kExpr##name: {                                                       \
     MachineType memtype = MachineType::Type();                              \
     bool is_rmw = WasmOpcodes::IsAtomicRmwOpcode(opcode);                   \
-    MemoryAccessImmediate imm(decoder, code->at(pc + *len),                 \
-                              ElementSizeLog2Of(memtype.representation()),  \
-                              false,                                        \
-                              is_rmw ? MemoryAccessImmediate::kAtomicRMW    \
-                                     : MemoryAccessImmediate::kNonAtomic,   \
-                              Decoder::kNoValidation);                      \
+    MemoryAccessImmediate imm(                                              \
+        decoder, code->at(pc + *len),                                       \
+        ElementSizeLog2Of(memtype.representation()), false,                 \
+        is_rmw ? MemoryAccessImmediate::Kind::kAtomicRMW                    \
+               : MemoryAccessImmediate::Kind::kNonAtomic,                   \
+        Decoder::kNoValidation);                                            \
     optional->memory_access.offset = imm.offset;                            \
     optional->memory_access.memory_index = imm.mem_index;                   \
     *len += imm.length;                                                     \
@@ -9969,6 +9991,7 @@ RegMode WasmBytecodeGenerator::DoEncodeInstruction(const WasmInstruction& instr,
         } else {
           EMIT_INSTR_HANDLER(s2s_Branch);
           EmitBranchOffset(br_on_cast_data.label_depth());
+          SetUnreachableMode();
         }
       } else if (V8_LIKELY(!TypeCheckAlwaysFails(
                      obj_type, target_type.heap_type(), null_succeeds))) {
@@ -10017,6 +10040,7 @@ RegMode WasmBytecodeGenerator::DoEncodeInstruction(const WasmInstruction& instr,
         StoreBlockParamsAndResultsIntoSlots(target_branch_index, kExprBrOnCast);
         EMIT_INSTR_HANDLER(s2s_Branch);
         EmitBranchOffset(br_on_cast_data.label_depth());
+        SetUnreachableMode();
       } else if (V8_UNLIKELY(TypeCheckAlwaysSucceeds(
                      obj_type, target_type.heap_type()))) {
         // The branch can still be taken on null.
@@ -10198,9 +10222,17 @@ RegMode WasmBytecodeGenerator::DoEncodeInstruction(const WasmInstruction& instr,
                                                              CurrentCodePos());
       }
 
+      // Tail-call validation guarantees matching caller and callee result
+      // counts.
+      CHECK_IMPLIES(
+          is_tail_call,
+          sig->return_count() == wasm_code_->function->sig->return_count());
+      const FunctionSig* result_slot_sig =
+          is_tail_call ? wasm_code_->function->sig : sig;
+
       // Function results are pushed to the stack.
       for (size_t index = 0; index < sig->return_count(); index++) {
-        const ValueType value_type = sig->GetReturn(index);
+        const ValueType value_type = result_slot_sig->GetReturn(index);
         const ValueKind kind = value_type.kind();
         switch (kind) {
           case kI32:
@@ -10290,9 +10322,17 @@ RegMode WasmBytecodeGenerator::DoEncodeInstruction(const WasmInstruction& instr,
                                                              CurrentCodePos());
       }
 
+      // Tail-call validation guarantees matching caller and callee result
+      // counts.
+      CHECK_IMPLIES(
+          is_tail_call,
+          sig->return_count() == wasm_code_->function->sig->return_count());
+      const FunctionSig* result_slot_sig =
+          is_tail_call ? wasm_code_->function->sig : sig;
+
       // Function result is pushed to the stack.
       for (size_t index = 0; index < sig->return_count(); index++) {
-        ValueType value_type = sig->GetReturn(index);
+        const ValueType value_type = result_slot_sig->GetReturn(index);
         switch (value_type.kind()) {
           case kI32:
           case kI64:
@@ -10372,9 +10412,17 @@ RegMode WasmBytecodeGenerator::DoEncodeInstruction(const WasmInstruction& instr,
                                                              CurrentCodePos());
       }
 
+      // Tail-call validation guarantees matching caller and callee result
+      // counts.
+      CHECK_IMPLIES(
+          is_tail_call,
+          sig->return_count() == wasm_code_->function->sig->return_count());
+      const FunctionSig* result_slot_sig =
+          is_tail_call ? wasm_code_->function->sig : sig;
+
       // Function result is pushed to the stack.
       for (size_t index = 0; index < sig->return_count(); index++) {
-        const ValueType value_type = sig->GetReturn(index);
+        const ValueType value_type = result_slot_sig->GetReturn(index);
         const ValueKind kind = value_type.kind();
         switch (kind) {
           case kI32:
@@ -11429,7 +11477,7 @@ RegMode WasmBytecodeGenerator::DoEncodeInstruction(const WasmInstruction& instr,
     case kExprRefAsNonNull: {
       EMIT_INSTR_HANDLER_WITH_PC(s2s_RefAsNonNull, instr.pc);
       ValueType value_type = RefPop();
-      RefPush(value_type);
+      RefPush(value_type.AsNonNull());
       break;
     }
 
@@ -12040,7 +12088,9 @@ RegMode WasmBytecodeGenerator::DoEncodeInstruction(const WasmInstruction& instr,
           RefPush(resulting_value_type);
         } else {
           // In this case we just trap.
+          RefPop(false);
           EMIT_INSTR_HANDLER_WITH_PC(s2s_TrapIllegalCast, instr.pc);
+          SetUnreachableMode();
         }
       } else {
         if (instr.opcode == kExprRefCast) {
@@ -12520,9 +12570,10 @@ RegMode WasmBytecodeGenerator::DoEncodeInstruction(const WasmInstruction& instr,
                 (AixFpOpWorkaround<float, &nearbyintf>(a)))
       UNOP_CASE(I64x2Neg, i64x2, int64x2, 2, base::NegateWithWraparound(a))
       UNOP_CASE(I32x4Neg, i32x4, int32x4, 4, base::NegateWithWraparound(a))
-      // Use llabs which will work correctly on both 64-bit and 32-bit.
-      UNOP_CASE(I64x2Abs, i64x2, int64x2, 2, std::llabs(a))
-      UNOP_CASE(I32x4Abs, i32x4, int32x4, 4, std::abs(a))
+      UNOP_CASE(I64x2Abs, i64x2, int64x2, 2,
+                a < 0 ? base::NegateWithWraparound(a) : a)
+      UNOP_CASE(I32x4Abs, i32x4, int32x4, 4,
+                a < 0 ? base::NegateWithWraparound(a) : a)
       UNOP_CASE(S128Not, i32x4, int32x4, 4, ~a)
       UNOP_CASE(I16x8Neg, i16x8, int16x8, 8, base::NegateWithWraparound(a))
       UNOP_CASE(I16x8Abs, i16x8, int16x8, 8, std::abs(a))

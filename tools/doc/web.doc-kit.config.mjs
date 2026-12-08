@@ -1,53 +1,42 @@
-import { createRequire } from 'node:module';
-import { totalmem } from 'node:os';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+// @node-core/doc-kit configuration for building the API documentation
+// (out/doc/api): the HTML site, the JSON consumed by other tooling, and
+// `llms.txt`.
 
-const require = createRequire(import.meta.url);
+import { fileURLToPath } from 'node:url';
 
-// Gate HTML generation for high-memory machines
-//
-// TODO(@avivkeller): Lower the amount of memory
-// we use.
-const hasEnoughMemory = totalmem() > 5 * (1024 ** 3);
-
-// The HTML generator bundles its CSS with Lightning CSS, which ships as a
-// native binding that is not available on every platform we build on.
-// Probe for it up front and skip HTML generation when it cannot be loaded,
-// rather than failing partway through the build.
-//
-// TODO(@avivkeller): Fall back to WASM on machines
-// without native implementations of our dependencies
-const canLoadLightningCSS = () => {
-  try {
-    require('lightningcss');
-    return true;
-  } catch (error) {
-    console.warn(`Skipping HTML generation: unable to load lightningcss (${error.message.split('\n')[0]})`);
-    return false;
-  }
-};
+const root = new URL('../../', import.meta.url);
 
 const fromRoot = (path) =>
-  pathToFileURL(join(import.meta.dirname, '..', '..', path)).href;
+  fileURLToPath(new URL(path, root)).replaceAll('\\', '/');
+
+const urlFromRoot = (path) => new URL(path, root).href;
 
 export default {
-  extends: '@node-core/doc-kit/config',
+  'extends': '@node-core/doc-kit/config',
 
-  target: [
-    'legacy-json-all',
-    hasEnoughMemory && canLoadLightningCSS() && 'section-pages',
-  ].filter(Boolean),
+  'target': [
+    'json-all',
+    'html-all',
+    'section-pages',
+    'llms-txt',
+  ],
 
-  global: {
-    input: ['doc/api/*.md'],
-    ignore: ['doc/api/quic.md'],
-    output: 'out/doc/api',
+  'global': {
+    // Files to skip are passed by the Makefile (`skip_apidoc_files`).
+    input: [fromRoot('doc/api/*.md')],
+    output: fromRoot('out/doc/api'),
 
-    changelog: fromRoot('CHANGELOG.md'),
+    // Point every loadable URL at its local file so no network request is made.
+    changelog: urlFromRoot('CHANGELOG.md'),
+    index: urlFromRoot('doc/api/index.md'),
   },
 
-  metadata: {
-    typeMap: fromRoot('doc/type-map.json'),
+  'metadata': {
+    typeMap: urlFromRoot('doc/type-map.json'),
+  },
+
+  // `llms.txt` lives at the root of out/doc, not under out/doc/api.
+  'llms-txt': {
+    output: fromRoot('out/doc'),
   },
 };

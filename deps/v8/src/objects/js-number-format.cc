@@ -17,6 +17,7 @@
 #include "src/objects/intl-objects.h"
 #include "src/objects/js-number-format-inl.h"
 #include "src/objects/managed-inl.h"
+#include "src/objects/object-conversions-inl.h"
 #include "src/objects/objects-inl.h"
 #include "src/objects/option-utils.h"
 #include "src/strings/char-predicates-inl.h"
@@ -424,13 +425,12 @@ const icu::UnicodeString CurrencyFromSkeleton(
 const icu::UnicodeString JSNumberFormat::NumberingSystemFromSkeleton(
     const icu::UnicodeString& skeleton) {
   const char numbering_system[] = "numbering-system/";
-  int32_t index = skeleton.indexOf(numbering_system);
-  if (index < 0) return "latn";
-  index += static_cast<int32_t>(std::strlen(numbering_system));
-  const icu::UnicodeString res = skeleton.tempSubString(index);
-  index = res.indexOf(" ");
-  if (index < 0) return res;
-  return res.tempSubString(0, index);
+  int32_t begin = skeleton.indexOf(numbering_system);
+  if (begin < 0) return "latn";
+  begin += static_cast<int32_t>(std::strlen(numbering_system));
+  int32_t end = skeleton.indexOf(" ", begin);
+  return end <= begin ? skeleton.tempSubString(begin)
+                      : skeleton.tempSubStringBetween(begin, end);
 }
 
 namespace {
@@ -1054,7 +1054,8 @@ MaybeDirectHandle<JSNumberFormat> JSNumberFormat::UnwrapNumberFormat(
     THROW_NEW_ERROR(isolate,
                     NewTypeError(MessageTemplate::kIncompatibleMethodReceiver,
                                  isolate->factory()->NewStringFromAsciiChecked(
-                                     "UnwrapNumberFormat")));
+                                     "UnwrapNumberFormat"),
+                                 format_holder));
   }
   // 5. Return nf.
   return Cast<JSNumberFormat>(object);
@@ -1483,6 +1484,13 @@ MaybeDirectHandle<JSNumberFormat> JSNumberFormat::New(
 
 namespace {
 
+// TODO(567827593): Remove once fixed in ICU.
+constexpr uint32_t kMaxIcuFormattedDigits = 999'000;
+
+bool ExceedsMaxIcuFormattedDigits(DirectHandle<String> string) {
+  return string->length() > kMaxIcuFormattedDigits;
+}
+
 template <typename StringHandle>
 int32_t SignedStringLength(StringHandle string) {
   uint32_t unsigned_length = string->length();
@@ -1495,6 +1503,10 @@ icu::number::FormattedNumber FormatDecimalString(
     Isolate* isolate, const icu::number::LocalizedNumberFormatter* lfmt,
     Handle<String> string, UErrorCode& status) {
   string = String::Flatten(isolate, string);
+  if (ExceedsMaxIcuFormattedDigits(string)) {
+    status = U_ILLEGAL_ARGUMENT_ERROR;
+    return {};
+  }
   DisallowGarbageCollection no_gc;
   const String::FlatContent& flat = string->GetFlatContent(no_gc);
   int32_t length = SignedStringLength(string);
@@ -1535,6 +1547,9 @@ Maybe<icu::number::FormattedNumber> IcuFormatNumber(
     Handle<String> big_int_string;
     ASSIGN_RETURN_ON_EXCEPTION(isolate, big_int_string,
                                BigInt::ToString(isolate, big_int));
+    if (ExceedsMaxIcuFormattedDigits(big_int_string)) {
+      THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+    }
     big_int_string = String::Flatten(isolate, big_int_string);
     DisallowGarbageCollection no_gc;
     const String::FlatContent& flat = big_int_string->GetFlatContent(no_gc);
@@ -1549,6 +1564,9 @@ Maybe<icu::number::FormattedNumber> IcuFormatNumber(
       // https://github.com/tc39/proposal-intl-numberformat-v3/pull/82
       DirectHandle<String> string =
           String::Flatten(isolate, Cast<String>(numeric_obj));
+      if (ExceedsMaxIcuFormattedDigits(string)) {
+        THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+      }
       DisallowGarbageCollection no_gc;
       const String::FlatContent& flat = string->GetFlatContent(no_gc);
       int32_t length = SignedStringLength(string);
@@ -1769,6 +1787,9 @@ Maybe<icu::Formattable> IntlMathematicalValue::ToFormattable(
   }
   DirectHandle<String> string;
   ASSIGN_RETURN_ON_EXCEPTION(isolate, string, ToString(isolate));
+  if (ExceedsMaxIcuFormattedDigits(string)) {
+    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+  }
   UErrorCode status = U_ZERO_ERROR;
   {
     DisallowGarbageCollection no_gc;

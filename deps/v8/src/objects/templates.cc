@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 
@@ -27,6 +28,7 @@
 #include "src/objects/managed-inl.h"
 #include "src/objects/map-inl.h"
 #include "src/objects/name-inl.h"
+#include "src/objects/object-conversions-inl.h"
 #include "src/objects/objects-inl.h"
 #include "src/objects/shared-function-info-inl.h"
 #include "src/objects/string-inl.h"
@@ -79,15 +81,6 @@ bool FunctionTemplateInfo::IsTemplateFor(Tagged<Map> map) const {
   // There is a constraint on the object; check.
   if (!IsJSObjectMap(map)) return false;
 
-  if (v8_flags.experimental_embedder_instance_types) {
-    DCHECK_IMPLIES(allowed_receiver_instance_type_range_start() == 0,
-                   allowed_receiver_instance_type_range_end() == 0);
-    if (base::IsInRange(map->instance_type(),
-                        allowed_receiver_instance_type_range_start(),
-                        allowed_receiver_instance_type_range_end())) {
-      return true;
-    }
-  }
 
   // Fetch the constructor function of the object.
   Tagged<Object> cons_obj = map->GetConstructor();
@@ -211,8 +204,7 @@ DirectHandle<DictionaryTemplateInfo> DictionaryTemplateInfo::Create(
   uint32_t unused_array_index;
   for (const std::string_view& name : names) {
     DirectHandle<String> internalized_name =
-        isolate->factory()->InternalizeString(
-            base::Vector<const char>(name.data(), name.length()));
+        isolate->factory()->InternalizeString(name);
     // Check that property name cannot be used as index.
     CHECK(!internalized_name->AsArrayIndex(&unused_array_index));
     property_names->set(index, *internalized_name);
@@ -300,7 +292,7 @@ DirectHandle<JSObject> DictionaryTemplateInfo::NewInstance(
           // We allowed coercion in `FitsRepresentation` above which means that
           // we may deal with a Smi here.
           property_values[i] =
-              ToApiHandle<v8::Object>(isolate->factory()->NewHeapNumber(
+              ToApiHandle<v8::Number>(isolate->factory()->NewHeapNumber(
                   Object::NumberValue(Cast<Number>(*value))));
         }
       }

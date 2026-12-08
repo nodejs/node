@@ -896,6 +896,14 @@ void LiftoffAssembler::FinishCall(const ValueKindSig* sig,
       }
     }
     if (num_lowered_params == 1) {
+#if V8_ENABLE_SANDBOX
+      // For sandbox hardening, treat tagged return values from Wasm calls as
+      // compressed values and re-apply the pointer compression cage base.
+      if (is_reference(return_kind) &&
+          call_descriptor->IsAnyWasmFunctionCall()) {
+        DecompressTagged(reg_pair[0].gp(), reg_pair[0].gp());
+      }
+#endif
       PushRegister(return_kind, reg_pair[0]);
     } else {
       PushRegister(return_kind, LiftoffRegister::ForPair(reg_pair[0].gp(),
@@ -985,10 +993,6 @@ void LiftoffAssembler::MoveToReturnLocationsMultiReturn(
   DCHECK_LE(sig->return_count(), cache_state_.stack_height());
   VarState* slots = cache_state_.stack_state.end() - sig->return_count();
   LiftoffRegList pinned;
-  Register old_fp = LoadOldFramePointer();
-  if (v8_flags.wasm_growable_stacks) {
-    pinned.set(LiftoffRegister(old_fp));
-  }
   // Fill return frame slots first to ensure that all potential spills happen
   // before we prepare the stack transfers.
   for (size_t i = 0; i < sig->return_count(); ++i) {
@@ -1005,8 +1009,7 @@ void LiftoffAssembler::MoveToReturnLocationsMultiReturn(
                                   ? LoadI64HalfIntoRegister(slot, half, pinned)
                                   : LoadToRegister(slot, pinned);
         ValueKind lowered_kind = needs_gp_pair ? kI32 : return_kind;
-        StoreCallerFrameSlot(reg, -loc.AsCallerFrameSlot(), lowered_kind,
-                             old_fp);
+        StoreCallerFrameSlot(reg, -loc.AsCallerFrameSlot(), lowered_kind);
       }
     }
   }

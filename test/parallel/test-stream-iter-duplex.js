@@ -3,7 +3,7 @@
 
 const common = require('../common');
 const assert = require('assert');
-const { duplex, text, bytes } = require('stream/iter');
+const { bytes, dump, duplex, text } = require('stream/iter');
 const { setImmediate } = require('timers/promises');
 
 // =============================================================================
@@ -139,7 +139,6 @@ async function testAbortSignal() {
   // Both directions should error
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of channelA.readable) {
         assert.fail('Should not reach here');
       }
@@ -205,8 +204,7 @@ async function testChannelFail() {
   const [a, b] = duplex();
   a.writer.fail(new Error('channel failed'));
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
-    for await (const _ of b.readable) { /* consume */ }
+    await dump(b.readable);
   }, { message: 'channel failed' });
   await b.close();
 }
@@ -219,14 +217,12 @@ async function testAbortSignalBothChannels() {
   ac.abort();
 
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of channelA.readable) {
       assert.fail('Should not reach here');
     }
   }, (err) => err.name === 'AbortError');
 
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of channelB.readable) {
       assert.fail('Should not reach here');
     }

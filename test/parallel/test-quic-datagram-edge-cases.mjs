@@ -29,11 +29,11 @@ const { listen, connect } = await import('../common/quic.mjs');
   await clientSession.opened;
 
   // Zero-length ArrayBufferView
-  const zeroId = await clientSession.sendDatagram(new Uint8Array(0));
+  const zeroId = clientSession.sendDatagram(new Uint8Array(0));
   assert.strictEqual(zeroId, 0n);
 
   // Zero-length string
-  const emptyStringId = await clientSession.sendDatagram('');
+  const emptyStringId = clientSession.sendDatagram('');
   assert.strictEqual(emptyStringId, 0n);
 
   await clientSession.close();
@@ -58,7 +58,7 @@ const { listen, connect } = await import('../common/quic.mjs');
   assert.strictEqual(clientSession.maxDatagramSize, 0);
 
   // Sending returns 0n immediately — datagram not sent.
-  const id = await clientSession.sendDatagram(new Uint8Array([1, 2, 3]));
+  const id = clientSession.sendDatagram(new Uint8Array([1, 2, 3]));
   assert.strictEqual(id, 0n);
 
   await clientSession.close();
@@ -83,7 +83,7 @@ const { listen, connect } = await import('../common/quic.mjs');
   await clientSession.opened;
 
   // Send a datagram even though the server has no ondatagram handler.
-  const id = await clientSession.sendDatagram(new Uint8Array([1, 2, 3]));
+  const id = clientSession.sendDatagram(new Uint8Array([1, 2, 3]));
   assert.notStrictEqual(id, 0n);
 
   await clientSession.closed;

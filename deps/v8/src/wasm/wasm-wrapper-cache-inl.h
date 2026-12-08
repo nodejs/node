@@ -72,10 +72,10 @@ WasmCode* WasmWrapperCache<CacheKey>::ModificationScope::AddWrapper(
       DCHECK(!RelocInfo::IsWasmStubCall(it.rinfo()->rmode()));
       it.rinfo()->apply(delta);
     }
+    FlushInstructionCache(code_space.begin(), code_space.size());
     jit_allocation.UpdateWasmCodePointer(wrapper_handle->code_pointer(),
                                          signature_hash);
   }
-  FlushInstructionCache(code_space.begin(), code_space.size());
   const int frame_slot_count = result.frame_slot_count;
   const int ool_spill_count = result.ool_spill_count;
   constexpr bool frame_has_feedback_slot = false;
@@ -91,11 +91,11 @@ WasmCode* WasmWrapperCache<CacheKey>::ModificationScope::AddWrapper(
                                 code_comments_offset,
                                 jump_table_info_offset,
                                 instr_size,
-                                result.trapping_instructions_data.as_vector(),
+                                result.trapping_instructions_data.as_span(),
                                 reloc_info,
-                                result.source_positions.as_vector(),
-                                result.inlining_positions.as_vector(),
-                                result.deopt_data.as_vector(),
+                                result.source_positions.as_span(),
+                                result.inlining_positions.as_span(),
+                                result.deopt_data.as_span(),
                                 kind,
                                 ExecutionTier::kNone,
                                 wasm::kNotForDebugging,

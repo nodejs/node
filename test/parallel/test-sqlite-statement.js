@@ -1,13 +1,11 @@
 // Flags: --expose-gc
 'use strict';
-const { enoughTestMem, skipIfSQLiteMissing } = require('../common');
+const { skipIfSQLiteMissing } = require('../common');
 skipIfSQLiteMissing();
 const {
   Database,
   Statement,
-  constants: { SQLITE_OK },
 } = require('node:sqlite');
-const { constants } = require('node:buffer');
 const { suite, test } = require('node:test');
 
 suite('Statement() constructor', () => {
@@ -549,6 +547,60 @@ suite('Statement.prototype.expandedSQL', () => {
     const stmt = db.prepare('CREATE TABLE storage(key TEXT, val TEXT)');
     stmt.close();
     t.assert.throws(() => stmt.expandedSQL, {
+      code: 'ERR_INVALID_STATE',
+      message: /statement has been finalized/,
+    });
+  });
+});
+
+suite('Statement.prototype.columnCount', () => {
+  test('returns the number of result columns', (t) => {
+    using db = new Database(':memory:');
+    db.exec('CREATE TABLE storage(key TEXT, val TEXT)');
+    t.assert.strictEqual(db.prepare('SELECT * FROM storage').columnCount, 2);
+    t.assert.strictEqual(db.prepare('SELECT 1').columnCount, 1);
+    t.assert.strictEqual(db.prepare('SELECT 1, 2, 3').columnCount, 3);
+    t.assert.strictEqual(db.prepare('PRAGMA user_version').columnCount, 1);
+    t.assert.strictEqual(
+      db.prepare('INSERT INTO storage VALUES (?, ?) RETURNING key').columnCount,
+      1,
+    );
+    t.assert.strictEqual(
+      db.prepare('UPDATE storage SET val = ? RETURNING *').columnCount,
+      2,
+    );
+    t.assert.strictEqual(
+      db.prepare('DELETE FROM storage RETURNING val').columnCount,
+      1,
+    );
+  });
+
+  test('returns 0 for statements that do not return data', (t) => {
+    using db = new Database(':memory:');
+    t.assert.strictEqual(
+      db.prepare('CREATE TABLE storage(key TEXT, val TEXT)').columnCount,
+      0,
+    );
+    db.exec('CREATE TABLE storage(key TEXT, val TEXT)');
+    t.assert.strictEqual(
+      db.prepare('INSERT INTO storage VALUES (?, ?)').columnCount,
+      0,
+    );
+    t.assert.strictEqual(
+      db.prepare('UPDATE storage SET val = ?').columnCount,
+      0,
+    );
+    t.assert.strictEqual(
+      db.prepare('DELETE FROM storage').columnCount,
+      0,
+    );
+  });
+
+  test('throws if the statement is already finalized', (t) => {
+    using db = new Database(':memory:');
+    const stmt = db.prepare('SELECT 1');
+    stmt.close();
+    t.assert.throws(() => stmt.columnCount, {
       code: 'ERR_INVALID_STATE',
       message: /statement has been finalized/,
     });
@@ -1445,56 +1497,5 @@ suite('options.persistent', () => {
       { persistent: true, readBigInts: true }
     );
     t.assert.deepStrictEqual(stmt.get(), { __proto__: null, val: 42n });
-  });
-});
-
-suite('values larger than the maximum string length', { skip: !enoughTestMem }, () => {
-  // hex() doubles its input, so this is the smallest blob whose text form
-  // exceeds what V8 can hold in a string.
-  const blobSize = (constants.MAX_STRING_LENGTH >>> 1) + 1;
-  // '\u20ac' is 1 UTF-16 code unit but 3 UTF-8 bytes, so this identifier is a
-  // valid JS string whose UTF-8 form exceeds the limit.
-  const longIdentifier = '\u20ac'.repeat(Math.ceil(constants.MAX_STRING_LENGTH / 3) + 10);
-  const tooLong = { code: 'ERR_STRING_TOO_LONG', name: 'Error' };
-
-  test('get() throws instead of returning undefined', (t) => {
-    using db = new Database(':memory:');
-    using stmt = db.prepare('SELECT hex(zeroblob(?))');
-    t.assert.throws(() => {
-      stmt.get(blobSize);
-    }, tooLong);
-  });
-
-  test('prepare() throws when the SQLite error message is too long', (t) => {
-    using db = new Database(':memory:');
-    // SQLite repeats the identifier in the error.
-    t.assert.throws(() => {
-      db.prepare(`SELECT 1 FROM "${longIdentifier}"`);
-    }, tooLong);
-  });
-
-  test('prepare() throws for an oversized authorizer argument', (t) => {
-    using db = new Database(':memory:');
-    db.setAuthorizer(() => SQLITE_OK);
-    t.assert.throws(() => db.prepare(`CREATE TABLE "${longIdentifier}" (x)`), tooLong);
-  });
-
-  test('columns() throws for an oversized declared type', (t) => {
-    using db = new Database(':memory:');
-    db.exec(`CREATE TABLE t (x "${longIdentifier}")`);
-    using stmt = db.prepare('SELECT x FROM t');
-    t.assert.throws(() => stmt.columns(), tooLong);
-  });
-
-  test('exec() surfaces the error from a user-defined function', (t) => {
-    using db = new Database(':memory:');
-    db.exec('CREATE TABLE data(val TEXT)');
-    db.function('identity', (val) => val);
-
-    t.assert.throws(() => {
-      db.exec(`INSERT INTO data (val) VALUES (identity(hex(zeroblob(${blobSize}))))`);
-    }, tooLong);
-    using stmt = db.prepare('SELECT count(*) AS count FROM data');
-    t.assert.deepStrictEqual(stmt.get(), { __proto__: null, count: 0 });
   });
 });

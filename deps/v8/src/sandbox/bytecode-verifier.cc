@@ -172,7 +172,13 @@ void BytecodeVerifier::VerifyFull(IsolateForSandbox isolate,
       switch (operand_type) {
         case interpreter::OperandType::kReg:
         case interpreter::OperandType::kRegOut:
-        case interpreter::OperandType::kRegInOut:
+        case interpreter::OperandType::kRegInOut: {
+          interpreter::Register reg = iterator.GetRegisterOperand(i);
+          bool is_output =
+              interpreter::Bytecodes::IsRegisterOutputOperandType(operand_type);
+          VerifyRegister(reg, is_output);
+          break;
+        }
         case interpreter::OperandType::kRegPair:
         case interpreter::OperandType::kRegOutPair:
         case interpreter::OperandType::kRegOutTriple:
@@ -181,17 +187,22 @@ void BytecodeVerifier::VerifyFull(IsolateForSandbox isolate,
           bool is_output =
               interpreter::Bytecodes::IsRegisterOutputOperandType(operand_type);
           uint32_t count = iterator.GetRegisterOperandRange(i);
-          if (count > 0) {
-            interpreter::Register start = iterator.GetRegisterOperand(i);
+          interpreter::Register start = iterator.GetRegisterOperand(i);
+          if (count == 0) {
+            Check(start == interpreter::Register(0),
+                  "Invalid empty register list");
+          } else {
             VerifyRegister(start, is_output);
+            if (is_output || count > 1) {
+              Check(!start.is_parameter(),
+                    "Register list cannot use parameter registers");
+            }
             if (count > 1) {
               base::internal::CheckedNumeric<int> end_index = start.index();
               end_index += count - 1;
               Check(end_index.IsValid(), "Register range end overflows");
               interpreter::Register end(end_index.ValueOrDie());
               VerifyRegister(end, is_output);
-              Check(start.is_parameter() == end.is_parameter(),
-                    "Register range crosses parameter/local boundary");
             }
           }
           break;
@@ -236,6 +247,14 @@ void BytecodeVerifier::VerifyFull(IsolateForSandbox isolate,
       interpreter::Register reg = iterator.GetStarTargetRegister();
       VerifyRegister(reg, true);
     }
+
+    if (current_bytecode == interpreter::Bytecode::kSuspendGenerator ||
+        current_bytecode == interpreter::Bytecode::kResumeGenerator ||
+        current_bytecode == interpreter::Bytecode::kSwitchOnGeneratorState) {
+      interpreter::Register generator = iterator.GetRegisterOperand(0);
+      Check(!generator.is_parameter(),
+            "Generator register cannot be a parameter");
+    }
   }
 
   Check(previous_bytecode_end == bytecode->length(),
@@ -279,15 +298,30 @@ bool BytecodeVerifier::IsAllowedRuntimeFunction(Runtime::FunctionId id) {
     case Runtime::kLoadLookupSlotForCall_Baseline:
     case Runtime::kBytecodeBudgetInterruptWithStackCheck_Sparkplug:
     case Runtime::kBytecodeBudgetInterrupt_Sparkplug:
-    case Runtime::kBytecodeBudgetInterruptWithStackCheck_Maglev:
     case Runtime::kBytecodeBudgetInterrupt_Maglev:
+    case Runtime::kBytecodeBudgetLoopInterrupt_Maglev:
     case Runtime::kPatchLoadICUninitializedBaseline:
     case Runtime::kLoadIC_Miss_FromBaseline:
+    case Runtime::kInstallBaselineCode:
+    case Runtime::kSwissTableAdd:
+    case Runtime::kSwissTableAllocate:
+    case Runtime::kSwissTableDelete:
+    case Runtime::kSwissTableDetailsAt:
+    case Runtime::kSwissTableElementsCount:
+    case Runtime::kSwissTableEquals:
+    case Runtime::kSwissTableFindEntry:
+    case Runtime::kSwissTableUpdate:
+    case Runtime::kSwissTableValueAt:
+    case Runtime::kSwissTableKeyAt:
+    case Runtime::kDebugPrintPtr:
+    case Runtime::kCopyDataPropertiesWithExcludedPropertiesOnStack:
 #if V8_ENABLE_SPARKPLUG_PLUS
     case Runtime::kPatchCompareOpBaselineCode:
     case Runtime::kPatchCompareOpBaselineCodeAndThrow:
     case Runtime::kPatchBinopBaselineCode:
     case Runtime::kPatchBinopBaselineCodeAndThrow:
+    case Runtime::kPatchUnaryOpBaselineCode:
+    case Runtime::kPatchUnaryOpBaselineCodeAndThrow:
 #endif  // V8_ENABLE_SPARKPLUG_PLUS
       return false;
 #if V8_ENABLE_WEBASSEMBLY

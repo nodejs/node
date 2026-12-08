@@ -8,6 +8,7 @@
 .\"======================================================================
 .Dd $Mdocdate$
 .Dt NODE 1
+.Os
 .
 .Sh NAME
 .Nm node
@@ -186,8 +187,10 @@ Multiple paths can be allowed using multiple \fB--allow-fs-read\fR flags.
 Example \fB--allow-fs-read=/folder1/ --allow-fs-read=/folder2/\fR
 .El
 Examples can be found in the File System Permissions documentation.
-The initializer module and custom \fB--require\fR modules has a implicit
-read permission.
+The initializer module and custom \fB--require\fR modules have an implicit
+read permission. The entrypoint is granted as passed on the command line,
+without the module loader's resolution; see the File System Permissions
+documentation for details.
 .Bd -literal
 $ node --permission -r custom-require.js -r custom-require-2.js index.js
 .Ed
@@ -206,11 +209,13 @@ process.permission.has('fs.read', 'custom-require-2.js'); // true
 When using the Permission Model, a virtual file system cannot be
 mounted by default: \fBvfs.mount()\fR throws \fBERR_INVALID_STATE\fR unless the
 user explicitly passes the \fB--allow-fs-vfs\fR flag when starting Node.js.
+In audit mode (\fB--permission-audit\fR), mounting is not
+refused and no message is published to the diagnostics channel.
 A mounted VFS serves paths that the file system permissions do not describe,
 so mounting one is gated on its own flag rather than on \fB--allow-fs-read\fR or
 \fB--allow-fs-write\fR.
 .Bd -literal
-$ node --experimental-vfs --permission --allow-fs-vfs app.js
+$ node --permission --allow-fs-vfs app.js
 .Ed
 .
 .It Fl -allow-fs-write
@@ -349,6 +354,17 @@ details.
 This flag cannot be combined with \fB--test\fR, \fB--watch\fR, \fB--watch-path\fR,
 \fB--check\fR, \fB--eval\fR, or \fB--interactive\fR.
 .
+.It Fl -bench-gc Ns = Ns Ar mode
+Overrides the garbage collection mode for every selected benchmark. When \fBmode\fR
+is \fB'once'\fR, a full garbage collection runs before the first measured sample.
+When \fBmode\fR is \fB'sample'\fR, a full garbage collection runs before every measured
+sample. When \fBmode\fR is \fB'none'\fR, no garbage collection is forced. Without this
+option, each benchmark uses its own \fBgc\fR value, which defaults to \fB'none'\fR.
+Forcing garbage collection requires the \fB--expose-gc\fR flag. With process
+isolation, \fB--expose-gc\fR is added to benchmark child processes automatically
+when \fBmode\fR is \fB'once'\fR or \fB'sample'\fR. With \fB--bench-isolation=none\fR,
+\fB--expose-gc\fR must be passed explicitly.
+.
 .It Fl -bench-isolation Ns = Ns Ar mode
 Configures benchmark file isolation. When \fBmode\fR is \fB'process'\fR, each matching
 file runs in a separate child process. This is the default. Files are still run
@@ -443,6 +459,9 @@ runtime, using either \fBv8.startupSnapshot.setDeserializeMainFunction()\fR or
 an additional module during the snapshot building process is needed,
 please file a request in the Node.js issue tracker and link to it in the
 tracking issue for user-land snapshots.
+During snapshot building, a debugger cannot be attached to the process.
+\fB--build-snapshot\fR cannot be used together with \fB--inspect\fR, \fB--inspect-brk\fR or
+\fB--inspect-wait\fR.
 .
 .It Fl -build-snapshot-config
 Specifies the path to a JSON configuration file which configures snapshot
@@ -743,9 +762,9 @@ The default is \fBverbatim\fR and \fBdns.setDefaultResultOrder()\fR have higher
 priority than \fB--dns-result-order\fR.
 .
 .It Fl -enable-fips
-Enable FIPS mode at startup. With OpenSSL 3, a configured provider named
-\fBfips\fR must be available and initialize successfully. With OpenSSL 1.1.1,
-Node.js must be built against a FIPS-capable OpenSSL.
+Enable FIPS mode at startup by adding \fBfips=yes\fR to OpenSSL's default
+property query. This does not load or validate a FIPS provider or run its
+self-tests. Configure OpenSSL to load the provider separately.
 .
 .It Fl -enable-fips-indicator-events
 Publish OpenSSL FIPS indicator results to the
@@ -759,6 +778,8 @@ When using a transpiler, such as TypeScript, stack traces thrown by an
 application reference the transpiled code, not the original source position.
 \fB--enable-source-maps\fR enables caching of Source Maps and makes a best
 effort to report stack traces relative to the original source file.
+Source maps of files in \fBnode_modules\fR are skipped. Use
+\fBmodule.setSourceMapsSupport()\fR to enable source maps for them.
 Overriding \fBError.prepareStackTrace\fR may prevent \fB--enable-source-maps\fR from
 modifying the stack trace. Call and return the results of the original
 \fBError.prepareStackTrace\fR in the overriding function to modify the stack trace
@@ -860,17 +881,8 @@ Enable experimental \fBimport.meta.resolve()\fR parent URL support, which allows
 passing a second \fBparentURL\fR argument for contextual resolution.
 Previously gated the entire \fBimport.meta.resolve\fR feature.
 .
-.It Fl -experimental-import-text
-Enable experimental support for importing modules with
-\fBwith { type: 'text' }\fR.
-.
 .It Fl -experimental-inspector-network-resource
 Enable experimental support for inspector network resources.
-.
-.It Fl -experimental-loader Ns = Ns Ar module
-Specify the \fBmodule\fR containing exported asynchronous module customization hooks.
-\fBmodule\fR may be any string accepted as an \fBimport\fR specifier.
-This feature requires \fB--allow-worker\fR if used with the Permission Model.
 .
 .It Fl -experimental-network-inspection
 Enable experimental support for the network inspection with Chrome DevTools.
@@ -898,14 +910,23 @@ Use this flag to generate a blob that can be injected into the Node.js
 binary to produce a single executable application. See the documentation
 about this configuration for details.
 .
-.It Fl -experimental-shadow-realm
-Use this flag to enable ShadowRealm support.
-.
 .It Fl -experimental-storage-inspection
 Enable experimental support for storage inspection
 .
 .It Fl -experimental-stream-iter
 Enable the experimental \fBnode:stream/iter\fR module.
+.
+.It Fl -experimental-strip-private-modules
+By default, Node.js refuses to strip types from TypeScript files inside
+folders under a \fBnode_modules\fR path. This flag enables type stripping for
+such files when they belong to a package whose \fBpackage.json\fR contains
+\fB"private": true\fR. Files belonging to non-private packages still throw
+\fBERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING\fR.
+The limitation to private packages should never be lifted,
+as publishing packages with TypeScript sources
+is highly discouraged.
+Stripping types inside \fBnode_modules\fR is intended only
+for local development.
 .
 .It Fl -experimental-test-coverage
 When used in conjunction with the \fBnode:test\fR module, a code coverage report is
@@ -930,17 +951,11 @@ with AND, so a test must satisfy every expression to run.
 A malformed expression causes the test runner to exit with a non-zero status
 before running any tests.
 .
-.It Fl -experimental-vfs
-Enable the experimental \fBnode:vfs\fR module.
-.
 .It Fl -experimental-vm-modules
 Enable experimental ES Module support in the \fBnode:vm\fR module.
 .
 .It Fl -experimental-wasi-unstable-preview1
 Enable experimental WebAssembly System Interface (WASI) support.
-.
-.It Fl -experimental-web-worker
-Enable experimental support for the Web Worker API.
 .
 .It Fl -experimental-worker-inspection
 Enable experimental support for the worker inspection with Chrome DevTools.
@@ -950,7 +965,8 @@ Disable loading native addons that are not context-aware.
 .
 .It Fl -force-fips Ns = Ns Ar [mode]
 Enable FIPS mode at startup and prevent it from being disabled from script
-code. The same OpenSSL requirements as \fB--enable-fips\fR apply.
+code. This changes the default property query as described for
+\fB--enable-fips\fR.
 An optional mode can be specified using \fB--force-fips=mode\fR:
 .Bl -bullet
 .It
@@ -1060,6 +1076,33 @@ Heap.20190718.133405.15554.0.001.heapsnapshot
 .It Fl h , Fl -help
 Print node command-line options.
 The output of this option is less detailed than this document.
+.
+.It Fl -hide-internal-stack-frames
+Collapse stack frames that originate from Node.js internal modules (those
+whose file name starts with \fBnode:internal/\fR), and from the wrapper scripts
+Node.js generates around \fB--eval\fR and stdin input, in printed stack
+traces. Each
+run of consecutive internal frames is replaced with a single
+\fBat <node:internal> (N frames hidden)\fR line. Frames from user code and from
+public built-in modules such as \fBnode:fs\fR are kept.
+.Bd -literal
+$ node --hide-internal-stack-frames -e "require('node:fs').readFileSync('missing')"
+...
+Error: ENOENT: no such file or directory, open 'missing'
+    at Object.openSync (node:fs:779:18)
+    at Object.readFileSync (node:fs:625:35)
+    at [eval]:1:20
+    at <node:internal> (7 frames hidden) {
+...
+.Ed
+This applies to \fBerror.stack\fR and to the stack traces Node.js prints itself,
+such as those from \fB--trace-uncaught\fR, \fB--trace-exit\fR,
+\fB--trace-sync-io\fR, \fB--process-timeout\fR, and the JavaScript stack in a
+diagnostic report.
+Frames are collapsed after V8 collects them, so a trace still contains at most
+\fBError.stackTraceLimit\fR frames. The flag affects only the default
+formatter: an \fBError.prepareStackTrace\fR function set by the user still
+receives every frame, and \fButil.getCallSites()\fR is unaffected.
 .
 .It Fl -icu-data-dir Ns = Ns Ar file
 Specify ICU data load path. (Overrides \fBNODE_ICU_DATA\fR.)
@@ -1173,6 +1216,14 @@ Opens the REPL even if stdin does not appear to be a terminal.
 Disable runtime allocation of executable memory. This may be
 required on some platforms for security reasons. It can also reduce attack
 surface on other platforms, but the performance impact may be severe.
+When WebAssembly is unavailable in this mode, TypeScript parsing and WebAssembly
+module imports throw \fBERR_WEBASSEMBLY_NOT_SUPPORTED\fR. Node.js does not
+guarantee alternative implementations of features that require WebAssembly or
+runtime allocation of executable memory when those capabilities are unavailable.
+This flag controls V8's runtime code generation. It does not impose an
+operating-system restriction on executable memory allocated by native addons or
+\fBnode:ffi\fR. FFI operations that require unavailable executable memory can
+throw \fBERR_RX_MEMORY_NOT_SUPPORTED\fR.
 .
 .It Fl -localstorage-file Ns = Ns Ar file
 The file used to store \fBlocalStorage\fR data. If the file does not exist, it is
@@ -1219,11 +1270,17 @@ This flag is only available in builds with FFI support.
 .It Fl -no-experimental-global-navigator
 Disable exposition of Navigator API on the global scope.
 .
+.It Fl -no-experimental-import-text
+Disable importing modules with \fBwith { type: 'text' }\fR.
+.
 .It Fl -no-experimental-require-module
 Legacy alias for \fB--no-require-module\fR.
 .
-.It Fl -no-experimental-sqlite
-Disable the experimental \fBnode:sqlite\fR module.
+.It Fl -no-experimental-vfs
+Disable the experimental \fBnode:vfs\fR module and \fB--vfs-load\fR.
+.
+.It Fl -no-experimental-web-worker
+Disable support for the Web Worker API.
 .
 .It Fl -no-experimental-webstorage
 Disable \fBWeb Storage\fR support.
@@ -1264,12 +1321,11 @@ usually only useful for developers debugging Node.js itself.
 .
 .It Fl -openssl-config Ns = Ns Ar file
 Load an OpenSSL configuration file on startup. The file can activate an
-OpenSSL 3 FIPS provider or configure a FIPS-capable OpenSSL 1.1.1 build. See
-FIPS mode.
+OpenSSL FIPS provider. See FIPS mode.
 This option takes precedence over the \fBOPENSSL_CONF\fR environment variable.
 .
 .It Fl -openssl-legacy-provider
-Enable OpenSSL 3.0 legacy provider. For more information please see
+Enable OpenSSL's legacy provider. For more information please see
 OSSL_PROVIDER-legacy.
 .
 .It Fl -openssl-shared-config
@@ -1294,7 +1350,6 @@ developers may leverage to detect deprecated API usage.
 .It Fl -permission
 Enable the Permission Model for current process. When enabled, the
 following permissions are restricted:
-
 .Bl -bullet
 .It
 File System - manageable through
@@ -1382,6 +1437,39 @@ See \fB--preserve-symlinks\fR for more information.
 .It Fl p , Fl -print Ar "script"
 Identical to \fB-e\fR but prints the result.
 .
+.It Fl -process-timeout-worker-stacks
+When \fB--process-timeout\fR expires, also prints what each \fBWorker\fR thread,
+including Workers created by other Workers, was doing and which resources were
+keeping its event loop alive to stderr, after the summary for the main thread:
+.Bd -literal
+$ node --process-timeout=5s --process-timeout-worker-stacks app.js
+(node:25418) Process timed out after 5s (--process-timeout). Exiting with code 124.
+Main thread was not executing JavaScript.
+Resources keeping the event loop alive:
+    Worker (thread 2, name 'WorkerThread')
+    Worker (thread 1, name 'compute')
+Worker thread 1 (name 'compute') was executing JavaScript:
+    at spin (/home/user/compute.js:3:3)
+    at /home/user/compute.js:6:1
+    at node:internal/modules/cjs/loader:1989:14
+    at node:internal/modules/cjs/loader:2129:10
+    at node:internal/modules/cjs/loader:1711:32
+    at node:internal/modules/cjs/loader:1501:12
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at executeUserEntryPoint (node:internal/modules/run_main:166:5)
+    at node:internal/main/worker_thread:247:26
+    at [nodejs.internal.kHybridDispatch] (node:internal/event_target:876:20)
+No resources keeping its event loop alive were found.
+Worker thread 2 (name 'WorkerThread') was not executing JavaScript.
+Resources keeping its event loop alive:
+    Timeout (next due in 28ms)
+.Ed
+Worker threads that do not respond within two seconds, for example because
+they are blocked in a synchronous operation such as
+\fBchild_process.execSync()\fR, are listed without a stack trace or
+resources. Requires
+\fB--process-timeout\fR.
+.
 .It Fl -process-timeout Ns = Ns Ar duration
 Exits the process with code \fB124\fR if it is still running after \fBduration\fR,
 measured from the start of the process. \fBduration\fR is a positive integer
@@ -1398,7 +1486,9 @@ Resources keeping the event loop alive:
     Timeout x2 (next due in 2931ms)
 .Ed
 If the main thread was executing JavaScript, its stack trace is printed instead.
-Use \fB--report-on-process-timeout\fR to also generate a diagnostic report.
+Use \fB--process-timeout-worker-stacks\fR to also print the stack traces of
+Worker threads, and \fB--report-on-process-timeout\fR to also generate a
+diagnostic report.
 The process exits without emitting the \fB'beforeExit'\fR and \fB'exit'\fR events, as
 the JavaScript code may be what keeps the process running. Code coverage and
 profiles, such as those enabled with \fBNODE_V8_COVERAGE=dir\fR or
@@ -1609,6 +1699,16 @@ filtering as the rest of the report.
 Require a minimum percent of covered lines. If code coverage does not reach
 the threshold specified, the process will exit with code \fB1\fR.
 .
+.It Fl -test-forbid-only
+Fails the test run if a test or suite is declared with \fBonly: true\fR, including
+the \fBtest.only()\fR, \fBit.only()\fR, \fBsuite.only()\fR, and \fBdescribe.only()\fR shorthands,
+or if \fBtestContext.runOnly(true)\fR is called. This is useful in CI to prevent
+accidentally committing exclusive tests that exclude the rest of a test suite.
+This option applies with either test isolation mode and takes precedence over
+\fB--test-only\fR. Name filtering, TODO markers, and expected failures do not suppress
+detected violations. Only declarations evaluated during the run are checked;
+code inside a skipped test callback is not evaluated.
+.
 .It Fl -test-force-exit
 Configures the test runner to exit the process once all known tests have
 finished executing even if the event loop would otherwise remain active.
@@ -1709,6 +1809,10 @@ Set \fBprocess.title\fR on startup.
 .It Fl -tls-cipher-list Ns = Ns Ar list
 Specify an alternative default TLS cipher list. Requires Node.js to be built
 with crypto support (default).
+.
+.It Fl -tls-groups Ns = Ns Ar list
+Set \fBtls.DEFAULT_ECDH_CURVE\fR, the default colon-separated list of TLS
+groups used for key agreement. \fBDefault:\fR \fB'auto'\fR.
 .
 .It Fl -tls-keylog Ns = Ns Ar file
 Log TLS key material to a file. The key material is in NSS \fBSSLKEYLOGFILE\fR
@@ -1888,9 +1992,11 @@ Chromium's policy for locally trusted certificates, but with some differences:
 On macOS, the following settings are respected:
 .Bl -bullet
 .It
-Default and System Keychains.Bl -bullet
+Default and System Keychains
+.Bl -bullet
 .It
-Trust:.Bl -bullet
+Trust:
+.Bl -bullet
 .It
 Any certificate where the “When using this certificate” flag is set to “Always Trust” or
 .It
@@ -1903,9 +2009,11 @@ The certificate must also be valid, with "X.509 Basic Policy" set to  “Always 
 On Windows, the following settings are respected:
 .Bl -bullet
 .It
-Local Machine (accessed via \fBcertlm.msc\fR).Bl -bullet
+Local Machine (accessed via \fBcertlm.msc\fR)
+.Bl -bullet
 .It
-Trust:.Bl -bullet
+Trust:
+.Bl -bullet
 .It
 Trusted Root Certification Authorities
 .It
@@ -1921,9 +2029,11 @@ Enterprise Trust -> Group Policy -> Trusted People
 .El
 .El
 .It
-Current User (accessed via \fBcertmgr.msc\fR).Bl -bullet
+Current User (accessed via \fBcertmgr.msc\fR)
+.Bl -bullet
 .It
-Trust:.Bl -bullet
+Trust:
+.Bl -bullet
 .It
 Trusted Root Certification Authorities
 .It
@@ -1965,10 +2075,12 @@ Print node's version.
 .It
 \fBsource\fR \fB{string}\fR A directory or an archive file to mount and run.
 .El
-Requires \fB--experimental-vfs\fR. May be given at most once.
+May be given at most once.
 Mounts \fBsource\fR as a virtual file system (\fBnode:vfs\fR), and runs the entry
 point and all subsequent \fBrequire()\fR/\fBimport\fR resolution against that mount
-rather than the real file system. The mount is placed at a reserved mount point
+rather than the real file system. This option is unavailable when
+\fB--no-experimental-vfs\fR disables \fBnode:vfs\fR. The mount is placed at a
+reserved mount point
 assigned by Node.js, so it never shadows real paths and no target can be
 chosen. The entry point is taken from the mount the same way \fBnode <directory>\fR
 takes one: the mount's own \fBpackage.json\fR \fB"main"\fR, or \fBindex.js\fR. Any
@@ -1996,16 +2108,18 @@ mounts it, whatever else that thread mounts, so a path into the mount means the
 same thing in all of them.
 A worker created with its own \fBexecArgv\fR inherits none of the parent's options,
 and so does not mount the source at all. To run a script from the mount, such a
-worker must be given the same options again, \fB--experimental-vfs\fR and
-\fB--vfs-load\fR; without them, that thread has no mount for the script to come
-from, and the worker fails to load it. \fB--experimental-vfs\fR is also what makes
-\fBnode:vfs\fR available to the worker's own code. A worker whose script comes
-from anywhere else, such as the real file system, needs nothing added.
+worker must be given \fB--vfs-load\fR again; without it, that thread has no mount
+for the script to come from, and the worker fails to load it. \fBnode:vfs\fR is
+available to worker code without an experimental flag. A worker whose script
+comes from anywhere else, such as the real file system, needs nothing added.
 \fB--vfs-load\fR is not permitted in \fBNODE_OPTIONS\fR: which entry point runs is
 the command line's decision, and the environment must not be able to redirect
 it.
+\fB--vfs-load\fR cannot be used in a single executable application: its entry
+point is the \fB"main"\fR it was built with, and with \fB"useVfs"\fR its own virtual
+file system is mounted at the mount point reserved for \fB--vfs-load\fR.
 .Bd -literal
-$ node --experimental-vfs --vfs-load=app.zip
+$ node --vfs-load=app.zip
 .Ed
 .
 .It Fl -watch
@@ -2043,9 +2157,6 @@ and is incompatible with \fB--run\fR, as \fB--run\fR takes precedence and ignore
 .Bd -literal
 node --watch-path=./src --watch-path=./tests index.js
 .Ed
-This option is only supported on macOS and Windows.
-An \fBERR_FEATURE_UNAVAILABLE_ON_PLATFORM\fR exception will be thrown
-when the option is used on a platform that does not support it.
 .
 .It Fl -watch-preserve-output
 Disable the clearing of the console when watch mode restarts the process.
@@ -2056,7 +2167,6 @@ node --watch --watch-preserve-output test.js
 .It Fl -zero-fill-buffers
 Automatically zero-fills all newly allocated \fBBuffer\fR instances.
 .
-
 .El
 .
 .Sh ENVIRONMENT
@@ -2099,7 +2209,6 @@ its directory: nothing is written to it and it is not created if missing.
 When set, colors will not be used in the REPL.
 .
 .It Ev NODE_DISABLE_COMPILE_CACHE Ar 1
-
 Disable the module compile cache for the Node.js instance. See the documentation of
 module compile cache for details.
 .
@@ -2177,6 +2286,8 @@ one is included in the list below.
 .It
 \fB--allow-worker\fR
 .It
+\fB--bench-gc\fR
+.It
 \fB--bench-isolation\fR
 .It
 \fB--bench-name-pattern\fR
@@ -2235,11 +2346,7 @@ one is included in the list below.
 .It
 \fB--experimental-import-meta-resolve\fR
 .It
-\fB--experimental-import-text\fR
-.It
 \fB--experimental-json-modules\fR
-.It
-\fB--experimental-loader\fR
 .It
 \fB--experimental-modules\fR
 .It
@@ -2253,23 +2360,21 @@ one is included in the list below.
 .It
 \fB--experimental-require-module\fR
 .It
-\fB--experimental-shadow-realm\fR
-.It
 \fB--experimental-specifier-resolution\fR
 .It
+\fB--experimental-sqlite\fR
+.It
 \fB--experimental-stream-iter\fR
+.It
+\fB--experimental-strip-private-modules\fR
 .It
 \fB--experimental-test-isolation\fR
 .It
 \fB--experimental-top-level-await\fR
 .It
-\fB--experimental-vfs\fR
-.It
 \fB--experimental-vm-modules\fR
 .It
 \fB--experimental-wasi-unstable-preview1\fR
-.It
-\fB--experimental-web-worker\fR
 .It
 \fB--experimental-websocket\fR
 .It
@@ -2292,6 +2397,8 @@ one is included in the list below.
 \fB--heapsnapshot-near-heap-limit\fR
 .It
 \fB--heapsnapshot-signal\fR
+.It
+\fB--hide-internal-stack-frames\fR
 .It
 \fB--http-parser\fR
 .It
@@ -2329,9 +2436,13 @@ one is included in the list below.
 .It
 \fB--no-experimental-global-navigator\fR
 .It
-\fB--no-experimental-sqlite\fR
+\fB--no-experimental-import-text\fR
 .It
 \fB--no-experimental-strip-types\fR
+.It
+\fB--no-experimental-vfs\fR
+.It
+\fB--no-experimental-web-worker\fR
 .It
 \fB--no-experimental-webstorage\fR
 .It
@@ -2413,6 +2524,8 @@ one is included in the list below.
 .It
 \fB--test-coverage-lines\fR
 .It
+\fB--test-forbid-only\fR
+.It
 \fB--test-global-setup\fR
 .It
 \fB--test-isolation\fR
@@ -2440,6 +2553,8 @@ one is included in the list below.
 \fB--title\fR
 .It
 \fB--tls-cipher-list\fR
+.It
+\fB--tls-groups\fR
 .It
 \fB--tls-keylog\fR
 .It
@@ -2597,7 +2712,6 @@ This makes TLS, and HTTPS by extension, insecure. The use of this environment
 variable is strongly discouraged.
 .
 .It Ev NODE_USE_ENV_PROXY Ar 1
-
 When enabled, Node.js parses the \fBHTTP_PROXY\fR, \fBHTTPS_PROXY\fR and \fBNO_PROXY\fR
 environment variables during startup, and routes requests through the
 specified proxy.
@@ -2694,8 +2808,19 @@ the process using \fBprocess.env.UV_THREADPOOL_SIZE=size\fR is not guaranteed to
 as the threadpool would have been created as part of the runtime initialisation
 much before user code is run. For more information, see the libuv threadpool documentation.
 .
-
 .El
+.
+.Sh SEE ALSO
+Website:
+.Sy https://nodejs.org/
+.
+.Pp
+Documentation:
+.Sy https://nodejs.org/api/
+.
+.Pp
+GitHub repository and issue tracker:
+.Sy https://github.com/nodejs/node
 .
 .Sh BUGS
 Bugs are tracked in GitHub Issues:
@@ -2710,15 +2835,3 @@ Node.js also includes external libraries that are available under a variety of l
 See
 .Sy https://github.com/nodejs/node/blob/HEAD/LICENSE
 for the full license text.
-.
-.Sh SEE ALSO
-Website:
-.Sy https://nodejs.org/
-.
-.Pp
-Documentation:
-.Sy https://nodejs.org/api/
-.
-.Pp
-GitHub repository and issue tracker:
-.Sy https://github.com/nodejs/node

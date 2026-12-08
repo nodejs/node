@@ -1578,13 +1578,6 @@ class VariableProxy final : public Expression {
     bit_field_ = IsNewTargetField::update(bit_field_, true);
   }
 
-  bool is_inside_try_catch() const {
-    return IsInsideTryCatchField::decode(bit_field_);
-  }
-  void set_is_inside_try_catch() {
-    bit_field_ = IsInsideTryCatchField::update(bit_field_, true);
-  }
-
   HoleCheckMode hole_check_mode() const {
     HoleCheckMode mode = HoleCheckModeField::decode(bit_field_);
     DCHECK_IMPLIES(mode == HoleCheckMode::kRequired,
@@ -1658,7 +1651,6 @@ class VariableProxy final : public Expression {
                   IsResolvedField::encode(false) |
                   IsRemovedFromUnresolvedField::encode(false) |
                   IsHomeObjectField::encode(false) |
-                  IsInsideTryCatchField::encode(false) |
                   HoleCheckModeField::encode(HoleCheckMode::kElided);
   }
 
@@ -1669,8 +1661,7 @@ class VariableProxy final : public Expression {
   using IsRemovedFromUnresolvedField = IsResolvedField::Next<bool, 1>;
   using IsNewTargetField = IsRemovedFromUnresolvedField::Next<bool, 1>;
   using IsHomeObjectField = IsNewTargetField::Next<bool, 1>;
-  using IsInsideTryCatchField = IsHomeObjectField::Next<bool, 1>;
-  using HoleCheckModeField = IsInsideTryCatchField::Next<HoleCheckMode, 1>;
+  using HoleCheckModeField = IsHomeObjectField::Next<HoleCheckMode, 1>;
 
   union {
     const AstRawString* raw_name_;  // if !is_resolved_
@@ -2422,9 +2413,6 @@ class FunctionLiteral final : public Expression {
   // This should only be called if we don't have a shared function info yet.
   void set_raw_inferred_name(AstConsString* raw_inferred_name);
 
-  bool pretenure() const { return Pretenure::decode(bit_field_); }
-  void set_pretenure() { bit_field_ = Pretenure::update(bit_field_, true); }
-
   bool has_duplicate_parameters() const {
     // Not valid for lazy functions.
     DCHECK(ShouldEagerCompile());
@@ -2519,7 +2507,6 @@ class FunctionLiteral final : public Expression {
         raw_inferred_name_(ast_value_factory->empty_cons_string()),
         produced_preparse_data_(produced_preparse_data) {
     bit_field_ |= FunctionSyntaxKindBits::encode(function_syntax_kind) |
-                  Pretenure::encode(false) |
                   HasDuplicateParameters::encode(has_duplicate_parameters ==
                                                  kHasDuplicateParameters) |
                   RequiresInstanceMembersInitializer::encode(false) |
@@ -2530,8 +2517,7 @@ class FunctionLiteral final : public Expression {
 
   using FunctionSyntaxKindBits =
       Expression::NextBitField<FunctionSyntaxKind, 3>;
-  using Pretenure = FunctionSyntaxKindBits::Next<bool, 1>;
-  using HasDuplicateParameters = Pretenure::Next<bool, 1>;
+  using HasDuplicateParameters = FunctionSyntaxKindBits::Next<bool, 1>;
   using RequiresInstanceMembersInitializer =
       HasDuplicateParameters::Next<bool, 1>;
   using HasStaticPrivateMethodsOrAccessorsField =
@@ -3479,10 +3465,6 @@ class AstNodeFactory final {
     DCHECK(Token::IsAssignmentOp(op));
     DCHECK_NOT_NULL(target);
     DCHECK_NOT_NULL(value);
-
-    if (op != Token::kInit && target->IsVariableProxy()) {
-      target->AsVariableProxy()->set_is_assigned();
-    }
 
     if (op == Token::kAssign || op == Token::kInit) {
       return zone_->New<Assignment>(AstNode::kAssignment, op, target, value,

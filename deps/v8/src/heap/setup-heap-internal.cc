@@ -23,14 +23,13 @@
 #include "src/objects/contexts.h"
 #include "src/objects/data-handler-inl.h"
 #include "src/objects/debug-objects.h"
-#include "src/objects/descriptor-array.h"
+#include "src/objects/descriptor-array-inl.h"
 #include "src/objects/dictionary.h"
 #include "src/objects/foreign.h"
 #include "src/objects/hash-seed-wrapper.h"
 #include "src/objects/heap-number.h"
 #include "src/objects/heap-object-set-map-inl.h"
 #include "src/objects/instance-type-inl.h"
-#include "src/objects/js-atomics-synchronization.h"
 #include "src/objects/js-generator.h"
 #include "src/objects/js-shared-array.h"
 #include "src/objects/js-weak-refs.h"
@@ -39,6 +38,7 @@
 #include "src/objects/map.h"
 #include "src/objects/megadom-handler.h"
 #include "src/objects/microtask.h"
+#include "src/objects/object-conversions-inl.h"
 #include "src/objects/objects-inl.h"
 #include "src/objects/oddball-inl.h"
 #include "src/objects/ordered-hash-table.h"
@@ -87,8 +87,9 @@ bool IsMutableMap(InstanceType instance_type, ElementsKind elements_kind) {
       InstanceTypeChecker::IsAlwaysSharedSpaceJSObject(instance_type);
   bool is_wasm_object = false;
 #if V8_ENABLE_WEBASSEMBLY
-  is_wasm_object =
-      instance_type == WASM_STRUCT_TYPE || instance_type == WASM_ARRAY_TYPE;
+  is_wasm_object = instance_type == WASM_STRUCT_TYPE ||
+                   instance_type == WASM_CUSTOM_MAP_TYPE ||
+                   instance_type == WASM_ARRAY_TYPE;
 #endif  // V8_ENABLE_WEBASSEMBLY
   DCHECK_IMPLIES(is_js_object &&
                      !Map::CanHaveFastTransitionableElementsKind(instance_type),
@@ -106,7 +107,7 @@ bool IsMutableMap(InstanceType instance_type, ElementsKind elements_kind) {
 #endif
 
 struct ConstantStringInit {
-  base::Vector<const char> contents;
+  std::string_view contents;
   RootIndex index;
 };
 
@@ -458,21 +459,23 @@ bool Heap::CreateEarlyReadOnlyMapsAndObjects() {
     symbol_map->SetConstructorFunctionIndex(Context::SYMBOL_FUNCTION_INDEX);
 
     // Finally, initialise the non-map objects using those maps.
-    undefined_value->set_map_after_allocation(isolate(), undefined_map,
-                                              SKIP_WRITE_BARRIER);
-    undefined_value->set_kind(Oddball::kUndefined);
-
-    null_value->set_map_after_allocation(isolate(), null_map,
-                                         SKIP_WRITE_BARRIER);
-    null_value->set_kind(Oddball::kNull);
-
-    true_value->set_map_after_allocation(isolate(), boolean_map,
-                                         SKIP_WRITE_BARRIER);
-    true_value->set_kind(Oddball::kTrue);
-
-    false_value->set_map_after_allocation(isolate(), boolean_map,
-                                          SKIP_WRITE_BARRIER);
-    false_value->set_kind(Oddball::kFalse);
+    {
+      AllocationWitness witness(undefined_value, roots,
+                                AllocationType::kReadOnly);
+      new (witness) Undefined(witness);
+    }
+    {
+      AllocationWitness witness(null_value, roots, AllocationType::kReadOnly);
+      new (witness) Null(witness);
+    }
+    {
+      AllocationWitness witness(true_value, roots, AllocationType::kReadOnly);
+      new (witness) True(witness);
+    }
+    {
+      AllocationWitness witness(false_value, roots, AllocationType::kReadOnly);
+      new (witness) False(witness);
+    }
 
     // The empty string is initialised with an empty hash despite being
     // internalized -- this will be calculated once the hashseed is available.
@@ -572,13 +575,13 @@ bool Heap::CreateEarlyReadOnlyMapsAndObjects() {
 
   // Allocate the empty enum cache.
   {
-    AllocationResult allocation =
-        Allocate(roots_table().enum_cache_map(), AllocationType::kReadOnly);
-    if (!allocation.To(&obj)) return false;
+    if (!AllocateRaw(sizeof(EnumCache), AllocationType::kReadOnly).To(&obj)) {
+      return false;
+    }
+    AllocationWitness witness(obj, roots, AllocationType::kReadOnly);
+    set_empty_enum_cache(new (witness) EnumCache(
+        witness, roots.empty_fixed_array(), roots.empty_fixed_array()));
   }
-  set_empty_enum_cache(Cast<EnumCache>(obj));
-  Cast<EnumCache>(obj)->set_keys(roots.empty_fixed_array());
-  Cast<EnumCache>(obj)->set_indices(roots.empty_fixed_array());
 
   // Allocate the empty descriptor array.
   {
@@ -679,11 +682,9 @@ bool Heap::CreateEarlyReadOnlyMapsAndObjects() {
       AllocationResult alloc =
           AllocateRaw(sizeof(Cell), AllocationType::kReadOnly);
       if (!alloc.To(&obj)) return false;
-      obj->set_map_after_allocation(isolate(), roots.cell_map(),
-                                    SKIP_WRITE_BARRIER);
-      Cast<Cell>(obj)->set_maybe_value(Map::kPrototypeChainInvalid,
-                                       SKIP_WRITE_BARRIER);
-      set_invalid_prototype_validity_cell(Cast<Cell>(obj));
+      AllocationWitness witness(obj, roots, AllocationType::kReadOnly);
+      set_invalid_prototype_validity_cell(
+          new (witness) Cell(witness, Map::kPrototypeChainInvalid));
     }
 
     ALLOCATE_MAP(PROPERTY_CELL_TYPE, sizeof(PropertyCell), global_property_cell)
@@ -737,6 +738,8 @@ bool Heap::CreateLateReadOnlyNonJSReceiverMaps() {
     }
 
     // The DescriptorArray map is pre-allocated and initialized above.
+    ALLOCATE_MAP(UNINITIALIZED_HEAP_NUMBER_TYPE, sizeof(HeapNumber),
+                 uninitialized_heap_number)
     ALLOCATE_VARSIZE_MAP(TURBOSHAFT_WORD32_SET_TYPE_TYPE,
                          turboshaft_word32set_type)
     ALLOCATE_VARSIZE_MAP(TURBOSHAFT_WORD64_SET_TYPE_TYPE,
@@ -871,19 +874,6 @@ bool Heap::CreateLateReadOnlyNonJSReceiverMaps() {
 }
 
 bool Heap::CreateLateReadOnlyJSReceiverMaps() {
-#define ALLOCATE_ALWAYS_SHARED_SPACE_JSOBJECT_MAP(instance_type, size, \
-                                                  field_name)          \
-  {                                                                    \
-    Tagged<Map> map;                                                   \
-    if (!AllocateMap(AllocationType::kReadOnly, (instance_type), size, \
-                     DICTIONARY_ELEMENTS)                              \
-             .To(&map)) {                                              \
-      return false;                                                    \
-    }                                                                  \
-    AlwaysSharedSpaceJSObject::PrepareMapNoEnumerableProperties(map);  \
-    set_##field_name##_map(map);                                       \
-  }
-
   HandleScope late_jsreceiver_maps_handle_scope(isolate());
   Factory* factory = isolate()->factory();
   ReadOnlyRoots roots(this);
@@ -904,6 +894,8 @@ bool Heap::CreateLateReadOnlyJSReceiverMaps() {
 
     ALLOCATE_MAP(CPP_HEAP_EXTERNAL_OBJECT_TYPE,
                  CppHeapExternalObject::kHeaderSize, cpp_heap_external)
+    ALLOCATE_MAP(CPP_GCMANAGED_BASE_TYPE, CppGCManagedBase::kHeaderSize,
+                 cpp_gc_managed_base)
   }
 
   // Shared space object maps are immutable and can be in RO space.
@@ -930,13 +922,6 @@ bool Heap::CreateLateReadOnlyJSReceiverMaps() {
     set_js_shared_array_map(shared_array_map);
   }
 
-  ALLOCATE_ALWAYS_SHARED_SPACE_JSOBJECT_MAP(
-      JS_ATOMICS_MUTEX_TYPE, JSAtomicsMutex::kHeaderSize, js_atomics_mutex)
-  ALLOCATE_ALWAYS_SHARED_SPACE_JSOBJECT_MAP(JS_ATOMICS_CONDITION_TYPE,
-                                            JSAtomicsCondition::kHeaderSize,
-                                            js_atomics_condition)
-
-#undef ALLOCATE_ALWAYS_SHARED_SPACE_JSOBJECT_MAP
 #undef ALLOCATE_PRIMITIVE_MAP
 #undef ALLOCATE_VARSIZE_MAP
 #undef ALLOCATE_MAP
@@ -985,7 +970,8 @@ bool Heap::CreateImportantReadOnlyObjects() {
       // the initial section.
       isolate()->string_table()->InsertEmptyStringForBootstrapping(isolate());
     } else {
-      DirectHandle<String> str = factory->InternalizeString(entry.contents);
+      DirectHandle<String> str = factory->InternalizeString(
+          base::OneByteVector(entry.contents.data(), entry.contents.size()));
       roots_table()[entry.index] = str->ptr();
     }
   }
@@ -1033,10 +1019,11 @@ bool Heap::CreateImportantReadOnlyObjects() {
     obj->set_map_after_allocation(isolate(), roots.scope_info_map(),
                                   SKIP_WRITE_BARRIER);
     int flags = 0;
-    DCHECK_EQ(ScopeInfo::LanguageModeBit::decode(flags), LanguageMode::kSloppy);
-    DCHECK_EQ(ScopeInfo::ReceiverVariableBits::decode(flags),
+    DCHECK_EQ(ScopeInfo::Flags::LanguageModeBit::decode(flags),
+              LanguageMode::kSloppy);
+    DCHECK_EQ(ScopeInfo::Flags::ReceiverVariableBits::decode(flags),
               VariableAllocationInfo::NONE);
-    DCHECK_EQ(ScopeInfo::FunctionVariableBits::decode(flags),
+    DCHECK_EQ(ScopeInfo::Flags::FunctionVariableBits::decode(flags),
               VariableAllocationInfo::NONE);
     Cast<ScopeInfo>(obj)->set_flags(flags, kRelaxedStore);
     Cast<ScopeInfo>(obj)->set_context_local_count(0);
@@ -1126,18 +1113,16 @@ bool Heap::CreateReadOnlyObjects() {
 
   {
     // Empty array boilerplate description
-    AllocationResult alloc =
-        Allocate(roots_table().array_boilerplate_description_map(),
-                 AllocationType::kReadOnly);
+    AllocationResult alloc = AllocateRaw(sizeof(ArrayBoilerplateDescription),
+                                         AllocationType::kReadOnly);
     if (!alloc.To(&obj)) return false;
 
-    Cast<ArrayBoilerplateDescription>(obj)->set_constant_elements(
-        roots.empty_fixed_array());
-    Cast<ArrayBoilerplateDescription>(obj)->set_elements_kind(
-        ElementsKind::PACKED_SMI_ELEMENTS);
+    AllocationWitness witness(obj, roots, AllocationType::kReadOnly);
+    set_empty_array_boilerplate_description(
+        new (witness) ArrayBoilerplateDescription(
+            witness, ElementsKind::PACKED_SMI_ELEMENTS,
+            roots.empty_fixed_array()));
   }
-  set_empty_array_boilerplate_description(
-      Cast<ArrayBoilerplateDescription>(obj));
 
   // Empty arrays.
   {
@@ -1165,7 +1150,8 @@ bool Heap::CreateReadOnlyObjects() {
       Context::BIGINT_FUNCTION_INDEX);
 
   for (const ConstantStringInit& entry : kNotImportantConstantStringTable) {
-    DirectHandle<String> str = factory->InternalizeString(entry.contents);
+    DirectHandle<String> str = factory->InternalizeString(
+        base::OneByteVector(entry.contents.data(), entry.contents.size()));
     roots_table()[entry.index] = str->ptr();
   }
 
@@ -1177,24 +1163,15 @@ bool Heap::CreateReadOnlyObjects() {
 #undef ENSURE_SINGLE_CHAR_STRINGS_ARE_SINGLE_CHAR
 
   // Finish initializing oddballs after creating the string table.
-  Oddball::Initialize(isolate(), factory->undefined_value(), "undefined",
-                      factory->undefined_nan_value(), "undefined",
-                      Oddball::kUndefined);
-
-  // Initialize the null_value.
-  Oddball::Initialize(isolate(), factory->null_value(), "null",
-                      direct_handle(Smi::zero(), isolate()), "object",
-                      Oddball::kNull);
-
-  // Initialize the true_value.
-  Oddball::Initialize(isolate(), factory->true_value(), "true",
-                      direct_handle(Smi::FromInt(1), isolate()), "boolean",
-                      Oddball::kTrue);
-
-  // Initialize the false_value.
-  Oddball::Initialize(isolate(), factory->false_value(), "false",
-                      direct_handle(Smi::zero(), isolate()), "boolean",
-                      Oddball::kFalse);
+  roots.undefined_value()->FinishInitialization(roots.undefined_string(),
+                                                roots.undefined_nan_value(),
+                                                roots.undefined_string());
+  roots.null_value()->FinishInitialization(roots.null_string(), Smi::zero(),
+                                           roots.object_string());
+  roots.true_value()->FinishInitialization(roots.true_string(), Smi::FromInt(1),
+                                           roots.boolean_string());
+  roots.false_value()->FinishInitialization(roots.false_string(), Smi::zero(),
+                                            roots.boolean_string());
 
   {
     HandleScope handle_scope(isolate());
@@ -1346,57 +1323,13 @@ bool Heap::CreateReadOnlyObjects() {
     // This code duplicates FactoryBase::SmiToNumber.
     for (uint32_t i = 10; i < kPreallocatedNumberStringTableSize; ++i) {
       std::string_view string = IntToStringView(i, buffer);
-      Handle<String> str = factory->InternalizeString(
-          base::OneByteVector(string.data(), string.length()));
+      Handle<String> str = factory->InternalizeString(string);
 
       DCHECK(ReadOnlyHeap::Contains(*str));
       preallocated_number_string_table->set(i, *str);
     }
     set_preallocated_number_string_table(*preallocated_number_string_table);
   }
-
-  // Initialize the wasm null_value.
-
-#ifdef V8_ENABLE_WEBASSEMBLY
-  // Allocate the wasm-null object. It is a regular V8 heap object contained in
-  // a V8 page.
-  // In static-roots builds, it is large enough so that its payload (other than
-  // its map word) can be mprotected on OS page granularity. We adjust the
-  // layout such that we have a filler object in the current OS page, and the
-  // wasm-null map word at the end of the current OS page. The payload then is
-  // contained on a separate OS page which can be protected.
-  // In non-static-roots builds, it is a regular object of size {kTaggedSize}
-  // and does not need padding.
-#define V8_UNMAP_WASM_NULL_PAYLOAD \
-  (V8_STATIC_ROOTS_BOOL || V8_STATIC_ROOTS_GENERATION_BOOL)
-
-#if V8_UNMAP_WASM_NULL_PAYLOAD
-  // Allocate an unmappable WasmNull.
-  {
-    static_assert(WasmNull::kSize ==
-                  WasmNull::kHeaderSize + WasmNull::kPayloadSize);
-    Tagged<HeapObject> wasm_null_obj =
-        read_only_space_
-            ->AllocateRawUnmappableAllocation(WasmNull::kHeaderSize,
-                                              WasmNull::kPayloadSize)
-            .ToObjectChecked();
-    wasm_null_obj->set_map_after_allocation(isolate(), roots.wasm_null_map(),
-                                            SKIP_WRITE_BARRIER);
-    // No need to initialize the payload since it's either empty or unmapped.
-    set_wasm_null(Cast<WasmNull>(wasm_null_obj));
-  }
-#else
-  // Allocate the WasmNull.
-  {
-    Tagged<HeapObject> wasm_null_obj;
-    CHECK(AllocateRaw(WasmNull::kSize, AllocationType::kReadOnly)
-              .To(&wasm_null_obj));
-    wasm_null_obj->set_map_after_allocation(isolate(), roots.wasm_null_map(),
-                                            SKIP_WRITE_BARRIER);
-    set_wasm_null(Cast<WasmNull>(wasm_null_obj));
-  }
-#endif  // V8_UNMAP_WASM_NULL_PAYLOAD
-#endif  // V8_ENABLE_WEBASSEMBLY
 
   auto make_hole = [this, roots, factory]() {
     USE(factory);
@@ -1419,6 +1352,12 @@ bool Heap::CreateReadOnlyObjects() {
   set_property_cell_hole_value(UncheckedCast<PropertyCellHole>(make_hole()));
   set_hash_table_hole_value(UncheckedCast<HashTableHole>(make_hole()));
   set_promise_hole_value(UncheckedCast<PromiseHole>(make_hole()));
+#ifdef V8_ENABLE_TDZ_HOLE
+  set_tdz_hole_value(UncheckedCast<TdzHole>(make_hole()));
+#else
+  // TODO(leszeks): Remove DisabledTdzHole when v8_enable_tdz_hole is removed.
+  set_disabled_tdz_hole_value(UncheckedCast<DisabledTdzHole>(make_hole()));
+#endif
   set_uninitialized_value(UncheckedCast<UninitializedHole>(make_hole()));
   set_arguments_marker(UncheckedCast<ArgumentsMarker>(make_hole()));
   set_termination_exception(UncheckedCast<TerminationException>(make_hole()));
@@ -1430,6 +1369,40 @@ bool Heap::CreateReadOnlyObjects() {
   set_self_reference_marker(UncheckedCast<SelfReferenceMarker>(make_hole()));
   set_basic_block_counters_marker(
       UncheckedCast<BasicBlockCountersMarker>(make_hole()));
+
+  // Initialize the wasm null_value.
+
+#ifdef V8_ENABLE_WEBASSEMBLY
+  // Allocate the wasm-null object. It is a regular V8 heap object contained in
+  // a V8 page.
+  // In static-roots builds, it is large enough so that it can be mprotected on
+  // OS page granularity, so we fill up the rest of the current OS page with
+  // a filler.
+  // In non-static-roots builds, it is a regular object of size {kTaggedSize}
+  // and does not need padding.
+#define V8_UNMAP_WASM_NULL_PAYLOAD \
+  (V8_STATIC_ROOTS_BOOL || V8_STATIC_ROOTS_GENERATION_BOOL)
+
+#if V8_UNMAP_WASM_NULL_PAYLOAD
+  // Allocate an unmappable WasmNull.
+  {
+    Tagged<HeapObject> wasm_null_obj =
+        read_only_space_->AllocateRawUnmappableAllocation(0, WasmNull::kSize)
+            .ToObjectChecked();
+    set_wasm_null(UncheckedCast<WasmNull>(wasm_null_obj));
+  }
+#else
+  // Allocate the WasmNull.
+  {
+    Tagged<HeapObject> wasm_null_obj;
+    CHECK(AllocateRaw(WasmNull::kSize, AllocationType::kReadOnly)
+              .To(&wasm_null_obj));
+    wasm_null_obj->set_map_after_allocation(isolate(), roots.wasm_null_map(),
+                                            SKIP_WRITE_BARRIER);
+    set_wasm_null(Cast<WasmNull>(wasm_null_obj));
+  }
+#endif  // V8_UNMAP_WASM_NULL_PAYLOAD
+#endif  // V8_ENABLE_WEBASSEMBLY
 
   return true;
 }
@@ -1487,6 +1460,8 @@ void Heap::CreateInitialMutableObjects() {
   // Allocate regexp caches.
   set_string_split_cache(*factory->NewFixedArray(
       regexp::ResultsCache::kRegExpResultsCacheSize, AllocationType::kOld));
+  // Allocated on first use, see EnsureRegExpSplitCache.
+  set_regexp_split_cache(roots.empty_fixed_array());
   set_regexp_multiple_cache(*factory->NewFixedArray(
       regexp::ResultsCache::kRegExpResultsCacheSize, AllocationType::kOld));
   set_regexp_match_global_atom_cache(*factory->NewFixedArray(
@@ -1496,11 +1471,13 @@ void Heap::CreateInitialMutableObjects() {
 
   set_feedback_vectors_for_profiling_tools(roots.undefined_value());
   set_functions_marked_for_manual_optimization(roots.undefined_value());
+  set_functions_marked_for_disabled_eager_inlining(roots.undefined_value());
   set_shared_wasm_memories(roots.empty_weak_array_list());
   set_locals_block_list_cache(roots.undefined_value());
 #ifdef V8_ENABLE_WEBASSEMBLY
   set_js_to_wasm_wrappers(roots.empty_weak_fixed_array());
   set_wasm_canonical_rtts(roots.empty_weak_fixed_array());
+  set_wasm_shared_canonical_rtts(roots.empty_weak_fixed_array());
 #endif  // V8_ENABLE_WEBASSEMBLY
 
   set_script_list(roots.empty_weak_array_list());
@@ -1645,16 +1622,14 @@ void Heap::CreateInitialMutableObjects() {
         isolate_, Builtin::kPromiseCapabilityDefaultResolve, 1,
         FunctionKind::kConciseMethod);
     info->set_native(true);
-    info->set_function_map_index(
-        Context::STRICT_FUNCTION_WITHOUT_PROTOTYPE_MAP_INDEX);
+    info->set_function_map_index(Context::FUNCTION_WITHOUT_PROTOTYPE_MAP_INDEX);
     set_promise_capability_default_resolve_shared_fun(*info);
 
     info = CreateSharedFunctionInfo(isolate_,
                                     Builtin::kPromiseCapabilityDefaultReject, 1,
                                     FunctionKind::kConciseMethod);
     info->set_native(true);
-    info->set_function_map_index(
-        Context::STRICT_FUNCTION_WITHOUT_PROTOTYPE_MAP_INDEX);
+    info->set_function_map_index(Context::FUNCTION_WITHOUT_PROTOTYPE_MAP_INDEX);
     set_promise_capability_default_reject_shared_fun(*info);
 
     info = CreateSharedFunctionInfo(

@@ -39,10 +39,10 @@
 #include "src/objects/instance-type.h"
 #include "src/objects/js-array-buffer-inl.h"
 #include "src/objects/js-array-inl.h"
-#include "src/objects/js-atomics-synchronization-inl.h"
 #include "src/objects/js-disposable-stack.h"
 #include "src/objects/js-proxy-inl.h"
 #include "src/objects/literal-objects.h"
+#include "src/objects/object-conversions-inl.h"
 #include "src/objects/objects-inl.h"
 #include "src/objects/objects.h"
 #include "src/objects/property-details.h"
@@ -197,6 +197,8 @@ void HeapObject::HeapObjectVerify(Isolate* isolate) {
   // Cast away heapobject-ness so that the IsHeapObject test is non-trivial.
   CHECK(IsHeapObject(Tagged<Object>(this)));
 
+  if (IsInaccessible(Tagged<HeapObject>(this))) return;
+
   Object::VerifyPointer(isolate, map());
   CHECK(IsMap(map()));
 
@@ -294,6 +296,13 @@ void HeapObject::HeapObjectVerify(Isolate* isolate) {
     case WASM_EXCEPTION_PACKAGE_TYPE:
       Cast<WasmExceptionPackage>(this)->WasmExceptionPackageVerify(isolate);
       break;
+    case WASM_NULL_TYPE:
+      // With static roots, WasmNull is caught by the IsInaccessible(...) check
+      // before the switch.
+      // Without static roots, WasmNull is accessible, and we reach here.
+      DCHECK(!V8_STATIC_ROOTS_BOOL);
+      Cast<WasmNull>(this)->WasmNullVerify(isolate);
+      break;
 #endif  // V8_ENABLE_WEBASSEMBLY
     case JS_SET_KEY_VALUE_ITERATOR_TYPE:
     case JS_SET_VALUE_ITERATOR_TYPE:
@@ -319,15 +328,16 @@ void HeapObject::HeapObjectVerify(Isolate* isolate) {
       Cast<HashSeedWrapper>(this)->HashSeedWrapperVerify(isolate);
       break;
 
-#define MAKE_TORQUE_CASE(Name, TYPE)                \
-  case TYPE:                                        \
-    TrustedCast<Name>(this)->Name##Verify(isolate); \
+#define MAKE_VERIFY_CASE(Name, TYPE)                   \
+  case TYPE:                                           \
+    if constexpr (is_subtype_v<Name, TrustedObject>) { \
+      TrustedCast<Name>(this)->Name##Verify(isolate);  \
+    } else {                                           \
+      Cast<Name>(this)->Name##Verify(isolate);         \
+    }                                                  \
     break;
-      // Every class that has its fields defined in a .tq file and corresponds
-      // to exactly one InstanceType value is included in the following list.
-      TORQUE_INSTANCE_CHECKERS_SINGLE_FULLY_DEFINED(MAKE_TORQUE_CASE)
-      TORQUE_INSTANCE_CHECKERS_MULTIPLE_FULLY_DEFINED(MAKE_TORQUE_CASE)
-#undef MAKE_TORQUE_CASE
+      HEAP_OBJECT_DIAGNOSTIC_DISPATCH_LIST(MAKE_VERIFY_CASE)
+#undef MAKE_VERIFY_CASE
 
     case HOLE_TYPE:
       Cast<Hole>(this)->HoleVerify(isolate);
@@ -386,6 +396,9 @@ void HeapObject::VerifyHeapPointer(Isolate* isolate, Tagged<Object> p) {
   // If you crashed here and {isolate->is_shared()}, there is a bug causing the
   // host of {p} to point to a non-shared object.
   CHECK(IsValidHeapObject(isolate->heap(), Cast<HeapObject>(p)));
+  // Before we can inspect instance types, we have to skip over inaccessible
+  // objects.
+  if (IsInaccessible(Cast<HeapObject>(p))) return;
   CHECK_IMPLIES(V8_EXTERNAL_CODE_SPACE_BOOL, !IsInstructionStream(p));
 }
 
@@ -498,9 +511,7 @@ void VerifyJSObjectElements(Isolate* isolate, const JSObject* object) {
 void VerifyJSObjectElements(Isolate* isolate, Tagged<JSObject> object) {
   // Only TypedArrays can have these specialized elements.
   if (IsJSTypedArray(object)) {
-    // TODO(bmeurer,v8:4153): Fix CreateTypedArray to either not instantiate
-    // the object or properly initialize it on errors during construction.
-    /* CHECK(object->HasTypedArrayOrRabGsabTypedArrayElements()); */
+    CHECK(object->HasTypedArrayOrRabGsabTypedArrayElements());
     return;
   }
   CHECK(!IsByteArray(object->elements()));
@@ -618,7 +629,8 @@ void JSObject::JSObjectVerify(Isolate* isolate) {
           continue;
         }
         Tagged<Object> value = RawFastPropertyAt(index);
-        CHECK_IMPLIES(r.IsDouble(), IsHeapNumber(value));
+        CHECK_IMPLIES(r.IsDouble(),
+                      IsHeapNumber(value) || IsUninitializedHeapNumber(value));
         if (IsUninitializedHole(value)) continue;
         CHECK_IMPLIES(r.IsSmi(), IsSmi(value));
         CHECK_IMPLIES(r.IsHeapObject(), IsHeapObject(value));
@@ -699,7 +711,8 @@ void Map::MapVerify(Isolate* isolate) {
   }
 
 #if V8_ENABLE_WEBASSEMBLY
-  bool is_wasm_struct = InstanceTypeChecker::IsWasmStruct(instance_type());
+  bool is_wasm_struct = InstanceTypeChecker::IsWasmStruct(instance_type()) ||
+                        InstanceTypeChecker::IsWasmCustomMap(instance_type());
 #else
   constexpr bool is_wasm_struct = false;
 #endif  // V8_ENABLE_WEBASSEMBLY
@@ -787,7 +800,8 @@ void Map::MapVerify(Isolate* isolate) {
 
 #if V8_ENABLE_WEBASSEMBLY
   if (instance_type() == WASM_STRUCT_TYPE ||
-      instance_type() == WASM_ARRAY_TYPE) {
+      instance_type() == WASM_ARRAY_TYPE ||
+      instance_type() == WASM_CUSTOM_MAP_TYPE) {
     // Wasm structs are sometimes shared. In this case, the meta map of this map
     // has to be the context-free RO meta map.
     if (HeapLayout::InAnySharedSpace(this)) {
@@ -805,7 +819,9 @@ void Map::MapVerify(Isolate* isolate) {
     // Note: for each static type that has a descriptor, there is also a
     // canonical RTT that does not have one (and is not used by any actual
     // objects).
-    if (types->has_descriptor(index) && IsWasmStruct(custom_descriptor())) {
+    if (types->has_descriptor(index) &&
+        ((IsWasmStructMap(this) && IsWasmStruct(custom_descriptor())) ||
+         map()->instance_type() == WASM_CUSTOM_MAP_TYPE)) {
       CHECK_GT(wasm_type_info()->supertypes_length(), subtyping_depth);
       CHECK_EQ(immediate_supertype_map(),
                wasm_type_info()->supertypes(subtyping_depth));
@@ -826,8 +842,7 @@ void Map::MapVerify(Isolate* isolate) {
                  JSObject::GetEmbedderFieldCount(this) * kEmbedderDataSlotSize,
              inobject_fields_start_offset);
 
-    if (IsJSSharedStructMap(this) || IsJSSharedArrayMap(this) ||
-        Is<JSAtomicsMutex>(this) || Is<JSAtomicsCondition>(this)) {
+    if (IsJSSharedStructMap(this) || IsJSSharedArrayMap(this)) {
       if (COMPRESS_POINTERS_IN_MULTIPLE_CAGES_BOOL) {
         // TODO(v8:14089): Verify what should be checked in this configuration
         // and again merge with the else-branch below.
@@ -893,6 +908,17 @@ void Map::MapVerify(Isolate* isolate) {
     CHECK(prototype_info() == Smi::zero() ||
           IsPrototypeInfo(prototype_info()) ||
           IsPrototypeSharedClosureInfo(prototype_info()));
+    Tagged<PrototypeInfo> proto_info;
+    if (TryGetPrototypeInfo(&proto_info) &&
+        !IsUndefined(proto_info->derived_maps())) {
+      Tagged<WeakArrayList> derived_list =
+          Cast<WeakArrayList>(proto_info->derived_maps());
+      CHECK_GT(derived_list->length().value(), 0);
+      Tagged<MaybeObject> el = derived_list->Get(0);
+      CHECK(el.IsWeakOrCleared());
+      CHECK_IMPLIES(!el.IsCleared(), Cast<Map>(el.GetHeapObjectAssumeWeak())
+                                         ->BelongsToSameNativeContextAs(this));
+    }
   }
 }
 
@@ -1115,17 +1141,19 @@ void ScopeInfo::ScopeInfoVerify(Isolate* isolate) {
   CHECK(Is<ScopeInfo>(this));
   CHECK(parameter_count_.load().IsSmi());
   CHECK(context_local_count_.load().IsSmi());
-  CHECK(position_info_start_.load().IsSmi());
-  CHECK(position_info_end_.load().IsSmi());
+  CHECK(position_info_.start_.load().IsSmi());
+  CHECK(position_info_.end_.load().IsSmi());
 
-  const uint32_t flags = Flags();
-  const bool is_module =
-      ScopeTypeBits::decode(flags) == ScopeType::MODULE_SCOPE;
+  const Flags flags = this->flags();
+  const bool is_module = flags.scope_type() == ScopeType::MODULE_SCOPE;
   const int local_count = context_local_count();
   const bool has_hashtable = local_count >= kScopeInfoMaxInlinedLocalNamesSize;
 
   if (is_module) {
     CHECK_LE(0, module_variable_count());
+    if (HasModuleVariablesHashtable()) {
+      CHECK(IsNameToIndexHashTable(module_variables_hashtable()));
+    }
   }
 
   if (has_hashtable) {
@@ -1142,23 +1170,23 @@ void ScopeInfo::ScopeInfoVerify(Isolate* isolate) {
     USE(context_local_infos(i));
   }
 
-  if (HasSavedClassVariableBit::decode(flags)) {
+  if (flags.has_saved_class_variable()) {
     Tagged<Union<Name, Smi>> v = saved_class_variable_info();
     CHECK(IsSmi(v) || IsName(v));
   }
 
-  if (FunctionVariableBits::decode(flags) != VariableAllocationInfo::NONE) {
+  if (flags.function_variable() != VariableAllocationInfo::NONE) {
     Tagged<Union<Smi, String>> name = function_variable_info_name();
     CHECK(IsString(name) || IsZero(name));
     USE(function_variable_info_context_or_stack_slot_index());
   }
 
-  if (HasInferredFunctionNameBit::decode(flags)) {
+  if (flags.has_inferred_function_name()) {
     Tagged<Union<String, Undefined>> n = inferred_function_name();
     CHECK(IsString(n) || IsUndefined(n));
   }
 
-  if (HasOuterScopeInfoBit::decode(flags)) {
+  if (flags.has_outer_scope_info()) {
     CHECK(IsScopeInfo(outer_scope_info()));
   }
 
@@ -1172,11 +1200,11 @@ void ScopeInfo::ScopeInfoVerify(Isolate* isolate) {
     }
   }
 
-  if (SloppyEvalCanExtendVarsBit::decode(flags)) {
+  if (flags.sloppy_eval_can_extend_vars()) {
     CHECK(IsDependentCode(dependent_code()));
   }
 
-  if (ScopeTypeBits::decode(flags) == ScopeType::FUNCTION_SCOPE) {
+  if (flags.scope_type() == ScopeType::FUNCTION_SCOPE) {
     USE(unused_parameter_bits());
   }
 }
@@ -1693,7 +1721,8 @@ void JSFunction::JSFunctionVerify(Isolate* isolate) {
     CHECK(IsAccessorInfo(*it.GetAccessors()));
   } else {
     CHECK(!it.IsFound() || it.state() != LookupIterator::ACCESSOR ||
-          !IsAccessorInfo(*it.GetAccessors()));
+          !IsAccessorInfo(*it.GetAccessors()) ||
+          *it.GetAccessors() == *isolate->factory()->lazy_closure_accessor());
   }
 
   CHECK_IMPLIES(shared()->HasBuiltinId(),
@@ -1779,8 +1808,7 @@ void SharedFunctionInfo::SharedFunctionInfoVerify(LocalIsolate* isolate) {
   }
 
   if (ShouldVerifySharedFunctionInfoFunctionIndex(this)) {
-    int expected_map_index =
-        Context::FunctionMapIndex(language_mode(), kind(), HasSharedName());
+    int expected_map_index = Context::FunctionMapIndex(kind(), HasSharedName());
     CHECK_EQ(expected_map_index, function_map_index());
   }
 
@@ -1857,6 +1885,10 @@ void HashSeedWrapper::HashSeedWrapperVerify(Isolate* isolate) {
   CHECK(Is<HashSeedWrapper>(this));
 }
 
+void UninitializedHeapNumber::UninitializedHeapNumberVerify(Isolate* isolate) {
+  CHECK(Is<UninitializedHeapNumber>(this));
+}
+
 void Oddball::OddballVerify(Isolate* isolate) {
   PrimitiveHeapObjectVerify(isolate);
   CHECK(Is<Oddball>(this));
@@ -1916,6 +1948,10 @@ void Hole::HoleVerify(Isolate* isolate) {
 
 void Foreign::ForeignVerify(Isolate* isolate) { CHECK(Is<Foreign>(this)); }
 
+void CppGCManagedBase::CppGCManagedBaseVerify(Isolate* isolate) {
+  CHECK(Is<CppGCManagedBase>(this));
+}
+
 void TrustedForeign::TrustedForeignVerify(Isolate* isolate) {
   CHECK(Is<TrustedForeign>(this));
 }
@@ -1954,26 +1990,26 @@ void ExposedTrustedObject::ExposedTrustedObjectVerify(Isolate* isolate) {
 #if defined(V8_ENABLE_SANDBOX)
   // Check that the self indirect pointer is consistent, i.e. points back to
   // this object.
-  IndirectPointerTag tag;
+  TrustedPointerTag tag;
   if (IsPublished(isolate)) {
     InstanceType instance_type = map()->instance_type();
     SharedFlag shared = SharedFlag(HeapLayout::InAnySharedSpace(this));
-    tag = IndirectPointerTagFromInstanceType(instance_type, shared);
+    tag = TrustedPointerTagFromInstanceType(instance_type, shared);
   } else {
-    tag = kUnpublishedIndirectPointerTag;
+    tag = kUnpublishedTrustedPointerTag;
   }
-  // We can't use ReadIndirectPointerField here because the tag is not a
+  // We can't use ReadTrustedPointerField here because the tag is not a
   // compile-time constant.
-  IndirectPointerSlot slot = RawIndirectPointerField(
-      offsetof(ExposedTrustedObject, self_indirect_pointer_), tag);
+  TrustedPointerSlot slot = RawTrustedPointerField(
+      offsetof(ExposedTrustedObject, self_trusted_pointer_), tag);
   Tagged<Object> self = slot.load(isolate);
   CHECK_EQ(self, this);
   // If the object is in the read-only space, the self indirect pointer entry
   // must be in the read-only segment, and vice versa.
-  if (tag == kCodeIndirectPointerTag) {
+  if (tag == kCodeTrustedPointerTag) {
     TrustedPointerTable::Space* space =
         IsolateForSandbox(isolate).GetTrustedPointerTableSpaceFor(
-            kCodeIndirectPointerTag, slot.address());
+            kCodeTrustedPointerTag, slot.address());
     // During snapshot creation, the code pointer space of the read-only heap is
     // not marked as an internal read-only space.
     const bool is_space_read_only =
@@ -2171,7 +2207,7 @@ void JSCollator::JSCollatorVerify(Isolate* isolate) {
 void JSV8BreakIterator::JSV8BreakIteratorVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
   CHECK(IsString(locale()));
-  CHECK(IsForeign(icu_iterator_with_text_.load()));
+  CHECK(IsCppGCManagedBase(icu_iterator_with_text_.load()));
   CHECK(IsUndefined(bound_adopt_text()) || IsJSFunction(bound_adopt_text()));
   CHECK(IsUndefined(bound_first()) || IsJSFunction(bound_first()));
   CHECK(IsUndefined(bound_next()) || IsJSFunction(bound_next()));
@@ -2191,7 +2227,7 @@ void JSDateTimeFormat::JSDateTimeFormatVerify(Isolate* isolate) {
 
 void JSDisplayNames::JSDisplayNamesVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
-  CHECK(IsForeign(internal_.load()));
+  CHECK(IsCppGCManagedBase(internal_.load()));
   CHECK(IsSmi(flags_.load()));
 }
 
@@ -2221,8 +2257,7 @@ void JSPluralRules::JSPluralRulesVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
   CHECK(IsString(locale()));
   CHECK(IsSmi(flags_.load()));
-  CHECK(IsForeign(icu_plural_rules_.load()));
-  CHECK(IsForeign(icu_number_formatter_.load()));
+  CHECK(IsCppGCManagedBase(internal_.load()));
 }
 
 void JSRelativeTimeFormat::JSRelativeTimeFormatVerify(Isolate* isolate) {
@@ -2242,14 +2277,14 @@ void JSSegmenter::JSSegmenterVerify(Isolate* isolate) {
 
 void JSSegments::JSSegmentsVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
-  CHECK(IsForeign(icu_iterator_with_text_.load()));
+  CHECK(IsCppGCManagedBase(icu_iterator_with_text_.load()));
   CHECK(IsString(raw_string()));
   CHECK(IsSmi(flags_.load()));
 }
 
 void JSSegmentIterator::JSSegmentIteratorVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
-  CHECK(IsForeign(icu_iterator_with_text_.load()));
+  CHECK(IsCppGCManagedBase(icu_iterator_with_text_.load()));
   CHECK(IsString(raw_string()));
   CHECK(IsSmi(flags_.load()));
 }
@@ -2317,18 +2352,6 @@ void JSSharedStruct::JSSharedStructVerify(Isolate* isolate) {
       VerifyElementIsShared(RawFastPropertyAt(field_index));
     }
   }
-}
-
-void JSAtomicsMutex::JSAtomicsMutexVerify(Isolate* isolate) {
-  CHECK(Is<JSAtomicsMutex>(this));
-  CHECK(HeapLayout::InWritableSharedSpace(Tagged<HeapObject>(this)));
-  JSObjectVerify(isolate);
-}
-
-void JSAtomicsCondition::JSAtomicsConditionVerify(Isolate* isolate) {
-  CHECK(Is<JSAtomicsCondition>(this));
-  CHECK(HeapLayout::InAnySharedSpace(Tagged<HeapObject>(this)));
-  JSObjectVerify(isolate);
 }
 
 void JSDisposableStackBase::JSDisposableStackBaseVerify(Isolate* isolate) {
@@ -2593,7 +2616,7 @@ void PromiseReaction::PromiseReactionVerify(Isolate* isolate) {
 
 void JSPromise::JSPromiseVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
-  CHECK(flags_.load().IsSmi());
+  CHECK(flags_.IsSmi());
   if (status() == Promise::kPending) {
     CHECK(IsSmi(reactions()) || IsPromiseReaction(reactions()));
   }
@@ -2691,10 +2714,10 @@ void SwissNameDictionary::SwissNameDictionaryVerify(Isolate* isolate,
 
   meta_table()->ByteArrayVerify(isolate);
 
-  int seen_deleted = 0;
-  int seen_present = 0;
+  uint32_t seen_deleted = 0;
+  uint32_t seen_present = 0;
 
-  for (int i = 0; i < Capacity(); i++) {
+  for (uint32_t i = 0; i < Capacity(); i++) {
     ctrl_t ctrl = GetCtrl(i);
 
     if (IsFull(ctrl) || slow_checks) {
@@ -2733,18 +2756,18 @@ void SwissNameDictionary::SwissNameDictionaryVerify(Isolate* isolate,
 
     // Verify copy of first group at end (= after Capacity() slots) of control
     // table.
-    for (int i = 0; i < std::min(static_cast<int>(Group::kWidth), Capacity());
-         ++i) {
+    for (uint32_t i = 0;
+         i < std::min(static_cast<uint32_t>(Group::kWidth), Capacity()); ++i) {
       CHECK_EQ(CtrlTable()[i], CtrlTable()[Capacity() + i]);
     }
     // If 2 * capacity is smaller than the capacity plus group width, the slots
     // after that must be empty.
-    for (int i = 2 * Capacity(); i < Capacity() + kGroupWidth; ++i) {
+    for (uint32_t i = 2 * Capacity(); i < Capacity() + kGroupWidth; ++i) {
       CHECK_EQ(Ctrl::kEmpty, CtrlTable()[i]);
     }
 
-    for (int enum_index = 0; enum_index < UsedCapacity(); ++enum_index) {
-      int entry = EntryForEnumerationIndex(enum_index);
+    for (uint32_t enum_index = 0; enum_index < UsedCapacity(); ++enum_index) {
+      uint32_t entry = EntryForEnumerationIndex(enum_index);
       CHECK_LT(entry, Capacity());
       ctrl_t ctrl = GetCtrl(entry);
 
@@ -2789,7 +2812,7 @@ void RegExpData::RegExpDataVerify(Isolate* isolate) {
 #define DEFINE_TEMPORAL_VERIFIER(JSType, field)   \
   void JSType::JSType##Verify(Isolate* isolate) { \
     JSObjectVerify(isolate);                      \
-    CHECK(IsForeign(field##_.load()));            \
+    CHECK(IsCppGCManagedBase(field##_.load()));   \
   }
 
 DEFINE_TEMPORAL_VERIFIER(JSTemporalDuration, duration)
@@ -2913,6 +2936,8 @@ void JSArrayBuffer::JSArrayBufferVerify(Isolate* isolate) {
           (v.IsWeak() && IsJSArrayBufferView(v.GetHeapObjectAssumeWeak())) ||
           v.IsCleared());
   }
+  CHECK_IMPLIES(is_resizable_by_js() && !was_detached(),
+                GetBackingStore() != nullptr);
 }
 
 void JSArrayBufferView::JSArrayBufferViewVerify(Isolate* isolate) {
@@ -3052,7 +3077,7 @@ void SourceTextModuleInfoEntry::SourceTextModuleInfoEntryVerify(
 }
 
 void Module::ModuleVerify(Isolate* isolate) {
-  CHECK_EQ(status() == Module::kErrored, !IsTheHole(exception()));
+  CHECK_EQ(status() == Module::kEvaluatedError, !IsTheHole(exception()));
 
   CHECK(IsUndefined(module_namespace()) || IsCell(module_namespace()));
   if (IsCell(module_namespace())) {
@@ -3066,7 +3091,7 @@ void Module::ModuleVerify(Isolate* isolate) {
     }
   }
 
-  if (!(status() == kErrored || status() == kEvaluating ||
+  if (!(status() == kEvaluatedError || status() == kEvaluating ||
         status() == kEvaluatingAsync || status() == kEvaluated)) {
     CHECK(IsUndefined(top_level_capability()));
   }
@@ -3104,16 +3129,20 @@ void JSDeferredModuleNamespace::JSDeferredModuleNamespaceVerify(
 }
 
 void SourceTextModule::SourceTextModuleVerify(Isolate* isolate) {
-  if (status() == kErrored) {
+  if (status() == kEvaluatedError) {
     CHECK(IsSharedFunctionInfo(code()));
-  } else if (status() == kEvaluating || status() == kEvaluatingAsync ||
-             status() == kEvaluated) {
+    CHECK_EQ(!IsTheHole(cycle_root()),
+             async_evaluation_ordinal() == kAsyncEvaluateDidFinish);
+  } else if (status() == kEvaluated) {
+    CHECK(IsJSGeneratorObject(code()));
+    CHECK(!HasAsyncEvaluationOrdinal());
+  } else if (status() == kEvaluating || status() == kEvaluatingAsync) {
     CHECK(IsJSGeneratorObject(code()));
   } else {
     if (status() == kLinked) {
       CHECK(IsJSGeneratorObject(code()));
     } else if (status() == kLinking) {
-      CHECK(IsJSFunction(code()) || IsJSGeneratorObject(code()));
+      CHECK(IsJSFunction(code()));
     } else if (status() == kPreLinking) {
       CHECK(IsSharedFunctionInfo(code()));
     } else if (status() == kUnlinked) {
@@ -3284,6 +3313,35 @@ void WasmTrustedInstanceData::WasmTrustedInstanceDataVerify(Isolate* isolate) {
     if (i == 0) CHECK_EQ(table, dispatch_table0());
   }
   if (num_dispatch_tables == 0) CHECK_EQ(0, dispatch_table0()->length());
+
+  // Verify that shared memory atomic byte length addresses point into a
+  // BackingStore kept alive in shared_memory_backing_stores.
+  const wasm::WasmModule* mod = module();
+  uint32_t num_memories = static_cast<uint32_t>(mod->memories.size());
+  CHECK_EQ(num_memories, memory_objects()->ulength().value());
+  CHECK_EQ(2 * num_memories, memory_bases_and_sizes()->length().value());
+  bool has_shared_memory = std::any_of(
+      mod->memories.begin(), mod->memories.end(),
+      [](const wasm::WasmMemory& mem) { return mem.is_shared.value(); });
+  CHECK_EQ(has_shared_memory ? num_memories : 0,
+           shared_memory_backing_stores()->ulength().value());
+  for (uint32_t i = 0; i < num_memories; ++i) {
+    Address size_or_address = memory_bases_and_sizes()->get(2 * i + 1);
+    // For non-shared memories, or shared memories that have not been attached
+    // via `WasmMemoryObject::UseInInstance` yet, the backing store slot is 0.
+    if (!mod->memories[i].is_shared || size_or_address == 0) {
+      if (has_shared_memory) {
+        CHECK_EQ(Smi::zero(), shared_memory_backing_stores()->get(i));
+      }
+      continue;
+    }
+    Tagged<Object> backing_store_obj = shared_memory_backing_stores()->get(i);
+    CHECK_EQ(size_or_address,
+             reinterpret_cast<Address>(
+                 TrustedCast<TrustedManaged<BackingStore>>(backing_store_obj)
+                     ->raw(DisallowGarbageCollection{})
+                     ->byte_length_address()));
+  }
 }
 
 void WasmDispatchTable::WasmDispatchTableVerify(Isolate* isolate) {
@@ -3413,24 +3471,29 @@ void WasmExportedFunctionData::WasmExportedFunctionDataVerify(
   CHECK(IsCell(wrapper_budget_.load()));
   Object::VerifyPointer(isolate, packed_args_size_.load());
   CHECK(IsSmi(packed_args_size_.load()));
-  Tagged<Code> wrapper = wrapper_code(isolate);
-  CHECK(wrapper->kind() == CodeKind::JS_TO_WASM_FUNCTION ||
-        wrapper->kind() == CodeKind::C_WASM_ENTRY ||
-        (wrapper->is_builtin() &&
-         (wrapper->builtin_id() == Builtin::kJSToWasmWrapper ||
+  // The external JSFunction is attached after NewWasmExportedFunctionData
+  // finishes, so verify its wrapper code once attached.
+  Tagged<JSFunction> external;
+  if (internal()->try_get_external(&external)) {
+    Object::VerifyPointer(isolate, external);
+    Tagged<Code> wrapper = external->code(isolate);
+    CHECK(wrapper->kind() == CodeKind::JS_TO_WASM_FUNCTION ||
+          (wrapper->is_builtin() &&
+           (wrapper->builtin_id() == Builtin::kJSToWasmWrapper ||
 #if V8_ENABLE_DRUMBRAKE
-          wrapper->builtin_id() == Builtin::kJSToWasmInterpreterWrapper ||
-          wrapper->builtin_id() == Builtin::kJSToWasmInterpreterWrapperAsm ||
+            wrapper->builtin_id() == Builtin::kJSToWasmInterpreterWrapper ||
+            wrapper->builtin_id() == Builtin::kJSToWasmInterpreterWrapperAsm ||
 #endif  // V8_ENABLE_DRUMBRAKE
-          wrapper->builtin_id() == Builtin::kWasmPromising ||
-          wrapper->builtin_id() == Builtin::kWasmStressSwitch)));
+            wrapper->builtin_id() == Builtin::kWasmPromising ||
+            wrapper->builtin_id() == Builtin::kWasmStressSwitch)));
+  }
 }
 
 void WasmCapiFunctionData::WasmCapiFunctionDataVerify(Isolate* isolate) {
   CHECK(Is<WasmCapiFunctionData>(this));
   WasmFunctionDataVerify(isolate);
   Object::VerifyPointer(isolate, embedder_data_.load());
-  CHECK(IsForeign(embedder_data_.load()));
+  CHECK(Is<CppGCManagedBase>(embedder_data_.load()));
 }
 
 void WasmSuspenderObject::WasmSuspenderObjectVerify(Isolate* isolate) {
@@ -3491,6 +3554,19 @@ void WasmTagObject::WasmTagObjectVerify(Isolate* isolate) {
 
 void WasmStruct::WasmStructVerify(Isolate* isolate) {
   CHECK(Is<WasmStruct>(this));
+}
+
+void WasmCustomMap::WasmCustomMapVerify(Isolate* isolate) {
+  CHECK(Is<WasmCustomMap>(this));
+  Object::VerifyPointer(isolate, js_wrapper());
+  Object::VerifyPointer(isolate, native_context_for_wrapper());
+  MapVerify(isolate);
+}
+
+void WasmCustomMapWrapper::WasmCustomMapWrapperVerify(Isolate* isolate) {
+  CHECK(Is<WasmCustomMapWrapper>(this));
+  CHECK(Is<WasmCustomMap>(wrapped()));
+  JSObjectVerify(isolate);
 }
 
 void WasmArray::WasmArrayVerify(Isolate* isolate) {
@@ -3652,6 +3728,23 @@ void Tuple2::Tuple2Verify(Isolate* isolate) {
   CHECK(Is<Tuple2>(this));
   Object::VerifyPointer(isolate, value1_.load());
   Object::VerifyPointer(isolate, value2_.load());
+}
+
+void ForInEnumeratorHolder::ForInEnumeratorHolderVerify(Isolate* isolate) {
+  CHECK(Is<Struct>(this));
+  CHECK(Is<ForInEnumeratorHolder>(this));
+  Object::VerifyPointer(isolate, enum_cache_map_.load());
+  CHECK(IsMap(enum_cache_map_.load()));
+  Object::VerifyPointer(isolate, named_keys_.load());
+  CHECK(IsFixedArray(named_keys_.load()));
+  Object::VerifyPointer(isolate, elements_length_.load());
+  CHECK(IsSmi(elements_length_.load()));
+  Object::VerifyPointer(isolate, cache_length_.load());
+  CHECK(IsSmi(cache_length_.load()));
+  CHECK_GE(Smi::ToInt(elements_length()), 0);
+  CHECK_GE(Smi::ToInt(cache_length()), Smi::ToInt(elements_length()));
+  CHECK_LE(Smi::ToInt(cache_length()) - Smi::ToInt(elements_length()),
+           static_cast<int>(named_keys()->ulength().value()));
 }
 
 void AliasedArgumentsEntry::AliasedArgumentsEntryVerify(Isolate* isolate) {
@@ -3908,6 +4001,7 @@ void ErrorStackData::ErrorStackDataVerify(Isolate* isolate) {
       isolate, raw_data_for_call_site_infos_or_formatted_stack_.load());
   Object::VerifyPointer(isolate, stack_trace_.load());
 }
+
 
 void SloppyArgumentsElements::SloppyArgumentsElementsVerify(Isolate* isolate) {
   CHECK_LE(length_, kMaxCapacity);

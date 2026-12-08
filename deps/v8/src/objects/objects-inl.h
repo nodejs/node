@@ -60,9 +60,9 @@
 #include "src/objects/tagged-impl-inl.h"
 #include "src/objects/tagged-index.h"
 #include "src/objects/templates-inl.h"
-#include "src/objects/trusted-pointer-inl.h"
 #include "src/roots/roots.h"
 #include "src/sandbox/isolate-inl.h"
+#include "src/sandbox/trusted-pointer-inl.h"
 
 // Has to be the last include (doesn't have include guards):
 #include "src/objects/object-macros.h"
@@ -91,6 +91,7 @@ DEF_CAST_TRAITS(Context)
 DEF_CAST_TRAITS(ContextCell)
 DEF_CAST_TRAITS(CoverageInfo)
 DEF_CAST_TRAITS(CppHeapExternalObject)
+DEF_CAST_TRAITS(CppGCManagedBase)
 DEF_CAST_TRAITS(DataHandler)
 DEF_CAST_TRAITS(DeoptimizationData)
 DEF_CAST_TRAITS(DescriptorArray)
@@ -115,8 +116,6 @@ DEF_CAST_TRAITS(JSArrayIterator)
 DEF_CAST_TRAITS(JSAsyncFromSyncIterator)
 DEF_CAST_TRAITS(JSAsyncFunctionObject)
 DEF_CAST_TRAITS(JSAsyncGeneratorObject)
-DEF_CAST_TRAITS(JSAtomicsCondition)
-DEF_CAST_TRAITS(JSAtomicsMutex)
 DEF_CAST_TRAITS(JSBoundFunction)
 DEF_CAST_TRAITS(JSCollection)
 DEF_CAST_TRAITS(JSCollectionIterator)
@@ -168,9 +167,9 @@ DEF_CAST_TRAITS(JSSharedArray)
 DEF_CAST_TRAITS(JSSharedStruct)
 DEF_CAST_TRAITS(JSSpecialObject)
 DEF_CAST_TRAITS(JSStringIterator)
-DEF_CAST_TRAITS(JSSynchronizationPrimitive)
 DEF_CAST_TRAITS(JSDetachedTypedArray)
 DEF_CAST_TRAITS(JSTypedArray)
+DEF_CAST_TRAITS(Uint8JSTypedArray)
 DEF_CAST_TRAITS(JSValidIteratorWrapper)
 DEF_CAST_TRAITS(JSWeakCollection)
 DEF_CAST_TRAITS(JSWeakRef)
@@ -234,6 +233,9 @@ DEF_CAST_TRAITS(TurboshaftWord64SetType)
 DEF_CAST_TRAITS(TurboshaftWord64Type)
 #if V8_ENABLE_WEBASSEMBLY
 DEF_CAST_TRAITS(WasmArray)
+DEF_CAST_TRAITS(WasmContinuationObject)
+DEF_CAST_TRAITS(WasmCustomMap)
+DEF_CAST_TRAITS(WasmCustomMapWrapper)
 DEF_CAST_TRAITS(WasmExceptionPackage)
 DEF_CAST_TRAITS(WasmFastApiCallData)
 DEF_CAST_TRAITS(WasmFuncRef)
@@ -244,11 +246,10 @@ DEF_CAST_TRAITS(WasmModuleObject)
 DEF_CAST_TRAITS(WasmNull)
 DEF_CAST_TRAITS(WasmObject)
 DEF_CAST_TRAITS(WasmResumeData)
+DEF_CAST_TRAITS(WasmStackObject)
 DEF_CAST_TRAITS(WasmStringViewIter)
 DEF_CAST_TRAITS(WasmStruct)
 DEF_CAST_TRAITS(WasmSuspendingObject)
-DEF_CAST_TRAITS(WasmContinuationObject)
-DEF_CAST_TRAITS(WasmStackObject)
 DEF_CAST_TRAITS(WasmTableObject)
 DEF_CAST_TRAITS(WasmTagObject)
 DEF_CAST_TRAITS(WasmTypeInfo)
@@ -313,6 +314,7 @@ DEF_CAST_TRAITS(ScriptWrapper)
 DEF_CAST_TRAITS(StringWrapper)
 DEF_CAST_TRAITS(SymbolWrapper)
 DEF_CAST_TRAITS(UniqueName)
+DEF_CAST_TRAITS(UninitializedHeapNumber)
 DEF_CAST_TRAITS(Undetectable)
 
 template <>
@@ -355,6 +357,8 @@ struct CastTraits<FieldType> {
 
 template <typename T>
 struct CastTraits<Managed<T>> : public CastTraits<Foreign> {};
+template <typename T>
+struct CastTraits<CppGCManaged<T>> : public CastTraits<CppGCManagedBase> {};
 template <typename T>
 struct CastTraits<TrustedManaged<T>> : public CastTraits<TrustedForeign> {};
 template <typename T>
@@ -512,6 +516,13 @@ DEF_HEAP_OBJECT_PREDICATE(IsSourceTextModuleInfo) {
 
 DEF_HEAP_OBJECT_PREDICATE(IsTemplateLiteralObject) { return IsJSArray(obj); }
 
+DEF_HEAP_OBJECT_PREDICATE(IsUint8JSTypedArray) {
+  if (!IsJSTypedArray(obj)) return false;
+  ElementsKind elements_kind = obj->map()->elements_kind();
+  return elements_kind == UINT8_ELEMENTS ||
+         elements_kind == RAB_GSAB_UINT8_ELEMENTS;
+}
+
 #if V8_INTL_SUPPORT
 DEF_HEAP_OBJECT_PREDICATE(IsJSSegmentDataObject) { return IsJSObject(obj); }
 DEF_HEAP_OBJECT_PREDICATE(IsJSSegmentDataObjectWithIsWordLike) {
@@ -611,24 +622,6 @@ DEF_HEAP_OBJECT_PREDICATE(IsAccessCheckNeeded) {
 }
 
 // static
-double Object::NumberValue(Tagged<Number> obj) {
-  DCHECK(IsNumber(obj));
-  return IsSmi(obj) ? static_cast<double>(UncheckedCast<Smi>(obj).value())
-                    : UncheckedCast<HeapNumber>(obj)->value();
-}
-// TODO(leszeks): Remove in favour of Tagged<Number>
-// static
-double Object::NumberValue(Tagged<Object> obj) {
-  return NumberValue(Cast<Number>(obj));
-}
-double Object::NumberValue(Tagged<HeapNumber> obj) {
-  return NumberValue(Cast<Number>(obj));
-}
-double Object::NumberValue(Tagged<Smi> obj) {
-  return NumberValue(Cast<Number>(obj));
-}
-
-// static
 template <typename T, template <typename> typename HandleType>
   requires(std::is_convertible_v<HandleType<T>, DirectHandle<T>>)
 Maybe<double> Object::IntegerValue(Isolate* isolate, HandleType<T> input) {
@@ -688,27 +681,18 @@ bool Object::FilterKey(Tagged<Object> obj, PropertyFilter filter) {
 }
 
 // static
-std::pair<Representation, PropertyConstness> Object::OptimalRepresentation(
-    Tagged<Object> obj, PropertyConstness constness) {
+Representation Object::OptimalRepresentation(Tagged<Object> obj) {
   if (IsSmi(obj)) {
-    return {Representation::Smi(), constness};
+    return Representation::Smi();
   }
   Tagged<HeapObject> heap_object = Cast<HeapObject>(obj);
   if (IsUninitializedHole(heap_object)) {
-    return {Representation::None(), constness};
+    return Representation::None();
   }
   if (IsHeapNumber(heap_object)) {
-    if (constness == PropertyConstness::kConst &&
-        Cast<HeapNumber>(heap_object)->is_the_hole()) {
-      // Make sure that even an initializing store of a double value with
-      // the hole NaN pattern removes constness, otherwise it wouldn't be
-      // possible to distinguish whether subsequent stores to a double field
-      // is initializing or not.
-      constness = PropertyConstness::kMutable;
-    }
-    return {Representation::Double(), constness};
+    return Representation::Double();
   }
-  return {Representation::HeapObject(), constness};
+  return Representation::HeapObject();
 }
 
 // static
@@ -741,21 +725,6 @@ bool Object::FitsRepresentation(Tagged<Object> obj,
     return false;
   }
   return true;
-}
-
-// static
-bool Object::ToUint32(Tagged<Object> obj, uint32_t* value) {
-  if (IsSmi(obj)) {
-    int num = Smi::ToInt(obj);
-    if (num < 0) return false;
-    *value = static_cast<uint32_t>(num);
-    return true;
-  }
-  if (IsHeapNumber(obj)) {
-    double num = Cast<HeapNumber>(obj)->value();
-    return DoubleToUint32IfEqualToSelf(num, value);
-  }
-  return false;
 }
 
 // static
@@ -836,10 +805,7 @@ template <typename T, template <typename> typename HandleType>
   requires(std::is_convertible_v<HandleType<T>, DirectHandle<T>>)
 typename HandleType<Number>::MaybeType Object::ToUint32(Isolate* isolate,
                                                         HandleType<T> input) {
-  if (IsSmi(*input)) {
-    return typename HandleType<Number>::MaybeType(
-        Smi::ToUint32Smi(Cast<Smi>(*input)), isolate);
-  }
+  if (IsSmi(*input) && Smi::ToInt(*input) >= 0) return Cast<Smi>(input);
   return ConvertToUint32(isolate, Cast<Object>(input));
 }
 
@@ -963,40 +929,6 @@ bool IsCustomElementsReceiverMap(Tagged<Map> map) {
   return IsCustomElementsReceiverInstanceType(map->instance_type());
 }
 
-// static
-bool Object::ToArrayLength(Tagged<Object> obj, uint32_t* index) {
-  return Object::ToUint32(obj, index);
-}
-
-// static
-bool Object::ToArrayIndex(Tagged<Object> obj, uint32_t* index) {
-  return Object::ToUint32(obj, index) && *index != kMaxUInt32;
-}
-
-// static
-bool Object::ToIntegerIndex(Tagged<Object> obj, size_t* index) {
-  if (IsSmi(obj)) {
-    int num = Smi::ToInt(obj);
-    if (num < 0) return false;
-    *index = static_cast<size_t>(num);
-    return true;
-  }
-  if (IsHeapNumber(obj)) {
-    double num = Cast<HeapNumber>(obj)->value();
-    if (!(num >= 0)) return false;  // Negation to catch NaNs.
-    constexpr double max =
-        std::min(kMaxSafeInteger,
-                 // The maximum size_t is reserved as "invalid" sentinel.
-                 static_cast<double>(std::numeric_limits<size_t>::max() - 1));
-    if (num > max) return false;
-    size_t result = static_cast<size_t>(num);
-    if (num != result) return false;  // Conversion lost fractional precision.
-    *index = result;
-    return true;
-  }
-  return false;
-}
-
 WriteBarrierModeScope HeapObject::GetWriteBarrierMode(
     const DisallowGarbageCollection& promise) {
   return WriteBarrier::GetWriteBarrierModeForObject(this, promise);
@@ -1026,19 +958,19 @@ AllocationAlignment HeapObject::RequiredAlignment(InSharedSpace in_shared_space,
     static_assert(!USE_ALLOCATION_ALIGNMENT_HEAP_NUMBER_BOOL ||
                   (offsetof(HeapNumber, value_) & kDoubleAlignmentMask) ==
                       kTaggedSize);
-    if (instance_type == HEAP_NUMBER_TYPE) return kDoubleUnaligned;
+    if (instance_type == HEAP_NUMBER_TYPE ||
+        instance_type == UNINITIALIZED_HEAP_NUMBER_TYPE) {
+      return kDoubleUnaligned;
+    }
   }
 #if V8_ENABLE_WEBASSEMBLY
-  if (in_shared_space && v8_flags.wasm_shared) [[unlikely]] {
+  if (in_shared_space) [[unlikely]] {
     int instance_type = map->instance_type();
-    if (instance_type == WASM_STRUCT_TYPE) {
-      // The map of a shared wasm struct needs to be in the shared space.
+    if (instance_type == WASM_STRUCT_TYPE || instance_type == WASM_ARRAY_TYPE ||
+        instance_type == WASM_CUSTOM_MAP_TYPE) {
+      // The map of a shared wasm object needs to be in the shared space.
       DCHECK(HeapLayout::InWritableSharedSpace(map));
       return kDoubleAligned;
-    } else if (instance_type == WASM_ARRAY_TYPE) {
-      // The map of a shared wasm array needs to be in the shared space.
-      DCHECK(HeapLayout::InWritableSharedSpace(map));
-      return kDoubleUnaligned;
     }
   }
 #endif
@@ -1198,7 +1130,8 @@ bool Object::CanBeHeldWeakly(Tagged<Object> obj) {
     // to shared values in weak collections. For now, disallow them as weak
     // collection keys.
 #if V8_ENABLE_WEBASSEMBLY
-    if (v8_flags.wasm_shared && (IsWasmStruct(obj) || IsWasmArray(obj)) &&
+    if (v8_flags.wasm_shared &&
+        (IsWasmStruct(obj) || IsWasmCustomMap(obj) || IsWasmArray(obj)) &&
         HeapLayout::InAnySharedSpace(Cast<HeapObject>(obj))) {
       return false;
     }

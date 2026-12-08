@@ -10,6 +10,7 @@
 import { hasQuic, skip, mustCall, mustCallAtLeast } from '../common/index.mjs';
 import assert from 'node:assert';
 import * as fixtures from '../common/fixtures.mjs';
+import { dump } from 'node:stream/iter';
 
 if (!hasQuic) {
   skip('QUIC is not enabled');
@@ -62,17 +63,17 @@ await clientSession.opened;
 // Open a stream FIRST to establish bidirectional traffic.
 // This ensures ACKs flow back from the server, keeping the
 // congestion window open for subsequent datagram sends.
-const stream = await clientSession.createBidirectionalStream({
+const stream = clientSession.createBidirectionalStream({
   body: new TextEncoder().encode('hello'),
 });
 
 // Send multiple datagrams alongside the active stream.
 for (let i = 0; i < numDatagrams; i++) {
-  await clientSession.sendDatagram(new Uint8Array([i]));
+  clientSession.sendDatagram(new Uint8Array([i]));
 }
 
 // Complete the stream.
-for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+await dump(stream);
 await stream.closed;
 
 // At least some datagrams should have arrived.

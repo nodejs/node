@@ -11,13 +11,13 @@
 
 #include <compare>
 #include <iosfwd>
+#include <span>
 #include <string>
 
 #include "src/base/logging.h"
-#include "src/base/small-vector.h"
 #include "src/common/globals.h"
 // The feature flags are declared in their own header.
-#include "src/wasm/wasm-feature-flags.h"
+#include "src/flags/feature-flags.h"
 
 // Features that are always enabled and do not have a flag.
 #define FOREACH_WASM_NON_FLAG_FEATURE(V) \
@@ -40,7 +40,19 @@
   V(sign_extension_ops)                  \
   V(jspi)                                \
   V(exnref)                              \
-  V(branch_hinting)
+  V(branch_hinting)                      \
+  V(gc_allocation)
+
+#define IGNORE_NON_WASM_FEATURE(feat, ...)
+#define FOREACH_WASM_FEATURE_FLAG(V)                            \
+  FOREACH_EXPERIMENTAL_FEATURE_FLAG(IGNORE_NON_WASM_FEATURE, V, \
+                                    IGNORE_NON_WASM_FEATURE)    \
+  FOREACH_PRE_STAGED_FEATURE_FLAG(IGNORE_NON_WASM_FEATURE, V,   \
+                                  IGNORE_NON_WASM_FEATURE)      \
+  FOREACH_STAGED_FEATURE_FLAG(IGNORE_NON_WASM_FEATURE, V,       \
+                              IGNORE_NON_WASM_FEATURE)          \
+  FOREACH_SHIPPED_FEATURE_FLAG(IGNORE_NON_WASM_FEATURE, V,      \
+                               IGNORE_NON_WASM_FEATURE)
 
 // All features, including features that do not have flags.
 #define FOREACH_WASM_FEATURE(V) \
@@ -152,8 +164,6 @@ enum class CompileTimeImport {
   kTextEncoder,
   kTextDecoder,
   kJsPrototypes,
-  // Not really an import, but needs the same handling as compile-time imports.
-  kDisableDenormalFloats,
 };
 
 inline std::ostream& operator<<(std::ostream& os, CompileTimeImport imp) {
@@ -183,7 +193,7 @@ class CompileTimeImports {
   }
 
   bool empty() const { return bits_.empty(); }
-  bool has_string_constants(base::Vector<const uint8_t> name) const {
+  bool has_string_constants(std::span<const uint8_t> name) const {
     return bits_.contains(CompileTimeImport::kStringConstants) &&
            constants_module_.size() == name.size() &&
            std::equal(name.begin(), name.end(), constants_module_.begin());
@@ -193,7 +203,6 @@ class CompileTimeImports {
   auto operator<=>(const CompileTimeImports& other) const = default;
 
   void Add(CompileTimeImport imp) { bits_.Add(imp); }
-  void Remove(CompileTimeImport imp) { bits_.Remove(imp); }
 
   std::string& constants_module() { return constants_module_; }
   const std::string& constants_module() const { return constants_module_; }

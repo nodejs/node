@@ -68,7 +68,7 @@ clientSession.maxPendingDatagrams = 2;
 // 1 queued, 2 queued, 3 arrives → 1 dropped, 4 arrives → 2 dropped,
 // 5 arrives → 3 dropped. Queue ends with [4, 5].
 for (let i = 0; i < 5; i++) {
-  await clientSession.sendDatagram(new Uint8Array([i]));
+  clientSession.sendDatagram(new Uint8Array([i]));
 }
 
 await Promise.all([allReceived.promise, allStatusReceived.promise]);

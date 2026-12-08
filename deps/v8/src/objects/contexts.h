@@ -194,7 +194,6 @@ enum ContextLookupFlags {
     initial_disposable_stack_prototype)                                        \
   V(INITIAL_MAP_ITERATOR_PROTOTYPE_INDEX, JSObject,                            \
     initial_map_iterator_prototype)                                            \
-  V(INITIAL_MAP_PROTOTYPE_INDEX, JSObject, initial_map_prototype)              \
   V(INITIAL_MAP_PROTOTYPE_MAP_INDEX, Map, initial_map_prototype_map)           \
   V(INITIAL_OBJECT_PROTOTYPE_INDEX, JSObject, initial_object_prototype)        \
   V(INITIAL_SET_ITERATOR_PROTOTYPE_INDEX, JSObject,                            \
@@ -205,7 +204,6 @@ enum ContextLookupFlags {
   V(INITIAL_STRING_ITERATOR_PROTOTYPE_INDEX, JSObject,                         \
     initial_string_iterator_prototype)                                         \
   V(INITIAL_STRING_PROTOTYPE_INDEX, JSObject, initial_string_prototype)        \
-  V(INITIAL_WEAKMAP_PROTOTYPE_INDEX, JSObject, initial_weakmap_prototype)      \
   V(INITIAL_WEAKMAP_PROTOTYPE_MAP_INDEX, Map, initial_weakmap_prototype_map)   \
   V(INITIAL_WEAKSET_PROTOTYPE_MAP_INDEX, Map, initial_weakset_prototype_map)   \
   V(INTL_COLLATOR_FUNCTION_INDEX, JSFunction, intl_collator_function)          \
@@ -349,19 +347,12 @@ enum ContextLookupFlags {
     initial_array_prototype_validity_cell)                                     \
   /* All *_FUNCTION_MAP_INDEX definitions used by Context::FunctionMapIndex */ \
   /* must remain together. */                                                  \
-  V(SLOPPY_FUNCTION_MAP_INDEX, Map, sloppy_function_map)                       \
-  V(SLOPPY_FUNCTION_WITH_NAME_MAP_INDEX, Map, sloppy_function_with_name_map)   \
-  V(SLOPPY_FUNCTION_WITHOUT_PROTOTYPE_MAP_INDEX, Map,                          \
-    sloppy_function_without_prototype_map)                                     \
-  V(SLOPPY_FUNCTION_WITH_READONLY_PROTOTYPE_MAP_INDEX, Map,                    \
-    sloppy_function_with_readonly_prototype_map)                               \
-  V(STRICT_FUNCTION_MAP_INDEX, Map, strict_function_map)                       \
-  V(STRICT_FUNCTION_WITH_NAME_MAP_INDEX, Map, strict_function_with_name_map)   \
-  V(STRICT_FUNCTION_WITH_READONLY_PROTOTYPE_MAP_INDEX, Map,                    \
-    strict_function_with_readonly_prototype_map)                               \
-  V(STRICT_FUNCTION_WITHOUT_PROTOTYPE_MAP_INDEX, Map,                          \
-    strict_function_without_prototype_map)                                     \
+  V(FUNCTION_MAP_INDEX, Map, function_map)                                     \
+  V(FUNCTION_WITH_NAME_MAP_INDEX, Map, function_with_name_map)                 \
+  V(FUNCTION_WITHOUT_PROTOTYPE_MAP_INDEX, Map, function_without_prototype_map) \
   V(METHOD_WITH_NAME_MAP_INDEX, Map, method_with_name_map)                     \
+  V(FUNCTION_WITH_READONLY_PROTOTYPE_MAP_INDEX, Map,                           \
+    function_with_readonly_prototype_map)                                      \
   V(ASYNC_FUNCTION_MAP_INDEX, Map, async_function_map)                         \
   V(ASYNC_FUNCTION_WITH_NAME_MAP_INDEX, Map, async_function_with_name_map)     \
   V(GENERATOR_FUNCTION_MAP_INDEX, Map, generator_function_map)                 \
@@ -498,12 +489,13 @@ enum ContextLookupFlags {
 
 V8_OBJECT class Context : public HeapObject {
  public:
+  V8_IT_ABSTRACT;
   inline int length() const;
   inline void set_length(int value);
   inline int length(RelaxedLoadTag) const;
   inline void set_length(int value, RelaxedStoreTag);
 
-  V8_INLINE bool IsElementTheHole(int index);
+  V8_INLINE bool IsElementTdzHole(int index);
 
   template <typename MemoryTag>
   V8_INLINE Tagged<Object> GetNoCell(int index, MemoryTag tag);
@@ -586,7 +578,7 @@ V8_OBJECT class Context : public HeapObject {
 
   // A region of native context entries containing maps for functions created
   // by Builtin::kFastNewClosure.
-  static const int FIRST_FUNCTION_MAP_INDEX = SLOPPY_FUNCTION_MAP_INDEX;
+  static const int FIRST_FUNCTION_MAP_INDEX = FUNCTION_MAP_INDEX;
   static const int LAST_FUNCTION_MAP_INDEX = CLASS_FUNCTION_MAP_INDEX;
 
   static const int FIRST_FIXED_TYPED_ARRAY_FUN_INDEX = UINT8_ARRAY_FUN_INDEX;
@@ -688,8 +680,8 @@ V8_OBJECT class Context : public HeapObject {
                                VariableMode* variable_mode,
                                bool* is_sloppy_function_name = nullptr);
 
-  static inline int FunctionMapIndex(LanguageMode language_mode,
-                                     FunctionKind kind, bool has_shared_name);
+  V8_EXPORT_PRIVATE static int FunctionMapIndex(FunctionKind kind,
+                                                bool has_shared_name);
 
   static int ArrayMapIndex(ElementsKind elements_kind) {
     DCHECK(IsFastElementsKind(elements_kind));
@@ -733,8 +725,8 @@ V8_OBJECT class Context : public HeapObject {
  private:
 #ifdef DEBUG
   // Bootstrapping-aware type checks.
-  static bool IsBootstrappingOrValidParentContext(Tagged<Object> object,
-                                                  Tagged<Context> kid);
+  V8_EXPORT_PRIVATE static bool IsBootstrappingOrValidParentContext(
+      Tagged<Object> object, Tagged<Context> kid);
 #endif
 
   friend class Factory;
@@ -742,7 +734,8 @@ V8_OBJECT class Context : public HeapObject {
                            WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
  public:
-  TaggedMember<Smi> length_;
+  V8_TQ_CONST TaggedMember<Smi> length_;
+  V8_TQ_TAIL_LENGTH(length);
   FLEXIBLE_ARRAY_MEMBER(TaggedMember<Object>, elements);
 } V8_OBJECT_END;
 
@@ -790,6 +783,8 @@ V8_OBJECT class FunctionContext : public Context {
 } V8_OBJECT_END;
 
 V8_OBJECT class NativeContext : public Context {
+  V8_IT_NO_AUTO_DISPATCH;
+
  public:
   // TODO(neis): Move some stuff from Context here.
 
@@ -805,13 +800,8 @@ V8_OBJECT class NativeContext : public Context {
                      ReleaseStoreTag);
 
   // [microtask_queue]: pointer to the MicrotaskQueue object.
-#ifdef V8_CPPGC_MICROTASK_QUEUE
   static constexpr int kMicrotaskQueueSlotSize = kCppHeapPointerSlotSize;
   DECL_CPP_POINTER_ACCESSORS(microtask_queue, MicrotaskQueue*)
-#else
-  static constexpr int kMicrotaskQueueSlotSize = kExternalPointerSlotSize;
-  DECL_EXTERNAL_POINTER_ACCESSORS(microtask_queue, MicrotaskQueue*)
-#endif  // V8_CPPGC_MICROTASK_QUEUE
 
   inline void synchronized_set_script_context_table(
       Tagged<ScriptContextTable> script_context_table);
@@ -943,9 +933,10 @@ V8_OBJECT class ScriptContextTable
       (TAGGED_SIZE_8_BYTES ? kTaggedSize : kApiInt32Size);
 
  public:
-  uint32_t capacity_;
+  V8_TQ_CONST uint32_t capacity_;
   uint32_t length_;
   TaggedMember<NameToIndexHashTable> names_to_context_index_;
+  V8_TQ_TAIL_LENGTH(capacity);
   FLEXIBLE_ARRAY_MEMBER(typename Super::ElementMemberT, objects);
 } V8_OBJECT_END;
 
@@ -999,7 +990,7 @@ V8_OBJECT class ContextCell : public HeapObject {
 
   TaggedMember<JSAny> tagged_value_;
   TaggedMember<DependentCode> dependent_code_;
-  std::atomic<State> state_;
+  std::atomic<State> state_ V8_TQ_TYPE(int32);
 #if TAGGED_SIZE_8_BYTES
   uint32_t optional_padding_;
 #endif  // TAGGED_SIZE_8_BYTES

@@ -120,7 +120,6 @@ Reduction WasmGCLowering::ReduceWasmTypeCheck(Node* node) {
   Node* control_input = NodeProperties::GetControlInput(node);
   auto config = OpParameter<WasmTypeCheckConfig>(node->op());
   int rtt_depth = wasm::GetSubtypingDepth(module_, config.to.ref_index());
-  bool object_can_be_null = config.from.is_nullable();
   bool object_can_be_i31 =
       wasm::IsSubtypeOf(wasm::kWasmI31Ref.AsNonNull(), config.from, module_);
 
@@ -129,10 +128,7 @@ Reduction WasmGCLowering::ReduceWasmTypeCheck(Node* node) {
   auto end_label = gasm_.MakeLabel(MachineRepresentation::kWord32);
   bool is_cast_from_any = config.from.is_reference_to(wasm::GenericKind::kAny);
 
-  // If we are casting from any and null results in check failure, then the
-  // {IsDataRefMap} check below subsumes the null check. Otherwise, perform
-  // an explicit null check now.
-  if (object_can_be_null && (!is_cast_from_any || config.to.is_nullable())) {
+  if (config.from.is_nullable()) {
     const int kResult = config.to.is_nullable() ? 1 : 0;
     gasm_.GotoIf(IsNull(object, wasm::kWasmAnyRef), &end_label,
                  BranchHint::kFalse, gasm_.Int32Constant(kResult));
@@ -199,8 +195,6 @@ Reduction WasmGCLowering::ReduceWasmTypeCheckAbstract(Node* node) {
   Node* effect_input = NodeProperties::GetEffectInput(node);
   Node* control_input = NodeProperties::GetControlInput(node);
   WasmTypeCheckConfig config = OpParameter<WasmTypeCheckConfig>(node->op());
-  const bool object_can_be_null = config.from.is_nullable();
-  const bool null_succeeds = config.to.is_nullable();
   const bool object_can_be_i31 =
       wasm::IsSubtypeOf(wasm::kWasmI31Ref.AsNonNull(), config.from, module_) ||
       config.from.is_reference_to(wasm::GenericKind::kExtern);
@@ -219,10 +213,9 @@ Reduction WasmGCLowering::ReduceWasmTypeCheckAbstract(Node* node) {
       break;
     }
     // Null checks performed by any other type check need control flow. We can
-    // skip the null check if null fails, because it's covered by the Smi check
-    // or instance type check we'll do later.
-    if (object_can_be_null && null_succeeds) {
-      const int kResult = null_succeeds ? 1 : 0;
+    // skip the null check if success is determined by a Smi check.
+    if (config.from.is_nullable() && config.to != wasm::kWasmRefI31) {
+      const int kResult = config.to.is_nullable() ? 1 : 0;
       gasm_.GotoIf(IsNull(object, wasm::kWasmAnyRef), &end_label,
                    BranchHint::kFalse, gasm_.Int32Constant(kResult));
     }
@@ -251,7 +244,9 @@ Reduction WasmGCLowering::ReduceWasmTypeCheckAbstract(Node* node) {
       break;
     }
     if (to_kind == wasm::GenericKind::kStruct) {
-      result = gasm_.HasInstanceType(object, WASM_STRUCT_TYPE);
+      result =
+          gasm_.Word32Or(gasm_.HasInstanceType(object, WASM_STRUCT_TYPE),
+                         gasm_.HasInstanceType(object, WASM_CUSTOM_MAP_TYPE));
       break;
     }
     if (to_kind == wasm::GenericKind::kString ||
@@ -285,7 +280,6 @@ Reduction WasmGCLowering::ReduceWasmTypeCast(Node* node) {
   Node* control_input = NodeProperties::GetControlInput(node);
   auto config = OpParameter<WasmTypeCheckConfig>(node->op());
   int rtt_depth = wasm::GetSubtypingDepth(module_, config.to.ref_index());
-  bool object_can_be_null = config.from.is_nullable();
   bool object_can_be_i31 =
       wasm::IsSubtypeOf(wasm::kWasmI31Ref.AsNonNull(), config.from, module_);
 
@@ -294,10 +288,7 @@ Reduction WasmGCLowering::ReduceWasmTypeCast(Node* node) {
   auto end_label = gasm_.MakeLabel();
   bool is_cast_from_any = config.from.is_reference_to(wasm::GenericKind::kAny);
 
-  // If we are casting from any and null results in check failure, then the
-  // {IsDataRefMap} check below subsumes the null check. Otherwise, perform
-  // an explicit null check now.
-  if (object_can_be_null && (!is_cast_from_any || config.to.is_nullable())) {
+  if (config.from.is_nullable()) {
     Node* is_null = IsNull(object, wasm::kWasmAnyRef);
     if (config.to.is_nullable()) {
       gasm_.GotoIf(is_null, &end_label, BranchHint::kFalse);
@@ -374,8 +365,6 @@ Reduction WasmGCLowering::ReduceWasmTypeCastAbstract(Node* node) {
   Node* effect_input = NodeProperties::GetEffectInput(node);
   Node* control_input = NodeProperties::GetControlInput(node);
   WasmTypeCheckConfig config = OpParameter<WasmTypeCheckConfig>(node->op());
-  const bool object_can_be_null = config.from.is_nullable();
-  const bool null_succeeds = config.to.is_nullable();
   const bool object_can_be_i31 =
       wasm::IsSubtypeOf(wasm::kWasmI31Ref.AsNonNull(), config.from, module_) ||
       config.from.is_reference_to(wasm::GenericKind::kExtern);
@@ -393,12 +382,17 @@ Reduction WasmGCLowering::ReduceWasmTypeCastAbstract(Node* node) {
       UpdateSourcePosition(gasm_.effect(), node);
       break;
     }
-    // Null checks performed by any other type cast can be skipped if null
-    // fails, because it's covered by the Smi check
-    // or instance type check we'll do later.
-    if (object_can_be_null && null_succeeds &&
-        !v8_flags.wasm_skip_null_checks) {
-      gasm_.GotoIf(IsNull(object, config.from), &end_label, BranchHint::kFalse);
+    // Null checks performed by any other type cast can only be skipped if
+    // a Smi check is the only operation we'll need (i.e. the target type
+    // is non-nullable (ref i31).
+    if (config.from.is_nullable() && config.to != wasm::kWasmRefI31) {
+      Node* is_null = IsNull(object, config.from);
+      if (config.to.is_nullable()) {
+        gasm_.GotoIf(is_null, &end_label, BranchHint::kFalse);
+      } else if (!v8_flags.wasm_skip_null_checks) {
+        gasm_.TrapIf(is_null, TrapId::kTrapIllegalCast);
+        UpdateSourcePosition(gasm_.effect(), node);
+      }
     }
     if (to_kind == wasm::GenericKind::kI31) {
       // If earlier optimization passes reached the limit of possible graph
@@ -430,7 +424,9 @@ Reduction WasmGCLowering::ReduceWasmTypeCastAbstract(Node* node) {
       break;
     }
     if (to_kind == wasm::GenericKind::kStruct) {
-      gasm_.TrapUnless(gasm_.HasInstanceType(object, WASM_STRUCT_TYPE),
+      gasm_.GotoIf(gasm_.HasInstanceType(object, WASM_STRUCT_TYPE), &end_label,
+                   BranchHint::kTrue);
+      gasm_.TrapUnless(gasm_.HasInstanceType(object, WASM_CUSTOM_MAP_TYPE),
                        TrapId::kTrapIllegalCast);
       UpdateSourcePosition(gasm_.effect(), node);
       break;
@@ -484,7 +480,8 @@ Reduction WasmGCLowering::ReduceAssertNotNull(Node* node) {
         UpdateSourcePosition(gasm_.effect(), node);
       } else {
         static_assert(WasmStruct::kHeaderSize > kTaggedSize);
-        static_assert(WasmArray::kHeaderSize > kTaggedSize);
+        static_assert(WasmCustomMap::kHeaderSize > kTaggedSize);
+        static_assert(WasmArray::HeaderSize(SharedFlag{false}) > kTaggedSize);
         static_assert(WasmInternalFunction::kHeaderSize > kTaggedSize);
         Node* trap_null = gasm_.LoadTrapOnNull(
             MachineType::Int32(), object,
@@ -535,11 +532,6 @@ Reduction WasmGCLowering::ReduceRttCanon(Node* node) {
       FixedArray::OffsetOfElementAt(type_index) - kHeapObjectTag));
 }
 
-namespace {
-constexpr int32_t kInt31MaxValue = 0x3fffffff;
-constexpr int32_t kInt31MinValue = -kInt31MaxValue - 1;
-}  // namespace
-
 Reduction WasmGCLowering::ReduceWasmAnyConvertExtern(Node* node) {
   DCHECK_EQ(node->opcode(), IrOpcode::kWasmAnyConvertExtern);
   Node* input = NodeProperties::GetValueInput(node, 0);
@@ -552,11 +544,14 @@ Reduction WasmGCLowering::ReduceWasmAnyConvertExtern(Node* node) {
   auto smi_label = gasm_.MakeLabel();
   auto int_to_smi_label = gasm_.MakeLabel();
   auto heap_number_label = gasm_.MakeLabel();
+  auto custom_map_wrapper_label = gasm_.MakeLabel();
 
   gasm_.GotoIf(IsNull(input, wasm::kWasmExternRef), &null_label);
   gasm_.GotoIf(gasm_.IsSmi(input), &smi_label);
   Node* is_heap_number = gasm_.HasInstanceType(input, HEAP_NUMBER_TYPE);
   gasm_.GotoIf(is_heap_number, &heap_number_label);
+  gasm_.GotoIf(gasm_.HasInstanceType(input, WASM_CUSTOM_MAP_WRAPPER_TYPE),
+               &custom_map_wrapper_label);
   // For anything else, just pass through the value.
   gasm_.Goto(&end_label, input);
 
@@ -572,12 +567,12 @@ Reduction WasmGCLowering::ReduceWasmAnyConvertExtern(Node* node) {
     Node* int_value = gasm_.BuildChangeSmiToInt32(input);
 
     // Convert to heap number if the int32 does not fit into an i31ref.
-    gasm_.GotoIf(
-        gasm_.Int32LessThan(gasm_.Int32Constant(kInt31MaxValue), int_value),
-        &to_heap_number_label);
-    gasm_.GotoIf(
-        gasm_.Int32LessThan(int_value, gasm_.Int32Constant(kInt31MinValue)),
-        &to_heap_number_label);
+    gasm_.GotoIf(gasm_.Int32LessThan(gasm_.Int32Constant(wasm::kInt31MaxValue),
+                                     int_value),
+                 &to_heap_number_label);
+    gasm_.GotoIf(gasm_.Int32LessThan(int_value,
+                                     gasm_.Int32Constant(wasm::kInt31MinValue)),
+                 &to_heap_number_label);
     gasm_.Goto(&end_label, input);
 
     gasm_.Bind(&to_heap_number_label);
@@ -592,12 +587,12 @@ Reduction WasmGCLowering::ReduceWasmAnyConvertExtern(Node* node) {
       MachineType::Float64(), input,
       AccessBuilder::ForHeapNumberValue().offset - kHeapObjectTag);
   // Check range of float value.
-  gasm_.GotoIf(
-      gasm_.Float64LessThan(float_value, gasm_.Float64Constant(kInt31MinValue)),
-      &end_label, input);
-  gasm_.GotoIf(
-      gasm_.Float64LessThan(gasm_.Float64Constant(kInt31MaxValue), float_value),
-      &end_label, input);
+  gasm_.GotoIf(gasm_.Float64LessThan(
+                   float_value, gasm_.Float64Constant(wasm::kInt31MinValue)),
+               &end_label, input);
+  gasm_.GotoIf(gasm_.Float64LessThan(
+                   gasm_.Float64Constant(wasm::kInt31MaxValue), float_value),
+               &end_label, input);
   // Check if value is -0.
   Node* is_minus_zero = nullptr;
   if (mcgraph_->machine()->Is64()) {
@@ -630,6 +625,12 @@ Reduction WasmGCLowering::ReduceWasmAnyConvertExtern(Node* node) {
   gasm_.Bind(&int_to_smi_label);
   gasm_.Goto(&end_label, gasm_.BuildChangeInt32ToSmi(int_value));
 
+  gasm_.Bind(&custom_map_wrapper_label);
+  gasm_.Goto(&end_label,
+             gasm_.LoadFromObject(
+                 MachineType::TaggedPointer(), input,
+                 offsetof(WasmCustomMapWrapper, wrapped_) - kHeapObjectTag));
+
   gasm_.Bind(&end_label);
   ReplaceWithValue(node, end_label.PhiAt(0), gasm_.effect(), gasm_.control());
   node->Kill();
@@ -641,13 +642,26 @@ Reduction WasmGCLowering::ReduceWasmExternConvertAny(Node* node) {
   Node* object = node->InputAt(0);
   gasm_.InitializeEffectControl(NodeProperties::GetEffectInput(node),
                                 NodeProperties::GetControlInput(node));
-  auto label = gasm_.MakeLabel(MachineRepresentation::kTagged);
-  gasm_.GotoIfNot(IsNull(object, wasm::kWasmAnyRef), &label, object);
-  gasm_.Goto(&label, Null(wasm::kWasmExternRef));
-  gasm_.Bind(&label);
-  ReplaceWithValue(node, label.PhiAt(0), gasm_.effect(), gasm_.control());
+  auto done = gasm_.MakeLabel(MachineRepresentation::kTagged);
+  gasm_.GotoIf(IsNull(object, wasm::kWasmAnyRef), &done,
+               Null(wasm::kWasmExternRef));
+  gasm_.GotoIf(gasm_.IsSmi(object), &done, object);
+  gasm_.GotoIfNot(gasm_.HasInstanceType(object, WASM_CUSTOM_MAP_TYPE), &done,
+                  object);
+
+  // {object} is a WasmCustomMap.
+  Node* maybe_wrapper = gasm_.LoadFromObject(
+      MachineType::TaggedPointer(), object,
+      offsetof(WasmCustomMap, js_wrapper_) - kHeapObjectTag);
+  gasm_.GotoIfNot(IsNull(maybe_wrapper, wasm::kWasmExternRef), &done,
+                  maybe_wrapper);
+  gasm_.Goto(&done, gasm_.CallBuiltin(Builtin::kWasmExternConvertAny,
+                                      Operator::kEliminatable, object));
+
+  gasm_.Bind(&done);
+  ReplaceWithValue(node, done.PhiAt(0), gasm_.effect(), gasm_.control());
   node->Kill();
-  return Replace(label.PhiAt(0));
+  return Replace(done.PhiAt(0));
 }
 
 Reduction WasmGCLowering::ReduceWasmStructGet(Node* node) {
@@ -747,7 +761,7 @@ Reduction WasmGCLowering::ReduceWasmArrayGet(Node* node) {
   gasm_.InitializeEffectControl(NodeProperties::GetEffectInput(node),
                                 NodeProperties::GetControlInput(node));
 
-  Node* offset = gasm_.WasmArrayElementOffset(index, info.type->element_type());
+  Node* offset = gasm_.WasmArrayElementOffset(index, info.type);
 
   MachineType type = MachineType::TypeForRepresentation(
       info.type->element_type().machine_representation(), info.is_signed);
@@ -770,7 +784,7 @@ Reduction WasmGCLowering::ReduceWasmArraySet(Node* node) {
   gasm_.InitializeEffectControl(NodeProperties::GetEffectInput(node),
                                 NodeProperties::GetControlInput(node));
 
-  Node* offset = gasm_.WasmArrayElementOffset(index, type->element_type());
+  Node* offset = gasm_.WasmArrayElementOffset(index, type);
 
   ObjectAccess access = ObjectAccessForGCStores(type->element_type());
 

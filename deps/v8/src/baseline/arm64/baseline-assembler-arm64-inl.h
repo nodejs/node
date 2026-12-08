@@ -181,6 +181,131 @@ void BaselineAssembler::JumpIfSmi(Condition cc, Register lhs, Register rhs,
   __ AssertSmi(rhs);
   __ CompareTaggedAndBranch(lhs, rhs, cc, target);
 }
+
+#ifdef V8_ENABLE_SPARKPLUG_PLUS
+void BaselineAssembler::JumpIfNotBothSmi(Register lhs, Register rhs,
+                                         Label* target, Label::Distance) {
+  ScratchRegisterScope scope(this);
+  Register tmp = scope.AcquireScratch();
+  __ Orr(tmp, lhs, rhs);
+  __ JumpIfNotSmi(tmp, target);
+}
+
+void BaselineAssembler::JumpIfTagged(Condition cc, Register lhs, Register rhs,
+                                     Label* target, Label::Distance) {
+  __ CompareTaggedAndBranch(lhs, rhs, cc, target);
+}
+
+void BaselineAssembler::SmiAddConstantAndJumpIfOverflow(Register value,
+                                                        int constant,
+                                                        Label* overflow,
+                                                        Label::Distance) {
+  DCHECK(Smi::IsValid(constant));
+  ScratchRegisterScope scope(this);
+  Register tmp = scope.AcquireScratch();
+  if (SmiValuesAre31Bits()) {
+    __ Adds(tmp.W(), value.W(), Operand(Smi::FromInt(constant)));
+    __ B(overflow, vs);
+    __ Sxtw(value, tmp.W());
+  } else {
+    __ Adds(tmp, value, Operand(Smi::FromInt(constant)));
+    __ B(overflow, vs);
+    __ Mov(value, tmp);
+  }
+}
+
+void BaselineAssembler::SmiAddSubAndJumpIfOverflow(
+    Register output, Register lhs, Tagged<Smi> rhs, Operation operation,
+    Label* overflow, Label::Distance) {
+  DCHECK(IsInlineSmiArithmeticBinaryOperationSupported(operation));
+
+  ScratchRegisterScope scope(this);
+  Register result = scope.AcquireScratch();
+  if (SmiValuesAre31Bits()) {
+    switch (operation) {
+      case Operation::kAdd:
+        __ Adds(result.W(), lhs.W(), Operand(rhs));
+        break;
+      case Operation::kSubtract:
+        __ Subs(result.W(), lhs.W(), Operand(rhs));
+        break;
+      default:
+        UNREACHABLE();
+    }
+    __ B(overflow, vs);
+    __ Mov(output.W(), result.W());
+  } else {
+    DCHECK(SmiValuesAre32Bits());
+    switch (operation) {
+      case Operation::kAdd:
+        __ Adds(result, lhs, Operand(rhs));
+        break;
+      case Operation::kSubtract:
+        __ Subs(result, lhs, Operand(rhs));
+        break;
+      default:
+        UNREACHABLE();
+    }
+    __ B(overflow, vs);
+    __ Mov(output, result);
+  }
+}
+
+void BaselineAssembler::SmiBitwiseOp(Register lhs, Tagged<Smi> rhs,
+                                     Operation operation) {
+  DCHECK(IsInlineSmiBitwiseBinaryOperationSupported(operation));
+
+  if (SmiValuesAre31Bits()) {
+    switch (operation) {
+      case Operation::kShiftRight: {
+        const int shift = rhs.value() & 31;
+        if (shift == 0) return;
+        // Shift the tagged value, then clear the bit shifted into the Smi tag.
+        __ Asr(lhs.W(), lhs.W(), shift);
+        __ And(lhs.W(), lhs.W(), ~kSmiTagMask);
+        break;
+      }
+      case Operation::kBitwiseAnd:
+        __ And(lhs.W(), lhs.W(), Operand(rhs));
+        break;
+      case Operation::kBitwiseOr:
+        __ Orr(lhs.W(), lhs.W(), Operand(rhs));
+        break;
+      case Operation::kBitwiseXor:
+        __ Eor(lhs.W(), lhs.W(), Operand(rhs));
+        break;
+      default:
+        UNREACHABLE();
+    }
+  } else {
+    DCHECK(SmiValuesAre32Bits());
+    switch (operation) {
+      case Operation::kShiftRight: {
+        const int shift = rhs.value() & 31;
+        if (shift == 0) return;
+        // Combine untagging with the shift, then restore the Smi tag and
+        // padding.
+        __ Asr(lhs, lhs, kSmiShiftSize + kSmiTagSize + shift);
+        __ Lsl(lhs, lhs, kSmiShiftSize + kSmiTagSize);
+        break;
+      }
+      case Operation::kBitwiseAnd:
+        __ And(lhs, lhs, Operand(rhs));
+        break;
+      case Operation::kBitwiseOr:
+        __ Orr(lhs, lhs, Operand(rhs));
+        break;
+      case Operation::kBitwiseXor:
+        __ Eor(lhs, lhs, Operand(rhs));
+        break;
+      default:
+        UNREACHABLE();
+    }
+  }
+}
+
+#endif  // V8_ENABLE_SPARKPLUG_PLUS
+
 void BaselineAssembler::JumpIfTagged(Condition cc, Register value,
                                      MemOperand operand, Label* target,
                                      Label::Distance) {

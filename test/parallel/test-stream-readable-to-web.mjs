@@ -47,7 +47,6 @@ try {
   timeout = setTimeout(mustCall(async () => {
     // Did the stream leak memory?
     checkMemoryUsage();
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of randomWebStream) {
       // Yield event loop to allow garbage collection
       await setImmediate();

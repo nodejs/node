@@ -60,20 +60,26 @@ void ConstantExpressionInterface::UnOp(FullDecoder* decoder, WasmOpcode opcode,
   if (!generate_value()) return;
   switch (opcode) {
     case kExprExternConvertAny: {
-      result->runtime_value =
-          WasmValue(WasmToJSObject(isolate_, input.runtime_value.to_ref()),
-                    CanonicalValueType::RefMaybeNull(kWasmExternRef,
-                                                     input.type.nullability()));
+      result->runtime_value = WasmValue(
+          // We should not unshare strings; otherwise we might end up with an
+          // unshared string in a shared externref field. Note: for non-shared
+          // anyref it is not possible to get a shared string here, because that
+          // could only come from any.convert_extern, or via the JS->Wasm
+          // boundary; but JS strings are unshared.
+          WasmToJSObject(isolate_, input.runtime_value.to_ref(),
+                         kKeepSharedStrings),
+          CanonicalValueType::RefMaybeNull(CanonicalValueType{result->type},
+                                           input.type.nullability()));
       break;
     }
     case kExprAnyConvertExtern: {
       const char* error_message = nullptr;
-      result->runtime_value =
-          WasmValue(JSToWasmObject(isolate_, input.runtime_value.to_ref(),
-                                   kWasmAnyRef, &error_message)
-                        .ToHandleChecked(),
-                    CanonicalValueType::RefMaybeNull(kWasmAnyRef,
-                                                     input.type.nullability()));
+      result->runtime_value = WasmValue(
+          JSToWasmObject(isolate_, input.runtime_value.to_ref(),
+                         CanonicalValueType{result->type}, &error_message)
+              .ToHandleChecked(),
+          CanonicalValueType::RefMaybeNull(CanonicalValueType{result->type},
+                                           input.type.nullability()));
       break;
     }
     default:
@@ -171,13 +177,17 @@ DirectHandle<Map> ConstantExpressionInterface::GetRtt(
   DCHECK(type.has_descriptor());
   WasmValue desc = descriptor.runtime_value;
   DirectHandle<Object> maybe_obj = desc.to_ref();
-  if (!IsWasmStruct(*maybe_obj)) {
-    DCHECK(IsWasmNull(*maybe_obj));
+  if (IsWasmNull(*maybe_obj)) {
     error_ = MessageTemplate::kWasmTrapNullDereference;
     return {};
   }
   DCHECK_EQ(desc.type().ref_index(),
             module_->canonical_type_id(type.descriptor));
+  if (v8_flags.wasm_merged_descriptors) {
+    DCHECK(IsWasmCustomMap(*maybe_obj));
+    return Cast<WasmCustomMap>(maybe_obj);
+  }
+  DCHECK(IsWasmStruct(*maybe_obj));
   return direct_handle(Cast<WasmStruct>(*maybe_obj)->described_rtt(), isolate_);
 }
 
@@ -192,6 +202,7 @@ void ConstantExpressionInterface::StructNew(FullDecoder* decoder,
   ends_with_struct_new_ = decoder->lookahead(offset_to_next_instr, kExprEnd);
 
   if (!generate_value()) return;
+
   const TypeDefinition& type = module_->type(imm.index);
   const StructType* struct_type = type.struct_type;
   DCHECK_EQ(struct_type, imm.struct_type);
@@ -199,7 +210,8 @@ void ConstantExpressionInterface::StructNew(FullDecoder* decoder,
   DirectHandle<Map> rtt = GetRtt(imm.index, type, descriptor);
   if (rtt.is_null()) return;  // Trap (descriptor was null).
 
-  DirectHandle<WasmStruct> obj;
+  DirectHandle<HeapObject> obj;
+  int header_size;
   if (type.is_descriptor()) {
     // TODO(14616): Support shared custom descriptors.
     if (type.is_shared) UNIMPLEMENTED();
@@ -207,26 +219,37 @@ void ConstantExpressionInterface::StructNew(FullDecoder* decoder,
         struct_type->first_field_can_be_prototype()
             ? args[0].runtime_value.to_ref()
             : direct_handle(Smi::zero(), isolate_);
-    obj = WasmStruct::AllocateDescriptorUninitialized(
-        isolate_, trusted_instance_data_, imm.index, rtt, first_field);
+    if (v8_flags.wasm_merged_descriptors) {
+      obj = WasmCustomMap::AllocateUninitialized(
+          isolate_, trusted_instance_data_, imm.index, rtt, first_field);
+      header_size = WasmCustomMap::kHeaderSize;
+    } else {
+      obj = WasmStruct::AllocateDescriptorUninitialized(
+          isolate_, trusted_instance_data_, imm.index, rtt, first_field);
+      header_size = WasmStruct::kHeaderSize;
+    }
   } else {
     // Pretenure, because we expect values in globals to be long-lived.
     obj = isolate_->factory()->NewWasmStructUninitialized(
         struct_type, rtt,
         type.is_shared ? AllocationType::kSharedOld : AllocationType::kOld);
+    header_size = WasmStruct::kHeaderSize;
   }
-  {
-    DisallowGarbageCollection no_gc;  // Must initialize fields first.
 
-    for (uint32_t i = 0; i < struct_type->field_count(); i++) {
-      int offset = struct_type->field_offset(i);
-      if (struct_type->field(i).is_numeric()) {
-        uint8_t* address =
-            reinterpret_cast<uint8_t*>(obj->RawFieldAddress(offset));
-        args[i].runtime_value.Packed(struct_type->field(i)).CopyTo(address);
-      } else {
-        obj->SetTaggedFieldValue(offset, *args[i].runtime_value.to_ref());
-      }
+  DisallowGarbageCollection no_gc;  // Must initialize fields first.
+  SharedObjectConditionalSafePublishGuard publish_guard(*obj, type.is_shared);
+
+  for (uint32_t i = 0; i < struct_type->field_count(); i++) {
+    int offset = header_size + struct_type->field_offset(i);
+    if (struct_type->field(i).is_numeric()) {
+      uint8_t* address =
+          reinterpret_cast<uint8_t*>(obj->GetFieldAddress(offset));
+      args[i].runtime_value.Packed(struct_type->field(i)).CopyTo(address);
+    } else {
+      Tagged<Object> value = *args[i].runtime_value.to_ref();
+      TaggedField<Object>::store(*obj, offset, value);
+      WriteBarrier::ForValue(*obj, obj->RawMaybeWeakField(offset), value,
+                             UPDATE_WRITE_BARRIER);
     }
   }
 
@@ -299,6 +322,7 @@ void ConstantExpressionInterface::StructNewDefault(
   ends_with_struct_new_ = decoder->lookahead(offset_to_next_instr, kExprEnd);
 
   if (!generate_value()) return;
+
   const TypeDefinition& type = module_->type(imm.index);
   const StructType* struct_type = type.struct_type;
   DCHECK_EQ(struct_type, imm.struct_type);
@@ -306,38 +330,46 @@ void ConstantExpressionInterface::StructNewDefault(
   DirectHandle<Map> rtt = GetRtt(imm.index, type, descriptor);
   if (rtt.is_null()) return;  // Trap (descriptor was null).
 
-  DirectHandle<WasmStruct> obj;
+  DirectHandle<HeapObject> obj;
+  int header_size;
   if (type.is_descriptor()) {
     // TODO(14616): Implement shared custom descriptors.
     if (type.is_shared) UNIMPLEMENTED();
     DirectHandle<Object> first_field(Smi::zero(), isolate_);
-    obj = WasmStruct::AllocateDescriptorUninitialized(
-        isolate_, trusted_instance_data_, imm.index, rtt, first_field);
+    if (v8_flags.wasm_merged_descriptors) {
+      obj = WasmCustomMap::AllocateUninitialized(
+          isolate_, trusted_instance_data_, imm.index, rtt, first_field);
+      header_size = WasmCustomMap::kHeaderSize;
+    } else {
+      obj = WasmStruct::AllocateDescriptorUninitialized(
+          isolate_, trusted_instance_data_, imm.index, rtt, first_field);
+      header_size = WasmStruct::kHeaderSize;
+    }
   } else {
     // Pretenure, because we expect values in globals to be long-lived.
     obj = isolate_->factory()->NewWasmStructUninitialized(
         struct_type, rtt,
         type.is_shared ? AllocationType::kSharedOld : AllocationType::kOld);
+    header_size = WasmStruct::kHeaderSize;
   }
 
-  {
-    DisallowGarbageCollection no_gc;  // Must initialize fields first.
+  DisallowGarbageCollection no_gc;  // Must initialize fields first.
+  SharedObjectConditionalSafePublishGuard publish_guard(*obj, type.is_shared);
 
-    for (uint32_t i = 0; i < struct_type->field_count(); i++) {
-      int offset = struct_type->field_offset(i);
-      ValueType ftype = struct_type->field(i);
-      if (ftype.is_numeric()) {
-        uint8_t* address =
-            reinterpret_cast<uint8_t*>(obj->RawFieldAddress(offset));
-        DefaultValueForType(ftype, isolate_, module_)
-            .Packed(ftype)
-            .CopyTo(address);
-      } else {
-        // No write barrier needed, as read-only-space objects never move.
-        TaggedField<Object, WasmStruct::kHeaderSize>::store(
-            *obj, offset,
-            *DefaultValueForType(ftype, isolate_, module_).to_ref());
-      }
+  for (uint32_t i = 0; i < struct_type->field_count(); i++) {
+    int offset = header_size + struct_type->field_offset(i);
+    ValueType ftype = struct_type->field(i);
+    if (ftype.is_numeric()) {
+      uint8_t* address =
+          reinterpret_cast<uint8_t*>(obj->GetFieldAddress(offset));
+      DefaultValueForType(ftype, isolate_, module_)
+          .Packed(ftype)
+          .CopyTo(address);
+    } else {
+      // No write barrier needed, as read-only-space objects never move.
+      TaggedField<Object>::store(
+          *obj, offset,
+          *DefaultValueForType(ftype, isolate_, module_).to_ref());
     }
   }
 
@@ -383,10 +415,13 @@ void ConstantExpressionInterface::ArrayNewImpl(
   }
   AllocationType allocation =
       imm.shared ? AllocationType::kSharedOld : AllocationType::kOld;
+
+  DirectHandle<WasmArray> obj = isolate_->factory()->NewWasmArray(
+      imm.array_type->element_type(), length.runtime_value.to_u32(),
+      initial_value.runtime_value, rtt, allocation, write_barrier);
+
   result->runtime_value = WasmValue(
-      isolate_->factory()->NewWasmArray(
-          imm.array_type->element_type(), length.runtime_value.to_u32(),
-          initial_value.runtime_value, rtt, allocation, write_barrier),
+      obj,
       decoder->module_->canonical_type(
           ValueType::Ref(imm.heap_type()).AsExactIfEnabled(decoder->enabled_)));
 }
@@ -406,12 +441,14 @@ void ConstantExpressionInterface::ArrayNewFixed(
   }
   AllocationType allocation =
       array_imm.shared ? AllocationType::kSharedOld : AllocationType::kOld;
+
+  DirectHandle<WasmArray> obj = isolate_->factory()->NewWasmArrayFromElements(
+      array_imm.array_type, element_values, rtt, allocation);
+  SharedObjectConditionalSafePublishGuard publish_guard(*obj, array_imm.shared);
   result->runtime_value =
-      WasmValue(isolate_->factory()->NewWasmArrayFromElements(
-                    array_imm.array_type, element_values, rtt, allocation),
-                decoder->module_->canonical_type(
-                    ValueType::Ref(array_imm.heap_type())
-                        .AsExactIfEnabled(decoder->enabled_)));
+      WasmValue(obj, decoder->module_->canonical_type(
+                         ValueType::Ref(array_imm.heap_type())
+                             .AsExactIfEnabled(decoder->enabled_)));
 }
 
 // TODO(14034): These expressions are non-constant for now. There are plans to
@@ -458,6 +495,8 @@ void ConstantExpressionInterface::ArrayNewSegment(
     DirectHandle<WasmArray> array_value =
         isolate_->factory()->NewWasmArrayFromMemory(length, rtt, allocation,
                                                     element_type, source);
+    SharedObjectConditionalSafePublishGuard publish_guard(*array_value,
+                                                          array_imm.shared);
     result->runtime_value = WasmValue(array_value, result_type);
   } else {
     const wasm::WasmElemSegment* elem_segment =
@@ -482,6 +521,8 @@ void ConstantExpressionInterface::ArrayNewSegment(
       // A smi result stands for an error code.
       error_ = static_cast<MessageTemplate>(Cast<Smi>(*array_object).value());
     } else {
+      SharedObjectConditionalSafePublishGuard publish_guard(
+          Cast<WasmArray>(*array_object), array_imm.shared);
       result->runtime_value = WasmValue(array_object, result_type);
     }
   }
@@ -511,6 +552,7 @@ void ConstantExpressionInterface::WaitqueueNew(FullDecoder* decoder,
                                                Value* result) {
   if (!generate_value()) return;
 
+  // Memory fence is implemented in Managed<>::From.
   auto ptr = std::make_shared<FutexManagedObjectWaitList>();
   DirectHandle<Managed<FutexManagedObjectWaitList>> managed =
       Managed<FutexManagedObjectWaitList>::From(

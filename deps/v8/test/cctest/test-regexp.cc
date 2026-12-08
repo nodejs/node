@@ -135,7 +135,13 @@ class InterruptTest {
     CHECK(string->ContainsOnlyOneByte());
     // Internalize the subject by using it as a computed property name in an
     // object.
-    CompileRun("o = { [subject_string]: 'foo' }");
+    {
+      // This test is technically wrong for running JS in a C++ interrupt.
+      // However we know that the interuptee here is the regexp engine, which
+      // does not care.
+      Isolate::AllowJavascriptExecutionScope allow_script(isolate);
+      CompileRun("o = { [subject_string]: 'foo' }");
+    }
     CHECK(string->IsOneByte());
   }
 
@@ -224,7 +230,7 @@ class InterruptTest {
     TryCatch try_catch(env_.isolate());
 
     isolate_->RequestInterrupt(&SignalSemaphore, this);
-    MaybeLocal<Object> result = regexp_handle_.Get(isolate_)->Exec(
+    MaybeLocal<Value> result = regexp_handle_.Get(isolate_)->ExecV2(
         env_.local(), subject_string_handle_.Get(isolate_));
     CHECK(result.IsEmpty());
 

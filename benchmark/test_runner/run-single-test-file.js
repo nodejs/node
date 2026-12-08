@@ -16,7 +16,7 @@ function makeTestDirWithFiles(dirPath, count) {
 }
 
 function getTestDirPath(numberOfTestFiles) {
-  return join(tmpdir.path, `${numberOfTestFiles}-tests`);
+  return tmpdir.resolve(`${numberOfTestFiles}-tests`);
 }
 
 function setup(numberOfTestFiles) {
@@ -47,7 +47,6 @@ async function runBenchmark({ numberOfTestFiles, isolation }) {
     concurrency: false, // We don't want to run tests concurrently
   });
 
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of stream);
 
   return numberOfTestFiles;

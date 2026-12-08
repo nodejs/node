@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <bit>
 #include <limits>
 #include <ostream>
 
@@ -198,8 +199,19 @@ namespace internal {
 // even just 1 KB less than the default stack size would be enough (see
 // crbug.com/1486275); to be more robust towards future CF reports we'll
 // use an even lower limit.
+#if V8_OS_ANDROID
+#define V8_DEFAULT_STACK_SIZE_KB 928
+#else
 #define V8_DEFAULT_STACK_SIZE_KB 960
+#endif
 #define V8_STACK_LIMIT_MARGIN_KB 64
+#elif V8_OS_ANDROID
+// On 64-bit Android, Bionic's default pthread stack size
+// (PTHREAD_STACK_SIZE_DEFAULT) is 992 KB (1 MB minus 32 KB for
+// SIGNAL_STACK_SIZE_WITHOUT_GUARD). Leave the same 40 KB margin as on
+// 1 MB stack systems.
+#define V8_DEFAULT_STACK_SIZE_KB 952
+#define V8_STACK_LIMIT_MARGIN_KB 40
 #else
 // Slightly less than 1MB, since Windows' default stack size for
 // the main execution thread is 1MB.
@@ -376,6 +388,12 @@ const size_t kShortBuiltinCallsOldSpaceSizeThreshold = size_t{2} * GB;
 #define V8_EXPERIMENTAL_TQ_TO_TSA_BOOL true
 #else
 #define V8_EXPERIMENTAL_TQ_TO_TSA_BOOL false
+#endif
+
+#ifdef V8_X64_16BYTE_STACK_ALIGNMENT
+#define V8_X64_16BYTE_STACK_ALIGNMENT_BOOL true
+#else
+#define V8_X64_16BYTE_STACK_ALIGNMENT_BOOL false
 #endif
 
 #ifdef V8_ENABLE_EXPERIMENTAL_TQ_TO_TSA
@@ -607,31 +625,40 @@ using JSDispatchHandle =
 
 constexpr JSDispatchHandle kNullJSDispatchHandle(0);
 
+#if V8_TARGET_ARCH_X64 && V8_SUPPORT_LA57
+constexpr int kJSDispatchTableEntrySize = 32;
+constexpr int kJSDispatchTableEntrySizeLog2 = 5;
+#else
 constexpr int kJSDispatchTableEntrySize = 16;
 constexpr int kJSDispatchTableEntrySizeLog2 = 4;
+#endif  // V8_TARGET_ARCH_X64 && V8_SUPPORT_LA57
 
 // The size of the virtual memory reservation for the JSDispatchTable.
 // As with the other tables, a maximum table size in combination with shifted
 // indices allows omitting bounds checks.
-#if defined(V8_TARGET_OS_IOS)
+#if defined(V8_TARGET_OS_IOS) && !defined(V8_ENABLE_BUILTINS_OPTIMIZATION)
 // iOS has limited virtual address space (64GB); reduce table size to fit more
-// isolates.
+// isolates. However, the existing built-ins PGO profiles (generated on x64)
+// assume the default constants, so we must use the default when built-ins PGO
+// is enabled (crbug.com/545490388).
 constexpr size_t kJSDispatchTableReservationSize = 128 * MB;
 #else
 constexpr size_t kJSDispatchTableReservationSize =
-    (V8_LOWER_LIMITS_MODE_BOOL ? 16 : 256) * MB;
-#endif  // defined(V8_TARGET_OS_IOS)
+    (V8_LOWER_LIMITS_MODE_BOOL ? 1 : 16) * kJSDispatchTableEntrySize * MB;
+#endif  // defined(V8_TARGET_OS_IOS) &&
+        // !defined(V8_ENABLE_BUILTINS_OPTIMIZATION)
 // The maximum number of entries in a JSDispatchTable.
 constexpr size_t kMaxJSDispatchEntries =
     kJSDispatchTableReservationSize / kJSDispatchTableEntrySize;
 
 #ifdef V8_TARGET_ARCH_64_BIT
 
-#if defined(V8_TARGET_OS_IOS)
+#if defined(V8_TARGET_OS_IOS) && !defined(V8_ENABLE_BUILTINS_OPTIMIZATION)
 constexpr uint32_t kJSDispatchHandleShift = 9;
 #else
 constexpr uint32_t kJSDispatchHandleShift = V8_LOWER_LIMITS_MODE_BOOL ? 12 : 8;
-#endif  // defined(V8_TARGET_OS_IOS)
+#endif  // defined(V8_TARGET_OS_IOS) &&
+        // !defined(V8_ENABLE_BUILTINS_OPTIMIZATION)
 static_assert((1 << (32 - kJSDispatchHandleShift)) == kMaxJSDispatchEntries,
               "kJSDispatchTableReservationSize and kJSDispatchEntryHandleShift "
               "don't match");
@@ -685,12 +712,10 @@ static_assert(kCppHeapPointerSlotSize == sizeof(uint32_t));
 static_assert(kCppHeapPointerSlotSize == kSystemPointerSize);
 #endif
 
-constexpr int kIndirectPointerSize = sizeof(IndirectPointerHandle);
-// When the sandbox is enabled, trusted pointers are implemented as indirect
-// pointers (indices into the trusted pointer table). Otherwise they are regular
-// tagged pointers.
+// When the sandbox is enabled, trusted pointers are indices into the trusted
+// pointer table. Otherwise they are regular tagged pointers.
 #ifdef V8_ENABLE_SANDBOX
-constexpr int kTrustedPointerSize = kIndirectPointerSize;
+constexpr int kTrustedPointerSize = sizeof(TrustedPointerHandle);
 using TrustedPointer_t = TrustedPointerHandle;
 #else
 constexpr int kTrustedPointerSize = kTaggedSize;
@@ -720,7 +745,7 @@ constexpr JSDispatchHandle kPlaceholderDispatchHandle(0x0);
 constexpr JSDispatchHandle kInvalidDispatchHandle(0xffffffff
                                                   << kJSDispatchHandleShift);
 
-constexpr int kEmbedderDataSlotSize = kSystemPointerSize;
+constexpr int kEmbedderDataSlotSize = 2 * kTaggedSize;
 
 constexpr int kEmbedderDataSlotSizeInTaggedSlots =
     kEmbedderDataSlotSize / kTaggedSize;
@@ -903,13 +928,13 @@ enum class ContextMode { kNoContextCells, kHasContextCells };
 // Whether floating point registers should be saved (and restored).
 enum class SaveFPRegsMode { kIgnore, kSave };
 
-// This enum describes the ownership semantics of an indirect pointer.
-enum class IndirectPointerMode {
-  // A regular reference from one HeapObject to another one through an indirect
+// This enum describes the ownership semantics of a trusted pointer.
+enum class TrustedPointerMode {
+  // A regular reference from one HeapObject to another one through a trusted
   // pointer, where the referenced object should be kept alive as long as the
   // referencing object is alive.
   kStrong,
-  // A reference from one HeapObject to another one through an indirect pointer
+  // A reference from one HeapObject to another one through a trusted pointer
   // with custom ownership semantics. Used for example for references from
   // JSFunctions to Code objects which follow custom weak ownership semantics.
   kCustom
@@ -950,7 +975,10 @@ constexpr int kFeedbackIsEmbedded = -1;
 // byteocode, indicating an uninitialized state.
 constexpr int kUninitializedEmbeddedFeedback = 0;
 
-// The bytecode operand index for embedded feedback.
+// The bytecode operand indices for embedded feedback. Unary bytecodes only
+// have a single operand (the embedded feedback itself), while binary and
+// compare bytecodes carry the embedded feedback as their second operand.
+constexpr int kUnaryEmbeddedFeedbackOperandIndex = 0;
 constexpr int kEmbeddedFeedbackOperandIndex = 1;
 
 // These constants are internal duplicates for v8::Intercepted enum values.
@@ -1334,6 +1362,9 @@ using MaybeWeak = Union<T, Weak<T>>;
 // Zero is a special Smi value.
 // TODO(leszeks): Add a proper Zero type.
 using Zero = Smi;
+
+// NaN is a special HeapNumber value.
+using NaN = HeapNumber;
 
 // Number is either a Smi or a HeapNumber.
 using Number = Union<Smi, HeapNumber>;
@@ -2204,10 +2235,10 @@ static_assert(kMinAdditiveSafeInteger + kMinAdditiveSafeInteger >=
               kMinSafeInteger);
 
 constexpr int64_t kMaxAdditiveSafeIntegerFeedback =
-    (int64_t{1} << 51) - 1;  // 2^51 - 1
+    (int64_t{1} << 50) - 1;  // 2^50 - 1
 constexpr int64_t kMinAdditiveSafeIntegerFeedback =
-    -(int64_t{1} << 51);  // - 2^51
-constexpr int kAdditiveSafeIntegerFeedbackBitLength = 52;
+    -(int64_t{1} << 50);  // - 2^50
+constexpr int kAdditiveSafeIntegerFeedbackBitLength = 51;
 // Number of bits to shift left before addition to detect potential overflow.
 constexpr int kAdditiveSafeIntegerFeedbackShift =
     64 - kAdditiveSafeIntegerFeedbackBitLength;
@@ -2365,10 +2396,6 @@ inline bool IsLexicalVariableMode(VariableMode mode) {
   static_assert(static_cast<uint8_t>(VariableMode::kLet) ==
                 0);  // Implies that mode >= VariableMode::kLet.
   return mode <= VariableMode::kLastLexicalVariableMode;
-}
-
-inline bool IsResourceManagedVariableMode(VariableMode mode) {
-  return mode == VariableMode::kUsing || mode == VariableMode::kAwaitUsing;
 }
 
 enum VariableLocation : uint8_t {
@@ -2535,7 +2562,7 @@ class BinaryOperationFeedback : public AllStatic {
       static_cast<uint32_t>(TypeIndex::kLastTypeIndex) + 1;
   // round up to 2^x for better memory access
   static constexpr uint32_t kTransitionMapStride =
-      base::bits::RoundUpToPowerOfTwo32(kNumTypeIndices);
+      std::bit_ceil(kNumTypeIndices);
 
   static constexpr Type DecodeTypeIndex(TypeIndex index) {
     switch (index) {
@@ -2548,6 +2575,25 @@ class BinaryOperationFeedback : public AllStatic {
     return Type::kAny;
   }
 
+  static constexpr const char* TypeIndexToString(TypeIndex index) {
+    switch (index) {
+#define CASE_NAME(name)    \
+  case TypeIndex::k##name: \
+    return #name;
+      BINARY_OPERATION_FEEDBACK_TYPES(CASE_NAME)
+#undef CASE_NAME
+    }
+    return "Unknown";
+  }
+
+  static constexpr TypeIndex CombineTypeIndex(TypeIndex a, TypeIndex b) {
+    Type type_a = DecodeTypeIndex(a);
+    Type type_b = DecodeTypeIndex(b);
+    uint32_t combined_feedback_value =
+        static_cast<uint32_t>(type_a) | static_cast<uint32_t>(type_b);
+    return CalculateTypeIndex(combined_feedback_value);
+  }
+
  private:
   static constexpr TypeIndex CalculateTypeIndex(uint32_t feedback_value) {
 #define CALCULATE_TYPE_INDEX(name)                               \
@@ -2558,14 +2604,6 @@ class BinaryOperationFeedback : public AllStatic {
     BINARY_OPERATION_FEEDBACK_TYPES(CALCULATE_TYPE_INDEX)
 #undef CALCULATE_TYPE_INDEX
     return TypeIndex::kAny;
-  }
-
-  static constexpr TypeIndex CombineTypeIndex(TypeIndex a, TypeIndex b) {
-    Type type_a = DecodeTypeIndex(a);
-    Type type_b = DecodeTypeIndex(b);
-    uint32_t combined_feedback_value =
-        static_cast<uint32_t>(type_a) | static_cast<uint32_t>(type_b);
-    return CalculateTypeIndex(combined_feedback_value);
   }
 
   struct TransitionMap {
@@ -2688,11 +2726,30 @@ class CompareOperationFeedback : public AllStatic {
     return Type::kAny;
   }
 
+  static constexpr const char* TypeIndexToString(TypeIndex index) {
+    switch (index) {
+#define CASE_NAME(name)    \
+  case TypeIndex::k##name: \
+    return #name;
+      COMPARE_OPERATION_FEEDBACK_TYPES(CASE_NAME)
+#undef CASE_NAME
+    }
+    return "Unknown";
+  }
+
   static constexpr uint32_t kNumTypeIndices =
       static_cast<uint32_t>(TypeIndex::kLastTypeIndex) + 1;
   // round up to 2^x for better memory access
   static constexpr uint32_t kTransitionMapStride =
-      base::bits::RoundUpToPowerOfTwo32(kNumTypeIndices);
+      std::bit_ceil(kNumTypeIndices);
+
+  static constexpr TypeIndex CombineTypeIndex(TypeIndex a, TypeIndex b) {
+    Type type_a = DecodeTypeIndex(a);
+    Type type_b = DecodeTypeIndex(b);
+    uint32_t combined_feedback_value =
+        static_cast<uint32_t>(type_a) | static_cast<uint32_t>(type_b);
+    return CalculateTypeIndex(combined_feedback_value);
+  }
 
  private:
   static constexpr TypeIndex CalculateTypeIndex(uint32_t feedback_value) {
@@ -2704,14 +2761,6 @@ class CompareOperationFeedback : public AllStatic {
     COMPARE_OPERATION_FEEDBACK_TYPES(CALCULATE_TYPE_INDEX)
 #undef CALCULATE_TYPE_INDEX
     return TypeIndex::kAny;
-  }
-
-  static constexpr TypeIndex CombineTypeIndex(TypeIndex a, TypeIndex b) {
-    Type type_a = DecodeTypeIndex(a);
-    Type type_b = DecodeTypeIndex(b);
-    uint32_t combined_feedback_value =
-        static_cast<uint32_t>(type_a) | static_cast<uint32_t>(type_b);
-    return CalculateTypeIndex(combined_feedback_value);
   }
 
   struct TransitionMap {
@@ -2764,10 +2813,12 @@ class TypeOfFeedback {
 // at different points by performing an 'OR' operation. Type feedback moves
 // to a more generic type when we combine feedback.
 // kNone -> kEnumCacheKeysAndIndices -> kEnumCacheKeys -> kAny
+// kNone -> kEnumeratorHolder -> kAny
 enum class ForInFeedback : uint8_t {
   kNone = 0x0,
   kEnumCacheKeysAndIndices = 0x1,
   kEnumCacheKeys = 0x3,
+  kEnumeratorHolder = 0x6,
   kAny = 0x7
 };
 static_assert((static_cast<int>(ForInFeedback::kNone) |
@@ -2777,6 +2828,18 @@ static_assert((static_cast<int>(ForInFeedback::kEnumCacheKeysAndIndices) |
                static_cast<int>(ForInFeedback::kEnumCacheKeys)) ==
               static_cast<int>(ForInFeedback::kEnumCacheKeys));
 static_assert((static_cast<int>(ForInFeedback::kEnumCacheKeys) |
+               static_cast<int>(ForInFeedback::kAny)) ==
+              static_cast<int>(ForInFeedback::kAny));
+static_assert((static_cast<int>(ForInFeedback::kNone) |
+               static_cast<int>(ForInFeedback::kEnumeratorHolder)) ==
+              static_cast<int>(ForInFeedback::kEnumeratorHolder));
+static_assert((static_cast<int>(ForInFeedback::kEnumCacheKeysAndIndices) |
+               static_cast<int>(ForInFeedback::kEnumeratorHolder)) ==
+              static_cast<int>(ForInFeedback::kAny));
+static_assert((static_cast<int>(ForInFeedback::kEnumCacheKeys) |
+               static_cast<int>(ForInFeedback::kEnumeratorHolder)) ==
+              static_cast<int>(ForInFeedback::kAny));
+static_assert((static_cast<int>(ForInFeedback::kEnumeratorHolder) |
                static_cast<int>(ForInFeedback::kAny)) ==
               static_cast<int>(ForInFeedback::kAny));
 
@@ -2958,6 +3021,14 @@ enum class CachedTieringDecision : int32_t {
 #define TYPED_EXP_STUB_LIST(V, ...) \
   V(None, ##__VA_ARGS__)            \
   V(Number, ##__VA_ARGS__)
+
+#define TYPED_UNARY_STUB_LIST(V, ...) \
+  V(None, ##__VA_ARGS__)              \
+  V(SignedSmall, ##__VA_ARGS__)
+
+#define TYPED_NEGATE_STUB_LIST(V, ...)    \
+  TYPED_UNARY_STUB_LIST(V, ##__VA_ARGS__) \
+  V(Number, ##__VA_ARGS__)
 #else
 #define IF_SPARKPLUG_PLUS(V, ...)
 
@@ -2968,6 +3039,8 @@ enum class CachedTieringDecision : int32_t {
 #define TYPED_ADD_STUB_LIST(V, ...)
 #define TYPED_EXP_STUB_LIST(V, ...)
 #define TYPED_BITWISE_BINOP_STUB_LIST(V, ...)
+#define TYPED_UNARY_STUB_LIST(V, ...)
+#define TYPED_NEGATE_STUB_LIST(V, ...)
 #endif  // V8_ENABLE_SPARKPLUG_PLUS
 
 enum class SpeculationMode {
@@ -3155,7 +3228,7 @@ using NeedsContext = base::StrongAlias<struct NeedsContextTag, bool>;
 constexpr int kInvalidInfoId = -1;
 constexpr int kFunctionLiteralIdTopLevel = 0;
 
-constexpr int kSwissNameDictionaryInitialCapacity = 4;
+constexpr uint32_t kSwissNameDictionaryInitialCapacity = 4;
 
 constexpr int kSmallOrderedHashSetMinCapacity = 4;
 constexpr int kSmallOrderedHashMapMinCapacity = 4;

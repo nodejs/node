@@ -1,4 +1,4 @@
-// Flags: --expose-gc --experimental-sqlite
+// Flags: --expose-gc
 'use strict';
 const { skipIfSQLiteMissing } = require('../common');
 skipIfSQLiteMissing();
@@ -538,6 +538,14 @@ test('database.createSession() - specify other database', (t) => {
   t.assert.notStrictEqual(sessionMain.changeset().length, 0);
   // Since this session is attached to a different database, its changeset should be empty
   t.assert.strictEqual(sessionTest.changeset().length, 0);
+});
+
+test('database.createSession() - undefined options use defaults', (t) => {
+  const database = new Database(':memory:');
+  const session = database.createSession({ table: undefined, db: undefined });
+  database.exec('CREATE TABLE data (key INTEGER PRIMARY KEY)');
+  database.exec('INSERT INTO data (key) VALUES (1)');
+  t.assert.notStrictEqual(session.changeset().length, 0);
 });
 
 test('database.createSession() - wrong arguments', (t) => {

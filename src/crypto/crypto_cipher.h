@@ -18,6 +18,7 @@ namespace crypto {
 class CipherBase : public BaseObject {
  public:
   static void GetSSLCiphers(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void GetSSLGroups(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetCiphers(const v8::FunctionCallbackInfo<v8::Value>& args);
 
   static void Initialize(Environment* env, v8::Local<v8::Object> target);

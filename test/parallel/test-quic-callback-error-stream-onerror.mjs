@@ -21,18 +21,25 @@ const serverDone = Promise.withResolvers();
 
 const serverEndpoint = await listen(mustCall((serverSession) => {
   serverSession.onstream = mustCall(async (stream) => {
+    // The client destroys its first stream with an error, which resets it.
+    if (stream.id === 0n) {
+      await assert.rejects(stream.closed, {
+        code: 'ERR_QUIC_APPLICATION_ERROR',
+      });
+      return;
+    }
     stream.writer.endSync();
     await stream.closed;
     serverSession.close();
     serverDone.resolve();
-  });
+  }, 2);
 }));
 
 const clientSession = await connect(serverEndpoint.address);
 await clientSession.opened;
 
 {
-  const stream = await clientSession.createBidirectionalStream({
+  const stream = clientSession.createBidirectionalStream({
     body: encoder.encode('will error'),
   });
 
@@ -58,7 +65,7 @@ await clientSession.opened;
 // Create a stream with no body — use the writer API so the server sees
 // it and can close cleanly.
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   const w = stream.writer;
 
   stream.onerror = mustNotCall('stream.onerror should not be called');

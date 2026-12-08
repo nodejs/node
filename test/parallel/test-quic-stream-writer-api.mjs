@@ -6,6 +6,7 @@
 
 import { hasQuic, skip, mustCall } from '../common/index.mjs';
 import * as assert from 'node:assert';
+import { dump } from 'node:stream/iter';
 
 if (!hasQuic) {
   skip('QUIC is not enabled');
@@ -39,18 +40,18 @@ await clientSession.opened;
 
 // write() async
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   const w = stream.writer;
   await w.write(encoder.encode('async write'));
   const n = w.endSync();
   assert.strictEqual(n, 11);
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  await dump(stream);
   await stream.closed;
 }
 
 // writevSync() vectored write
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   const w = stream.writer;
   const result = w.writevSync([
     encoder.encode('hello '),
@@ -59,13 +60,13 @@ await clientSession.opened;
   assert.strictEqual(result, true);
   const n = w.endSync();
   assert.strictEqual(n, 12);
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  await dump(stream);
   await stream.closed;
 }
 
 // writev() async vectored write
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   const w = stream.writer;
   await w.writev([
     encoder.encode('async '),
@@ -73,24 +74,24 @@ await clientSession.opened;
   ]);
   const n = w.endSync();
   assert.strictEqual(n, 12);
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  await dump(stream);
   await stream.closed;
 }
 
 // end() async close
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   const w = stream.writer;
   w.writeSync(encoder.encode('end async'));
   const n = await w.end();
   assert.strictEqual(n, 9);
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  await dump(stream);
   await stream.closed;
 }
 
 // Web IDL Writer argument conversion
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   const w = stream.writer;
   await w.write(42, null);
   await w.writev(new Set([true, { toString: () => 'object' }]));
@@ -103,12 +104,17 @@ await clientSession.opened;
     { code: 'ERR_INVALID_ARG_TYPE' },
   );
   assert.strictEqual(w.endSync(), 12);
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  // Writes after the writer is closed reject with a TypeError.
+  await assert.rejects(w.write('closed'),
+                       { code: 'ERR_INVALID_STATE', name: 'TypeError' });
+  await assert.rejects(w.writev(['closed']),
+                       { code: 'ERR_INVALID_STATE', name: 'TypeError' });
+  for await (const _ of stream) { /* drain */ }
   await stream.closed;
 }
 
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   const w = stream.writer;
   // canWrite should be a boolean (false initially before flow
   // control window opens, or true if the window is already open).
@@ -122,13 +128,13 @@ await clientSession.opened;
   assert.ok(drain === null || drain instanceof Promise);
   w.writeSync(encoder.encode('capacity'));
   w.endSync();
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  await dump(stream);
   await stream.closed;
 }
 
 // Return null when errored.
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   const w = stream.writer;
   const reason = null;
   w.fail(reason);

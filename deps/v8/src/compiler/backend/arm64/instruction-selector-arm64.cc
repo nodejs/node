@@ -55,11 +55,21 @@ class Arm64OperandGenerator final : public OperandGenerator {
     return UseRegister(node);
   }
 
+  InstructionOperand UseUniqueOperand(OpIndex node, ImmediateMode mode) {
+    if (CanBeImmediate(node, mode)) {
+      return UseImmediate(node);
+    }
+    return UseUniqueRegister(node);
+  }
+
   bool IsImmediateZero(OpIndex node) {
     if (const ConstantOp* constant =
             selector()->Get(node).TryCast<ConstantOp>()) {
       if (constant->IsRelocatable()) return false;
       if (constant->IsIntegral() && constant->integral() == 0) return true;
+      if (constant->kind == ConstantOp::Kind::kSmi) {
+        return constant->smi().value() == 0;
+      }
       if (constant->kind == ConstantOp::Kind::kFloat32) {
         return constant->float32().get_bits() == 0;
       }
@@ -220,28 +230,6 @@ void VisitRR(InstructionSelector* selector, InstructionCode opcode,
   selector->Emit(opcode, g.DefineAsRegister(node), g.UseRegister(op.input(0)));
 }
 
-void VisitSimdShiftRRR(InstructionSelector* selector, InstructionCode opcode,
-                       OpIndex node, LaneSize lane_size) {
-  Arm64OperandGenerator g(selector);
-  const Operation& op = selector->Get(node);
-  DCHECK_EQ(op.input_count, 2);
-
-  int64_t constant;
-  if (selector->MatchSignedIntegralConstant(op.input(1), &constant)) {
-    if (constant % LaneSizeBits(lane_size) == 0) {
-      selector->EmitIdentity(node);
-    } else {
-      selector->Emit(opcode | LaneSizeField::encode(lane_size),
-                     g.DefineAsRegister(node), g.UseRegister(op.input(0)),
-                     g.UseImmediate(op.input(1)));
-    }
-  } else {
-    selector->Emit(opcode | LaneSizeField::encode(lane_size),
-                   g.DefineAsRegister(node), g.UseRegister(op.input(0)),
-                   g.UseRegister(op.input(1)));
-  }
-}
-
 void VisitRRI(InstructionSelector* selector, InstructionCode opcode,
               OpIndex node) {
   Arm64OperandGenerator g(selector);
@@ -262,6 +250,197 @@ void VisitRRI(InstructionSelector* selector, InstructionCode opcode,
   } else {
     selector->Emit(opcode, g.DefineAsRegister(node), g.UseRegister(op.input()),
                    g.UseImmediate(op.lane));
+  }
+}
+
+bool TryEmitShiftLeftLong(InstructionSelector* selector, OpIndex node,
+                          const Simd128ShiftOp& shift_op, LaneSize lane_size,
+                          int shift_amount) {
+  using Kind = Simd128UnaryOp::Kind;
+
+  if (auto* extension = selector->TryCast<Simd128UnaryOp>(shift_op.input())) {
+    const Kind kind = extension->kind;
+    const int source_lane_bits = LaneSizeBits(lane_size) / 2;
+    if (shift_amount <= source_lane_bits &&
+        ElementSizeInBits(Simd128UnaryOp::InputElementRep(kind)) ==
+            source_lane_bits &&
+        selector->CanCover(node, shift_op.input())) {
+      const bool is_full_width_shift = shift_amount == source_lane_bits;
+      ArchOpcode opcode;
+      if (is_full_width_shift) {
+        switch (kind) {
+          case Kind::kI16x8SConvertI8x16Low:
+          case Kind::kI32x4SConvertI16x8Low:
+          case Kind::kI64x2SConvertI32x4Low:
+          case Kind::kI16x8UConvertI8x16Low:
+          case Kind::kI32x4UConvertI16x8Low:
+          case Kind::kI64x2UConvertI32x4Low:
+            opcode = kArm64IShll;
+            break;
+          case Kind::kI16x8SConvertI8x16High:
+          case Kind::kI32x4SConvertI16x8High:
+          case Kind::kI64x2SConvertI32x4High:
+          case Kind::kI16x8UConvertI8x16High:
+          case Kind::kI32x4UConvertI16x8High:
+          case Kind::kI64x2UConvertI32x4High:
+            opcode = kArm64IShll2;
+            break;
+          default:
+            return false;
+        }
+      } else {
+        switch (kind) {
+          case Kind::kI16x8SConvertI8x16Low:
+          case Kind::kI32x4SConvertI16x8Low:
+          case Kind::kI64x2SConvertI32x4Low:
+            opcode = kArm64Sshll;
+            break;
+          case Kind::kI16x8SConvertI8x16High:
+          case Kind::kI32x4SConvertI16x8High:
+          case Kind::kI64x2SConvertI32x4High:
+            opcode = kArm64Sshll2;
+            break;
+          case Kind::kI16x8UConvertI8x16Low:
+          case Kind::kI32x4UConvertI16x8Low:
+          case Kind::kI64x2UConvertI32x4Low:
+            opcode = kArm64Ushll;
+            break;
+          case Kind::kI16x8UConvertI8x16High:
+          case Kind::kI32x4UConvertI16x8High:
+          case Kind::kI64x2UConvertI32x4High:
+            opcode = kArm64Ushll2;
+            break;
+          default:
+            return false;
+        }
+      }
+
+      Arm64OperandGenerator g(selector);
+      const InstructionCode code = opcode | LaneSizeField::encode(lane_size);
+      if (is_full_width_shift) {
+        selector->Emit(code, g.DefineAsRegister(node),
+                       g.UseRegister(extension->input()));
+      } else {
+        selector->Emit(code, g.DefineAsRegister(node),
+                       g.UseRegister(extension->input()),
+                       g.UseImmediate(shift_amount));
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+// If shift value is an immediate, we can call Shl, taking the shift
+// value modulo 2^width. Otherwise, emit code to perform the modulus
+// operation, and call Sshl.
+void VisitSimdShl(InstructionSelector* selector, OpIndex node,
+                  LaneSize lane_size) {
+  Arm64OperandGenerator g(selector);
+  const Simd128ShiftOp& op = selector->Cast<Simd128ShiftOp>(node);
+  int64_t constant;
+  if (selector->MatchSignedIntegralConstant(op.shift(), &constant)) {
+    const int amount =
+        static_cast<int>(constant & (LaneSizeBits(lane_size) - 1));
+    if (amount == 0) {
+      selector->EmitIdentity(node);
+      return;
+    }
+    if (TryEmitShiftLeftLong(selector, node, op, lane_size, amount)) {
+      return;
+    }
+    if (amount == 1) {
+      selector->Emit(kArm64IAdd | LaneSizeField::encode(lane_size),
+                     g.DefineAsRegister(node), g.UseRegister(op.input()),
+                     g.UseRegister(op.input()));
+    } else {
+      selector->Emit(kArm64IShl | LaneSizeField::encode(lane_size),
+                     g.DefineAsRegister(node), g.UseRegister(op.input()),
+                     g.TempImmediate(amount));
+    }
+  } else {
+    InstructionOperand tempAnd = g.TempRegister();
+    selector->Emit(kArm64And32, tempAnd, g.UseRegister(op.shift()),
+                   g.TempImmediate(LaneSizeBits(lane_size) - 1));
+    InstructionOperand tempDup = g.TempSimd128Register();
+    selector->Emit(kArm64ISplat | LaneSizeField::encode(lane_size), tempDup,
+                   tempAnd);
+    selector->Emit(kArm64SShl | LaneSizeField::encode(lane_size),
+                   g.DefineAsRegister(node), g.UseRegister(op.input()),
+                   tempDup);
+  }
+}
+
+// If shift value is an immediate, we can call Sshr, taking the shift
+// value modulo 2^width. Otherwise, emit code to perform the modulus
+// operation, and call Sshl, passing in the negative shift value (treated
+// as right shift).
+void VisitSimdShrS(InstructionSelector* selector, OpIndex node,
+                   LaneSize lane_size) {
+  Arm64OperandGenerator g(selector);
+  const Simd128ShiftOp& op = selector->Cast<Simd128ShiftOp>(node);
+  int64_t constant;
+  if (selector->MatchSignedIntegralConstant(op.shift(), &constant)) {
+    const int amount =
+        static_cast<int>(constant & (LaneSizeBits(lane_size) - 1));
+    if (amount == 0) {
+      selector->EmitIdentity(node);
+    } else if (amount == LaneSizeBits(lane_size) - 1) {
+      selector->Emit(kArm64ILtS | LaneSizeField::encode(lane_size),
+                     g.DefineAsRegister(node), g.UseRegister(op.input()));
+    } else {
+      selector->Emit(kArm64IShrS | LaneSizeField::encode(lane_size),
+                     g.DefineAsRegister(node), g.UseRegister(op.input()),
+                     g.TempImmediate(amount));
+    }
+  } else {
+    InstructionOperand tempAnd = g.TempRegister();
+    selector->Emit(kArm64And32, tempAnd, g.UseRegister(op.shift()),
+                   g.TempImmediate(LaneSizeBits(lane_size) - 1));
+    InstructionOperand tempDup = g.TempSimd128Register();
+    selector->Emit(kArm64ISplat | LaneSizeField::encode(lane_size), tempDup,
+                   tempAnd);
+    InstructionOperand tempNeg = g.TempSimd128Register();
+    selector->Emit(kArm64INeg | LaneSizeField::encode(lane_size), tempNeg,
+                   tempDup);
+    selector->Emit(kArm64SShl | LaneSizeField::encode(lane_size),
+                   g.DefineAsRegister(node), g.UseRegister(op.input()),
+                   tempNeg);
+  }
+}
+
+// If shift value is an immediate, we can call Ushr, taking the shift
+// value modulo 2^width. Otherwise, emit code to perform the modulus
+// operation, and call Ushl, passing in the negative shift value (treated
+// as right shift).
+void VisitSimdShrU(InstructionSelector* selector, OpIndex node,
+                   LaneSize lane_size) {
+  Arm64OperandGenerator g(selector);
+  const Simd128ShiftOp& op = selector->Cast<Simd128ShiftOp>(node);
+  int64_t constant;
+  if (selector->MatchSignedIntegralConstant(op.shift(), &constant)) {
+    const int amount =
+        static_cast<int>(constant & (LaneSizeBits(lane_size) - 1));
+    if (amount == 0) {
+      selector->EmitIdentity(node);
+    } else {
+      selector->Emit(kArm64IShrU | LaneSizeField::encode(lane_size),
+                     g.DefineAsRegister(node), g.UseRegister(op.input()),
+                     g.TempImmediate(amount));
+    }
+  } else {
+    InstructionOperand tempAnd = g.TempRegister();
+    selector->Emit(kArm64And32, tempAnd, g.UseRegister(op.shift()),
+                   g.TempImmediate(LaneSizeBits(lane_size) - 1));
+    InstructionOperand tempDup = g.TempSimd128Register();
+    selector->Emit(kArm64ISplat | LaneSizeField::encode(lane_size), tempDup,
+                   tempAnd);
+    InstructionOperand tempNeg = g.TempSimd128Register();
+    selector->Emit(kArm64INeg | LaneSizeField::encode(lane_size), tempNeg,
+                   tempDup);
+    selector->Emit(kArm64UShl | LaneSizeField::encode(lane_size),
+                   g.DefineAsRegister(node), g.UseRegister(op.input()),
+                   tempNeg);
   }
 }
 
@@ -968,10 +1147,7 @@ std::tuple<InstructionCode, ImmediateMode> GetStoreOpcodeAndImmediate(
       // We never store directly to protected pointers from generated code.
       UNREACHABLE();
     case MemoryRepresentation::TrustedPointer():
-      // Only LoadTrustedPointer uses this representation.
-      UNREACHABLE();
-    case MemoryRepresentation::IndirectPointer():
-      return {kArm64StrIndirectPointer, kLoadStoreImm32};
+      return {kArm64StrTrustedPointer, kLoadStoreImm32};
     case MemoryRepresentation::SandboxedPointer():
       CHECK(!paired);
       return {kArm64StrEncodeSandboxedPointer, kLoadStoreImm64};
@@ -1113,7 +1289,7 @@ void InstructionSelector::VisitLoadLane(OpIndex node) {
   opcode |= LaneSizeField::encode(
       LaneSizeFromBits(static_cast<uint8_t>(load.lane_size() * kBitsPerByte)));
   if (load.kind.with_trap_handler) {
-    opcode |= AccessModeField::encode(kMemoryAccessTrappingMemOutOfBounds);
+    opcode |= AccessModeField::encode(kMemoryAccessTrapping);
   }
 
   Arm64OperandGenerator g(this);
@@ -1128,7 +1304,7 @@ void InstructionSelector::VisitStoreLane(OpIndex node) {
   opcode |= LaneSizeField::encode(
       LaneSizeFromBits(static_cast<uint8_t>(store.lane_size() * kBitsPerByte)));
   if (store.kind.with_trap_handler) {
-    opcode |= AccessModeField::encode(kMemoryAccessTrappingMemOutOfBounds);
+    opcode |= AccessModeField::encode(kMemoryAccessTrapping);
   }
 
   Arm64OperandGenerator g(this);
@@ -1146,7 +1322,6 @@ void InstructionSelector::VisitStoreLane(OpIndex node) {
 void InstructionSelector::VisitLoadTransform(OpIndex node) {
   const Simd128LoadTransformOp& op = Cast<Simd128LoadTransformOp>(node);
   InstructionCode load_opcode = kArchNop;
-  InstructionCode extend_opcode = kArchNop;
   bool require_add = false;
   switch (op.transform_kind) {
     case Simd128LoadTransformOp::TransformKind::k8Splat:
@@ -1170,29 +1345,12 @@ void InstructionSelector::VisitLoadTransform(OpIndex node) {
       require_add = true;
       break;
     case Simd128LoadTransformOp::TransformKind::k8x8S:
-      load_opcode = kArm64LdrD;
-      extend_opcode = kArm64Sxtl | LaneSizeField::encode(LaneSize::kL16);
-      break;
     case Simd128LoadTransformOp::TransformKind::k8x8U:
-      load_opcode = kArm64LdrD;
-      extend_opcode = kArm64Uxtl | LaneSizeField::encode(LaneSize::kL16);
-      break;
     case Simd128LoadTransformOp::TransformKind::k16x4S:
-      load_opcode = kArm64LdrD;
-      extend_opcode = kArm64Sxtl | LaneSizeField::encode(LaneSize::kL32);
-      break;
     case Simd128LoadTransformOp::TransformKind::k16x4U:
-      load_opcode = kArm64LdrD;
-      extend_opcode = kArm64Uxtl | LaneSizeField::encode(LaneSize::kL32);
-      break;
     case Simd128LoadTransformOp::TransformKind::k32x2S:
-      load_opcode = kArm64LdrD;
-      extend_opcode = kArm64Sxtl | LaneSizeField::encode(LaneSize::kL64);
-      break;
     case Simd128LoadTransformOp::TransformKind::k32x2U:
-      load_opcode = kArm64LdrD;
-      extend_opcode = kArm64Uxtl | LaneSizeField::encode(LaneSize::kL64);
-      break;
+      UNREACHABLE();
     case Simd128LoadTransformOp::TransformKind::k32Zero:
       load_opcode = kArm64LdrS;
       break;
@@ -1206,34 +1364,21 @@ void InstructionSelector::VisitLoadTransform(OpIndex node) {
   DCHECK(!op.load_kind.maybe_unaligned);
 
   Arm64OperandGenerator g(this);
-  InstructionOperand inputs[2];
-  InstructionOperand outputs[1];
-
-  inputs[0] = g.UseRegister(op.base());
-  inputs[1] = g.UseRegister(op.index());
-
-  if (extend_opcode == kArchNop) {
-    outputs[0] = g.DefineAsRegister(node);
-  } else {
-    outputs[0] = g.TempSimd128Register();
-  }
+  InstructionOperand base = g.UseRegister(op.base());
+  InstructionOperand index = g.UseRegister(op.index());
 
   if (require_add) {
     // ld1r uses post-index, so construct address first.
     // TODO(v8:9886) If index can be immediate, use vldr without this add.
-    inputs[0] = EmitAddBeforeLoadOrStore(this, node, &load_opcode);
-    inputs[1] = g.TempImmediate(0);
-    load_opcode |= AddressingModeField::encode(kMode_MRI);
+    base = EmitAddBeforeLoadOrStore(this, node, &load_opcode);
+    index = g.TempImmediate(0);
   } else {
     load_opcode |= AddressingModeField::encode(kMode_MRR);
   }
   if (op.load_kind.with_trap_handler) {
-    load_opcode |= AccessModeField::encode(kMemoryAccessTrappingMemOutOfBounds);
+    load_opcode |= AccessModeField::encode(kMemoryAccessTrapping);
   }
-  Emit(load_opcode, 1, outputs, 2, inputs);
-  if (extend_opcode != kArchNop) {
-    Emit(extend_opcode, g.DefineSameAsFirst(node), outputs[0]);
-  }
+  Emit(load_opcode, g.DefineAsRegister(node), base, index);
 }
 #endif  // V8_ENABLE_SIMD128
 
@@ -1346,8 +1491,6 @@ std::tuple<InstructionCode, ImmediateMode> GetLoadOpcodeAndImmediate(
     case MemoryRepresentation::ProtectedPointer():
       CHECK(V8_ENABLE_SANDBOX_BOOL);
       return {kArm64LdrDecompressProtected, kNoImmediate};
-    case MemoryRepresentation::IndirectPointer():
-      UNREACHABLE();
     case MemoryRepresentation::TrustedPointer():
       // Only LoadTrustedPointer uses this representation.
       UNREACHABLE();
@@ -1367,13 +1510,8 @@ void InstructionSelector::VisitLoad(OpIndex node) {
   MemoryRepresentation load_rep = load.ts_loaded_rep();
   std::tie(opcode, immediate_mode) =
       GetLoadOpcodeAndImmediate(load_rep, load.ts_result_rep());
-  bool traps_on_null;
-  if (load.is_trapping(&traps_on_null)) {
-    if (traps_on_null) {
-      opcode |= AccessModeField::encode(kMemoryAccessTrappingNullDereference);
-    } else {
-      opcode |= AccessModeField::encode(kMemoryAccessTrappingMemOutOfBounds);
-    }
+  if (load.is_trapping()) {
+    opcode |= AccessModeField::encode(kMemoryAccessTrapping);
   }
   EmitLoad(this, node, opcode, immediate_mode, load_rep);
 }
@@ -1402,7 +1540,7 @@ void InstructionSelector::VisitStore(OpIndex node) {
   // TODO(arm64): I guess this could be done in a better way.
   if (write_barrier_kind != kNoWriteBarrier &&
       !v8_flags.disable_write_barriers) {
-    DCHECK(CanBeTaggedOrCompressedOrIndirectPointer(representation));
+    DCHECK(CanBeTaggedOrCompressedOrTrustedPointer(representation));
     AddressingMode addressing_mode;
     InstructionOperand inputs[5];
     size_t input_count = 0;
@@ -1421,16 +1559,16 @@ void InstructionSelector::VisitStore(OpIndex node) {
     }
     inputs[input_count++] = g.UseUniqueRegister(store_view.value());
     InstructionCode code;
-    if (store_rep == MemoryRepresentation::IndirectPointer()) {
-      DCHECK(write_barrier_kind == kIndirectPointerWriteBarrier ||
+    if (store_rep == MemoryRepresentation::TrustedPointer()) {
+      DCHECK(write_barrier_kind == kTrustedPointerWriteBarrier ||
              write_barrier_kind == kSkippedWriteBarrier);
-      // In this case we need to add the IndirectPointerTag as additional input.
+      // In this case we need to add the TrustedPointerTag as additional input.
       code = write_barrier_kind == kSkippedWriteBarrier
-                 ? kArchStoreIndirectSkippedWriteBarrier
-                 : kArchStoreIndirectWithWriteBarrier;
-      code |= RecordWriteModeField::encode(
-          RecordWriteMode::kValueIsIndirectPointer);
-      IndirectPointerTag tag = store_view.indirect_pointer_tag();
+                 ? kArchStoreTrustedSkippedWriteBarrier
+                 : kArchStoreTrustedWithWriteBarrier;
+      code |=
+          RecordWriteModeField::encode(RecordWriteMode::kValueIsTrustedPointer);
+      TrustedPointerTag tag = store_view.trusted_pointer_tag();
       inputs[input_count++] = g.UseImmediate64(static_cast<int64_t>(tag));
     } else if (write_barrier_kind == kSkippedWriteBarrier) {
       code = kArchStoreSkippedWriteBarrier;
@@ -1441,8 +1579,8 @@ void InstructionSelector::VisitStore(OpIndex node) {
       code |= RecordWriteModeField::encode(record_write_mode);
     }
     code |= AddressingModeField::encode(addressing_mode);
-    if (store_view.is_store_trap_on_null()) {
-      code |= AccessModeField::encode(kMemoryAccessTrappingNullDereference);
+    if (store_view.access_kind() == MemoryAccessKind::kTrapping) {
+      code |= AccessModeField::encode(kMemoryAccessTrapping);
     }
     InstructionOperand temps[1];
     size_t temp_count = 0;
@@ -1487,7 +1625,7 @@ void InstructionSelector::VisitStore(OpIndex node) {
     if (is_int32(delta)) {
       input_count = 2;
       InstructionOperand inputs[2];
-      inputs[0] = g.UseRegister(store_view.value());
+      inputs[0] = g.UseRegisterOrImmediateZero(store_view.value());
       inputs[1] = g.UseImmediate(static_cast<int32_t>(delta));
       opcode |= AddressingModeField::encode(kMode_Root);
       Emit(opcode, 0, nullptr, input_count, inputs);
@@ -1522,10 +1660,8 @@ void InstructionSelector::VisitStore(OpIndex node) {
     opcode |= AddressingModeField::encode(kMode_MRR);
   }
 
-  if (store_view.is_store_trap_on_null()) {
-    opcode |= AccessModeField::encode(kMemoryAccessTrappingNullDereference);
-  } else if (store_view.access_kind() == MemoryAccessKind::kTrapping) {
-    opcode |= AccessModeField::encode(kMemoryAccessTrappingMemOutOfBounds);
+  if (store_view.access_kind() == MemoryAccessKind::kTrapping) {
+    opcode |= AccessModeField::encode(kMemoryAccessTrapping);
   }
 
   Emit(opcode, 0, nullptr, input_count, inputs);
@@ -1545,375 +1681,62 @@ void InstructionSelector::VisitUnalignedStore(OpIndex node) { UNREACHABLE(); }
 
 namespace turboshaft {
 
-class CompareSequence {
- public:
-  void InitialCompare(OpIndex op, OpIndex l, OpIndex r,
-                      RegisterRepresentation rep) {
-    DCHECK(!HasCompare());
-    cmp_ = op;
-    left_ = l;
-    right_ = r;
-    opcode_ = GetOpcode(rep);
-  }
-  bool HasCompare() const { return cmp_.valid(); }
-  OpIndex cmp() const { return cmp_; }
-  OpIndex left() const { return left_; }
-  OpIndex right() const { return right_; }
-  InstructionCode opcode() const { return opcode_; }
-  uint32_t num_ccmps() const { return num_ccmps_; }
-  FlagsContinuation::compare_chain_t& ccmps() { return ccmps_; }
-  void AddConditionalCompare(RegisterRepresentation rep,
-                             FlagsCondition ccmp_condition,
-                             FlagsCondition default_flags, OpIndex ccmp_lhs,
-                             OpIndex ccmp_rhs) {
-    InstructionCode code = GetOpcode(rep);
-    ccmps_.at(num_ccmps_) = FlagsContinuation::ConditionalCompare{
-        code, ccmp_condition, default_flags, ccmp_lhs, ccmp_rhs};
-    ++num_ccmps_;
-  }
-  bool IsFloatCmp() const {
-    return opcode() == kArm64Float32Cmp || opcode() == kArm64Float64Cmp;
-  }
+using compare_chain::CompareChainNode;
+using compare_chain::CompareSequence;
 
- private:
-  InstructionCode GetOpcode(RegisterRepresentation rep) const {
-    switch (rep.MapTaggedToWord().value()) {
-      case RegisterRepresentation::Word32():
-        return kArm64Cmp32;
-      case RegisterRepresentation::Word64():
-        return kArm64Cmp;
-      case RegisterRepresentation::Float32():
-        return kArm64Float32Cmp;
-      case RegisterRepresentation::Float64():
-        return kArm64Float64Cmp;
-      default:
-        UNREACHABLE();
-    }
+static InstructionCode Arm64GetCmpOpcode(RegisterRepresentation rep,
+                                         bool is_test) {
+  DCHECK(!is_test);  // ARM64 doesn't use TEST pattern in compare chains.
+  switch (rep.MapTaggedToWord().value()) {
+    case RegisterRepresentation::Word32():
+      return kArm64Cmp32;
+    case RegisterRepresentation::Word64():
+      return kArm64Cmp;
+    case RegisterRepresentation::Float32():
+      return kArm64Float32Cmp;
+    case RegisterRepresentation::Float64():
+      return kArm64Float64Cmp;
+    default:
+      UNREACHABLE();
   }
-
-  OpIndex cmp_;
-  OpIndex left_;
-  OpIndex right_;
-  InstructionCode opcode_;
-  FlagsContinuation::compare_chain_t ccmps_;
-  uint32_t num_ccmps_ = 0;
-};
-
-class CompareChainNode final : public ZoneObject {
- public:
-  enum class NodeKind : uint8_t { kFlagSetting, kLogicalCombine };
-
-  explicit CompareChainNode(OpIndex n, FlagsCondition condition)
-      : node_kind_(NodeKind::kFlagSetting),
-        user_condition_(condition),
-        node_(n) {}
-
-  explicit CompareChainNode(OpIndex n, CompareChainNode* l, CompareChainNode* r)
-      : node_kind_(NodeKind::kLogicalCombine), node_(n), lhs_(l), rhs_(r) {
-    // Canonicalise the chain with cmps on the right.
-    if (lhs_->IsFlagSetting() && !rhs_->IsFlagSetting()) {
-      std::swap(lhs_, rhs_);
-    }
-  }
-  void SetCondition(FlagsCondition condition) {
-    DCHECK(IsLogicalCombine());
-    user_condition_ = condition;
-    if (requires_negation_) {
-      NegateFlags();
-    }
-  }
-  void MarkRequiresNegation() {
-    if (IsFlagSetting()) {
-      NegateFlags();
-    } else {
-      requires_negation_ = !requires_negation_;
-    }
-  }
-  void NegateFlags() {
-    user_condition_ = NegateFlagsCondition(user_condition_);
-    requires_negation_ = false;
-  }
-  bool IsLegalFirstCombine() const {
-    DCHECK(IsLogicalCombine());
-    // We need two cmps feeding the first logic op.
-    return lhs_->IsFlagSetting() && rhs_->IsFlagSetting();
-  }
-  bool IsFlagSetting() const { return node_kind_ == NodeKind::kFlagSetting; }
-  bool IsLogicalCombine() const {
-    return node_kind_ == NodeKind::kLogicalCombine;
-  }
-  OpIndex node() const { return node_; }
-  FlagsCondition user_condition() const { return user_condition_; }
-  CompareChainNode* lhs() const {
-    DCHECK(IsLogicalCombine());
-    return lhs_;
-  }
-  CompareChainNode* rhs() const {
-    DCHECK(IsLogicalCombine());
-    return rhs_;
-  }
-
- private:
-  NodeKind node_kind_;
-  FlagsCondition user_condition_;
-  bool requires_negation_ = false;
-  OpIndex node_;
-  CompareChainNode* lhs_ = nullptr;
-  CompareChainNode* rhs_ = nullptr;
-};
-
-static std::optional<FlagsCondition> GetFlagsCondition(
-    OpIndex node, InstructionSelector* selector) {
-  if (const ComparisonOp* comparison =
-          selector->Get(node).TryCast<ComparisonOp>()) {
-    if (comparison->rep == RegisterRepresentation::Word32() ||
-        comparison->rep == RegisterRepresentation::Word64() ||
-        comparison->rep == RegisterRepresentation::Tagged()) {
-      switch (comparison->kind) {
-        case ComparisonOp::Kind::kEqual:
-          return FlagsCondition::kEqual;
-        case ComparisonOp::Kind::kSignedLessThan:
-          return FlagsCondition::kSignedLessThan;
-        case ComparisonOp::Kind::kSignedLessThanOrEqual:
-          return FlagsCondition::kSignedLessThanOrEqual;
-        case ComparisonOp::Kind::kUnsignedLessThan:
-          return FlagsCondition::kUnsignedLessThan;
-        case ComparisonOp::Kind::kUnsignedLessThanOrEqual:
-          return FlagsCondition::kUnsignedLessThanOrEqual;
-        default:
-          UNREACHABLE();
-      }
-    } else if (comparison->rep == RegisterRepresentation::Float32() ||
-               comparison->rep == RegisterRepresentation::Float64()) {
-      switch (comparison->kind) {
-        case ComparisonOp::Kind::kEqual:
-          return FlagsCondition::kEqual;
-        case ComparisonOp::Kind::kSignedLessThan:
-          return FlagsCondition::kFloatLessThan;
-        case ComparisonOp::Kind::kSignedLessThanOrEqual:
-          return FlagsCondition::kFloatLessThanOrEqual;
-        default:
-          UNREACHABLE();
-      }
-    }
-  }
-  return std::nullopt;
 }
 
-// Search through AND, OR and comparisons.
-// To make life a little easier, we currently don't handle combining two logic
-// operations. There are restrictions on what logical combinations can be
-// performed with ccmp, so this implementation builds a ccmp chain from the LHS
-// of the tree while combining one more compare from the RHS at each step. So,
-// currently, if we discover a pattern like this:
-//   logic(logic(cmp, cmp), logic(cmp, cmp))
-// The search will fail from the outermost logic operation, but it will succeed
-// for the two inner operations. This will result in, suboptimal, codegen:
-//   cmp
-//   ccmp
-//   cset x
-//   cmp
-//   ccmp
-//   cset y
-//   logic x, y
-static std::optional<CompareChainNode*> FindCompareChain(
-    OpIndex user, OpIndex node, InstructionSelector* selector, Zone* zone,
-    ZoneVector<CompareChainNode*>& nodes) {
-  const Operation& op = selector->Get(node);
-  if (op.Is<Opmask::kWord32BitwiseAnd>() || op.Is<Opmask::kWord32BitwiseOr>()) {
-    const WordBinopOp& binop = op.Cast<WordBinopOp>();
-    auto maybe_lhs =
-        FindCompareChain(node, binop.left(), selector, zone, nodes);
-    auto maybe_rhs =
-        FindCompareChain(node, binop.right(), selector, zone, nodes);
-    if (maybe_lhs.has_value() && maybe_rhs.has_value()) {
-      CompareChainNode* lhs = maybe_lhs.value();
-      CompareChainNode* rhs = maybe_rhs.value();
-      // Ensure we don't try to combine a logic operation with two logic inputs.
-      if (lhs->IsFlagSetting() || rhs->IsFlagSetting()) {
-        nodes.push_back(std::move(zone->New<CompareChainNode>(node, lhs, rhs)));
-        return nodes.back();
-      }
-    }
-    // Ensure we remove any valid sub-trees that now cannot be used.
-    nodes.clear();
-    return std::nullopt;
-  } else if (user.valid() && selector->CanCover(user, node)) {
-    std::optional<FlagsCondition> user_condition =
-        GetFlagsCondition(node, selector);
-    if (!user_condition.has_value()) {
-      return std::nullopt;
-    }
-    const ComparisonOp& comparison = selector->Cast<ComparisonOp>(node);
-    if (comparison.kind == ComparisonOp::Kind::kEqual &&
-        selector->MatchIntegralZero(comparison.right())) {
-      auto maybe_negated =
-          FindCompareChain(node, comparison.left(), selector, zone, nodes);
-      if (maybe_negated.has_value()) {
-        CompareChainNode* negated = maybe_negated.value();
-        negated->MarkRequiresNegation();
-        return negated;
-      }
-    }
-    return zone->New<CompareChainNode>(node, user_condition.value());
-  }
-  return std::nullopt;
+static bool IsFloatCmp(InstructionCode opcode) {
+  return opcode == kArm64Float32Cmp || opcode == kArm64Float64Cmp;
 }
 
-// Overview -------------------------------------------------------------------
-//
-// A compare operation will generate a 'user condition', which is the
-// FlagCondition of the opcode. For this algorithm, we generate the default
-// flags from the LHS of the logic op, while the RHS is used to predicate the
-// new ccmp. Depending on the logical user, those conditions are either used
-// as-is or negated:
-// > For OR, the generated ccmp will negate the LHS condition for its predicate
-//   while the default flags are taken from the RHS.
-// > For AND, the generated ccmp will take the LHS condition for its predicate
-//   while the default flags are a negation of the RHS.
-//
-// The new ccmp will now generate a user condition of its own, and this is
-// always forwarded from the RHS.
-//
-// Chaining compares, including with OR, needs to be equivalent to combining
-// all the results with AND, and NOT.
-//
-// AND Example ----------------------------------------------------------------
-//
-//  cmpA      cmpB
-//   |         |
-// condA     condB
-//   |         |
-//   --- AND ---
-//
-// As the AND becomes the ccmp, it is predicated on condA and the cset is
-// predicated on condB. The user of the ccmp is always predicated on the
-// condition from the RHS of the logic operation. The default flags are
-// not(condB) so cset only produces one when both condA and condB are true:
-//   cmpA
-//   ccmpB not(condB), condA
-//   cset condB
-//
-// OR Example -----------------------------------------------------------------
-//
-//  cmpA      cmpB
-//   |         |
-// condA     condB
-//   |         |
-//   --- OR  ---
-//
-//                    cmpA          cmpB
-//   equivalent ->     |             |
-//                    not(condA)  not(condB)
-//                     |             |
-//                     ----- AND -----
-//                            |
-//                           NOT
-//
-// In this case, the input conditions to the AND (the ccmp) have been negated
-// so the user condition and default flags have been negated compared to the
-// previous example. The cset still uses condB because it is negated twice:
-//   cmpA
-//   ccmpB condB, not(condA)
-//   cset condB
-//
-// Combining AND and OR -------------------------------------------------------
-//
-//  cmpA      cmpB    cmpC
-//   |         |       |
-// condA     condB    condC
-//   |         |       |
-//   --- AND ---       |
-//        |            |
-//       OR -----------
-//
-//  equivalent -> cmpA      cmpB      cmpC
-//                 |         |         |
-//               condA     condB  not(condC)
-//                 |         |         |
-//                 --- AND ---         |
-//                      |              |
-//                     NOT             |
-//                      |              |
-//                     AND -------------
-//                      |
-//                     NOT
-//
-// For this example the 'user condition', coming out, of the first ccmp is
-// condB but it is negated as the input predicate for the next ccmp as that
-// one is performing an OR:
-//   cmpA
-//   ccmpB not(condB), condA
-//   ccmpC condC, not(condB)
-//   cset condC
-//
-void CombineFlagSettingOps(CompareChainNode* logic_node,
-                           InstructionSelector* selector,
-                           CompareSequence* sequence) {
-  const CompareChainNode* lhs = logic_node->lhs();
-  const CompareChainNode* rhs = logic_node->rhs();
-
+// ARM64-specific: ccmp has a much smaller immediate range (5-bit) than cmp
+// (12-bit), so swap the initial cmp/ccmp pair if the ccmp operand's immediate
+// could be used by cmp but not by ccmp.
+static void Arm64AdjustInitialOrder(const CompareChainNode*& lhs,
+                                    const CompareChainNode*& rhs,
+                                    InstructionSelector* selector) {
   Arm64OperandGenerator g(selector);
-  if (!sequence->HasCompare()) {
-    // This is the beginning of the conditional compare chain.
-    DCHECK(lhs->IsFlagSetting());
-    DCHECK(rhs->IsFlagSetting());
-
-    {
-      // ccmp has a much smaller immediate range than cmp, so swap the
-      // operations if possible.
-      OpIndex cmp = lhs->node();
-      OpIndex ccmp = rhs->node();
-      const Operation& cmp_op = selector->Get(cmp);
-      const Operation& ccmp_op = selector->Get(ccmp);
-      OpIndex cmp_right = cmp_op.input(1);
-      OpIndex ccmp_right = ccmp_op.input(1);
-      if (g.CanBeImmediate(cmp_right, kConditionalCompareImm) &&
-          !g.CanBeImmediate(ccmp_right, kConditionalCompareImm)) {
-        // If the ccmp could use the cmp immediate, swap them.
-        std::swap(lhs, rhs);
-      } else if (g.CanBeImmediate(ccmp_right, kArithmeticImm) &&
-                 !g.CanBeImmediate(ccmp_right, kConditionalCompareImm)) {
-        // If the ccmp can't use its immediate, but a cmp could, swap them.
-        std::swap(lhs, rhs);
-      }
-    }
-    OpIndex cmp = lhs->node();
-    const ComparisonOp& cmp_op = selector->Cast<ComparisonOp>(cmp);
-
-    // Initialize chain with the compare which will hold the continuation.
-    sequence->InitialCompare(cmp, cmp_op.left(), cmp_op.right(), cmp_op.rep);
+  OpIndex cmp_right = selector->Get(lhs->node()).input(1);
+  OpIndex ccmp_right = selector->Get(rhs->node()).input(1);
+  if (g.CanBeImmediate(cmp_right, kConditionalCompareImm) &&
+      !g.CanBeImmediate(ccmp_right, kConditionalCompareImm)) {
+    // If the ccmp could use the cmp immediate, swap them.
+    std::swap(lhs, rhs);
+  } else if (g.CanBeImmediate(ccmp_right, kArithmeticImm) &&
+             !g.CanBeImmediate(ccmp_right, kConditionalCompareImm)) {
+    // If the ccmp can't use its immediate, but a cmp could, swap them.
+    std::swap(lhs, rhs);
   }
+}
 
-  bool is_logical_or =
-      selector->Get(logic_node->node()).Is<Opmask::kWord32BitwiseOr>();
-  FlagsCondition ccmp_condition =
-      is_logical_or ? NegateFlagsCondition(lhs->user_condition())
-                    : lhs->user_condition();
-  FlagsCondition default_flags =
-      is_logical_or ? rhs->user_condition()
-                    : NegateFlagsCondition(rhs->user_condition());
-
-  // We canonicalise the chain so that the rhs is always a cmp, whereas lhs
-  // will either be the initial cmp or the previous logic, now ccmp, op and
-  // only provides ccmp_condition.
-  FlagsCondition user_condition = rhs->user_condition();
-  OpIndex ccmp = rhs->node();
-  const ComparisonOp& ccmp_op = selector->Cast<ComparisonOp>(ccmp);
-  OpIndex ccmp_lhs = ccmp_op.left();
-  OpIndex ccmp_rhs = ccmp_op.right();
-
-  // Switch ccmp lhs/rhs if lhs is a small immediate.
+// ARM64-specific: swap ccmp lhs/rhs if lhs is a small immediate so it can
+// be encoded as an immediate operand.
+static void Arm64AdjustCcmpOperands(OpIndex& ccmp_lhs, OpIndex& ccmp_rhs,
+                                    FlagsCondition& user_condition,
+                                    FlagsCondition& default_flags,
+                                    InstructionSelector* selector) {
+  Arm64OperandGenerator g(selector);
   if (g.CanBeImmediate(ccmp_lhs, kConditionalCompareImm)) {
     user_condition = CommuteFlagsCondition(user_condition);
     default_flags = CommuteFlagsCondition(default_flags);
     std::swap(ccmp_lhs, ccmp_rhs);
   }
-
-  sequence->AddConditionalCompare(ccmp_op.rep, ccmp_condition, default_flags,
-                                  ccmp_lhs, ccmp_rhs);
-  // Ensure the user_condition is kept up-to-date for the next ccmp/cset.
-  logic_node->SetCondition(user_condition);
 }
 
 static void VisitCompareChain(InstructionSelector* selector, OpIndex left_node,
@@ -1972,44 +1795,15 @@ static bool TryMatchConditionalCompareChain(InstructionSelector* selector,
   if (!cont->IsBranch() && !cont->IsTrap()) return false;
   DCHECK(cont->condition() == kNotEqual || cont->condition() == kEqual);
 
-  // Instead of:
-  //  cmp x0, y0
-  //  cset cc0
-  //  cmp x1, y1
-  //  cset cc1
-  //  and/orr
-  // Try to merge logical combinations of flags into:
-  //  cmp x0, y0
-  //  ccmp x1, y1 ..
-  //  cset ..
-  // So, for AND:
-  //  (cset cc1 (ccmp x1 y1 !cc1 cc0 (cmp x0, y0)))
-  // and for ORR:
-  //  (cset cc1 (ccmp x1 y1 cc1 !cc0 (cmp x0, y0))
-
-  // Look for a potential chain.
-  ZoneVector<CompareChainNode*> logic_nodes(zone);
-  auto root =
-      FindCompareChain(OpIndex::Invalid(), node, selector, zone, logic_nodes);
-  if (!root.has_value()) return false;
-
-  if (logic_nodes.size() > FlagsContinuation::kMaxCompareChainSize) {
-    return false;
-  }
-  if (!logic_nodes.front()->IsLegalFirstCombine()) {
-    return false;
-  }
-
   CompareSequence sequence;
-  for (CompareChainNode* logic_node : logic_nodes) {
-    CombineFlagSettingOps(logic_node, selector, &sequence);
+  FlagsCondition condition;
+  if (!compare_chain::TryBuildConditionalCompareChain(
+          selector, zone, node, cont, &sequence, &condition, Arm64GetCmpOpcode,
+          /*supports_float_cmp=*/true, /*supports_test_pattern=*/false,
+          Arm64AdjustInitialOrder, Arm64AdjustCcmpOperands)) {
+    return false;
   }
-  DCHECK_LE(sequence.num_ccmps(), FlagsContinuation::kMaxCompareChainSize);
 
-  FlagsCondition final_cond = logic_nodes.back()->user_condition();
-  FlagsCondition condition = cont->condition() == kNotEqual
-                                 ? final_cond
-                                 : NegateFlagsCondition(final_cond);
   FlagsContinuation new_cont =
       cont->IsBranch() ? FlagsContinuation::ForConditionalBranch(
                              sequence.ccmps(), sequence.num_ccmps(), condition,
@@ -2019,7 +1813,7 @@ static bool TryMatchConditionalCompareChain(InstructionSelector* selector,
                              cont->trap_id());
 
   ImmediateMode imm_mode =
-      sequence.IsFloatCmp() ? kNoImmediate : kArithmeticImm;
+      IsFloatCmp(sequence.opcode()) ? kNoImmediate : kArithmeticImm;
   VisitCompareChain(selector, sequence.left(), sequence.right(),
                     selector->Get(sequence.cmp()).Cast<ComparisonOp>().rep,
                     sequence.opcode(), imm_mode, &new_cont);
@@ -2028,6 +1822,33 @@ static bool TryMatchConditionalCompareChain(InstructionSelector* selector,
 }
 
 }  // end namespace turboshaft
+
+// Per-arch ccmp cascade hooks (driven by TryCascadeCcmpFuseOrEmit in
+// instruction-selector.cc). ccmp is native on ARM64, so always available.
+bool InstructionSelector::SupportsCcmpBranchCascade() const { return true; }
+
+bool InstructionSelector::CcmpCascadeConstantOk(OpIndex node,
+                                                bool is_ccmp_operand) {
+  // Gate on the range each operand is actually emitted with: ccmp's immediate
+  // range is much narrower than cmp's. A constant in between would be emitted
+  // as a register by VisitCompareChain, but the now-dead fused block never
+  // materializes it (use without a definition).
+  Arm64OperandGenerator g(this);
+  return g.CanBeImmediate(
+      node, is_ccmp_operand ? kConditionalCompareImm : kArithmeticImm);
+}
+
+InstructionCode InstructionSelector::CcmpCmpOpcode(
+    RegisterRepresentation rep) const {
+  return Arm64GetCmpOpcode(rep, /*is_test=*/false);
+}
+
+void InstructionSelector::EmitCcmpCompareChain(
+    compare_chain::CompareSequence& sequence, RegisterRepresentation rep,
+    FlagsContinuation* cont) {
+  VisitCompareChain(this, sequence.left(), sequence.right(), rep,
+                    sequence.opcode(), kArithmeticImm, cont);
+}
 
 static void VisitLogical(InstructionSelector* selector, Zone* zone,
                          OpIndex node, WordRepresentation rep,
@@ -2380,6 +2201,15 @@ void InstructionSelector::VisitWord64Shl(OpIndex node) {
            g.UseImmediate64(shift_by));
       return;
     }
+    if (base::IsInRange(shift_by, 1, 31) && CanCover(node, shift_op.left())) {
+      // A bitfield insert (sbfiz/ubfiz) sign/zero-extends the low 32 bits of
+      // the input and shifts them into place in a single instruction.
+      Emit(lhs.Is<Opmask::kChangeInt32ToInt64>() ? kArm64Sbfiz : kArm64Ubfiz,
+           g.DefineAsRegister(node),
+           g.UseRegister(lhs.Cast<ChangeOp>().input()),
+           g.UseImmediate(static_cast<int32_t>(shift_by)), g.UseImmediate(32));
+      return;
+    }
   }
   VisitRRO(this, kArm64Lsl, node, kShift64Imm);
 }
@@ -2708,7 +2538,7 @@ void InstructionSelector::VisitWord64Ror(OpIndex node) {
   V(Float64Max, kArm64Float64Max) \
   V(Float32Min, kArm64Float32Min) \
   V(Float64Min, kArm64Float64Min) \
-  IF_SIMD128(V, I8x16Swizzle, kArm64I8x16Swizzle)
+  IF_SIMD128(V, I8x16Swizzle, kArm64S128Tbl1)
 
 #define RR_VISITOR(Name, opcode)                        \
   void InstructionSelector::Visit##Name(OpIndex node) { \
@@ -2953,6 +2783,30 @@ void InstructionSelector::VisitUint64Add128(OpIndex node) {
 
 void InstructionSelector::VisitUint64Sub128(OpIndex node) {
   VisitWideAddSub(this, node, false);
+}
+
+void InstructionSelector::VisitUint64Add3WithCarry(OpIndex node) {
+  Arm64OperandGenerator g(this);
+  InstructionOperand inputs[3];
+  size_t input_count = 0;
+  InstructionOperand outputs[2];
+  size_t output_count = 0;
+  const auto& op = this->Get(node).Cast<Word64Add3Op>();
+
+  inputs[input_count++] = g.UseRegister(op.first());
+  inputs[input_count++] = g.UseOperand(op.second(), kArithmeticImm);
+  inputs[input_count++] = g.UseUniqueOperand(op.third(), kArithmeticImm);
+
+  OptionalOpIndex out_low = FindProjection(node, 0);
+  outputs[output_count++] =
+      g.DefineAsRegister(out_low.valid() ? out_low.value() : node);
+
+  OptionalOpIndex out_high = FindProjection(node, 1);
+  if (out_high.valid() && IsUsed(out_high.value())) {
+    outputs[output_count++] = g.DefineAsRegister(out_high.value());
+  }
+
+  Emit(kArm64Add64_3, output_count, outputs, input_count, inputs);
 }
 
 #if V8_ENABLE_SIMD128
@@ -3376,6 +3230,17 @@ void InstructionSelector::VisitFloat64Ieee754Unop(OpIndex node,
 
 void InstructionSelector::EmitMoveParamToFPR(OpIndex node, int index) {}
 
+void InstructionSelector::EmitDecompressTaggedParam(
+    OpIndex node, InstructionOperand temp_op) {
+  Arm64OperandGenerator g(this);
+  InstructionOperand result_op = g.DefineAsRegister(node);
+  InstructionCode opcode =
+      Cast<ParameterOp>(node).rep == RegisterRepresentation::Compressed()
+          ? kArm64Mov32
+          : kArm64LdrDecompressTagged;
+  Emit(opcode, 1, &result_op, 1, &temp_op);
+}
+
 void InstructionSelector::EmitMoveFPRToParam(InstructionOperand* op,
                                              LinkageLocation location) {}
 
@@ -3403,6 +3268,16 @@ void InstructionSelector::EmitPrepareArguments(
     }
   }
 
+  // Zero-valued constants (e.g. Smi zero) can be stored through the zero
+  // register, but only for non-FP parameters: the code generator dispatches
+  // FP pokes on the operand being an FP register.
+  auto poke_value = [&](const PushParameter& input) {
+    if (IsFloatingPoint(input.location.GetType().representation())) {
+      return g.UseRegister(input.node);
+    }
+    return g.UseRegisterOrImmediateZero(input.node);
+  };
+
   // Poke the arguments into the stack.
   while (slot >= 0) {
     PushParameter input0 = (*arguments)[slot];
@@ -3417,12 +3292,11 @@ void InstructionSelector::EmitPrepareArguments(
     // TODO(arm): Support consecutive Simd128 parameters.
     if (input1.node.valid() &&
         input0.location.GetType() == input1.location.GetType()) {
-      Emit(kArm64PokePair, g.NoOutput(), g.UseRegister(input0.node),
-           g.UseRegister(input1.node), g.TempImmediate(slot));
+      Emit(kArm64PokePair, g.NoOutput(), poke_value(input0), poke_value(input1),
+           g.TempImmediate(slot));
       slot -= 2;
     } else {
-      Emit(kArm64Poke, g.NoOutput(), g.UseRegister(input0.node),
-           g.TempImmediate(slot));
+      Emit(kArm64Poke, g.NoOutput(), poke_value(input0), g.TempImmediate(slot));
       slot--;
     }
   }
@@ -3434,7 +3308,21 @@ void InstructionSelector::EmitPrepareResults(
   Arm64OperandGenerator g(this);
 
   for (PushParameter output : *results) {
+#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+    if (!output.location.IsCallerFrameSlot()) {
+      if (!output.op.IsInvalid()) {
+        DCHECK(output.node.valid());
+        InstructionOperand result_op = g.DefineAsRegister(output.node);
+        InstructionCode opcode = output.needs_decompression
+                                     ? kArm64LdrDecompressTagged
+                                     : kArm64Mov32;
+        Emit(opcode, 1, &result_op, 1, &output.op);
+      }
+      continue;
+    }
+#else
     if (!output.location.IsCallerFrameSlot()) continue;
+#endif  // V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
     // Skip any alignment holes in nodes.
     if (output.node.valid()) {
       DCHECK(!call_descriptor->IsCFunctionCall());
@@ -3449,6 +3337,21 @@ void InstructionSelector::EmitPrepareResults(
 
       int offset = call_descriptor->GetOffsetToReturns();
       int reverse_slot = -output.location.GetLocation() - offset;
+#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+      if (call_descriptor->IsAnyWasmFunctionCall() &&
+          output.location.GetType() == MachineType::AnyTagged() &&
+          IsReallyUsed(output.node)) {
+        InstructionOperand temp = g.TempRegister();
+        MarkAsRepresentation(MachineRepresentation::kTagged, temp);
+        Emit(kArm64Peek, temp, g.UseImmediate(reverse_slot));
+        InstructionOperand result_op = g.DefineAsRegister(output.node);
+        InstructionCode opcode = output.needs_decompression
+                                     ? kArm64LdrDecompressTagged
+                                     : kArm64Mov32;
+        Emit(opcode, 1, &result_op, 1, &temp);
+        continue;
+      }
+#endif  // V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
       Emit(kArm64Peek, g.DefineAsRegister(output.node),
            g.UseImmediate(reverse_slot));
     }
@@ -3647,10 +3550,9 @@ bool TryEmitCbzOrTbz(InstructionSelector* selector, OpIndex node,
     case kSignedGreaterThanOrEqual: {
       // Here we handle sign tests, aka. comparisons with zero.
       if (value != 0) return false;
-      // We don't generate TBZ/TBNZ for deoptimisations, as they have a
-      // shorter range than conditional branches and generating them for
-      // deoptimisations results in more veneers.
-      if (cont->IsDeoptimize()) return false;
+      // Deoptimisations are handled like branches: TBZ/TBNZ have a shorter
+      // range than conditional branches, but deopt exits normally land
+      // within it, and the assembler veneers the rare out-of-range case.
       Arm64OperandGenerator g(selector);
       cont->Overwrite(MapForTbz(cond));
 
@@ -3682,7 +3584,8 @@ bool TryEmitCbzOrTbz(InstructionSelector* selector, OpIndex node,
         // Emit a tbz/tbnz if we are comparing with a single-bit mask:
         //   Branch(WordEqual(WordAnd(x, 1 << N), 1 << N), true, false)
         uint64_t actual_value;
-        if (cont->IsBranch() && base::bits::IsPowerOfTwo(value) &&
+        if ((cont->IsBranch() || cont->IsDeoptimize()) &&
+            base::bits::IsPowerOfTwo(value) &&
             selector->MatchUnsignedIntegralConstant(bitwise_and->right(),
                                                     &actual_value) &&
             actual_value == value && selector->CanCover(user, node)) {
@@ -4107,7 +4010,7 @@ void VisitAtomicExchange(InstructionSelector* selector, OpIndex node,
   InstructionCode code = opcode | AddressingModeField::encode(kMode_MRR) |
                          AtomicWidthField::encode(width);
   if (access_kind == MemoryAccessKind::kTrapping) {
-    code |= AccessModeField::encode(kMemoryAccessTrappingMemOutOfBounds);
+    code |= AccessModeField::encode(kMemoryAccessTrapping);
   }
   if (CpuFeatures::IsSupported(LSE)) {
     InstructionOperand temps[] = {g.TempRegister()};
@@ -4142,7 +4045,7 @@ void VisitAtomicCompareExchange(InstructionSelector* selector, OpIndex node,
   InstructionCode code = opcode | AddressingModeField::encode(kMode_MRR) |
                          AtomicWidthField::encode(width);
   if (access_kind == MemoryAccessKind::kTrapping) {
-    code |= AccessModeField::encode(kMemoryAccessTrappingMemOutOfBounds);
+    code |= AccessModeField::encode(kMemoryAccessTrapping);
   }
   if (CpuFeatures::IsSupported(LSE)) {
     InstructionOperand temps[] = {g.TempRegister()};
@@ -4216,11 +4119,8 @@ void VisitAtomicLoad(InstructionSelector* selector, OpIndex node,
       UNREACHABLE();
   }
 
-  bool traps_on_null;
-  if (load.is_trapping(&traps_on_null)) {
-    code |= AccessModeField::encode(traps_on_null
-                                        ? kMemoryAccessTrappingNullDereference
-                                        : kMemoryAccessTrappingMemOutOfBounds);
+  if (load.is_trapping()) {
+    code |= AccessModeField::encode(kMemoryAccessTrapping);
   }
 
   code |=
@@ -4274,7 +4174,6 @@ void VisitAtomicStore(InstructionSelector* selector, OpIndex node,
 
     if (write_barrier_kind == kSkippedWriteBarrier) {
       code = kArchAtomicStoreSkippedWriteBarrier;
-      code |= RecordWriteModeField::encode(RecordWriteMode::kValueIsAny);
       temps[temp_count++] = g.TempRegister();
     } else {
       RecordWriteMode record_write_mode =
@@ -4315,10 +4214,8 @@ void VisitAtomicStore(InstructionSelector* selector, OpIndex node,
     code |= AtomicWidthField::encode(width);
   }
 
-  if (store.is_store_trap_on_null()) {
-    code |= AccessModeField::encode(kMemoryAccessTrappingNullDereference);
-  } else if (store_params.kind() == MemoryAccessKind::kTrapping) {
-    code |= AccessModeField::encode(kMemoryAccessTrappingMemOutOfBounds);
+  if (store_params.kind() == MemoryAccessKind::kTrapping) {
+    code |= AccessModeField::encode(kMemoryAccessTrapping);
   }
 
   code |= AddressingModeField::encode(kMode_MRR);
@@ -4342,7 +4239,7 @@ void VisitAtomicBinop(InstructionSelector* selector, OpIndex node,
   InstructionCode code = opcode | AddressingModeField::encode(addressing_mode) |
                          AtomicWidthField::encode(width);
   if (access_kind == MemoryAccessKind::kTrapping) {
-    code |= AccessModeField::encode(kMemoryAccessTrappingMemOutOfBounds);
+    code |= AccessModeField::encode(kMemoryAccessTrapping);
   }
 
   if (CpuFeatures::IsSupported(LSE)) {
@@ -4366,10 +4263,12 @@ void InstructionSelector::VisitWordCompareZero(OpIndex user, OpIndex value,
   ConsumeEqualZero(&user, &value, cont);
 
   // Remove Word64->Word32 truncation.
+  bool needs_truncation = false;
   if (V<Word64> value64;
       MatchTruncateWord64ToWord32(value, &value64) && CanCover(user, value)) {
     user = value;
     value = value64;
+    needs_truncation = true;
   }
 
   // Try to match bit checks to create TBZ/TBNZ instructions.
@@ -4377,9 +4276,12 @@ void InstructionSelector::VisitWordCompareZero(OpIndex user, OpIndex value,
   // If there are several uses of the given operation, we will generate a TBZ
   // instruction for each. This is useful even if there are other uses of the
   // arithmetic result, because it moves dependencies further back.
+  // Deoptimizations take this path too: their exits are laid out at the end
+  // of the code and are normally within TBZ/TBNZ range; when a function
+  // outgrows it, the assembler routes the branch through a veneer.
   const Operation& value_op = Get(value);
 
-  if (cont->IsBranch()) {
+  if (cont->IsBranch() || cont->IsDeoptimize()) {
     if (value_op.Is<Opmask::kWord64Equal>()) {
       const ComparisonOp& equal = value_op.Cast<ComparisonOp>();
       if (MatchIntegralZero(equal.right())) {
@@ -4404,12 +4306,13 @@ void InstructionSelector::VisitWordCompareZero(OpIndex user, OpIndex value,
 
     if (const WordBinopOp* value_binop = value_op.TryCast<WordBinopOp>()) {
       TestAndBranchMatcherTurboshaft matcher(this, *value_binop);
-      if (matcher.Matches()) {
+      if (matcher.Matches() && (!needs_truncation || matcher.bit() < 32)) {
         // If the mask has only one bit set, we can use tbz/tbnz.
         DCHECK((cont->condition() == kEqual) ||
                (cont->condition() == kNotEqual));
         InstructionCode opcode = value_binop->rep.MapTaggedToWord() ==
-                                         RegisterRepresentation::Word32()
+                                             RegisterRepresentation::Word32() ||
+                                         needs_truncation
                                      ? kArm64TestAndBranch32
                                      : kArm64TestAndBranch;
         Arm64OperandGenerator gen(this);
@@ -4537,7 +4440,10 @@ void InstructionSelector::VisitWordCompareZero(OpIndex user, OpIndex value,
       }
       return VisitWordCompare(this, value, kArm64Tst32, cont, kLogical32Imm);
     } else if (value_op.Is<Opmask::kWord64BitwiseAnd>()) {
-      return VisitWordCompare(this, value, kArm64Tst, cont, kLogical64Imm);
+      InstructionCode opcode = needs_truncation ? kArm64Tst32 : kArm64Tst;
+      ImmediateMode immediate_mode =
+          needs_truncation ? kLogical32Imm : kLogical64Imm;
+      return VisitWordCompare(this, value, opcode, cont, immediate_mode);
     } else if (value_op.Is<Opmask::kWord32BitwiseOr>()) {
       if (TryMatchConditionalCompareChain(this, zone(), value, cont)) {
         return;
@@ -4554,6 +4460,12 @@ void InstructionSelector::VisitWordCompareZero(OpIndex user, OpIndex value,
     Emit(cont->Encode(kArm64CompareAndBranch32), g.NoOutput(),
          g.UseRegister(value), g.Label(cont->true_block()),
          g.Label(cont->false_block()));
+  } else if (cont->IsDeoptimize()) {
+    // Deoptimization checks compare-and-branch too, saving the tst:
+    // their exits are laid out at the end of the code, within cbz/cbnz
+    // range, and AssembleArchDeoptBranch assembles this pseudo
+    // instruction exactly as AssembleArchBranch does.
+    EmitWithContinuation(kArm64CompareAndBranch32, g.UseRegister(value), cont);
   } else {
     VisitCompare(this, cont->Encode(kArm64Tst32), g.UseRegister(value),
                  g.UseRegister(value), cont);
@@ -4637,12 +4549,12 @@ void InstructionSelector::VisitWord32Equal(OpIndex node) {
     Arm64OperandGenerator g(this);
     const RootsTable& roots_table = isolate()->roots_table();
     RootIndex root_index;
-    Handle<HeapObject> right;
+    Handle<HeapObject> heap_object;
     // HeapConstants and CompressedHeapConstants can be treated the same when
     // using them as an input to a 32-bit comparison. Check whether either is
     // present.
-    if (MatchHeapConstant(node, &right) && !right.is_null() &&
-        roots_table.IsRootHandle(right, &root_index)) {
+    if (MatchHeapConstant(right, &heap_object) && !heap_object.is_null() &&
+        roots_table.IsRootHandle(heap_object, &root_index)) {
       if (RootsTable::IsReadOnly(root_index)) {
         Tagged_t ptr =
             MacroAssemblerBase::ReadOnlyRootPtr(root_index, isolate());
@@ -5187,29 +5099,29 @@ void InstructionSelector::VisitInt64AbsWithOverflow(OpIndex node) {
   V(I8x16Abs, kArm64IAbs, LaneSize::kL8)      \
   V(I8x16Neg, kArm64INeg, LaneSize::kL8)
 
-#define SIMD_SHIFT_OP_LIST(V)         \
-  V(I64x2Shl, IShl, LaneSize::kL64)   \
-  V(I32x4Shl, IShl, LaneSize::kL32)   \
-  V(I16x8Shl, IShl, LaneSize::kL16)   \
-  V(I8x16Shl, IShl, LaneSize::kL8)    \
-  V(I64x2ShrS, IShrS, LaneSize::kL64) \
-  V(I32x4ShrS, IShrS, LaneSize::kL32) \
-  V(I16x8ShrS, IShrS, LaneSize::kL16) \
-  V(I8x16ShrS, IShrS, LaneSize::kL8)  \
-  V(I64x2ShrU, IShrU, LaneSize::kL64) \
-  V(I32x4ShrU, IShrU, LaneSize::kL32) \
-  V(I16x8ShrU, IShrU, LaneSize::kL16) \
-  V(I8x16ShrU, IShrU, LaneSize::kL8)
+#define SIMD_ISHL_OP_LIST(V)  \
+  V(I64x2Shl, LaneSize::kL64) \
+  V(I32x4Shl, LaneSize::kL32) \
+  V(I16x8Shl, LaneSize::kL16) \
+  V(I8x16Shl, LaneSize::kL8)
+
+#define SIMD_ISHRS_OP_LIST(V)  \
+  V(I64x2ShrS, LaneSize::kL64) \
+  V(I32x4ShrS, LaneSize::kL32) \
+  V(I16x8ShrS, LaneSize::kL16) \
+  V(I8x16ShrS, LaneSize::kL8)
+
+#define SIMD_ISHRU_OP_LIST(V)  \
+  V(I64x2ShrU, LaneSize::kL64) \
+  V(I32x4ShrU, LaneSize::kL32) \
+  V(I16x8ShrU, LaneSize::kL16) \
+  V(I8x16ShrU, LaneSize::kL8)
 
 #define SIMD_BINOP_LIST(V)                                        \
   V(I32x4Mul, kArm64IMul | LaneSizeField::encode(LaneSize::kL32)) \
-  V(I16x8SConvertI32x4, kArm64I16x8SConvertI32x4)                 \
   V(I16x8Mul, kArm64IMul | LaneSizeField::encode(LaneSize::kL16)) \
-  V(I16x8UConvertI32x4, kArm64I16x8UConvertI32x4)                 \
   V(I16x8Q15MulRSatS, kArm64I16x8Q15MulRSatS)                     \
-  V(I16x8RelaxedQ15MulRS, kArm64I16x8Q15MulRSatS)                 \
-  V(I8x16SConvertI16x8, kArm64I8x16SConvertI16x8)                 \
-  V(I8x16UConvertI16x8, kArm64I8x16UConvertI16x8)
+  V(I16x8RelaxedQ15MulRS, kArm64I16x8Q15MulRSatS)
 
 #define SIMD_BINOP_LANE_SIZE_LIST(V)                               \
   V(F64x2Min, kArm64FMin, LaneSize::kL64)                          \
@@ -5228,6 +5140,7 @@ void InstructionSelector::VisitInt64AbsWithOverflow(OpIndex node) {
   V(F32x4RelaxedMax, kArm64FMax, LaneSize::kL32)                   \
   V(F16x8Add, kArm64FAdd, LaneSize::kL16)                          \
   V(F16x8Sub, kArm64FSub, LaneSize::kL16)                          \
+  V(F16x8Mul, kArm64FMul, LaneSize::kL16)                          \
   V(F16x8Div, kArm64FDiv, LaneSize::kL16)                          \
   V(F16x8Min, kArm64FMin, LaneSize::kL16)                          \
   V(F16x8Max, kArm64FMax, LaneSize::kL16)                          \
@@ -5279,7 +5192,7 @@ void InstructionSelector::VisitS128Const(OpIndex node) {
   static_assert(sizeof(val) == kSimd128Size);
   const Simd128ConstantOp& constant =
       this->Get(node).template Cast<Simd128ConstantOp>();
-  memcpy(val, constant.value, kSimd128Size);
+  memcpy(val, constant.value.data(), kSimd128Size);
   Emit(kArm64S128Const, g.DefineAsRegister(node), g.UseImmediate(val[0]),
        g.UseImmediate(val[1]), g.UseImmediate(val[2]), g.UseImmediate(val[3]));
 }
@@ -5335,7 +5248,7 @@ std::optional<BicImmParam> BicImmConstHelper(const Operation& op,
   const int kUint32Immediates = 4;
   uint32_t val[kUint32Immediates];
   static_assert(sizeof(val) == kSimd128Size);
-  memcpy(val, op.Cast<Simd128ConstantOp>().value, kSimd128Size);
+  memcpy(val, op.Cast<Simd128ConstantOp>().value.data(), kSimd128Size);
   // If 4 uint32s are not the same, cannot emit Bic
   if (!(val[0] == val[1] && val[1] == val[2] && val[2] == val[3])) {
     return std::nullopt;
@@ -5632,28 +5545,29 @@ SIMD_UNOP_LIST(SIMD_VISIT_UNOP)
 #undef SIMD_VISIT_UNOP
 #undef SIMD_UNOP_LIST
 
-#define SIMD_VISIT_SHIFT_OP(Name, instruction, lane_size)           \
-  void InstructionSelector::Visit##Name(OpIndex node) {             \
-    const Simd128ShiftOp& op = Get(node).Cast<Simd128ShiftOp>();    \
-    if (op.kind == Simd128ShiftOp::Kind::kI64x2Shl ||               \
-        op.kind == Simd128ShiftOp::Kind::kI32x4Shl ||               \
-        op.kind == Simd128ShiftOp::Kind::kI16x8Shl ||               \
-        op.kind == Simd128ShiftOp::Kind::kI8x16Shl) {               \
-      if (auto* constant = TryCast<ConstantOp>(op.shift())) {       \
-        if (constant->word32() == 1) {                              \
-          Arm64OperandGenerator g(this);                            \
-          Emit(kArm64IAdd | LaneSizeField::encode(lane_size),       \
-               g.DefineAsRegister(node), g.UseRegister(op.input()), \
-               g.UseRegister(op.input()));                          \
-          return;                                                   \
-        }                                                           \
-      }                                                             \
-    }                                                               \
-    VisitSimdShiftRRR(this, kArm64##instruction, node, lane_size);  \
+#define SIMD_VISIT_ISHL_OP(Name, LaneSize)              \
+  void InstructionSelector::Visit##Name(OpIndex node) { \
+    VisitSimdShl(this, node, LaneSize);                 \
   }
-SIMD_SHIFT_OP_LIST(SIMD_VISIT_SHIFT_OP)
-#undef SIMD_VISIT_SHIFT_OP
-#undef SIMD_SHIFT_OP_LIST
+SIMD_ISHL_OP_LIST(SIMD_VISIT_ISHL_OP)
+#undef SIMD_VISIT_ISHL_OP
+#undef SIMD_ISHL_OP_LIST
+
+#define SIMD_VISIT_ISHRS_OP(Name, LaneSize)             \
+  void InstructionSelector::Visit##Name(OpIndex node) { \
+    VisitSimdShrS(this, node, LaneSize);                \
+  }
+SIMD_ISHRS_OP_LIST(SIMD_VISIT_ISHRS_OP)
+#undef SIMD_VISIT_ISHRS_OP
+#undef SIMD_ISHRS_OP_LIST
+
+#define SIMD_VISIT_ISHRU_OP(Name, LaneSize)             \
+  void InstructionSelector::Visit##Name(OpIndex node) { \
+    VisitSimdShrU(this, node, LaneSize);                \
+  }
+SIMD_ISHRU_OP_LIST(SIMD_VISIT_ISHRU_OP)
+#undef SIMD_VISIT_ISHRU_OP
+#undef SIMD_ISHRU_OP_LIST
 
 #define SIMD_VISIT_BINOP(Name, instruction)             \
   void InstructionSelector::Visit##Name(OpIndex node) { \
@@ -5662,6 +5576,123 @@ SIMD_SHIFT_OP_LIST(SIMD_VISIT_SHIFT_OP)
 SIMD_BINOP_LIST(SIMD_VISIT_BINOP)
 #undef SIMD_VISIT_BINOP
 #undef SIMD_BINOP_LIST
+
+namespace {
+
+struct AddSubHNMatch {
+  OpIndex left;
+  OpIndex right;
+  LaneSize lane_size;
+  InstructionCode low_opcode;
+  InstructionCode high_opcode;
+};
+
+std::optional<AddSubHNMatch> TryMatchAddSubHN(InstructionSelector* selector,
+                                              const Simd128ShiftOp& shift) {
+  using ShiftKind = Simd128ShiftOp::Kind;
+  using BinopKind = Simd128BinopOp::Kind;
+
+  if (shift.kind == any_of(ShiftKind::kI16x8ShrS, ShiftKind::kI16x8ShrU,
+                           ShiftKind::kI32x4ShrS, ShiftKind::kI32x4ShrU,
+                           ShiftKind::kI64x2ShrS, ShiftKind::kI64x2ShrU)) {
+    if (const auto* binop = selector->TryCast<Simd128BinopOp>(shift.input())) {
+      const bool is_add =
+          binop->kind == any_of(BinopKind::kI16x8Add, BinopKind::kI32x4Add,
+                                BinopKind::kI64x2Add);
+      const bool is_sub =
+          binop->kind == any_of(BinopKind::kI16x8Sub, BinopKind::kI32x4Sub,
+                                BinopKind::kI64x2Sub);
+
+      if ((is_add || is_sub) &&
+          binop->input_element_rep() == shift.input_element_rep()) {
+        const int lane_bits = ElementSizeInBits(shift.input_element_rep());
+        const int narrow_lane_bits = lane_bits / 2;
+
+        int32_t amount;
+        if (selector->MatchIntegralWord32Constant(shift.shift(), &amount) &&
+            (amount & (lane_bits - 1)) == narrow_lane_bits) {
+          const LaneSize lane_size = LaneSizeFromBits(lane_bits);
+          const InstructionCode lane_size_field =
+              LaneSizeField::encode(lane_size);
+
+          return AddSubHNMatch{
+              binop->left(), binop->right(), lane_size,
+              (is_add ? kArm64Addhn : kArm64Subhn) | lane_size_field,
+              (is_add ? kArm64Addhn2 : kArm64Subhn2) | lane_size_field};
+        }
+      }
+    }
+  }
+
+  return std::nullopt;
+}
+
+bool TryEmitAddSubHNFromNarrow(InstructionSelector* selector, OpIndex node,
+                               const Simd128BinopOp& op) {
+  DCHECK(op.kind == any_of(Simd128BinopOp::Kind::kI8x16SConvertI16x8,
+                           Simd128BinopOp::Kind::kI8x16UConvertI16x8,
+                           Simd128BinopOp::Kind::kI16x8SConvertI32x4,
+                           Simd128BinopOp::Kind::kI16x8UConvertI32x4));
+  if (!selector->CanCover(node, op.left()) ||
+      !selector->CanCover(node, op.right())) {
+    return false;
+  }
+  const auto* low_shift = selector->TryCast<Simd128ShiftOp>(op.left());
+  const auto* high_shift = selector->TryCast<Simd128ShiftOp>(op.right());
+  if (!low_shift || !high_shift || high_shift->kind != low_shift->kind) {
+    return false;
+  }
+  const bool is_signed =
+      op.kind == any_of(Simd128BinopOp::Kind::kI8x16SConvertI16x8,
+                        Simd128BinopOp::Kind::kI16x8SConvertI32x4);
+  if (low_shift->IsArithmeticShiftRight() != is_signed ||
+      low_shift->input_element_rep() != op.input_element_rep()) {
+    return false;
+  }
+  if (!selector->CanCover(op.left(), low_shift->input()) ||
+      !selector->CanCover(op.right(), high_shift->input())) {
+    return false;
+  }
+
+  std::optional<AddSubHNMatch> low = TryMatchAddSubHN(selector, *low_shift);
+  if (!low) {
+    return false;
+  }
+  std::optional<AddSubHNMatch> high = TryMatchAddSubHN(selector, *high_shift);
+  if (!high) {
+    return false;
+  }
+
+  Arm64OperandGenerator g(selector);
+  InstructionOperand temp = g.TempSimd128Register();
+  selector->Emit(low->low_opcode, temp, g.UseRegister(low->left),
+                 g.UseRegister(low->right));
+  selector->Emit(high->high_opcode, g.DefineSameAsFirst(node), temp,
+                 g.UseRegister(high->left), g.UseRegister(high->right));
+  return true;
+}
+
+}  // namespace
+
+#define SIMD_VISIT_INT_NARROWING(Name, Instr, LaneSize)                \
+  void InstructionSelector::Visit##Name(OpIndex node) {                \
+    const Simd128BinopOp& op = Cast<Simd128BinopOp>(node);             \
+    if (TryEmitAddSubHNFromNarrow(this, node, op)) {                   \
+      return;                                                          \
+    }                                                                  \
+    Arm64OperandGenerator g(this);                                     \
+    const InstructionCode lane_size = LaneSizeField::encode(LaneSize); \
+    const InstructionOperand low = g.TempSimd128Register();            \
+    Emit(kArm64##Instr | lane_size, low, g.UseRegister(op.left()));    \
+    Emit(kArm64##Instr##2 | lane_size, g.DefineSameAsFirst(node), low, \
+         g.UseRegister(op.right()));                                   \
+  }
+
+SIMD_VISIT_INT_NARROWING(I16x8SConvertI32x4, Sqxtn, LaneSize::kL32)
+SIMD_VISIT_INT_NARROWING(I16x8UConvertI32x4, Sqxtun, LaneSize::kL32)
+SIMD_VISIT_INT_NARROWING(I8x16SConvertI16x8, Sqxtn, LaneSize::kL16)
+SIMD_VISIT_INT_NARROWING(I8x16UConvertI16x8, Sqxtun, LaneSize::kL16)
+#undef SIMD_VISIT_INT_NARROWING
 
 #define SIMD_VISIT_BINOP_LANE_SIZE(Name, instruction, LaneSize)          \
   void InstructionSelector::Visit##Name(OpIndex node) {                  \
@@ -5696,6 +5727,7 @@ struct MulWithDup {
 
 template <int LANES>
 MulWithDup TryMatchMulWithDup(InstructionSelector* selector, OpIndex node) {
+  static_assert(LANES == 4 || LANES == 2);
   // Pattern match:
   //   f32x4.mul(x, shuffle(x, y, indices)) => f32x4.mul(x, y, laneidx)
   //   f64x2.mul(x, shuffle(x, y, indices)) => f64x2.mul(x, y, laneidx)
@@ -5718,13 +5750,13 @@ MulWithDup TryMatchMulWithDup(InstructionSelector* selector, OpIndex node) {
   // in a loop, which won't cover the shuffle since they are different basic
   // blocks.
   if (left.Is<Simd128ShuffleOp>() &&
-      SimdShuffle::TryMatchSplat<LANES>(left.Cast<Simd128ShuffleOp>().shuffle,
-                                        &index)) {
+      SimdShuffle::TryMatchSplat<LANES>(
+          left.Cast<Simd128ShuffleOp>().shuffle.data(), &index)) {
     dup_node = left.input(index < LANES ? 0 : 1);
     input = mul.right();
   } else if (right.Is<Simd128ShuffleOp>() &&
              SimdShuffle::TryMatchSplat<LANES>(
-                 right.Cast<Simd128ShuffleOp>().shuffle, &index)) {
+                 right.Cast<Simd128ShuffleOp>().shuffle.data(), &index)) {
     dup_node = right.input(index < LANES ? 0 : 1);
     input = mul.left();
   }
@@ -5734,19 +5766,61 @@ MulWithDup TryMatchMulWithDup(InstructionSelector* selector, OpIndex node) {
 
   return {input, dup_node, index};
 }
-}  // namespace
 
-void InstructionSelector::VisitF16x8Mul(OpIndex node) {
-  if (MulWithDup result = TryMatchMulWithDup<8>(this, node)) {
-    Arm64OperandGenerator g(this);
-    Emit(kArm64FMulElement | LaneSizeField::encode(LaneSize::kL16),
-         g.DefineAsRegister(node), g.UseRegister(result.input),
-         g.UseRegister(result.dup_node), g.UseImmediate(result.index));
-  } else {
-    return VisitRRR(this, kArm64FMul | LaneSizeField::encode(LaneSize::kL16),
-                    node);
+bool TryEmitI64x2MixedSignExtMul(InstructionSelector* selector, OpIndex node) {
+  const Simd128BinopOp& op = selector->Cast<Simd128BinopOp>(node);
+  using Kind = Simd128UnaryOp::Kind;
+  const auto* signed_ext = selector->TryCast<Simd128UnaryOp>(op.left());
+  const auto* unsigned_ext = selector->TryCast<Simd128UnaryOp>(op.right());
+  if (signed_ext && unsigned_ext && selector->CanCover(node, op.left()) &&
+      selector->CanCover(node, op.right())) {
+    if (signed_ext->kind ==
+        any_of(Kind::kI64x2UConvertI32x4Low, Kind::kI64x2UConvertI32x4High)) {
+      std::swap(signed_ext, unsigned_ext);
+    }
+    const bool low = signed_ext->kind == Kind::kI64x2SConvertI32x4Low &&
+                     unsigned_ext->kind == Kind::kI64x2UConvertI32x4Low;
+    const bool high = signed_ext->kind == Kind::kI64x2SConvertI32x4High &&
+                      unsigned_ext->kind == Kind::kI64x2UConvertI32x4High;
+    if (low || high) {
+      Arm64OperandGenerator g(selector);
+
+      // Let a and b be the original signed and unsigned 32-bit lanes.
+      InstructionOperand signed_input = g.UseRegister(signed_ext->input());
+      InstructionOperand unsigned_input = g.UseRegister(unsigned_ext->input());
+
+      // Replicate b's top bit across each 32-bit lane.
+      //   mask = b[31] ? 0xffffffff : 0
+      InstructionOperand sign_mask = g.TempSimd128Register();
+      selector->Emit(kArm64IShrS | LaneSizeField::encode(LaneSize::kL32),
+                     sign_mask, unsigned_input, g.TempImmediate(31));
+
+      // Select a where b would be negative if interpreted as signed.
+      //   correction_lanes = b[31] ? a : 0
+      InstructionOperand correction_lanes = g.TempSimd128Register();
+      selector->Emit(kArm64S128And, correction_lanes, sign_mask, signed_input);
+
+      // Shift the selected low or high lanes into the upper 32 bits.
+      //   correction = correction_lanes * 2^32
+      InstructionOperand correction = g.TempSimd128Register();
+      selector->Emit((high ? kArm64IShll2 : kArm64IShll) |
+                         LaneSizeField::encode(LaneSize::kL64),
+                     correction, correction_lanes);
+
+      // Multiply the lanes as signed and accumulate the correction.
+      // If b < 2^31, signed32(b) = b and correction = 0.
+      // If b >= 2^31, signed32(b) = b - 2^32 and correction = a * 2^32.
+      //   result = a * signed32(b) + correction = a * b
+      selector->Emit((high ? kArm64Smlal2 : kArm64Smlal) |
+                         LaneSizeField::encode(LaneSize::kL64),
+                     g.DefineSameAsFirst(node), correction, signed_input,
+                     unsigned_input);
+      return true;
+    }
   }
+  return false;
 }
+}  // namespace
 
 void InstructionSelector::VisitF32x4Mul(OpIndex node) {
   if (MulWithDup result = TryMatchMulWithDup<4>(this, node)) {
@@ -5773,10 +5847,18 @@ void InstructionSelector::VisitF64x2Mul(OpIndex node) {
 }
 
 void InstructionSelector::VisitI64x2Mul(OpIndex node) {
+  if (TryEmitI64x2MixedSignExtMul(this, node)) return;
+
   Arm64OperandGenerator g(this);
   const Simd128BinopOp& op = Cast<Simd128BinopOp>(node);
   OpIndex left = op.left();
   OpIndex right = op.right();
+
+  // Call unpredicated SVE2 mul if supported.
+  if (IsSupported(SVE2) && CpuFeatures::svevlen() == kSimd128Size) {
+    return VisitRRR(this, kArm64IMul | LaneSizeField::encode(LaneSize::kL64),
+                    node);
+  }
 
   // This 2x64-bit multiplication is performed with several 32-bit
   // multiplications.
@@ -5884,6 +5966,29 @@ bool ShraHelper(InstructionSelector* selector, OpIndex node, LaneSize lane_size,
   int64_t constant;
   if (!selector->MatchSignedIntegralConstant(shiftop.shift(), &constant)) {
     return false;
+  }
+
+  // Matches (a & b) + ((a ^ b) >> 1) or (a & b) + ((b ^ a) >> 1)
+  // Since a + b = 2 x (a & b) + (a ^ b), right shift for a half-add
+  // floor((a + b) / 2) = (a & b) + ((a ^ b) >> 1)
+  if (lane_size != LaneSize::kL64 &&
+      (constant & (LaneSizeBits(lane_size) - 1)) == 1 &&
+      selector->Get(m.other_input()).Is<turboshaft::Opmask::kSimd128And>() &&
+      selector->Get(shiftop.input()).Is<turboshaft::Opmask::kSimd128Xor>() &&
+      selector->CanCover(node, m.other_input()) &&
+      selector->CanCover(m.matched_input(), shiftop.input())) {
+    const auto& and_op = selector->Get(m.other_input()).Cast<Simd128BinopOp>();
+    const auto& xor_op = selector->Get(shiftop.input()).Cast<Simd128BinopOp>();
+
+    if ((and_op.left() == xor_op.left() && and_op.right() == xor_op.right()) ||
+        (and_op.left() == xor_op.right() && and_op.right() == xor_op.left())) {
+      const InstructionCode half_add_code =
+          shra_code == kArm64Ssra ? kArm64Shadd : kArm64Uhadd;
+      selector->Emit(half_add_code | LaneSizeField::encode(lane_size),
+                     g.DefineAsRegister(node), g.UseRegister(and_op.left()),
+                     g.UseRegister(and_op.right()));
+      return true;
+    }
   }
 
   // If shifting by zero, just do the addition
@@ -6816,6 +6921,119 @@ void EmitShuffle2(InstructionSelector* selector, OpIndex node, OpIndex input0,
   }
 }
 
+template <int32_t lane_size>
+void EmitShuffle4(InstructionSelector* selector, OpIndex node, OpIndex input0,
+                  OpIndex input1, std::array<uint8_t, 4> shuffle) {
+  Arm64OperandGenerator g(selector);
+
+  // Find first duplicate lane, if any.
+  std::array<unsigned, 32> lane_counts = {0};
+  for (uint8_t lane : shuffle) {
+    DCHECK_LT(lane, lane_counts.size());
+    ++lane_counts[lane];
+  }
+  int32_t duplicate_lane = -1;
+  for (size_t lane = 0; lane < lane_counts.size(); ++lane) {
+    if (lane_counts[lane] > 1) {
+      duplicate_lane = static_cast<int32_t>(lane);
+      break;
+    }
+  }
+
+  if (duplicate_lane == -1) {
+    // If no duplicate lane is found, then use a TBL if we've got a single
+    // source.
+    if (input0 == input1) {
+      if constexpr (lane_size == 8) {
+        uint32_t mask = SimdShuffle::Pack4Lanes(&shuffle[0]);
+        InstructionOperand mask_vector = g.TempSimd128Register();
+        selector->Emit(kArm64S128Const, mask_vector, g.UseImmediate(mask),
+                       g.UseImmediate(mask), g.UseImmediate(mask),
+                       g.UseImmediate(mask));
+        selector->Emit(kArm64S128Tbl1, g.DefineAsRegister(node),
+                       g.UseRegister(input0), mask_vector);
+        return;
+      } else if constexpr (lane_size == 16) {
+        std::array<uint8_t, kSimd128HalfSize> mask;
+        for (size_t i = 0; i < shuffle.size(); ++i) {
+          uint8_t lane = shuffle[i];
+          DCHECK_LT(lane, kSimd128HalfSize);
+          mask[i * 2] = static_cast<uint8_t>(lane * 2);
+          mask[i * 2 + 1] = static_cast<uint8_t>(lane * 2 + 1);
+        }
+        uint32_t mask_lo = SimdShuffle::Pack4Lanes(&mask[0]);
+        uint32_t mask_hi = SimdShuffle::Pack4Lanes(&mask[4]);
+        InstructionOperand mask_vector = g.TempSimd128Register();
+        selector->Emit(kArm64S128Const, mask_vector, g.UseImmediate(mask_lo),
+                       g.UseImmediate(mask_hi), g.UseImmediate(mask_lo),
+                       g.UseImmediate(mask_hi));
+        selector->Emit(kArm64S128Tbl1, g.DefineAsRegister(node),
+                       g.UseRegister(input0), mask_vector);
+        return;
+      }
+    }
+    // If none is found, we'll just duplicate the first lane.
+    duplicate_lane = shuffle[0];
+  }
+
+  bool is_only_dup = true;
+  for (uint8_t lane : shuffle) {
+    if (lane != duplicate_lane) {
+      is_only_dup = false;
+      break;
+    }
+  }
+
+  // Insert the dup.
+  OpIndex input = GetInput<lane_size>(input0, input1, duplicate_lane);
+  InstructionOperand dup_output =
+      is_only_dup ? g.DefineAsRegister(node) : g.TempSimd128Register();
+  selector->Emit(
+      kArm64S128Dup | LaneSizeField::encode(LaneSizeFromBits(lane_size)),
+      dup_output, g.UseUniqueRegister(input),
+      g.UseImmediate(AdjustLane<lane_size>(duplicate_lane)));
+
+  if (is_only_dup) return;
+
+  // We have to ensure that node has a definition and we would like to do
+  // that with the last operation that is emitted, so discover the greatest
+  // index at which we could do it.
+  uint32_t define_at_index = 0;
+  for (int i = shuffle.size() - 1; i >= 0; --i) {
+    if (shuffle[i] != duplicate_lane) {
+      define_at_index = i;
+      break;
+    }
+  }
+
+  // Populate the remaining lanes with MoveLane.
+  InstructionOperand current = dup_output;
+  for (unsigned i = 0; i < shuffle.size(); ++i) {
+    int32_t lane = shuffle[i];
+    if (lane == duplicate_lane) continue;
+
+    OpIndex input = GetInput<lane_size>(input0, input1, lane);
+    lane = AdjustLane<lane_size>(lane);
+
+    if (define_at_index == i) {
+      selector->Emit(kArm64S128MoveLane |
+                         LaneSizeField::encode(LaneSizeFromBits(lane_size)),
+                     g.DefineSameAsFirst(node), current,
+                     g.UseUniqueRegister(input), g.UseImmediate(lane),
+                     g.UseImmediate(i));
+    } else {
+      InstructionOperand next = g.TempSimd128Register();
+      int next_vreg = UnallocatedOperand::cast(next).virtual_register();
+      selector->Emit(kArm64S128MoveLane |
+                         LaneSizeField::encode(LaneSizeFromBits(lane_size)),
+                     g.DefineSameAsFirstForVreg(next_vreg), current,
+                     g.UseUniqueRegister(input), g.UseImmediate(lane),
+                     g.UseImmediate(i));
+      current = g.UseRegisterForVreg(next_vreg);
+    }
+  }
+}
+
 }  // namespace
 
 void InstructionSelector::VisitI8x1Shuffle(OpIndex node) {
@@ -6868,11 +7086,7 @@ void InstructionSelector::VisitI8x4Shuffle(OpIndex node) {
   if (SimdShuffle::TryMatch16x2Shuffle(shuffle.data(), shuffle16x2.data())) {
     EmitShuffle2<16>(this, node, input0, input1, shuffle16x2);
   } else {
-    InstructionOperand src0, src1;
-    ArrangeShuffleTable(&g, input0, input1, &src0, &src1);
-    Emit(kArm64I8x16Shuffle, g.DefineAsRegister(node), src0, src1,
-         g.UseImmediate(SimdShuffle::Pack4Lanes(&shuffle[0])),
-         g.UseImmediate(0), g.UseImmediate(0), g.UseImmediate(0));
+    EmitShuffle4<8>(this, node, input0, input1, shuffle);
   }
 }
 
@@ -6914,6 +7128,9 @@ void InstructionSelector::VisitI8x8Shuffle(OpIndex node) {
       Emit(kArm64S128Dup | LaneSizeField::encode(LaneSize::kL16),
            g.DefineAsRegister(node), g.UseRegister(input0),
            g.UseImmediate(index));
+      return;
+    } else {
+      EmitShuffle4<16>(this, node, input0, input1, shuffle16x4);
       return;
     }
   }
@@ -6997,9 +7214,7 @@ void InstructionSelector::VisitI8x16Shuffle(OpIndex node) {
              g.UseImmediate(from), g.UseImmediate(to));
       }
     } else {
-      Emit(kArm64S32x4Shuffle, g.DefineAsRegister(node), g.UseRegister(input0),
-           g.UseRegister(input1),
-           g.UseImmediate(SimdShuffle::Pack4Lanes(shuffle32x4.data())));
+      EmitShuffle4<32>(this, node, input0, input1, shuffle32x4);
     }
     return;
   }
@@ -7202,7 +7417,7 @@ void InstructionSelector::VisitSimd128LoadPairDeinterleave(OpIndex node) {
   InstructionCode opcode = kArm64S128LoadPairDeinterleave;
   opcode |= LaneSizeField::encode(LaneSizeFromBits(load.lane_size()));
   if (load.load_kind.with_trap_handler) {
-    opcode |= AccessModeField::encode(kMemoryAccessTrappingMemOutOfBounds);
+    opcode |= AccessModeField::encode(kMemoryAccessTrapping);
   }
   OptionalOpIndex first = FindProjection(node, 0);
   OptionalOpIndex second = FindProjection(node, 1);

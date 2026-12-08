@@ -5,10 +5,13 @@
 #ifndef V8_OBJECTS_JS_REGEXP_H_
 #define V8_OBJECTS_JS_REGEXP_H_
 
+#include <array>
 #include <optional>
+#include <utility>
 
 #include "include/v8-regexp.h"
 #include "src/base/bit-field.h"
+#include "src/base/vector.h"
 #include "src/objects/contexts.h"
 #include "src/objects/js-array.h"
 #include "src/objects/trusted-object.h"
@@ -78,10 +81,10 @@ V8_OBJECT class JSRegExp : public JSObject {
     return static_cast<Flag>(f);
   }
   static constexpr Flags AsJSRegExpFlags(regexp::Flags f) {
-    return Flags{static_cast<int>(f)};
+    return Flags{static_cast<Flags::mask_type>(f)};
   }
   static constexpr regexp::Flags AsRegExpFlags(Flags f) {
-    return regexp::Flags{static_cast<int>(f)};
+    return regexp::Flags{static_cast<regexp::Flags::mask_type>(f)};
   }
 
   static std::optional<regexp::Flag> FlagFromChar(char c) {
@@ -160,7 +163,7 @@ V8_OBJECT class JSRegExp : public JSObject {
   // Maximum number of captures allowed.
   static constexpr int kMaxCaptures = 1 << 16;
 
-  using FlagsBuffer = base::EmbeddedVector<char, kFlagCount + 1>;
+  using FlagsBuffer = std::array<char, kFlagCount + 1>;
   inline static const char* FlagsToString(Flags flags, FlagsBuffer* out_buffer);
 
   class BodyDescriptor;
@@ -172,8 +175,8 @@ V8_OBJECT class JSRegExp : public JSObject {
   friend class TorqueGeneratedJSRegExpAsserts;
 
  public:
-  TrustedPointerMember<RegExpData, kRegExpDataIndirectPointerTag> data_;
-  TaggedMember<Object> flags_;
+  TrustedPointerMember<RegExpData, kRegExpDataTrustedPointerTag> data_;
+  TaggedMember<Object> flags_ V8_TQ_TYPE(SmiTagged<JSRegExpFlags> | Undefined);
 } V8_OBJECT_END;
 
 inline constexpr int JSRegExp::kHeaderSize = sizeof(JSRegExp);
@@ -186,11 +189,35 @@ DEFINE_OPERATORS_FOR_FLAGS(JSRegExp::Flags)
 class RegExpDataWrapper;
 
 V8_OBJECT class RegExpData : public ExposedTrustedObject {
+  V8_IT_OWN_TYPE;
+
  public:
   enum class Type : uint8_t {
     ATOM,          // A simple string match.
     IRREGEXP,      // Compiled with Irregexp (code or bytecode).
     EXPERIMENTAL,  // Compiled to use the experimental linear time engine.
+  };
+
+  // The first-character bitset covers the latin-1 range, one bit per character.
+  static constexpr int kQuickCheckBitsetChars = 256;
+  static constexpr int kQuickCheckBitsetBitsPerWord = 32;
+  static constexpr int kQuickCheckBitsetWords =
+      kQuickCheckBitsetChars / kQuickCheckBitsetBitsPerWord;
+
+  // Where |c| lives in the bitset: which word to load, and which bit to test
+  // in it.  For 'a' (97) that is word 3, bit 1.
+  static constexpr std::pair<int, uint32_t> QuickCheckBitsetBit(uint8_t c) {
+    return {c / kQuickCheckBitsetBitsPerWord,
+            uint32_t{1} << (c % kQuickCheckBitsetBitsPerWord)};
+  }
+
+  // Flags not exposed to JS, stored separately from flags_ above.
+  // TODO(jgruber): Merge these into flags_, which has spare bits.
+  enum InternalFlag : uint32_t {
+    // Set if either quick-check filter was built.  Most regexps get neither,
+    // so this lets the exec path skip straight past both with one test
+    // instead of loading the subject and running the bitset check to find out.
+    kHasQuickCheck = 1 << 0,
   };
 
   inline Type type_tag() const;
@@ -217,6 +244,18 @@ V8_OBJECT class RegExpData : public ExposedTrustedObject {
   inline uint32_t quick_check_value() const;
   inline void set_quick_check_value(uint32_t value);
 
+  inline void set_quick_check_reject_bitset_word(int index, uint32_t value);
+
+  inline uint32_t internal_flags() const;
+  inline void set_internal_flags(uint32_t value);
+
+  inline void clear_quick_check();
+
+  // True iff the quick-check filters prove that no match can begin at
+  // |subject[index]|.  |subject| must be one-byte and flat.  Mirrored by
+  // RegExpExecInternal in builtins-regexp-gen.cc; keep the two in sync.
+  bool QuickCheckRejects(base::Vector<const uint8_t> subject, int index) const;
+
   inline int capture_count() const;
 
   static constexpr bool TypeSupportsCaptures(Type t) {
@@ -237,10 +276,25 @@ V8_OBJECT class RegExpData : public ExposedTrustedObject {
   TaggedMember<RegExpDataWrapper> wrapper_;
   uint32_t quick_check_mask_;
   uint32_t quick_check_value_;
+  // One bit per latin-1 character.  Set means no match can begin with that
+  // character; clear means "maybe".
+  //
+  // TODO(jgruber): Move the quick-check fields down to IrRegExpData.  Only
+  // Irregexp ever fills them in, so ATOM data pays 40 bytes for nothing.
+  // EXPERIMENTAL data is already an IrRegExpData, but shares the exec path's
+  // check with IRREGEXP and does not fill the fields in either, so the fields
+  // stay dead there whichever class they live on.
+  uint32_t quick_check_reject_bitset_[kQuickCheckBitsetWords];
+  uint32_t internal_flags_;
+#if TAGGED_SIZE_8_BYTES
+  uint32_t optional_padding_;
+#endif
 } V8_OBJECT_END;
 
 V8_OBJECT class RegExpDataWrapper : public Struct {
  public:
+  inline explicit RegExpDataWrapper(const AllocationWitness& witness);
+
   DECL_TRUSTED_POINTER_ACCESSORS(data, RegExpData)
 
   DECL_PRINTER(RegExpDataWrapper)
@@ -248,7 +302,7 @@ V8_OBJECT class RegExpDataWrapper : public Struct {
 
   class BodyDescriptor;
 
-  TrustedPointerMember<RegExpData, kRegExpDataIndirectPointerTag> data_;
+  TrustedPointerMember<RegExpData, kRegExpDataTrustedPointerTag> data_;
 } V8_OBJECT_END;
 
 V8_OBJECT class AtomRegExpData : public RegExpData {
@@ -328,7 +382,7 @@ V8_OBJECT class IrRegExpData : public RegExpData {
   TaggedMember<Smi> capture_count_;
   TaggedMember<Smi> ticks_until_tier_up_;
   TaggedMember<Smi> backtrack_limit_;
-  TaggedMember<Smi> bit_field_;
+  TaggedMember<Smi> bit_field_ V8_TQ_TYPE(SmiTagged<IrRegExpDataBitField>);
 } V8_OBJECT_END;
 
 // JSRegExpResult is just a JSArray with a specific initial map.
@@ -345,6 +399,8 @@ V8_OBJECT class IrRegExpData : public RegExpData {
 // and `kInObjectPropertyCount` is the total count of in-object properties
 // relative to JSArray::kHeaderSize.
 V8_OBJECT class JSRegExpResult : public JSArray {
+  V8_IT_REUSE_PARENT;
+
  public:
   // TODO(joshualitt): We would like to add printers and verifiers to
   // JSRegExpResult, and maybe JSRegExpResultIndices, but both have the same
@@ -375,6 +431,8 @@ V8_OBJECT class JSRegExpResult : public JSArray {
 } V8_OBJECT_END;
 
 V8_OBJECT class JSRegExpResultWithIndices : public JSRegExpResult {
+  V8_IT_REUSE_PARENT;
+
  public:
   // Additional in-object property past JSRegExpResult's fields.
   static constexpr int kAdditionalInObjectPropertyCount = 1;
@@ -393,6 +451,8 @@ V8_OBJECT class JSRegExpResultWithIndices : public JSRegExpResult {
 // This class just holds constants used when creating the result.
 // After creation the result must be treated as a JSArray in all regards.
 V8_OBJECT class JSRegExpResultIndices : public JSArray {
+  V8_IT_REUSE_PARENT;
+
  public:
   static DirectHandle<JSRegExpResultIndices> BuildIndices(
       Isolate* isolate, DirectHandle<RegExpMatchInfo> match_info,

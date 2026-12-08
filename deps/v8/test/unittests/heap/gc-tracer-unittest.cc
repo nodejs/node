@@ -78,21 +78,21 @@ void StopTracing(Heap* heap, GarbageCollector collector,
     case GarbageCollector::MINOR_MARK_SWEEPER:
       tracer->NotifyYoungSweepingCompletedAndStopCycleIfFinished();
       break;
-    case GarbageCollector::MARK_COMPACTOR:
-      if (heap->cpp_heap()) {
-        using namespace cppgc::internal;
-        CppHeap* cpp_heap = CppHeap::From(heap->cpp_heap());
-        cpp_heap->object_allocator().ResetLinearAllocationBuffers();
-        StatsCollector* stats_collector = cpp_heap->stats_collector();
-        stats_collector->NotifyMarkingStarted(
-            CollectionType::kMajor, cppgc::Heap::MarkingType::kAtomic,
-            MarkingConfig::IsForcedGC::kNotForced);
-        stats_collector->NotifyMarkingCompleted(0);
-        stats_collector->NotifySweepingCompleted(
-            cppgc::Heap::SweepingType::kAtomic);
-      }
+    case GarbageCollector::MARK_COMPACTOR: {
+      CppHeap* cpp_heap = CppHeap::From(heap->cpp_heap());
+      cpp_heap->object_allocator().ResetLinearAllocationBuffers();
+      cppgc::internal::StatsCollector* stats_collector =
+          cpp_heap->stats_collector();
+      stats_collector->NotifyMarkingStarted(
+          cppgc::internal::CollectionType::kMajor,
+          cppgc::Heap::MarkingType::kAtomic,
+          cppgc::internal::MarkingConfig::IsForcedGC::kNotForced);
+      stats_collector->NotifyMarkingCompleted(0);
+      stats_collector->NotifySweepingCompleted(
+          cppgc::Heap::SweepingType::kAtomic);
       tracer->NotifyFullSweepingCompletedAndStopCycleIfFinished();
       break;
+    }
   }
 }
 
@@ -178,6 +178,45 @@ TEST_F(GCTracerTest, PerGenerationAllocationThroughput) {
   EXPECT_EQ(expected_throughput3,
             static_cast<size_t>(
                 tracer->ExternalAllocationThroughputInBytesPerMillisecond()));
+}
+
+TEST_F(GCTracerTest, LowAllocationRateWithZeroEmbedderAllocation) {
+  if (v8_flags.stress_incremental_marking) return;
+  Heap* heap = i_isolate()->heap();
+  GCTracer* tracer = heap->tracer();
+  tracer->ResetForTesting();
+  tracer->allocation_time_ = base::TimeTicks();
+
+  // Two samples 100 ms apart. Young and old generation allocate a little;
+  // the embedder (CppHeap) and external memory allocate nothing at all, as
+  // in an embedder that never uses cppgc (e.g. Node.js without node:vm).
+  tracer->SampleAllocation(base::TimeTicks::FromMsTicksForTesting(0), 0, 0, 0,
+                           0);
+  tracer->SampleAllocation(base::TimeTicks::FromMsTicksForTesting(100), 100,
+                           100, 0, 0);
+
+  EXPECT_DOUBLE_EQ(0.0,
+                   tracer->EmbedderAllocationThroughputInBytesPerMillisecond());
+  EXPECT_TRUE(heap->HasLowAllocationRate());
+}
+
+TEST_F(GCTracerTest, HighAllocationRateWithEmbedderAllocation) {
+  if (v8_flags.stress_incremental_marking) return;
+  Heap* heap = i_isolate()->heap();
+  GCTracer* tracer = heap->tracer();
+  tracer->ResetForTesting();
+  tracer->allocation_time_ = base::TimeTicks();
+
+  // Same as above, but the embedder allocates heavily: 1 GB over 100 ms is
+  // ~10^7 B/ms, so the embedder term must still report a high allocation
+  // rate (mu = 200000 / (10^7 + 200000) < 0.993).
+  tracer->SampleAllocation(base::TimeTicks::FromMsTicksForTesting(0), 0, 0, 0,
+                           0);
+  tracer->SampleAllocation(base::TimeTicks::FromMsTicksForTesting(100), 100,
+                           100, size_t{1} << 30, 0);
+
+  EXPECT_GT(tracer->EmbedderAllocationThroughputInBytesPerMillisecond(), 0.0);
+  EXPECT_FALSE(heap->HasLowAllocationRate());
 }
 
 TEST_F(GCTracerTest, RegularScope) {

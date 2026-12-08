@@ -83,61 +83,61 @@ for (const testCase of kCases) {
 
 assert.rejects(
   async () => {
-    // eslint-disable-next-line no-unused-vars, no-empty
+    // eslint-disable-next-line no-empty
     for await (const _ of watch(1)) { }
   },
   { code: 'ERR_INVALID_ARG_TYPE' }).then(common.mustCall());
 
 assert.rejects(
   async () => {
-    // eslint-disable-next-line no-unused-vars, no-empty
+    // eslint-disable-next-line no-empty
     for await (const _ of watch(__filename, 1)) { }
   },
   { code: 'ERR_INVALID_ARG_TYPE' }).then(common.mustCall());
 
 assert.rejects(
   async () => {
-    // eslint-disable-next-line no-unused-vars, no-empty
+    // eslint-disable-next-line no-empty
     for await (const _ of watch('', { persistent: 1 })) { }
   },
   { code: 'ERR_INVALID_ARG_TYPE' }).then(common.mustCall());
 
 assert.rejects(
   async () => {
-    // eslint-disable-next-line no-unused-vars, no-empty
+    // eslint-disable-next-line no-empty
     for await (const _ of watch('', { recursive: 1 })) { }
   },
   { code: 'ERR_INVALID_ARG_TYPE' }).then(common.mustCall());
 
 assert.rejects(
   async () => {
-    // eslint-disable-next-line no-unused-vars, no-empty
+    // eslint-disable-next-line no-empty
     for await (const _ of watch('', { encoding: 1 })) { }
   },
   { code: 'ERR_INVALID_ARG_VALUE' }).then(common.mustCall());
 
 assert.rejects(
   async () => {
-    // eslint-disable-next-line no-unused-vars, no-empty
+    // eslint-disable-next-line no-empty
     for await (const _ of watch('', { signal: 1 })) { }
   },
   { code: 'ERR_INVALID_ARG_TYPE' }).then(common.mustCall());
 
 assert.rejects(
   async () => {
-    // eslint-disable-next-line no-unused-vars, no-empty
+    // eslint-disable-next-line no-empty
     for await (const _ of watch('', { maxQueue: 'silly' })) { }
   },
   { code: 'ERR_INVALID_ARG_TYPE' }).then(common.mustCall());
 assert.rejects(
   async () => {
-    // eslint-disable-next-line no-unused-vars, no-empty
+    // eslint-disable-next-line no-empty
     for await (const _ of watch('', { overflow: 1 })) { }
   },
   { code: 'ERR_INVALID_ARG_VALUE' }).then(common.mustCall());
 assert.rejects(
   async () => {
-    // eslint-disable-next-line no-unused-vars, no-empty
+    // eslint-disable-next-line no-empty
     for await (const _ of watch('', { overflow: 'barf' })) { }
   },
   { code: 'ERR_INVALID_ARG_VALUE' }).then(common.mustCall());
@@ -147,7 +147,7 @@ assert.rejects(
   const { signal } = ac;
   setImmediate(() => ac.abort());
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars, no-empty
+    // eslint-disable-next-line no-empty
     for await (const _ of watch(__filename, { signal })) { }
   }, { name: 'AbortError' });
 })().then(common.mustCall());

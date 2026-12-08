@@ -14,7 +14,6 @@
 #include "node_options-inl.h"
 #include "node_platform.h"
 #include "node_realm-inl.h"
-#include "node_shadow_realm.h"
 #include "node_snapshot_builder.h"
 #include "node_v8_platform-inl.h"
 #include "node_wasm_web_api.h"
@@ -271,13 +270,6 @@ void SetIsolateMiscHandlers(v8::Isolate* isolate, const IsolateSettings& s) {
 
   if ((s.flags & SHOULD_NOT_SET_WASM_STREAMING_CALLBACK) == 0) {
     isolate->SetWasmStreamingCallback(wasm_web_api::StartStreamingCompilation);
-  }
-
-  Mutex::ScopedLock lock(node::per_process::cli_options_mutex);
-  if (per_process::cli_options->get_per_isolate_options()
-          ->experimental_shadow_realm) {
-    isolate->SetHostCreateShadowRealmContextCallback(
-        shadow_realm::HostCreateShadowRealmContextCallback);
   }
 
   if ((s.flags & SHOULD_NOT_SET_PROMISE_REJECTION_CALLBACK) == 0) {
@@ -847,7 +839,7 @@ Maybe<void> InitializeContextRuntime(Local<Context> context) {
   bool is_code_generation_from_strings_allowed =
       context->IsCodeGenerationFromStringsAllowed();
   context->AllowCodeGenerationFromStrings(false);
-  context->SetEmbedderData(
+  context->SetEmbedderDataV3(
       ContextEmbedderIndex::kAllowCodeGenerationFromStrings,
       Boolean::New(isolate, is_code_generation_from_strings_allowed));
 
@@ -943,9 +935,9 @@ Maybe<void> InitializeMainContextForSnapshot(Local<Context> context) {
   HandleScope handle_scope(isolate);
 
   // Initialize the default values.
-  context->SetEmbedderData(ContextEmbedderIndex::kAllowWasmCodeGeneration,
-                           True(isolate));
-  context->SetEmbedderData(
+  context->SetEmbedderDataV3(ContextEmbedderIndex::kAllowWasmCodeGeneration,
+                             True(isolate));
+  context->SetEmbedderDataV3(
       ContextEmbedderIndex::kAllowCodeGenerationFromStrings, True(isolate));
 
   if (InitializeBaseContextForSnapshot(context).IsNothing()) {
@@ -1179,7 +1171,8 @@ void DefaultProcessExitHandlerInternal(Environment* env, ExitCode exit_code) {
   // And make sure V8Platform don not call into Libuv threadpool, see Dispose
   // in node_v8_platform-inl.h
   uv_library_shutdown();
-  DisposePlatform();
+  // The isolate is not disposed on this path, see NodePlatform::Shutdown().
+  DisposePlatform(env->isolate());
 
 #if HAVE_OPENSSL
   crypto::CleanupCachedRootCertificates();

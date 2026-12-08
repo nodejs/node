@@ -7,9 +7,9 @@
 #include <fstream>
 #include <memory>
 
-#include "builtins-generated/bytecodes-builtins-list.h"
 #include "src/ast/prettyprinter.h"
 #include "src/ast/scopes.h"
+#include "src/builtins/bytecodes-builtins-list.h"
 #include "src/codegen/compiler.h"
 #include "src/codegen/unoptimized-compilation-info.h"
 #include "src/common/globals.h"
@@ -145,8 +145,7 @@ bool ShouldPrintBytecode(DirectHandle<SharedFunctionInfo> shared) {
 
   // Checks whether function passed the filter.
   if (shared->is_toplevel()) {
-    base::Vector<const char> filter =
-        base::CStrVector(v8_flags.print_bytecode_filter);
+    std::string_view filter(v8_flags.print_bytecode_filter);
     return filter.empty() || (filter.length() == 1 && filter[0] == '*');
   } else {
     return shared->PassesFilter(v8_flags.print_bytecode_filter);
@@ -176,13 +175,6 @@ InterpreterCompilationJob::Status InterpreterCompilationJob::ExecuteJobImpl() {
   // TODO(lpy): add support for background compilation RCS trace.
   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.compile"), "V8.CompileIgnition");
 
-  std::optional<base::ElapsedTimer> timer;
-  if (v8_flags.enable_bytecode_compiler_ablation &&
-      base::TimeTicks::IsHighResolution()) {
-    timer.emplace();
-    timer->Start();
-  }
-
   // Print AST if flag is enabled. Note, if compiling on a background thread
   // then ASTs from different functions may be intersperse when printed.
   {
@@ -195,16 +187,6 @@ InterpreterCompilationJob::Status InterpreterCompilationJob::ExecuteJobImpl() {
 
   if (generator()->HasStackOverflow()) {
     return FAILED;
-  }
-
-  if (timer && timer->Elapsed().InNanoseconds() > 0) {
-    auto end = timer->Elapsed();
-    end += std::min(base::TimeDelta::FromSeconds(1),
-                    base::TimeDelta::FromMicroseconds(
-                        static_cast<double>(end.InMicroseconds()) *
-                        v8_flags.bytecode_compiler_ablation_amount));
-    while (timer->Elapsed() < end) {
-    }
   }
 
   return SUCCEEDED;

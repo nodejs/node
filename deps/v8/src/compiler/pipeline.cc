@@ -4,6 +4,7 @@
 
 #include "src/compiler/pipeline.h"
 
+#include <array>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -11,6 +12,7 @@
 #include <sstream>
 
 #include "src/base/macros.h"
+#include "src/base/unique-array.h"
 #include "src/builtins/builtins.h"
 #include "src/builtins/profile-data-reader.h"
 #include "src/codegen/bailout-reason.h"
@@ -62,7 +64,6 @@
 #include "src/compiler/loop-variable-optimizer.h"
 #include "src/compiler/machine-graph-verifier.h"
 #include "src/compiler/machine-operator-reducer.h"
-#include "src/compiler/memory-optimizer.h"
 #include "src/compiler/node-observer.h"
 #include "src/compiler/node-origin-table.h"
 #include "src/compiler/osr.h"
@@ -142,7 +143,6 @@
 #endif  // V8_ENABLE_WEBASSEMBLY
 
 #if V8_ENABLE_WASM_SIMD256_REVEC
-#include "src/compiler/revectorizer.h"
 #include "src/compiler/turboshaft/wasm-revec-phase.h"
 #endif  // V8_ENABLE_WASM_SIMD256_REVEC
 
@@ -179,9 +179,6 @@ class PipelineImpl final {
   // Substep B.1. Produce a scheduled graph.
   V8_WARN_UNUSED_RESULT bool ComputeScheduledGraph();
 
-#if V8_ENABLE_WASM_SIMD256_REVEC
-  V8_WARN_UNUSED_RESULT bool Revectorize();
-#endif  // V8_ENABLE_WASM_SIMD256_REVEC
 
   // Substep B.3. Run register allocation on the instruction sequence.
   V8_WARN_UNUSED_RESULT bool AllocateRegisters(CallDescriptor* call_descriptor,
@@ -653,14 +650,9 @@ void PrintCode(Isolate* isolate, DirectHandle<Code> code,
 // part of a CheckMaps, this check will always fail afterwards and deoptimize.
 // This in turn relies on a runtime invariant that map migrations always target
 // newly allocated maps.
-bool CheckNoDeprecatedMaps(DirectHandle<Code> code, Isolate* isolate) {
-  int mode_mask = RelocInfo::EmbeddedObjectModeMask();
-  for (RelocIterator it(*code, mode_mask); !it.done(); it.next()) {
-    DCHECK(RelocInfo::IsEmbeddedObjectMode(it.rinfo()->rmode()));
-    Tagged<HeapObject> obj = it.rinfo()->target_object();
-    if (Tagged<Map> map; TryCast<Map>(obj, &map) && map->is_deprecated()) {
-      return false;
-    }
+bool CheckNoDeprecatedMaps(base::Vector<const IndirectHandle<Map>> maps) {
+  for (DirectHandle<Map> map : maps) {
+    if (map->is_deprecated()) return false;
   }
   return true;
 }
@@ -733,6 +725,9 @@ PipelineCompilationJob::Status PipelineCompilationJob::PrepareJobImpl(
           ReadOnlyRoots(isolate).one_closure_cell_map() &&
       !compilation_info()->is_osr()) {
     compilation_info()->set_function_context_specializing();
+    data_.ChooseSpecializationContext();
+  } else if (v8_flags.always_specialize_for_script_context &&
+             !compilation_info()->is_osr()) {
     data_.ChooseSpecializationContext();
   }
 
@@ -828,15 +823,19 @@ PipelineCompilationJob::Status PipelineCompilationJob::FinalizeJobImpl(
   if (context->IsDetached()) {
     return AbortOptimization(BailoutReason::kDetachedNativeContext);
   }
-  if (!CheckNoDeprecatedMaps(code, isolate)) {
+  CodeGenerator* code_generator = turboshaft_data_.code_generator();
+  DCHECK_NOT_NULL(code_generator);
+  DCHECK(code_generator->has_background_code());
+  base::Vector<const IndirectHandle<Map>> maps =
+      code_generator->retained_maps();
+  if (!CheckNoDeprecatedMaps(maps)) {
     return RetryOptimization(BailoutReason::kConcurrentMapDeprecation);
   }
   if (!turboshaft_pipeline.CommitDependencies(code)) {
     return RetryOptimization(BailoutReason::kBailedOutDueToDependencyChange);
   }
   compilation_info()->SetCode(code);
-  GlobalHandleVector<Map> maps = CollectRetainedMaps(isolate, code);
-  RegisterWeakObjectsInOptimizedCode(isolate, context, code, std::move(maps));
+  RegisterWeakObjectsInOptimizedCode(isolate, context, code, maps);
   return SUCCEEDED;
 }
 
@@ -1319,36 +1318,6 @@ struct LoadEliminationPhase {
   }
 };
 
-struct MemoryOptimizationPhase {
-  DECL_PIPELINE_PHASE_CONSTANTS(MemoryOptimization)
-
-  void Run(TFPipelineData* data, Zone* temp_zone) {
-    // The memory optimizer requires the graphs to be trimmed, so trim now.
-    GraphTrimmer trimmer(temp_zone, data->graph());
-    NodeVector roots(temp_zone);
-    data->jsgraph()->GetCachedNodes(&roots);
-    {
-      UnparkedScopeIfNeeded scope(data->broker(),
-                                  v8_flags.trace_turbo_trimming);
-      trimmer.TrimGraph(roots.begin(), roots.end());
-    }
-
-    // Optimize allocations and load/store operations.
-#if V8_ENABLE_WEBASSEMBLY
-    bool is_wasm = data->info()->IsWasm() || data->info()->IsWasmBuiltin();
-#else
-    bool is_wasm = false;
-#endif
-    MemoryOptimizer optimizer(
-        data->broker(), data->jsgraph(), temp_zone,
-        data->info()->allocation_folding()
-            ? MemoryLowering::AllocationFolding::kDoAllocationFolding
-            : MemoryLowering::AllocationFolding::kDontAllocationFolding,
-        data->debug_name(), &data->info()->tick_counter(), is_wasm);
-    optimizer.Optimize();
-  }
-};
-
 #if V8_ENABLE_WEBASSEMBLY
 struct WasmTypingPhase {
   DECL_PIPELINE_PHASE_CONSTANTS(WasmTyping)
@@ -1380,24 +1349,6 @@ struct WasmGCOptimizationPhase {
                                               data->common(), temp_zone);
     AddReducer(data, &graph_reducer, &load_elimination);
     AddReducer(data, &graph_reducer, &wasm_gc);
-    AddReducer(data, &graph_reducer, &dead_code_elimination);
-    graph_reducer.ReduceGraph();
-  }
-};
-
-struct WasmGCLoweringPhase {
-  DECL_PIPELINE_PHASE_CONSTANTS(WasmGCLowering)
-
-  void Run(TFPipelineData* data, Zone* temp_zone,
-           const wasm::WasmModule* module) {
-    GraphReducer graph_reducer(
-        temp_zone, data->graph(), &data->info()->tick_counter(), data->broker(),
-        data->jsgraph()->Dead(), data->observe_node_manager());
-    WasmGCLowering lowering(&graph_reducer, data->mcgraph(), module, false,
-                            data->source_positions());
-    DeadCodeElimination dead_code_elimination(&graph_reducer, data->graph(),
-                                              data->common(), temp_zone);
-    AddReducer(data, &graph_reducer, &lowering);
     AddReducer(data, &graph_reducer, &dead_code_elimination);
     graph_reducer.ReduceGraph();
   }
@@ -1477,17 +1428,6 @@ struct ComputeSchedulePhase {
   }
 };
 
-#if V8_ENABLE_WASM_SIMD256_REVEC
-struct RevectorizePhase {
-  DECL_PIPELINE_PHASE_CONSTANTS(Revectorizer)
-
-  void Run(TFPipelineData* data, Zone* temp_zone) {
-    Revectorizer revec(temp_zone, data->graph(), data->mcgraph(),
-                       data->source_positions());
-    revec.TryRevectorize(data->info()->GetDebugName().get());
-  }
-};
-#endif  // V8_ENABLE_WASM_SIMD256_REVEC
 
 struct PrintGraphPhase {
   DECL_PIPELINE_PHASE_CONSTANTS(PrintGraph)
@@ -1574,8 +1514,7 @@ class WasmTurboshaftWrapperCompilationJob final
                                  CompilationJob::State::kReadyToExecute),
         zone_(wasm::GetWasmEngine()->allocator(), ZONE_NAME),
         debug_name_(std::move(debug_name)),
-        info_(base::CStrVector(debug_name_.get()), &zone_,
-              wrapper_info.code_kind),
+        info_(debug_name_.get(), &zone_, wrapper_info.code_kind),
         sig_(sig),
         wrapper_info_(wrapper_info),
         call_descriptor_(
@@ -2093,7 +2032,7 @@ int ComputeInitialGraphHash(Builtin builtin,
       std::ofstream out(v8_flags.dump_builtins_hashes_to_file,
                         std::ios_base::app);
       out << "Builtin: " << Builtins::name(builtin) << ", hash: 0x" << std::hex
-          << initial_graph_hash << std::endl;
+          << initial_graph_hash << std::dec << std::endl;
     }
   }
   return initial_graph_hash;
@@ -2108,8 +2047,8 @@ const ProfileDataFromFile* ValidateProfileData(
     }
     if (v8_flags.abort_on_bad_builtin_profile_data ||
         v8_flags.warn_about_builtin_profile_data) {
-      base::EmbeddedVector<char, 256> msg;
-      SNPrintF(
+      std::array<char, 256> msg;
+      base::SNPrintF(
           msg,
           "Rejected profile data for %s due to function change. "
           "Please use tools/builtins-pgo/generate.py to refresh it, you can "
@@ -2127,9 +2066,9 @@ const ProfileDataFromFile* ValidateProfileData(
         // setting gn argument v8_builtins_profiling_log_file="".
         // One might also need to update the tools/builtins-pgo/generate.py if
         // the set of default release arguments has changed.
-        FATAL("%s", msg.begin());
+        FATAL("%s", msg.data());
       } else {
-        PrintF("%s\n", msg.begin());
+        PrintF("%s\n", msg.data());
       }
     }
 #ifdef LOG_BUILTIN_BLOCK_COUNT
@@ -2177,7 +2116,7 @@ CodeAssemblerCompilationJob::CodeAssemblerCompilationJob(
       code_assembler_state_(isolate, &zone_, get_call_descriptor(&zone_),
                             code_kind, name, builtin),
       assembler_options_(assembler_options),
-      compilation_info_(base::CStrVector(name), &zone_, code_kind),
+      compilation_info_(name, &zone_, code_kind),
       jump_opt_(ShouldOptimizeJumps(isolate) ? new JumpOptimizationInfo()
                                              : nullptr),
       finalize_order_(finalize_order) {
@@ -2341,7 +2280,7 @@ TurboshaftAssemblerBuiltinCompilationJob::
       name_(name),
       zone_stats_(isolate->allocator()),
       zone_(&zone_stats_, kBuiltinCompilationZoneName),
-      compilation_info_(base::CStrVector(name), zone_, code_kind),
+      compilation_info_(name, zone_, code_kind),
       data_(&zone_stats_, turboshaft::TurboshaftPipelineKind::kTSABuiltin,
             isolate, &compilation_info_, assembler_options),
       jump_opt_(ShouldOptimizeJumps(isolate) ? new JumpOptimizationInfo()
@@ -2566,7 +2505,7 @@ Pipeline::NewJSLinkageCodeStubBuiltinCompilationJob(
     int finalize_order) {
   auto get_call_descriptor = [argc](Zone* zone) {
     return Linkage::GetJSCallDescriptor(zone, false, argc,
-                                        CallDescriptor::kCanUseRoots);
+                                        CallDescriptor::kNoFlags);
   };
   return std::make_unique<CodeAssemblerTurboshaftCompilationJob>(
       isolate, builtin, generator, installer, assembler_options,
@@ -2769,63 +2708,6 @@ void TraceFinishWrapperCompilation(OptimizedCompilationInfo& info,
 }  // namespace
 
 // static
-wasm::WasmCompilationResult Pipeline::GenerateCodeForWasmNativeStub(
-    CallDescriptor* call_descriptor, MachineGraph* mcgraph, CodeKind kind,
-    const char* debug_name, const AssemblerOptions& options,
-    SourcePositionTable* source_positions) {
-  TFGraph* graph = mcgraph->graph();
-  OptimizedCompilationInfo info(base::CStrVector(debug_name), graph->zone(),
-                                kind);
-  // Construct a pipeline for scheduling and code generation.
-  wasm::WasmEngine* wasm_engine = wasm::GetWasmEngine();
-  ZoneStats zone_stats(wasm_engine->allocator());
-  NodeOriginTable* node_positions = graph->zone()->New<NodeOriginTable>(graph);
-  TFPipelineData data(&zone_stats, wasm_engine, &info, mcgraph, nullptr,
-                      source_positions, node_positions, options);
-  std::unique_ptr<TurbofanPipelineStatistics> pipeline_statistics;
-  if (v8_flags.turbo_stats || v8_flags.turbo_stats_nvp) {
-    pipeline_statistics.reset(new TurbofanPipelineStatistics(
-        &info, wasm_engine->GetOrCreateTurboStatistics(), &zone_stats));
-    pipeline_statistics->BeginPhaseKind("V8.WasmStubCodegen");
-  }
-  TraceWrapperCompilation("TurboFan", &info, &data);
-
-  PipelineImpl pipeline(&data);
-  pipeline.RunPrintAndVerify("V8.WasmNativeStubMachineCode", true);
-
-  CHECK(pipeline.Run<MemoryOptimizationPhase>());
-  pipeline.RunPrintAndVerify(MemoryOptimizationPhase::phase_name(), true);
-
-  CHECK(pipeline.ComputeScheduledGraph());
-
-  Linkage linkage(call_descriptor);
-
-  turboshaft::PipelineData turboshaft_data(
-      &zone_stats, turboshaft::TurboshaftPipelineKind::kWasm, nullptr, &info,
-      options);
-  turboshaft::Pipeline turboshaft_pipeline(&turboshaft_data, &linkage);
-
-  CHECK(turboshaft_pipeline.CreateGraphFromTurbofan(&data, &linkage));
-  // We need to run simplification to normalize some patterns for instruction
-  // selection (e.g. loads and stores).
-  CHECK(turboshaft_pipeline.RunSimplificationAndNormalizationPhase());
-
-  CHECK(GenerateCodeFromTurboshaftGraph(&linkage, turboshaft_pipeline,
-                                        &pipeline, data.osr_helper_ptr()));
-
-  auto result = WrapperCompilationResult(turboshaft_data.code_generator(),
-                                         call_descriptor, kind);
-  DCHECK(result.succeeded());
-  CodeTracer* code_tracer = nullptr;
-  if (info.trace_turbo_json() || info.trace_turbo_graph()) {
-    code_tracer = data.GetCodeTracer();
-  }
-  TraceFinishWrapperCompilation(info, code_tracer, result,
-                                pipeline.code_generator());
-  return result;
-}
-
-// static
 wasm::WasmCompilationResult
 Pipeline::GenerateCodeForWasmNativeStubFromTurboshaft(
     const wasm::CanonicalSig* sig, wasm::WrapperCompilationInfo wrapper_info,
@@ -2853,8 +2735,7 @@ Pipeline::GenerateCodeForWasmNativeStubFromTurboshaft(
     call_descriptor = GetI32WasmCallDescriptor(&zone, call_descriptor);
   }
   Linkage linkage(call_descriptor);
-  OptimizedCompilationInfo info(base::CStrVector(debug_name), &zone,
-                                wrapper_info.code_kind);
+  OptimizedCompilationInfo info(debug_name, &zone, wrapper_info.code_kind);
   ZoneStats zone_stats(wasm_engine->allocator());
   TFPipelineData data(&zone_stats, &info, nullptr,
                       wasm::GetWasmEngine()->allocator(), nullptr, nullptr,
@@ -2935,12 +2816,12 @@ Pipeline::GenerateCodeForWasmNativeStubFromTurboshaft(
 
 namespace {
 
-base::OwnedVector<uint8_t> SerializeInliningPositions(
+base::UniqueArray<uint8_t> SerializeInliningPositions(
     const ZoneVector<WasmInliningPosition>& positions) {
   const size_t entry_size = sizeof positions[0].inlinee_func_index +
                             sizeof positions[0].was_tail_call +
                             sizeof positions[0].caller_pos;
-  auto result = base::OwnedVector<uint8_t>::New(positions.size() * entry_size);
+  auto result = base::UniqueArray<uint8_t>::New(positions.size() * entry_size);
   uint8_t* iter = result.begin();
   for (const auto& [func_index, was_tail_call, caller_pos] : positions) {
     size_t index_size = sizeof func_index;
@@ -3070,7 +2951,8 @@ wasm::WasmCompilationResult Pipeline::GenerateWasmCode(
       &turboshaft_data, env, detected, turboshaft_data.graph(),
       compilation_data.func_body, compilation_data.wire_bytes_storage,
       compilation_data.validate_callees, &compilation_data.assumptions,
-      &inlining_positions, compilation_data.func_index, function_coverage_data);
+      &inlining_positions, compilation_data.func_index, function_coverage_data,
+      counter_updates);
   CodeTracer* code_tracer = nullptr;
   if (turboshaft_data.info()->trace_turbo_graph()) {
     // NOTE: We must not call `GetCodeTracer` if tracing is not enabled,
@@ -3098,6 +2980,11 @@ wasm::WasmCompilationResult Pipeline::GenerateWasmCode(
         std::cout << "Finished revec function "
                   << data.info()->GetDebugName().get() << std::endl;
       }
+      // Report the percentage of this function's SIMD128 operations that were
+      // combined into SIMD256. Recorded via {counter_updates} because
+      // compilation may run on a background thread with no current isolate.
+      counter_updates->AddSample(&Counters::wasm_revec_conversion_percent,
+                                 turboshaft_data.wasm_revec_percent());
     }
   }
 #endif  // V8_ENABLE_WASM_SIMD256_REVEC
@@ -3325,19 +3212,17 @@ MaybeHandle<Code> Pipeline::GenerateCodeForTesting(
   }
 }
 
-// static
-MaybeHandle<Code> Pipeline::GenerateCodeForTesting(
-    OptimizedCompilationInfo* info, Isolate* isolate,
-    CallDescriptor* call_descriptor, TFGraph* graph,
-    const AssemblerOptions& opts, Schedule* schedule) {
-  // TODO(nicohartmann): Callers should properly set this, but it's hard to do
-  // this through testing logic shared between JS and Wasm.
-  AssemblerOptions options = opts;
-#if V8_ENABLE_WEBASSEMBLY
-  if (info->IsWasm() || info->IsWasmBuiltin()) {
-    options.is_wasm = true;
-  }
-#endif
+namespace {
+
+template <typename Finalizer>
+auto GenerateCodeForTestingHelper(OptimizedCompilationInfo* info,
+                                  Isolate* isolate,
+                                  CallDescriptor* call_descriptor,
+                                  TFGraph* graph,
+                                  const AssemblerOptions& options,
+                                  Schedule* schedule, Finalizer&& finalize) {
+  using ReturnType = std::invoke_result_t<Finalizer, turboshaft::Pipeline&,
+                                          turboshaft::PipelineData&>;
   // Construct a pipeline for scheduling and code generation.
   Linkage linkage(call_descriptor);
   ZoneStats zone_stats(isolate->allocator());
@@ -3345,9 +3230,11 @@ MaybeHandle<Code> Pipeline::GenerateCodeForTesting(
   TFPipelineData data(&zone_stats, info, isolate, isolate->allocator(), graph,
                       nullptr, schedule, nullptr, node_positions, nullptr,
                       options, nullptr);
-  turboshaft::PipelineData turboshaft_data(
-      &zone_stats, turboshaft::TurboshaftPipelineKind::kCSA, isolate, info,
-      options);
+  turboshaft::TurboshaftPipelineKind pipeline_kind =
+      options.is_wasm ? turboshaft::TurboshaftPipelineKind::kWasm
+                      : turboshaft::TurboshaftPipelineKind::kCSA;
+  turboshaft::PipelineData turboshaft_data(&zone_stats, pipeline_kind, isolate,
+                                           info, options);
   PipelineJobScope scope(&data, isolate->counters()->runtime_call_stats());
   std::unique_ptr<TurbofanPipelineStatistics> pipeline_statistics;
   if (v8_flags.turbo_stats || v8_flags.turbo_stats_nvp) {
@@ -3374,27 +3261,77 @@ MaybeHandle<Code> Pipeline::GenerateCodeForTesting(
 
   // We convert the turbofan graph to turboshaft.
   if (!turboshaft_pipeline.CreateGraphFromTurbofan(&data, &linkage)) {
-    return {};
+    return ReturnType{};
   }
 
   // We need to run simplification to normalize some patterns for instruction
   // selection (e.g. loads and stores).
   if (!turboshaft_pipeline.RunSimplificationAndNormalizationPhase()) {
-    return {};
+    return ReturnType{};
   }
 
   if (!GenerateCodeFromTurboshaftGraph(&linkage, turboshaft_pipeline, nullptr,
                                        data.osr_helper_ptr())) {
-    return {};
+    return ReturnType{};
   }
 
-  MaybeHandle<Code> maybe_code = turboshaft_pipeline.FinalizeCode();
-  Handle<Code> code;
-  if (maybe_code.ToHandle(&code)) {
-    return code;
-  }
-  return {};
+  return std::forward<Finalizer>(finalize)(turboshaft_pipeline,
+                                           turboshaft_data);
 }
+
+}  // namespace
+
+// static
+MaybeHandle<Code> Pipeline::GenerateCodeForTesting(
+    OptimizedCompilationInfo* info, Isolate* isolate,
+    CallDescriptor* call_descriptor, TFGraph* graph,
+    const AssemblerOptions& options, Schedule* schedule) {
+#if V8_ENABLE_WEBASSEMBLY
+  DCHECK(!info->IsWasm() && !info->IsWasmBuiltin());
+#endif
+  return GenerateCodeForTestingHelper(
+      info, isolate, call_descriptor, graph, options, schedule,
+      [](turboshaft::Pipeline& turboshaft_pipeline, turboshaft::PipelineData&) {
+        return turboshaft_pipeline.FinalizeCode();
+      });
+}
+
+#if V8_ENABLE_WEBASSEMBLY
+// static
+wasm::WasmCompilationResult Pipeline::GenerateWasmCodeForTesting(
+    OptimizedCompilationInfo* info, Isolate* isolate,
+    CallDescriptor* call_descriptor, TFGraph* graph, AssemblerOptions options,
+    Schedule* schedule) {
+  DCHECK(info->IsWasm());
+  options.is_wasm = true;
+  return GenerateCodeForTestingHelper(
+      info, isolate, call_descriptor, graph, options, schedule,
+      [call_descriptor](turboshaft::Pipeline&,
+                        turboshaft::PipelineData& turboshaft_data) {
+        CodeGenerator* code_generator = turboshaft_data.code_generator();
+
+        wasm::WasmCompilationResult result;
+        code_generator->masm()->GetCode(
+            nullptr, &result.code_desc,
+            code_generator->safepoint_table_builder(),
+            static_cast<int>(code_generator->handler_table_offset()));
+
+        result.instr_buffer = code_generator->masm()->ReleaseBuffer();
+        result.frame_slot_count =
+            code_generator->frame()->GetTotalFrameSlotCount();
+        result.tagged_parameter_slots =
+            call_descriptor->GetTaggedParameterSlots();
+        result.source_positions = code_generator->GetSourcePositionTable();
+        result.trapping_instructions_data =
+            code_generator->GetTrappingInstructionsData();
+        result.deopt_data = code_generator->GenerateWasmDeoptimizationData();
+        result.result_tier = wasm::ExecutionTier::kTurbofan;
+        result.effect_handlers = code_generator->GenerateWasmEffectHandlers();
+
+        return result;
+      });
+}
+#endif  // V8_ENABLE_WEBASSEMBLY
 
 // static
 MaybeHandle<Code> Pipeline::GenerateTurboshaftCodeForTesting(
@@ -3461,9 +3398,6 @@ bool PipelineImpl::ComputeScheduledGraph() {
   return true;
 }
 
-#if V8_ENABLE_WASM_SIMD256_REVEC
-bool PipelineImpl::Revectorize() { return Run<RevectorizePhase>(); }
-#endif  // V8_ENABLE_WASM_SIMD256_REVEC
 
 OptimizedCompilationInfo* PipelineImpl::info() const { return data_->info(); }
 
@@ -3503,6 +3437,9 @@ std::ostream& operator<<(std::ostream& out, const InstructionRangesAsJSON& s) {
   out << "}";
   return out;
 }
+
+#undef RUN_MAYBE_ABORT
+#undef PIPELINE_RUN_MAYBE_ABORT
 
 }  // namespace compiler
 }  // namespace internal

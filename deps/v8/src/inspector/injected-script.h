@@ -52,6 +52,7 @@ class RemoteObjectId;
 class V8InspectorImpl;
 class V8InspectorSessionImpl;
 class ValueMirror;
+struct CustomPreviewBudget;
 
 using protocol::Response;
 
@@ -110,12 +111,13 @@ class InjectedScript final {
   Response wrapObject(v8::Local<v8::Value>, const String16& groupName,
                       const WrapOptions& wrapOptions,
                       v8::MaybeLocal<v8::Value> customPreviewConfig,
-                      int maxCustomPreviewDepth,
+                      int maxCustomPreviewDepth, CustomPreviewBudget* budget,
                       std::unique_ptr<protocol::Runtime::RemoteObject>* result);
   Response wrapObjectMirror(
       const ValueMirror& mirror, const String16& groupName,
       const WrapOptions& wrapOptions,
       v8::MaybeLocal<v8::Value> customPreviewConfig, int maxCustomPreviewDepth,
+      CustomPreviewBudget* budget,
       std::unique_ptr<protocol::Runtime::RemoteObject>* result);
   std::unique_ptr<protocol::Runtime::RemoteObject> wrapTable(
       v8::Local<v8::Object> table, v8::MaybeLocal<v8::Array> columns);
@@ -149,7 +151,6 @@ class InjectedScript final {
       std::unique_ptr<protocol::Runtime::RemoteObject>* result,
       std::unique_ptr<protocol::Runtime::ExceptionDetails>*);
   v8::Local<v8::Value> lastEvaluationResult() const;
-  void setLastEvaluationResult(v8::Local<v8::Value> result);
 
   class Scope {
     CPPGC_STACK_ALLOCATED();
@@ -162,7 +163,7 @@ class InjectedScript final {
     void allowCodeGenerationFromStrings();
     void setTryCatchVerbose();
     v8::Local<v8::Context> context() const { return m_context; }
-    InjectedScript* injectedScript() const { return m_injectedScript; }
+    InjectedScript* injectedScript() const { return m_injectedScript.get(); }
     const v8::TryCatch& tryCatch() const { return m_tryCatch; }
     V8InspectorImpl* inspector() const { return m_inspector; }
 
@@ -172,7 +173,7 @@ class InjectedScript final {
     virtual Response findInjectedScript(V8InspectorSessionImpl*) = 0;
 
     V8InspectorImpl* m_inspector;
-    InjectedScript* m_injectedScript;
+    std::shared_ptr<InjectedScript> m_injectedScript;
     std::shared_ptr<InspectedContext> m_inspectedContext;
 
    private:
@@ -246,6 +247,7 @@ class InjectedScript final {
   friend class PromiseHandlerTracker;
 
   v8::Local<v8::Object> commandLineAPI();
+  uint64_t isolateId() const;
   void unbindObject(int id);
 
   static Response bindRemoteObjectIfNeeded(

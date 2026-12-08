@@ -11,7 +11,7 @@ if (!common.hasCrypto) {
 
 if (Number(process.versions.openssl.split('.')[0]) < 4 ||
     isBoringSSL) {
-  common.skip('OpenSSL 4 provider support is required');
+  common.skip('OpenSSL 4.0 or later is required');
 }
 
 const assert = require('node:assert');
@@ -362,24 +362,6 @@ for (const vector of cshakeVectors) {
     assert.throws(
       () => hash(algorithm, vector.input, invalidOptions),
       expected,
-    );
-  }
-}
-
-if (cshakeVectors.some(({ names }) => findHash(...names) !== undefined)) {
-  for (const mismatchedOptions of [
-    { functionName: 'KMAC' },
-    { customization: 'Node.js' },
-    { functionName: Buffer.alloc(0) },
-    { customization: new Uint8Array(0) },
-  ]) {
-    assert.throws(
-      () => createHash('sha256', mismatchedOptions),
-      { message: 'Digest method not supported' },
-    );
-    assert.throws(
-      () => hash('sha256', Buffer.from('abc'), mismatchedOptions),
-      { message: 'Digest options are not supported' },
     );
   }
 }

@@ -75,6 +75,7 @@
   'maglev/regress-421228426': [PASS, SLOW, ['mode == debug', SKIP]],
 
   'turbolev/regress-532607231': [PASS, SLOW],
+  'turbolev/regress-540717862': [PASS, SLOW],
   'turboshaft/regress-554421904': [PASS, SLOW],
 
   # https://crbug.com/1129854
@@ -89,8 +90,66 @@
   # https://crbug.com/485267831
   'regress/regress-485267831': [SKIP],
 
-  # https://crbug.com/532595489
-  'regress/regress-532595489': [FAIL, CRASH, NO_VARIANTS, ['not pointer_compression', SKIP]],
+
+  # TODO(542447324): --shared-string-table together with
+  # --transition-strings-during-gc-with-stack was never intended to work.
+  # Consider reverting the changes introduced to fix misbehaviour.
+  'regress/regress-526275356': [SKIP],
+  'regress/regress-526275356-2': [SKIP],
+  'regress/regress-537813778': [SKIP],
+  'regress/regress-538529872': [SKIP],
+  'regress/regress-538529872-2': [SKIP],
+  'turboshaft/regress-523436017': [SKIP],
+
+  # TODO(572988458): Skip --harmony-struct/--shared-string-table tests.
+  # To be removed soon.
+  'regress/regress-476509600': [SKIP],
+  'regress/regress-499155348': [SKIP],
+  'regress/regress-505101417': [SKIP],
+  'regress/wasm/regress-474491347': [SKIP],
+  'regress/wasm/regress-490877756': [SKIP],
+  'turbolev/instanceof': [SKIP],
+  'shared-memory/brand-checks': [SKIP],
+  'shared-memory/builtins': [SKIP],
+  'shared-memory/cannot-redefine-properties': [SKIP],
+  'shared-memory/optimize-non-instance': [SKIP],
+  'shared-memory/private-brand': [SKIP],
+  'shared-memory/private-field': [SKIP],
+  'shared-memory/private-name': [SKIP],
+  'shared-memory/regress-488754149': [SKIP],
+  'shared-memory/regress-crbug-1394741': [SKIP],
+  'shared-memory/regress-crbug-1395117': [SKIP],
+  'shared-memory/regress-crbug-1425710': [SKIP],
+  'shared-memory/regress-crbug-1429570': [SKIP],
+  'shared-memory/regress-crbug-1441241': [SKIP],
+  'shared-memory/regress-crbug-1487973': [SKIP],
+  'shared-memory/regress-crbug-1492013': [SKIP],
+  'shared-memory/regress/regress-468231509': [SKIP],
+  'shared-memory/regress/regress-469804007': [SKIP],
+  'shared-memory/regress/regress-541880797': [SKIP],
+  'shared-memory/shared-array-atomics': [SKIP],
+  'shared-memory/shared-array-atomics-workers': [SKIP],
+  'shared-memory/shared-array-concat': [SKIP],
+  'shared-memory/shared-array-surface': [SKIP],
+  'shared-memory/shared-array-workers': [SKIP],
+  'shared-memory/shared-external-string-dictionary-lookup': [SKIP],
+  'shared-memory/shared-external-string-megamorphic-ic': [SKIP],
+  'shared-memory/shared-object-has-instance': [SKIP],
+  'shared-memory/shared-string-copy-on-share': [SKIP],
+  'shared-memory/shared-string-copy-on-share-large': [SKIP],
+  'shared-memory/shared-string-in-global-object-optimized': [SKIP],
+  'shared-memory/shared-string': [SKIP],
+  'shared-memory/shared-string-promotion-major': [SKIP],
+  'shared-memory/shared-string-promotion-minor': [SKIP],
+  'shared-memory/shared-struct-atomics': [SKIP],
+  'shared-memory/shared-struct-atomics-workers': [SKIP],
+  'shared-memory/shared-struct-property-storage': [SKIP],
+  'shared-memory/shared-struct-surface': [SKIP],
+  'shared-memory/shared-struct-type-registry': [SKIP],
+  'shared-memory/shared-struct-workers': [SKIP],
+  'shared-memory/shared-struct-workers-optimized-code': [SKIP],
+  'shared-memory/shared-value-barrier-optimization': [SKIP],
+  'shared-memory/shrink-large-object': [SKIP],
 
   ##############################################################################
   # Tests where variants make no sense.
@@ -117,6 +176,9 @@
   # https://crbug.com/505063230
   'sandbox/regress-488362583': [SKIP],
 
+  # Fails on unrelated commit.
+  'sandbox/hardware-watchpoints/regress-524854777': [SKIP],
+
   ##############################################################################
   # Long-running tests.
   # We really should find better solutions for these.
@@ -124,6 +186,7 @@
   'harmony/promise-any-overflow-1': [SKIP],
   'migrations': [SKIP],
   'regress/regress-2073': [SKIP],
+  'wasm/wrapper-microbenchmark': [SKIP],
 
   ##############################################################################
   # Tests verifying CHECK and ASSERT.
@@ -160,7 +223,6 @@
   # Slow tests.
   'array-functions-prototype-misc': [PASS, SLOW],
   'array-tostring-stack-overflow': [PASS, SLOW, ['arch != x64', SKIP]],
-  'compiler/deopt-pretenure': [PASS, SLOW],
   'compiler/regress-461531853': [PASS, SLOW],
   'compiler/regress-9017': [PASS, SLOW],
   'compiler/regress-crbug-11564': [PASS, SLOW],
@@ -183,18 +245,28 @@
   'regress/regress-605470': [PASS, SLOW],
   'regress/regress-655573': [PASS, SLOW],
   'regress/regress-1200351': [PASS, SLOW],
+  # Runs a few thousand localeCompare calls, each of which re-runs an ICU
+  # collator check under --enable-slow-asserts.
+  'regress/regress-539212794': [PASS, SLOW],
   'regress/regress-381390367': [PASS, SLOW, ['(arch == arm or arch == arm64) and simulator_run', SKIP]],
   'regress/regress-crbug-808192': [PASS, SLOW, NO_VARIANTS, ['arch not in (ia32, x64)', SKIP], ['tsan', SKIP]],
   'regress/regress-crbug-918301': [PASS, SLOW, NO_VARIANTS, ['mode != release or dcheck_always_on', SKIP], ['(arch == arm or arch == arm64) and simulator_run', SKIP]],
   'regress/regress-crbug-1276923': [PASS, SLOW],
+  # Builds a chain of 80000 functions, which takes minutes with dchecks.
+  'regress/regress-crbug-388320179': [PASS, ['mode != release', SKIP]],
   'regress/regress-390568195': [PASS, SLOW, NO_VARIANTS, ['mode != release or dcheck_always_on', SKIP], ['arch != x64', SKIP]],
   'regress/regress-447613219': [PASS, SLOW],
   'regress/regress-494583765' : [PASS, SLOW],
   'regress/regress-7558019': [PASS, SLOW],
   'regress/regress-499721612': [PASS, SLOW],
   'regress/regress-498010834': [PASS, SLOW],
+  'regress/regress-506499280-extended': [PASS, SLOW],
+  'regress/regress-558568713': [PASS, SLOW, NO_VARIANTS],
+  'regress/regress-rab-proto-oob': [PASS, SLOW, ['tsan', SKIP]],
   'regress/regress-crbug-503557995-b': [PASS, ['mode != release or simulator_run', SKIP]],
+  'regress/regress-crbug-540324230': [PASS, SLOW],
   'regress/wasm/regress-810973': [PASS, SLOW],
+  'sandbox/regress/regress-585869521': [PASS, SLOW],
   'sealed-array-reduce': [PASS, SLOW],
   'string-replace-gc': [PASS, SLOW],
   'tools/processor': [PASS, SLOW],
@@ -208,6 +280,7 @@
   'wasm/compare-exchange64-stress': [PASS, SLOW, NO_VARIANTS],
   'wasm/code-space-overflow': [PASS, SLOW, NO_VARIANTS, ['gc_stress == True or (simulator_run and mode == debug)', SKIP]],
   'wasm/max-wasm-functions': [PASS, SLOW, ['mode != release or dcheck_always_on or simulator_run or verify_predictable', SKIP], ['tsan', SKIP]],
+  'wasm/test-growable-tail-call-matrix': [PASS, SLOW],
   'wasm/wasm-interpreter': [PASS, SLOW],
 
   # Very slow on ARM, MIPS, RISCV and LOONG, contains no architecture dependent code.
@@ -224,9 +297,6 @@
   # Test is only enabled on ASAN. Takes too long on many other bots.
   # Also disabled on Mac ASAN for https://crbug.com/v8/11437.
   'regress/regress-crbug-9161': [PASS, SLOW, ['not asan or system == macos', SKIP]],
-
-  # Test is only enabled on ASAN because it relies on ASAN stack poisoning.
-  'regress/regress-532288251': [PASS, ['not asan', SKIP]],
 
   # OOM with too many isolates/memory objects (https://crbug.com/1010272)
   # Predictable tests fail due to race between postMessage and GrowMemory
@@ -249,6 +319,8 @@
   'regress/regress-1034322': [PASS, HEAVY, NO_VARIANTS, ['mode != release', SKIP]],
   'regress/regress-1320641': [PASS, HEAVY],
   'regress/regress-1447343': [PASS, HEAVY],
+  'regress/regress-571944332': [PASS, HEAVY],
+  'regress/wasm/regress-523591366': [PASS, HEAVY],
   'wasm/grow-huge-memory': [PASS, HEAVY],
   'wasm/grow-huge-memory-resizable-buffer': [PASS, HEAVY],
   'wasm/huge-memory': [PASS, HEAVY],
@@ -299,6 +371,184 @@
   'arbitrary-length-varargs-prototype-setter': [PASS, ['mode == debug or simulator_run or lower_limits_mode', SKIP]],
 
   'regress/regress-509622555*': [['not sparkplug_plus', SKIP]],
+  'sandbox/regress-567222739*': [['not sparkplug_plus', SKIP]],
+  'baseline/embedded-feedback-monotonic': [['not sparkplug_plus', SKIP]],
+
+  # Because of frontend lowerings being different in Maglev and Turbofan, some
+  # unit tests don't pass when using Maglev as a frontend for Turboshaft.
+
+  # Const tracking let is different in Turbofan and Maglev.
+  'const-tracking-let-*': [SKIP],
+
+  # Maglev doesn't silent holey NaNs if it hasn't seen any, unlike Turbofan.
+  'getters-on-elements': [SKIP],
+
+  # Maglev deopts more aggressively on insufficient feedback.
+  'array-literal-transitions': [SKIP],
+
+  # Maglev doesn't inline String.prototype.includes.
+  'optimized-string-includes': [SKIP],
+
+  # Maglev doesn't optimize string wrapper addition.
+  'string-wrapper-add-1': [SKIP],
+  'string-wrapper-add-2': [SKIP],
+
+  # Maglev doesn't specialize == on mixed objects/smi/oddballs inputs.
+  'compiler/abstract-equal-undetectable': [SKIP],
+  'compiler/abstract-equal-oddball': [SKIP],
+  'compiler/abstract-equal-receiver': [SKIP],
+
+  # Maglev doesn't specialize much when it comes to BigInt operations.
+  'compiler/bigint-bitwise-*': [SKIP],
+  'compiler/bigint-asuintn': [SKIP],
+  'compiler/bigint-compare': [SKIP],
+  'compiler/bigint-divide': [SKIP],
+  'compiler/bigint-modulus': [SKIP],
+  'compiler/bigint-asintn': [SKIP],
+  'compiler/bigint-equal': [SKIP],
+  'compiler/bigint-add-no-deopt-loop': [SKIP],
+  'compiler/bigint-multiply': [SKIP],
+  'compiler/bigint64-mul-no-deopt-loop': [SKIP],
+  'compiler/bigint64-add-no-deopt-loop': [SKIP],
+  'compiler/bigint64-sub-no-deopt-loop': [SKIP],
+  'compiler/bigint64-div-no-deopt-loop': [SKIP],
+  'compiler/bigint64-array': [SKIP],
+  'compiler/bigint-shift-right': [SKIP],
+  'compiler/bigint-shift-left': [SKIP],
+  'compiler/bigint-multiply-truncate': [SKIP],
+  'compiler/bigint64-mod-no-deopt-loop': [SKIP],
+  'regress/regress-1212583': [SKIP],
+  'regress/regress-1371935': [SKIP],
+  'regress/regress-9441': [SKIP],
+
+  # Maglev doesn't inline some Dataview accessors.
+  'compiler/dataview-detached': [SKIP],
+  'compiler/dataview-deopt': [SKIP],
+  'compiler/dataview-get': [SKIP],
+  'compiler/dataview-set': [SKIP],
+
+  # Maglev doesn't lower CallWithSpread.
+  'compiler/regress-385386138': [SKIP],
+
+  # Maglev doesn't unroll constant arrays in apply.
+  'compiler/function-apply-constant-array': [SKIP],
+  'compiler/function-apply-constant-slow-array': [SKIP],
+
+  # Various missing lowerings/specializations in Maglev.
+  'compiler/deopt-pretenure': [SKIP, SLOW],
+  'compiler/opt-higher-order-functions': [SKIP],
+  'compiler/constant-fold-cow-array': [SKIP],
+  'compiler/promise-resolve-stable-maps': [SKIP],
+  'compiler/array-multiple-receiver-maps': [SKIP],
+  'compiler/string-charAt': [SKIP],
+  'compiler/strict-equal-receiver': [SKIP],
+  'compiler/string-endswith': [SKIP],
+  'compiler/string-from-code-point': [SKIP],
+  'compiler/regress-9945-1': [SKIP],
+  'es6/iterator-eager-deopt': [SKIP],
+  'es6/array-iterator-turbo': [SKIP],
+  'compiler/typedarray-resizablearraybuffer': [SKIP],
+  'optimized-filter': [SKIP],
+  'optimized-map': [SKIP],
+  'compiler/bound-functions-serialize': [SKIP],
+  'field-type-tracking': [SKIP],
+
+  # %TurbofanStaticAssert that don't hold because of various missing
+  # optimizations in Turbolev.
+  'compiler/concurrent-inlining-1': [SKIP],
+  'compiler/concurrent-inlining-2': [SKIP],
+  'compiler/construct-bound-function': [SKIP],
+  'compiler/js-create-arguments': [SKIP],
+  'compiler/js-create': [SKIP],
+  'compiler/load-elimination-const-field': [SKIP],
+  'compiler/reference-equal-boolean': [SKIP],
+  'compiler/serializer-feedback-propagation-2': [SKIP],
+
+  # --maglev-inline-api-calls is currently not supported by the translation.
+  'regress/regress-crbug-1496606': [SKIP],
+
+  # --jitless tests not supported
+  'regress/regress-992389': [SKIP],
+  'regress/regress-crbug-419454582': [SKIP],
+
+  # Turboshaft cannot call Construct_WithFeedback, which is required to make
+  # this test  pass with Maglev as a frontend (Turbofan does other lowering
+  # that don't require calling Construct_WithFeedback).
+  'array-constructor-feedback': ['arch == arm64', SKIP],
+
+  # Maglev deopts on non-int division, even if the result is truncated after.
+  'shift-for-integer-div': [SKIP],
+  # Maglev deopts on negative zero for int32, even if truncated afterward.
+  'compiler/number-abs': [SKIP],
+  'compiler/number-floor': [SKIP],
+  'compiler/number-ceil': [SKIP],
+  'compiler/number-min': [SKIP],
+  'compiler/number-max': [SKIP],
+  'compiler/number-round': [SKIP],
+  'compiler/number-trunc': [SKIP],
+  'compiler/number-modulus': [SKIP],
+  'compiler/number-toboolean': [SKIP],
+  'compiler/number-comparison-truncations': [SKIP],
+  'regress/regress-2132': [SKIP],
+  'compiler/regress-1199345': [SKIP],
+  'wasm/bigint-opt': [SKIP],
+  # Maglev doesn't inline the call being tested here.
+  'compiler/call-with-arraylike-or-spread': [SKIP],
+  'compiler/call-with-arraylike-or-spread-3': [SKIP],
+  'compiler/call-with-arraylike-or-spread-4': [SKIP],
+  'compiler/call-with-arraylike-or-spread-5': [SKIP],
+  'compiler/call-with-arraylike-or-spread-6': [SKIP],
+  'compiler/call-with-arraylike-or-spread-7': [SKIP],
+  'compiler/serializer-call': [SKIP],
+  'compiler/serializer-apply': [SKIP],
+  'compiler/serializer-accessors': [SKIP],
+  'compiler/serializer-transition-propagation': [SKIP],
+  'compiler/serializer-dead-after-jump': [SKIP],
+  'compiler/serializer-dead-after-return': [SKIP],
+  'es6/super-ic-opt-no-turboprop': [SKIP],
+  'regress/regress-1049982-1': [SKIP],
+  'regress/regress-1049982-2': [SKIP],
+  # Maglev doesn't support fast API calls.
+  'compiler/fast-api-annotations': [SKIP],
+  'compiler/fast-api-attributes': [SKIP],
+  'compiler/fast-api-calls': [SKIP],
+  'compiler/fast-api-calls-8args': [SKIP],
+  'compiler/fast-api-calls-nested': [SKIP],
+  'compiler/fast-api-calls-string': [SKIP],
+  'compiler/fast-api-calls-pointer': [SKIP],
+  'compiler/fast-api-calls-64-bit-integer-values': [SKIP],
+  'compiler/fast-api-calls-throw': [SKIP],
+  'compiler/fast-api-deopt': [SKIP],
+  'compiler/fast-api-interface-types': [SKIP],
+  'compiler/fast-api-sequences*': [SKIP],
+  'wasm/fast-api-calls-with-wellknown-imports*': [SKIP],
+  'regress/wasm/regress-368086282': [SKIP],
+  'regress/wasm/regress-438770394': [SKIP],
+  'regress/regress-505551322': [SKIP],
+  'regress/regress-508672637': [SKIP],
+  'regress/regress-fast-api-uint64-negative': [SKIP],
+  'regress/regress-366323469': [SKIP],
+  'regress/regress-366635361': [SKIP],
+  # Maglev doesn't specialise the IsBeingInterpreted runtime func.
+  'compiler/is-being-interpreted-1': [SKIP],
+  # This test appears to be relying on no adding a map stability check, but
+  # instead using a field representation dependency and allowing a read from
+  # the deprecated map. Wiring this through in Maglev would be too messy to be
+  # worth it.
+  'regress/regress-map-invalidation-2': [SKIP],
+  'turboshaft/extras-cped': [SKIP],
+  # Maglev does not support additive safe ints.
+  'additive-safe-int-feedback': [SKIP],
+  'regress-398879933': [SKIP],
+  'regress-399698534': [SKIP],
+  'regress-414738826': [SKIP],
+
+  # TODO(dmercadier,505648716): fix LateLoadElimination's map tracking and re-enable this test.
+  'turbolev/load-elimination-backing-store-alias': [SKIP],
+
+  # Turbofan specific synchronization point.
+  'sandbox/regress/regress-502997649': [SKIP],
+
 }],  # ALWAYS
 
 ################################################################################
@@ -374,11 +624,6 @@
 }],
 
 ################################################################################
-['not cppgc_microtask_queue', {
-  'sandbox/regress/regress-508092629': [SKIP],
-}],
-
-################################################################################
 ['not lower_limits_mode', {
   # Skip tests that's supposed to run only in lower_limits_mode.
   'lower_limits_mode/*': [SKIP],
@@ -438,6 +683,7 @@
   'wasm/atomics-memory64': [SKIP],
   'compiler/inlining-exponential': [SKIP],
   # Profiler test is flaky on simulators.
+  'regress/wasm/regress-574704749': [SKIP],
   'wasm/log-wasm-to-js-wrapper-callref': [SKIP],
   'wasm/log-wasm-to-js-wrapper-indirect': [SKIP],
   'es6/big-weakmap': [SKIP],
@@ -469,28 +715,14 @@
   # Skip tests not suitable for GC stress.
   'allocation-site-info': [SKIP],
   'array-constructor-feedback': [SKIP],
-  'array-feedback': [SKIP],
-  'array-literal-feedback': [SKIP],
+  'array-literal-transitions-no-pretenuring': [SKIP],
   'd8/d8-performance-now': [SKIP],
-  'elements-kind': [SKIP],
-  'elements-transition-hoisting': [SKIP],
-  'fast-prototype': [SKIP],
-  'field-type-tracking': [SKIP],
-  'getters-on-elements': [SKIP],
-  'es6/block-let-crankshaft': [SKIP],
-  'maglev/osr-to-tf': [SKIP],
-  'maglev/unstable-map-transition': [SKIP],
   'opt-elements-kind': [SKIP],
-  'osr-elements-kind': [SKIP],
-  'compiler/number-divide': [SKIP],
-  'regress/regress-crbug-137689': [SKIP],
   'regress/regress-trap-allocation-memento': [SKIP],
-  'regress/regress-2249': [SKIP],
-  'regress/regress-3709': [SKIP],
   'regress/regress-4121': [SKIP],
-  'regress/regress-6989': [SKIP],
-  'compare-known-objects-slow': [SKIP],
-  'compiler/array-multiple-receiver-maps': [SKIP],
+  # --concurrent-recompilation-delay sleeps before the compile starts, so the
+  # test's cell rotation finishes before the broker reads the cell.
+  'regress/regress-crbug-560233248': [SKIP],
   # Tests taking too long
   'regress/regress-1122': [SKIP],
   'regress/regress-353551': [SKIP],
@@ -501,6 +733,7 @@
   'whitespaces': [SKIP],
   'baseline/*': [SKIP],
   'regress/regress-chromium-1194026': [SKIP],
+  'regress/regress-crbug-540324230': [SKIP],
 
   # Unsuitable for GC stress because coverage information is lost on GC.
   'code-coverage-ad-hoc': [SKIP],
@@ -556,13 +789,11 @@
   # BUG(v8:12561)
   'spread-large-map': [SKIP],
 
-  # Flaky tests due to GC interferring with optimization.
-  'compiler/regress-crbug-1323114': [SKIP],
-  'wasm/wasm-gc-inlining': [SKIP], #BUG(397252111)
-  'maglev/load_mutable_heap_slot_context_specialized': [SKIP],
-
   # https://crbug.com/v8/13461
   'maglev/inner-function': [SKIP],
+
+  # https://crbug.com/552791801
+  'maglev/float64-conversions': [SKIP],
 
   # https://crbug.com/v8/13916
   'readonly': [SKIP],
@@ -572,6 +803,9 @@
 
   # The --stress-compaction flag prevents minor GCs.
   'weakrefs/minor-gc-*': [SKIP],
+
+  # GC stress sets --concurrent-recompilation-delay itself.
+  'compiler/regress-542923494': [SKIP],
 }],  # 'gc_stress'
 
 ##############################################################################
@@ -605,6 +839,7 @@
   'weakrefs/finalizationregistry-independent-lifetime-multiple': [SKIP],
   'weakrefs/finalizationregistry-keeps-holdings-alive': [SKIP],
   'weakrefs/finalizationregistry-scheduled-for-cleanup-multiple-times': [SKIP],
+  'weakrefs/minor-gc-*': [SKIP],
   'weakrefs/multiple-dirty-finalization-groups': [SKIP],
   'weakrefs/reentrant-gc-from-cleanup': [SKIP],
   'weakrefs/symbol-as-weakref-target-gc': [SKIP],
@@ -643,7 +878,11 @@
 
   'sandbox/regress/regress-334120897': [SKIP],
   'sandbox/regress/regress-349502157': [SKIP],
+  'sandbox/regress/regress-572826713': [SKIP],
+  'sandbox/regress/regress-574792351': [SKIP],
+  'sandbox/regress/regress-581560002': [SKIP],
   'sandbox/regress-537948358': [SKIP],
+  'sandbox/regress-558640961': [SKIP],
   'sandbox/wasm-inlining-sigcheck': [SKIP],
   'sandbox/wasm-signature-verification': [SKIP],
   'sandbox/wasm-table-import': [SKIP],
@@ -666,6 +905,15 @@
 ##############################################################################
 ['not has_wasm_interpreter or variant != jitless', {
   # Tests to run only with the Wasm interpreter.
+  'regress/wasm/regress-drumbrake-array-segment-args': [SKIP],
+  'regress/wasm/regress-drumbrake-cast-nofunc': [SKIP],
+  'regress/wasm/regress-drumbrake-exception-null': [SKIP],
+  'regress/wasm/regress-drumbrake-exnref': [SKIP],
+  'regress/wasm/regress-drumbrake-import-context': [SKIP],
+  'regress/wasm/regress-drumbrake-import-null': [SKIP],
+  'regress/wasm/regress-drumbrake-return-call-subtype': [SKIP],
+  'regress/wasm/regress-drumbrake-v128-js-boundary': [SKIP],
+  'regress/wasm/regress-interpreter-failed-reentry': [SKIP],
   'wasm/wasm-interpreter-fuzzer' : [SKIP],
   'wasm/wasm-interpreter-memory*' : [SKIP],
 }],  # not has_wasm_interpreter or variant != jitless
@@ -680,16 +928,17 @@
 ##############################################################################
 ['not has_wasm_interpreter', {
   # This sandbox regression test forces --wasm-jitless to exercise the DrumBrake
-  # interpreter's JS-to-Wasm wrapper.
+  # interpreter.
   'sandbox/regress-522294322': [SKIP],
   # These sandbox regression tests force --wasm-jitless to exercise the
   # DrumBrake interpreter's InterpreterHandle handling.
   'sandbox/regress-527689557-1': [SKIP],
   'sandbox/regress-527689557-2': [SKIP],
   'sandbox/regress-535518222': [SKIP],
+  'sandbox/wasm-interpreter-reentrant-throw-overlap': [SKIP],
 }],  # not has_wasm_interpreter
 
-['has_wasm_interpreter and variant == jitless', {
+['variant == jitless', {
   # Skip tests that require Wasm experimental features not supported by the
   # Wasm interpreter, or that explicitly require compilation.
 
@@ -729,6 +978,13 @@
   'wasm/memory-control': [SKIP],
   'regress/wasm/regress-493307331': [SKIP],
 
+  # --wasm-acquire-release
+  'wasm/acq-rel-fence': [SKIP],
+  'wasm/acq-rel-load-and-store': [SKIP],
+  'wasm/acq-rel-rmw-operations': [SKIP],
+  'regress/wasm/regress-516102113': [SKIP],
+  'regress/wasm/regress-518131466': [SKIP],
+
   # exnref
   'regress/wasm/regress-14689': [SKIP],
   'regress/wasm/regress-1502837': [SKIP],
@@ -738,6 +994,7 @@
   'regress/wasm/regress-377620832': [SKIP],
   'regress/wasm/regress-410295354': [SKIP],
   'regress/wasm/regress-434008619': [SKIP],
+  'regress/wasm/regress-563427048': [SKIP],
   'wasm/exnref*': [SKIP],
   'wasm/gc-casts-exnref': [SKIP],
   'wasm/gc-casts-invalid': [SKIP],
@@ -757,9 +1014,13 @@
   'regress/wasm/regress-v8-14471': [SKIP],
   'wasm/jspi*': [SKIP],
   'wasm/growable-stacks': [SKIP],
+  'wasm/growable-stacks-simd': [SKIP],
+  'wasm/test-growable-tail-call-*': [SKIP],
 
   # --wasm-growable-stacks
+  'regress/wasm/regress-421055121': [SKIP],
   'regress/wasm/regress-513250424': [SKIP],
+  'regress/wasm/regress-520777574': [SKIP],
 
   # --wasm-wasmfx
   'regress/wasm/regress-455832038': [SKIP],
@@ -770,6 +1031,8 @@
   'regress/wasm/regress-493430818': [SKIP],
   'regress/wasm/regress-493529579': [SKIP],
   'regress/wasm/regress-493521637': [SKIP],
+  'regress/wasm/regress-557846268': [SKIP],
+  'regress/wasm/regress-wasmfx-unreachable-resume': [SKIP],
   'wasm/cont-bind': [SKIP],
   'wasm/regress-496645739': [SKIP],
   'wasm/regress-497667917': [SKIP],
@@ -782,9 +1045,6 @@
   'wasm/stack-switching*': [SKIP],
   'wasm/wasmfx*': [SKIP],
 
-  # --wasm-growable-stacks
-  'regress/wasm/regress-421055121': [SKIP],
-
   # --wasm-stringref
   'regress/wasm/regress-324475066': [SKIP],
   'regress/wasm/regress-324690505': [SKIP],
@@ -795,6 +1055,7 @@
   'regress/wasm/regress-497330272': [SKIP],
   'regress/wasm/regress-511160771': [SKIP],
   'regress/wasm/regress-516109051': [SKIP],
+  'regress/wasm/regress-565341967': [SKIP],
   'regress/wasm/regress-crbug-1463232': [SKIP],
   'regress/wasm/regress-crbug-1466312': [SKIP],
   'regress/wasm/regress-v8-14710': [SKIP],
@@ -821,7 +1082,7 @@
   'regress/wasm/regress-350779988': [SKIP],
   'regress/wasm/regress-366350772': [SKIP],
   'regress/wasm/regress-397043084': [SKIP],
-  'wasm/denormals': [SKIP],
+  'regress/wasm/regress-523591366': [SKIP],
   'wasm/deopt/*': [SKIP],
   'wasm/enter-debug-state': [SKIP],
   'wasm/liftoff-trap-handler': [SKIP],
@@ -854,7 +1115,6 @@
   # --wasm-lazy-validation
   'regress/wasm/regress-334687959': [SKIP],
   'regress/wasm/regress-441221187': [SKIP],
-  'regress/wasm/regress-505124865': [SKIP],
 
   # Wasm imported strings (just text-decoder or text-encoder)
   'wasm/imported-strings-utf8': [SKIP],
@@ -883,6 +1143,11 @@
   'regress/wasm/regress-521064735': [SKIP],
   'regress/wasm/regress-524830496': [SKIP],
   'regress/wasm/regress-536581698': [SKIP],
+  'regress/wasm/regress-552026580': [SKIP],
+  'regress/wasm/regress-563068683': [SKIP],
+  'regress/wasm/regress-565565747': [SKIP],
+  'regress/wasm/regress-567624365': [SKIP],
+  'regress/wasm/regress-568629618': [SKIP],
   'wasm/shared-everything/*': [SKIP],
   'wasm/subtyping-invalid': [SKIP],
 
@@ -902,11 +1167,18 @@
   'regress/wasm/regress-407298298': [SKIP],
   'regress/wasm/regress-407797300': [SKIP],
   'regress/wasm/regress-408254017': [SKIP],
+  'regress/wasm/regress-567481597': [SKIP],
   'regress/wasm/regress-crbug-408253898': [SKIP],
 
   # --wasm-fp16
   'regress/wasm/regress-499027764': [SKIP],
   'regress/wasm/regress-504612573': [SKIP],
+  'regress/wasm/regress-565847635': [SKIP],
+  'regress/wasm/regress-567911985': [SKIP],
+  'regress/wasm/regress-570433240': [SKIP],
+  'regress/wasm/regress-570433264': [SKIP],
+  'regress/wasm/regress-573260377': [SKIP],
+  'regress/wasm/regress-simd-526303932': [SKIP],
   'wasm/fp16-load-mul': [SKIP],
   'wasm/fp16-oob-trap': [SKIP],
   'wasm/fp16-store': [SKIP],
@@ -947,8 +1219,12 @@
   'regress/wasm/regress-457106696': [SKIP],
   'regress/wasm/regress-513063392': [SKIP],
   'regress/wasm/regress-525437482': [SKIP],
+  'regress/wasm/regress-561662099': [SKIP],
+  'regress/wasm/regress-563427048*': [SKIP],
+  'regress/wasm/regress-567171844': [SKIP],
   'wasm/custom-descriptors*': [SKIP],
   'wasm/exact-types': [SKIP],
+  'wasm/wasm-gc-js-roundtrip': [SKIP],
 
   # --wasm-compact-imports
   'wasm/compact-imports': [SKIP],
@@ -957,9 +1233,10 @@
   'regress/wasm/regress-515525741': [SKIP],
   'regress/wasm/regress-516102112-1': [SKIP],
   'regress/wasm/regress-simd-520944504': [SKIP],
+  'wasm/wide-add': [SKIP],
   'wasm/wide-arithmetic': [SKIP],
 
-  # --experimental-wasm-imported-strings-utf8
+  # --wasm-imported-strings-utf8
   'regress/wasm/regress-525472599': [SKIP],
 
   # --wasm-deopt
@@ -978,12 +1255,14 @@
   'regress/wasm/regress-8896': [SKIP],
   'wasm/compiled-module-serialization': [SKIP],
   'wasm/print-code': [SKIP],
+  'wasm/regress-535877252-2': [SKIP], # Compiled-wrapper stack headroom.
 
   # Other tests that require compilation.
   'compiler/fast-api-calls-wasm': [SKIP],
+  'maglev/regress-498199197': [SKIP],
   'regress/wasm/regress-403308742': [SKIP],
   'regress/wasm/regress-488943662': [SKIP],
-  'wasm/regression-521715545': [SKIP], # --wasm-code-coverage
+  'regress/wasm/regress-505124865': [SKIP], # --wasm-compilation-hints
   'wasm/async-compile': [SKIP],
   'wasm/log-code-after-post-message': [SKIP],
   'wasm/multiple-code-spaces': [SKIP],
@@ -991,6 +1270,7 @@
   'wasm/wrapper-compilation': [SKIP],
 
   # Tests that expect different profiling samples.
+  'regress/wasm/regress-574704749': [SKIP],
   'wasm/log-wasm-to-js-wrapper-indirect': [SKIP],
 
   # Interpreter stack trace not fully implemented yet.
@@ -1014,6 +1294,7 @@
   'regress/wasm/regress-325372946': [SKIP],
   'regress/wasm/regress-326091470': [SKIP],
   'regress/wasm/regress-326904344': [SKIP],
+  'regress/wasm/regress-336507783': [SKIP],
   'regress/wasm/regress-353582136': [SKIP],
   'regress/wasm/regress-353913485': [SKIP],
   'regress/wasm/regress-354324155*': [SKIP],
@@ -1034,11 +1315,21 @@
   'regress/wasm/regress-511772679': [SKIP],
   'regress/wasm/regress-518697709': [SKIP],
   'regress/wasm/regress-524792614': [SKIP],
-  'regress/wasm/regress-530658019': [SKIP],
+  'regress/wasm/regress-535659723': [SKIP],
+  'regress/wasm/regress-538378084': [SKIP],
+  'regress/wasm/regress-540446645': [SKIP],
+  'regress/wasm/regress-543901836': [SKIP],
+  'regress/wasm/regress-561660149': [SKIP],
   'regress/wasm/regress-crbug-1507751': [SKIP],
   'regress/wasm/regress-simd-518058891': [SKIP],
+  'regress/wasm/regress-simd-525600038': [SKIP],
   'regress/wasm/regress-simd-526303929': [SKIP],
   'regress/wasm/regress-simd-528884838': [SKIP],
+  'regress/wasm/regress-simd-549328680*': [SKIP],
+  'regress/wasm/regress-simd-555760230': [SKIP],
+  'regress/wasm/regress-simd-555806042*': [SKIP],
+  'regress/wasm/regress-simd-557107349': [SKIP],
+  'regress/wasm/regress-simd-570497964': [SKIP],
   'wasm/bit-shift-right': [SKIP],
   'wasm/bounds-check-turbofan': [SKIP],
   'wasm/enter-and-leave-debug-state': [SKIP],
@@ -1084,16 +1375,11 @@
   'regress/wasm/regress-498814570': [SKIP],
   'regress/wasm/regress-498818401': [SKIP],
   'regress/wasm/regress-500113958': [SKIP],
-
-  # --wasm-acquire-release
-  'regress/wasm/regress-516102113': [SKIP],
-  'regress/wasm/regress-518131466': [SKIP],
-  'wasm/acq-rel-*': [SKIP],
+  'regress/wasm/regress-555812363': [SKIP],
 
   # The interpreter call stack contains an additional top frame if we throw a
   # type-mismatch exception before executing the Wasm function.
   'regress/wasm/regress-366635354': [SKIP],
-
 
   # Interpreter needs more stack space
   'wasm/turboshaft/reduction-shuffle': [SKIP],
@@ -1116,6 +1402,12 @@
 ['arch != arm64', {
   'wasm/half-shuffles': [SKIP],
   'wasm/redundant-shuffle-lanes': [SKIP],
+  'wasm/interleaved-loads': [SKIP],
+  'regress/wasm/regress-simd-467479137': [SKIP],
+  'regress/wasm/regress-simd-549328680': [SKIP],
+  'regress/wasm/regress-simd-549328680-2': [SKIP],
+  'regress/wasm/regress-simd-511097641': [SKIP],
+  'regress/wasm/regress-simd-525600038': [SKIP],
 }],
 
 ##############################################################################
@@ -1134,31 +1426,10 @@
   'regexp-tier-up-multiple': [SKIP],
   'regress/regress-996234': [SKIP],
 
-  # These tests rely on TurboFan being enabled.
+  # These tests rely on TurboFan being enabled and suppress flag contradiction
+  # checks (--flag-processing-mode=ignore-contradictions or --fuzzing).
   'ensure-growing-store-learns': [SKIP],
-  'compiler/call-with-arraylike-or-spread*': [SKIP],
-  'compiler/fast-api-calls': [SKIP],
-  'compiler/fast-api-attributes': [SKIP],
-  'compiler/fast-api-interface-types': [SKIP],
-  'compiler/fast-api-deopt': [SKIP],
-  'regress/regress-505551322': [SKIP],
-  'regress/regress-508672637': [SKIP],
-  'compiler/regress-crbug-1201011': [SKIP],
-  'compiler/regress-crbug-1201057': [SKIP],
-  'compiler/regress-crbug-1201082': [SKIP],
-  'compiler/regress-331909453': [SKIP],
-  'compiler/regress-crbug-1457532': [SKIP],
   'regress/regress-390675705': [SKIP],
-  'regress/regress-395028748': [SKIP],
-  'regress/regress-424627229': [SKIP],
-  'regress/regress-438321229': [SKIP],
-
-  'wasm/fast-api-calls-with-wellknown-imports*': [SKIP],
-  'regress/wasm/regress-368086282': [SKIP],
-  'regress/wasm/regress-438770394': [SKIP],
-
-  'maglev/extras-cped': [SKIP],
-  'turboshaft/extras-cped': [SKIP],
 
   # These tests check that we can trace the compiler.
   'tools/compiler-trace-flags': [SKIP],
@@ -1173,9 +1444,6 @@
   'regress/regress-10138': [SKIP],
   'regress/regress-1078913': [SKIP],
 
-  # Flag --no-jitless incompatible with jitless
-  'opt-proto-seq/*': [SKIP],
-
   # Baseline incompatible with jitless
   'baseline/*': [SKIP],
 
@@ -1188,6 +1456,7 @@
   # Case-insensitive unicode regexp relies on case mapping provided by ICU.
   'es6/unicode-regexp-ignore-case': [FAIL],
   'es7/regexp-ui-word': [FAIL],
+  'regexp/first-character-reject-bitset': [FAIL],
   'regress/regress-5036': [FAIL],
 
   # Desugaring regexp property class relies on ICU. Anything goes as long as we
@@ -1200,9 +1469,11 @@
 
   # RegExp unicode tests relies on ICU for property classes and
   # case-insensitive unicode patterns.
+  'harmony/regexp-unicode-sets-class-string-disjunction': [SKIP],
   'regexp-unicode-sets': [PASS,FAIL],
   'regexp-not-jetstream': [SKIP],
   'regexp-jetstream': [SKIP],
+  'regress/regress-571871980': [SKIP],
 
   # The noi18n build cannot parse characters in supplementary plane.
   'harmony/regexp-named-captures': [FAIL],
@@ -1217,6 +1488,7 @@
   'tzoffset-transition-moscow': [PASS,FAIL],
   'tzoffset-transition-new-york': [PASS,FAIL],
   'tzoffset-seoul': [PASS,FAIL],
+  'tzoffset-fractional-los-angeles': [PASS,FAIL],
 
   # i18n is required for Intl
   'regress/regress-crbug-1052647': [PASS,FAIL],
@@ -1224,6 +1496,8 @@
   'regress/regress-1447383': [SKIP],
   'regress/regress-crbug-335592010': [SKIP],
   'regress/regress-352402863': [SKIP],
+  'regress/regress-549231120': [SKIP],
+  'regress/regress-557076207': [SKIP],
   'string-localecompare-inline': [SKIP],
 
   # Non-BMP characters currently aren't considered identifiers without i18n
@@ -1277,7 +1551,9 @@
   'regress/regress-1320641': [SKIP],
   'regress/regress-354626177': [SKIP],
   'regress/wasm/regress-398439335': [SKIP],
+  'regress/wasm/regress-523591366': [SKIP],
   'turbolev/regress-488090094': [SKIP],
+  'turbolev/dataview-deopt-oob': [SKIP],
   'maglev/regress-498816446-3': [SKIP],
   'maglev/regress-521604719': [SKIP],
 
@@ -1447,6 +1723,8 @@
 ['tsan == True', {
   # TODO(354103254): There are still data races on background compilation.
   'regress/regress-350779648': [SKIP],
+  # TODO(558522508): Data race on background compilation.
+  'regress/regress-crbug-521483370': [SKIP],
 
   # https://bugs.chromium.org/p/v8/issues/detail?id=7102
   # Flaky due to huge string allocation.
@@ -1623,12 +1901,6 @@
 
   # MIPS64 port doesn't support maglev yet.
   'turbolev/*': [SKIP],
-
-  # Flush to zero is not supported yet.
-  'd8/flush-denormals-flag': [SKIP],
-  'd8/flush-denormals-helper': [SKIP],
-  'd8/flush-denormals-worker': [SKIP],
-  'wasm/denormals': [SKIP]
 }],  # 'arch == mips64el or arch == mips64'
 
 ##############################################################################
@@ -1637,12 +1909,6 @@
   # This test fail because when convert sNaN to qNaN, loong64 use a different
   # qNaN encoding with x86 architectures
   'wasm/float-constant-folding': [SKIP],
-
-  # Flush to zero is not supported yet.
-  'd8/flush-denormals-flag': [SKIP],
-  'd8/flush-denormals-helper': [SKIP],
-  'd8/flush-denormals-worker': [SKIP],
-  'wasm/denormals': [SKIP]
 }],  # 'arch == loong64'
 
 ##############################################################################
@@ -1689,12 +1955,6 @@
 
   # This often fails in debug mode because it is too slow.
   'd8/d8-performance-now': [PASS, ['mode == debug', SKIP]],
-
-  # Flush to zero is not supported yet.
-  'd8/flush-denormals-flag': [SKIP],
-  'd8/flush-denormals-helper': [SKIP],
-  'd8/flush-denormals-worker': [SKIP],
-  'wasm/denormals': [SKIP],
 }],  # 'arch == riscv64 or arch == riscv32'
 
 
@@ -1743,6 +2003,7 @@
   'tzoffset-transition-new-york': [SKIP],
   'tzoffset-transition-new-york-noi18n': [SKIP],
   'tzoffset-seoul': [SKIP],
+  'tzoffset-fractional-los-angeles': [SKIP],
   'tzoffset-seoul-noi18n': [SKIP],
 
   # Suspect to stress other tests when run in background.
@@ -1771,6 +2032,7 @@
   'tzoffset-transition-new-york': [SKIP],
   'tzoffset-transition-new-york-noi18n': [SKIP],
   'tzoffset-seoul': [SKIP],
+  'tzoffset-fractional-los-angeles': [SKIP],
   'tzoffset-seoul-noi18n': [SKIP],
   # Flaky OOM:
   'regress/regress-748069': [SKIP],
@@ -1821,12 +2083,16 @@
 
   # The test enables the global profiler, and there can only exist one profiler
   # at a time.
+  'regress/wasm/regress-574704749': [SKIP],
   'wasm/log-code-after-post-message': [SKIP],
 
   # These test cases assert on the exact amount of deopts happening between two
   # points in the code which cannot be guaranteed with multiple isolates.
   'wasm/deopt/deopt-dynamic-tierup': [SKIP],
   'wasm/deopt/deopt-metrics': [SKIP],
+
+  # These test cases assume a specific pattern of deopting and tiering-up.
+  'wasm/compilation-hints/hints-and-deopts': [SKIP],
 
   # The test explicitly deserializes a wasm module and expects the resulting
   # wasm module to match the serialized one. With multiple isolate the resulting
@@ -1854,7 +2120,14 @@
   'shared-memory/regress-crbug-1395117': [SKIP],
 
   # Synchronization point tests don't play well with multiple isolates.
+  # https://crbug.com/539796962
+  'compiler/concurrent-string-ext-seq': [SKIP],
   'compiler/regress-519664497': [SKIP],
+  'turboshaft/regress-539984773': [SKIP],
+
+  # Exhausts 32-bit virtual address space across concurrent isolates, causing
+  # Worker thread creation to fail (https://crbug.com/577898450).
+  'regress/regress-571944332': [SKIP],
 
 }],  # 'isolates'
 
@@ -1920,6 +2193,7 @@
 
   # Tests that fail some assertions due to checking internal state sensitive
   # to GC.
+  'array-literal-transitions-no-pretenuring': [SKIP],
   'compiler/native-context-specialization-hole-check': [SKIP],
   'compiler/serializer-apply': [SKIP],
   'compiler/serializer-call': [SKIP],
@@ -1944,6 +2218,8 @@
 
   # Too slow.
   'wasm/futex': [SKIP],
+  # Builds a chain of 80000 functions; times out on the tsan bot.
+  'regress/regress-crbug-388320179': [SKIP],
 
   # https://crbug.com/496520250
   'maglev/regress-494492520': [SKIP],
@@ -2017,6 +2293,13 @@
   'wasm/shared-memory*': [FUZZ_RARE, PASS],
   # Fails due to CWD changes in arguments processing.
   'd8/cwd/working_dir': [SKIP],
+
+  # https://crbug.com/556584687
+  'turboshaft/regress-508265328-*': [SKIP],
+
+  # https://crbug.com/564743658
+  # Flag implications override the flag setting in the test.
+  'wasm/multiple-code-spaces': [SKIP],
 }], # num_fuzzer
 
 ##############################################################################
@@ -2047,6 +2330,7 @@
   'd8/d8-worker-shutdown-gc': [SKIP],
   'd8/d8-worker-onmessage-ping-pong': [SKIP],
   'harmony/futex': [SKIP],
+  'regress/regress-571944332': [SKIP],
   'typedarray-growablesharedarraybuffer-atomics': [SKIP],
 
   # Tests using a shared heap are inherently non-deterministic.
@@ -2075,6 +2359,7 @@
   'regress/regress-crbug-1237153': [SKIP],
   'regress/wasm/regress-1067621': [SKIP],
   'regress/wasm/regress-377942344': [SKIP],
+  'regress/wasm/regress-575514140': [SKIP],
 
   # BUG(v8:9975).
   'es6/typedarray-copywithin': [SKIP],
@@ -2087,6 +2372,7 @@
   # allocations.
   'regress/regress-1394663': [SKIP],
   'regress/wasm/regress-crbug-1502180': [SKIP],
+  'regress/wasm/regress-574704749': [SKIP],
   'wasm/log-wasm-to-js-wrapper-callref': [SKIP],
   'wasm/log-wasm-to-js-wrapper-indirect': [SKIP],
 
@@ -2116,16 +2402,9 @@
   'regress/wasm/regress-368086282': [SKIP],
   'regress/wasm/regress-438770394': [SKIP],
 
-  # Flush to zero is not supported yet.
-  'd8/flush-denormals-flag': [SKIP],
-  'd8/flush-denormals-helper': [SKIP],
-  'd8/flush-denormals-worker': [SKIP],
-  'wasm/denormals': [SKIP],
-
   # Wasm code coverage is not supported yet.
   'regress/wasm/regress-488943662': [SKIP],
   'wasm/wasm-code-coverage': [SKIP],
-  'wasm/regression-521715545': [SKIP]
 }],  # arch in [ppc64, s390x]'
 
 ##############################################################################
@@ -2299,29 +2578,9 @@
 
 ##############################################################################
 ['variant == nooptimization', {
-
-  # Tests that depend on optimization (beyond doing assertOptimized).
+  # Uses --flag-processing-mode=ignore-contradictions, which suppresses the
+  # flag contradiction error with --turbofan.
   'ensure-growing-store-learns': [SKIP],
-  'regress/regress-1049982-1': [SKIP],
-  'regress/regress-1049982-2': [SKIP],
-
-  'maglev/extras-cped': [SKIP],
-  'turboshaft/extras-cped': [SKIP],
-
-  # Wasm serialization relies on TurboFan to be available, hence does not work
-  # in the 'nooptimization' variant.
-  'regress/wasm/regress-7785': [SKIP],
-
-  # Tests that require wasm tier up.
-  'wasm/recognize-imports': [SKIP],
-  'wasm/speculative-inlining': [SKIP],
-  'wasm/wasm-dynamic-tiering': [SKIP],
-  'regress/wasm/regress-1179065': [SKIP],
-  'regress/wasm/regress-334687959': [SKIP],
-
-  # These tests require Turbolev (--turbofan) which nooptimization disables.
-  'wasm/wasm-wrapper-inlining-turbolev': [SKIP],
-  'wasm/wrapper-inlining-lazy-deopt-turbolev': [SKIP],
 }],  # variant == nooptimization
 
 ##############################################################################
@@ -2376,9 +2635,22 @@
 
 ##############################################################################
 ['system != linux', {
-  # Multi-mapped mock allocator is only available on Linux.
+  # Multi-mapped mock allocator is only available on Linux. These tests allocate
+  # >2 GiB ArrayBuffer backing stores (exceeding PartitionAlloc's max allocation
+  # size) and access elements beyond the single OS page allocated by
+  # --mock-arraybuffer-allocator.
+  'maglev/regress-525732296': [SKIP],
+  'maglev/typed-array-length-index-into-typed-array': [SKIP],
+  'maglev/typed-array-length-index-into-typed-array-large': [SKIP],
+  'regress/regress-499527555': [SKIP],
+  'regress/regress-499527555-2': [SKIP],
+  'regress/regress-509312809': [SKIP],
   'regress/regress-crbug-1041232': [SKIP],
   'regress/regress-crbug-1104608': [SKIP],
+  'turbolev/dataview-deopt-oob': [SKIP],
+  'turbolev/regress-488090094': [SKIP],
+  'turbolev/typed-array-length-index-into-typed-array': [SKIP],
+  'turbolev/typed-array-length-index-into-typed-array-large': [SKIP],
 
   # WebAssembly memory control is only implemented on Linux so far.
   'wasm/memory-control': [SKIP],
@@ -2463,8 +2735,6 @@
   'harmony/import-from-compilation-errored': [SKIP],
   'harmony/private-fields-special-object': [SKIP],
   'regress/regress-676025': [SKIP],
-  # Skip, since import errors since they refer to the script via debug symbols
-  'harmony/import-from-instantiation-errored': [SKIP],
   # The entire snapshotting code assumes that the snapshot size fits
   # into an int, so it doesn't support huge TypedArrays.
   'regress/regress-319722-ArrayBuffer': [SKIP],
@@ -2552,14 +2822,20 @@
 
 ##############################################################################
 ['variant == stress_incremental_marking', {
+  # Incremental marking GCs can clear young-generation AllocationMementos
+  # before elements kind transitions occur.
+  'array-literal-transitions-no-pretenuring': [SKIP],
   'harmony/sharedarraybuffer-worker-gc-stress': [PASS, ['gc_stress', SKIP]],
-  'regress/regress-740784': [PASS, ['tsan', SKIP]],
+  'regress/regress-crbug-540324230': [SKIP],
   'regress/regress-crbug-820312': [PASS, SLOW],
   'wasm/shared-memory-worker-stress': [PASS, SLOW, ['tsan', SKIP]],
 }],  # variant == stress_incremental_marking
 
 ##############################################################################
 ['variant == stress_concurrent_allocation', {
+  # Concurrent allocations trigger GCs that clear AllocationMementos before
+  # elements kind transitions occur.
+  'array-literal-transitions-no-pretenuring': [SKIP],
   # This test manually forces pretenuring of allocation sites.
   # stress-concurrent-allocation reverts the pretenuring decision due to low
   # survival rate in old generation.
@@ -2572,6 +2848,8 @@
   'regress/regress-430201b': [PASS, ['tsan', SKIP]],
   # Slow test due to generating heap snapshots on every GC.
   'regress/regress-494583765' : [SKIP],
+  # Exceeds expected timeouts.
+  'compiler/concurrent-string-ext-seq': [SKIP],
 }],  # variant == stress_concurrent_allocation
 
 ##############################################################################
@@ -2596,6 +2874,7 @@
   'wasm/deopt/deopt-value-types': [SKIP],
   'wasm/exceptions-simd': [SKIP],
   'wasm/growable-stacks': [SKIP],
+  'wasm/growable-stacks-simd': [SKIP],
   'wasm/interleaved-loads': [SKIP],
   'wasm/js-to-js': [SKIP],
   'wasm/large-struct': [SKIP],
@@ -2675,6 +2954,10 @@
   'regress/wasm/regress-504612573': [SKIP],
   'regress/wasm/regress-504711585': [SKIP],
   'regress/wasm/regress-513250424': [SKIP],
+  'regress/wasm/regress-565847635': [SKIP],
+  'regress/wasm/regress-567911985': [SKIP],
+  'regress/wasm/regress-570433240': [SKIP],
+  'regress/wasm/regress-570433264': [SKIP],
   'regress/wasm/regress-crbug-1338980': [SKIP],
   'regress/wasm/regress-crbug-1355070': [SKIP],
   'regress/wasm/regress-crbug-1356718': [SKIP],
@@ -2721,40 +3004,20 @@
 ['single_generation', {
   # These tests rely on allocation site tracking which only works in the young generation.
   'array-constructor-feedback': [SKIP],
-  'wasm/generic-wrapper': [SKIP],
+  'array-literal-transitions-no-pretenuring': [SKIP],
   'wasm/gc-casts-invalid': [SKIP],
   'regress/regress-trap-allocation-memento': [SKIP],
-  'regress/regress-crbug-1151890': [SKIP],
-  'regress/regress-crbug-1163184': [SKIP],
-  'regress/regress-11519': [SKIP],
   'regress/regress-4121': [SKIP],
-  'packed-elements': [SKIP],
   'compiler/native-context-specialization-hole-check': [SKIP],
   'compiler/test-literal-map-migration': [SKIP],
   'compiler/deopt-pretenure': [SKIP],
   'compiler/fast-api-sequences-x64': [SKIP],
-  'compiler/regress-store-store-elim': [SKIP],
 
   # TODO(v8:12031): Reimplement elements kinds transitions when concurrent
   # inlining.
   'default-nospec': [SKIP],
   'es6/collections-constructor-*': [SKIP],
   'es6/map-constructor-entry-side-effect*': [SKIP],
-  # These tests use %SimulateNewspaceFull, which only works in the young generation
-  'regress/regress-1424415': [SKIP],
-  'regress/wasm/regress-375314963': [SKIP],
-  'wasm/jspi-export': [SKIP],
-  'wasm/jspi-generic-wrapper': [SKIP],
-  'wasm/jspi-no-stress': [SKIP],
-  'regress/wasm/regress-v8-14471': [SKIP],
-  'regress/wasm/regress-346597059': [SKIP],
-  'regress/wasm/regress-349640002': [SKIP],
-  'regress/wasm/regress-455832038': [SKIP],
-  'regress/wasm/regress-483269968': [SKIP],
-  'regress/wasm/regress-560536735': [SKIP],
-  'compiler/regress-347724915': [SKIP],
-  'regress/regress-crbug-418520151': [SKIP],
-  'regress/regress-535000102': [SKIP],
 
   # TODO(v8:14581): Re-enable this test once TransitionElementsKindOrCheckMap is
   # supported by the Maglev->Turboshaft graph builder.
@@ -2763,11 +3026,8 @@
   # TODO(42204563): These tests rely on the shared heap which is incompatible
   # with single generation.
   'regress/regress-461969023': [SKIP],
-  'regress/regress-526275356': [SKIP],
-  'regress/regress-526275356-2': [SKIP],
-  'regress/regress-537813778': [SKIP],
   'regress/wasm/regress-536581698': [SKIP],
-  'turboshaft/regress-523436017': [SKIP],
+  'regress/wasm/regress-552026580': [SKIP],
   # We need this here because it needs --fuzzing, and in that case we do not
   # check for contradictory flags.
   'regress/wasm/regress-510448957': [SKIP],
@@ -2810,10 +3070,15 @@
 }],  # (arch == mips64el)
 
 ##############################################################################
-['arch != arm64 and arch != x64 and arch != arm and arch != ia32 and arch != loong64 and arch != riscv64 and arch != ppc64 and arch != s390x', {
+['arch != arm64 and arch != x64 and arch != arm and arch != ia32 and arch != riscv64 and arch != ppc64 and arch != s390x', {
   # Growable stacks are not supported on all platforms..
-  'wasm/growable-stacks': [SKIP]
-}],  # (arch != arm64 and arch != x64 and arch != arm and arch != ia32 and arch != loong64 and arch != riscv64 and arch != ppc64 and arch != s390x)
+  'wasm/growable-stacks': [SKIP],
+  'wasm/growable-stacks-simd': [SKIP],
+  'wasm/test-growable-tail-call-*': [SKIP],
+  'regress/wasm/regress-421055121': [SKIP],
+  'regress/wasm/regress-513250424': [SKIP],
+  'regress/wasm/regress-520777574': [SKIP],
+}],  # (arch != arm64 and arch != x64 and arch != arm and arch != ia32 and arch != riscv64)
 
 ##############################################################################
 ['arch != x64 and arch != arm64 and arch != loong64 and arch != mips64 and arch != riscv64', {
@@ -2822,6 +3087,7 @@
   'compiler/fast-api-annotations': [SKIP],
   'regress/regress-505551322': [SKIP],
   'regress/regress-508672637': [SKIP],
+  'regress/regress-fast-api-uint64-negative': [SKIP],
 }],  # arch != x64 and arch != arm64 and arch != loong64 and arch != mips64 and arch != riscv64'
 
 ##############################################################################
@@ -2855,6 +3121,7 @@
 ['arch in [mips64, ppc64, s390x]', {
   # --wasm-deopt implementation not ported to all  architectures, yet.
   'wasm/deopt/*': [SKIP],
+  'wasm/compilation-hints/hints-and-deopts': [SKIP],
   'regress/wasm/regress-350779988': [SKIP],
   'regress/wasm/regress-353582136': [SKIP],
   'regress/wasm/regress-353913485': [SKIP],
@@ -2878,6 +3145,11 @@
   'regress/regress-425583995': [SKIP],
   'regress/regress-490446682': [SKIP],
   'regress/regress-506499280-extended': [SKIP],
+  'regress/regress-571944332': [SKIP],
+  # These tests fail because of a different ArrayBufferAllocator is used in
+  # google3.
+  'huge-typedarrays-*': [SKIP],
+  'regress/regress-354626177': [SKIP],
 
   # Needs temporal:
   'regress/regress-463593768': [SKIP],
@@ -2885,6 +3157,7 @@
   'regress/regress-temporal-zoneinfo': [SKIP],
   'regress/regress-493269623': [SKIP],
   'regress/regress-495503781': [SKIP],
+  'regress/regress-572400584': [SKIP],
 
   # TODO(victorgomes):
   'es6/unicode-regexp-ignore-case-noi18n': [SKIP],
@@ -2896,10 +3169,6 @@
   # TODO(b/201757247):
   'array-constructor-feedback': [FAIL],
   'compiler/deopt-pretenure': [FAIL],
-  'compiler/native-context-specialization-hole-check': [FAIL],
-  'compiler/test-literal-map-migration': [FAIL],
-  'regress/regress-4121': [FAIL],
-  'regress/regress-trap-allocation-memento': [FAIL],
 
   # TODO(v8:14581): Re-enable this once turboshaft frontend is done.
   'turbolev/*': [SKIP],
@@ -2930,83 +3199,6 @@
 }], # variant == stress_regexp_jit or variant == always_sparkplug_and_stress_regexp_jit
 
 ##############################################################################
-# Behavioural differences between Maglev and Turbofan when the former is used
-# for OptimizeFunctionOnNextCall or as a frontend for Turboshaft.
-['variant in (stress_maglev, stress_maglev_tracing, stress_maglev_non_eager_inlining, stress_maglev_future, stress_maglev_no_turbofan, maglev_no_turbofan, turbolev, turbolev_future, stress_turbolev_future)', {
-  # Maglev deopts on non-int division, even if the result is truncated after.
-  'shift-for-integer-div': [FAIL],
-  # Maglev deopts on negative zero for int32, even if truncated afterward.
-  'compiler/number-abs': [FAIL],
-  'compiler/number-floor': [FAIL],
-  'compiler/number-ceil': [FAIL],
-  'compiler/number-min': [FAIL],
-  'compiler/number-max': [FAIL],
-  'compiler/number-round': [FAIL],
-  'compiler/number-trunc': [FAIL],
-  'compiler/number-modulus': [FAIL],
-  'compiler/number-toboolean': [FAIL],
-  'compiler/number-comparison-truncations': [FAIL],
-  'regress/regress-2132': [FAIL],
-  'compiler/regress-1199345': [FAIL],
-  'wasm/bigint-opt': [FAIL],
-  # Maglev doesn't inline the call being tested here.
-  'compiler/call-with-arraylike-or-spread': [FAIL],
-  'compiler/call-with-arraylike-or-spread-3': [FAIL],
-  'compiler/call-with-arraylike-or-spread-4': [FAIL],
-  'compiler/call-with-arraylike-or-spread-5': [FAIL],
-  'compiler/call-with-arraylike-or-spread-6': [FAIL],
-  'compiler/call-with-arraylike-or-spread-7': [FAIL],
-  'compiler/serializer-call': [FAIL],
-  'compiler/serializer-apply': [FAIL],
-  'compiler/serializer-accessors': [FAIL],
-  'compiler/serializer-transition-propagation': [FAIL],
-  'compiler/serializer-dead-after-jump': [FAIL],
-  'compiler/serializer-dead-after-return': [FAIL],
-  'es6/super-ic-opt-no-turboprop': [FAIL],
-  'regress/regress-1049982-1': [FAIL],
-  'regress/regress-1049982-2': [FAIL],
-  # Maglev doesn't support fast API calls.
-  'compiler/fast-api-annotations': [FAIL],
-  'compiler/fast-api-attributes': [FAIL],
-  'compiler/fast-api-calls': [FAIL],
-  'compiler/fast-api-calls-8args': [FAIL],
-  'compiler/fast-api-calls-nested': [FAIL],
-  'compiler/fast-api-calls-string': [FAIL],
-  'compiler/fast-api-calls-pointer': [FAIL],
-  'compiler/fast-api-calls-64-bit-integer-values': [FAIL],
-  'compiler/fast-api-calls-throw': [FAIL],
-  'compiler/fast-api-deopt': [FAIL],
-  'compiler/fast-api-interface-types': [FAIL],
-  'compiler/fast-api-sequences*': [FAIL],
-  'wasm/fast-api-calls-with-wellknown-imports*': [SKIP],
-  'regress/wasm/regress-368086282': [SKIP],
-  'regress/wasm/regress-438770394': [SKIP],
-  'regress/regress-505551322': [SKIP],
-  'regress/regress-508672637': [SKIP],
-  'regress/regress-366323469': [FAIL],
-  'regress/regress-366635361': [FAIL],
-  # Maglev doesn't specialise the IsBeingInterpreted runtime func.
-  'compiler/is-being-interpreted-1': [FAIL],
-  # Maglev doesn't support elements transitions (yet!).
-  'compiler/regress-9945-1': [FAIL],
-  # This test appears to be relying on no adding a map stability check, but
-  # instead using a field representation dependency and allowing a read from
-  # the deprecated map. Wiring this through in Maglev would be too messy to be
-  # worth it.
-  'regress/regress-map-invalidation-2': [FAIL],
-  'turboshaft/extras-cped': [SKIP],
-  # Maglev does not support additive safe ints.
-  'additive-safe-int-feedback': [SKIP],
-  'regress-398879933': [SKIP],
-  'regress-399698534': [SKIP],
-  'regress-414738826': [SKIP],
-
-  # TODO(dmercadier,505648716): fix LateLoadElimination's map tracking and re-enable this test.
-  'turbolev/load-elimination-backing-store-alias': [SKIP],
-}], # variant in (stress_maglev, stress_maglev_tracing, stress_maglev_non_eager_inlining, stress_maglev_future, stress_maglev_no_turbofan, maglev_no_turbofan, turbolev, turbolev_future, stress_turbolev_future)
-
-
-##############################################################################
 ['variant in (stress_maglev, stress_maglev_tracing, stress_maglev_non_eager_inlining, stress_maglev_future, stress_maglev_no_turbofan, maglev_no_turbofan)', {
   # Maglev doesn't support %TurbofanStaticAssert.
   'turbolev/static-assert-fail': [SKIP],
@@ -3018,14 +3210,6 @@
 
 
 ##############################################################################
-['(variant in (stress_maglev, stress_maglev_tracing, stress_maglev_non_eager_inlining, stress_maglev_future, stress_maglev_no_turbofan, maglev_no_turbofan, turbolev, turbolev_future, stress_turbolev_future)) and (arch != arm)', {
-  # Maglev doesn't suppress BigInt size errors on truncation.
-  # On Arm that works, since we always _and_ the shift amount first.
-  'compiler/bigint-shift-left': [FAIL],
-  'compiler/bigint-multiply-truncate': [FAIL],
-}], # (variant in (stress_maglev, stress_maglev_tracing, stress_maglev_non_eager_inlining, stress_maglev_future, stress_maglev_no_turbofan, maglev_no_turbofan, turbolev, turbolev_future, stress_turbolev_future))' and (arch != arm)
-
-##############################################################################
 ['variant == stress_maglev_tracing', {
   # Hangs with trace flags.
   'switch': [SKIP],
@@ -3035,116 +3219,8 @@
 }], # variant == stress_maglev_tracing
 
 ##############################################################################
-['variant in (turbolev, turbolev_future, stress_turbolev_future)', {
-  # Because of frontend lowerings being different in Maglev and Turbofan, some
-  # unit tests don't pass when using Maglev as a frontend for Turboshaft.
 
-  # Const tracking let is different in Turbofan and Maglev.
-  'const-tracking-let-*': [SKIP],
 
-  # Maglev doesn't silent holey NaNs if it hasn't seen any, unlike Turbofan.
-  'getters-on-elements': [SKIP],
-
-  # Maglev deopts more aggressively on insufficient feedback.
-  'array-literal-transitions': [SKIP],
-  'sealed-array-reduce': [SKIP],
-  'frozen-array-reduce': [SKIP],
-  'non-extensible-array-reduce': [SKIP],
-
-  # Maglev doesn't inline String.prototype.includes.
-  'optimized-string-includes': [SKIP],
-
-  # Maglev doesn't optimize string wrapper addition.
-  'string-wrapper-add-1': [SKIP],
-  'string-wrapper-add-2': [SKIP],
-
-  # Maglev doesn't specialize == on mixed objects/smi/oddballs inputs.
-  'compiler/abstract-equal-undetectable': [SKIP],
-  'compiler/abstract-equal-oddball': [SKIP],
-  'compiler/abstract-equal-receiver': [SKIP],
-
-  # Maglev doesn't specialize much when it comes to BigInt operations.
-  'compiler/bigint-bitwise-*': [SKIP],
-  'compiler/bigint-asuintn': [SKIP],
-  'compiler/bigint-compare': [SKIP],
-  'compiler/bigint-divide': [SKIP],
-  'compiler/bigint-modulus': [SKIP],
-  'compiler/bigint-asintn': [SKIP],
-  'compiler/bigint-equal': [SKIP],
-  'compiler/bigint-add-no-deopt-loop': [SKIP],
-  'compiler/bigint-multiply': [SKIP],
-  'compiler/bigint64-mul-no-deopt-loop': [SKIP],
-  'compiler/bigint64-add-no-deopt-loop': [SKIP],
-  'compiler/bigint64-sub-no-deopt-loop': [SKIP],
-  'compiler/bigint64-div-no-deopt-loop': [SKIP],
-  'compiler/bigint64-array': [SKIP],
-  'compiler/bigint-shift-right': [SKIP],
-  'compiler/bigint-shift-left': [SKIP],
-  'compiler/bigint64-mod-no-deopt-loop': [SKIP],
-  'regress/regress-1212583': [SKIP],
-  'regress/regress-1371935': [SKIP],
-  'regress/regress-9441': [SKIP],
-
-  # Maglev doesn't inline some Dataview accessors.
-  'compiler/dataview-detached': [SKIP],
-  'compiler/dataview-deopt': [SKIP],
-  'compiler/dataview-get': [SKIP],
-  'compiler/dataview-set': [SKIP],
-
-  # Maglev doesn't lower CallWithSpread.
-  'compiler/regress-385386138': [SKIP],
-
-  # Maglev doesn't unroll constant arrays in apply.
-  'compiler/function-apply-constant-array': [SKIP],
-  'compiler/function-apply-constant-slow-array': [SKIP],
-
-  # Various missing lowerings/specializations in Maglev.
-  'compiler/deopt-pretenure': [SKIP],
-  'compiler/opt-higher-order-functions': [SKIP],
-  'compiler/constant-fold-cow-array': [SKIP],
-  'compiler/promise-resolve-stable-maps': [SKIP],
-  'compiler/array-multiple-receiver-maps': [SKIP],
-  'compiler/string-charAt': [SKIP],
-  'compiler/strict-equal-receiver': [SKIP],
-  'compiler/string-endswith': [SKIP],
-  'compiler/string-from-code-point': [SKIP],
-  'compiler/regress-9945-1': [SKIP],
-  'es6/iterator-eager-deopt': [SKIP],
-  'compiler/typedarray-resizablearraybuffer': [SKIP],
-  'optimized-filter': [SKIP],
-  'optimized-map': [SKIP],
-  'compiler/bound-functions-serialize': [SKIP],
-  'field-type-tracking': [SKIP],
-
-  # %TurbofanStaticAssert that don't hold because of various missing
-  # optimizations in Turbolev.
-  'compiler/concurrent-inlining-1': [SKIP],
-  'compiler/concurrent-inlining-2': [SKIP],
-  'compiler/construct-bound-function': [SKIP],
-  'compiler/js-create-arguments': [SKIP],
-  'compiler/js-create': [SKIP],
-  'compiler/load-elimination-const-field': [SKIP],
-  'compiler/reference-equal-boolean': [SKIP],
-  'compiler/serializer-feedback-propagation-2': [SKIP],
-
-  # --maglev-inline-api-calls is currently not supported by the translation.
-  'regress/regress-crbug-1496606': [SKIP],
-
-  # --jitless tests not supported
-  'regress/regress-992389': [SKIP],
-  'regress/regress-crbug-419454582': [SKIP],
-
-}], # 'variant in (turbolev, turbolev_future, stress_turbolev_future)'
-
-##############################################################################
-['(variant in (turbolev, turbolev_future, stress_turbolev_future)) and (arch == arm64)', {
-  # Turboshaft cannot call Construct_WithFeedback, which is required to make
-  # this test  pass with Maglev as a frontend (Turbofan does other lowering
-  # that don't require calling Construct_WithFeedback).
-  'array-constructor-feedback': [SKIP],
-}], # (variant in (turbolev, turbolev_future, stress_turbolev_future)) and (arch == arm64)
-
-##############################################################################
 ['variant == stress_maglev_tests_with_turbofan', {
   # This test deopts in Turbofan because it doesn't realize than nan==nan,
   # whereas Maglev has special handling for this.
@@ -3175,6 +3251,7 @@
 ##############################################################################
 ['variant == stress_wasm_stack_switching', {
   # TODO(thibaudm): Fix profiler.
+  'regress/wasm/regress-574704749': [SKIP],
   'wasm/log-wasm-to-js-wrapper-callref': [SKIP],
   'wasm/log-wasm-to-js-wrapper-indirect': [SKIP],
 }],
@@ -3190,6 +3267,8 @@
   # It does not support multiple stacks yet.
   'wasm/jspi*': [SKIP],
   'wasm/growable-stacks': [SKIP],
+  'wasm/growable-stacks-simd': [SKIP],
+  'wasm/test-growable-tail-call-*': [SKIP],
   'regress/wasm/regress-v8-14471': [SKIP],
   'regress/wasm/regress-336852356': [SKIP],
   'regress/wasm/regress-336358915': [SKIP],
@@ -3226,6 +3305,8 @@
   'shared-memory/regress-crbug-1395117': [SKIP],
   # Fails due to CWD changes in arguments processing.
   'd8/cwd/working_dir': [SKIP],
+  # Too slow.
+  'regress/regress-539212794': [SKIP],
 }],  # variant == code_serializer
 
 ##############################################################################
@@ -3268,18 +3349,27 @@
 }],  # not disassembler
 
 ##############################################################################
-# https://issues.chromium.org/issues/404881599
-['(arch == arm64) and simulator_run', {
-'wasm/growable-stacks': [SKIP],
-}], # (arch == arm64) and simulator_run
-
-##############################################################################
 ['sandbox_hardware_support', {
   # Skip tests for unsupported features. See https://crbug.com/428674890.
 
-  # Multi-mapped mock allocator is not currently supported.
+  # Multi-mapped mock allocator is not currently supported with hardware
+  # sandboxing (mremap overwrites the sandbox pkey on the remapped pages).
+  # These tests allocate >2 GiB ArrayBuffer backing stores (exceeding
+  # PartitionAlloc's max allocation size) and access elements beyond the single
+  # OS page allocated by --mock-arraybuffer-allocator.
+  'maglev/regress-525732296': [SKIP],
+  'maglev/typed-array-length-index-into-typed-array': [SKIP],
+  'maglev/typed-array-length-index-into-typed-array-large': [SKIP],
+  'regress/regress-499527555': [SKIP],
+  'regress/regress-499527555-2': [SKIP],
+  'regress/regress-509312809': [SKIP],
   'regress/regress-crbug-1041232': [SKIP],
+  'regress/regress-crbug-1104608': [SKIP],
   'regress/regress-crbug-1209152': [SKIP],
+  'turbolev/dataview-deopt-oob': [SKIP],
+  'turbolev/regress-488090094': [SKIP],
+  'turbolev/typed-array-length-index-into-typed-array': [SKIP],
+  'turbolev/typed-array-length-index-into-typed-array-large': [SKIP],
 
   # Wasm code coverage is not currently supported.
   'regress/wasm/regress-488943662': [SKIP],
@@ -3296,20 +3386,15 @@
   'regress/wasm/regress-406043349': [SKIP],
   'regress/wasm/regress-413963387': [SKIP],
   'regress/wasm/regress-562455563': [SKIP],
+  'regress/wasm/regress-573446890': [SKIP],
+  'regress/wasm/regress-574704749': [SKIP],
   'wasm/interrupt-worker-with-perf': [SKIP],
   'wasm/liftoff-trap-handler': [SKIP],
   'wasm/log-code-after-post-message': [SKIP],
   'wasm/log-wasm-to-js-wrapper-callref': [SKIP],
   'wasm/log-wasm-to-js-wrapper-indirect': [SKIP],
+  'wasm/stack-switching-profiler': [SKIP],
 }], # sandbox_hardware_support
-
-['variant == minor_ms', {
-  'weakrefs/minor-gc-*': [SKIP],
-}],  # variant == minor_ms
-
-['variant == scavenger_chaos_mode', {
-  'weakrefs/minor-gc-*': [SKIP],
-}],  # variant == scavenger_chaos_mode
 
 ['variant == experimental_regexp', {
   'regress/regress-503097371': [SKIP],
@@ -3491,6 +3576,7 @@
   'regress/regress-464961493': [SKIP],
   'regress/regress-493269623': [SKIP],
   'regress/regress-495503781': [SKIP],
+  'regress/regress-572400584': [SKIP],
   'regress/regress-temporal-zoneinfo': [SKIP],
 }],
 
@@ -3499,5 +3585,13 @@
   # Requires test-only sync points
   'compiler/concurrent-string-ext-seq': [SKIP],
   'regress/regress-511263221': [SKIP],
+  'sandbox/regress/regress-580248117': [SKIP],
 }],  # not test_only_sync_points
+
+##############################################################################
+['not sandbox', {
+  # Requires V8 sandbox to be enabled (relies on external pointer table index layout
+  # and fails in-place externalization without sandbox on 64-bit pointer compression builds).
+  'regress/regress-539212794': [SKIP],
+}],  # not sandbox
 ]

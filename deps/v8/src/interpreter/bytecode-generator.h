@@ -356,7 +356,7 @@ class BytecodeGenerator final : public AstVisitor<BytecodeGenerator> {
   bool VariableNeedsHoleCheckInCurrentBlockForAssignment(
       Variable* variable, Token::Value op, HoleCheckMode hole_check_mode);
   void BuildHoleCheckForVariableAssignment(Variable* variable, Token::Value op);
-  void BuildThrowIfHole(Variable* variable);
+  void BuildThrowIfTdzHole(Variable* variable);
 
   void BuildNewLocalActivationContext();
   void BuildLocalActivationContextInitialization();
@@ -397,7 +397,6 @@ class BytecodeGenerator final : public AstVisitor<BytecodeGenerator> {
                                   Register index, Register value,
                                   FeedbackSlot next_value_slot,
                                   FeedbackSlot next_done_slot,
-                                  FeedbackSlot index_slot,
                                   FeedbackSlot element_slot);
   // Create Array literals. |expr| can be nullptr, but if provided,
   // a boilerplate will be used to create an initial array for elements
@@ -421,6 +420,8 @@ class BytecodeGenerator final : public AstVisitor<BytecodeGenerator> {
   void BuildPrivateDebugDynamicGet(Property* property, Register obj);
   void BuildPrivateDebugDynamicSet(Property* property, Register obj,
                                    Register value);
+  void BuildPrivateDebugDynamicIn(Variable* private_name,
+                                  Expression* object_expression);
   void BuildPrivateMethods(ClassLiteral* expr, bool is_static,
                            Register home_object);
   void BuildClassProperty(ClassLiteral::Property* property);

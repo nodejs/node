@@ -5,10 +5,9 @@
 #include "src/compiler-dispatcher/optimizing-compile-dispatcher.h"
 
 #include "src/base/atomicops.h"
-#include "src/base/fpu.h"
 #include "src/base/logging.h"
 #include "src/base/platform/mutex.h"
-#include "src/base/vector.h"
+#include "src/base/unique-array.h"
 #include "src/codegen/compiler.h"
 #include "src/codegen/optimized-compilation-info.h"
 #include "src/execution/isolate.h"
@@ -47,9 +46,6 @@ class OptimizingCompileTaskExecutor::CompileTask : public v8::JobTask {
       Isolate* const isolate = job->isolate();
 
       {
-        base::FlushDenormalsScope flush_denormals_scope(
-            isolate->flush_denormals());
-
         // Note that LocalIsolate's lifetime is shorter than the isolate value
         // in task_state which is only cleared after this LocalIsolate instance
         // was destroyed.
@@ -115,7 +111,7 @@ void OptimizingCompileTaskExecutor::EnsureStarted() {
     }
 
     task_states_ =
-        base::OwnedVector<OptimizingCompileTaskState>::New(max_tasks);
+        base::UniqueArray<OptimizingCompileTaskState>::New(max_tasks);
     job_handle_ = V8::GetCurrentPlatform()->PostJob(
         kTaskPriority, std::make_unique<CompileTask>(this));
   }
@@ -357,6 +353,16 @@ void OptimizingCompileDispatcher::InstallOptimizedFunctions() {
   }
 }
 
+void OptimizingCompileDispatcher::InstallOptimizedFunctionsIfReady(
+    DirectHandle<JSFunction> function,
+    std::optional<BytecodeOffset> osr_offset) {
+  HandleScope handle_scope(isolate_);
+
+  if (output_queue_.IsJobReady(function, osr_offset)) {
+    InstallOptimizedFunctions();
+  }
+}
+
 int OptimizingCompileDispatcher::InstallGeneratedBuiltins(int installed_count) {
   return output_queue_.InstallGeneratedBuiltins(isolate_, installed_count);
 }
@@ -479,6 +485,23 @@ OptimizingCompileOutputQueue::Dequeue() {
   std::unique_ptr<TurbofanCompilationJob> job(queue_.front());
   queue_.pop_front();
   return job;
+}
+
+bool OptimizingCompileOutputQueue::IsJobReady(
+    DirectHandle<JSFunction> function,
+    std::optional<BytecodeOffset> osr_offset) {
+  base::MutexGuard guard(&mutex_);
+  for (auto it = queue_.begin(); it != queue_.end(); ++it) {
+    TurbofanCompilationJob* job = *it;
+    OptimizedCompilationInfo* info = job->compilation_info();
+    if (*info->closure() == *function) {
+      if (!osr_offset ||
+          (info->is_osr() && info->osr_offset() == *osr_offset)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 size_t OptimizingCompileOutputQueue::size() const { return queue_.size(); }

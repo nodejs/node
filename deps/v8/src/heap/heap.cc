@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cinttypes>
 #include <iomanip>
 #include <memory>
@@ -18,7 +19,6 @@
 #include "include/v8-cppgc.h"
 #include "include/v8-locker.h"
 #include "src/api/api-inl.h"
-#include "src/base/bits.h"
 #include "src/base/flags.h"
 #include "src/base/logging.h"
 #include "src/base/macros.h"
@@ -123,6 +123,7 @@
 #include "src/objects/heap-object-field-inl.h"
 #include "src/objects/heap-object-set-map-inl.h"
 #include "src/objects/instance-type.h"
+#include "src/objects/js-struct.h"
 #include "src/objects/js-weak-refs-inl.h"
 #include "src/objects/maybe-object.h"
 #include "src/objects/objects.h"
@@ -302,7 +303,10 @@ Heap::Heap()
                          "v8::Heap", this, perfetto::ThreadTrack::Current())
                          .disable_sibling_merge()),
       gc_tracing_category_enabled_(TRACE_EVENT_API_GET_CATEGORY_GROUP_ENABLED(
-          TRACE_DISABLED_BY_DEFAULT("v8.gc"))) {
+          TRACE_DISABLED_BY_DEFAULT("v8.gc"))),
+      gc_extra_tracing_category_enabled_(
+          TRACE_EVENT_API_GET_CATEGORY_GROUP_ENABLED(
+              TRACE_DISABLED_BY_DEFAULT("v8.gc_extra"))) {
 #if defined(V8_USE_PERFETTO)
   if (perfetto::Tracing::IsInitialized()) {
     // Because the track may not get any events of its own it must manually emit
@@ -1023,9 +1027,6 @@ void Heap::PublishMainThreadPendingAllocations() {
 }
 
 void Heap::DeoptMarkedAllocationSites() {
-  // TODO(hpayer): If iterating over the allocation sites list becomes a
-  // performance issue, use a cache data structure in heap instead.
-
   ForeachAllocationSite(
       allocation_sites_list(), [this](Tagged<AllocationSite> site) {
         if (site->deopt_dependent_code()) {
@@ -1312,11 +1313,9 @@ void Heap::CollectAllAvailableGarbage(GarbageCollectionReason gc_reason) {
     js_roots += isolate()->global_handles()->handles_count();
     js_roots += isolate()->eternal_handles()->handles_count();
     size_t cpp_roots = 0;
-    if (auto* cpp_heap = CppHeap::From(cpp_heap_)) {
-      cpp_roots += cpp_heap->GetStrongPersistentRegion().NodesInUse();
-      cpp_roots +=
-          cpp_heap->GetStrongCrossThreadPersistentRegion().NodesInUse();
-    }
+    auto* cpp_heap = CppHeap::From(cpp_heap_);
+    cpp_roots += cpp_heap->GetStrongPersistentRegion().NodesInUse();
+    cpp_roots += cpp_heap->GetStrongCrossThreadPersistentRegion().NodesInUse();
     return js_roots + cpp_roots;
   };
 
@@ -1421,6 +1420,7 @@ namespace {
 template <typename Callback>
 void InvokeExternalCallbacks(Isolate* isolate, Callback callback) {
   DCHECK(!AllowJavascriptExecution::IsAllowed(isolate));
+  DCHECK(!AllowJSObjectModification::IsAllowed(isolate));
   AllowGarbageCollection allow_gc;
   // Temporary override any embedder stack state as callbacks may create
   // their own state on the stack and recursively trigger GC.
@@ -1468,8 +1468,14 @@ void Heap::CollectGarbage(
   // collection is triggered. Note that these callbacks may trigger another
   // garbage collection since they may allocate.
 
-  // JS execution is not allowed in any of the callbacks.
+  // JS execution and object modifications are not allowed during GC or in any
+  // of the embedder callbacks triggered below: first-pass weak callbacks
+  // (GlobalHandles::InvokeFirstPassWeakCallbacks), second-pass phantom
+  // callbacks (PostGarbageCollectionProcessing), GC prologue and epilogue
+  // callbacks (v8::Isolate::GCCallback), and CppHeap pre-finalizers and object
+  // finalizers (C++ destructors).
   DisallowJavascriptExecution no_js(isolate());
+  DisallowJSObjectModification no_js_object_modification(isolate());
 
   // Some custom flushing (currently: FlushBytecodeFromSFI) can create
   // fresh TrustedPointerTableEntries during GC. These must not be affected
@@ -1563,9 +1569,8 @@ void Heap::CollectGarbage(
           collector == GarbageCollector::SCAVENGER) {
         tracer()->RecordGCPhasesHistograms(record_gc_phases_info.mode());
       }
-      if ((collector == GarbageCollector::MARK_COMPACTOR ||
-           collector == GarbageCollector::MINOR_MARK_SWEEPER) &&
-          cpp_heap()) {
+      if (collector == GarbageCollector::MARK_COMPACTOR ||
+          collector == GarbageCollector::MINOR_MARK_SWEEPER) {
         CppHeap::From(cpp_heap())->FinishAtomicSweepingIfRunning();
       }
     }
@@ -1832,6 +1837,13 @@ void Heap::StartIncrementalMarking(GCFlags gc_flags,
     return;
   }
 
+  // Completing sweeping below may trigger embedder CppHeap object finalizers
+  // (C++ destructors, via FinishSweepingIfRunning / FinishSweepingIfOutOfWork),
+  // and incremental_marking()->Start() triggers embedder GC prologue and
+  // epilogue callbacks.
+  DisallowJavascriptExecution no_js(isolate());
+  DisallowJSObjectModification no_js_object_modification(isolate());
+
   TRACE_EVENT(
       "v8",
       perfetto::StaticString(IsYoungGenerationCollector(collector)
@@ -1928,8 +1940,7 @@ void Heap::CompleteSweepingFull(CompleteSweepingReason reason) {
   EnsureSweepingCompleted(SweepingForcedFinalizationMode::kUnifiedHeap, reason);
 
   DCHECK(!sweeping_in_progress());
-  DCHECK_IMPLIES(cpp_heap(),
-                 !CppHeap::From(cpp_heap())->sweeper().IsSweepingInProgress());
+  DCHECK(!CppHeap::From(cpp_heap())->sweeper().IsSweepingInProgress());
   DCHECK(!tracer()->IsSweepingInProgress());
 }
 
@@ -1941,19 +1952,22 @@ void Heap::StartIncrementalMarkingOnInterrupt() {
 
 void Heap::StartIncrementalMarkingIfAllocationLimitIsReached(
     LocalHeap* local_heap, GCFlags gc_flags,
-    const GCCallbackFlags gc_callback_flags) {
+    const GCCallbackFlags gc_callback_flags,
+    std::optional<GarbageCollectionReason> gc_reason) {
   if (incremental_marking()->IsStopped() &&
       incremental_marking()->CanAndShouldBeStarted()) {
     auto [limit, reason] = IncrementalMarkingLimitReached();
     switch (limit) {
       case IncrementalMarkingLimit::kHardLimit:
         if (local_heap->is_main_thread_for(this)) {
-          StartIncrementalMarking(
-              gc_flags,
-              OldGenerationSpaceAvailable() <= NewSpaceTargetCapacity()
-                  ? GarbageCollectionReason::kAllocationLimit
-                  : GarbageCollectionReason::kGlobalAllocationLimit,
-              gc_callback_flags, GarbageCollector::MARK_COMPACTOR, reason);
+          if (!gc_reason) {
+            gc_reason =
+                OldGenerationSpaceAvailable() <= NewSpaceTargetCapacity()
+                    ? GarbageCollectionReason::kAllocationLimit
+                    : GarbageCollectionReason::kGlobalAllocationLimit;
+          }
+          StartIncrementalMarking(gc_flags, *gc_reason, gc_callback_flags,
+                                  GarbageCollector::MARK_COMPACTOR, reason);
         } else {
           ExecutionAccess access(isolate());
           isolate()->stack_guard()->RequestStartIncrementalMarking();
@@ -2330,8 +2344,8 @@ void Heap::PerformGarbageCollection(GarbageCollector collector,
   // nested GCs.
   isolate_->global_handles()->InvokeFirstPassWeakCallbacks();
 
-  if (cpp_heap() && (collector == GarbageCollector::MARK_COMPACTOR ||
-                     collector == GarbageCollector::MINOR_MARK_SWEEPER)) {
+  if (collector == GarbageCollector::MARK_COMPACTOR ||
+      collector == GarbageCollector::MINOR_MARK_SWEEPER) {
     // TraceEpilogue may trigger operations that invalidate global handles. It
     // has to be called *after* all other operations that potentially touch
     // and reset global handles. It is also still part of the main garbage
@@ -2475,11 +2489,9 @@ void Heap::CompleteSweepingYoung(CompleteSweepingReason reason) {
 
 #if defined(CPPGC_YOUNG_GENERATION)
   // Always complete sweeping if young generation is enabled.
-  if (cpp_heap()) {
-    if (auto* iheap = CppHeap::From(cpp_heap());
-        iheap->generational_gc_supported()) {
-      iheap->FinishSweepingIfRunning();
-    }
+  if (auto* iheap = CppHeap::From(cpp_heap());
+      iheap->generational_gc_supported()) {
+    iheap->FinishSweepingIfRunning();
   }
 #endif  // defined(CPPGC_YOUNG_GENERATION)
 }
@@ -2608,6 +2620,7 @@ void Heap::MarkCompactPrologue() {
   TRACE_GC(tracer(), GCTracer::Scope::MC_PROLOGUE);
   isolate_->descriptor_lookup_cache()->Clear();
   regexp::ResultsCache::Clear(string_split_cache());
+  regexp::ResultsCache::Clear(regexp_split_cache());
   regexp::ResultsCache::Clear(regexp_multiple_cache());
   regexp::ResultsCache_MatchGlobalAtom::Clear(this);
 
@@ -2634,11 +2647,6 @@ bool Heap::ExternalStringTable::Contains(Tagged<String> string) {
     if (old_strings_[i] == string) return true;
   }
   return false;
-}
-
-void Heap::UpdateExternalString(Tagged<String> string, size_t old_payload,
-                                size_t new_payload) {
-  DCHECK(IsExternalString(string));
 }
 
 void Heap::ExternalStringTable::Verify() {
@@ -3494,9 +3502,7 @@ namespace {
 
 double ComputeMutatorUtilizationImpl(double mutator_speed,
                                      std::optional<double> gc_speed) {
-  constexpr double kMinMutatorUtilization = 0.0;
   constexpr double kConservativeGcSpeedInBytesPerMillisecond = 200000;
-  if (mutator_speed == 0) return kMinMutatorUtilization;
   if (!gc_speed) gc_speed = kConservativeGcSpeedInBytesPerMillisecond;
   // Derivation:
   // mutator_utilization = mutator_time / (mutator_time + gc_time)
@@ -3664,13 +3670,15 @@ void Heap::ActivateMemoryReducerIfNeeded() {
 }
 
 void Heap::ActivateMemoryReducerIfNeededOnMainThread() {
+  // Only trigger this if we are still backgrounded.
+  if (!isolate()->is_backgrounded()) return;
   // Activate memory reducer when switching to background if
   // - there was no mark compact since the start.
   // - the committed memory can be potentially reduced.
   // 2 pages for the old, code, and map space + 1 page for new space.
   const int kMinCommittedMemory = 7 * NormalPage::kPageSize;
-  if (ms_count_ == 0 && CommittedMemory() > kMinCommittedMemory &&
-      isolate()->is_backgrounded()) {
+  if ((v8_flags.memory_reducer_limit_based) ||
+      (ms_count_ == 0 && CommittedMemory() > kMinCommittedMemory)) {
     memory_reducer_->NotifyPossibleGarbage();
   }
 }
@@ -4377,8 +4385,9 @@ bool Heap::CanReferenceHeapObject(Tagged<HeapObject> obj) {
   }
   // `heap()` below is not necessarily `this` as the object may be on a shared
   // page.
-  Heap* obj_heap = chunk->Metadata(isolate())->heap();
-  Heap* expected_heap = chunk->InWritableSharedSpace()
+  BasePage* metadata = chunk->Metadata(isolate());
+  Heap* obj_heap = metadata->heap();
+  Heap* expected_heap = metadata->is_writable_shared()
                             ? isolate()->shared_space_isolate()->heap()
                             : this;
   return obj_heap == expected_heap;
@@ -4502,6 +4511,7 @@ bool IsInterestingObjectStart(MapWord map_word) {
 bool ClearStaleLeftTrimmedPointerVisitor::IsLeftTrimmed(FullObjectSlot p) {
   Tagged<HeapObject> current;
   if (!TryCast<HeapObject>(*p, &current)) return false;
+  if (IsInaccessible(current)) return false;
   // Using MapWord instead of `current` directly defends against concurrent
   // Scavenge tasks installing forward pointers on `current`.
   MapWord map_word = current->map_word(kRelaxedLoad);
@@ -4585,12 +4595,14 @@ void Heap::IterateRoots(RootVisitor* v, base::EnumSet<SkipRoot> options,
   isolate_->compilation_cache()->Iterate(v);
   v->Synchronize(VisitorSynchronization::kCompilationCache);
 
+  Tagged<Object> first_builtin(isolate_->builtin_table()[0]);
   const bool skip_iterate_builtins =
       options.contains(SkipRoot::kOldGeneration) ||
       (Builtins::kCodeObjectsAreInROSpace &&
        options.contains(SkipRoot::kReadOnlyBuiltins) &&
        // Prior to ReadOnlyPromotion, builtins may be on the mutable heap.
-       !isolate_->serializer_enabled());
+       IsHeapObject(first_builtin) &&
+       HeapLayout::InReadOnlySpace(Cast<HeapObject>(first_builtin)));
   if (!skip_iterate_builtins) {
     IterateBuiltins(v);
     v->Synchronize(VisitorSynchronization::kBuiltins);
@@ -4665,23 +4677,11 @@ void Heap::IterateRoots(RootVisitor* v, base::EnumSet<SkipRoot> options,
     v->Synchronize(VisitorSynchronization::kEternalHandles);
 
     // Iterate over pending Microtasks stored in MicrotaskQueues.
-#ifdef V8_CPPGC_MICROTASK_QUEUE
     for (const auto& weak_ptr : isolate_->microtask_queues()) {
       if (weak_ptr) {
         weak_ptr->IterateMicrotasks(v);
       }
     }
-#else
-    MicrotaskQueue* default_microtask_queue =
-        isolate_->default_microtask_queue();
-    if (default_microtask_queue) {
-      MicrotaskQueue* microtask_queue = default_microtask_queue;
-      do {
-        microtask_queue->IterateMicrotasks(v);
-        microtask_queue = microtask_queue->next();
-      } while (microtask_queue != default_microtask_queue);
-    }
-#endif  // V8_CPPGC_MICROTASK_QUEUE
     v->Synchronize(VisitorSynchronization::kMicroTasks);
 
     // Iterate over other strong roots (currently only identity maps and
@@ -4919,9 +4919,7 @@ void Heap::ConfigureHeap(const v8::ResourceConstraints& constraints,
     if (!v8_flags.minor_ms) {
       // TODO(dinfuehr): Rounding to a power of 2 is technically no longer
       // needed but yields best performance on Pixel2.
-      max_semi_space_size_ =
-          static_cast<size_t>(base::bits::RoundUpToPowerOfTwo64(
-              static_cast<uint64_t>(max_semi_space_size_)));
+      max_semi_space_size_ = std::bit_ceil(max_semi_space_size_);
     }
     max_semi_space_size_ =
         std::max(max_semi_space_size_, DefaultMinSemiSpaceSize());
@@ -5356,7 +5354,7 @@ size_t Heap::YoungGenerationConsumedBytes() const {
 }
 
 size_t Heap::EmbedderSizeOfObjects() const {
-  return cpp_heap_ ? CppHeap::From(cpp_heap_)->used_size() : 0;
+  return CppHeap::From(cpp_heap_)->used_size();
 }
 
 uint64_t Heap::GlobalSizeOfObjects() const {
@@ -5710,8 +5708,8 @@ Heap::IncrementalMarkingLimitReached() {
 
   if (old_generation_space_available > new_space_target_capacity &&
       (global_memory_available > new_space_target_capacity)) {
-    if (cpp_heap() && gc_count_ == kInitialGCEpoch &&
-        limits()->using_initial_limit()) {
+    if (gc_count_ == kInitialGCEpoch && limits()->using_initial_limit() &&
+        !v8_flags.memory_reducer_limit_based) {
       // At this point the embedder memory is above the activation
       // threshold. No GC happened so far and it's thus unlikely to get a
       // configured heap any time soon. Start a memory reducer in this case
@@ -6081,7 +6079,7 @@ void Heap::SetUpSpaces() {
   tracer_.reset(new GCTracer(this, startup_time));
   array_buffer_sweeper_.reset(new ArrayBufferSweeper(this));
   memory_measurement_.reset(new MemoryMeasurement(isolate()));
-  if (v8_flags.memory_reducer) memory_reducer_.reset(new MemoryReducer(this));
+  if (v8_flags.memory_reducer) memory_reducer_ = MemoryReducer::Create(this);
   if (V8_UNLIKELY(TracingFlags::is_gc_stats_enabled())) {
     live_object_stats_.reset(new ObjectStats(this));
     dead_object_stats_.reset(new ObjectStats(this));
@@ -6238,7 +6236,8 @@ void Heap::SetStackStart() {
   // deserialization process), we don't need to set the stack start.
   if (main_thread_local_heap_ == nullptr) return;
 
-  void* actual_stack_start = v8::base::Stack::GetStackStart();
+  void* actual_stack_start = v8::base::Stack::GetEffectiveStackStart();
+  const bool check_for_tls = ShouldCheckForTLSOnStack();
 
   // Because of v8::Locker an isolate might be migrated between threads. In such
   // situations the provided stack start marker should only be used on the right
@@ -6246,9 +6245,9 @@ void Heap::SetStackStart() {
   if (stack_start_marker_ && actual_stack_start >= stack_start_marker_ &&
       reinterpret_cast<uintptr_t>(stack_start_marker_) >=
           static_cast<uintptr_t>(GetCurrentStackPosition())) {
-    stack().SetStackStart(stack_start_marker_);
+    stack().SetStackStart(stack_start_marker_, check_for_tls);
   } else {
-    stack().SetStackStart(actual_stack_start);
+    stack().SetStackStart(actual_stack_start, check_for_tls);
   }
 }
 
@@ -6262,12 +6261,20 @@ const ::heap::base::Stack& Heap::stack() const {
   return main_thread_local_heap_->stack_;
 }
 
-void Heap::StartTearDown() {
-  if (cpp_heap_) {
-    // This may invoke a GC in case marking is running to get us into a
-    // well-defined state for tear down.
-    CppHeap::From(cpp_heap_)->StartDetachingIsolate();
+bool Heap::ShouldCheckForTLSOnStack() const {
+#ifdef VERIFY_HEAP
+  if (v8_flags.verify_heap) return true;
+#endif  // VERIFY_HEAP
+  if (const auto* cpp_heap = CppHeap::From(cpp_heap_)) {
+    return cpp_heap->ShouldCheckForTLSOnStack();
   }
+  return true;
+}
+
+void Heap::StartTearDown() {
+  // This may invoke a GC in case marking is running to get us into a
+  // well-defined state for tear down.
+  CppHeap::From(cpp_heap_)->StartDetachingIsolate();
 
   // Stressing incremental marking should make it likely to force a GC here with
   // a CppHeap present. Stress compaction serves as a more deterministic way to
@@ -6339,11 +6346,9 @@ void Heap::TearDown() {
     }
   }
 
-  if (cpp_heap_) {
-    CppHeap::From(cpp_heap_)->DetachIsolate();
-    cpp_heap_ = nullptr;
-    isolate_->RunReleaseCppHeapCallback(std::move(owning_cpp_heap_));
-  }
+  CppHeap::From(cpp_heap_)->DetachIsolate();
+  cpp_heap_ = nullptr;
+  isolate_->RunReleaseCppHeapCallback(std::move(owning_cpp_heap_));
 
   minor_gc_job_.reset();
 
@@ -6384,7 +6389,6 @@ void Heap::TearDown() {
   ephemeron_remembered_set_.reset();
 
   if (memory_reducer_ != nullptr) {
-    memory_reducer_->TearDown();
     memory_reducer_.reset();
   }
 
@@ -6536,13 +6540,21 @@ void Heap::CompactWeakArrayLists() {
 }
 
 void Heap::AddRetainedMaps(DirectHandle<NativeContext> context,
-                           GlobalHandleVector<Map> maps) {
+                           base::Vector<const IndirectHandle<Map>> maps) {
+  uint32_t number_of_new_maps = 0;
+  for (DirectHandle<Map> map : maps) {
+    DCHECK(!HeapLayout::InAnySharedSpace(*map));
+    if (!map->is_in_retained_map_list()) {
+      number_of_new_maps++;
+    }
+  }
+  if (number_of_new_maps == 0) return;
+
   Handle<WeakArrayList> array(Cast<WeakArrayList>(context->retained_maps()),
                               isolate());
   const uint32_t array_len = array->length().value();
   const uint32_t array_cap = array->capacity().value();
-  uint32_t new_maps_size =
-      static_cast<uint32_t>(maps.size()) * kRetainMapEntrySize;
+  uint32_t new_maps_size = number_of_new_maps * kRetainMapEntrySize;
   if (array_len + new_maps_size > array_cap) {
     CompactRetainedMaps(*array);
   }
@@ -6557,8 +6569,6 @@ void Heap::AddRetainedMaps(DirectHandle<NativeContext> context,
     DisallowGarbageCollection no_gc;
     Tagged<WeakArrayList> raw_array = *array;
     for (DirectHandle<Map> map : maps) {
-      DCHECK(!HeapLayout::InAnySharedSpace(*map));
-
       if (map->is_in_retained_map_list()) {
         continue;
       }
@@ -6687,7 +6697,7 @@ void Heap::VerifySkippedWriteBarrier(Address object, Address value) {
 }
 
 // static
-void Heap::VerifySkippedIndirectWriteBarrier(Address object) {
+void Heap::VerifySkippedTrustedWriteBarrier(Address object) {
 #if V8_VERIFY_WRITE_BARRIERS
   DCHECK(v8_flags.verify_write_barriers);
   LocalHeap* local_heap = LocalHeap::Current();
@@ -6848,6 +6858,7 @@ class UnreachableObjectsFilter : public HeapObjectsFilter {
     }
 
     V8_INLINE void MarkHeapObject(Tagged<HeapObject> heap_object) {
+      if (IsInaccessible(heap_object)) return;
       if (filter_->MarkAsReachable(heap_object)) {
         marking_stack_.push_back(heap_object);
       }
@@ -7350,7 +7361,7 @@ bool Heap::AllowedToBeMigrated(Tagged<Map> map, Tagged<HeapObject> object,
 }
 
 uint64_t Heap::EmbedderAllocationCounter() const {
-  return cpp_heap_ ? CppHeap::From(cpp_heap_)->allocated_size() : 0;
+  return CppHeap::From(cpp_heap_)->allocated_size();
 }
 
 uint64_t Heap::ExternalAllocationCounter() const {
@@ -7406,8 +7417,8 @@ bool Heap::GcSafeInstructionStreamContains(
 
 std::optional<Tagged<InstructionStream>>
 Heap::GcSafeTryFindInstructionStreamForInnerPointer(Address inner_pointer) {
-  std::optional<Address> start =
-      ThreadIsolation::StartOfJitAllocationAt(inner_pointer);
+  std::optional<Address> start = ThreadIsolation::StartOfJitAllocationAt(
+      inner_pointer, ThreadIsolation::JitAllocationType::kInstructionStream);
   if (start.has_value()) {
     return UncheckedCast<InstructionStream>(HeapObject::FromAddress(*start));
   }
@@ -7563,11 +7574,9 @@ void Heap::FinishSweepingIfOutOfWork(CompleteSweepingReason reason) {
       limits()->UpdateAllocationLimits(CurrentHeapGrowingMode(), bounds);
     }
   }
-  if (cpp_heap()) {
-    // Ensure that sweeping is also completed for the C++ managed heap, if one
-    // exists and it's out of work.
-    CppHeap::From(cpp_heap())->FinishSweepingIfOutOfWork();
-  }
+  // Ensure that sweeping is also completed for the C++ managed heap if it's
+  // out of work.
+  CppHeap::From(cpp_heap())->FinishSweepingIfOutOfWork();
 }
 
 void Heap::EnsureSweepingCompleted(SweepingForcedFinalizationMode mode,
@@ -7626,16 +7635,14 @@ void Heap::EnsureSweepingCompleted(SweepingForcedFinalizationMode mode,
 #endif
   }
 
-  if (mode == SweepingForcedFinalizationMode::kUnifiedHeap && cpp_heap()) {
-    // Ensure that sweeping is also completed for the C++ managed heap, if one
-    // exists.
+  if (mode == SweepingForcedFinalizationMode::kUnifiedHeap) {
+    // Ensure that sweeping is also completed for the C++ managed heap.
     CppHeap::From(cpp_heap())->FinishSweepingIfRunning();
     DCHECK(!CppHeap::From(cpp_heap())->sweeper().IsSweepingInProgress());
   }
 
-  DCHECK_IMPLIES(
-      mode == SweepingForcedFinalizationMode::kUnifiedHeap || !cpp_heap(),
-      !tracer()->IsSweepingInProgress());
+  DCHECK_IMPLIES(mode == SweepingForcedFinalizationMode::kUnifiedHeap,
+                 !tracer()->IsSweepingInProgress());
 }
 
 void Heap::EnsureQuarantinedPagesSweepingCompleted() {
@@ -7856,10 +7863,9 @@ ConservativePinningScope::ConservativePinningScope(Heap* heap) : heap_(heap) {
   // frame layouts). In such cases, we scan the stack either from the last
   // c_entry_fp or the whole stack.
   const Address c_entry_fp = *heap_->isolate()->c_entry_fp_address();
-  const void* frame_address =
-      (c_entry_fp == kNullAddress)
-          ? static_cast<void*>(v8::base::Stack::GetStackStart())
-          : reinterpret_cast<const void*>(c_entry_fp);
+  const void* frame_address = (c_entry_fp == kNullAddress)
+                                  ? heap_->stack().stack_start()
+                                  : reinterpret_cast<const void*>(c_entry_fp);
   // The stack segment covered by this scope should include the scope itself.
   DCHECK_NOT_NULL(frame_address);
   DCHECK_LE(this, frame_address);

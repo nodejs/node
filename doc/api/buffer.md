@@ -1018,7 +1018,9 @@ the byte length as reported by `.byteLength` is returned.
 ### Static method: `Buffer.stringLength(input[, encoding])`
 
 <!-- YAML
-added: v26.11.0
+added:
+ - v26.11.0
+ - v24.23.0
 -->
 
 * `input` {Buffer | ArrayBuffer | TypedArray} The bytes that would be decoded.

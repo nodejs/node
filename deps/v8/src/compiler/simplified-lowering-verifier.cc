@@ -280,7 +280,8 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CheckAndSet(node, InputType(node, 0), InputTruncation(node, 0));
       break;
     }
-    case IrOpcode::kChangeFloat64ToInt64: {
+    case IrOpcode::kChangeFloat64ToInt64:
+    case IrOpcode::kTruncateFloat64ToInt64: {
       Truncation output_trunc =
           JoinTruncation(InputTruncation(node, 0), Truncation::Word64());
       CheckAndSet(node, InputType(node, 0), output_trunc);
@@ -351,6 +352,13 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       break;
     }
     case IrOpcode::kDeadValue: {
+      for (int i = 0; i < node->op()->ValueInputCount(); ++i) {
+        Node* input = NodeProperties::GetValueInput(node, i);
+        CHECK(!IrOpcode::IsConstantOpcode(input->opcode()));
+        CHECK(!IrOpcode::IsMachineConstantOpcode(input->opcode()));
+        CHECK_NE(input->opcode(), IrOpcode::kPlug);
+        CHECK(InputType(node, i).IsNone());
+      }
       CheckAndSet(node, Type::None(), Truncation::Any());
       break;
     }
@@ -504,6 +512,7 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(Dead)
       CASE(Plug)
       CASE(MajorGCForCompilerTesting)
+      IF_SANDBOX(CASE, LoadTrustedPointer)
       CASE(StaticAssert)
       // Simplified change operators
       CASE(ChangeTaggedSignedToInt32)
@@ -512,6 +521,7 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(ChangeTaggedToUint32)
       CASE(ChangeTaggedToFloat64)
       CASE(ChangeTaggedToTaggedSigned)
+      CASE(ChangeTaggedToTaggedPointer)
       CASE(ChangeSmiOrHoleToFloat64)
       CASE(ChangeNumberOrHoleToFloat64)
       CASE(ChangeInt64ToTagged)
@@ -634,7 +644,7 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(LoadImmutable)
       CASE(Store)
       CASE(StorePair)
-      CASE(StoreIndirectPointer)
+      CASE(StoreTrustedPointer)
       CASE(StackSlot)
       CASE(Word32Popcnt)
       CASE(Word64Popcnt)
@@ -655,7 +665,6 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(ChangeFloat64ToUint32)
       CASE(ChangeFloat64ToUint64)
       CASE(Float64SilenceNaN)
-      CASE(TruncateFloat64ToInt64)
       CASE(TruncateFloat64ToUint32)
       CASE(TruncateFloat32ToInt32)
       CASE(TruncateFloat32ToUint32)

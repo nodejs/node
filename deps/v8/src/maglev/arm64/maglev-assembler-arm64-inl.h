@@ -103,10 +103,18 @@ inline MapCompare::MapCompare(MaglevAssembler* masm, Register object,
 
 void MapCompare::Generate(Handle<Map> map, Condition cond, Label* if_true,
                           Label::Distance distance) {
-  MaglevAssembler::TemporaryRegisterScope temps(masm_);
-  Register temp = temps.AcquireScratch();
-  masm_->Move(temp, map);
-  masm_->CmpTagged(map_, temp);
+  // A root map is compared through its root index, which under static roots
+  // makes a read-only map's compressed pointer an immediate, as
+  // CompareMapWithRoot does. Any other map is loaded from the constant pool.
+  RootIndex root_index;
+  if (masm_->isolate()->roots_table().IsRootHandle(map, &root_index)) {
+    masm_->CompareTaggedRoot(map_, root_index);
+  } else {
+    MaglevAssembler::TemporaryRegisterScope temps(masm_);
+    Register temp = temps.AcquireScratch();
+    masm_->Move(temp, map);
+    masm_->CmpTagged(map_, temp);
+  }
   masm_->JumpIf(cond, if_true, distance);
 }
 
@@ -162,6 +170,7 @@ inline Register ToRegister(MaglevAssembler* masm,
                            MaglevAssembler::TemporaryRegisterScope* scratch,
                            Input input) {
   if (input.operand().IsConstant()) {
+    if (input.node()->MaterializesToZero()) return xzr;
     Register reg = scratch->AcquireScratch();
     input.node()->LoadToRegister(masm, reg);
     return reg;
@@ -479,9 +488,9 @@ inline void MaglevAssembler::BuildTypedArrayDataPointer(Register data_pointer,
 
 inline MemOperand MaglevAssembler::TypedArrayElementOperand(
     Register data_pointer, Register index, int element_size) {
-  Add(data_pointer, data_pointer,
-      Operand(index, LSL, ShiftFromScale(element_size)));
-  return MemOperand(data_pointer);
+  // The accesses this operand feeds are always exactly element_size wide, so
+  // the scaled register-offset addressing mode can fold the index shift.
+  return MemOperand(data_pointer, index, LSL, ShiftFromScale(element_size));
 }
 
 inline void MaglevAssembler::StoreDataViewElement(Register value,
@@ -498,6 +507,14 @@ inline void MaglevAssembler::LoadDataViewElement(Register result,
                                                  int element_size) {
   MemOperand element_address = MemOperand(data_pointer, index);
   LoadSignedField(result, element_address, element_size);
+}
+
+inline void MaglevAssembler::LoadUnsignedDataViewElement(Register result,
+                                                         Register data_pointer,
+                                                         Register index,
+                                                         int element_size) {
+  MemOperand element_address = MemOperand(data_pointer, index);
+  LoadUnsignedField(result, element_address, element_size);
 }
 
 inline void MaglevAssembler::LoadTaggedFieldByIndex(Register result,
@@ -529,7 +546,9 @@ inline void MaglevAssembler::LoadExternalPointerField(Register result,
 void MaglevAssembler::LoadFixedArrayElement(Register result, Register array,
                                             Register index) {
   if (v8_flags.debug_code) {
-    AssertObjectType(array, FIXED_ARRAY_TYPE, AbortReason::kUnexpectedValue);
+    AssertObjectTypeInRange(array, FIRST_FIXED_ARRAY_TYPE,
+                            LAST_FIXED_ARRAY_TYPE,
+                            AbortReason::kUnexpectedValue);
     CompareInt32AndAssert(index, 0, kUnsignedGreaterThanEqual,
                           AbortReason::kUnexpectedNegativeValue);
   }
@@ -546,7 +565,9 @@ inline void MaglevAssembler::LoadTaggedFieldWithoutDecompressing(
 void MaglevAssembler::LoadFixedArrayElementWithoutDecompressing(
     Register result, Register array, Register index) {
   if (v8_flags.debug_code) {
-    AssertObjectType(array, FIXED_ARRAY_TYPE, AbortReason::kUnexpectedValue);
+    AssertObjectTypeInRange(array, FIRST_FIXED_ARRAY_TYPE,
+                            LAST_FIXED_ARRAY_TYPE,
+                            AbortReason::kUnexpectedValue);
     CompareInt32AndAssert(index, 0, kUnsignedGreaterThanEqual,
                           AbortReason::kUnexpectedNegativeValue);
   }
@@ -620,6 +641,22 @@ inline void MaglevAssembler::StoreTaggedFieldNoWriteBarrier(Register object,
   MacroAssembler::StoreTaggedField(value, FieldMemOperand(object, offset));
 }
 
+inline void MaglevAssembler::StoreTaggedFieldNoWriteBarrier(
+    Register object, int offset, ValueNode* constant) {
+  DCHECK(CanStoreTaggedConstant(constant));
+  DCHECK_EQ(constant->Cast<SmiConstant>()->value(), Smi::zero());
+  MacroAssembler::StoreTaggedField(xzr, FieldMemOperand(object, offset));
+}
+
+inline void MaglevAssembler::StoreTaggedFieldNoWriteBarrier(
+    Register object, int offset, Handle<HeapObject> constant) {
+  DCHECK(kSupportsStoreTaggedConstant);
+  TemporaryRegisterScope temps(this);
+  Register scratch = temps.AcquireScratch();
+  MoveTagged(scratch, constant);
+  MacroAssembler::StoreTaggedField(scratch, FieldMemOperand(object, offset));
+}
+
 inline void MaglevAssembler::StoreFixedArrayElementNoWriteBarrier(
     Register array, Register index, Register value) {
   TemporaryRegisterScope temps(this);
@@ -682,6 +719,18 @@ inline void MaglevAssembler::ReverseByteOrder(Register value, int size) {
   if (size == 2) {
     Rev16(value, value);
     Sxth(value, value);
+  } else if (size == 4) {
+    Rev32(value, value);
+  } else {
+    DCHECK_EQ(size, 1);
+  }
+}
+
+inline void MaglevAssembler::ReverseByteOrderUnsigned(Register value,
+                                                      int size) {
+  if (size == 2) {
+    Rev16(value, value);
+    Uxth(value, value);
   } else if (size == 4) {
     Rev32(value, value);
   } else {
@@ -794,7 +843,7 @@ inline void MaglevAssembler::Move(Register dst, uint32_t i) {
 inline void MaglevAssembler::Move(Register dst, intptr_t p) {
   Mov(dst, Immediate(p));
 }
-inline void MaglevAssembler::Move(Register dst, IndirectPointerTag i) {
+inline void MaglevAssembler::Move(Register dst, TrustedPointerTag i) {
   Mov(dst, Immediate(i));
 }
 inline void MaglevAssembler::Move(DoubleRegister dst, double n) {
@@ -808,6 +857,12 @@ inline void MaglevAssembler::Move(Register dst, Handle<HeapObject> obj) {
 }
 void MaglevAssembler::MoveTagged(Register dst, Handle<HeapObject> obj) {
 #ifdef V8_COMPRESS_POINTERS
+  RootIndex root_index;
+  if (isolate()->roots_table().IsRootHandle(obj, &root_index) &&
+      CanBeImmediate(root_index)) {
+    Mov(dst.W(), Immediate(ReadOnlyRootPtr(root_index)));
+    return;
+  }
   Mov(dst.W(), Operand(obj, RelocInfo::COMPRESSED_EMBEDDED_OBJECT));
 #else
   Mov(dst, Operand(obj));
@@ -837,6 +892,36 @@ inline void MaglevAssembler::LoadFloat64(DoubleRegister dst, MemOperand src) {
 }
 inline void MaglevAssembler::StoreFloat64(MemOperand dst, DoubleRegister src) {
   Str(src, dst);
+}
+
+inline void MaglevAssembler::LoadUnalignedFloat32(DoubleRegister dst,
+                                                  Register base,
+                                                  Register index) {
+  LoadFloat32(dst, MemOperand(base, index));
+}
+inline void MaglevAssembler::LoadUnalignedFloat32AndReverseByteOrder(
+    DoubleRegister dst, Register base, Register index) {
+  TemporaryRegisterScope temps(this);
+  Register scratch = temps.AcquireScratch();
+  Ldr(scratch.W(), MemOperand(base, index));
+  Rev(scratch.W(), scratch.W());
+  Fmov(dst.S(), scratch.W());
+  Fcvt(dst, dst.S());
+}
+inline void MaglevAssembler::StoreUnalignedFloat32(Register base,
+                                                   Register index,
+                                                   DoubleRegister src) {
+  StoreFloat32(MemOperand(base, index), src);
+}
+inline void MaglevAssembler::ReverseByteOrderAndStoreUnalignedFloat32(
+    Register base, Register index, DoubleRegister src) {
+  TemporaryRegisterScope temps(this);
+  DoubleRegister scratch_double = temps.AcquireScratchDouble();
+  Fcvt(scratch_double.S(), src);
+  Register scratch = temps.AcquireScratch();
+  Fmov(scratch.W(), scratch_double.S());
+  Rev(scratch.W(), scratch.W());
+  Str(scratch.W(), MemOperand(base, index));
 }
 
 inline void MaglevAssembler::LoadUnalignedFloat64(DoubleRegister dst,
@@ -1363,9 +1448,28 @@ inline void MaglevAssembler::CompareInt32AndBranch(
     Register r1, int32_t value, Condition cond, Label* if_true,
     Label::Distance true_distance, bool fallthrough_when_true, Label* if_false,
     Label::Distance false_distance, bool fallthrough_when_false) {
-  Cmp(r1.W(), Immediate(value));
-  Branch(cond, if_true, true_distance, fallthrough_when_true, if_false,
-         false_distance, fallthrough_when_false);
+  // Mirror Branch's fallthrough resolution, but emit the compare and the
+  // jump together through CompareAndBranch, so comparing against zero with
+  // an eq/ne/lt/ge condition folds to a single cbz/cbnz/tbz/tbnz. Other
+  // immediates and conditions keep the cmp + b.cond shape. When both targets
+  // fall through, nothing is emitted: the compare fed only this branch, so
+  // its flags are dead.
+  if (fallthrough_when_false) {
+    if (fallthrough_when_true) {
+      // If both paths are a fallthrough, do nothing.
+      DCHECK_EQ(if_true, if_false);
+      return;
+    }
+    // Jump over the false block if true, otherwise fall through into it.
+    CompareAndBranch(r1.W(), Immediate(value), cond, if_true);
+  } else {
+    // Jump to the false block if true.
+    CompareAndBranch(r1.W(), Immediate(value), NegateCondition(cond), if_false);
+    // Jump to the true block if it's not the next block.
+    if (!fallthrough_when_true) {
+      Jump(if_true, true_distance);
+    }
+  }
 }
 
 inline void MaglevAssembler::CompareInt32AndBranch(
@@ -1381,9 +1485,23 @@ inline void MaglevAssembler::CompareIntPtrAndBranch(
     Register r1, int32_t value, Condition cond, Label* if_true,
     Label::Distance true_distance, bool fallthrough_when_true, Label* if_false,
     Label::Distance false_distance, bool fallthrough_when_false) {
-  Cmp(r1.X(), Immediate(value));
-  Branch(cond, if_true, true_distance, fallthrough_when_true, if_false,
-         false_distance, fallthrough_when_false);
+  // See CompareInt32AndBranch.
+  if (fallthrough_when_false) {
+    if (fallthrough_when_true) {
+      // If both paths are a fallthrough, do nothing.
+      DCHECK_EQ(if_true, if_false);
+      return;
+    }
+    // Jump over the false block if true, otherwise fall through into it.
+    CompareAndBranch(r1.X(), Immediate(value), cond, if_true);
+  } else {
+    // Jump to the false block if true.
+    CompareAndBranch(r1.X(), Immediate(value), NegateCondition(cond), if_false);
+    // Jump to the true block if it's not the next block.
+    if (!fallthrough_when_true) {
+      Jump(if_true, true_distance);
+    }
+  }
 }
 
 inline void MaglevAssembler::CompareSmiAndJumpIf(Register r1, Tagged<Smi> value,
@@ -1424,9 +1542,18 @@ inline void MaglevAssembler::CompareTaggedAndJumpIf(Register r1,
                                                     Condition cond,
                                                     Label* target,
                                                     Label::Distance distance) {
-  CmpTagged(r1, Operand(obj, COMPRESS_POINTERS_BOOL
-                                 ? RelocInfo::COMPRESSED_EMBEDDED_OBJECT
-                                 : RelocInfo::FULL_EMBEDDED_OBJECT));
+  // A root is compared through its root index: under static roots a read-only
+  // root's compressed pointer is an immediate, or a mov away when it does not
+  // encode, in place of a constant-pool load and a relocation for a value that
+  // never changes. Any other object is loaded from the constant pool.
+  RootIndex root_index;
+  if (isolate()->roots_table().IsRootHandle(obj, &root_index)) {
+    CompareTaggedRoot(r1, root_index);
+  } else {
+    CmpTagged(r1, Operand(obj, COMPRESS_POINTERS_BOOL
+                                   ? RelocInfo::COMPRESSED_EMBEDDED_OBJECT
+                                   : RelocInfo::FULL_EMBEDDED_OBJECT));
+  }
   JumpIf(cond, target, distance);
 }
 
@@ -1456,7 +1583,9 @@ inline void MaglevAssembler::CompareDoubleAndJumpIfZeroOrNaN(
 
 inline void MaglevAssembler::TestInt32AndJumpIfAnySet(
     Register r1, int32_t mask, Label* target, Label::Distance distance) {
-  TestAndBranchIfAnySet(r1.W(), mask, target);
+  // Zero-extend so a sign-bit mask (e.g. 0x80000000) tests the 32-bit register
+  // rather than a sign-extended 64-bit pattern.
+  TestAndBranchIfAnySet(r1.W(), static_cast<uint32_t>(mask), target);
 }
 
 inline void MaglevAssembler::TestInt32AndJumpIfAnySet(
@@ -1477,7 +1606,9 @@ inline void MaglevAssembler::TestUint8AndJumpIfAnySet(
 
 inline void MaglevAssembler::TestInt32AndJumpIfAllClear(
     Register r1, int32_t mask, Label* target, Label::Distance distance) {
-  TestAndBranchIfAllClear(r1.W(), mask, target);
+  // Zero-extend so a sign-bit mask (e.g. 0x80000000) tests the 32-bit register
+  // rather than a sign-extended 64-bit pattern.
+  TestAndBranchIfAllClear(r1.W(), static_cast<uint32_t>(mask), target);
 }
 
 inline void MaglevAssembler::TestInt32AndJumpIfAllClear(
@@ -1562,7 +1693,7 @@ inline Condition MaglevAssembler::FunctionEntryStackCheck(
     int stack_check_offset) {
   TemporaryRegisterScope temps(this);
   Register stack_cmp_reg = sp;
-  if (stack_check_offset >= kStackLimitSlackForDeoptimizationInBytes) {
+  if (stack_check_offset > kStackLimitSlackForDeoptimizationInBytes) {
     stack_cmp_reg = temps.AcquireScratch();
     Sub(stack_cmp_reg, sp, stack_check_offset);
   }
@@ -1628,6 +1759,10 @@ inline void MaglevAssembler::MoveRepr(MachineRepresentation repr,
 
 inline void MaglevAssembler::MaybeEmitPlaceHolderForDeopt() {
   // Implemented only for x64.
+}
+
+inline void MaglevAssembler::MemoryBarrier(AtomicMemoryOrder order) {
+  Dmb(InnerShareable, BarrierAll);
 }
 
 }  // namespace maglev

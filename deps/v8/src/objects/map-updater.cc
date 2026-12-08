@@ -5,9 +5,9 @@
 #include "src/objects/map-updater.h"
 
 #include <optional>
-#include <queue>
 
 #include "src/base/platform/mutex.h"
+#include "src/base/small-vector.h"
 #include "src/common/globals.h"
 #include "src/execution/frames.h"
 #include "src/execution/isolate.h"
@@ -385,8 +385,9 @@ std::optional<Tagged<Map>> MapUpdater::TryUpdateNoLock(Isolate* isolate,
   }
 
   if (root_map->prototype() != old_map->prototype()) {
-    auto maybe_transition = TransitionsAccessor::GetPrototypeTransition(
-        isolate, root_map, old_map->prototype());
+    auto maybe_transition =
+        TransitionsAccessor(isolate, root_map, IsConcurrent(cmode))
+            .GetPrototypeTransition(old_map->prototype());
     if (!maybe_transition) {
       return {};
     }
@@ -399,7 +400,9 @@ std::optional<Tagged<Map>> MapUpdater::TryUpdateNoLock(Isolate* isolate,
   ElementsKind to_kind = old_map->elements_kind();
 
   IntegrityLevelTransitionInfo info(old_map);
-  if (root_map->is_extensible() != old_map->is_extensible()) {
+  if (!root_map->is_extensible() && old_map != root_map) {
+    return {};
+  } else if (root_map->is_extensible() != old_map->is_extensible()) {
     DCHECK(!old_map->is_extensible());
     DCHECK(root_map->is_extensible());
     info = DetectIntegrityLevelTransitions(old_map, isolate, &no_gc, cmode);
@@ -411,7 +414,7 @@ std::optional<Tagged<Map>> MapUpdater::TryUpdateNoLock(Isolate* isolate,
     DCHECK(to_kind == DICTIONARY_ELEMENTS ||
            to_kind == SLOW_STRING_WRAPPER_ELEMENTS ||
            IsTypedArrayOrRabGsabTypedArrayElementsKind(to_kind) ||
-           IsAnyHoleyNonextensibleElementsKind(to_kind));
+           IsAnyNonextensibleElementsKind(to_kind));
     to_kind = info.integrity_level_source_map->elements_kind();
   }
   if (from_kind != to_kind) {
@@ -483,7 +486,13 @@ void MapUpdater::CompleteInobjectSlackTracking(Isolate* isolate,
       int old_visitor_id = Map::GetVisitorId(map);
       int new_unused = map->UnusedPropertyFields() - slack;
 #endif
-      map->set_instance_size(map->InstanceSizeFromSlack(slack));
+      // Synchronize with the concurrent sweeper (see
+      // `LiveObjectRange::iterator::ReadMapAndSize`): if the sweeper observes
+      // this shrunk `instance_size` via an acquire load, a subsequent reload of
+      // an object's map is guaranteed to see any map migration that happened
+      // before slack tracking completed.
+      DCHECK(IsJSObjectMap(map));
+      map->set_instance_size(map->InstanceSizeFromSlack(slack), kReleaseStore);
       map->set_construction_counter(Map::kNoSlackTracking);
       DCHECK_EQ(old_visitor_id, Map::GetVisitorId(map));
       DCHECK_EQ(new_unused, map->UnusedPropertyFields());
@@ -621,6 +630,8 @@ MapUpdater::State MapUpdater::FindRootMap() {
           direct_handle(root_map_->prototype(), isolate_),
           root_map_->instance_type())) {
     return Normalize("Normalize_NotEquivalent");
+  } else if (!root_map_->is_extensible() && *old_map_ != *root_map_) {
+    return Normalize("Normalize_PrivateSymbolsOnNonExtensible");
   } else if (old_map_->is_extensible() != root_map_->is_extensible()) {
     DCHECK(!old_map_->is_extensible());
     DCHECK(root_map_->is_extensible());
@@ -1263,6 +1274,7 @@ void MapUpdater::UpdateFieldType(Isolate* isolate, DirectHandle<Map> map,
                                  PropertyConstness new_constness,
                                  Representation new_representation,
                                  DirectHandle<FieldType> new_type) {
+  CHECK(AllowJSObjectModification::IsAllowed(isolate));
   // We store raw pointers in the queue, so no allocations are allowed.
   DisallowGarbageCollection no_gc;
   PropertyDetails details = map->instance_descriptors()->GetDetails(descriptor);
@@ -1273,18 +1285,21 @@ void MapUpdater::UpdateFieldType(Isolate* isolate, DirectHandle<Map> map,
     JSObject::InvalidatePrototypeChains(*map);
   }
 
-  std::queue<Tagged<Map>> backlog;
-  backlog.push(*map);
-  std::vector<Tagged<Map>> sidestep_transition;
+  // Use SmallVector with an index cursor for BFS traversal instead of
+  // std::queue (backed by std::deque) to avoid a 4 KiB heap allocation for
+  // typical transition trees.
+  base::SmallVector<Tagged<Map>, 64> backlog;
+  backlog.push_back(*map);
+  base::SmallVector<Tagged<Map>, 16> sidestep_transition;
 
   ReadOnlyRoots roots(isolate);
-  while (!backlog.empty()) {
-    Tagged<Map> current = backlog.front();
-    backlog.pop();
+  size_t i = 0;
+  while (i < backlog.size()) {
+    Tagged<Map> current = backlog[i++];
 
     TransitionsAccessor transitions(isolate, current);
     transitions.ForEachTransition(
-        &no_gc, [&](Tagged<Map> target) { backlog.push(target); },
+        &no_gc, [&](Tagged<Map> target) { backlog.push_back(target); },
         [&](Tagged<Object> target) {
           if (!target.IsSmi() && !Cast<Map>(target)->is_deprecated()) {
             sidestep_transition.push_back(Cast<Map>(target));

@@ -28,7 +28,6 @@
 #include "src/api/api-inl.h"
 #include "src/ast/ast-value-factory.h"
 #include "src/ast/scopes.h"
-#include "src/base/fpu.h"
 #include "src/base/iterator.h"
 #include "src/base/logging.h"
 #include "src/base/platform/mutex.h"
@@ -102,6 +101,7 @@
 #include "src/objects/js-weak-refs-inl.h"
 #include "src/objects/managed-inl.h"
 #include "src/objects/module-inl.h"
+#include "src/objects/object-conversions-inl.h"
 #include "src/objects/objects.h"
 #include "src/objects/promise-inl.h"
 #include "src/objects/property-descriptor.h"
@@ -730,6 +730,14 @@ void Isolate::UnregisterTryCatchHandler(v8::TryCatch* that) {
   SimulatorStack::UnregisterJSStackComparableAddress(this);
 }
 
+void Isolate::MarkTryCatchInternal(v8::TryCatch* that) {
+  that->SetIsInternal(true);
+}
+
+bool Isolate::IsInternalTryCatch(v8::TryCatch* that) {
+  return that->IsInternal();
+}
+
 DirectHandle<String> Isolate::StackTraceString() {
   if (stack_trace_nesting_level_ == 0) {
     stack_trace_nesting_level_++;
@@ -853,7 +861,8 @@ StackTraceFailureMessage::StackTraceFailureMessage(
     const size_t buffer_length = arraysize(js_stack_trace_);
     FixedStringAllocator fixed(&js_stack_trace_[0], buffer_length - 1);
     StringStream accumulator(&fixed, StringStream::kPrintObjectConcise);
-    isolate_->PrintStack(&accumulator, Isolate::kPrintStackVerbose);
+    isolate_->PrintStack(&accumulator, Isolate::kPrintStackVerbose,
+                         AllowAllocation{false});
     // Keeping a reference to the last code objects to increase likelihood that
     // they get included in the minidump.
     const size_t code_objects_length = arraysize(code_objects_);
@@ -864,8 +873,6 @@ StackTraceFailureMessage::StackTraceFailureMessage(
     }
   }
 }
-
-bool NoExtension(const v8::FunctionCallbackInfo<v8::Value>&) { return false; }
 
 namespace {
 
@@ -1226,7 +1233,10 @@ class CallSiteBuilder {
                    DirectHandle<UnionOf<Smi, JSFunction>> function,
                    DirectHandle<Union<Code, BytecodeArray, Undefined>> code_obj,
                    int offset, int flags) {
-    if (IsTheHole(*receiver_or_instance)) {
+#ifdef V8_ENABLE_TDZ_HOLE
+    DCHECK(!IsTheHole(*receiver_or_instance));
+#endif
+    if (IsTdzHole(*receiver_or_instance)) {
       // TODO(jgruber): Fix all cases in which frames give us a hole value
       // (e.g. the receiver in RegExp constructor frames).
       receiver_or_instance = isolate_->factory()->undefined_value();
@@ -1396,7 +1406,9 @@ void CaptureAsyncStackTrace(Isolate* isolate, DirectHandle<JSPromise> promise,
     } else if (DirectHandle<WasmSuspenderObject> suspender;
                TryGetWasmSuspender(isolate, reaction->fulfill_handler())
                    .ToHandle(&suspender)) {
-      DCHECK_NOT_NULL(suspender->stack());
+      SBXCHECK_NE(suspender->stack(), nullptr);
+      SBXCHECK_EQ(suspender->stack()->jmpbuf()->state,
+                  wasm::JumpBuffer::Suspended);
       for (StackFrameIterator it(isolate, suspender->stack()); !it.done();
            it.Advance()) {
         StackFrame* frame = it.frame();
@@ -1576,7 +1588,6 @@ void VisitStack(Isolate* isolate, Visitor* visitor,
 #if V8_ENABLE_WEBASSEMBLY
       case StackFrame::STUB:
       case StackFrame::WASM:
-      case StackFrame::WASM_SEGMENT_START:
 #if V8_ENABLE_DRUMBRAKE
       case StackFrame::WASM_INTERPRETER_ENTRY:
 #endif  // V8_ENABLE_DRUMBRAKE
@@ -1622,7 +1633,10 @@ void VisitStack_ForCallSiteBuilder(Isolate* isolate, CallSiteBuilder* visitor) {
                 CallSiteInfo::kIsDeferredBaselineFrame)) {
           return;
         }
-        skipped_last_frame = true;
+        // Visibility (incl. security origin) is tracked by skipped_prev_frame_
+        // in AppendDeferredFrame; count this frame as appended so the caller's
+        // inlined construct stub can still flag it.
+        skipped_last_frame = false;
         break;
       case StackFrame::API_CALLBACK_EXIT:
       case StackFrame::API_CONSTRUCT_EXIT:
@@ -1636,7 +1650,6 @@ void VisitStack_ForCallSiteBuilder(Isolate* isolate, CallSiteBuilder* visitor) {
 #if V8_ENABLE_WEBASSEMBLY
       case StackFrame::STUB:
       case StackFrame::WASM:
-      case StackFrame::WASM_SEGMENT_START:
 #if V8_ENABLE_DRUMBRAKE
       case StackFrame::WASM_INTERPRETER_ENTRY:
 #endif  // V8_ENABLE_DRUMBRAKE
@@ -2065,7 +2078,9 @@ class CurrentScriptIdsAndContextsStackVisitor {
       Tagged<Object> maybe_script =
           Cast<SharedFunctionInfo>(maybe_sfi)->script();
       if (!IsScript(maybe_script)) break;
-      cur = Cast<Script>(maybe_script);
+      Tagged<Script> eval_from_script = Cast<Script>(maybe_script);
+      if (!eval_from_script->IsUserJavaScript()) break;
+      cur = eval_from_script;
     }
     return cur->id();
   }
@@ -2115,7 +2130,9 @@ class CurrentScriptDataStackVisitor {
       Tagged<Object> maybe_script =
           Cast<SharedFunctionInfo>(maybe_sfi)->script();
       if (!IsScript(maybe_script)) break;
-      cur = Cast<Script>(maybe_script);
+      Tagged<Script> eval_from_script = Cast<Script>(maybe_script);
+      if (!eval_from_script->IsUserJavaScript()) break;
+      cur = eval_from_script;
     }
     return cur->id();
   }
@@ -2512,7 +2529,7 @@ Tagged<Object> Isolate::StackOverflow() {
 #endif
 
   if (v8_flags.correctness_fuzzer_suppressions) {
-    FATAL("Aborting on stack overflow");
+    base::FatalNoSecurityImpact("Aborting on stack overflow");
   }
 
 #if USE_SIMULATOR
@@ -2616,6 +2633,13 @@ void Isolate::InvokeApiInterruptCallbacks() {
     }
     VMState<EXTERNAL> state(this);
     HandleScope handle_scope(this);
+    // API interrupt callbacks are forbidden from executing JavaScript on the
+    // interrupted Isolate (see v8::Isolate::RequestInterrupt contract in
+    // v8-isolate.h: "Registered |callback| must not reenter interrupted
+    // Isolate.").
+#ifdef V8_DISALLOW_JS_IN_API_INTERRUPTS_IS_CHECKED
+    DisallowJavascriptExecution no_js(this);
+#endif  // V8_DISALLOW_JS_IN_API_INTERRUPTS_IS_CHECKED
     entry.first(reinterpret_cast<v8::Isolate*>(this), entry.second);
   }
 }
@@ -2784,15 +2808,19 @@ Tagged<Object> Isolate::Throw(Tagged<Object> raw_exception,
 
   // Determine whether a message needs to be created for the given exception
   // depending on the following criteria:
-  // 1) External v8::TryCatch missing: Always create a message because any
+  // 1) Uncatchable termination exceptions: No message is ever reported or
+  //    propagated to v8::TryCatch, so skip message creation (and stack
+  //    walking).
+  // 2) External v8::TryCatch missing: Always create a message because any
   //    JavaScript handler for a finally-block might re-throw to top-level.
-  // 2) External v8::TryCatch exists: Only create a message if the handler
+  // 3) External v8::TryCatch exists: Only create a message if the handler
   //    captures messages or is verbose (which reports despite the catch).
-  // 3) ReThrow from v8::TryCatch: The message from a previous throw still
+  // 4) ReThrow from v8::TryCatch: The message from a previous throw still
   //    exists and we preserve it instead of creating a new message.
-  bool requires_message = try_catch_handler() == nullptr ||
-                          try_catch_handler()->IsVerbose() ||
-                          try_catch_handler()->capture_message();
+  bool requires_message =
+      is_catchable_by_javascript(*exception) &&
+      (try_catch_handler() == nullptr || try_catch_handler()->IsVerbose() ||
+       try_catch_handler()->capture_message());
   bool rethrowing_message = thread_local_top()->rethrowing_message_;
 
   thread_local_top()->rethrowing_message_ = false;
@@ -2907,9 +2935,9 @@ Tagged<Object> Isolate::UnwindAndFindHandler() {
             active_stack, parent, kNullAddress, kNullAddress, kNullAddress);
         if (suspender->has_parent() && parent == suspender->parent()->stack()) {
           // Exception escapes the current suspender, unwind to the parent.
-          // Clear the external stack pointer to avoid a UAF.
-          suspender->set_stack(this, nullptr);
+          DCHECK_NULL(suspender->stack());
           suspender = suspender->parent();
+          suspender->set_stack(nullptr);
         }
         RetireWasmStack(active_stack);
         active_stack = parent;
@@ -3104,8 +3132,7 @@ Tagged<Object> Isolate::UnwindAndFindHandler() {
       } break;
 #endif  // V8_ENABLE_DRUMBRAKE
 
-      case StackFrame::WASM:
-      case StackFrame::WASM_SEGMENT_START: {
+      case StackFrame::WASM: {
         if (!is_catchable_by_wasm(exception)) break;
 
         WasmFrame* wasm_frame = static_cast<WasmFrame*>(frame);
@@ -3279,6 +3306,7 @@ Tagged<Object> Isolate::UnwindAndFindHandler() {
         break;
       }
       case StackFrame::INTERNAL: {
+        if (!catchable_by_js) break;
         auto code = frame->GcSafeLookupCode();
         if (code->builtin_id() ==
             Builtin::kDeoptimizationEntry_LazyAfterFastCall) {
@@ -3484,7 +3512,9 @@ Isolate::CatchType PredictExceptionCatchAtFrame(
       // The exception has been externally caught if and only if there is an
       // external handler which is on top of the top-most JS_ENTRY handler.
       if (external_handler != kNullAddress &&
-          !iterator.isolate()->try_catch_handler()->IsVerbose()) {
+          !iterator.isolate()->try_catch_handler()->IsVerbose() &&
+          !Isolate::IsInternalTryCatch(
+              iterator.isolate()->try_catch_handler())) {
         if (entry_handler == kNullAddress || entry_handler > external_handler) {
           return Isolate::CAUGHT_BY_EXTERNAL;
         }
@@ -3528,7 +3558,9 @@ Isolate::CatchType PredictExceptionCatchAtFrame(
 Isolate::CatchType Isolate::PredictExceptionCatcher() {
   if (TopExceptionHandlerType(Tagged<Object>()) ==
       ExceptionHandlerType::kExternalTryCatch) {
-    return CAUGHT_BY_EXTERNAL;
+    if (!try_catch_handler()->IsInternal()) {
+      return CAUGHT_BY_EXTERNAL;
+    }
   }
 
   // Search for an exception handler by performing a full walk over the stack.
@@ -3973,9 +4005,9 @@ PromiseMethod GetPromiseMethod(
   auto str = Cast<String>(object);
   if (str->Equals(ReadOnlyRoots(isolate).then_string())) {
     return kThen;
-  } else if (str->IsEqualTo(base::StaticCharVector("catch"))) {
+  } else if (str->IsEqualTo("catch")) {
     return kCatch;
-  } else if (str->IsEqualTo(base::StaticCharVector("finally"))) {
+  } else if (str->IsEqualTo("finally")) {
     return kFinally;
   } else {
     return kInvalid;
@@ -4378,13 +4410,16 @@ DirectHandle<NativeContext> Isolate::GetIncumbentContextSlow() {
   // 1st candidate: most-recently-entered author function's context
   // if it's newer than the last Context::BackupIncumbentScope entry.
   //
-  // NOTE: This code assumes that the stack grows downward.
+  // NOTE: This code assumes that the stack grows downward. Compare against
+  // fp() rather than sp(), because sp() is kNullAddress on reconstructed
+  // Fast C API caller frames whereas fp() is valid and BackupIncumbentScope
+  // always resides outside JS frames.
   Address top_backup_incumbent =
       top_backup_incumbent_scope()
           ? top_backup_incumbent_scope()->JSStackComparableAddressPrivate()
           : 0;
   if (!it.done() &&
-      (!top_backup_incumbent || it.frame()->sp() < top_backup_incumbent)) {
+      (!top_backup_incumbent || it.frame()->fp() < top_backup_incumbent)) {
     Tagged<Context> context = Cast<Context>(it.frame()->context());
     // If the topmost_script_having_context is set then it must be correct.
     if (DEBUG_BOOL && !topmost_script_having_context().is_null()) {
@@ -4508,17 +4543,21 @@ void Isolate::IterateRegistersAndStackOfSimulator(
 #if V8_ENABLE_WEBASSEMBLY
 bool Isolate::IsOnCentralStack(Address addr) {
   auto stack = SimulatorStack::GetCentralStackView(this);
+  Address stack_base = reinterpret_cast<Address>(stack.end());
+  if (addr > stack_base) return false;
   Address stack_top = reinterpret_cast<Address>(stack.begin());
+  if (stack_top < addr) return true;
 #if !USE_SIMULATOR
-  // Try to use the stack limit reported by the system instead of V8's own
-  // conservative limit to avoid false positives.
+  // V8's stack limit is a conservative estimate.
+  // Try to use the real stack limit now to avoid false negatives.
+  // This is a slow operation on some configurations, so only use this as a
+  // fallback.
   Address real_stack_top = base::Stack::GetReservedStackLimit();
-  if (real_stack_top) {
-    stack_top = real_stack_top;
+  if (real_stack_top != kNullAddress && real_stack_top < addr) {
+    return true;
   }
 #endif
-  Address stack_base = reinterpret_cast<Address>(stack.end());
-  return stack_top < addr && addr <= stack_base;
+  return false;
 }
 
 bool Isolate::IsOnCentralStack() {
@@ -4566,6 +4605,7 @@ void Isolate::SwitchStacks(wasm::StackMemory* from, wasm::StackMemory* to,
 
     from->jmpbuf()->is_on_central_stack =
         thread_local_top()->is_on_central_stack_flag_;
+    from->set_contains_only_old_pointers(false);
   }
   SBXCHECK_EQ(to->jmpbuf()->state, expected_target_state);
   to->jmpbuf()->state = wasm::JumpBuffer::Active;
@@ -4604,8 +4644,7 @@ void Isolate::SwitchStacks(wasm::StackMemory* from, wasm::StackMemory* to,
   stack_guard()->SetStackLimitForStackSwitching(limit);
 
   // Update the central stack info.
-  if (!thread_local_top()->is_on_central_stack_flag_ &&
-      to->jmpbuf()->is_on_central_stack) {
+  if (to->jmpbuf()->is_on_central_stack) {
     DCHECK(is_suspend || is_return);
     DCHECK_EQ(expected_target_state, wasm::JumpBuffer::Inactive);
     thread_local_top()->is_on_central_stack_flag_ = true;
@@ -4615,8 +4654,7 @@ void Isolate::SwitchStacks(wasm::StackMemory* from, wasm::StackMemory* to,
 #endif
     thread_local_top()->central_stack_limit_ =
         reinterpret_cast<Address>(to->jmpbuf()->stack_limit);
-  } else if (thread_local_top()->is_on_central_stack_flag_ &&
-             !to->jmpbuf()->is_on_central_stack) {
+  } else if (thread_local_top()->is_on_central_stack_flag_) {
     thread_local_top()->is_on_central_stack_flag_ = false;
     if (is_resume) {
       // Record the current central stack SP, we will switch back to it for
@@ -4862,11 +4900,11 @@ Isolate::Isolate(IsolateGroup* isolate_group)
 
 void Isolate::CheckIsolateLayout() {
 #ifdef V8_ENABLE_SANDBOX
-  static_assert(static_cast<int>(OFFSET_OF(ExternalPointerTable, base_)) ==
+  static_assert(static_cast<int>(ExternalPointerTable::BaseOffset()) ==
                 Internals::kExternalEntityTableBasePointerOffset);
-  static_assert(static_cast<int>(OFFSET_OF(TrustedPointerTable, base_)) ==
+  static_assert(static_cast<int>(TrustedPointerTable::BaseOffset()) ==
                 Internals::kExternalEntityTableBasePointerOffset);
-  static_assert(static_cast<int>(OFFSET_OF(JSDispatchTable, base_)) ==
+  static_assert(static_cast<int>(JSDispatchTable::BaseOffset()) ==
                 Internals::kExternalEntityTableBasePointerOffset);
   static_assert(static_cast<int>(sizeof(ExternalPointerTable)) ==
                 Internals::kExternalEntityTableSize);
@@ -5046,7 +5084,6 @@ void Isolate::PrintAndClearRegExpSubjectStrings() {
 }
 #endif  // V8_ENABLE_REGEXP_DIAGNOSTICS
 
-#ifdef V8_CPPGC_MICROTASK_QUEUE
 void Isolate::CompactMicrotaskQueues() {
   microtask_queues_.erase(
       std::remove_if(microtask_queues_.begin(), microtask_queues_.end(),
@@ -5057,7 +5094,6 @@ void Isolate::RegisterMicrotaskQueue(MicrotaskQueue* queue) {
   CompactMicrotaskQueues();
   microtask_queues_.push_back(queue);
 }
-#endif  // V8_CPPGC_MICROTASK_QUEUE
 
 void Isolate::Deinit() {
   TRACE_ISOLATE(deinit);
@@ -5437,20 +5473,12 @@ Isolate::~Isolate() {
 
   DCHECK_NULL(builtins_effects_analyzer_);
 
-#ifdef V8_CPPGC_MICROTASK_QUEUE
   // Assert that |default_microtask_queue_| is the last MicrotaskQueue instance.
   CompactMicrotaskQueues();
   if (DEBUG_BOOL && default_microtask_queue_) {
     DCHECK_EQ(microtask_queues_.size(), 1);
   }
   default_microtask_queue_ = nullptr;
-#else
-  // Assert that |default_microtask_queue_| is the last MicrotaskQueue instance.
-  DCHECK_IMPLIES(default_microtask_queue_,
-                 default_microtask_queue_ == default_microtask_queue_->next());
-  delete default_microtask_queue_;
-  default_microtask_queue_ = nullptr;
-#endif  // V8_CPPGC_MICROTASK_QUEUE
 
   // isolate_group_ released in caller, to ensure that all member destructors
   // run before potentially unmapping the isolate's VirtualMemoryArea.
@@ -5528,9 +5556,23 @@ void Isolate::NotifyExceptionPropagationCallback() {
     // "C++ -> JS" or "C++ -> Api callback" boundary.
     return;
   }
-  if (it.done() ||
-      (ext_callback_scope &&
-       ext_callback_scope->JSStackComparableAddress() < it.frame()->fp())) {
+  bool is_direct_api_throw = it.done();
+  if (!is_direct_api_throw && ext_callback_scope != nullptr) {
+    Address comparable_fp = it.frame()->fp();
+#if V8_ENABLE_WEBASSEMBLY
+    if (!IsOnCentralStack(comparable_fp)) {
+      // The topmost frame is on a Wasm secondary stack, whereas
+      // |ext_callback_scope| is always on the central stack. Compare against
+      // the central-stack SP saved when switching to the secondary stack.
+      comparable_fp = thread_local_top()->central_stack_sp_;
+      DCHECK_NE(comparable_fp, kNullAddress);
+      DCHECK(IsOnCentralStack(comparable_fp));
+    }
+#endif  // V8_ENABLE_WEBASSEMBLY
+    is_direct_api_throw =
+        ext_callback_scope->JSStackComparableAddress() < comparable_fp;
+  }
+  if (is_direct_api_throw) {
     // There were no crossings of "C++ -> JS" boundary at all or they happened
     // earlier than the last crossing of the  "C++ -> Api callback" boundary.
     // In this case all the data about Api callback is available in the
@@ -5641,6 +5683,9 @@ void Isolate::NotifyExceptionPropagationCallback() {
       // These frames are not created yet.
       UNREACHABLE();
     case StackFrame::TURBOFAN_JS:
+#if V8_ENABLE_WEBASSEMBLY
+    case StackFrame::WASM_TO_JS:
+#endif  // V8_ENABLE_WEBASSEMBLY
       // This must be a fast Api call.
       CHECK(it.frame()->InFastCCall());
       // TODO(ishell): support fast Api calls.
@@ -5651,7 +5696,7 @@ void Isolate::NotifyExceptionPropagationCallback() {
       return;
 #if V8_ENABLE_WEBASSEMBLY
     case StackFrame::WASM:
-    case StackFrame::WASM_SEGMENT_START:
+    case StackFrame::WASM_EXIT:
       // No more info.
       return;
 #endif  // V8_ENABLE_WEBASSEMBLY
@@ -5942,7 +5987,7 @@ bool Isolate::InitWithSnapshot(SnapshotData* startup_snapshot_data,
 namespace {
 static std::string ToHexString(uintptr_t address) {
   std::stringstream stream_address;
-  stream_address << "0x" << std::hex << address;
+  stream_address << "0x" << std::hex << address << std::dec;
   return stream_address.str();
 }
 }  // namespace
@@ -6087,6 +6132,10 @@ void Isolate::VerifyStaticRoots() {
   // such that the static map range is restored (consult static-roots.h for a
   // sorted list of addresses) or remove the offending entry from the list.
   for (idx = RootIndex::kFirstRoot; idx <= RootIndex::kLastRoot; ++idx) {
+#if V8_ENABLE_WEBASSEMBLY
+    // WasmNull is entirely inaccessible, we cannot loads its instance type.
+    if (idx == RootIndex::kWasmNull) continue;
+#endif  // V8_ENABLE_WEBASSEMBLY
     Tagged<Object> obj = roots_table().slot(idx).load(this);
     if (obj.ptr() == kNullAddress || !IsMap(obj)) continue;
     Tagged<Map> map = Cast<Map>(obj);
@@ -6184,8 +6233,6 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
   CHECK_IMPLIES(is_shared_space_isolate(), V8_CAN_CREATE_SHARED_HEAP_BOOL);
 
   force_slow_path_ = v8_flags.force_slow_path;
-
-  flush_denormals_ = base::FPU::GetFlushDenormals();
 
   has_fatal_error_ = false;
 
@@ -6617,29 +6664,9 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
     }
   }
 
-#ifdef V8_ENABLE_WEBASSEMBLY
-#if V8_STATIC_ROOTS_BOOL
-  // Protect the payload of wasm null.
-  if (!page_allocator()->DecommitPages(
-          reinterpret_cast<void*>(factory()->wasm_null()->payload()),
-          WasmNull::kPayloadSize)) {
-    V8::FatalProcessOutOfMemory(this, "decommitting WasmNull payload");
-  }
-#endif  // V8_STATIC_ROOTS_BOOL
-#endif  // V8_ENABLE_WEBASSEMBLY
-
-  if (v8_flags.unmap_holes) {
-// Protect the payload of each hole.
-#define UNMAP_HOLE(CamelName, snake_name, _)                                  \
-  if (!page_allocator()->DecommitPages(                                       \
-          reinterpret_cast<void*>(&factory()->snake_name()->payload_),        \
-          Hole::kPayloadSize)) {                                              \
-    V8::FatalProcessOutOfMemory(this, "decommitting " #CamelName " payload"); \
-  }
-
-    HOLE_LIST(UNMAP_HOLE)
-#undef UNMAP_HOLE
-  }
+  // A read-only heap deserialized from a snapshot was already protected when
+  // it was set up. One created from scratch only has its holes now.
+  if (create_heap_objects) read_only_heap()->DecommitGuardRegions(this);
 
   // Isolate initialization allocates long living objects that should be
   // pretenured to old space.
@@ -6833,6 +6860,7 @@ void Isolate::DumpAndResetStats() {
 
 void Isolate::DumpAndResetBuiltinsProfileData() {
   if (BasicBlockProfiler::Get()->HasData(this)) {
+#ifndef V8_FUZZILLI
     if (v8_flags.turbo_profiling_output) {
       FILE* f = std::fopen(v8_flags.turbo_profiling_output, "w");
       if (f == nullptr) {
@@ -6845,6 +6873,7 @@ void Isolate::DumpAndResetBuiltinsProfileData() {
       StdoutStream out;
       BasicBlockProfiler::Get()->Print(this, out);
     }
+#endif  // !V8_FUZZILLI
     BasicBlockProfiler::Get()->ResetCounts(this);
   }
 }
@@ -6866,6 +6895,17 @@ void Isolate::AbortConcurrentOptimization(BlockingBehavior behavior) {
     maglev_concurrent_dispatcher()->Flush(behavior);
   }
 #endif
+}
+
+void Isolate::WaitForConcurrentOptimizationJobs() {
+  if (concurrent_recompilation_enabled()) {
+    optimizing_compile_dispatcher()->WaitUntilCompilationJobsDone();
+  }
+#ifdef V8_ENABLE_MAGLEV
+  if (maglev_concurrent_dispatcher()->is_enabled()) {
+    maglev_concurrent_dispatcher()->AwaitCompileJobs();
+  }
+#endif  // V8_ENABLE_MAGLEV
 }
 
 std::shared_ptr<CompilationStatistics> Isolate::GetTurboStatistics() {
@@ -7234,7 +7274,6 @@ void Isolate::WasmInitJSPIFeature() {
     HandleScope scope(this);
     DirectHandle<WasmSuspenderObject> suspender =
         factory()->NewWasmSuspenderObject();
-    suspender->set_stack(this, wasm_stacks()[0].get());
     isolate_data_.set_active_suspender(*suspender);
   }
 }
@@ -7661,8 +7700,7 @@ bool Isolate::HasCrashKeyStringCallbacks() {
   return static_cast<bool>(allocate_crash_key_string_callback_);
 }
 
-CrashKey Isolate::AddCrashKeyString(const char key[], CrashKeySize size,
-                                    std::string_view value) {
+CrashKey Isolate::AllocateCrashKeyString(const char key[], CrashKeySize size) {
   CHECK(HasCrashKeyStringCallbacks());
 #if DEBUG
   // Keys are limited in their length, see
@@ -7671,8 +7709,13 @@ CrashKey Isolate::AddCrashKeyString(const char key[], CrashKeySize size,
   static constexpr size_t kCrashKeyStorageKeySize = 40;
   DCHECK_LT(strlen(key), kCrashKeyStorageKeySize);
 #endif  // DEBUG
-  CrashKey crash_key = allocate_crash_key_string_callback_(key, size);
-  set_crash_key_string_callback_(crash_key, value);
+  return allocate_crash_key_string_callback_(key, size);
+}
+
+CrashKey Isolate::AddCrashKeyString(const char key[], CrashKeySize size,
+                                    std::string_view value) {
+  CrashKey crash_key = AllocateCrashKeyString(key, size);
+  SetCrashKeyString(crash_key, value);
   return crash_key;
 }
 
@@ -7688,8 +7731,15 @@ void Isolate::SetReleaseCppHeapCallback(
 
 void Isolate::RunReleaseCppHeapCallback(std::unique_ptr<v8::CppHeap> cpp_heap) {
   if (release_cpp_heap_callback_) {
+    // Invalidate the isolate alive token, as the CppHeap will continue to exist
+    // after the isolate is destroyed.
+    CppHeap::From(cpp_heap.get())->invalidate_isolate_alive_token();
     release_cpp_heap_callback_(std::move(cpp_heap));
   }
+}
+
+std::shared_ptr<bool> Isolate::cpp_heap_isolate_alive_token() const {
+  return CppHeap::From(heap_.cpp_heap())->isolate_alive_token();
 }
 
 void Isolate::SetPromiseHook(PromiseHook hook) {
@@ -7992,16 +8042,10 @@ void Isolate::DetachGlobal(DirectHandle<NativeContext> env) {
     DCHECK(!global_proxy_for_api->IsDetachedFrom(env->global_object()));
   }
 
-  ReadOnlyRoots roots(this);
   DirectHandle<JSGlobalProxy> global_proxy(env->global_proxy(), this);
-  // NOTE: Turbofan's JSNativeContextSpecialization and Maglev depend on
-  // DetachGlobal causing a map change.
-  JSObject::ForceSetPrototype(this, global_proxy, factory()->null_value());
-  // Detach the global object from the native context by making its map
-  // contextless (use the global metamap instead of the contextful one).
-  global_proxy->map()->set_map(this, roots.meta_map());
-  global_proxy->map()->set_constructor_or_back_pointer(roots.null_value(),
-                                                       kRelaxedStore);
+  JSGlobalProxy::MigrateToContextlessMap(
+      this, global_proxy, factory()->null_value(), factory()->null_value(),
+      "DetachGlobal");
   if (v8_flags.track_detached_contexts) AddDetachedContext(env);
   DCHECK(global_proxy->IsDetached());
   env->set_microtask_queue(this, nullptr);
@@ -8012,6 +8056,9 @@ void Isolate::DetachGlobal(DirectHandle<NativeContext> env) {
   // Set security token back to default (unique) state making sure that only
   // accesses from the same native context are allowed.
   env->set_security_token(env->global_object());
+  // Invalidate LoadGlobalIC/StoreGlobalIC handlers to enforce access checks
+  // for the rewired global proxy from the detached context.
+  JSObject::InvalidatePrototypeValidityCell(env->global_object());
 }
 
 void Isolate::SetIsLoading(bool is_loading) {
@@ -8141,8 +8188,16 @@ const std::string& Isolate::DefaultLocale() {
   return default_locale_;
 }
 
+void Isolate::set_default_locale(const std::string& locale) {
+  DCHECK_EQ(default_locale_.length(), 0);
+  default_locale_ = locale;
+  isolate_data_.default_locale_may_require_special_case_mapping_ =
+      Intl::LocaleRequiresSpecialCaseMapping(default_locale_);
+}
+
 void Isolate::ResetDefaultLocale() {
   default_locale_.clear();
+  isolate_data_.default_locale_may_require_special_case_mapping_ = true;
   clear_cached_icu_objects();
   // We inline fast paths assuming certain locales. Since this path is rarely
   // taken, we deoptimize everything to keep things simple.
@@ -8189,15 +8244,26 @@ bool StackLimitCheck::HandleStackOverflowAndTerminationRequest() {
   return false;
 }
 
+namespace {
+// Guard {sp - gap} against unsigned underflow when a 32-bit stack sits below
+// {gap} (e.g. a low-placed secondary Wasm stack).
+bool StackBelowLimitWithGap(uintptr_t sp, uintptr_t gap, uintptr_t limit) {
+  return sp < gap || sp - gap < limit;
+}
+}  // namespace
+
 bool StackLimitCheck::JsHasOverflowed(uintptr_t gap) const {
   StackGuard* stack_guard = isolate_->stack_guard();
 #ifdef USE_SIMULATOR
   // The simulator uses a separate JS stack.
   Address jssp_address = Simulator::current(isolate_)->get_sp();
   uintptr_t jssp = static_cast<uintptr_t>(jssp_address);
-  if (jssp - gap < stack_guard->real_jslimit()) return true;
+  if (StackBelowLimitWithGap(jssp, gap, stack_guard->real_jslimit())) {
+    return true;
+  }
 #endif  // USE_SIMULATOR
-  return GetCurrentStackPosition() - gap < stack_guard->real_climit();
+  return StackBelowLimitWithGap(GetCurrentStackPosition(), gap,
+                                stack_guard->real_climit());
 }
 
 #if V8_ENABLE_WEBASSEMBLY
@@ -8223,12 +8289,14 @@ bool StackLimitCheck::WasmHasOverflowed(uintptr_t gap) const {
     // Use it if code is executed on the central stack.
     Address jssp_address = Simulator::current(isolate_)->get_sp();
     uintptr_t jssp = static_cast<uintptr_t>(jssp_address);
-    if (jssp - gap < stack_guard->real_jslimit()) return true;
+    if (StackBelowLimitWithGap(jssp, gap, stack_guard->real_jslimit())) {
+      return true;
+    }
 #endif  // USE_SIMULATOR
     sp = GetCurrentStackPosition();
     limit = stack_guard->real_climit();
   }
-  return sp - gap < limit;
+  return StackBelowLimitWithGap(sp, gap, limit);
 }
 
 bool StackLimitCheck::WasmGrowableStackHasOverflowed(uintptr_t gap) const {
@@ -8242,7 +8310,7 @@ bool StackLimitCheck::WasmGrowableStackHasOverflowed(uintptr_t gap) const {
 #endif
   DCHECK(active_stack->Contains(sp));
   uintptr_t limit = reinterpret_cast<uintptr_t>(active_stack->jslimit());
-  return sp - gap < limit;
+  return StackBelowLimitWithGap(sp, gap, limit);
 }
 #endif
 
@@ -8680,6 +8748,16 @@ void Isolate::PrintNumberStringCacheStats(const char* comment,
            v8_flags.double_string_cache_size.value());
   }
   PrintF("\n");
+}
+
+void Isolate::MarkContextSlotNotAssignedIsUnreliable() {
+  if (is_context_slot_not_assigned_unreliable()) return;
+  context_slot_not_assigned_is_unreliable_.store(true,
+                                                 std::memory_order_relaxed);
+  // Abort any in-flight concurrent compilations that may have relied on
+  // kNotAssigned and deoptimize existing optimized code.
+  AbortConcurrentOptimization(BlockingBehavior::kBlock);
+  Deoptimizer::DeoptimizeAll(this);
 }
 
 }  // namespace internal

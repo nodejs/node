@@ -60,8 +60,7 @@ class MarkingVisitorBase : public ConcurrentHeapVisitor<ConcreteVisitor> {
         mark_compact_epoch_(mark_compact_epoch),
         code_flush_mode_(code_flush_mode),
         should_keep_ages_unchanged_(should_keep_ages_unchanged),
-        code_flushing_increase_(code_flushing_increase),
-        isolate_in_background_(heap->isolate()->is_backgrounded())
+        code_flushing_increase_(code_flushing_increase)
 #ifdef V8_COMPRESS_POINTERS
         ,
         external_pointer_table_(&heap->isolate()->external_pointer_table()),
@@ -144,12 +143,12 @@ class MarkingVisitorBase : public ConcurrentHeapVisitor<ConcreteVisitor> {
                                       ExternalPointerSlot slot) override;
   V8_INLINE void VisitCppHeapPointer(Tagged<HeapObject> host,
                                      CppHeapPointerSlot slot) override;
-  V8_INLINE void VisitIndirectPointer(Tagged<HeapObject> host,
-                                      IndirectPointerSlot slot,
-                                      IndirectPointerMode mode) final;
+  V8_INLINE void VisitTrustedPointer(Tagged<HeapObject> host,
+                                     TrustedPointerSlot slot,
+                                     TrustedPointerMode mode) final;
 
   void VisitTrustedPointerTableEntry(Tagged<HeapObject> host,
-                                     IndirectPointerSlot slot) final;
+                                     TrustedPointerSlot slot) final;
 
   void VisitJSDispatchTableEntry(Tagged<HeapObject> host,
                                  JSDispatchHandle handle) override;
@@ -233,7 +232,6 @@ class MarkingVisitorBase : public ConcurrentHeapVisitor<ConcreteVisitor> {
   const base::EnumSet<CodeFlushMode> code_flush_mode_;
   const bool should_keep_ages_unchanged_;
   const uint16_t code_flushing_increase_;
-  const bool isolate_in_background_;
 #ifdef V8_COMPRESS_POINTERS
   ExternalPointerTable* const external_pointer_table_;
   ExternalPointerTable* const shared_external_pointer_table_;
@@ -274,7 +272,7 @@ class FullMarkingVisitorBase : public MarkingVisitorBase<ConcreteVisitor> {
 
   MarkingState* marking_state() const { return marking_state_; }
 
-  void MarkPointerTableEntry(Tagged<HeapObject> obj, IndirectPointerSlot slot);
+  void MarkPointerTableEntry(Tagged<HeapObject> obj, TrustedPointerSlot slot);
 
  private:
   MarkingState* marking_state_;

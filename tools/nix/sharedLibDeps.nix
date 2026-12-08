@@ -10,7 +10,6 @@
 }:
 {
   inherit (pkgs)
-    ada
     brotli
     gtest
     libuv
@@ -23,6 +22,17 @@
     zlib
     zstd
     ;
+  # Vendored deps/ada is 4.1.1, which provides ada::url_pattern_list.
+  # TODO: remove this override once the pin we use includes ada 4.1.1.
+  ada = pkgs.ada.overrideAttrs (_old: {
+    version = "4.1.1";
+    src = pkgs.fetchFromGitHub {
+      owner = "ada-url";
+      repo = "ada";
+      tag = "v4.1.1";
+      hash = "sha256-Rwn8bKG6PEVUMCj0Oz6/BGFRH25IoyGf1iMWvGXm4r4=";
+    };
+  });
   abseil = pkgs.abseil-cpp;
   cares = pkgs.c-ares;
   hdr-histogram = pkgs.hdrhistogram_c;
@@ -30,7 +40,15 @@
   http-parser = pkgs.llhttp;
 }
 // (pkgs.lib.optionalAttrs withLief {
-  inherit (pkgs) lief;
+  # TODO: remove this override once the pin we use has picked up a new LIEF version that includes that patch.
+  lief = pkgs.lief.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [
+      (pkgs.fetchpatch2 {
+        url = "https://github.com/lief-project/LIEF/commit/15777f106f6220046cf26ee99940d1f56751325e.patch?full_index=1";
+        hash = "sha256-Dm7YsBZ4+It+c5PEodsjq7cdOryYOSXt6Lf7h0OH+7M=";
+      })
+    ];
+  });
 })
 // (pkgs.lib.optionalAttrs withQuic {
   inherit (pkgs)

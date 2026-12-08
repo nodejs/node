@@ -40,8 +40,10 @@ namespace regexp {
  * pointer).
  * - r8  : InstructionStream object pointer.  Used to convert between absolute
  * and code-object-relative addresses.
+ * - r12 : Address of the regexp stack's thread-local block, which holds the
+ *         stack limit, memory top and saved stack pointer.
  *
- * The registers rax, rcx, r9, r11, and r12 are free to use for computations.
+ * The registers rax, rcx, r9, and r11 are free to use for computations.
  * If changed to use r13+, they should be saved as callee-save registers.
  * The macro assembler special register r13 (kRootRegister) isn't special
  * during execution of RegExp code (it doesn't hold the value assumed when
@@ -347,11 +349,11 @@ void RegExpMacroAssemblerX64::CheckNotBackReferenceIgnoreCase(
   } else {
     DCHECK(mode() == UC16);
     PushCallerSavedRegisters();
+    // Save the byte length; it is popped back into rcx after the call.
+    __ pushq(rcx);
 
     static const int num_arguments = 4;
     __ PrepareCallCFunction(num_arguments);
-
-    static const Register kSavedByteLength = r12;
 
     // Put arguments into parameter registers. Parameters are
     //   Address byte_offset1 - Address captured substring's start.
@@ -364,8 +366,6 @@ void RegExpMacroAssemblerX64::CheckNotBackReferenceIgnoreCase(
     DCHECK(r8 == kCArgRegs[2]);
     DCHECK(r9 == kCArgRegs[3]);
     __ movq(r8, rcx);  // Length of capture argument.
-    __ movq(kSavedByteLength,
-            rcx);  // Save byte_length in callee-saved register.
     // Compute and set byte_offset1 (start of capture).
     __ leaq(rcx, Operand(rsi, rdx, times_1, 0));
     // Set byte_offset2.
@@ -383,8 +383,6 @@ void RegExpMacroAssemblerX64::CheckNotBackReferenceIgnoreCase(
     // Compute and set byte_offset1 (start of capture).
     __ leaq(rdi, Operand(rsi, rdx, times_1, 0));
     __ movq(rdx, rcx);  // Length of capture argument.
-    __ movq(kSavedByteLength,
-            rcx);  // Save byte_length in callee-saved register.
     // Set byte_offset2.
     __ movq(rsi, rax);
     if (read_backward) {
@@ -406,6 +404,7 @@ void RegExpMacroAssemblerX64::CheckNotBackReferenceIgnoreCase(
 
     // Restore original values before reacting on result value.
     __ Move(code_object_pointer(), masm_.CodeObject());
+    __ popq(rcx);  // Byte length.
     PopCallerSavedRegisters();
 
     // Check if function returned non-zero for success or zero for failure.
@@ -413,9 +412,9 @@ void RegExpMacroAssemblerX64::CheckNotBackReferenceIgnoreCase(
     BranchOrBacktrack(zero, on_no_match);
     // On success, advance position by length of capture.
     if (read_backward) {
-      __ subq(rdi, kSavedByteLength);
+      __ subq(rdi, rcx);
     } else {
-      __ addq(rdi, kSavedByteLength);
+      __ addq(rdi, rcx);
     }
   }
   __ bind(&fallthrough);
@@ -757,6 +756,7 @@ void RegExpMacroAssemblerX64::SkipUntilBitInTable(
         [&](Register index, Register callee_saved) {
           // No need to push callee_saved since we never fall through.
           __ addq(rdi, index);
+          LoadCurrentCharacterUnchecked(cp_offset, 1);
           __ jmp(on_match);
         });
     Bind(&scalar);
@@ -835,7 +835,7 @@ void RegExpMacroAssemblerX64::SkipUntilCharAndSimd(
   __ j(not_zero, &found, Label::kNear);
 
   AdvanceCurrentPosition(kCharsPerVector);
-  __ cmpl(rdi, Immediate(-check_offset * char_size()));
+  __ Cmp(rdi, -check_offset * char_size());
   __ j(less, &simd_loop, Label::kNear);
 
   __ jmp(&scalar, Label::kNear);
@@ -921,7 +921,7 @@ void RegExpMacroAssemblerX64::SkipUntilCharSimd(int cp_offset, int advance_by,
   __ j(not_zero, &found, Label::kNear);
 
   AdvanceCurrentPosition(kCharsPerVector);
-  __ cmpl(rdi, Immediate(-check_offset * char_size()));
+  __ Cmp(rdi, -check_offset * char_size());
   __ j(less, &simd_loop, Label::kNear);
 
   __ jmp(&scalar, Label::kNear);
@@ -982,7 +982,7 @@ void RegExpMacroAssemblerX64::SkipUntilCharOrCharSimd(
   __ j(not_zero, &found, Label::kNear);
 
   AdvanceCurrentPosition(kCharsPerVector);
-  __ cmpl(rdi, Immediate(-check_offset * char_size()));
+  __ Cmp(rdi, -check_offset * char_size());
   __ j(less, &simd_loop, Label::kNear);
 
   __ jmp(&scalar, Label::kNear);
@@ -1482,36 +1482,26 @@ void RegExpMacroAssemblerX64::Fail() {
 }
 
 void RegExpMacroAssemblerX64::LoadRegExpStackPointerFromMemory(Register dst) {
-  ExternalReference ref =
-      ExternalReference::address_of_regexp_stack_stack_pointer(isolate());
-  __ movq(dst, __ ExternalReferenceAsOperand(ref, dst));
+  __ movq(dst, Operand(regexp_stack(), Stack::kStackPointerOffset));
 }
 
-void RegExpMacroAssemblerX64::StoreRegExpStackPointerToMemory(
-    Register src, Register scratch) {
-  ExternalReference ref =
-      ExternalReference::address_of_regexp_stack_stack_pointer(isolate());
-  __ movq(__ ExternalReferenceAsOperand(ref, scratch), src);
+void RegExpMacroAssemblerX64::StoreRegExpStackPointerToMemory(Register src) {
+  __ movq(Operand(regexp_stack(), Stack::kStackPointerOffset), src);
 }
 
 void RegExpMacroAssemblerX64::PushRegExpBasePointer(Register stack_pointer,
                                                     Register scratch) {
-  ExternalReference ref =
-      ExternalReference::address_of_regexp_stack_memory_top_address(isolate());
-  __ movq(scratch, __ ExternalReferenceAsOperand(ref, scratch));
+  __ movq(scratch, Operand(regexp_stack(), Stack::kMemoryTopOffset));
   __ subq(scratch, stack_pointer);
   __ movq(Operand(rbp, kRegExpStackBasePointerOffset), scratch);
 }
 
 void RegExpMacroAssemblerX64::PopRegExpBasePointer(Register stack_pointer_out,
                                                    Register scratch) {
-  ExternalReference ref =
-      ExternalReference::address_of_regexp_stack_memory_top_address(isolate());
   __ movq(scratch, Operand(rbp, kRegExpStackBasePointerOffset));
-  __ movq(stack_pointer_out,
-          __ ExternalReferenceAsOperand(ref, stack_pointer_out));
+  __ movq(stack_pointer_out, Operand(regexp_stack(), Stack::kMemoryTopOffset));
   __ subq(stack_pointer_out, scratch);
-  StoreRegExpStackPointerToMemory(stack_pointer_out, scratch);
+  StoreRegExpStackPointerToMemory(stack_pointer_out);
 }
 
 DirectHandle<HeapObject> RegExpMacroAssemblerX64::GetCode(
@@ -1596,6 +1586,9 @@ DirectHandle<HeapObject> RegExpMacroAssemblerX64::GetCode(
     __ Push(Immediate(0));  // The backtrack counter.
     __ Push(Immediate(0));  // The regexp stack base ptr.
 
+    __ Move(regexp_stack(),
+            ExternalReference::address_of_regexp_stack_thread_local(isolate()));
+
     // Initialize backtrack stack pointer. It must not be clobbered from here
     // on. Note the backtrack_stackpointer is callee-saved.
     static_assert(backtrack_stackpointer() == rbx);
@@ -1659,8 +1652,7 @@ DirectHandle<HeapObject> RegExpMacroAssemblerX64::GetCode(
     // initialized above; storing it would corrupt the saved stack pointer
     // (regexp::StackScope verifies it is unchanged across the exec call).
     if (backtrack_stack_used()) {
-      StoreRegExpStackPointerToMemory(backtrack_stackpointer(),
-                                      kScratchRegister);
+      StoreRegExpStackPointerToMemory(backtrack_stackpointer());
     }
     // CallCheckStackGuardState preserves no registers beside rbp and rsp.
     CallCheckStackGuardState(extra_space_for_variables);
@@ -1930,7 +1922,7 @@ DirectHandle<HeapObject> RegExpMacroAssemblerX64::GetCode(
 
     __ pushq(rdi);
 
-    StoreRegExpStackPointerToMemory(backtrack_stackpointer(), kScratchRegister);
+    StoreRegExpStackPointerToMemory(backtrack_stackpointer());
 
     CallCheckStackGuardState();
     __ testq(rax, rax);
@@ -1958,7 +1950,7 @@ DirectHandle<HeapObject> RegExpMacroAssemblerX64::GetCode(
 
     // Call GrowStack(isolate).
 
-    StoreRegExpStackPointerToMemory(backtrack_stackpointer(), kScratchRegister);
+    StoreRegExpStackPointerToMemory(backtrack_stackpointer());
 
     static constexpr int kNumArguments = 1;
     __ PrepareCallCFunction(kNumArguments);
@@ -2072,26 +2064,21 @@ void RegExpMacroAssemblerX64::ReadPositionFromRegister(Register dst, int reg) {
 // reg = top - sp.
 void RegExpMacroAssemblerX64::WriteStackPointerToRegister(int reg) {
   set_backtrack_stack_used();
-  ExternalReference stack_top_address =
-      ExternalReference::address_of_regexp_stack_memory_top_address(isolate());
-  __ movq(rax, __ ExternalReferenceAsOperand(stack_top_address, rax));
+  __ movq(rax, Operand(regexp_stack(), Stack::kMemoryTopOffset));
   __ subq(rax, backtrack_stackpointer());
   __ movq(register_location(reg), rax);
 }
 
 void RegExpMacroAssemblerX64::ReadStackPointerFromRegister(int reg) {
   set_backtrack_stack_used();
-  ExternalReference stack_top_address =
-      ExternalReference::address_of_regexp_stack_memory_top_address(isolate());
   __ movq(backtrack_stackpointer(),
-          __ ExternalReferenceAsOperand(stack_top_address,
-                                        backtrack_stackpointer()));
+          Operand(regexp_stack(), Stack::kMemoryTopOffset));
   __ subq(backtrack_stackpointer(), register_location(reg));
 }
 
 void RegExpMacroAssemblerX64::SetCurrentPositionFromEnd(int by) {
   Label after_position;
-  __ cmpq(rdi, Immediate(-by * char_size()));
+  __ Cmpq(rdi, -by * char_size());
   __ j(greater_equal, &after_position, Label::kNear);
   __ Move(rdi, -by * char_size());
   // On RegExp code entry (where this operation is used), the character before
@@ -2213,7 +2200,7 @@ Operand RegExpMacroAssemblerX64::register_location(int register_index) {
 void RegExpMacroAssemblerX64::CheckPosition(int cp_offset,
                                             Label* on_outside_input) {
   if (cp_offset >= 0) {
-    __ cmpl(rdi, Immediate(-cp_offset * char_size()));
+    __ Cmp(rdi, -cp_offset * char_size());
     BranchOrBacktrack(greater_equal, on_outside_input);
   } else {
     __ leaq(rax, Operand(rdi, cp_offset * char_size()));
@@ -2265,7 +2252,7 @@ void RegExpMacroAssemblerX64::FixupCodeRelativePositions() {
         patch_position,
         offset + position + InstructionStream::kHeaderSize - kHeapObjectTag);
   }
-  code_relative_fixup_positions_.Rewind(0);
+  code_relative_fixup_positions_.clear();
 }
 
 void RegExpMacroAssemblerX64::Push(Label* backtrack_target) {
@@ -2303,11 +2290,10 @@ void RegExpMacroAssemblerX64::CheckPreemption() {
 }
 
 void RegExpMacroAssemblerX64::CheckStackLimit() {
+  DCHECK(backtrack_stack_used());
   Label no_stack_overflow;
-  ExternalReference stack_limit =
-      ExternalReference::address_of_regexp_stack_limit_address(isolate());
-  __ load_rax(stack_limit);
-  __ cmpq(backtrack_stackpointer(), rax);
+  __ cmpq(backtrack_stackpointer(),
+          Operand(regexp_stack(), Stack::kLimitOffset));
   __ j(above, &no_stack_overflow, Label::kNear);
 
   SafeCall(&stack_overflow_label_);
@@ -2316,11 +2302,11 @@ void RegExpMacroAssemblerX64::CheckStackLimit() {
 }
 
 void RegExpMacroAssemblerX64::AssertAboveStackLimitMinusSlack() {
+  DCHECK(backtrack_stack_used());
   DCHECK(v8_flags.slow_debug_code);
   Label no_stack_overflow;
   ASM_CODE_COMMENT_STRING(&masm_, "AssertAboveStackLimitMinusSlack");
-  auto l = ExternalReference::address_of_regexp_stack_limit_address(isolate());
-  __ load_rax(l);
+  __ movq(rax, Operand(regexp_stack(), Stack::kLimitOffset));
   __ subq(rax, Immediate(Stack::kStackLimitSlackSize));
   __ cmpq(backtrack_stackpointer(), rax);
   __ j(above, &no_stack_overflow, Label::kNear);

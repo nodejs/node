@@ -7,6 +7,7 @@
 
 #include "include/v8-isolate.h"
 #include "src/api/api-inl.h"
+#include "src/base/unique-array.h"
 #include "src/flags/flags.h"
 #include "src/objects/managed.h"
 #include "src/wasm/streaming-decoder.h"
@@ -75,7 +76,7 @@ class TestResolver : public CompilationResultResolver {
   bool done_ = false;
   bool failed_ = false;
   std::string error_message_;
-  Managed<NativeModule>::Ptr native_module_;
+  CppGCManaged<NativeModule>::Ptr native_module_;
 };
 
 CompilationResult CompileStreaming(v8_fuzzer::FuzzerSupport* support,
@@ -123,6 +124,10 @@ CompilationResult CompileStreaming(v8_fuzzer::FuzzerSupport* support,
   // cache, but we have to be careful not to break other internal assumptions
   // then (because we have several identical modules / scripts).
   while (weak_native_module.lock()) {
+    // We need to invoke GC without stack, otherwise the native module may
+    // survive.
+    DisableConservativeStackScanningScopeForTesting no_stack_scanning(
+        i_isolate->heap());
     isolate->RequestGarbageCollectionForTesting(
         v8::Isolate::kFullGarbageCollection);
   }
@@ -137,7 +142,7 @@ CompilationResult CompileSync(Isolate* isolate,
   CompilationResult result;
   if (!GetWasmEngine()
            ->SyncCompile(isolate, enabled_features, CompileTimeImports{},
-                         &thrower, base::OwnedCopyOf(data))
+                         &thrower, base::UniqueCopyOf(data))
            .ToHandle(&module_object)) {
     DirectHandle<Object> error = thrower.Reify();
     DirectHandle<String> error_msg =

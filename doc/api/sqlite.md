@@ -5,6 +5,12 @@
 <!-- YAML
 added: v22.5.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67698
+    description: No longer disableable with the `--no-experimental-sqlite` CLI flag.
+  - version: v27.0.0-alpha.0.2.0
+    pr-url: https://github.com/nodejs/node/pull/67654
+    description: SQLite is now stable.
   - version:
      - v25.7.0
      - v24.15.0
@@ -17,7 +23,7 @@ changes:
     description: SQLite is no longer behind `--experimental-sqlite` but still experimental.
 -->
 
-> Stability: 1.2 - Release candidate.
+> Stability: 2 - Stable
 
 <!-- source_link=lib/sqlite.js -->
 
@@ -35,6 +41,9 @@ const sqlite = require('node:sqlite');
 This module is only available under the `node:` scheme. SQL trace events can
 be observed via the [`diagnostics_channel`][] module. See
 [`'sqlite.db.query'`][] for details.
+
+When Node.js is built without SQLite support, loading this module throws
+[`ERR_NO_SQLITE`][].
 
 The following example shows the basic usage of the `node:sqlite` module to open
 an in-memory database, write data to the database, and then read the data back.
@@ -102,10 +111,13 @@ exception.
 | Storage class | JavaScript to SQLite                                            | SQLite to JavaScript                  |
 | ------------- | --------------------------------------------------------------- | ------------------------------------- |
 | `NULL`        | {null} or {undefined}                                           | {null}                                |
-| `INTEGER`     | {number}, {bigint}, or {boolean}                                | {number} or {bigint} _(configurable)_ |
+| `INTEGER`     | {bigint} or {boolean}                                           | {number} or {bigint} _(configurable)_ |
 | `REAL`        | {number}                                                        | {number}                              |
 | `TEXT`        | {string}                                                        | {string}                              |
 | `BLOB`        | {TypedArray}, {DataView}, {ArrayBuffer}, or {SharedArrayBuffer} | {Uint8Array}                          |
+
+A {number} is always written as `REAL`, even when it has no fractional part;
+see [Writing numbers and BigInts][].
 
 Booleans are written as the `INTEGER` values `1` and `0`. Like any other
 `INTEGER` value, they are read back as {number} by default, or as {bigint}
@@ -123,6 +135,45 @@ such as the `readBigInts` option for statements and the `useBigIntArguments`
 option for user-defined functions. If Node.js reads an `INTEGER` value from
 SQLite that is outside the JavaScript [safe integer][] range, and the option to
 read BigInts is not enabled, then an `ERR_OUT_OF_RANGE` error will be thrown.
+
+### Writing numbers and BigInts
+
+A {number} is always written as `REAL`, even when it has no fractional part,
+because every JavaScript {number} is a double. Use a {bigint} to write
+`INTEGER`:
+
+```js
+const database = new Database(':memory:');
+
+console.log(database.prepare('SELECT typeof(?) AS type').get(3));
+// Prints: [Object: null prototype] { type: 'real' }
+console.log(database.prepare('SELECT typeof(?) AS type').get(3n));
+// Prints: [Object: null prototype] { type: 'integer' }
+```
+
+This distinction keeps the mapping between the two languages unambiguous: it is
+what makes it possible to write a `REAL` such as `3.0`, which would otherwise be
+indistinguishable from the `INTEGER` `3`.
+
+Most of the time the distinction does not matter, because a column's [type
+affinity][] converts the value on the way in. Writing the {number} `3` to a
+column declared `INTEGER` stores the `INTEGER` `3`. It matters when no affinity
+applies, such as a column declared `TEXT`, a column declared without a type, or
+an expression:
+
+```js
+const database = new Database(':memory:');
+database.exec('CREATE TABLE users(id TEXT, name TEXT)');
+database.exec("INSERT INTO users VALUES ('3', 'Alice')");
+
+const query = database.prepare('SELECT name FROM users WHERE id = ?');
+
+// The number 3 is REAL, so it compares as '3.0' and does not match.
+console.log(query.get(3));
+// Prints: undefined
+console.log(query.get(3n));
+// Prints: [Object: null prototype] { name: 'Alice' }
+```
 
 ## Class: `Database`
 
@@ -173,7 +224,9 @@ changes:
 * `path` {string | Buffer | URL} The path of the database. A SQLite database can be
   stored in a file or completely [in memory][]. To use a file-backed database,
   the path should be a file path. To use an in-memory database, the path
-  should be the special name `':memory:'`.
+  should be the special name `':memory:'`. When the [Permission Model][] is
+  enabled, {URL} objects and [URI filenames][] (paths starting with `file:`)
+  are not supported and an exception is thrown.
 * `options` {Object} Configuration options for the database connection. The
   following options are supported:
   * `open` {boolean} If `true`, the database is opened by the constructor. When
@@ -455,7 +508,9 @@ wrapper around [`sqlite3_create_function_v2()`][].
 <!-- YAML
 added: v24.10.0
 changes:
-  - version: v26.8.0
+  - version:
+    - v26.8.0
+    - v24.22.0
     pr-url: https://github.com/nodejs/node/pull/65156
     description: Accessing the invoking database connection from the authorizer
                  callback now throws.
@@ -789,13 +844,13 @@ statement for future use.
 > literals, where it performs string interpolation.
 >
 > ```js
-> // This a safe example of binding a parameter to a tagged statement.
+> // This is a safe example of binding a parameter to a tagged statement.
 > sqlTagStore.run`INSERT INTO t1 (id) VALUES (${id})`;
 >
 > // This is an *unsafe* example of an untagged template string.
 > // `id` is interpolated into the query text as a string.
 > // This can lead to SQL injection and data corruption.
-> db.run(`INSERT INTO t1 (id) VALUES (${id})`);
+> db.exec(`INSERT INTO t1 (id) VALUES (${id})`);
 > ```
 
 The tag store will match a statement from the cache if the query strings
@@ -914,11 +969,11 @@ in two ways:
 Hidden columns can be used to pass parameters to the `rows` function using
 table-valued function syntax (e.g., `SELECT * FROM module_name(param1, param2)`).
 
-Values yielded by `rows` follow the conversion rules in [Type conversion between
-JavaScript and SQLite][]: a {number} is stored as `REAL` and a {bigint} is
-stored as `INTEGER`, regardless of the column's declared `type`. Unlike an
-ordinary table, a virtual table does not apply column affinity to the values it
-returns, so yield a {bigint} when a column needs `INTEGER` storage:
+Values yielded by `rows` follow the rules in [Writing numbers and BigInts][]:
+a {number} is stored as `REAL` and a {bigint} is stored as `INTEGER`,
+regardless of the column's declared `type`. Unlike an ordinary table, a virtual
+table does not apply column affinity to the values it returns, so yield a
+{bigint} when a column needs `INTEGER` storage:
 
 ```js
 db.createModule('counter', {
@@ -1264,7 +1319,9 @@ the values in `namedParameters` and `anonymousParameters`. See
 ### `statement.close()`
 
 <!-- YAML
-added: v26.8.0
+added:
+  - v26.8.0
+  - v24.22.0
 -->
 
 Finalizes the prepared statement. An exception is thrown if the statement is
@@ -1274,6 +1331,19 @@ that the statement itself triggered, such as a user-defined function, an
 aggregate function, or a [`'sqlite.db.query'`][] subscriber. Idle statements
 on the same connection can be finalized from such a callback. This method is a
 wrapper around [`sqlite3_finalize()`][].
+
+### `statement.columnCount`
+
+<!-- YAML
+added: v27.0.0-alpha.0.2.0
+-->
+
+* Type: {number} The number of columns in the result set returned by the
+  prepared statement.
+
+This property is `0` for statements that do not return data, such as `INSERT`,
+`UPDATE`, and `DELETE` statements without a `RETURNING` clause. This property
+is a wrapper around [`sqlite3_column_count()`][].
 
 ### `statement.columns()`
 
@@ -1540,7 +1610,9 @@ wrapper around [`sqlite3_sql()`][].
 ### `statement[Symbol.dispose]()`
 
 <!-- YAML
-added: v26.8.0
+added:
+  - v26.8.0
+  - v24.22.0
 -->
 
 Finalizes the prepared statement. If the prepared statement is already
@@ -1792,7 +1864,8 @@ changes:
 
 * `sourceDb` {Database} The database to backup. The source database must be open.
 * `path` {string | Buffer | URL} The path where the backup will be created. If the file already exists,
-  the contents will be overwritten.
+  the contents will be overwritten. When the [Permission Model][] is enabled, {URL} objects and
+  [URI filenames][] (paths starting with `file:`) are not supported and an exception is thrown.
 * `options` {Object} Optional configuration for the backup. The
   following properties are supported:
   * `source` {string} Name of the source database. This can be `'main'` (the default primary database) or any other
@@ -2096,12 +2169,16 @@ callback function to indicate what type of operation is being authorized.
 [Constants Passed To The Conflict Handler]: https://www.sqlite.org/session/c_changeset_conflict.html
 [Constants Returned From The Conflict Handler]: https://www.sqlite.org/session/c_changeset_abort.html
 [Limit Constants]: https://www.sqlite.org/c3ref/c_limit_attached.html
+[Permission Model]: permissions.md#permission-model
 [Run-Time Limits]: https://www.sqlite.org/c3ref/limit.html
 [SQL injection]: https://en.wikipedia.org/wiki/SQL_injection
 [Type conversion between JavaScript and SQLite]: #type-conversion-between-javascript-and-sqlite
+[URI filenames]: https://www.sqlite.org/uri.html
+[Writing numbers and BigInts]: #writing-numbers-and-bigints
 [`'sqlite.db.query'`]: diagnostics_channel.md#event-sqlitedbquery
 [`ATTACH DATABASE`]: https://www.sqlite.org/lang_attach.html
 [`ERR_INVALID_STATE`]: errors.md#err_invalid_state
+[`ERR_NO_SQLITE`]: errors.md#err_no_sqlite
 [`PRAGMA foreign_keys`]: https://www.sqlite.org/pragma.html#pragma_foreign_keys
 [`SQLITE_DBCONFIG_DEFENSIVE`]: https://www.sqlite.org/c3ref/c_dbconfig_defensive.html#sqlitedbconfigdefensive
 [`SQLITE_DETERMINISTIC`]: https://www.sqlite.org/c3ref/c_deterministic.html
@@ -2120,6 +2197,7 @@ callback function to indicate what type of operation is being authorized.
 [`sqlite3_backup_step()`]: https://www.sqlite.org/c3ref/backup_finish.html#sqlite3backupstep
 [`sqlite3_changes64()`]: https://www.sqlite.org/c3ref/changes.html
 [`sqlite3_close_v2()`]: https://www.sqlite.org/c3ref/close.html
+[`sqlite3_column_count()`]: https://www.sqlite.org/c3ref/column_count.html
 [`sqlite3_column_database_name()`]: https://www.sqlite.org/c3ref/column_database_name.html
 [`sqlite3_column_decltype()`]: https://www.sqlite.org/c3ref/column_decltype.html
 [`sqlite3_column_name()`]: https://www.sqlite.org/c3ref/column_name.html
@@ -2159,3 +2237,4 @@ callback function to indicate what type of operation is being authorized.
 [parameters are bound]: https://www.sqlite.org/c3ref/bind_blob.html
 [prepared statement]: https://www.sqlite.org/c3ref/stmt.html
 [safe integer]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/isSafeInteger
+[type affinity]: https://www.sqlite.org/datatype3.html#type_affinity

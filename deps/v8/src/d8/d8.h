@@ -5,6 +5,7 @@
 #ifndef V8_D8_D8_H_
 #define V8_D8_D8_H_
 
+#include <atomic>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -26,7 +27,7 @@
 #include "src/base/platform/platform.h"
 #include "src/base/platform/time.h"
 #include "src/base/platform/wrappers.h"
-#include "src/base/vector.h"
+#include "src/base/unique-array.h"
 #include "src/d8/async-hooks-wrapper.h"
 // For V8_ENABLE_HARDWARE_WATCHPOINT_SUPPORT.
 #include "src/d8/hardware-watchpoints.h"
@@ -60,6 +61,36 @@ inline Local<Value> ThrowException(Isolate* isolate, Local<Value> exception) {
   if (isolate->IsExecutionTerminating()) return v8::Undefined(isolate);
   return isolate->ThrowException(exception);
 }
+
+// Converts a v8::Value to a UTF-8 string safely.
+// Unlike v8::String::Utf8Value, this does not swallow user exceptions or
+// terminate silently on string conversion failure.
+class SafeUtf8Value {
+ public:
+  SafeUtf8Value(Isolate* isolate, Local<Value> value)
+      : SafeUtf8Value(isolate, isolate->GetCurrentContext(), value) {}
+
+  SafeUtf8Value(Isolate* isolate, Local<Context> context, Local<Value> value) {
+    if (value.IsEmpty()) return;
+    Local<String> str;
+    if (value->ToString(context).ToLocal(&str)) {
+      utf8_.emplace(isolate, str);
+    }
+  }
+
+  bool is_valid() const { return utf8_.has_value(); }
+  explicit operator bool() const { return is_valid(); }
+
+  const char* operator*() const { return is_valid() ? **utf8_ : nullptr; }
+  char* operator*() { return is_valid() ? **utf8_ : nullptr; }
+  size_t length() const { return is_valid() ? utf8_->length() : 0; }
+  std::string_view as_view() const {
+    return is_valid() ? utf8_->as_view() : std::string_view();
+  }
+
+ private:
+  std::optional<v8::String::Utf8Value> utf8_;
+};
 
 class BackingStore;
 class CompiledWasmModule;
@@ -168,6 +199,7 @@ class SourceGroup {
   i::ParkingSemaphore next_semaphore_;
   i::ParkingSemaphore done_semaphore_;
   base::Thread* thread_;
+  std::atomic<bool> terminate_{false};
 
   void ExitShell(int exit_code);
 
@@ -193,6 +225,10 @@ class SerializationData {
   const std::vector<CompiledWasmModule>& compiled_wasm_modules() {
     return compiled_wasm_modules_;
   }
+  const std::vector<std::shared_ptr<v8::BackingStore>>&
+  shared_immutable_backing_stores() {
+    return shared_immutable_backing_stores_;
+  }
   const std::optional<v8::SharedValueConveyor>& shared_value_conveyor() {
     return shared_value_conveyor_;
   }
@@ -206,6 +242,8 @@ class SerializationData {
   size_t size_ = 0;
   std::vector<std::shared_ptr<v8::BackingStore>> backing_stores_;
   std::vector<std::shared_ptr<v8::BackingStore>> sab_backing_stores_;
+  std::vector<std::shared_ptr<v8::BackingStore>>
+      shared_immutable_backing_stores_;
   std::vector<CompiledWasmModule> compiled_wasm_modules_;
   std::optional<v8::SharedValueConveyor> shared_value_conveyor_;
 
@@ -227,10 +265,9 @@ class SerializationDataQueue {
 
 class Worker : public std::enable_shared_from_this<Worker> {
  public:
-  static constexpr i::ExternalPointerTag kManagedTag = i::kD8WorkerTag;
+  static constexpr i::ManagedTypeId kTypeID = i::ManagedTypeId::kD8Worker;
 
-  explicit Worker(Isolate* parent_isolate, const char* script,
-                  bool flush_denormals);
+  explicit Worker(Isolate* parent_isolate, const char* script);
   ~Worker();
 
   // Post a message to the worker. The worker will take ownership of the
@@ -310,7 +347,6 @@ class Worker : public std::enable_shared_from_this<Worker> {
 
   base::Thread* thread_ = nullptr;
   char* script_;
-  bool flush_denormals_;
   std::atomic<State> state_;
   bool is_joined_ = false;
   // For signalling that the worker has started.
@@ -328,6 +364,7 @@ class Worker : public std::enable_shared_from_this<Worker> {
   // the worker_mutex_ and after checking the worker state.
   Isolate* isolate_ = nullptr;
   Isolate* parent_isolate_;
+  std::shared_ptr<TaskRunner> parent_task_runner_;
 
   // Only accessed by the worker thread.
   Global<Context> context_;
@@ -335,22 +372,10 @@ class Worker : public std::enable_shared_from_this<Worker> {
 
 struct Realm {
   Global<Context> context;
-#ifndef V8_CPPGC_MICROTASK_QUEUE
-  std::unique_ptr<v8::MicrotaskQueue> microtask_queue;
-#endif
 
   Realm() = default;
-#ifdef V8_CPPGC_MICROTASK_QUEUE
   Realm(Isolate* isolate, const Global<Context>& ctx) : context(isolate, ctx) {}
   Realm(Isolate* isolate, Local<Context> ctx) : context(isolate, ctx) {}
-#else
-  Realm(Isolate* isolate, const Global<Context>& ctx,
-        std::unique_ptr<v8::MicrotaskQueue> mq = nullptr)
-      : context(isolate, ctx), microtask_queue(std::move(mq)) {}
-  Realm(Isolate* isolate, Local<Context> ctx,
-        std::unique_ptr<v8::MicrotaskQueue> mq = nullptr)
-      : context(isolate, ctx), microtask_queue(std::move(mq)) {}
-#endif
 };
 
 class PerIsolateData {
@@ -432,6 +457,11 @@ class PerIsolateData {
   std::unordered_set<DynamicImportData*> import_data_;
   Global<FunctionTemplate> test_api_object_ctor_;
   Global<FunctionTemplate> dom_node_ctor_;
+  // See Shell::GetOrCreateLeafInterfaceTypeTemplate.
+  Global<FunctionTemplate> leaf_interface_type_template_;
+  // The template of the global object of all contexts that d8 creates in this
+  // isolate, see Shell::GetOrCreateGlobalTemplate.
+  Global<ObjectTemplate> global_template_;
   // Track workers and their callbacks separately, so that we know both which
   // workers are still registered, and which of them have callbacks. We can't
   // rely on Shell::running_workers_ or worker.IsTerminated(), because these are
@@ -481,7 +511,7 @@ class ShellOptions {
   class DisallowReassignment {
    public:
     DisallowReassignment(const char* name, T value)
-        : name_(name), value_(value) {}
+        : name_(name), value_(value), default_value_(value) {}
 
     operator T() const { return value_; }
     T get() const { return value_; }
@@ -502,6 +532,10 @@ class ShellOptions {
       return *this;
     }
     void Overwrite(T value) { value_ = value; }
+    void Reset() {
+      value_ = default_value_;
+      specified_ = false;
+    }
 
     bool WasSpecified() const { return specified_; }
 
@@ -510,6 +544,7 @@ class ShellOptions {
    private:
     const char* name_;
     T value_;
+    const T default_value_;
     bool specified_ = false;
   };
   DisallowReassignment<bool> can_block = {"can_block", true};
@@ -519,7 +554,13 @@ class ShellOptions {
   DisallowReassignment<bool> fuzzilli_coverage_statistics = {
       "fuzzilli-coverage-statistics", false};
   DisallowReassignment<bool> fuzzilli_enable_builtins_coverage = {
-      "fuzzilli-enable-builtins-coverage", false};
+      "fuzzilli-enable-builtins-coverage",
+#ifdef V8_ENABLE_BUILTINS_PROFILING
+      true
+#else
+      false
+#endif
+  };
   DisallowReassignment<bool> send_idle_notification = {"send-idle-notification",
                                                        false};
   DisallowReassignment<bool> invoke_weak_callbacks = {"invoke-weak-callbacks",
@@ -539,12 +580,6 @@ class ShellOptions {
       "dump-system-memory-stats", false};
   DisallowReassignment<bool> ignore_unhandled_promises = {
       "ignore-unhandled-promises", false};
-  DisallowReassignment<bool> mock_arraybuffer_allocator = {
-      "mock-arraybuffer-allocator", false};
-  DisallowReassignment<size_t> mock_arraybuffer_allocator_limit = {
-      "mock-arraybuffer-allocator-limit", 0};
-  DisallowReassignment<bool> multi_mapped_mock_allocator = {
-      "multi-mapped-mock-allocator", false};
   // This flag enables a bare-bones InspectorClient implementation in the shell.
   // It is only a harness for basic tests in `test/debugger`, and not shipped
   // in production. `test/inspector` uses the `inspector-test` binary instead.
@@ -604,7 +639,6 @@ class ShellOptions {
   DisallowReassignment<bool> wasm_trap_handler = {"wasm-trap-handler", true};
 #endif  // V8_ENABLE_WEBASSEMBLY
   DisallowReassignment<bool> expose_fast_api = {"expose-fast-api", false};
-  DisallowReassignment<bool> flush_denormals = {"flush-denormals", false};
   DisallowReassignment<size_t> max_serializer_memory = {"max-serializer-memory",
                                                         1 * i::MB};
   DisallowReassignment<bool> bundle = {"bundle", false};
@@ -728,8 +762,6 @@ class Shell : public i::AllStatic {
 
   static void InstallConditionalFeatures(
       const v8::FunctionCallbackInfo<v8::Value>& info);
-  static void SetFlushDenormals(
-      const v8::FunctionCallbackInfo<v8::Value>& info);
 
   static void AsyncHooksCreateHook(
       const v8::FunctionCallbackInfo<v8::Value>& info);
@@ -782,7 +814,7 @@ class Shell : public i::AllStatic {
   static void ReadFile(const v8::FunctionCallbackInfo<v8::Value>& info);
   static void CreateWasmMemoryMapDescriptor(
       const v8::FunctionCallbackInfo<v8::Value>& info);
-  static base::OwnedVector<char> ReadChars(const char* name);
+  static std::optional<base::UniqueArray<char>> ReadChars(const char* name);
   static MaybeLocal<PrimitiveArray> ReadLines(Isolate* isolate,
                                               const char* name);
   static void ReadBuffer(const v8::FunctionCallbackInfo<v8::Value>& info);
@@ -896,7 +928,8 @@ class Shell : public i::AllStatic {
 
   static void SetWaitUntilDone(Isolate* isolate, bool value);
 
-  static base::OwnedVector<char> ReadCharsFromTcpPort(const char* name);
+  static std::optional<base::UniqueArray<char>> ReadCharsFromTcpPort(
+      const char* name);
 
   static void set_script_executed() { script_executed_.store(true); }
   static bool ChangeWorkingDirectory(const std::string& path,
@@ -971,6 +1004,7 @@ class Shell : public i::AllStatic {
   static Local<FunctionTemplate> CreateNodeTemplates(
       Isolate* isolate, Local<FunctionTemplate> event_target);
   static Local<ObjectTemplate> CreateGlobalTemplate(Isolate* isolate);
+  static Local<ObjectTemplate> GetOrCreateGlobalTemplate(Isolate* isolate);
   static Local<ObjectTemplate> CreateOSTemplate(Isolate* isolate);
   static Local<FunctionTemplate> CreateWorkerTemplate(Isolate* isolate);
   static Local<ObjectTemplate> CreateAsyncHookTemplate(Isolate* isolate);
@@ -980,6 +1014,17 @@ class Shell : public i::AllStatic {
   static Local<FunctionTemplate> CreateTestFastCApiTemplate(Isolate* isolate);
   static Local<FunctionTemplate> CreateLeafInterfaceTypeTemplate(
       Isolate* isolate);
+  static Local<FunctionTemplate> GetOrCreateTestFastCApiTemplate(
+      Isolate* isolate);
+  static Local<FunctionTemplate> GetOrCreateLeafInterfaceTypeTemplate(
+      Isolate* isolate);
+  static void CreateInterceptorObject(
+      const v8::FunctionCallbackInfo<v8::Value>& info);
+  static void CreateAccessCheckedObject(
+      const v8::FunctionCallbackInfo<v8::Value>& info);
+  static void CreateAccessCheckedInterceptorObject(
+      const v8::FunctionCallbackInfo<v8::Value>& info);
+  static void SetAccessPolicy(const v8::FunctionCallbackInfo<v8::Value>& info);
 
   static MaybeLocal<Context> CreateRealm(
       const v8::FunctionCallbackInfo<v8::Value>& info, int index,
@@ -996,22 +1041,25 @@ class Shell : public i::AllStatic {
                                             const std::string& file_name,
                                             ModuleType module_type);
 
-  static MaybeLocal<Value> JSONModuleEvaluationSteps(Local<Context> context,
-                                                     Local<Module> module);
-  static MaybeLocal<Value> TextModuleEvaluationSteps(Local<Context> context,
-                                                     Local<Module> module);
-  static MaybeLocal<Value> BytesModuleEvaluationSteps(Local<Context> context,
-                                                      Local<Module> module);
+  static MaybeLocal<Promise> JSONModuleEvaluationSteps(Local<Context> context,
+                                                       Local<Module> module);
+  static MaybeLocal<Promise> TextModuleEvaluationSteps(Local<Context> context,
+                                                       Local<Module> module);
+  static MaybeLocal<Promise> BytesModuleEvaluationSteps(Local<Context> context,
+                                                        Local<Module> module);
 
   template <class T>
   static MaybeLocal<T> CompileSource(Isolate* isolate, Local<Context> context,
                                      const Source& source,
                                      const ScriptOrigin& origin);
 
-  static ScriptCompiler::CachedData* LookupCodeCache(Isolate* isolate,
-                                                     Local<Value> name);
+  static ScriptCompiler::CachedData* LookupCodeCache(
+      Isolate* isolate, Local<Value> name,
+      ScriptType type = ScriptType::kClassic);
   static void StoreInCodeCache(Isolate* isolate, Local<Value> name,
-                               const ScriptCompiler::CachedData* data);
+                               const ScriptCompiler::CachedData* data,
+                               ScriptType type = ScriptType::kClassic);
+  static void ProduceModuleCodeCacheAfterExecute(Isolate* isolate);
 
   // We may have multiple isolates running concurrently, so the access to
   // the isolate_status_ needs to be concurrency-safe.
@@ -1019,9 +1067,12 @@ class Shell : public i::AllStatic {
   static std::map<Isolate*, bool> isolate_status_;
   static std::map<Isolate*, int> isolate_running_streaming_tasks_;
 
+  using CodeCacheKey = std::pair<std::string, ScriptType>;
+  using CodeCacheMap =
+      std::map<CodeCacheKey, std::unique_ptr<ScriptCompiler::CachedData>>;
+
   static base::LazyMutex cached_code_mutex_;
-  static std::map<std::string, std::unique_ptr<ScriptCompiler::CachedData>>
-      cached_code_map_;
+  static CodeCacheMap cached_code_map_;
   static std::atomic<int> unhandled_promise_rejections_;
 
 #if V8_ENABLE_WEBASSEMBLY

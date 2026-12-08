@@ -24,10 +24,6 @@
 // TODO(leszeks): Remove this by forward declaring JSRegExp::Flags.
 #include "src/objects/js-regexp.h"
 
-namespace unibrow {
-enum class Utf8Variant : uint8_t;
-}
-
 namespace v8 {
 namespace internal {
 
@@ -41,12 +37,15 @@ class CallableTask;
 class CallbackTask;
 class CallSiteInfo;
 class CoverageInfo;
+class CppGCManagedBase;
 class DebugInfo;
+class DebugScriptScopeInfo;
 class DeoptimizationData;
 class DeoptimizationLiteralArray;
 class DictionaryTemplateInfo;
 class EmbedderDataArray;
 class EnumCache;
+class ErrorStackData;
 class Expression;
 class FreshlyAllocatedBigInt;
 class FunctionTemplateInfo;
@@ -69,6 +68,7 @@ class JSWeakMap;
 class LoadHandler;
 class NativeContext;
 class ObjectBoilerplateDescription;
+class PromiseCapability;
 class PromiseResolveThenableJobTask;
 class RegExpMatchInfo;
 class ScriptContextTable;
@@ -83,6 +83,7 @@ class SyntheticModule;
 class TemplateObjectDescription;
 template <typename T>
 class TrustedManaged;
+class UnicodeConfig;
 class WasmCapiFunctionData;
 class WasmExportedFunctionData;
 
@@ -133,6 +134,18 @@ enum FunctionMode {
       kWithReadonlyPrototypeBit | kWithNameBit,
 };
 
+inline bool IsFunctionModeWithPrototype(FunctionMode function_mode) {
+  return (function_mode & kWithPrototypeBits) != 0;
+}
+
+inline bool IsFunctionModeWithWritablePrototype(FunctionMode function_mode) {
+  return (function_mode & kWithWritablePrototypeBit) != 0;
+}
+
+inline bool IsFunctionModeWithName(FunctionMode function_mode) {
+  return (function_mode & kWithNameBit) != 0;
+}
+
 enum class ArrayStorageAllocationMode {
   DONT_INITIALIZE_ARRAY_ELEMENTS,
   INITIALIZE_ARRAY_ELEMENTS_WITH_HOLE
@@ -141,6 +154,8 @@ enum class ArrayStorageAllocationMode {
 // Interface for handle based allocation.
 class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
  public:
+  using FactoryBase<Factory>::New;
+
   inline ReadOnlyRoots read_only_roots() const;
 
   DirectHandle<Hole> NewHole();
@@ -250,29 +265,20 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
                                  RelaxedStoreTag tag,
                                  AllocationType allocation);
 
+  DirectHandle<ForInEnumeratorHolder> NewForInEnumeratorHolder(
+      DirectHandle<Map> enum_cache_map, DirectHandle<FixedArray> named_keys,
+      Tagged<Smi> elements_length, Tagged<Smi> cache_length,
+      AllocationType allocation = AllocationType::kYoung);
+
   // Create a new PropertyDescriptorObject struct.
   DirectHandle<PropertyDescriptorObject> NewPropertyDescriptorObject();
 
   // Finds the internalized copy for string in the string table.
   // If not found, a new string is added to the table and returned.
-  Handle<String> InternalizeUtf8String(base::Vector<const char> str);
-  Handle<String> InternalizeUtf8String(const char* str) {
-    return InternalizeUtf8String(base::CStrVector(str));
-  }
+  Handle<String> InternalizeUtf8String(std::string_view str);
 
   // Import InternalizeString overloads from base class.
   using FactoryBase::InternalizeString;
-
-  Handle<InternalizedString> InternalizeString(base::Vector<const char> str,
-                                               bool convert_encoding = false) {
-    return InternalizeString(base::Vector<const uint8_t>::cast(str),
-                             convert_encoding);
-  }
-
-  Handle<InternalizedString> InternalizeString(const char* str,
-                                               bool convert_encoding = false) {
-    return InternalizeString(base::OneByteVector(str), convert_encoding);
-  }
 
   template <typename SeqString, template <typename> typename HandleType>
     requires(
@@ -333,36 +339,23 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
   // UTF8 strings are pretenured when used for regexp literal patterns and
   // flags in the parser.
   V8_WARN_UNUSED_RESULT MaybeHandle<String> NewStringFromUtf8(
-      base::Vector<const char> str,
-      AllocationType allocation = AllocationType::kYoung);
+      std::string_view str, AllocationType allocation = AllocationType::kYoung);
+
   V8_WARN_UNUSED_RESULT MaybeHandle<String> NewStringFromUtf8(
-      std::string_view str,
+      base::Vector<const uint8_t> str, UnicodeConfig config,
+      AllocationType allocation = AllocationType::kYoung);
+
+  V8_WARN_UNUSED_RESULT MaybeHandle<String> NewStringFromUtf8(
+      base::Vector<const uint8_t> str,
+      unibrow::Utf8Variant utf8_variant = unibrow::Utf8Variant::kLossyUtf8,
       AllocationType allocation = AllocationType::kYoung) {
-    return NewStringFromUtf8(base::StrVector(str), allocation);
+    return NewStringFromUtf8(str, UnicodeConfig(utf8_variant), allocation);
   }
-
-  V8_WARN_UNUSED_RESULT MaybeHandle<String> NewStringFromUtf8(
-      base::Vector<const uint8_t> str, unibrow::Utf8Variant utf8_variant,
-      AllocationType allocation = AllocationType::kYoung);
-
-  V8_WARN_UNUSED_RESULT MaybeHandle<String> NewSharedStringFromUtf8(
-      base::Vector<const char> str);
-  V8_WARN_UNUSED_RESULT MaybeHandle<String> NewSharedStringFromUtf8(
-      std::string_view str) {
-    return NewSharedStringFromUtf8(base::StrVector(str));
-  }
-  V8_WARN_UNUSED_RESULT MaybeHandle<String> NewSharedStringFromUtf8(
-      base::Vector<const uint8_t> str, unibrow::Utf8Variant utf8_variant);
 
 #if V8_ENABLE_WEBASSEMBLY
   V8_WARN_UNUSED_RESULT MaybeDirectHandle<String> NewStringFromUtf8(
       DirectHandle<WasmArray> array, uint32_t begin, uint32_t end,
-      unibrow::Utf8Variant utf8_variant,
-      AllocationType allocation = AllocationType::kYoung);
-
-  V8_WARN_UNUSED_RESULT MaybeDirectHandle<String> NewSharedStringFromUtf8(
-      DirectHandle<WasmArray> array, uint32_t begin, uint32_t end,
-      unibrow::Utf8Variant utf8_variant);
+      UnicodeConfig config);
 
   V8_WARN_UNUSED_RESULT MaybeHandle<String> NewStringFromUtf8(
       DirectHandle<ByteArray> array, uint32_t start, uint32_t end,
@@ -371,10 +364,7 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
 
   V8_WARN_UNUSED_RESULT MaybeDirectHandle<String> NewStringFromUtf16(
       DirectHandle<WasmArray> array, uint32_t start, uint32_t end,
-      AllocationType allocation = AllocationType::kYoung);
-
-  V8_WARN_UNUSED_RESULT MaybeDirectHandle<String> NewSharedStringFromUtf16(
-      DirectHandle<WasmArray> array, uint32_t start, uint32_t end);
+      UnicodeConfig config);
 
   V8_WARN_UNUSED_RESULT MaybeDirectHandle<String> WasmStringAddShared(
       DirectHandle<String> left, DirectHandle<String> right);
@@ -392,9 +382,8 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
   // Usually the two-byte encodings are in the native endianness, but for
   // WebAssembly linear memory, they are explicitly little-endian.
   V8_WARN_UNUSED_RESULT MaybeDirectHandle<String>
-  NewStringFromTwoByteLittleEndian(
-      base::Vector<const base::uc16> str,
-      AllocationType allocation = AllocationType::kYoung);
+  NewStringFromTwoByteLittleEndian(base::Vector<const base::uc16> str,
+                                   UnicodeConfig config);
 #endif  // V8_ENABLE_WEBASSEMBLY
 
   DirectHandle<JSStringIterator> NewJSStringIterator(Handle<String> string);
@@ -537,6 +526,7 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
       int aliased_context_slot);
 
   DirectHandle<AccessorInfo> NewAccessorInfo();
+  DirectHandle<AccessCheckInfo> NewAccessCheckInfo();
 
   DirectHandle<InterceptorInfo> NewInterceptorInfo(
       InterceptorKind kind, AllocationType allocation = AllocationType::kOld);
@@ -562,6 +552,9 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
       int bytecode_offset_or_source_position,
       DirectHandle<String> function_name, bool is_constructor);
   Handle<StackTraceInfo> NewStackTraceInfo(DirectHandle<FixedArray> frames);
+  Handle<DebugScriptScopeInfo> NewDebugScriptScopeInfo(
+      DirectHandle<ByteArray> numeric_data,
+      DirectHandle<FixedArray> string_table);
 
   // Allocate various microtasks.
   DirectHandle<CallableTask> NewCallableTask(
@@ -737,6 +730,12 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
   Handle<JSObject> NewArgumentsObject(DirectHandle<JSFunction> callee,
                                       int length);
 
+  Handle<JSObject> NewStrictArgumentsObject(DirectHandle<JSFunction> callee,
+                                            int length);
+
+  Handle<JSObject> NewSloppyArgumentsObject(DirectHandle<JSFunction> callee,
+                                            int length);
+
   // Allocates and initializes a new JavaScript object based on a
   // constructor.
   // JS objects are pretenured when allocated by the bootstrapper and
@@ -761,15 +760,13 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
   // runtime.
   Handle<JSObject> NewJSObjectFromMap(
       DirectHandle<Map> map, AllocationType allocation = AllocationType::kYoung,
-      DirectHandle<AllocationSite> allocation_site =
-          DirectHandle<AllocationSite>::null(),
+      MaybeDirectHandle<AllocationSite> allocation_site = kNullMaybeHandle,
       NewJSObjectType = NewJSObjectType::kMaybeEmbedderFieldsAndNoApiWrapper);
   // Like NewJSObjectFromMap, but includes allocating a properties dictionary.);
   Handle<JSObject> NewSlowJSObjectFromMap(
       DirectHandle<Map> map, int number_of_slow_properties,
       AllocationType allocation = AllocationType::kYoung,
-      DirectHandle<AllocationSite> allocation_site =
-          DirectHandle<AllocationSite>::null(),
+      MaybeDirectHandle<AllocationSite> allocation_site = kNullMaybeHandle,
       NewJSObjectType = NewJSObjectType::kMaybeEmbedderFieldsAndNoApiWrapper);
   Handle<JSObject> NewSlowJSObjectFromMap(DirectHandle<Map> map);
   // Calls NewJSObjectFromMap or NewSlowJSObjectFromMap depending on whether the
@@ -777,8 +774,7 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
   inline Handle<JSObject> NewFastOrSlowJSObjectFromMap(
       DirectHandle<Map> map, int number_of_slow_properties,
       AllocationType allocation = AllocationType::kYoung,
-      DirectHandle<AllocationSite> allocation_site =
-          DirectHandle<AllocationSite>::null(),
+      MaybeDirectHandle<AllocationSite> allocation_site = kNullMaybeHandle,
       NewJSObjectType = NewJSObjectType::kMaybeEmbedderFieldsAndNoApiWrapper);
   inline Handle<JSObject> NewFastOrSlowJSObjectFromMap(DirectHandle<Map> map);
   // Allocates and initializes a new JavaScript object with the given
@@ -868,11 +864,9 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
       DirectHandle<WasmInternalFunction> internal_function,
       DirectHandle<Map> rtt);
   DirectHandle<WasmCapiFunctionData> NewWasmCapiFunctionData(
-      Address call_target, DirectHandle<Foreign> embedder_data,
-      DirectHandle<Code> wrapper_code, DirectHandle<Map> rtt,
-      const wasm::CanonicalSig* sig);
+      Address call_target, DirectHandle<CppGCManagedBase> embedder_data,
+      DirectHandle<Map> rtt, const wasm::CanonicalSig* sig);
   DirectHandle<WasmExportedFunctionData> NewWasmExportedFunctionData(
-      DirectHandle<Code> export_wrapper,
       DirectHandle<WasmTrustedInstanceData> instance_data,
       DirectHandle<WasmFuncRef> func_ref,
       DirectHandle<WasmInternalFunction> internal_function, int wrapper_budget,
@@ -881,8 +875,6 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
       DirectHandle<HeapObject> callable, wasm::Suspend suspend,
       MaybeDirectHandle<WasmTrustedInstanceData> importing_instance_data,
       const wasm::CanonicalSig* sig);
-  DirectHandle<WasmImportData> NewWasmImportData(
-      DirectHandle<WasmImportData> ref);
 
   DirectHandle<WasmFastApiCallData> NewWasmFastApiCallData(
       DirectHandle<HeapObject> signature, DirectHandle<Object> callback_data);
@@ -903,6 +895,11 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
   Handle<WasmStruct> NewWasmStructUninitialized(const wasm::StructType* type,
                                                 DirectHandle<Map> map,
                                                 AllocationType allocation);
+  Handle<WasmCustomMap> NewWasmCustomMapUninitialized(
+      const wasm::StructType* descriptor,
+      wasm::CanonicalTypeIndex described_index, int described_size,
+      InstanceType described_instance_type, DirectHandle<Map> rtt_parent,
+      int num_supertypes, DirectHandle<Map> map);
 
   DirectHandle<WasmArray> NewWasmArray(wasm::ValueType element_type,
                                        uint32_t length,
@@ -1016,6 +1013,9 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
   Handle<CppHeapExternalObject> NewCppHeapExternal(
       AllocationType allocation = AllocationType::kYoung);
 
+  Handle<CppGCManagedBase> NewCppGCManagedBase(
+      AllocationType allocation = AllocationType::kYoung);
+
   // Allocates a new code object and initializes it to point to the given
   // off-heap entry point.
   //
@@ -1122,24 +1122,9 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
   DirectHandle<InterpreterData> NewInterpreterData(
       DirectHandle<BytecodeArray> bytecode_array, DirectHandle<Code> code);
 
-  static bool IsFunctionModeWithPrototype(FunctionMode function_mode) {
-    return (function_mode & kWithPrototypeBits) != 0;
-  }
-
-  static bool IsFunctionModeWithWritablePrototype(FunctionMode function_mode) {
-    return (function_mode & kWithWritablePrototypeBit) != 0;
-  }
-
-  static bool IsFunctionModeWithName(FunctionMode function_mode) {
-    return (function_mode & kWithNameBit) != 0;
-  }
-
-  DirectHandle<Map> CreateSloppyFunctionMap(
+  DirectHandle<Map> CreateFunctionMap(
       FunctionMode function_mode,
-      MaybeDirectHandle<JSFunction> maybe_empty_function);
-
-  DirectHandle<Map> CreateStrictFunctionMap(
-      FunctionMode function_mode, DirectHandle<JSFunction> empty_function);
+      MaybeDirectHandle<JSFunction> maybe_empty_function = {});
 
   DirectHandle<Map> CreateClassFunctionMap(
       DirectHandle<JSFunction> empty_function);
@@ -1174,33 +1159,33 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
                          JSRegExp::Flags flags,
                          DirectHandle<String> match_pattern);
 
-  // Creates a new FixedArray that holds the data associated with the
-  // irregexp regexp and stores it in the regexp.
-  void SetRegExpIrregexpData(DirectHandle<JSRegExp> regexp,
-                             DirectHandle<String> original_source,
-                             DirectHandle<String> escaped_source,
-                             JSRegExp::Flags flags, int capture_count,
-                             uint32_t backtrack_limit, uint32_t bit_field);
+  // Creates a new IrRegExpData associated with the irregexp regexp and stores
+  // it in the regexp.
+  void SetRegExpIrregexpData(
+      DirectHandle<JSRegExp> regexp, DirectHandle<String> original_source,
+      DirectHandle<String> escaped_source, JSRegExp::Flags flags,
+      int capture_count, uint32_t backtrack_limit, uint32_t bit_field,
+      DirectHandle<TrustedFixedArray> capture_name_map = {});
 
-  // Creates a new FixedArray that holds the data associated with the
-  // experimental regexp and stores it in the regexp.
-  void SetRegExpExperimentalData(DirectHandle<JSRegExp> regexp,
-                                 DirectHandle<String> original_source,
-                                 DirectHandle<String> escaped_source,
-                                 JSRegExp::Flags flags, int capture_count);
+  // Creates a new IrRegExpData associated with the experimental regexp and
+  // stores it in the regexp.
+  void SetRegExpExperimentalData(
+      DirectHandle<JSRegExp> regexp, DirectHandle<String> original_source,
+      DirectHandle<String> escaped_source, JSRegExp::Flags flags,
+      int capture_count, DirectHandle<TrustedFixedArray> capture_name_map = {});
 
   DirectHandle<RegExpData> NewAtomRegExpData(
       DirectHandle<String> original_source, DirectHandle<String> escaped_source,
       JSRegExp::Flags flags, DirectHandle<String> pattern);
-  DirectHandle<RegExpData> NewIrRegExpData(DirectHandle<String> original_source,
-                                           DirectHandle<String> escaped_source,
-                                           JSRegExp::Flags flags,
-                                           int capture_count,
-                                           uint32_t backtrack_limit,
-                                           uint32_t bit_field);
+  DirectHandle<RegExpData> NewIrRegExpData(
+      DirectHandle<String> original_source, DirectHandle<String> escaped_source,
+      JSRegExp::Flags flags, int capture_count, uint32_t backtrack_limit,
+      uint32_t bit_field,
+      DirectHandle<TrustedFixedArray> capture_name_map = {});
   DirectHandle<RegExpData> NewExperimentalRegExpData(
       DirectHandle<String> original_source, DirectHandle<String> escaped_source,
-      JSRegExp::Flags flags, int capture_count);
+      JSRegExp::Flags flags, int capture_count,
+      DirectHandle<TrustedFixedArray> capture_name_map = {});
 
   // Returns the value for a known global constant (a property of the global
   // object which is neither configurable nor writable) like 'undefined'.
@@ -1238,10 +1223,6 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
   DirectHandle<JSSharedArray> NewJSSharedArray(
       DirectHandle<JSFunction> constructor, int length);
 
-  Handle<JSAtomicsMutex> NewJSAtomicsMutex();
-
-  Handle<JSAtomicsCondition> NewJSAtomicsCondition();
-
   DirectHandle<FunctionTemplateInfo> NewFunctionTemplateInfo(int length,
                                                              bool do_not_cache);
 
@@ -1271,6 +1252,12 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
       maybe_feedback_cell_ = v;
       return *this;
     }
+    // Explicitly sets the initial Code object installed into the
+    // JSDispatchTable instead of querying SharedFunctionInfo::GetCode.
+    JSFunctionBuilder& set_code(DirectHandle<Code> v) {
+      maybe_code_ = v;
+      return *this;
+    }
 
    private:
     V8_WARN_UNUSED_RESULT Handle<JSFunction> BuildRaw(DirectHandle<Code> code);
@@ -1280,6 +1267,7 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
     DirectHandle<Context> context_;
     MaybeDirectHandle<Map> maybe_map_;
     MaybeDirectHandle<FeedbackCell> maybe_feedback_cell_;
+    MaybeDirectHandle<Code> maybe_code_;
     AllocationType allocation_type_ = AllocationType::kOld;
 
     friend class Factory;
@@ -1454,7 +1442,7 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
 
   Tagged<HeapObject> AllocateRawWithAllocationSite(
       DirectHandle<Map> map, AllocationType allocation,
-      DirectHandle<AllocationSite> allocation_site);
+      MaybeDirectHandle<AllocationSite> allocation_site);
 
   Handle<JSArrayBufferView> NewJSArrayBufferView(
       DirectHandle<Map> map, DirectHandle<FixedArrayBase> elements,
@@ -1487,7 +1475,8 @@ class V8_EXPORT_PRIVATE Factory : public FactoryBase<Factory> {
   Handle<T> CopyArrayAndGrow(DirectHandle<T> src, uint32_t grow_by,
                              AllocationType allocation);
 
-  MaybeHandle<String> NewStringFromTwoByte(const base::uc16* string, int length,
+  MaybeHandle<String> NewStringFromTwoByte(const base::uc16* string,
+                                           uint32_t length,
                                            AllocationType allocation);
 
   // Creates a new JSArray with the given backing storage. Performs no

@@ -180,6 +180,147 @@ void BaselineAssembler::JumpIfSmi(Condition cc, Register lhs, Register rhs,
   __ j(cc, target, distance);
 }
 
+#ifdef V8_ENABLE_SPARKPLUG_PLUS
+void BaselineAssembler::JumpIfNotBothSmi(Register lhs, Register rhs,
+                                         Label* target,
+                                         Label::Distance distance) {
+  ScratchRegisterScope temps(this);
+  Register tmp = temps.AcquireScratch();
+  __ movq(tmp, lhs);
+  __ orq(tmp, rhs);
+  __ JumpIfNotSmi(tmp, target, distance);
+}
+
+void BaselineAssembler::JumpIfTagged(Condition cc, Register lhs, Register rhs,
+                                     Label* target, Label::Distance distance) {
+  __ cmp_tagged(lhs, rhs);
+  __ j(cc, target, distance);
+}
+
+void BaselineAssembler::SmiAddConstantAndJumpIfOverflow(
+    Register value, int constant, Label* overflow, Label::Distance distance) {
+  DCHECK(Smi::IsValid(constant));
+  ScratchRegisterScope scope(this);
+  Register tmp = scope.AcquireScratch();
+  if (SmiValuesAre31Bits()) {
+    __ movl(tmp, value);
+    __ addl(tmp, Immediate(Smi::FromInt(constant)));
+    __ j(kOverflow, overflow, distance);
+    __ movsxlq(value, tmp);
+  } else {
+    DCHECK(SmiValuesAre32Bits());
+    __ Move(tmp, Smi::FromInt(constant));
+    __ addq(tmp, value);
+    __ j(kOverflow, overflow, distance);
+    __ movq(value, tmp);
+  }
+}
+
+void BaselineAssembler::SmiAddSubAndJumpIfOverflow(
+    Register output, Register lhs, Tagged<Smi> rhs, Operation operation,
+    Label* overflow, Label::Distance distance) {
+  DCHECK(IsInlineSmiArithmeticBinaryOperationSupported(operation));
+
+  ScratchRegisterScope scope(this);
+  Register result = scope.AcquireScratch();
+  if (SmiValuesAre31Bits()) {
+    __ movl(result, lhs);
+    switch (operation) {
+      case Operation::kAdd:
+        __ addl(result, Immediate(rhs));
+        break;
+      case Operation::kSubtract:
+        __ subl(result, Immediate(rhs));
+        break;
+      default:
+        UNREACHABLE();
+    }
+    __ j(kOverflow, overflow, distance);
+    __ movl(output, result);
+  } else {
+    DCHECK(SmiValuesAre32Bits());
+    Register tmp = scope.AcquireScratch();
+    __ Move(tmp, rhs);
+    __ movq(result, lhs);
+    switch (operation) {
+      case Operation::kAdd:
+        __ addq(result, tmp);
+        break;
+      case Operation::kSubtract:
+        __ subq(result, tmp);
+        break;
+      default:
+        UNREACHABLE();
+    }
+    __ j(kOverflow, overflow, distance);
+    __ movq(output, result);
+  }
+}
+
+void BaselineAssembler::SmiBitwiseOp(Register lhs, Tagged<Smi> rhs,
+                                     Operation operation) {
+  DCHECK(IsInlineSmiBitwiseBinaryOperationSupported(operation));
+
+  if (SmiValuesAre31Bits()) {
+    switch (operation) {
+      case Operation::kShiftRight: {
+        const int shift = rhs.value() & 31;
+        if (shift == 0) return;
+        // Shift the tagged value, then clear the bit shifted into the Smi tag.
+        static_assert(kSmiTag == 0);
+        __ sarl(lhs, Immediate(shift));
+        __ andl(lhs, Immediate(~kSmiTagMask));
+        break;
+      }
+      case Operation::kBitwiseAnd:
+        __ andl(lhs, Immediate(rhs));
+        break;
+      case Operation::kBitwiseOr:
+        __ orl(lhs, Immediate(rhs));
+        break;
+      case Operation::kBitwiseXor:
+        __ xorl(lhs, Immediate(rhs));
+        break;
+      default:
+        UNREACHABLE();
+    }
+  } else {
+    DCHECK(SmiValuesAre32Bits());
+    ScratchRegisterScope scope(this);
+    Register tmp = scope.AcquireScratch();
+    switch (operation) {
+      case Operation::kShiftRight: {
+        const int shift = rhs.value() & 31;
+        if (shift == 0) return;
+        // Combine untagging with the shift, then restore the Smi tag and
+        // padding.
+        __ sarq(lhs, Immediate(kSmiShiftSize + kSmiTagSize + shift));
+        __ shlq(lhs, Immediate(kSmiShiftSize + kSmiTagSize));
+        break;
+      }
+      case Operation::kBitwiseAnd: {
+        __ Move(tmp, rhs);
+        __ andq(lhs, tmp);
+        break;
+      }
+      case Operation::kBitwiseOr: {
+        __ Move(tmp, rhs);
+        __ orq(lhs, tmp);
+        break;
+      }
+      case Operation::kBitwiseXor: {
+        __ Move(tmp, rhs);
+        __ xorq(lhs, tmp);
+        break;
+      }
+      default:
+        UNREACHABLE();
+    }
+  }
+}
+
+#endif  // V8_ENABLE_SPARKPLUG_PLUS
+
 void BaselineAssembler::JumpIfImmediate(Condition cc, Register left, int right,
                                         Label* target,
                                         Label::Distance distance) {
@@ -234,7 +375,7 @@ void BaselineAssembler::JumpIfStaticRootToBoolean(
 
 void BaselineAssembler::JumpIfByte(Condition cc, Register value, int32_t byte,
                                    Label* target, Label::Distance distance) {
-  __ cmpb(value, Immediate(byte));
+  __ Cmpb(value, byte);
   __ j(cc, target, distance);
 }
 
@@ -479,7 +620,7 @@ void BaselineAssembler::LdaContextSlotNoCell(Register context, uint32_t index,
 
     if (COMPRESS_POINTERS_BOOL &&
         compression_mode == CompressionMode::kForceDecompression) {
-      __ addq(tagged.reg(), kPtrComprCageBaseRegister);
+      __ orq(tagged.reg(), kPtrComprCageBaseRegister);
     }
   }
 }
@@ -499,7 +640,7 @@ void BaselineAssembler::StaContextSlotNoCell(Register context, Register value,
     }
     if (COMPRESS_POINTERS_BOOL) {
       // Decompress tagged pointer.
-      __ addq(tagged.reg(), kPtrComprCageBaseRegister);
+      __ orq(tagged.reg(), kPtrComprCageBaseRegister);
     }
   }
   StoreTaggedFieldWithWriteBarrier(context, Context::OffsetOfElementAt(index),

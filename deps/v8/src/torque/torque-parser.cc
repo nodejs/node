@@ -89,6 +89,11 @@ class BuildFlags : public base::ContextualClass<BuildFlags> {
 #else
     build_flags_["V8_ENABLE_SEEDED_ARRAY_INDEX_HASH"] = false;
 #endif
+#ifdef V8_IS_TSAN
+    build_flags_["V8_IS_TSAN"] = true;
+#else
+    build_flags_["V8_IS_TSAN"] = false;
+#endif
   }
   static bool GetFlag(const std::string& name, const char* production) {
     auto it = Get().build_flags_.find(name);
@@ -112,6 +117,12 @@ V8_EXPORT_PRIVATE const ParseResultTypeId ParseResultHolder<bool>::id =
 template <>
 V8_EXPORT_PRIVATE const ParseResultTypeId ParseResultHolder<int32_t>::id =
     ParseResultTypeId::kInt32;
+
+template <>
+V8_EXPORT_PRIVATE const ParseResultTypeId
+    ParseResultHolder<std::optional<int32_t>>::id =
+        ParseResultTypeId::kOptionalInt32;
+
 template <>
 V8_EXPORT_PRIVATE const ParseResultTypeId ParseResultHolder<double>::id =
     ParseResultTypeId::kDouble;
@@ -1039,6 +1050,7 @@ std::optional<ParseResult> MakeClassDeclaration(
        ANNOTATION_DO_NOT_GENERATE_CPP_CLASS, ANNOTATION_CUSTOM_CPP_CLASS,
        ANNOTATION_CUSTOM_MAP, ANNOTATION_EXPORT,
        ANNOTATION_DO_NOT_GENERATE_CAST,
+       ANNOTATION_DO_NOT_GENERATE_INSTANCE_TYPE_CHECK,
        ANNOTATION_HIGHEST_INSTANCE_TYPE_WITHIN_PARENT,
        ANNOTATION_LOWEST_INSTANCE_TYPE_WITHIN_PARENT,
        ANNOTATION_CPP_OBJECT_LAYOUT_DEFINITION},
@@ -1067,6 +1079,9 @@ std::optional<ParseResult> MakeClassDeclaration(
   }
   if (annotations.Contains(ANNOTATION_DO_NOT_GENERATE_CAST)) {
     flags |= ClassFlag::kDoNotGenerateCast;
+  }
+  if (annotations.Contains(ANNOTATION_DO_NOT_GENERATE_INSTANCE_TYPE_CHECK)) {
+    flags |= ClassFlag::kDoNotGenerateInstanceTypeCheck;
   }
   if (annotations.Contains(ANNOTATION_EXPORT)) {
     flags |= ClassFlag::kExport;
@@ -2260,7 +2275,8 @@ std::optional<ParseResult> MakeBitFieldDeclaration(
   auto name = child_results->NextAs<Identifier*>();
   auto type = child_results->NextAs<TypeExpression*>();
   auto num_bits = child_results->NextAs<int32_t>();
-  return ParseResult{BitFieldDeclaration{{name, type}, num_bits}};
+  auto offset = child_results->NextAs<std::optional<int32_t>>();
+  return ParseResult{BitFieldDeclaration{{name, type}, num_bits, offset}};
 }
 
 std::optional<ParseResult> ExtractAssignmentOperator(
@@ -2423,7 +2439,8 @@ struct TorqueGrammar : Grammar {
 
   // Result: std::string
   Symbol identifier = {Rule({Pattern(MatchIdentifier)}, YieldMatchedInput),
-                       Rule({Token("runtime")}, YieldMatchedInput)};
+                       Rule({Token("runtime")}, YieldMatchedInput),
+                       Rule({Token("type")}, YieldMatchedInput)};
 
   // Result: Identifier*
   Symbol name = {Rule({&identifier}, MakeIdentifier)};
@@ -2575,9 +2592,10 @@ struct TorqueGrammar : Grammar {
            MakeStructField)};
 
   // Result: BitFieldDeclaration
-  Symbol bitFieldDeclaration = {Rule({&name, Token(":"), &type, Token(":"),
-                                      &int32Literal, Token("bit"), Token(";")},
-                                     MakeBitFieldDeclaration)};
+  Symbol bitFieldDeclaration = {Rule(
+      {&name, Token(":"), &type, Token(":"), &int32Literal, Token("bit"),
+       Optional<int32_t>(Sequence({Token("at"), &int32Literal})), Token(";")},
+      MakeBitFieldDeclaration)};
 
   // Result: ParameterList
   Symbol parameterListNoVararg = {
@@ -2970,6 +2988,39 @@ struct TorqueGrammar : Grammar {
 void ParseTorque(const std::string& input) {
   BuildFlags::Scope build_flags_scope;
   TorqueGrammar().Parse(input);
+}
+
+namespace {
+
+// The annotation argument parsers run once per V8_TQ_TYPE / V8_TQ_EXTENT_NAME
+// argument; the grammar is immutable after construction, so build it once.
+TorqueGrammar& AnnotationGrammar() {
+  static TorqueGrammar* grammar = new TorqueGrammar();
+  return *grammar;
+}
+
+}  // namespace
+
+TypeExpression* ParseTorqueTypeExpression(const std::string& input) {
+  BuildFlags::Scope build_flags_scope;
+  TorqueGrammar& grammar = AnnotationGrammar();
+  std::optional<ParseResult> result =
+      grammar.Parse(&grammar.type, input, CurrentSourcePosition::Get());
+  if (!result.has_value()) {
+    ReportError("cannot parse Torque type expression: ", input);
+  }
+  return std::move(*result).Cast<TypeExpression*>();
+}
+
+Expression* ParseTorqueExpression(const std::string& input) {
+  BuildFlags::Scope build_flags_scope;
+  TorqueGrammar& grammar = AnnotationGrammar();
+  std::optional<ParseResult> result =
+      grammar.Parse(grammar.expression, input, CurrentSourcePosition::Get());
+  if (!result.has_value()) {
+    ReportError("cannot parse Torque expression: ", input);
+  }
+  return std::move(*result).Cast<Expression*>();
 }
 
 }  // namespace v8::internal::torque

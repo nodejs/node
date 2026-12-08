@@ -26,12 +26,14 @@ namespace internal {
 // JSArrayBuffer.
 //
 
-Tagged<MaybeObject> JSArrayBuffer::views_or_detach_key() const {
+Tagged<UnionOf<Cell, Smi, Weak<JSArrayBufferView>>>
+JSArrayBuffer::views_or_detach_key() const {
   return views_or_detach_key_.load();
 }
 
-void JSArrayBuffer::set_views_or_detach_key(Tagged<MaybeObject> value,
-                                            WriteBarrierMode mode) {
+void JSArrayBuffer::set_views_or_detach_key(
+    Tagged<UnionOf<Cell, Smi, Weak<JSArrayBufferView>>> value,
+    WriteBarrierMode mode) {
   views_or_detach_key_.store(this, value, mode);
 }
 
@@ -98,37 +100,25 @@ size_t JSArrayBuffer::GetByteLength() const {
     return ext->backing_store()->byte_length(std::memory_order_seq_cst);
   }
 
-  // We should not be reading the JS-visible byte length of a RAB from a
-  // background thread, unless the mutator is guaranteed to be paused. This
-  // happens during a GC pause, during teardown, or when the main thread is
-  // parked.
-  DCHECK_IMPLIES(
-      is_resizable && !is_shared_ && LocalHeap::Current() != nullptr &&
-          !LocalHeap::Current()->is_main_thread(),
-      LocalHeap::Current()->heap()->IsInGC() ||
-          LocalHeap::Current()->heap()->IsTearingDown() ||
-          LocalHeap::Current()->heap()->main_thread_local_heap()->IsParked());
+  // Non-shared ArrayBuffers must only have their byte length read from the main
+  // thread to avoid data races (as the main thread may update it when
+  // materializing an on-heap TypedArray's buffer, detaching, or resizing).
+  //
+  // For non-resizable SharedArrayBuffers, byte_length is immutable after
+  // construction, so it can safely be read from a background thread (e.g.
+  // during concurrent memory measurement).
+  DCHECK(is_shared_ || LocalHeap::Current()->is_main_thread());
 
   return byte_length();
-}
-
-uint32_t JSArrayBuffer::GetBackingStoreRefForDeserialization() const {
-  return static_cast<uint32_t>(
-      ReadField<Address>(offsetof(JSArrayBuffer, backing_store_)));
-}
-
-void JSArrayBuffer::SetBackingStoreRefForSerialization(uint32_t ref) {
-  WriteField<Address>(offsetof(JSArrayBuffer, backing_store_),
-                      static_cast<Address>(ref));
 }
 
 void JSArrayBuffer::init_extension() {
 #if V8_COMPRESS_POINTERS
   // The extension field is lazily-initialized, so set it to null initially.
-  base::AsAtomic32::Release_Store(extension_handle_location(),
+  base::AsAtomic32::Relaxed_Store(extension_handle_location(),
                                   kNullExternalPointerHandle);
 #else
-  base::AsAtomicPointer::Release_Store(extension_location(), nullptr);
+  base::AsAtomicPointer::Relaxed_Store(extension_location(), nullptr);
 #endif  // V8_COMPRESS_POINTERS
 }
 
@@ -140,7 +130,7 @@ ArrayBufferExtension* JSArrayBuffer::extension() const {
   return reinterpret_cast<ArrayBufferExtension*>(
       isolate->external_pointer_table().Get(handle, kArrayBufferExtensionTag));
 #else
-  return base::AsAtomicPointer::Relaxed_Load(extension_location());
+  return base::AsAtomicPointer::Acquire_Load(extension_location());
 #endif  // V8_COMPRESS_POINTERS
 }
 
@@ -158,15 +148,33 @@ void JSArrayBuffer::set_extension(ArrayBufferExtension* extension) {
   if (current_handle == kNullExternalPointerHandle) {
     ExternalPointerHandle handle = table.AllocateAndInitializeEntry(
         isolate.GetExternalPointerTableSpaceFor(tag, address()), value, tag);
-    base::AsAtomic32::Relaxed_Store(extension_handle_location(), handle);
-    WriteBarrier::ForExternalPointer(this, ExternalPointerSlot(&extension_));
+    base::AsAtomic32::Release_Store(extension_handle_location(), handle);
+    WriteBarrier::ForExternalPointer(this, ExternalPointerSlot(&extension_),
+                                     handle);
   } else {
     table.Set(current_handle, value, tag);
   }
 #else
-  base::AsAtomicPointer::Relaxed_Store(extension_location(), extension);
+  base::AsAtomicPointer::Release_Store(extension_location(), extension);
 #endif  // V8_COMPRESS_POINTERS
   WriteBarrier::ForArrayBufferExtension(this, extension);
+}
+
+ArrayBufferExtension* JSArrayBuffer::extract_extension(
+    Isolate* isolate,
+    const DisallowGarbageCollection& disallow_gc V8_LIFETIME_BOUND) {
+#if V8_COMPRESS_POINTERS
+  ExternalPointerHandle handle =
+      base::AsAtomic32::Relaxed_Load(extension_handle_location());
+  if (handle == kNullExternalPointerHandle) {
+    return nullptr;
+  }
+  return reinterpret_cast<ArrayBufferExtension*>(
+      isolate->external_pointer_table().Exchange(handle, kNullAddress,
+                                                 kArrayBufferExtensionTag));
+#else
+  return base::AsAtomicPointer::Relaxed_Swap(extension_location(), nullptr);
+#endif  // V8_COMPRESS_POINTERS
 }
 
 #if V8_COMPRESS_POINTERS
@@ -197,7 +205,8 @@ void JSArrayBuffer::set_views(Tagged<MaybeObject> value,
                               WriteBarrierMode mode) {
   DCHECK(!has_detach_key());
   DCHECK(value.IsWeak() || value == kNoView || value == kManyViews);
-  set_views_or_detach_key(value, mode);
+  set_views_or_detach_key(
+      Cast<UnionOf<Cell, Smi, Weak<JSArrayBufferView>>>(value), mode);
 }
 
 Tagged<Cell> JSArrayBuffer::detach_key() const {
@@ -234,35 +243,33 @@ inline void JSArrayBuffer::AttachView(Tagged<JSArrayBufferView> new_view) {
   set_views(kManyViews);
 }
 
-void JSArrayBuffer::set_bit_field(uint32_t bits) {
-  base::AsAtomic32::Relaxed_Store(&bit_field_, bits);
+void JSArrayBuffer::set_bit_field(Bits bits) {
+  bit_field_.store(bits, std::memory_order_relaxed);
 }
 
-uint32_t JSArrayBuffer::bit_field() const {
-  return base::AsAtomic32::Relaxed_Load(&bit_field_);
+JSArrayBuffer::Bits JSArrayBuffer::bit_field() const {
+  return bit_field_.load(std::memory_order_relaxed);
 }
 
 // |bit_field| fields.
 BIT_FIELD_ACCESSORS(JSArrayBuffer, bit_field, is_external,
-                    JSArrayBuffer::IsExternalBit)
+                    JSArrayBuffer::Bits::IsExternalBit)
 BIT_FIELD_ACCESSORS(JSArrayBuffer, bit_field, is_detachable,
-                    JSArrayBuffer::IsDetachableBit)
+                    JSArrayBuffer::Bits::IsDetachableBit)
 BIT_FIELD_ACCESSORS(JSArrayBuffer, bit_field, was_detached,
-                    JSArrayBuffer::WasDetachedBit)
-SharedFlag JSArrayBuffer::is_shared() const {
-  return IsSharedBit::decode(bit_field());
-}
+                    JSArrayBuffer::Bits::WasDetachedBit)
+SharedFlag JSArrayBuffer::is_shared() const { return bit_field().is_shared(); }
 
 void JSArrayBuffer::set_is_shared(SharedFlag value) {
-  set_bit_field(IsSharedBit::update(bit_field(), value));
+  set_bit_field(bit_field().with_is_shared(value));
 }
 
 ResizableFlag JSArrayBuffer::is_resizable_by_js() const {
-  return IsResizableByJsBit::decode(bit_field());
+  return bit_field().is_resizable_by_js();
 }
 
 void JSArrayBuffer::set_is_resizable_by_js(ResizableFlag value) {
-  set_bit_field(IsResizableByJsBit::update(bit_field(), value));
+  set_bit_field(bit_field().with_is_resizable_by_js(value));
 
   if (ArrayBufferExtension* extension = this->extension()) {
     extension->set_is_resizable_by_js(value);
@@ -270,22 +277,20 @@ void JSArrayBuffer::set_is_resizable_by_js(ResizableFlag value) {
 }
 
 bool JSArrayBuffer::is_immutable() const {
-  return IsImmutableBit::decode(bit_field()).value();
+  return bit_field().is_immutable().value();
 }
 
 void JSArrayBuffer::set_is_immutable(ImmutableFlag value) {
-  set_bit_field(IsImmutableBit::update(bit_field(), value));
+  set_bit_field(bit_field().with_is_immutable(value));
 }
 
 bool JSArrayBuffer::was_detached(AcquireLoadTag) const {
-  uint32_t bits = base::AsAtomic32::Acquire_Load(&bit_field_);
-  return WasDetachedBit::decode(bits);
+  return bit_field_.load(std::memory_order_acquire).was_detached();
 }
 
 void JSArrayBuffer::set_was_detached(bool value, ReleaseStoreTag) {
-  uint32_t bits = bit_field();
-  bits = WasDetachedBit::update(bits, value);
-  base::AsAtomic32::Release_Store(&bit_field_, bits);
+  bit_field_.store(bit_field().with_was_detached(value),
+                   std::memory_order_release);
 }
 
 bool JSArrayBuffer::IsEmpty() const {
@@ -308,12 +313,12 @@ void JSArrayBufferView::set_buffer(Tagged<JSArrayBuffer> value,
   buffer_.store(this, value, mode);
 }
 
-uint32_t JSArrayBufferView::bit_field() const {
-  return base::AsAtomic32::Relaxed_Load(&bit_field_);
+JSArrayBufferView::Bits JSArrayBufferView::bit_field() const {
+  return bit_field_.load(std::memory_order_relaxed);
 }
 
-void JSArrayBufferView::set_bit_field(uint32_t value) {
-  base::AsAtomic32::Relaxed_Store(&bit_field_, value);
+void JSArrayBufferView::set_bit_field(Bits value) {
+  bit_field_.store(value, std::memory_order_relaxed);
 }
 
 size_t JSArrayBufferView::byte_offset() const {
@@ -353,9 +358,9 @@ bool JSArrayBufferView::IsDetachedOrOutOfBounds() const {
 }
 
 BIT_FIELD_ACCESSORS(JSArrayBufferView, bit_field, is_length_tracking,
-                    JSArrayBufferView::IsLengthTrackingBit)
+                    JSArrayBufferView::Bits::IsLengthTrackingBit)
 BIT_FIELD_ACCESSORS(JSArrayBufferView, bit_field, is_backed_by_rab,
-                    JSArrayBufferView::IsBackedByRabBit)
+                    JSArrayBufferView::Bits::IsBackedByRabBit)
 
 bool JSArrayBufferView::IsVariableLength() const {
   return is_length_tracking() || is_backed_by_rab();
@@ -390,21 +395,22 @@ void JSTypedArray::set_length(size_t value) {
   WriteBoundedSizeField(offsetof(JSTypedArray, raw_length_), value);
 }
 
-Tagged<Object> JSTypedArray::base_pointer() const {
+Tagged<UnionOf<ByteArray, Smi>> JSTypedArray::base_pointer() const {
   return base_pointer_.load();
 }
 
-Tagged<Object> JSTypedArray::base_pointer(AcquireLoadTag) const {
+Tagged<UnionOf<ByteArray, Smi>> JSTypedArray::base_pointer(
+    AcquireLoadTag) const {
   return base_pointer_.Acquire_Load();
 }
 
-void JSTypedArray::set_base_pointer(Tagged<Object> value,
+void JSTypedArray::set_base_pointer(Tagged<UnionOf<ByteArray, Smi>> value,
                                     WriteBarrierMode mode) {
   base_pointer_.store(this, value, mode);
 }
 
-void JSTypedArray::set_base_pointer(Tagged<Object> value, ReleaseStoreTag,
-                                    WriteBarrierMode mode) {
+void JSTypedArray::set_base_pointer(Tagged<UnionOf<ByteArray, Smi>> value,
+                                    ReleaseStoreTag, WriteBarrierMode mode) {
   base_pointer_.Release_Store(this, value, mode);
 }
 
@@ -477,33 +483,13 @@ Address JSTypedArray::ExternalPointerCompensationForOnHeapArray(
 #endif
 }
 
-uint32_t JSTypedArray::GetExternalBackingStoreRefForDeserialization() const {
-  DCHECK(!is_on_heap());
-  return static_cast<uint32_t>(
-      ReadField<Address>(offsetof(JSTypedArray, external_pointer_)));
-}
-
-void JSTypedArray::SetExternalBackingStoreRefForSerialization(uint32_t ref) {
-  DCHECK(!is_on_heap());
-  WriteField<Address>(offsetof(JSTypedArray, external_pointer_),
-                      static_cast<Address>(ref));
-}
-
-void JSTypedArray::RemoveExternalPointerCompensationForSerialization(
-    Isolate* isolate) {
+void JSTypedArray::InitOnHeapDataPtrAfterDeserialization(Isolate* isolate) {
   DCHECK(is_on_heap());
+  DCHECK_EQ(external_pointer_.value(), kNullAddress);
   Address offset =
-      external_pointer() - ExternalPointerCompensationForOnHeapArray(isolate);
-  WriteField<Address>(offsetof(JSTypedArray, external_pointer_), offset);
-}
-
-void JSTypedArray::AddExternalPointerCompensationForDeserialization(
-    Isolate* isolate) {
-  DCHECK(is_on_heap());
-  Address pointer =
-      ReadField<Address>(offsetof(JSTypedArray, external_pointer_)) +
-      ExternalPointerCompensationForOnHeapArray(isolate);
-  set_external_pointer(isolate, pointer);
+      OFFSET_OF_DATA_START(ByteArray) - kHeapObjectTag + byte_offset();
+  set_external_pointer(
+      isolate, offset + ExternalPointerCompensationForOnHeapArray(isolate));
 }
 
 void* JSTypedArray::DataPtr() {

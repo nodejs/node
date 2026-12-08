@@ -6,8 +6,8 @@
 #define V8_OBJECTS_INSTANCE_TYPE_H_
 
 #include "include/v8-internal.h"
+#include "src/objects/instance-types-gen.h"
 #include "src/objects/objects-definitions.h"
-#include "torque-generated/instance-types.h"
 
 // Has to be the last include (doesn't have include guards):
 #include "src/objects/object-macros.h"
@@ -73,13 +73,7 @@ constexpr uint32_t kExternalTwoByteStringTag =
 const uint32_t kUncachedExternalStringMask = 1 << 4;
 const uint32_t kUncachedExternalStringTag = 1 << 4;
 
-// For strings, bit 5 indicates that the string is internalized (if not set) or
-// isn't (if set).
-const uint32_t kIsNotInternalizedMask = 1 << 5;
-const uint32_t kNotInternalizedTag = 1 << 5;
-const uint32_t kInternalizedTag = 0;
-
-// For strings, bit 6 indicates that the string is accessible by more than one
+// For strings, bit 5 indicates that the string is accessible by more than one
 // thread. Note that a string that is allocated in the shared heap is not
 // accessible by more than one thread until it is explicitly shared (e.g. by
 // postMessage).
@@ -93,8 +87,18 @@ const uint32_t kInternalizedTag = 0;
 // are either always shared or always not shared depending on
 // v8_flags.shared_string_table. This will be hardcoded once
 // v8_flags.shared_string_table is removed.
-const uint32_t kSharedStringMask = 1 << 6;
-const uint32_t kSharedStringTag = 1 << 6;
+const uint32_t kSharedStringMask = 1 << 5;
+const uint32_t kSharedStringTag = 1 << 5;
+
+// For strings, bit 6 indicates that the string is internalized (if not set) or
+// isn't (if set). It is the highest string bit so that it forms a contiguous
+// run with kIsNotStringMask: the combined "is not an internalized string" mask
+// is then a logical immediate on arm64.
+const uint32_t kIsNotInternalizedMask = 1 << 6;
+const uint32_t kNotInternalizedTag = 1 << 6;
+const uint32_t kInternalizedTag = 0;
+static_assert((kIsNotStringMask | kIsNotInternalizedMask) ==
+              ~(kIsNotInternalizedMask - 1));
 
 constexpr uint32_t kStringRepresentationEncodingAndSharedMask =
     kStringRepresentationAndEncodingMask | kSharedStringMask;
@@ -178,6 +182,14 @@ enum InstanceType : uint16_t {
   TORQUE_ASSIGNED_INSTANCE_TYPES(MAKE_TORQUE_INSTANCE_TYPE)
 #undef MAKE_TORQUE_INSTANCE_TYPE
 
+// During the metagen libclang harvest's bootstrap parse, the generated
+// IT symbols (SYMBOL_TYPE, FIRST_JS_FUNCTION_TYPE, ...) do not yet
+// exist -- metagen is parsing this file to produce them. Skip
+// file-scope references to those symbols so the parse succeeds; the
+// harvest only needs class declarations, not IT-value relationships.
+// Function-body uses of the same symbols are unaffected because the
+// harvest uses PARSE_SKIP_FUNCTION_BODIES.
+#ifndef V8_METAGEN_GENERATION_PASS
   // Pseudo-types
   FIRST_UNIQUE_NAME_TYPE = INTERNALIZED_TWO_BYTE_STRING_TYPE,
   LAST_UNIQUE_NAME_TYPE = SYMBOL_TYPE,
@@ -204,8 +216,13 @@ enum InstanceType : uint16_t {
   // TODO(ishell): define a dedicated instance type for DependentCode to
   // simplify CodeSerializer.
   DEPENDENT_CODE_TYPE = WEAK_ARRAY_LIST_TYPE,
+#endif  // V8_METAGEN_GENERATION_PASS
 };
 
+// See the comment on the matching guard inside the enum above. Same
+// rationale: file-scope references to symbols the harvest hasn't
+// emitted yet are skipped during metagen's bootstrap parse.
+#ifndef V8_METAGEN_GENERATION_PASS
 // This constant is defined outside of the InstanceType enum because the
 // string instance types are sparse and there's no such string instance type.
 // But it's still useful for range checks to have such a value.
@@ -273,6 +290,7 @@ TORQUE_ASSIGNED_INSTANCE_TYPE_LIST(CHECK_INSTANCE_TYPE)
 // Make sure it doesn't matter whether we sign-extend or zero-extend these
 // values, because Torque treats InstanceType as signed.
 static_assert(LAST_TYPE < 1 << 15);
+#endif  // V8_METAGEN_GENERATION_PASS
 
 V8_EXPORT_PRIVATE std::ostream& operator<<(std::ostream& os,
                                            InstanceType instance_type);
@@ -334,6 +352,8 @@ V8_EXPORT_PRIVATE std::string ToString(InstanceType instance_type);
   V(_, GlobalDictionaryMap, global_dictionary_map, GlobalDictionary)           \
   V(_, GlobalPropertyCellMap, global_property_cell_map, PropertyCell)          \
   V(_, HeapNumberMap, heap_number_map, HeapNumber)                             \
+  V(_, UninitializedHeapNumberMap, uninitialized_heap_number_map,              \
+    UninitializedHeapNumber)                                                   \
   V(_, WeakFixedArrayMap, weak_fixed_array_map, WeakFixedArray)                \
   V(_, WeakHomomorphicFixedArrayMap, weak_homomorphic_fixed_array_map,         \
     WeakHomomorphicFixedArray)                                                 \
@@ -369,12 +389,14 @@ V8_EXPORT_PRIVATE std::string ToString(InstanceType instance_type);
   IF_WASM(V, _, WasmStringViewIterMap, wasm_string_view_iter_map,              \
           WasmStringViewIter)
 
+#ifndef V8_METAGEN_GENERATION_PASS
 #ifdef V8_ENABLE_SWISS_NAME_DICTIONARY
 static constexpr InstanceType PROPERTY_DICTIONARY_TYPE =
     SWISS_NAME_DICTIONARY_TYPE;
 #else
 static constexpr InstanceType PROPERTY_DICTIONARY_TYPE = NAME_DICTIONARY_TYPE;
 #endif
+#endif  // V8_METAGEN_GENERATION_PASS
 
 namespace InstanceTypeChecker {
 V8_INLINE bool IsSeqString(Tagged<Map>);

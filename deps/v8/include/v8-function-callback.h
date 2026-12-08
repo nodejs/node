@@ -35,6 +35,8 @@ class ConsoleCallArguments;
 namespace api_internal {
 V8_EXPORT v8::Local<v8::Value> GetFunctionTemplateData(
     v8::Isolate* isolate, v8::Local<v8::Data> raw_target);
+V8_EXPORT v8::Local<v8::Data> GetFunctionTemplateDataV2(
+    v8::Isolate* isolate, v8::Local<v8::Data> raw_target);
 }  // namespace api_internal
 
 template <typename T>
@@ -42,7 +44,12 @@ class ReturnValue {
  public:
   template <class S>
   V8_INLINE ReturnValue(const ReturnValue<S>& that) : value_(that.value_) {
-    static_assert(std::is_base_of_v<T, S>, "type check");
+    // Allow narrowing `ReturnValue<Base>` to `ReturnValue<Derived>`, as any
+    // `Derived` value set on this `ReturnValue<T>` is also a valid `Base`
+    // value for the underlying `ReturnValue<S>` slot. Disallow widening
+    // `ReturnValue<Derived>` to `ReturnValue<Base>`, which would allow storing
+    // a general `Base` value into a slot that expects `Derived`.
+    static_assert(std::is_base_of_v<S, T>, "type check");
   }
   // Handle-based setters.
   template <typename S>
@@ -134,7 +141,10 @@ class FunctionCallbackInfo {
   /** Indicates whether this is a regular call or a construct call. */
   V8_INLINE bool IsConstructCall() const;
   /** The data argument specified when creating the callback. */
+  V8_DEPRECATED("Use DataV2 instead")
   V8_INLINE Local<Value> Data() const;
+  /** The data argument specified when creating the callback as `v8::Data`. */
+  V8_INLINE Local<v8::Data> DataV2() const;
   /** The current Isolate. */
   V8_INLINE Isolate* GetIsolate() const;
   /** The ReturnValue for the call. */
@@ -233,7 +243,13 @@ class PropertyCallbackInfo {
    * `NamedPropertyHandlerConfiguration` or
    * `IndexedPropertyHandlerConfiguration.`
    */
+  V8_DEPRECATED("Use DataV2 instead")
   V8_INLINE Local<Value> Data() const;
+
+  /**
+   * \return The data set in the callback configuration as `v8::Data`.
+   */
+  V8_INLINE Local<v8::Data> DataV2() const;
 
   /**
    * \return The object in the prototype chain of the receiver that has the
@@ -243,9 +259,6 @@ class PropertyCallbackInfo {
    * would return the global proxy.
    */
   V8_INLINE Local<Object> Holder() const;
-  // TODO(http://crbug.com/333672197): deprecate and remove.
-  V8_DEPRECATED("Use Holder().")
-  V8_INLINE Local<Object> HolderV2() const;
 
   /**
    * \return The return value of the callback.
@@ -646,6 +659,12 @@ Local<Value> FunctionCallbackInfo<T>::Data() const {
 }
 
 template <typename T>
+Local<v8::Data> FunctionCallbackInfo<T>::DataV2() const {
+  auto target = Local<v8::Data>::FromSlot(&values_[kTargetIndex]);
+  return api_internal::GetFunctionTemplateDataV2(GetIsolate(), target);
+}
+
+template <typename T>
 Isolate* FunctionCallbackInfo<T>::GetIsolate() const {
   return reinterpret_cast<Isolate*>(values_[kIsolateIndex]);
 }
@@ -685,12 +704,16 @@ Local<Value> PropertyCallbackInfo<T>::Data() const {
 }
 
 template <typename T>
+Local<v8::Data> PropertyCallbackInfo<T>::DataV2() const {
+  internal::Address callback_info = args_[kCallbackInfoIndex];
+  internal::Address data =
+      I::ReadTaggedPointerField(callback_info, I::kCallbackInfoDataOffset);
+  return Local<v8::Data>::New(GetIsolate(), data);
+}
+
+template <typename T>
 Local<Object> PropertyCallbackInfo<T>::Holder() const {
   return Local<Object>::FromSlot(&args_[kHolderIndex]);
-}
-template <typename T>
-Local<Object> PropertyCallbackInfo<T>::HolderV2() const {
-  return Holder();
 }
 
 template <typename T>

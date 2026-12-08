@@ -27,10 +27,18 @@
 #include <ffi.h>
 #include <ffi_common.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Round up to FFI_SIZEOF_ARG. */
 
 #define STACK_ARG_SIZE(x) FFI_ALIGN(x, FFI_SIZEOF_ARG)
+
+/* STACK_ARG_SIZE, ffi_raw_size and the raw API size their buffers in
+   FFI_SIZEOF_ARG units, while the ports and ffi_ptrarray_to_raw store a
+   whole ffi_arg / ffi_raw per slot.  A port whose ffi_arg is wider than
+   the LONG_MAX-derived default must define FFI_SIZEOF_ARG itself in its
+   ffitarget.h; refuse to build rather than undersize those buffers.  */
+typedef char ffi_check_sizeof_arg[sizeof (ffi_raw) == FFI_SIZEOF_ARG ? 1 : -1];
 
 /* Compute the machine-independent layout of a vector (SIMD) type.
 
@@ -86,12 +94,15 @@ initialize_vector (ffi_type *arg)
       count++;
     }
 
-  if (UNLIKELY (count < 1 || elem->size == 0))
+  if (UNLIKELY (count < 1 || elem->size == 0
+		|| elem->size > FFI_MAX_TYPE_SIZE / count))
     return FFI_BAD_TYPEDEF;
 
   total = elem->size * count;
   for (p2 = 1; p2 < total; p2 <<= 1)
     ;
+  if (UNLIKELY (p2 > FFI_MAX_TYPE_SIZE))
+    return FFI_BAD_TYPEDEF;
 
   arg->size = p2;
   arg->alignment = p2 < 16 ? p2 : 16;
@@ -99,13 +110,18 @@ initialize_vector (ffi_type *arg)
 }
 
 /* Perform machine independent initialization of aggregate type
-   specifications. */
+   specifications.  DEPTH counts the enclosing aggregates being laid out
+   by the same call.  */
 
-static ffi_status initialize_aggregate(ffi_type *arg, size_t *offsets)
+static ffi_status
+initialize_aggregate_1 (ffi_type *arg, size_t *offsets, unsigned int depth)
 {
   ffi_type **ptr;
 
   if (UNLIKELY(arg == NULL || arg->elements == NULL))
+    return FFI_BAD_TYPEDEF;
+
+  if (UNLIKELY(depth >= FFI_MAX_AGGREGATE_NESTING))
     return FFI_BAD_TYPEDEF;
 
   if (arg->type == FFI_TYPE_VECTOR)
@@ -122,13 +138,21 @@ static ffi_status initialize_aggregate(ffi_type *arg, size_t *offsets)
   while ((*ptr) != NULL)
     {
       if (UNLIKELY(((*ptr)->size == 0)
-		    && (initialize_aggregate((*ptr), NULL) != FFI_OK)))
+		    && (initialize_aggregate_1((*ptr), NULL, depth + 1)
+			!= FFI_OK)))
 	return FFI_BAD_TYPEDEF;
 
       /* Perform a sanity check on the argument type */
       FFI_ASSERT_VALID_TYPE(*ptr);
 
       arg->size = FFI_ALIGN(arg->size, (*ptr)->alignment);
+
+      /* Reject a type too large to exist rather than letting the sum
+	 wrap or handing the call code a size it cannot allocate.  */
+      if (UNLIKELY((*ptr)->size > FFI_MAX_TYPE_SIZE
+		   || arg->size > FFI_MAX_TYPE_SIZE - (*ptr)->size))
+	return FFI_BAD_TYPEDEF;
+
       if (offsets)
 	*offsets++ = arg->size;
       arg->size += (*ptr)->size;
@@ -155,33 +179,112 @@ static ffi_status initialize_aggregate(ffi_type *arg, size_t *offsets)
     arg->alignment = FFI_AGGREGATE_ALIGNMENT;
 #endif
 
-  if (arg->size == 0)
+  if (arg->size == 0 || arg->size > FFI_MAX_TYPE_SIZE)
     return FFI_BAD_TYPEDEF;
   else
     return FFI_OK;
 }
 
-#ifndef FFI_TARGET_HAS_VECTOR_TYPE
+static ffi_status
+initialize_aggregate (ffi_type *arg, size_t *offsets)
+{
+  return initialize_aggregate_1 (arg, offsets, 0);
+}
+
 /* Recursively test whether TY is, or contains, a vector (SIMD) type.  Ports
    that do not define FFI_TARGET_HAS_VECTOR_TYPE cannot marshal vectors, so
    ffi_prep_cif_core rejects any signature that mentions one (directly or
-   nested inside a struct) with FFI_BAD_TYPEDEF rather than aborting.  */
+   nested inside a struct) with FFI_BAD_TYPEDEF rather than aborting.  Ports
+   that define it but also build a backend without vector support (x86-64's
+   ffiw64.c) call this from that backend's ffi_prep_cif_machdep.  A type
+   nested more deeply than FFI_MAX_AGGREGATE_NESTING is reported as
+   containing a vector too, so that it is rejected with FFI_BAD_TYPEDEF
+   instead of exhausting the stack here.  */
+/* The aggregates type_contains_vector_1 has already entered while
+   checking one type.  A struct type may be listed as a member any number
+   of times, and a struct nested N levels deep whose members share a type
+   is reachable along 2^N paths, so without this the walk would take time
+   exponential in the nesting depth.  The inline
+   buffer covers ordinary types without allocating.  */
+struct vector_scan
+{
+  ffi_type **seen;
+  size_t count, capacity;
+  ffi_type *inline_seen[16];
+};
+
+/* Returns 1 if TY is or contains a vector, or cannot be checked, and 0
+   otherwise.  Each aggregate is entered once, however many paths lead to
+   it: one already in SCAN is either being walked or was walked without
+   finding a vector (the search stops at the first one), so it is
+   skipped.  */
 static int
-ffi_type_contains_vector (ffi_type *ty)
+type_contains_vector_1 (ffi_type *ty, unsigned int depth,
+			struct vector_scan *scan)
 {
   ffi_type **p;
+  size_t i;
 
   if (ty == NULL)
     return 0;
   if (ty->type == FFI_TYPE_VECTOR)
     return 1;
-  if (ty->type == FFI_TYPE_STRUCT && ty->elements != NULL)
-    for (p = ty->elements; *p != NULL; p++)
-      if (ffi_type_contains_vector (*p))
+  if (ty->type != FFI_TYPE_STRUCT || ty->elements == NULL)
+    return 0;
+  if (depth >= FFI_MAX_AGGREGATE_NESTING)
+    return 1;
+
+  for (i = 0; i < scan->count; i++)
+    if (scan->seen[i] == ty)
+      return 0;
+  if (scan->count == scan->capacity)
+    {
+      size_t capacity = 2 * scan->capacity;
+      ffi_type **seen;
+
+      if (scan->seen == scan->inline_seen)
+	{
+	  seen = malloc (capacity * sizeof (ffi_type *));
+	  if (seen != NULL)
+	    memcpy (seen, scan->inline_seen, sizeof (scan->inline_seen));
+	}
+      else
+	seen = realloc (scan->seen, capacity * sizeof (ffi_type *));
+      if (UNLIKELY (seen == NULL))
+	/* Refuse a type that cannot be checked.  */
 	return 1;
+      scan->seen = seen;
+      scan->capacity = capacity;
+    }
+  scan->seen[scan->count++] = ty;
+
+  for (p = ty->elements; *p != NULL; p++)
+    {
+      /* An emulated array repeats one member; look at it once.  */
+      if (p != ty->elements && *p == *(p - 1))
+	continue;
+      if (type_contains_vector_1 (*p, depth + 1, scan))
+	return 1;
+    }
   return 0;
 }
-#endif /* !FFI_TARGET_HAS_VECTOR_TYPE */
+
+int FFI_HIDDEN
+ffi_type_contains_vector (ffi_type *ty)
+{
+  struct vector_scan scan;
+  int found;
+
+  scan.seen = scan.inline_seen;
+  scan.count = 0;
+  scan.capacity = sizeof (scan.inline_seen) / sizeof (scan.inline_seen[0]);
+
+  found = type_contains_vector_1 (ty, 0, &scan);
+
+  if (scan.seen != scan.inline_seen)
+    free (scan.seen);
+  return found;
+}
 
 #ifndef __CRIS__
 /* The CRIS ABI specifies structure elements to have byte
@@ -205,6 +308,7 @@ ffi_status FFI_HIDDEN ffi_prep_cif_core(ffi_cif *cif, ffi_abi abi,
 			     ffi_type *rtype, ffi_type **atypes)
 {
   unsigned bytes = 0;
+  size_t arg_bytes = 0;
   unsigned int i;
   ffi_type **ptr;
 
@@ -219,6 +323,9 @@ ffi_status FFI_HIDDEN ffi_prep_cif_core(ffi_cif *cif, ffi_abi abi,
   cif->arg_types = atypes;
   cif->nargs = ntotalargs;
   cif->rtype = rtype;
+
+  if (ntotalargs > FFI_MAX_NARGS)
+    return FFI_BAD_TYPEDEF;
 
 #ifndef FFI_TARGET_HAS_VECTOR_TYPE
   /* Vector (SIMD) types are only marshalled on ports that opt in.  */
@@ -248,6 +355,8 @@ ffi_status FFI_HIDDEN ffi_prep_cif_core(ffi_cif *cif, ffi_abi abi,
 #endif
   /* Perform a sanity check on the return type */
   FFI_ASSERT_VALID_TYPE(cif->rtype);
+  if (cif->rtype->size > FFI_MAX_ARG_BYTES)
+    return FFI_BAD_TYPEDEF;
 
   /* x86, x86-64 and s390 stack space allocation is handled in prep_machdep. */
 #if !defined FFI_TARGET_SPECIFIC_STACK_SPACE_ALLOCATION
@@ -280,6 +389,12 @@ ffi_status FFI_HIDDEN ffi_prep_cif_core(ffi_cif *cif, ffi_abi abi,
 	 check after the initialization.  */
       FFI_ASSERT_VALID_TYPE(*ptr);
 
+      /* Bound the whole argument list, whatever the port does with it.  */
+      if ((*ptr)->size > FFI_MAX_ARG_BYTES
+	  || FFI_ALIGN ((*ptr)->size, 16) > FFI_MAX_ARG_BYTES - arg_bytes)
+	return FFI_BAD_TYPEDEF;
+      arg_bytes += FFI_ALIGN ((*ptr)->size, 16);
+
 #if !defined FFI_TARGET_SPECIFIC_STACK_SPACE_ALLOCATION
 	{
 	  /* Add any padding if necessary */
@@ -300,6 +415,10 @@ ffi_status FFI_HIDDEN ffi_prep_cif_core(ffi_cif *cif, ffi_abi abi,
 	    bytes = 6*4;
 #endif
 
+	  /* cif->bytes is an unsigned int: refuse a total it cannot hold
+	     rather than let ffi_call allocate the truncated size.  */
+	  if (bytes > INT_MAX || (*ptr)->size > INT_MAX - bytes)
+	    return FFI_BAD_TYPEDEF;
 	  bytes += (unsigned int)STACK_ARG_SIZE((*ptr)->size);
 	}
 #endif
@@ -368,6 +487,9 @@ ffi_prep_closure (ffi_closure* closure,
 ffi_status
 ffi_get_struct_offsets (ffi_abi abi, ffi_type *struct_type, size_t *offsets)
 {
+  ffi_type tmp;
+  ffi_status status;
+
   if (! (abi > FFI_FIRST_ABI && abi < FFI_LAST_ABI))
     return FFI_BAD_ABI;
   if (struct_type->type != FFI_TYPE_STRUCT)
@@ -377,7 +499,26 @@ ffi_get_struct_offsets (ffi_abi abi, ffi_type *struct_type, size_t *offsets)
   ffi_prep_types (abi);
 #endif
 
-  return initialize_aggregate(struct_type, offsets);
+  /* Like ffi_prep_cif, never lay out again a type whose size is already
+     set: the caller may have chosen its size and alignment (the manual's
+     union emulation, which cannot be recomputed from the one element
+     listed), and another thread may be reading them in ffi_call.  Compute
+     the offsets from a private copy instead.  */
+  if (struct_type->size != 0)
+    {
+      tmp = *struct_type;
+      struct_type = &tmp;
+    }
+
+  status = initialize_aggregate(struct_type, offsets);
+#ifdef FFI_TARGET_SPECIFIC_STRUCT_LAYOUT
+  /* Let the port apply the layout corrections its ffi_prep_cif_machdep
+     makes (e.g. AIX pads double-first structs to 8 bytes), so that both
+     functions report the size and offsets the C compiler uses.  */
+  if (status == FFI_OK)
+    status = ffi_adjust_struct_layout_machdep (abi, struct_type, offsets);
+#endif
+  return status;
 }
 
 /* Generic ffi_call_plan: a portable fallback compiled on every target that does

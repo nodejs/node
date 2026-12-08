@@ -17,6 +17,7 @@
 #include "src/base/platform/mutex.h"
 #include "src/base/platform/platform.h"
 #include "src/base/platform/wrappers.h"
+#include "src/base/unique-array.h"
 #include "src/codegen/bailout-reason.h"
 #include "src/codegen/compiler.h"
 #include "src/codegen/source-position-table.h"
@@ -41,6 +42,7 @@
 #include "src/objects/api-callbacks.h"
 #include "src/objects/code-kind.h"
 #include "src/objects/code.h"
+#include "src/objects/object-conversions-inl.h"
 #include "src/profiler/tick-sample.h"
 #include "src/snapshot/embedded/embedded-data.h"
 #include "src/strings/unicode-inl.h"
@@ -409,10 +411,10 @@ PerfBasicLogger::PerfBasicLogger(Isolate* isolate) : CodeEventLogger(isolate) {
     CHECK_NOT_NULL(v8_flags.perf_basic_prof_path);
     const char* base_dir = v8_flags.perf_basic_prof_path;
     // Open the perf JIT dump file.
-    auto perf_dump_name = base::OwnedVector<char>::NewForOverwrite(
+    auto perf_dump_name = base::UniqueArray<char>::NewForOverwrite(
         strlen(base_dir) + kFilenameBufferPadding);
-    int size = SNPrintF(perf_dump_name.as_vector(), "%s/perf-%d.map", base_dir,
-                        process_id_);
+    int size = base::SNPrintF(perf_dump_name.as_span(), "%s/perf-%d.map",
+                              base_dir, process_id_);
     CHECK_NE(size, -1);
     perf_output_handle_ =
         base::OS::FOpen(perf_dump_name.begin(), base::OS::LogFileOpenMode);
@@ -724,7 +726,7 @@ LowLevelLogger::LowLevelLogger(Isolate* isolate, const char* name)
   // Open the low-level log file.
   size_t len = strlen(name);
   auto ll_name =
-      base::OwnedVector<char>::NewForOverwrite(len + sizeof(kLogExt));
+      base::UniqueArray<char>::NewForOverwrite(len + sizeof(kLogExt));
   MemCopy(ll_name.begin(), name, len);
   MemCopy(ll_name.begin() + len, kLogExt, sizeof(kLogExt));
   ll_output_handle_ =
@@ -1711,9 +1713,8 @@ void V8FileLogger::CodeDisableOptEvent(
   msg.WriteToLogFile();
 }
 
-void V8FileLogger::ProcessDeoptEvent(DirectHandle<Code> code,
-                                     SourcePosition position, const char* kind,
-                                     const char* reason) {
+void V8FileLogger::ProcessDeoptEvent(Tagged<Code> code, SourcePosition position,
+                                     const char* kind, const char* reason) {
   VMStateIfMainThread<LOGGING> state(isolate_);
   MSG_BUILDER();
   msg << Event::kCodeDeopt << kNext << Time() << kNext
@@ -1724,7 +1725,7 @@ void V8FileLogger::ProcessDeoptEvent(DirectHandle<Code> code,
   int inlining_id = -1;
   int script_offset = -1;
   if (position.IsKnown()) {
-    position.Print(deopt_location, *code);
+    position.Print(deopt_location, code);
     inlining_id = position.InliningId();
     script_offset = position.ScriptOffset();
   } else {
@@ -1741,13 +1742,13 @@ void V8FileLogger::CodeDeoptEvent(DirectHandle<Code> code, DeoptimizeKind kind,
   if (!is_logging() || !v8_flags.log_deopt) return;
   VMStateIfMainThread<LOGGING> state(isolate_);
   Deoptimizer::DeoptInfo info = Deoptimizer::ComputeDeoptInfo(*code, pc);
-  ProcessDeoptEvent(code, info.position, Deoptimizer::MessageFor(kind),
+  ProcessDeoptEvent(*code, info.position, Deoptimizer::MessageFor(kind),
                     DeoptimizeReasonToString(info.deopt_reason));
 }
 
-void V8FileLogger::CodeDependencyChangeEvent(
-    DirectHandle<Code> code, DirectHandle<SharedFunctionInfo> sfi,
-    const char* reason) {
+void V8FileLogger::CodeDependencyChangeEvent(Tagged<Code> code,
+                                             Tagged<SharedFunctionInfo> sfi,
+                                             const char* reason) {
   if (!is_logging() || !v8_flags.log_deopt) return;
   VMStateIfMainThread<LOGGING> state(isolate_);
   SourcePosition position(sfi->StartPosition(), -1);
@@ -2194,6 +2195,11 @@ EnumerateCompiledFunctions(Heap* heap) {
       // the entire heap here, we may still find them if no GC has cleaned them
       // up yet. See crbug.com/385341243 and the associated fix for context.
       if (sfi->HasUnpublishedTrustedData(isolate)) continue;
+#if V8_ENABLE_WEBASSEMBLY
+      // Wasm functions don't store wrapper code on the SFI; exported Wasm
+      // functions are recorded via their JSFunction below.
+      if (sfi->HasWasmFunctionData(isolate)) continue;
+#endif  // V8_ENABLE_WEBASSEMBLY
 
       if (sfi->is_compiled() && !sfi->HasBytecodeArray()) {
         record(sfi, Cast<AbstractCode>(sfi->abstract_code(isolate)));
@@ -2202,12 +2208,17 @@ EnumerateCompiledFunctions(Heap* heap) {
       // Given that we no longer iterate over all optimized JSFunctions, we need
       // to take care of this here.
       Tagged<JSFunction> function = Cast<JSFunction>(obj);
+      Tagged<SharedFunctionInfo> sfi = function->shared();
       // TODO(jarin) This leaves out deoptimized code that might still be on the
       // stack. Also note that we will not log optimized code objects that are
       // only on a type feedback vector. We should make this more precise.
-      if (function->HasAttachedOptimizedCode(isolate) &&
-          Cast<Script>(function->shared()->script())->HasValidSource()) {
-        record(function->shared(), Cast<AbstractCode>(function->code(isolate)));
+      if ((function->HasAttachedOptimizedCode(isolate) &&
+           Cast<Script>(sfi->script())->HasValidSource())
+#if V8_ENABLE_WEBASSEMBLY
+          || sfi->HasWasmExportedFunctionData(isolate)
+#endif  // V8_ENABLE_WEBASSEMBLY
+      ) {
+        record(sfi, Cast<AbstractCode>(function->code(isolate)));
       }
     }
   }
@@ -2320,6 +2331,7 @@ void V8FileLogger::LogAllMaps() {
   CombinedHeapObjectIterator iterator(heap);
   for (Tagged<HeapObject> obj = iterator.Next(); !obj.is_null();
        obj = iterator.Next()) {
+    if (IsInaccessible(obj)) continue;
     if (!IsMap(obj)) continue;
     Tagged<Map> map = Cast<Map>(obj);
     MapCreate(map);
@@ -2650,6 +2662,7 @@ void ExistingCodeLogger::LogCodeObjects() {
   DisallowGarbageCollection no_gc;
   for (Tagged<HeapObject> obj = iterator.Next(); !obj.is_null();
        obj = iterator.Next()) {
+    if (IsInaccessible(obj)) continue;
     InstanceType instance_type = obj->map()->instance_type();
     if (InstanceTypeChecker::IsCode(instance_type) ||
         InstanceTypeChecker::IsBytecodeArray(instance_type)) {
@@ -2714,15 +2727,20 @@ void ExistingCodeLogger::LogCompiledFunctions(
   }
 
 #if V8_ENABLE_WEBASSEMBLY
-  HeapObjectIterator iterator(heap);
-  DisallowGarbageCollection no_gc;
+  DirectHandleVector<WasmModuleObject> module_objects(isolate_);
+  {
+    HeapObjectIterator iterator(heap);
+    DisallowGarbageCollection no_gc;
 
-  for (Tagged<HeapObject> obj = iterator.Next(); !obj.is_null();
-       obj = iterator.Next()) {
-    if (!IsWasmModuleObject(obj)) continue;
-    auto module_object = Cast<WasmModuleObject>(obj);
-    module_object->native_module()->LogWasmCodes(isolate_,
-                                                 module_object->script());
+    for (Tagged<HeapObject> obj = iterator.Next(); !obj.is_null();
+         obj = iterator.Next()) {
+      if (!IsWasmModuleObject(obj)) continue;
+      module_objects.emplace_back(Cast<WasmModuleObject>(obj), isolate_);
+    }
+  }
+  for (DirectHandle<WasmModuleObject> module_object : module_objects) {
+    module_object->native_module()->LogWasmCodes(
+        isolate_, direct_handle(module_object->script(), isolate_));
   }
   wasm::GetWasmImportWrapperCache()->LogForIsolate(isolate_);
   wasm::GetWasmStackEntryWrapperCache()->LogForIsolate(isolate_);

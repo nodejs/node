@@ -11,6 +11,7 @@
 #include "src/base/logging.h"
 #include "src/common/globals.h"
 #include "src/maglev/maglev-ir.h"
+#include "src/maglev/maglev-kna-map.h"
 #include "src/maglev/maglev-node-type.h"
 #include "src/objects/contexts.h"
 
@@ -23,12 +24,18 @@ struct LoopEffects;
 class KnownNodeAspects;
 class TraceLogger;
 
-enum class EnsureTypeResult { kAlreadyHadType, kTypeUpdated, kContradiction };
+enum class V8_NODISCARD EnsureTypeResult {
+  kAlreadyHadType,
+  kTypeUpdated,
+  kContradiction
+};
+using UpdateTypeOnContradiction =
+    base::StrongAlias<struct UpdateTypeOnContradictionTag, bool>;
 
 using PossibleMaps = compiler::ZoneRefSet<Map>;
 
 #ifdef DEBUG
-bool IsStringRootIndex(RootIndex index);
+V8_EXPORT_PRIVATE bool IsStringRootIndex(RootIndex index);
 
 inline bool IsInternalizedStringConstant(ValueNode* node) {
   if (auto constant = node->TryCast<HeapConstant>()) {
@@ -55,21 +62,8 @@ class NodeInfo {
  public:
   NodeInfo() = default;
 
-  struct ClearUnstableMapsOnCopy {
-    const NodeInfo& val;
-  };
-  explicit NodeInfo(ClearUnstableMapsOnCopy other) V8_NOEXCEPT {
-    type_ = other.val.type_;
-    alternative_ = other.val.alternative_;
-    if (other.val.possible_maps_are_known_) {
-      possible_maps_ = other.val.possible_maps_;
-      possible_maps_are_known_ = true;
-      any_map_is_unstable_ = other.val.any_map_is_unstable_;
-      OnSideEffect();
-    }
-  }
-
   NodeType type() const { return type_; }
+  void set_type(NodeType type) { type_ = type; }
   NodeType IntersectType(NodeType other) {
     return type_ = maglev::IntersectType(type_, other);
   }
@@ -375,7 +369,7 @@ class NodeInfo {
 class KnownNodeAspects {
  public:
   // Permanently valid if checked in a dominator.
-  using NodeInfos = ZoneMap<ValueNode*, NodeInfo>;
+  using NodeInfos = KnaMap<ValueNode*, NodeInfo>;
 
   // Copy constructor is defaulted but private so that we explicitly call the
   // Clone method.
@@ -404,6 +398,8 @@ class KnownNodeAspects {
 
   void ClearUnstableNodeAspectsForStoreMap(StoreMap* node,
                                            bool is_tracing_enabled);
+  void ClearUnstableNodeAspectsForMigration(Node* node,
+                                            bool is_tracing_enabled);
   void ClearUnstableNodeAspectsForElementsTransition(
       const ZoneVector<compiler::MapRef>& transition_sources,
       bool is_tracing_enabled);
@@ -423,9 +419,8 @@ class KnownNodeAspects {
     // same map. Unstable maps can also transition to stable ones, so we have to
     // clear _all_ maps for a node if it had _any_ unstable map.
     if (!side_effects_require_invalidation_) return;
-    for (auto& it : node_infos_) {
-      it.second.OnSideEffect();
-    }
+    node_infos_.MutateValues(
+        [](ValueNode*, NodeInfo& info) { info.OnSideEffect(); });
     side_effects_require_invalidation_ = false;
   }
 
@@ -433,9 +428,9 @@ class KnownNodeAspects {
   bool MarkMapsStaleIfAny(const Function& condition) {
     if (!side_effects_require_invalidation_) return false;
     bool any_stale = false;
-    for (auto& it : node_infos_) {
-      any_stale |= it.second.MarkMapsStaleIfAny(condition);
-    }
+    node_infos_.MutateValues([&](ValueNode*, NodeInfo& info) {
+      any_stale |= info.MarkMapsStaleIfAny(condition);
+    });
     return any_stale;
   }
 
@@ -449,18 +444,16 @@ class KnownNodeAspects {
     loaded_context_slots_.clear();
     available_expressions_.clear();
     side_effects_require_invalidation_ = false;
-    may_have_aliasing_contexts_ = ContextSlotLoadsAlias::kNone;
+    may_have_aliasing_contexts_ = ContextSlotLoadsAlias::kNever;
     node_infos_.clear();
     virtual_objects_ = {};
   }
 
   const NodeInfo* TryGetInfoFor(ValueNode* node) const {
-    node = node->Unwrap();
     return const_cast<KnownNodeAspects*>(this)->TryGetInfoFor(node);
   }
 
   NodeInfo* TryGetInfoFor(ValueNode* node) {
-    node = node->Unwrap();
     auto info_it = FindInfo(node);
     if (!IsValid(info_it)) return nullptr;
     return &info_it->second;
@@ -476,8 +469,8 @@ class KnownNodeAspects {
 
   NodeInfo* GetOrCreateInfoFor(compiler::JSHeapBroker* broker,
                                ValueNode* node) {
-    node = node->Unwrap();
-    auto info_it = FindInfo(node);
+    node = UnwrapNode(node);
+    auto info_it = node_infos_.find(node);
     if (IsValid(info_it)) return &info_it->second;
     auto res = &node_infos_.emplace(node, NodeInfo()).first->second;
     res->IntersectType(node->GetStaticType(broker));
@@ -485,7 +478,6 @@ class KnownNodeAspects {
   }
 
   ValueNode* TryGetAlternativeFor(ValueNode* node, UseRepresentation repr) {
-    node = node->Unwrap();
     auto info_it = FindInfo(node);
     if (!IsValid(info_it)) return nullptr;
     return info_it->second.alternative().get(repr);
@@ -502,8 +494,8 @@ class KnownNodeAspects {
     return {};
   }
 
-  bool CheckType(compiler::JSHeapBroker* broker, ValueNode* node, NodeType type,
-                 NodeType* current_type = nullptr) {
+  V8_NODISCARD bool CheckType(compiler::JSHeapBroker* broker, ValueNode* node,
+                              NodeType type, NodeType* current_type = nullptr) {
     NodeType static_type = node->GetStaticType(broker);
     if (current_type) *current_type = static_type;
     if (NodeTypeIs(static_type, type)) return true;
@@ -514,8 +506,9 @@ class KnownNodeAspects {
     return NodeTypeIs(node_info->type(), type);
   }
 
-  NodeType CheckTypes(compiler::JSHeapBroker* broker, ValueNode* node,
-                      std::initializer_list<NodeType> types) {
+  V8_NODISCARD NodeType CheckTypes(compiler::JSHeapBroker* broker,
+                                   ValueNode* node,
+                                   std::initializer_list<NodeType> types) {
     const NodeInfo* node_info = TryGetInfoFor(node);
     for (NodeType type : types) {
       if (node->StaticTypeIs(broker, type)) return type;
@@ -548,35 +541,22 @@ class KnownNodeAspects {
 
   EnsureTypeResult EnsureType(compiler::JSHeapBroker* broker, ValueNode* node,
                               NodeType type, NodeType* old_type = nullptr) {
-    NodeType static_type = node->GetStaticType(broker);
-    if (old_type) *old_type = static_type;
-    if (NodeTypeIs(static_type, type, NodeTypeIsVariant::kAllowNone)) {
-      if (static_type == NodeType::kNone) {
-        return EnsureTypeResult::kContradiction;
-      }
-      return EnsureTypeResult::kAlreadyHadType;
-    }
-    NodeInfo* known_info = GetOrCreateInfoFor(broker, node);
-    if (old_type) *old_type = known_info->type();
-    if (NodeTypeIs(known_info->type(), type, NodeTypeIsVariant::kAllowNone)) {
-      if (known_info->type() == NodeType::kNone) {
-        return EnsureTypeResult::kContradiction;
-      }
-      return EnsureTypeResult::kAlreadyHadType;
-    }
-    known_info->IntersectType(type);
-    if (auto phi = node->TryCast<Phi>()) {
-      known_info->IntersectType(phi->type());
-    }
-    if (known_info->type() == NodeType::kNone) {
-      return EnsureTypeResult::kContradiction;
-    }
-    return EnsureTypeResult::kTypeUpdated;
+    return EnsureTypeHelper(broker, node, type, old_type,
+                            UpdateTypeOnContradiction{true});
+  }
+
+  EnsureTypeResult TryEnsureType(compiler::JSHeapBroker* broker,
+                                 ValueNode* node, NodeType type,
+                                 NodeType* old_type = nullptr) {
+    return EnsureTypeHelper(broker, node, type, old_type,
+                            UpdateTypeOnContradiction{false});
   }
 
   void Merge(const KnownNodeAspects& other, Zone* zone);
-  void MergeForLoop(const KnownNodeAspects& backedge, Zone* zone,
-                    const LoopEffects* loop_effects);
+  V8_EXPORT_PRIVATE void MergeForLoop(const KnownNodeAspects& backedge,
+                                      Zone* zone,
+                                      const LoopEffects* loop_effects,
+                                      bool loop_has_effects);
 
   // If IsCompatibleWithLoopHeader(other) returns true, it means that
   // Merge(other) would not remove any information from `this`.
@@ -595,11 +575,11 @@ class KnownNodeAspects {
 
   // Maps key->object->value, so that stores to a key can invalidate all loads
   // of that key (in case the objects are aliasing).
-  using LoadedPropertyMap =
-      ZoneMap<PropertyKey, ZoneMap<ValueNode*, ValueNode*>>;
+  using PropertyObjectMap = KnaMap<ValueNode*, ValueNode*>;
+  using LoadedPropertyMap = KnaMap<PropertyKey, PropertyObjectMap>;
 
   using LoadedContextSlotsKey = std::tuple<ValueNode*, int>;
-  using LoadedContextSlots = ZoneMap<LoadedContextSlotsKey, ValueNode*>;
+  using LoadedContextSlots = KnaMap<LoadedContextSlotsKey, ValueNode*>;
 
   ValueNode* TryFindLoadedProperty(ValueNode* lookup_start_object,
                                    PropertyKey name) {
@@ -611,20 +591,24 @@ class KnownNodeAspects {
                                  lookup_start_object, name);
   }
   ValueNode* TryFindLoadedProperty(ValueNode* lookup_start_object,
-                                   PropertyKey name, bool is_const) {
-    if (is_const) {
-      return TryFindLoadedConstantProperty(lookup_start_object, name);
+                                   PropertyKey name,
+                                   PropertyConstness constness) {
+    switch (constness) {
+      case PropertyConstness::kConst:
+        return TryFindLoadedConstantProperty(lookup_start_object, name);
+      case PropertyConstness::kMutable:
+        return TryFindLoadedProperty(lookup_start_object, name);
     }
-    return TryFindLoadedProperty(lookup_start_object, name);
   }
 
-  ZoneMap<ValueNode*, ValueNode*>& GetLoadedPropertiesForKey(Zone* zone,
-                                                             bool is_const,
-                                                             PropertyKey key) {
-    LoadedPropertyMap& properties =
-        is_const ? loaded_constant_properties_ : loaded_properties_;
+  PropertyObjectMap& GetLoadedPropertiesForKey(Zone* zone,
+                                               PropertyConstness constness,
+                                               PropertyKey key) {
+    LoadedPropertyMap& properties = constness == PropertyConstness::kConst
+                                        ? loaded_constant_properties_
+                                        : loaded_properties_;
     // Try to get loaded_properties[key] if it already exists, otherwise
-    // construct loaded_properties[key] = ZoneMap{zone()}.
+    // construct loaded_properties[key] = PropertyObjectMap{zone}.
     return properties.try_emplace(key, zone).first->second;
   }
 
@@ -723,10 +707,10 @@ class KnownNodeAspects {
   }
 
   enum class ContextSlotLoadsAlias : uint8_t {
-    kNone,
+    kNever,
     kOnlyLoadsRelativeToCurrentContext,
     kOnlyLoadsRelativeToConstant,
-    kYes,
+    kAlways,
   };
   ContextSlotLoadsAlias may_have_aliasing_contexts() const {
     return may_have_aliasing_contexts_;
@@ -734,9 +718,9 @@ class KnownNodeAspects {
   static ContextSlotLoadsAlias ContextSlotLoadsAliasMerge(
       ContextSlotLoadsAlias m1, ContextSlotLoadsAlias m2) {
     if (m1 == m2) return m1;
-    if (m1 == ContextSlotLoadsAlias::kNone) return m2;
-    if (m2 == ContextSlotLoadsAlias::kNone) return m1;
-    return ContextSlotLoadsAlias::kYes;
+    if (m1 == ContextSlotLoadsAlias::kNever) return m2;
+    if (m2 == ContextSlotLoadsAlias::kNever) return m1;
+    return ContextSlotLoadsAlias::kAlways;
   }
   struct ContextStoreResult {
     enum Type {
@@ -790,6 +774,16 @@ class KnownNodeAspects {
                                         : loaded_context_constants_.empty();
   }
 
+  static bool BuiltinInvalidatesKNA(Builtin builtin) {
+    switch (builtin) {
+      // TODO(victorgomes): Add more builtins to the list!
+      case Builtin::kCloneFastJSArray:
+        return false;
+      default:
+        return true;
+    }
+  }
+
   template <typename NodeT>
   void MarkPossibleSideEffect(NodeT* node, compiler::JSHeapBroker* broker,
                               bool is_tracing_enabled) {
@@ -800,6 +794,10 @@ class KnownNodeAspects {
 
     if constexpr (!PreservesTaggedKeyedProperties(Node::opcode_of<NodeT>)) {
       loaded_tagged_keyed_properties_.clear();
+    }
+
+    if constexpr (Node::opcode_of<NodeT> == Opcode::kCallBuiltin) {
+      if (!BuiltinInvalidatesKNA(node->builtin())) return;
     }
 
     if constexpr (Node::opcode_of<NodeT> == Opcode::kMaybeGrowFastElements) {
@@ -820,8 +818,7 @@ class KnownNodeAspects {
                          std::is_same_v<NodeT,
                                         CheckMapsWithMigrationAndDeopt> ||
                          std::is_same_v<NodeT, MigrateMapIfNeeded>) {
-      // These instructions only migrate representations of values, not the
-      // values themselves, so cached values are still valid.
+      ClearUnstableNodeAspectsForMigration(node, is_tracing_enabled);
     } else if constexpr (std::is_same_v<NodeT, StoreMap>) {
       ClearUnstableNodeAspectsForStoreMap(node, is_tracing_enabled);
     } else if constexpr (std::is_same_v<NodeT, TransitionElementsKind> ||
@@ -850,17 +847,63 @@ class KnownNodeAspects {
         loaded_context_slots_(zone),
         available_expressions_(zone),
         side_effects_require_invalidation_(false),
-        may_have_aliasing_contexts_(ContextSlotLoadsAlias::kNone),
+        may_have_aliasing_contexts_(ContextSlotLoadsAlias::kNever),
         effect_epoch_(0),
         node_infos_(zone),
         virtual_objects_() {}
 
  private:
+  EnsureTypeResult EnsureTypeHelper(
+      compiler::JSHeapBroker* broker, ValueNode* node, NodeType type,
+      NodeType* old_type,
+      UpdateTypeOnContradiction update_type_on_contradiction) {
+    NodeType static_type = node->GetStaticType(broker);
+    if (old_type) *old_type = static_type;
+    if (NodeTypeIs(static_type, type, NodeTypeIsVariant::kAllowNone)) {
+      if (static_type == NodeType::kNone) {
+        return EnsureTypeResult::kContradiction;
+      }
+      return EnsureTypeResult::kAlreadyHadType;
+    }
+    NodeInfo* known_info = update_type_on_contradiction
+                               ? GetOrCreateInfoFor(broker, node)
+                               : TryGetInfoFor(node);
+    NodeType current_type = static_type;
+    if (known_info) {
+      current_type = known_info->type();
+      if (old_type) *old_type = current_type;
+      if (NodeTypeIs(current_type, type, NodeTypeIsVariant::kAllowNone)) {
+        if (current_type == NodeType::kNone) {
+          return EnsureTypeResult::kContradiction;
+        }
+        return EnsureTypeResult::kAlreadyHadType;
+      }
+    }
+    NodeType new_type = IntersectType(current_type, type);
+    if (auto phi = node->TryCast<Phi>()) {
+      new_type = IntersectType(new_type, phi->type());
+    }
+    if (new_type == NodeType::kNone) {
+      if (update_type_on_contradiction) {
+        DCHECK_NOT_NULL(known_info);
+        known_info->set_type(NodeType::kNone);
+      }
+      return EnsureTypeResult::kContradiction;
+    }
+    if (!known_info) {
+      known_info = GetOrCreateInfoFor(broker, node);
+    }
+    known_info->set_type(new_type);
+    return EnsureTypeResult::kTypeUpdated;
+  }
+
   bool SetContextCachedValue(ValueNode* context, int offset, ValueNode* value,
                              MaybeAssignedFlag assigned);
 
   SmallZoneVector<LoadedContextSlotsKey, 8> ClearAliasedContextSlotsFor(
       Graph* graph, ValueNode* context, int offset, ValueNode* value);
+
+  bool MarkSingleMapAsStale(ValueNode* node, bool is_tracing_enabled);
 
   static constexpr uint32_t kEffectEpochForPureInstructions =
       std::numeric_limits<uint32_t>::max();
@@ -871,6 +914,9 @@ class KnownNodeAspects {
     NodeBase* node;
     uint32_t effect_epoch;
   };
+  using AvailableExpressionsMap = KnaMap<uint32_t, AvailableExpression>;
+  using TaggedKeyedPropertiesMap =
+      KnaMap<std::pair<ValueNode*, ValueNode*>, ValueNode*>;
 
   // These can call GetTypeUnchecked directly. Other uses should ideally go
   // through MaglevReducer::GetType or similar and add type assertions if
@@ -880,6 +926,7 @@ class KnownNodeAspects {
   friend class MaglevReducer;
   friend class RecomputeKnownNodeAspectsProcessor;
   friend class MergePointInterpreterFrameState;
+  friend class LoopMergePointInterpreterFrameState;
 
   NodeType GetTypeUnchecked(compiler::JSHeapBroker* broker,
                             ValueNode* node) const {
@@ -922,14 +969,13 @@ class KnownNodeAspects {
   // does not pass PreservesTaggedKeyedProperties. Bounded by
   // kMaxTaggedKeyedProperties, since the map is copied at every clone.
   static constexpr size_t kMaxTaggedKeyedProperties = 100;
-  ZoneMap<std::pair<ValueNode*, ValueNode*>, ValueNode*>
-      loaded_tagged_keyed_properties_;
+  TaggedKeyedPropertiesMap loaded_tagged_keyed_properties_;
   // Unconditionally valid across side-effecting calls.
-  ZoneMap<std::tuple<ValueNode*, int>, ValueNode*> loaded_context_constants_;
+  LoadedContextSlots loaded_context_constants_;
   // Flushed after side-effecting calls.
   LoadedContextSlots loaded_context_slots_;
   // For CSE.
-  ZoneMap<uint32_t, AvailableExpression> available_expressions_;
+  AvailableExpressionsMap available_expressions_;
   // This is an optimization. We track whether any NodeInfos require work on
   // side effects. If not, we don't even iterate over NodeInfos.
   bool side_effects_require_invalidation_;
@@ -966,12 +1012,58 @@ class KnownNodeAspects {
     return it->second->UnwrapIdentities();
   }
 
+  // Only unwrap conversions that preserve `NodeType` invariants across
+  // representations (e.g. `kSmi` means Smi-tagged for tagged values, but only
+  // Smi-sized for untagged values).
+  // TODO(496266449): Remove once `kTagged` is split into `kSmi` and
+  // `kTaggedPointer` representations.
+  static ValueNode* UnwrapNode(ValueNode* node) {
+    while (true) {
+      if (node->Is<Identity>() || node->Is<ReturnedValue>()) {
+        node = node->input_node(0);
+        continue;
+      }
+      if (!node->is_conversion()) break;
+      switch (node->opcode()) {
+        case Opcode::kCheckedNumberToInt32:
+        case Opcode::kCheckedNumberToFloat64:
+        case Opcode::kUnsafeNumberToFloat64:
+        case Opcode::kCheckedObjectToIndex:
+        case Opcode::kUnsafeInt32ToUint32:
+          return node;
+        // kForceHeapNumber allocates a HeapNumber even for Smi-sized inputs.
+        case Opcode::kInt32ToNumber:
+          if (node->Cast<Int32ToNumber>()->conversion_mode() ==
+              NumberConversionMode::kForceHeapNumber) {
+            return node;
+          }
+          break;
+        case Opcode::kFloat64ToTagged:
+          if (node->Cast<Float64ToTagged>()->conversion_mode() ==
+              NumberConversionMode::kForceHeapNumber) {
+            return node;
+          }
+          break;
+        case Opcode::kHoleyFloat64ToTagged:
+          if (node->Cast<HoleyFloat64ToTagged>()->conversion_mode() ==
+              NumberConversionMode::kForceHeapNumber) {
+            return node;
+          }
+          break;
+        default:
+          break;
+      }
+      node = node->input_node(0);
+    }
+    return node;
+  }
+
   NodeInfos::iterator FindInfo(ValueNode* node) {
-    node = node->Unwrap();
+    node = UnwrapNode(node);
     return node_infos_.find(node);
   }
   NodeInfos::const_iterator FindInfo(ValueNode* node) const {
-    node = node->Unwrap();
+    node = UnwrapNode(node);
     return node_infos_.find(node);
   }
   bool IsValid(NodeInfos::iterator& it) { return it != node_infos_.end(); }

@@ -582,9 +582,11 @@ Reduction JSTypedLowering::ReduceJSBitwiseNot(Node* node) {
   Type input_type = NodeProperties::GetType(input);
   if (input_type.Is(Type::PlainPrimitive())) {
     // JSBitwiseNot(x) => NumberBitwiseXor(ToInt32(x), -1)
-    const FeedbackParameter& p = FeedbackParameterOf(node->op());
+    const EmbeddedHintParameter& p = EmbeddedHintParameterOf(node->op());
     node->InsertInput(graph()->zone(), 1, jsgraph()->SmiConstant(-1));
-    NodeProperties::ChangeOp(node, javascript()->BitwiseXor(p.feedback()));
+    NodeProperties::ChangeOp(
+        node,
+        javascript()->BitwiseXor(std::get<BinaryOperationHint>(p.hint())));
     JSBinopReduction r(this, node);
     r.ConvertInputsToNumber();
     r.ConvertInputsToUI32(kSigned, kSigned);
@@ -598,9 +600,10 @@ Reduction JSTypedLowering::ReduceJSDecrement(Node* node) {
   Type input_type = NodeProperties::GetType(input);
   if (input_type.Is(Type::PlainPrimitive())) {
     // JSDecrement(x) => NumberSubtract(ToNumber(x), 1)
-    const FeedbackParameter& p = FeedbackParameterOf(node->op());
+    const EmbeddedHintParameter& p = EmbeddedHintParameterOf(node->op());
     node->InsertInput(graph()->zone(), 1, jsgraph()->OneConstant());
-    NodeProperties::ChangeOp(node, javascript()->Subtract(p.feedback()));
+    NodeProperties::ChangeOp(
+        node, javascript()->Subtract(std::get<BinaryOperationHint>(p.hint())));
     JSBinopReduction r(this, node);
     r.ConvertInputsToNumber();
     DCHECK_EQ(simplified()->NumberSubtract(), r.NumberOp());
@@ -614,9 +617,10 @@ Reduction JSTypedLowering::ReduceJSIncrement(Node* node) {
   Type input_type = NodeProperties::GetType(input);
   if (input_type.Is(Type::PlainPrimitive())) {
     // JSIncrement(x) => NumberAdd(ToNumber(x), 1)
-    const FeedbackParameter& p = FeedbackParameterOf(node->op());
+    const EmbeddedHintParameter& p = EmbeddedHintParameterOf(node->op());
     node->InsertInput(graph()->zone(), 1, jsgraph()->OneConstant());
-    NodeProperties::ChangeOp(node, javascript()->Add(p.feedback()));
+    NodeProperties::ChangeOp(
+        node, javascript()->Add(std::get<BinaryOperationHint>(p.hint())));
     JSBinopReduction r(this, node);
     r.ConvertInputsToNumber();
     DCHECK_EQ(simplified()->NumberAdd(), r.NumberOp());
@@ -630,9 +634,10 @@ Reduction JSTypedLowering::ReduceJSNegate(Node* node) {
   Type input_type = NodeProperties::GetType(input);
   if (input_type.Is(Type::PlainPrimitive())) {
     // JSNegate(x) => NumberMultiply(ToNumber(x), -1)
-    const FeedbackParameter& p = FeedbackParameterOf(node->op());
+    const EmbeddedHintParameter& p = EmbeddedHintParameterOf(node->op());
     node->InsertInput(graph()->zone(), 1, jsgraph()->SmiConstant(-1));
-    NodeProperties::ChangeOp(node, javascript()->Multiply(p.feedback()));
+    NodeProperties::ChangeOp(
+        node, javascript()->Multiply(std::get<BinaryOperationHint>(p.hint())));
     JSBinopReduction r(this, node);
     r.ConvertInputsToNumber();
     return r.ChangeToPureOperator(r.NumberOp(), Type::Number());
@@ -1586,7 +1591,7 @@ Reduction JSTypedLowering::ReduceJSHasContextExtension(Node* node) {
   Node* effect = NodeProperties::GetEffectInput(node);
   TNode<Context> context =
       TNode<Context>::UncheckedCast(NodeProperties::GetContextInput(node));
-  Node* control = graph()->start();
+  Node* control = NodeProperties::GetControlInput(node);
 
   JSGraphAssembler gasm(broker(), jsgraph_, jsgraph_->zone(),
                         BranchSemantics::kJS);
@@ -1604,7 +1609,7 @@ Reduction JSTypedLowering::ReduceJSHasContextExtension(Node* node) {
       UseInfo::TruncatingWord32());
   TNode<Word32T> flags_masked = gasm.Word32And(
       scope_info_flags,
-      gasm.Uint32Constant(ScopeInfo::HasContextExtensionSlotBit::kMask));
+      gasm.Uint32Constant(ScopeInfo::Flags::HasContextExtensionSlotBit::kMask));
   TNode<Word32T> no_extension =
       gasm.Word32Equal(flags_masked, gasm.Uint32Constant(0));
   TNode<Word32T> has_extension =
@@ -1621,7 +1626,7 @@ Reduction JSTypedLowering::ReduceJSLoadContextNoCell(Node* node) {
   ContextAccess const& access = ContextAccessOf(node->op());
   Node* effect = NodeProperties::GetEffectInput(node);
   Node* context = NodeProperties::GetContextInput(node);
-  Node* control = graph()->start();
+  Node* control = NodeProperties::GetControlInput(node);
   for (size_t i = 0; i < access.depth(); ++i) {
     context = effect = graph()->NewNode(
         simplified()->LoadField(
@@ -1630,7 +1635,6 @@ Reduction JSTypedLowering::ReduceJSLoadContextNoCell(Node* node) {
   }
   node->ReplaceInput(0, context);
   node->ReplaceInput(1, effect);
-  node->AppendInput(jsgraph()->zone(), control);
   NodeProperties::ChangeOp(
       node,
       simplified()->LoadField(AccessBuilder::ForContextSlot(access.index())));
@@ -1711,7 +1715,7 @@ Reduction JSTypedLowering::ReduceJSStoreContextNoCell(Node* node) {
   ContextAccess const& access = ContextAccessOf(node->op());
   Node* effect = NodeProperties::GetEffectInput(node);
   Node* context = NodeProperties::GetContextInput(node);
-  Node* control = graph()->start();
+  Node* control = NodeProperties::GetControlInput(node);
   Node* value = NodeProperties::GetValueInput(node, 0);
   for (size_t i = 0; i < access.depth(); ++i) {
     context = effect = graph()->NewNode(
@@ -1917,7 +1921,7 @@ void ReduceBuiltin(JSGraph* jsgraph, Node* node, Builtin builtin, int arity,
   node->InsertInput(zone, 2, target);
   node->InsertInput(zone, 3, argc_node);
 
-#if V8_TARGET_ARCH_ARM64
+#if V8_TARGET_ARCH_ARM64 || V8_X64_16BYTE_STACK_ALIGNMENT_BOOL
   // Make sure we insert required stack-alignment padding between extra
   // arguments and JS arguments.
   static_assert(BuiltinArguments::kOptionalPaddingIndex == 3);
@@ -1928,7 +1932,7 @@ void ReduceBuiltin(JSGraph* jsgraph, Node* node, Builtin builtin, int arity,
 #else
   // No padding required.
   static_assert(BuiltinArguments::kNumExtraArgs == 3);
-#endif  // V8_TARGET_ARCH_ARM64
+#endif  // V8_TARGET_ARCH_ARM64 || V8_X64_16BYTE_STACK_ALIGNMENT_BOOL
 
   int cursor = arity + kStub + BuiltinArguments::kNumExtraArgsWithReceiver;
 
@@ -2079,9 +2083,7 @@ Reduction JSTypedLowering::ReduceJSCall(Node* node) {
     function = target_type.AsHeapConstant()->Ref().AsJSFunction();
     shared = function->shared(broker());
   } else if (target->opcode() == IrOpcode::kJSCreateClosure) {
-    CreateClosureParameters const& ccp =
-        JSCreateClosureNode{target}.Parameters();
-    shared = ccp.shared_info();
+    shared = JSCreateClosureNode{target}.shared_info();
   } else if (target->opcode() == IrOpcode::kCheckClosure) {
     FeedbackCellRef cell = MakeRef(broker(), FeedbackCellOf(target->op()));
     shared = cell.shared_function_info(broker());
@@ -2138,9 +2140,14 @@ Reduction JSTypedLowering::ReduceJSCall(Node* node) {
     Node* new_target = jsgraph()->UndefinedConstant();
 
     // TODO(412398354): use the dispatch handle here to avoid a runtime check.
-    int formal_count =
-        shared->internal_formal_parameter_count_without_receiver_deprecated();
-    if (formal_count > arity) {
+    int expected_formal_parameter_count =
+        shared->internal_formal_parameter_count_with_receiver_deprecated();
+
+    if (expected_formal_parameter_count > JSParameterCount(arity)) {
+      DCHECK_NE(expected_formal_parameter_count, kDontAdaptArgumentsSentinel);
+      // Formal parameter count without receiver.
+      int formal_count = expected_formal_parameter_count - kJSArgcReceiverSlots;
+
       node->RemoveInput(n.FeedbackVectorIndex());
       // Underapplication. Massage the arguments to match the expected number of
       // arguments.
@@ -2158,10 +2165,10 @@ Reduction JSTypedLowering::ReduceJSCall(Node* node) {
           graph()->zone(), formal_count + 4,
           jsgraph()->ConstantNoHole(kPlaceholderDispatchHandle.value()));
 #endif
-      NodeProperties::ChangeOp(node,
-                               common()->Call(Linkage::GetJSCallDescriptor(
-                                   graph()->zone(), false, 1 + formal_count,
-                                   flags | CallDescriptor::kCanUseRoots)));
+      NodeProperties::ChangeOp(
+          node, common()->Call(Linkage::GetJSCallDescriptor(
+                    graph()->zone(), false, JSParameterCount(formal_count),
+                    expected_formal_parameter_count, flags)));
     } else if (shared->HasBuiltinId() &&
                Builtins::IsCpp(shared->builtin_id())) {
       // Patch {node} to a direct CEntry call.
@@ -2172,7 +2179,7 @@ Reduction JSTypedLowering::ReduceJSCall(Node* node) {
 
       // This SBXCHECK is a defense-in-depth measure to ensure that we always
       // generate valid calls here (with matching signatures).
-      SBXCHECK_GE(arity + kJSArgcReceiverSlots,
+      SBXCHECK_GE(JSParameterCount(arity),
                   Builtins::GetFormalParameterCount(builtin));
 
       // Patch {node} to a direct code object call.
@@ -2204,10 +2211,10 @@ Reduction JSTypedLowering::ReduceJSCall(Node* node) {
           graph()->zone(), arity + 4,
           jsgraph()->ConstantNoHole(kPlaceholderDispatchHandle.value()));
 #endif
-      NodeProperties::ChangeOp(node,
-                               common()->Call(Linkage::GetJSCallDescriptor(
-                                   graph()->zone(), false, 1 + arity,
-                                   flags | CallDescriptor::kCanUseRoots)));
+      NodeProperties::ChangeOp(
+          node, common()->Call(Linkage::GetJSCallDescriptor(
+                    graph()->zone(), false, JSParameterCount(arity),
+                    expected_formal_parameter_count, flags)));
     }
     return Changed(node);
   }
@@ -2243,6 +2250,7 @@ Reduction JSTypedLowering::ReduceJSCall(Node* node) {
 }
 
 Reduction JSTypedLowering::ReduceJSForInNext(Node* node) {
+  CHECK(!v8_flags.forin_enumerator_holder);
   JSForInNextNode n(node);
   Node* receiver = n.receiver();
   Node* cache_array = n.cache_array();
@@ -2356,6 +2364,7 @@ Reduction JSTypedLowering::ReduceJSForInNext(Node* node) {
 }
 
 Reduction JSTypedLowering::ReduceJSForInPrepare(Node* node) {
+  CHECK(!v8_flags.forin_enumerator_holder);
   JSForInPrepareNode n(node);
   Node* enumerator = n.enumerator();
   Effect effect = n.effect();
@@ -2499,7 +2508,7 @@ Reduction JSTypedLowering::ReduceJSForInPrepare(Node* node) {
 Reduction JSTypedLowering::ReduceJSLoadMessage(Node* node) {
   DCHECK_EQ(IrOpcode::kJSLoadMessage, node->opcode());
   ExternalReference const ref =
-      ExternalReference::address_of_pending_message(isolate());
+      ExternalReference::Create(IsolateFieldId::kPendingMessage);
   node->ReplaceInput(0, jsgraph()->ExternalConstant(ref));
   NodeProperties::ChangeOp(node, simplified()->LoadMessage());
   return Changed(node);
@@ -2508,7 +2517,7 @@ Reduction JSTypedLowering::ReduceJSLoadMessage(Node* node) {
 Reduction JSTypedLowering::ReduceJSStoreMessage(Node* node) {
   DCHECK_EQ(IrOpcode::kJSStoreMessage, node->opcode());
   ExternalReference const ref =
-      ExternalReference::address_of_pending_message(isolate());
+      ExternalReference::Create(IsolateFieldId::kPendingMessage);
   Node* value = NodeProperties::GetValueInput(node, 0);
   node->ReplaceInput(0, jsgraph()->ExternalConstant(ref));
   node->ReplaceInput(1, value);
@@ -2825,7 +2834,7 @@ Reduction JSTypedLowering::ReduceJSAsyncFunctionAwait(Node* node) {
           AccessBuilder::ForJSObjectOffset(offsetof(JSPromise, flags_))),
       value,
       jsgraph()->SmiConstant(v8::Promise::kFulfilled |
-                             JSPromise::HasHandlerBit::kMask),
+                             JSPromise::Flags::HasHandlerBit::kMask),
       fast_effect, fast_control);
 
   // Note: resume_mode is NOT set here — the AsyncResumeTask handler in

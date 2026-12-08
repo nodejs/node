@@ -40,10 +40,11 @@ struct InvokeParams {
   CPPGC_STACK_ALLOCATED();
 
  public:
-  static InvokeParams SetUpForNew(
-      Isolate* isolate, DirectHandle<Object> constructor,
-      DirectHandle<Object> new_target,
-      base::Vector<const DirectHandle<Object>> args);
+  static InvokeParams SetUpForNew(Isolate* isolate,
+                                  DirectHandle<Object> constructor,
+                                  DirectHandle<Object> new_target,
+                                  base::Vector<const DirectHandle<Object>> args,
+                                  SideEffectType side_effect_type);
 
   static InvokeParams SetUpForCall(
       Isolate* isolate, DirectHandle<Object> callable,
@@ -86,13 +87,15 @@ struct InvokeParams {
 
   bool is_construct;
   Execution::Target execution_target;
+  SideEffectType overrider_side_effect_type = SideEffectType::kHasSideEffect;
 };
 
 // static
 InvokeParams InvokeParams::SetUpForNew(
     Isolate* isolate, DirectHandle<Object> constructor,
     DirectHandle<Object> new_target,
-    base::Vector<const DirectHandle<Object>> args) {
+    base::Vector<const DirectHandle<Object>> args,
+    SideEffectType overrider_side_effect_type) {
   InvokeParams params;
   params.target = constructor;
   params.receiver = isolate->factory()->undefined_value();
@@ -104,6 +107,7 @@ InvokeParams InvokeParams::SetUpForNew(
   params.exception_out = nullptr;
   params.is_construct = true;
   params.execution_target = Execution::Target::kCallable;
+  params.overrider_side_effect_type = overrider_side_effect_type;
   return params;
 }
 
@@ -344,13 +348,14 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
       DCHECK(IsJSGlobalObject(function->context()->global_object()));
 
       DirectHandle<Object> receiver = params.is_construct
-                                          ? isolate->factory()->the_hole_value()
+                                          ? isolate->factory()->tdz_hole_value()
                                           : params.receiver;
       DirectHandle<FunctionTemplateInfo> fun_data(
           function->shared()->api_func_data(), isolate);
       auto value = Builtins::InvokeApiFunction(
           isolate, params.is_construct, fun_data, receiver, params.args,
-          Cast<HeapObject>(params.new_target));
+          Cast<HeapObject>(params.new_target),
+          params.overrider_side_effect_type);
       bool has_exception = value.is_null();
       DCHECK_EQ(has_exception, isolate->has_exception());
       if (has_exception) {
@@ -397,21 +402,6 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
     GRACEFUL_FATAL("Invoke in DisallowJavascriptExecutionScope");
   }
   if (!ThrowOnJavascriptExecution::IsAllowed(isolate)) {
-    // TODO(http://crbug.com/486958027): temporary measure for figuring out
-    // who tries to throw exceptions in C++ microtasks.
-    {
-      Tagged<Object> maybe_microtask = *isolate->factory()->current_microtask();
-      if (IsCallbackTask(maybe_microtask)) {
-        Tagged<Map> maybe_microtask_map;
-        if (IsHeapObject(maybe_microtask)) {
-          maybe_microtask_map = Cast<HeapObject>(maybe_microtask)->map();
-        }
-        isolate->PushStackTraceAndContinue(
-            reinterpret_cast<void*>((*params.target).ptr()),
-            reinterpret_cast<void*>(maybe_microtask.ptr()),
-            reinterpret_cast<void*>(maybe_microtask_map.ptr()));
-      }
-    }
     isolate->ThrowIllegalOperation();
     isolate->ReportPendingMessages(params.message_handling ==
                                    Execution::MessageHandling::kReport);
@@ -419,6 +409,12 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
   }
   if (!DumpOnJavascriptExecution::IsAllowed(isolate)) {
     V8::GetCurrentPlatform()->DumpWithoutCrashing();
+    if (params.is_construct) {
+      // TODO(crbug.com/576333024): Fix callers to handle empty return values
+      // without a pending exception when DumpOnJavascriptExecution disallows
+      // execution.
+      return isolate->factory()->NewJSObject(isolate->object_function());
+    }
     return isolate->factory()->undefined_value();
   }
   isolate->IncrementJavascriptExecutionCounter();
@@ -563,6 +559,7 @@ MaybeDirectHandle<Object> InvokeWithTryCatch(Isolate* isolate,
   v8::TryCatch catcher(reinterpret_cast<v8::Isolate*>(isolate));
   catcher.SetVerbose(false);
   catcher.SetCaptureMessage(false);
+  Isolate::MarkTryCatchInternal(&catcher);
 
   maybe_result = Invoke(isolate, params);
 
@@ -630,10 +627,11 @@ MaybeDirectHandle<JSReceiver> Execution::New(
 MaybeDirectHandle<JSReceiver> Execution::New(
     Isolate* isolate, DirectHandle<Object> constructor,
     DirectHandle<Object> new_target,
-    base::Vector<const DirectHandle<Object>> args) {
+    base::Vector<const DirectHandle<Object>> args,
+    SideEffectType overrider_side_effect_type) {
   return Cast<JSReceiver>(Invoke(
-      isolate,
-      InvokeParams::SetUpForNew(isolate, constructor, new_target, args)));
+      isolate, InvokeParams::SetUpForNew(isolate, constructor, new_target, args,
+                                         overrider_side_effect_type)));
 }
 
 // static

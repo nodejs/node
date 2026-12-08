@@ -23,6 +23,7 @@
 #include "src/objects/literal-objects-inl.h"
 #include "src/objects/map-updater.h"
 #include "src/objects/megadom-handler-inl.h"
+#include "src/objects/object-conversions-inl.h"
 #include "src/objects/objects-inl.h"
 #include "src/objects/property-cell.h"
 
@@ -58,7 +59,10 @@ JSHeapBroker::JSHeapBroker(Isolate* isolate, Zone* broker_zone,
   TRACE(this, "Constructing heap broker");
 }
 
-JSHeapBroker::~JSHeapBroker() { DCHECK_NULL(local_isolate_); }
+JSHeapBroker::~JSHeapBroker() {
+  DCHECK_NULL(local_isolate_);
+  DCHECK_NULL(js_function_cache_worklist_);
+}
 
 std::string JSHeapBroker::Trace() const {
   std::ostringstream oss;
@@ -436,7 +440,6 @@ NamedAccessFeedback::NamedAccessFeedback(
     bool has_deprecated_map_without_migration_target)
     : ProcessedFeedback(kNamedAccess, slot_kind),
       name_(name.UnpackIfThin(broker)),
-      original_name_maybe_thin_(name),
       maps_(maps),
       handlers_(handlers),
       has_deprecated_map_without_migration_target_(
@@ -606,16 +609,20 @@ ProcessedFeedback const& JSHeapBroker::ReadFeedbackForPropertyAccess(
             smi_handler.has_value() && smi_handler.value().IsSmi()) {
           MapRef target_map = target_map_obj.value().AsMap();
           MapRef handler_map = handler_map_obj.value().AsMap();
-          float frequency = 0.0f;
-          OptionalObjectRef count_obj =
-              data_handler.data(this, LoadHandler::kProxyCounterDataIndex);
-          DCHECK(count_obj.has_value() && count_obj.value().IsSmi());
-          int count = count_obj.value().AsSmi();
-          int invocation_count = nexus.vector()->invocation_count(kRelaxedLoad);
-          frequency = static_cast<float>(count) / std::max(1, invocation_count);
-          return *zone()->New<ProxyFeedback>(
-              *name, maps[0], target_map, handler_map, *trap_method,
-              smi_handler.value().AsSmi(), frequency, kind);
+          if (!target_map.is_deprecated() && !handler_map.is_deprecated()) {
+            float frequency = 0.0f;
+            OptionalObjectRef count_obj =
+                data_handler.data(this, LoadHandler::kProxyCounterDataIndex);
+            DCHECK(count_obj.has_value() && count_obj.value().IsSmi());
+            int count = count_obj.value().AsSmi();
+            int invocation_count =
+                nexus.vector()->invocation_count(kRelaxedLoad);
+            frequency =
+                static_cast<float>(count) / std::max(1, invocation_count);
+            return *zone()->New<ProxyFeedback>(
+                name->UnpackIfThin(this), maps[0], target_map, handler_map,
+                *trap_method, smi_handler.value().AsSmi(), frequency, kind);
+          }
         }
       }
     }
@@ -667,11 +674,13 @@ ProcessedFeedback const& JSHeapBroker::ReadFeedbackForGlobalAccess(
             script_context_index, kAcquireLoad));
 
     OptionalObjectRef contents = context.get(broker, context_slot_index);
-    if (contents.has_value()) CHECK(!contents->IsTheHole());
+    if (contents.has_value()) CHECK(!contents->IsTdzHole());
 
-    return *zone()->New<GlobalAccessFeedback>(
-        context, context_slot_index,
-        FeedbackNexus::ImmutabilityBit::decode(number), nexus.kind());
+    // Lexical script-context const slots can be mutated via the debugger.
+    bool immutable = FeedbackNexus::ImmutabilityBit::decode(number) &&
+                     !isolate()->is_context_slot_not_assigned_unreliable();
+    return *zone()->New<GlobalAccessFeedback>(context, context_slot_index,
+                                              immutable, nexus.kind());
   }
 
   CHECK(IsPropertyCell(*feedback_value));
@@ -728,7 +737,8 @@ ProcessedFeedback const& JSHeapBroker::ReadFeedbackForInstanceOf(
         nexus.GetConstructorFeedback();
     DirectHandle<JSObject> constructor;
     if (maybe_constructor.ToHandle(&constructor)) {
-      optional_constructor = MakeRefAssumeMemoryFence(this, *constructor);
+      // Written by generated code so this needs TryMakeRef.
+      optional_constructor = TryMakeRef(this, *constructor);
     }
   }
   return *zone()->New<InstanceOfFeedback>(optional_constructor, nexus.kind());
@@ -753,9 +763,11 @@ ProcessedFeedback const& JSHeapBroker::ReadFeedbackForArrayOrObjectLiteral(
     return NewInsufficientFeedback(nexus.kind());
   }
 
-  AllocationSiteRef site =
-      MakeRefAssumeMemoryFence(this, Cast<AllocationSite>(object));
-  return *zone()->New<LiteralFeedback>(site, nexus.kind());
+  // Written by generated code so this needs TryMakeRef.
+  OptionalAllocationSiteRef site =
+      TryMakeRef(this, Cast<AllocationSite>(object));
+  if (!site.has_value()) return NewInsufficientFeedback(nexus.kind());
+  return *zone()->New<LiteralFeedback>(*site, nexus.kind());
 }
 
 ProcessedFeedback const& JSHeapBroker::ReadFeedbackForRegExpLiteral(
@@ -783,8 +795,10 @@ ProcessedFeedback const& JSHeapBroker::ReadFeedbackForTemplateObject(
     return NewInsufficientFeedback(nexus.kind());
   }
 
-  JSArrayRef array = MakeRefAssumeMemoryFence(this, Cast<JSArray>(object));
-  return *zone()->New<TemplateObjectFeedback>(array, nexus.kind());
+  // Written by generated code so this needs TryMakeRef.
+  OptionalJSArrayRef array = TryMakeRef(this, Cast<JSArray>(object));
+  if (!array.has_value()) return NewInsufficientFeedback(nexus.kind());
+  return *zone()->New<TemplateObjectFeedback>(*array, nexus.kind());
 }
 
 ProcessedFeedback const& JSHeapBroker::ReadFeedbackForCall(

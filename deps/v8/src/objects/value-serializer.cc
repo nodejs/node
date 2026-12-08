@@ -19,7 +19,7 @@
 #include "src/handles/handles-inl.h"
 #include "src/handles/maybe-handles-inl.h"
 #include "src/handles/shared-object-conveyor-handles.h"
-#include "src/heap/factory.h"
+#include "src/heap/factory-inl.h"
 #include "src/numbers/conversions.h"
 #include "src/objects/dictionary-inl.h"
 #include "src/objects/heap-number-inl.h"
@@ -30,6 +30,7 @@
 #include "src/objects/js-shared-array.h"
 #include "src/objects/js-struct.h"
 #include "src/objects/map-updater.h"
+#include "src/objects/object-conversions-inl.h"
 #include "src/objects/objects-inl.h"
 #include "src/objects/oddball-inl.h"
 #include "src/objects/ordered-hash-table-inl.h"
@@ -188,6 +189,9 @@ enum class SerializationTag : uint8_t {
   kArrayBuffer = 'B',
   // Immutable array buffer. byteLength:uint32_t, then raw data.
   kImmutableArrayBuffer = 'C',
+  // Shared immutable array buffer (zero-copy for postMessage).
+  // backingStoreID:uint32_t
+  kSharedImmutableArrayBuffer = 'E',
   // Resizable array buffer. byteLength:uint32_t, maxLength:uint32_t, raw data.
   kResizableArrayBuffer = '~',
   // Array buffer (transferred). transferID:uint32_t
@@ -297,14 +301,21 @@ enum class WasmMemoryArrayBufferTag : uint8_t {
 
 }  // namespace
 
-ValueSerializer::ValueSerializer(Isolate* isolate,
-                                 v8::ValueSerializer::Delegate* delegate)
+ValueSerializer::ValueSerializer(
+    Isolate* isolate, v8::ValueSerializer::SharedImmutableArrayBufferMode
+                          share_immutable_array_buffer)
+    : ValueSerializer(isolate, nullptr, share_immutable_array_buffer) {}
+
+ValueSerializer::ValueSerializer(
+    Isolate* isolate, v8::ValueSerializer::Delegate* delegate,
+    v8::ValueSerializer::SharedImmutableArrayBufferMode
+        share_immutable_array_buffer)
     : isolate_(isolate),
       delegate_(delegate),
       zone_(isolate->allocator(), ZONE_NAME),
       id_map_(isolate->heap(), ZoneAllocationPolicy(&zone_)),
-      array_buffer_transfer_map_(isolate->heap(),
-                                 ZoneAllocationPolicy(&zone_)) {
+      array_buffer_transfer_map_(isolate->heap(), ZoneAllocationPolicy(&zone_)),
+      share_immutable_array_buffer_(share_immutable_array_buffer) {
   if (delegate_) {
     v8::Isolate* v8_isolate = reinterpret_cast<v8::Isolate*>(isolate_);
     has_custom_host_objects_ = delegate_->HasCustomHostObject(v8_isolate);
@@ -312,6 +323,12 @@ ValueSerializer::ValueSerializer(Isolate* isolate,
 }
 
 ValueSerializer::~ValueSerializer() {
+  DCHECK_IMPLIES(
+      !buffer_ && !out_of_memory_ &&
+          share_immutable_array_buffer_ ==
+              v8::ValueSerializer::SharedImmutableArrayBufferMode::kEnabled &&
+          v8_flags.js_postmessage_share_immutable_arraybuffer,
+      shared_immutable_backing_stores_.empty());
   if (buffer_) {
     if (delegate_) {
       delegate_->FreeBufferMemory(buffer_);
@@ -512,6 +529,15 @@ Maybe<bool> ValueSerializer::WriteObject(DirectHandle<Object> object) {
       }
       return WriteJSReceiver(view);
     }
+#if V8_ENABLE_WEBASSEMBLY
+    case WASM_CUSTOM_MAP_TYPE:
+      // Like WASM_STRUCT_TYPE in WriteJSReceiver: possibly shared, otherwise
+      // not serializable.
+      if (HeapLayout::InAnySharedSpace(Cast<HeapObject>(*object))) {
+        return WriteSharedObject(Cast<HeapObject>(object));
+      }
+      return ThrowDataCloneError(MessageTemplate::kDataCloneError, object);
+#endif  // V8_ENABLE_WEBASSEMBLY
     default:
       if (InstanceTypeChecker::IsString(instance_type)) {
         WriteString(Cast<String>(object));
@@ -678,9 +704,6 @@ Maybe<bool> ValueSerializer::WriteJSReceiver(
       return WriteJSSharedArray(Cast<JSSharedArray>(receiver));
     case JS_SHARED_STRUCT_TYPE:
       return WriteJSSharedStruct(Cast<JSSharedStruct>(receiver));
-    case JS_ATOMICS_MUTEX_TYPE:
-    case JS_ATOMICS_CONDITION_TYPE:
-      return WriteSharedObject(receiver);
 #if V8_ENABLE_WEBASSEMBLY
     case WASM_MODULE_OBJECT_TYPE:
       return WriteWasmModule(Cast<WasmModuleObject>(receiver));
@@ -1061,9 +1084,28 @@ Maybe<bool> ValueSerializer::WriteJSArrayBuffer(
   }
 
   if (array_buffer->is_immutable()) {
-    // TODO(olivf): Since the AB is not mutable we could share the backing
-    // store in postMessage. Needs a ForStorage flag for the ValueSerializer to
-    // know when sharing is possible.
+    if (share_immutable_array_buffer_ ==
+            v8::ValueSerializer::SharedImmutableArrayBufferMode::kEnabled &&
+        v8_flags.js_postmessage_share_immutable_arraybuffer) {
+      auto backing_store = array_buffer->GetBackingStore();
+      DCHECK_IMPLIES(!backing_store, byte_length == 0);
+      if (backing_store) {
+        uint32_t id = 0;
+        auto it =
+            std::find(shared_immutable_backing_stores_.begin(),
+                      shared_immutable_backing_stores_.end(), backing_store);
+        if (it != shared_immutable_backing_stores_.end()) {
+          id = static_cast<uint32_t>(it -
+                                     shared_immutable_backing_stores_.begin());
+        } else {
+          id = static_cast<uint32_t>(shared_immutable_backing_stores_.size());
+          shared_immutable_backing_stores_.push_back(backing_store);
+        }
+        WriteTag(SerializationTag::kSharedImmutableArrayBuffer);
+        WriteVarint<uint32_t>(id);
+        return ThrowIfOutOfMemory();
+      }
+    }
     WriteTag(SerializationTag::kImmutableArrayBuffer);
   } else {
     WriteTag(SerializationTag::kArrayBuffer);
@@ -1135,17 +1177,17 @@ Maybe<bool> ValueSerializer::WriteJSError(DirectHandle<JSObject> error) {
     return Nothing<bool>();
   }
 
-  if (name->IsOneByteEqualTo(base::CStrVector("EvalError"))) {
+  if (name->IsOneByteEqualTo("EvalError")) {
     WriteVarint(static_cast<uint8_t>(ErrorTag::kEvalErrorPrototype));
-  } else if (name->IsOneByteEqualTo(base::CStrVector("RangeError"))) {
+  } else if (name->IsOneByteEqualTo("RangeError")) {
     WriteVarint(static_cast<uint8_t>(ErrorTag::kRangeErrorPrototype));
-  } else if (name->IsOneByteEqualTo(base::CStrVector("ReferenceError"))) {
+  } else if (name->IsOneByteEqualTo("ReferenceError")) {
     WriteVarint(static_cast<uint8_t>(ErrorTag::kReferenceErrorPrototype));
-  } else if (name->IsOneByteEqualTo(base::CStrVector("SyntaxError"))) {
+  } else if (name->IsOneByteEqualTo("SyntaxError")) {
     WriteVarint(static_cast<uint8_t>(ErrorTag::kSyntaxErrorPrototype));
-  } else if (name->IsOneByteEqualTo(base::CStrVector("TypeError"))) {
+  } else if (name->IsOneByteEqualTo("TypeError")) {
     WriteVarint(static_cast<uint8_t>(ErrorTag::kTypeErrorPrototype));
-  } else if (name->IsOneByteEqualTo(base::CStrVector("URIError"))) {
+  } else if (name->IsOneByteEqualTo("URIError")) {
     WriteVarint(static_cast<uint8_t>(ErrorTag::kUriErrorPrototype));
   } else {
     // The default prototype in the deserialization side is Error.prototype, so
@@ -1223,8 +1265,6 @@ Maybe<bool> ValueSerializer::WriteWasmMemory(
   if (!shared_ab->is_shared()) {
     return ThrowDataCloneError(MessageTemplate::kDataCloneError, object);
   }
-
-  GlobalBackingStoreRegistry::Register(shared_ab->GetBackingStore());
 
   WriteTag(SerializationTag::kWasmMemoryTransfer);
   WriteZigZag<int32_t>(object->maximum_pages());
@@ -1331,14 +1371,15 @@ Maybe<bool> ValueSerializer::ThrowIfOutOfMemory() {
 
 Maybe<bool> ValueSerializer::ThrowDataCloneError(
     MessageTemplate template_index) {
-  return ThrowDataCloneError(template_index,
-                             isolate_->factory()->empty_string());
+  return ThrowDataCloneError(template_index, {});
 }
 
 Maybe<bool> ValueSerializer::ThrowDataCloneError(MessageTemplate index,
                                                  DirectHandle<Object> arg0) {
-  DirectHandle<String> message =
-      MessageFormatter::Format(isolate_, index, base::VectorOf({arg0}));
+  DirectHandle<String> message = MessageFormatter::Format(
+      isolate_, index,
+      arg0.is_null() ? base::Vector<const DirectHandle<Object>>{}
+                     : base::VectorOf({arg0}));
   if (delegate_) {
     delegate_->ThrowDataCloneError(Utils::ToLocal(message));
   } else {
@@ -1740,6 +1781,9 @@ MaybeDirectHandle<Object> ValueDeserializer::ReadObjectInternal() {
       return ReadJSArrayBuffer(SharedFlag{false}, ResizableFlag{false},
                                /*is_immutable*/ true);
     }
+    case SerializationTag::kSharedImmutableArrayBuffer: {
+      return ReadSharedImmutableJSArrayBuffer();
+    }
     case SerializationTag::kArrayBufferTransfer: {
       return ReadTransferredJSArrayBuffer();
     }
@@ -1801,7 +1845,7 @@ MaybeDirectHandle<String> ValueDeserializer::ReadUtf8String(
   base::Vector<const uint8_t> utf8_bytes;
   if (!ReadRawBytes(utf8_length).To(&utf8_bytes)) return {};
   return isolate_->factory()->NewStringFromUtf8(
-      base::Vector<const char>::cast(utf8_bytes), allocation);
+      utf8_bytes, unibrow::Utf8Variant::kLossyUtf8, allocation);
 }
 
 MaybeDirectHandle<String> ValueDeserializer::ReadOneByteString(
@@ -1838,7 +1882,7 @@ MaybeDirectHandle<String> ValueDeserializer::ReadTwoByteString(
   // Copy the bytes directly into the new string.
   // Warning: this uses host endianness.
   DisallowGarbageCollection no_gc;
-  memcpy(string->GetChars(no_gc), bytes.begin(), bytes.length());
+  memcpy(string->GetChars(no_gc), bytes.begin(), bytes.size());
   return string;
 }
 
@@ -2049,6 +2093,22 @@ MaybeDirectHandle<JSRegExp> ValueDeserializer::ReadJSRegExp() {
   return regexp;
 }
 
+namespace {
+
+DirectHandle<Object> CanonicalizeCollectionKey(Isolate* isolate,
+                                               DirectHandle<Object> key) {
+  if (IsString(*key)) {
+    // Deserialized strings are allocated as fresh SeqStrings, whereas
+    // OrderedHashTable CSA lookups require string keys to be internalized
+    // (compared by pointer equality).
+    return isolate->factory()->InternalizeString(Cast<String>(key));
+  }
+  CHECK(!IsHeapNumber(*key) || Cast<HeapNumber>(*key)->value() != 0.0);
+  return key;
+}
+
+}  // namespace
+
 MaybeDirectHandle<JSMap> ValueDeserializer::ReadJSMap() {
   // If we are at the end of the stack, abort. This function may recurse.
   STACK_CHECK(isolate_, MaybeDirectHandle<JSMap>());
@@ -2058,7 +2118,12 @@ MaybeDirectHandle<JSMap> ValueDeserializer::ReadJSMap() {
   DirectHandle<JSMap> map = isolate_->factory()->NewJSMap();
   AddObjectWithID(id, map);
 
-  DirectHandle<JSFunction> map_set = isolate_->map_set();
+  // We can populate the table directly because:
+  // 1) The resulting object is not observable until deserialization is over, so
+  //    we do not need to deal with live iterators.
+  // 2) We are populating the table from a serialized source JSMap table, so the
+  //    keys are already valid/canonicalized (once strings are internalized) and
+  //    do not contain duplicates.
   uint32_t length = 0;
   while (true) {
     SerializationTag tag;
@@ -2068,16 +2133,19 @@ MaybeDirectHandle<JSMap> ValueDeserializer::ReadJSMap() {
       break;
     }
 
-    DirectHandle<Object> args[2];
-    if (!ReadObject().ToHandle(&args[0]) || !ReadObject().ToHandle(&args[1])) {
+    HandleScope loop_scope(isolate_);
+    DirectHandle<Object> key;
+    DirectHandle<Object> value;
+    if (!ReadObject().ToHandle(&key) || !ReadObject().ToHandle(&value)) {
       return MaybeDirectHandle<JSMap>();
     }
 
-    AllowJavascriptExecution allow_js(isolate_);
-    if (Execution::Call(isolate_, map_set, map, base::VectorOf(args))
-            .is_null()) {
+    key = CanonicalizeCollectionKey(isolate_, key);
+    Handle<OrderedHashMap> table(Cast<OrderedHashMap>(map->table()), isolate_);
+    if (!OrderedHashMap::Add(isolate_, table, key, value).ToHandle(&table)) {
       return MaybeDirectHandle<JSMap>();
     }
+    map->set_table(*table);
     length += 2;
   }
 
@@ -2098,7 +2166,13 @@ MaybeDirectHandle<JSSet> ValueDeserializer::ReadJSSet() {
   uint32_t id = next_id_++;
   DirectHandle<JSSet> set = isolate_->factory()->NewJSSet();
   AddObjectWithID(id, set);
-  DirectHandle<JSFunction> set_add = isolate_->set_add();
+
+  // We can populate the table directly because:
+  // 1) The resulting object is not observable until deserialization is over, so
+  //    we do not need to deal with live iterators.
+  // 2) We are populating the table from a serialized source JSSet table, so the
+  //    keys are already valid/canonicalized (once strings are internalized) and
+  //    do not contain duplicates.
   uint32_t length = 0;
   while (true) {
     SerializationTag tag;
@@ -2108,14 +2182,17 @@ MaybeDirectHandle<JSSet> ValueDeserializer::ReadJSSet() {
       break;
     }
 
-    DirectHandle<Object> args[1];
-    if (!ReadObject().ToHandle(&args[0])) return MaybeDirectHandle<JSSet>();
+    HandleScope loop_scope(isolate_);
+    DirectHandle<Object> key;
+    if (!ReadObject().ToHandle(&key)) return MaybeDirectHandle<JSSet>();
 
-    AllowJavascriptExecution allow_js(isolate_);
-    if (Execution::Call(isolate_, set_add, set, base::VectorOf(args))
-            .is_null()) {
+    key = CanonicalizeCollectionKey(isolate_, key);
+    DirectHandle<OrderedHashSet> table(Cast<OrderedHashSet>(set->table()),
+                                       isolate_);
+    if (!OrderedHashSet::Add(isolate_, table, key).ToHandle(&table)) {
       return MaybeDirectHandle<JSSet>();
     }
+    set->set_table(*table);
     length++;
   }
 
@@ -2162,10 +2239,13 @@ MaybeDirectHandle<JSArrayBuffer> ValueDeserializer::ReadJSArrayBuffer(
         DirectHandle<Object> wasm_memory_obj;
         if (!ReadObject().ToHandle(&wasm_memory_obj)) return {};
         if (!IsWasmMemoryObject(*wasm_memory_obj)) return {};
-        // If the WasmMemoryObject was deserialized just now, it will have set
-        // up the link from the ArrayBuffer already. If it was reused
-        // (deserialized earlier), then we need to establish a link from this
-        // second AB.
+        // If this ArrayBuffer is the WasmMemoryObject's primary buffer,
+        // WasmMemoryObject::SetNewBuffer will also fix it up and set the link.
+        // If it is not the primary buffer (e.g. displaced by
+        // toFixedLengthBuffer()), we must fix up max_byte_length and establish
+        // the link to the WasmMemoryObject here.
+        Cast<WasmMemoryObject>(*wasm_memory_obj)
+            ->FixUpResizableArrayBuffer(*array_buffer);
         Object::SetProperty(
             isolate_, array_buffer,
             isolate_->factory()->array_buffer_wasm_memory_symbol(),
@@ -2237,6 +2317,29 @@ ValueDeserializer::ReadTransferredJSArrayBuffer() {
   }
   DirectHandle<JSArrayBuffer> array_buffer(
       Cast<JSArrayBuffer>(transfer_map->ValueAt(index)), isolate_);
+  AddObjectWithID(id, array_buffer);
+  return array_buffer;
+}
+
+MaybeDirectHandle<JSArrayBuffer>
+ValueDeserializer::ReadSharedImmutableJSArrayBuffer() {
+  uint32_t id = next_id_++;
+  uint32_t backing_store_id;
+  if (!ReadVarint<uint32_t>().To(&backing_store_id)) {
+    return MaybeDirectHandle<JSArrayBuffer>();
+  }
+  if (backing_store_id >= shared_immutable_backing_stores_.size()) {
+    return MaybeDirectHandle<JSArrayBuffer>();
+  }
+  std::shared_ptr<BackingStore> backing_store =
+      shared_immutable_backing_stores_[backing_store_id];
+  if (!backing_store) {
+    return MaybeDirectHandle<JSArrayBuffer>();
+  }
+  CHECK(!backing_store->is_resizable_by_js());
+  DirectHandle<JSArrayBuffer> array_buffer =
+      isolate_->factory()->NewJSArrayBuffer(std::move(backing_store));
+  array_buffer->MakeImmutable(isolate_);
   AddObjectWithID(id, array_buffer);
   return array_buffer;
 }
@@ -2479,6 +2582,11 @@ MaybeDirectHandle<WasmMemoryObject> ValueDeserializer::ReadWasmMemory() {
     return {};
   }
 
+  // A shared JSArrayBuffer is required and can only be deserialized via a
+  // delegate. Check this before allocating an incomplete WasmMemoryObject and
+  // adding it to the ID map.
+  if (delegate_ == nullptr) return {};
+
   // To break a cycle on deserialization, we first allocate the
   // `WasmMemoryObject`, then read the `JSArrayBuffer`, then link the two.
   DirectHandle<WasmMemoryObject> result = WasmMemoryObject::New(
@@ -2510,7 +2618,8 @@ MaybeDirectHandle<WasmMemoryObject> ValueDeserializer::ReadWasmMemory() {
   // buffer is stale. If it grows between the registration and the check, we
   // will see it's stale. If it grows after the check, we will receive a
   // broadcast and refresh the buffer on the next access.
-  backing_store->AttachSharedWasmMemoryObject(isolate_, result);
+  GlobalBackingStoreRegistry::AddSharedWasmMemoryObject(isolate_, backing_store,
+                                                        result);
 
   if (buffer->GetByteLength() >= backing_store->byte_length()) {
     // Link the two.
@@ -2539,6 +2648,8 @@ MaybeDirectHandle<HeapObject> ValueDeserializer::ReadSharedObject() {
   STACK_CHECK(isolate_, MaybeDirectHandle<HeapObject>());
   DCHECK_GE(version_, 15);
 
+  uint32_t id = next_id_++;
+
   uint32_t shared_object_id;
   if (!ReadVarint<uint32_t>().To(&shared_object_id)) {
     RETURN_EXCEPTION_IF_EXCEPTION(isolate_);
@@ -2563,6 +2674,7 @@ MaybeDirectHandle<HeapObject> ValueDeserializer::ReadSharedObject() {
   DirectHandle<HeapObject> shared_object(
       shared_object_conveyor_->GetPersisted(shared_object_id), isolate_);
   DCHECK(IsShared(*shared_object));
+  AddObjectWithID(id, Cast<JSReceiver>(shared_object));
   return shared_object;
 }
 
@@ -2662,8 +2774,12 @@ Maybe<uint32_t> ValueDeserializer::ReadJSObjectProperties(
           }
         } else if (tag == SerializationTag::kUtf8String) {
           base::Vector<const uint8_t> key_chars;
-          if (ReadRawBytes(byte_length).To(&key_chars) &&
-              String::IsAscii(key_chars.begin(), key_chars.length())) {
+          // For ASCII strings, the UTF-8 byte length equals the character
+          // length, so an ASCII string cannot exceed String::kMaxLength.
+          // Non-ASCII or overly long strings fall back to ReadObject() below.
+          if (byte_length <= String::kMaxLength &&
+              ReadRawBytes(byte_length).To(&key_chars) &&
+              String::IsAscii(key_chars.begin(), byte_length)) {
             expected_transition = transitions.ExpectedTransition(key_chars);
           }
         }

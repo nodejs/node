@@ -646,7 +646,7 @@ std::unique_ptr<Coverage> Coverage::CollectWasmData(Isolate* isolate) {
       // Create and add new script data.
       result->emplace_back(handle(script, isolate));
       std::vector<CoverageFunction>* functions = &result->back().functions;
-      Managed<wasm::NativeModule>::Ptr native_module =
+      CppGCManaged<wasm::NativeModule>::Ptr native_module =
           script->wasm_native_module();
       const wasm::WasmModule* wasm_module = native_module->module();
       const wasm::WasmModuleCoverageData* coverage_data =
@@ -690,8 +690,8 @@ std::unique_ptr<Coverage> Coverage::CollectWasmData(Isolate* isolate) {
   size_t i_name = 0;
   for (CoverageScript& script : *result) {
     for (CoverageFunction& function : script.functions) {
-      function.name = isolate->factory()->InternalizeString(
-          function_names[i_name].c_str(), function_names[i_name].length());
+      function.name =
+          isolate->factory()->InternalizeUtf8String(function_names[i_name]);
       i_name++;
     }
   }

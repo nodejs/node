@@ -167,6 +167,32 @@ MaglevCallSiteInfo* MaglevInliner::ChooseNextCallSite() {
   return call_site;
 }
 
+namespace {
+
+bool IsMatchingTarget(compiler::JSHeapBroker* broker, ValueNode* function,
+                      compiler::FeedbackCellRef feedback_cell,
+                      compiler::SharedFunctionInfoRef shared) {
+  if (FastCreateClosure* fast_closure =
+          function->TryCast<FastCreateClosure>()) {
+    return fast_closure->feedback_cell().equals(feedback_cell) &&
+           fast_closure->shared_function_info().equals(shared);
+  }
+  if (CreateClosure* slow_closure = function->TryCast<CreateClosure>()) {
+    return slow_closure->feedback_cell().equals(feedback_cell) &&
+           slow_closure->shared_function_info().equals(shared);
+  }
+  if (IsConstantNode(function->opcode())) {
+    HeapConstant* constant = function->TryCast<HeapConstant>();
+    return constant != nullptr && constant->ref().IsJSFunction() &&
+           constant->ref().AsJSFunction().raw_feedback_cell(broker).equals(
+               feedback_cell) &&
+           constant->ref().AsJSFunction().shared(broker).equals(shared);
+  }
+  return true;
+}
+
+}  // namespace
+
 MaglevInliner::InliningResult MaglevInliner::BuildInlineFunction(
     MaglevCallSiteInfo* call_site, bool is_small) {
   CallKnownJSFunction* call_node = call_site->generic_call_node;
@@ -185,6 +211,19 @@ MaglevInliner::InliningResult MaglevInliner::BuildInlineFunction(
     return InliningResult::kFail;
   }
 
+  ValueNode* function = call_node->TargetInput().node()->Unwrap();
+  if (!IsMatchingTarget(broker(), function, call_site->feedback_cell, shared)) {
+    TRACE_INLINING(TraceSkip(shared)
+                   << "Target does not match call site; truncating block.");
+    // The preceding CheckInstanceType / CheckValue in call_block will
+    // unconditionally eager-deopt before reaching call_node, so call_node and
+    // the remainder of call_block are unreachable.
+    call_block->TruncateAt(call_node);
+    call_block->OverwriteControlWithAbort(AbortReason::kUnreachable);
+    graph_->set_may_have_unreachable_blocks(true);
+    return InliningResult::kDone;
+  }
+
   TRACE_INLINING(TraceInline(shared));
 
   // Check if the catch block might become unreachable, ie, the call is the
@@ -196,13 +235,12 @@ MaglevInliner::InliningResult MaglevInliner::BuildInlineFunction(
       !call_exception_handler_info->ShouldLazyDeopt()) {
     BasicBlock* catch_block = call_exception_handler_info->catch_block();
     catch_block_might_be_unreachable = true;
-    for (ExceptionHandlerInfo* info : call_block->exception_handlers()) {
-      if (info != call_exception_handler_info && info->HasExceptionHandler() &&
-          !info->ShouldLazyDeopt() && info->catch_block() == catch_block) {
+    call_block->ForEachNodeAndControl([&](NodeBase* node) {
+      if (node == call_node) return;
+      if (node->GetLiveCatchBlock() == catch_block) {
         catch_block_might_be_unreachable = false;
-        break;
       }
-    }
+    });
   }
   // Remove unreachable catch block if no throwable nodes were added during
   // inlining.
@@ -212,19 +250,14 @@ MaglevInliner::InliningResult MaglevInliner::BuildInlineFunction(
     graph_->set_may_have_unreachable_blocks(true);
   }
 
-  // Remove exception handler info from call block.
-  ExceptionHandlerInfo::List rem_handlers_in_call_block;
-  call_block->exception_handlers().TruncateAt(&rem_handlers_in_call_block,
-                                              call_exception_handler_info);
-  rem_handlers_in_call_block.DropHead();
-
   // Truncate the basic block.
   ZoneVector<Node*> rem_nodes_in_call_block =
       call_block->Split(call_node, zone());
 
   // Create a new compilation unit.
+  ValueNode* context = call_node->ContextInput().node()->Unwrap();
   MaglevCompilationUnit* inner_unit = MaglevCompilationUnit::NewInner(
-      zone(), caller_unit, shared, call_site->feedback_cell);
+      zone(), caller_unit, shared, call_site->feedback_cell, context, function);
 
   const int start_node_count = graph_->total_nodes();
 
@@ -265,9 +298,7 @@ MaglevInliner::InliningResult MaglevInliner::BuildInlineFunction(
   // remove the uses from the call node_inputs when overwriting the returned
   // value.
   ReduceResult result = inner_graph_builder.BuildInlineFunction(
-      caller_deopt_frame->GetSourcePosition(),
-      call_node->ContextInput().node()->Unwrap(),
-      call_node->TargetInput().node()->Unwrap(),
+      caller_deopt_frame->GetSourcePosition(), context, function,
       call_node->NewTargetInput().node()->Unwrap());
 
   // Budget accounting. We distinguish between small and regular function
@@ -341,8 +372,6 @@ MaglevInliner::InliningResult MaglevInliner::BuildInlineFunction(
   BasicBlock* final_block = inner_graph_builder.FinishInlinedBlockForCaller(
       control_node, rem_nodes_in_call_block);
   DCHECK_NOT_NULL(final_block);
-  final_block->exception_handlers().Append(
-      std::move(rem_handlers_in_call_block));
 
   // Update the predecessor of the successors of the {final_block}, that were
   // previously pointing to {call_block}.

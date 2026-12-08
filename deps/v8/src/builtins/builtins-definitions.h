@@ -5,12 +5,29 @@
 #ifndef V8_BUILTINS_BUILTINS_DEFINITIONS_H_
 #define V8_BUILTINS_BUILTINS_DEFINITIONS_H_
 
-#include "builtins-generated/bytecodes-builtins-list.h"
+#ifdef V8_METAGEN_GENERATION_PASS
+// During the metagen libclang harvest the generated headers may not
+// exist yet: the harvest runs before (and independently of) the
+// generators, so it must parse without them. Both lists only feed
+// BUILTIN_LIST's expansion downstream; defining them to empty keeps
+// the Builtin enum well-formed, minus entries the harvest never
+// references by name.
+#define BUILTIN_LIST_BYTECODE_HANDLERS(V_TSA, V)
+#define BUILTIN_LIST_FROM_TORQUE(CPP, TFJ_TSA, TFJ, TFC_TSA, TFC, TFS, TFH, ASM)
+#define TORQUE_FUNCTION_POINTER_TYPE_TO_BUILTIN_MAP(V)
+#else
+#include "src/builtins/bytecodes-builtins-list.h"
+// Torque's builtin definitions: the checked-in copy under src/gen/ if
+// v8_use_checked_in_generated_headers, the generated header otherwise. See
+// src/gen/README.md.
+#ifdef V8_USE_CHECKED_IN_GENERATED_HEADERS
+#include "src/gen/intl-wasm/builtin-definitions.h"  // IWYU pragma: export
+#else
+#include "torque-generated/builtin-definitions.h"  // IWYU pragma: export, nogncheck
+#endif
+#endif
 #include "src/base/strong-alias.h"
 #include "src/common/globals.h"
-
-// include generated header
-#include "torque-generated/builtin-definitions.h"
 
 namespace v8 {
 namespace internal {
@@ -169,6 +186,18 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
 #define GENERATE_BUILTIN_TYPED_BITWISE_HANDLER(V, OP) \
   TYPED_BINOP_HANDLER_HELPER(V, OP, None)             \
   TYPED_BINOP_HANDLER_HELPER(V, OP, SignedSmall)
+
+#define TYPED_UNOP_HANDLER_HELPER(V, OPERATION, TYPE) \
+  V(OPERATION##_##TYPE##_Baseline, UnaryOp_WithEmbeddedFeedbackOffset)
+
+#define GENERATE_BUILTIN_TYPED_UNOP_HANDLER(V, OP) \
+  TYPED_UNOP_HANDLER_HELPER(V, OP, None)           \
+  TYPED_UNOP_HANDLER_HELPER(V, OP, SignedSmall)
+
+#define GENERATE_BUILTIN_TYPED_NEGATE_HANDLER(V)    \
+  TYPED_UNOP_HANDLER_HELPER(V, Negate, None)        \
+  TYPED_UNOP_HANDLER_HELPER(V, Negate, SignedSmall) \
+  TYPED_UNOP_HANDLER_HELPER(V, Negate, Number)
 #endif
 
 /* Tiering related builtins
@@ -199,13 +228,14 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   BUILTIN_LIST_BASE_TIERING_TURBOFAN(TFC)          \
   TFC(FunctionLogNextExecution, JSTrampoline)      \
   TFC(MarkReoptimizeLazyDeoptimized, JSTrampoline) \
-  TFC(MarkLazyDeoptimized, JSTrampoline)
+  TFC(MarkLazyDeoptimized, JSTrampoline)           \
+  TFC(MarkFlushed, JSTrampoline)
 
 #define BUILTIN_LIST_BASE_TIER1(CPP, TFJ_TSA, TFJ, TFC_TSA, TFC, TFS, TFH,     \
                                 ASM)                                           \
   /* GC write barriers */                                                      \
-  TFC(IndirectPointerBarrierSaveFP, IndirectPointerWriteBarrier)               \
-  TFC(IndirectPointerBarrierIgnoreFP, IndirectPointerWriteBarrier)             \
+  TFC(TrustedPointerBarrierSaveFP, TrustedPointerWriteBarrier)                 \
+  TFC(TrustedPointerBarrierIgnoreFP, TrustedPointerWriteBarrier)               \
                                                                                \
   /* Adaptors for CPP builtins with various formal parameter counts. */        \
   /* We split these versions for simplicity (not all architectures have */     \
@@ -511,6 +541,8 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   TFS(SetDataProperties, NeedsContext{true}, kTarget, kSource)                 \
   TFS(ProxyGetPropertyFastPath, NeedsContext{true}, kProxy, kName, kReceiver,  \
       kHandler)                                                                \
+  TFC(ProxyGetPropertyTrapResultLazyDeoptContinuation,                         \
+      ProxyGetPropertyTrapResultLazyDeoptContinuation)                         \
   TFC(CopyDataPropertiesWithExcludedPropertiesOnStack,                         \
       CopyDataPropertiesWithExcludedPropertiesOnStack)                         \
   TFC(CopyDataPropertiesWithExcludedProperties,                                \
@@ -540,6 +572,12 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
       ArrayNoArgumentConstructor)                                              \
   TFC(ArrayNoArgumentConstructor_HoleySmi_DontOverride,                        \
       ArrayNoArgumentConstructor)                                              \
+  TFC(ArrayNoArgumentConstructor_Packed_DontOverride,                          \
+      ArrayNoArgumentConstructor)                                              \
+  TFC(ArrayNoArgumentConstructor_PackedDouble_DontOverride,                    \
+      ArrayNoArgumentConstructor)                                              \
+  TFC(ArrayNoArgumentConstructor_HoleyDouble_DontOverride,                     \
+      ArrayNoArgumentConstructor)                                              \
   TFC(ArrayNoArgumentConstructor_PackedSmi_DisableAllocationSites,             \
       ArrayNoArgumentConstructor)                                              \
   TFC(ArrayNoArgumentConstructor_HoleySmi_DisableAllocationSites,              \
@@ -555,6 +593,12 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   TFC(ArraySingleArgumentConstructor_PackedSmi_DontOverride,                   \
       ArraySingleArgumentConstructor)                                          \
   TFC(ArraySingleArgumentConstructor_HoleySmi_DontOverride,                    \
+      ArraySingleArgumentConstructor)                                          \
+  TFC(ArraySingleArgumentConstructor_Packed_DontOverride,                      \
+      ArraySingleArgumentConstructor)                                          \
+  TFC(ArraySingleArgumentConstructor_PackedDouble_DontOverride,                \
+      ArraySingleArgumentConstructor)                                          \
+  TFC(ArraySingleArgumentConstructor_HoleyDouble_DontOverride,                 \
       ArraySingleArgumentConstructor)                                          \
   TFC(ArraySingleArgumentConstructor_PackedSmi_DisableAllocationSites,         \
       ArraySingleArgumentConstructor)                                          \
@@ -775,14 +819,10 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   IF_WASM(TFJ, WasmMethodWrapper, kDontAdaptArgumentsSentinel)                 \
   ASM(FunctionPrototypeCall, JSTrampoline)                                     \
   CPP(FunctionPrototypeToString, kDontAdaptArgumentsSentinel)                  \
-  IF_FUNCTION_ARGUMENTS_CALLER_ARE_ON_PROTOTYPE(                               \
-      CPP, FunctionPrototypeLegacyArgumentsGetter, JSParameterCount(0))        \
-  IF_FUNCTION_ARGUMENTS_CALLER_ARE_ON_PROTOTYPE(                               \
-      CPP, FunctionPrototypeLegacyArgumentsSetter, JSParameterCount(1))        \
-  IF_FUNCTION_ARGUMENTS_CALLER_ARE_ON_PROTOTYPE(                               \
-      CPP, FunctionPrototypeLegacyCallerGetter, JSParameterCount(0))           \
-  IF_FUNCTION_ARGUMENTS_CALLER_ARE_ON_PROTOTYPE(                               \
-      CPP, FunctionPrototypeLegacyCallerSetter, JSParameterCount(1))           \
+  CPP(FunctionPrototypeLegacyArgumentsGetter, JSParameterCount(0))             \
+  CPP(FunctionPrototypeLegacyArgumentsSetter, JSParameterCount(1))             \
+  CPP(FunctionPrototypeLegacyCallerGetter, JSParameterCount(0))                \
+  CPP(FunctionPrototypeLegacyCallerSetter, JSParameterCount(1))                \
                                                                                \
   /* Belongs to Objects but is a dependency of GeneratorPrototypeResume */     \
   TFS(CreateIterResultObject, NeedsContext{true}, kValue, kDone)               \
@@ -852,6 +892,9 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   TFH(DefineNamedOwnIC, StoreWithVector)                                       \
   TFH(DefineNamedOwnICTrampoline, Store)                                       \
   TFH(DefineNamedOwnICBaseline, StoreBaseline)                                 \
+  TFH(DefineNamedOwnInLiteralIC, StoreWithVector)                              \
+  TFH(DefineNamedOwnInLiteralICTrampoline, Store)                              \
+  TFH(DefineNamedOwnInLiteralICBaseline, StoreBaseline)                        \
   TFH(KeyedStoreIC, StoreWithVector)                                           \
   TFH(KeyedStoreICTrampoline, Store)                                           \
   TFH(KeyedStoreICTrampoline_Megamorphic, Store)                               \
@@ -1058,14 +1101,22 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   TFC(GreaterThanOrEqual_WithEmbeddedFeedback, Compare_WithEmbeddedFeedback)   \
                                                                                \
   /* Unary ops with feedback collection */                                     \
-  TFC(BitwiseNot_Baseline, UnaryOp_Baseline)                                   \
-  TFC(Decrement_Baseline, UnaryOp_Baseline)                                    \
-  TFC(Increment_Baseline, UnaryOp_Baseline)                                    \
-  TFC(Negate_Baseline, UnaryOp_Baseline)                                       \
-  IF_TSA(TFC_TSA, TFC, BitwiseNot_WithFeedback, UnaryOp_WithFeedback)          \
-  TFC(Decrement_WithFeedback, UnaryOp_WithFeedback)                            \
-  TFC(Increment_WithFeedback, UnaryOp_WithFeedback)                            \
-  TFC(Negate_WithFeedback, UnaryOp_WithFeedback)                               \
+  TFC(BitwiseNot_Generic_Baseline, UnaryOp_WithEmbeddedFeedbackOffset)         \
+  IF_SPARKPLUG_PLUS(GENERATE_BUILTIN_TYPED_UNOP_HANDLER, TFC, BitwiseNot)      \
+  IF_SPARKPLUG_PLUS(TFC, BitwiseNotAndTryPatchCode, UnaryOpAndTryPatchCode)    \
+  TFC(Decrement_Generic_Baseline, UnaryOp_WithEmbeddedFeedbackOffset)          \
+  IF_SPARKPLUG_PLUS(GENERATE_BUILTIN_TYPED_UNOP_HANDLER, TFC, Decrement)       \
+  IF_SPARKPLUG_PLUS(TFC, DecrementAndTryPatchCode, UnaryOpAndTryPatchCode)     \
+  TFC(Increment_Generic_Baseline, UnaryOp_WithEmbeddedFeedbackOffset)          \
+  IF_SPARKPLUG_PLUS(GENERATE_BUILTIN_TYPED_UNOP_HANDLER, TFC, Increment)       \
+  IF_SPARKPLUG_PLUS(TFC, IncrementAndTryPatchCode, UnaryOpAndTryPatchCode)     \
+  TFC(Negate_Generic_Baseline, UnaryOp_WithEmbeddedFeedbackOffset)             \
+  IF_SPARKPLUG_PLUS(GENERATE_BUILTIN_TYPED_NEGATE_HANDLER, TFC)                \
+  IF_SPARKPLUG_PLUS(TFC, NegateAndTryPatchCode, UnaryOpAndTryPatchCode)        \
+  IF_TSA(TFC_TSA, TFC, BitwiseNot_WithFeedback, UnaryOp_WithEmbeddedFeedback)  \
+  TFC(Decrement_WithFeedback, UnaryOp_WithEmbeddedFeedback)                    \
+  TFC(Increment_WithFeedback, UnaryOp_WithEmbeddedFeedback)                    \
+  TFC(Negate_WithFeedback, UnaryOp_WithEmbeddedFeedback)                       \
                                                                                \
   /* Object */                                                                 \
   TFJ(ObjectAssign, kDontAdaptArgumentsSentinel)                               \
@@ -1466,9 +1517,10 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   IF_WASM(ASM, WasmCompileLazy, WasmDummy)                                     \
   IF_WASM(ASM, WasmLiftoffFrameSetup, WasmDummy)                               \
   IF_WASM(ASM, WasmDebugBreak, WasmDummy)                                      \
-  IF_WASM(ASM, WasmDebugTrap, WasmDummy)                                       \
+  IF_WASM(ASM, WasmTrapHandlerThrowTrap, WasmDummy)                            \
   IF_WASM(ASM, WasmOnStackReplace, WasmDummy)                                  \
   IF_WASM(ASM, WasmHandleStackOverflow, WasmHandleStackOverflow)               \
+  IF_WASM(ASM, WasmReturnFromSegment, WasmDummy)                               \
   IF_WASM(TFC, WasmFloat32ToNumber, WasmFloat32ToNumber)                       \
   IF_WASM(TFC, WasmFloat64ToNumber, WasmFloat64ToTagged)                       \
   IF_WASM(TFC, WasmFloat64ToString, WasmFloat64ToTagged)                       \
@@ -1504,15 +1556,6 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   CPP(SharedStructConstructor, JSParameterCount(0))                            \
   CPP(SharedArrayConstructor, JSParameterCount(0))                             \
   CPP(SharedArrayIsSharedArray, JSParameterCount(1))                           \
-  CPP(AtomicsMutexConstructor, JSParameterCount(0))                            \
-  CPP(AtomicsMutexIsMutex, JSParameterCount(1))                                \
-  CPP(AtomicsMutexLock, JSParameterCount(2))                                   \
-  CPP(AtomicsMutexLockWithTimeout, JSParameterCount(3))                        \
-  CPP(AtomicsMutexTryLock, JSParameterCount(2))                                \
-  CPP(AtomicsConditionConstructor, JSParameterCount(0))                        \
-  CPP(AtomicsConditionIsCondition, JSParameterCount(1))                        \
-  CPP(AtomicsConditionWait, kDontAdaptArgumentsSentinel)                       \
-  CPP(AtomicsConditionNotify, kDontAdaptArgumentsSentinel)                     \
                                                                                \
   /* AsyncGenerator */                                                         \
                                                                                \

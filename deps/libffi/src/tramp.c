@@ -44,16 +44,20 @@
 #include <ffi_common.h>
 
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <tramp.h>
 #ifdef __linux__
 #include <linux/limits.h>
 #include <linux/types.h>
+#include <link.h>
 #endif
 #ifdef __CYGWIN__
 #include <limits.h>
@@ -142,6 +146,9 @@ enum tramp_globals_status {
  *
  * fd
  *	File descriptor of binary file that contains the trampoline code table.
+ * dev, ino
+ *	Identity of the file fd referred to when it was opened. The host can
+ *	close fd behind libffi's back, and the number then gets reused.
  * offset
  *	Offset of the trampoline code table in that file.
  * text
@@ -162,6 +169,8 @@ enum tramp_globals_status {
 struct tramp_globals
 {
   int fd;
+  dev_t dev;
+  ino_t ino;
   off_t offset;
   void *text;
   size_t map_size;
@@ -180,11 +189,13 @@ static struct tramp_globals tramp_globals;
  * The trampoline file is the file used to map the trampoline code table into
  * the address space of a process. There are two ways to get this file:
  *
- * - From the OS. E.g., on Linux, /proc/<pid>/maps lists all the memory
- *   mappings for <pid>. For file-backed mappings, maps supplies the file name
- *   and the file offset. Using this, we can locate the mapping that maps
- *   libffi and get the path to the libffi binary. And, we can compute the
- *   offset of the trampoline code table within that binary.
+ * - From the OS. E.g., on Linux, /proc/self/maps lists all the memory
+ *   mappings of the process. For file-backed mappings, maps supplies the
+ *   file name and the file offset. Using this, we can locate the mapping
+ *   that maps libffi and get the path to the libffi binary. And, we can
+ *   compute the offset of the trampoline code table within that binary.
+ *   Each code table mapped from the file is compared with the code table in
+ *   the text segment before it is used.
  *
  * - Else, if we can create a temporary file, we can write the trampoline code
  *   table from the text segment into the temporary file.
@@ -201,96 +212,384 @@ static int tramp_table_alloc (void);
 
 #if defined (__linux__) || defined (__CYGWIN__)
 
-/* Stringify a macro value for use in a scanf field-width specifier.  */
-#define FFI_TRAMP_STR_(x) #x
-#define FFI_TRAMP_STR(x)  FFI_TRAMP_STR_(x)
+/*
+ * Setting up static trampolines can fail because they cannot be used in this
+ * process at all (e.g., no /proc and no temporary file that can be mapped
+ * PROT_EXEC), or because the process was out of file descriptors or memory
+ * at that moment.  Only the former may be remembered as "not supported":
+ * caching the latter would put every closure of the process in writable and
+ * executable memory after a shortage that lasted for one call.
+ *
+ * The functions below return 1 on success, 0 if static trampolines cannot be
+ * used, and -1 if they could not be set up this time.  This function
+ * classifies the failure of the call that just set errno.
+ */
+static int
+tramp_failure (void)
+{
+  switch (errno)
+    {
+    case EMFILE:
+    case ENFILE:
+    case ENOMEM:
+    case EAGAIN:
+      return -1;
+    default:
+      return 0;
+    }
+}
+
+/*
+ * Record which file tramp_globals.fd refers to.
+ */
+static int
+ffi_tramp_fd_remember (void)
+{
+  struct stat st;
+
+  if (fstat (tramp_globals.fd, &st) != 0)
+    return 0;
+  tramp_globals.dev = st.st_dev;
+  tramp_globals.ino = st.st_ino;
+  return 1;
+}
+
+/*
+ * Check that tramp_globals.fd still refers to the file it was opened for.
+ * libffi keeps it open for the life of the process, but the host does not
+ * know about it: a host that closes descriptors it did not open (e.g.,
+ * closefrom (3) when it becomes a daemon) closes it, and the number then
+ * goes to the next file the host opens.  Mapping that file as code would
+ * run its contents.
+ */
+static int
+ffi_tramp_fd_is_ours (void)
+{
+  struct stat st;
+
+  return (tramp_globals.fd != -1
+	  && fstat (tramp_globals.fd, &st) == 0
+	  && st.st_dev == tramp_globals.dev
+	  && st.st_ino == tramp_globals.ino);
+}
+
+#ifdef __linux__
+/*
+ * The name of the loaded object that contains ADDR, as the dynamic loader
+ * recorded it.  It can differ from the kernel's name for the file in
+ * /proc/self/maps, which a process in another mount namespace (an
+ * application sandbox, for instance) may be unable to open.  The main
+ * program has no name in the link map; /proc/self/exe stands for it.
+ *
+ * Only absolute names are accepted.  A relative name was resolved against
+ * the working directory at load time and may name a different file now.
+ */
+struct ffi_tramp_object
+{
+  uintptr_t addr;
+  char *name;
+  size_t name_size;
+  int found;
+};
+
+static int
+ffi_tramp_find_object (struct dl_phdr_info *info, size_t size MAYBE_UNUSED,
+		       void *data)
+{
+  struct ffi_tramp_object *obj = data;
+  size_t i;
+
+  for (i = 0; i < (size_t) info->dlpi_phnum; i++)
+    {
+      const ElfW(Phdr) *phdr = &info->dlpi_phdr[i];
+      uintptr_t start;
+
+      if (phdr->p_type != PT_LOAD)
+	continue;
+
+      start = (uintptr_t) info->dlpi_addr + phdr->p_vaddr;
+      if (obj->addr >= start && obj->addr < start + phdr->p_memsz)
+	{
+	  const char *name = info->dlpi_name;
+
+	  if (name == NULL || *name == '\0')
+	    name = "/proc/self/exe";
+
+	  if (*name == '/'
+	      && strlen (name) < obj->name_size)
+	    {
+	      strcpy (obj->name, name);
+	      obj->found = 1;
+	    }
+	  return 1;
+	}
+    }
+
+  return 0;
+}
+
+static int
+ffi_tramp_loader_path (uintptr_t addr, char *buf, size_t size)
+{
+  struct ffi_tramp_object obj;
+
+  obj.addr = addr;
+  obj.name = buf;
+  obj.name_size = size;
+  obj.found = 0;
+
+  dl_iterate_phdr (ffi_tramp_find_object, &obj);
+  return obj.found;
+}
+#endif /* __linux__ */
 
 static int
 ffi_tramp_get_libffi (void)
 {
   FILE *fp;
-  /* `file' is sized PATH_MAX+1 so a scanf field width of PATH_MAX
-     (which permits PATH_MAX characters plus the terminating NUL) cannot
-     overflow.  */
-  char file[PATH_MAX+1], line[PATH_MAX+100], perm[10], dev[10];
+  char perm[10], dev[10];
   unsigned long start, end, offset, inode;
   uintptr_t addr = (uintptr_t) tramp_globals.text;
-  int nfields, found;
+  int nfields, found, path_off, ret, fd;
+  char *line = NULL, *path = NULL, *nl;
+  size_t line_size = 0;
+  struct stat st;
   int open_flags = O_RDONLY;
 
 #ifdef O_CLOEXEC
   open_flags |= O_CLOEXEC;
 #endif
 
-  snprintf (file, sizeof (file), "/proc/%d/maps", getpid());
-  fp = fopen (file, "r");
+  /*
+   * Use /proc/self rather than /proc/<getpid ()>.  getpid () is relative to
+   * the caller's PID namespace, while the numbered entries of a procfs
+   * mount belong to the namespace it was mounted for, so in a PID namespace
+   * that still sees an outer /proc, /proc/<getpid ()>/maps would describe
+   * some other process.
+   */
+  /*
+   * Open it close-on-exec, so that a program another thread execs while we
+   * read does not inherit a descriptor to our address-space layout.
+   */
+  fd = open ("/proc/self/maps", open_flags);
+  if (fd == -1)
+    return tramp_failure ();
+  fp = fdopen (fd, "r");
   if (fp == NULL)
-    return 0;
+    {
+      ret = tramp_failure ();
+      close (fd);
+      return ret;
+    }
 
   found = 0;
-  while (feof (fp) == 0) {
-    if (fgets (line, sizeof (line), fp) == 0)
-      break;
-
-    /* Bound the path field width so a long mapping name cannot overflow
-       the fixed-size `file' buffer.  */
-    nfields = sscanf (line,
-      "%lx-%lx %9s %lx %9s %ld %" FFI_TRAMP_STR(PATH_MAX) "s",
-      &start, &end, perm, &offset, dev, &inode, file);
-    if (nfields != 7)
+  inode = 0;
+  /*
+   * Read whole lines.  The kernel prints a mapping's path however long it
+   * is, so with a fixed-size buffer a long line would come back in pieces,
+   * and the later pieces, whose text comes from directory names anybody
+   * may choose, would be parsed as entries of their own.
+   * The kernel escapes newlines in names, so every
+   * line read here starts with fields written by the kernel.
+   */
+  while (getline (&line, &line_size, fp) != -1) {
+    /*
+     * Parse the six fixed fields and record where the path begins with %n.
+     * The path is taken as the rest of the line rather than with a "%s"
+     * field because the kernel does not escape spaces in the maps name
+     * field, so "%s" would truncate a path that contains a space and libffi
+     * could open and map the wrong file (GHSA-fq46-69xf-x5gf).
+     */
+    path_off = 0;
+    nfields = sscanf (line, "%lx-%lx %9s %lx %9s %lu %n",
+      &start, &end, perm, &offset, dev, &inode, &path_off);
+    if (nfields != 6 || path_off == 0)
       continue;
 
     if (addr >= start && addr < end) {
       tramp_globals.offset = offset + (addr - start);
+      path = line + path_off;
       found = 1;
       break;
     }
   }
   fclose (fp);
 
+  /*
+   * If no mapping contains the code table there is nothing to map.  An
+   * empty or unusable path is not final: the loader's name for the object
+   * is tried below, and the temp-file trampoline is the last resort.
+   */
   if (!found)
-    return 0;
+    {
+      free (line);
+      return 0;
+    }
 
-  tramp_globals.fd = open (file, open_flags);
+  /* Drop the trailing newline so the path can be opened.  */
+  nl = strchr (path, '\n');
+  if (nl != NULL)
+    *nl = '\0';
+
+  tramp_globals.fd = -1;
+  if (*path != '\0')
+    {
+      tramp_globals.fd = open (path, open_flags);
+      if (tramp_globals.fd == -1 && tramp_failure () < 0)
+	{
+	  /* Out of descriptors or memory: decide nothing now.  */
+	  free (line);
+	  return -1;
+	}
+    }
+  free (line);
+
+  /*
+   * Verify that the file just opened is the file that backs the mapping we
+   * selected, by comparing its inode with the one from the maps line.
+   * Without this the path could have been replaced, or be a symlink to
+   * another file, between reading the maps line and the open, letting an
+   * attacker substitute the bytes libffi maps as executable trampoline code
+   * (GHSA-fq46-69xf-x5gf).  Only the inode is compared: the device number in
+   * /proc/self/maps does not match stat(2)'s st_dev on btrfs, overlayfs and
+   * some other filesystems, so comparing st_dev would reject the real file
+   * there.  A file that fails this check is not used.
+   */
+  if (tramp_globals.fd != -1
+      && (fstat (tramp_globals.fd, &st) != 0
+	  || (unsigned long) st.st_ino != inode))
+    {
+      close (tramp_globals.fd);
+      tramp_globals.fd = -1;
+    }
+
+#ifdef __linux__
+  if (tramp_globals.fd == -1)
+    {
+      char loader_path[PATH_MAX];
+
+      /*
+       * The maps name is the kernel's name for the file and may not be
+       * usable from this process's mount namespace.  Try the name the
+       * dynamic loader used.  Its inode cannot be compared with the maps
+       * entry (the same file seen through another mount can have another
+       * inode number), so this descriptor is trusted only because
+       * tramp_table_map () compares every code table mapped from it with
+       * the code table in our own text before any trampoline is handed
+       * out.
+       */
+      if (ffi_tramp_loader_path (addr, loader_path, sizeof (loader_path)))
+	{
+	  tramp_globals.fd = open (loader_path, open_flags);
+	  if (tramp_globals.fd == -1 && tramp_failure () < 0)
+	    return -1;
+	}
+    }
+#endif
+
   if (tramp_globals.fd == -1)
     return 0;
 
-  /*
-   * Allocate a trampoline table just to make sure that the trampoline code
-   * table can be mapped.
-   */
-  if (!tramp_table_alloc ())
+  if (fstat (tramp_globals.fd, &st) != 0)
     {
       close (tramp_globals.fd);
       tramp_globals.fd = -1;
       return 0;
     }
-  return 1;
+  tramp_globals.dev = st.st_dev;
+  tramp_globals.ino = st.st_ino;
+
+  /*
+   * Allocate a trampoline table just to make sure that the trampoline code
+   * table can be mapped.
+   */
+  ret = tramp_table_alloc ();
+  if (ret <= 0)
+    {
+      close (tramp_globals.fd);
+      tramp_globals.fd = -1;
+    }
+  return ret;
 }
 
 #endif /* defined (__linux__) || defined (__CYGWIN__) */
 
 #if defined (__linux__) || defined (__CYGWIN__)
 
+/*
+ * Every trampoline code table is a private mapping of tramp_globals.fd, so a
+ * write to the file shows up in all of them. The temporary file is opened
+ * read-write and the descriptor survives fork (), so once the code table has
+ * been written, make the file immutable: seal it (memfd) or else make it
+ * read-only for everyone but its owner and replace the descriptor with a
+ * read-only one.
+ */
+static int
+ffi_tramp_seal_temp_file (void)
+{
+  char path[64];
+  int fd;
+  int open_flags = O_RDONLY;
+
+#ifdef F_ADD_SEALS
+  if (fcntl (tramp_globals.fd, F_ADD_SEALS,
+	     F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) == 0)
+    return 1;
+#endif
+
+#ifdef O_CLOEXEC
+  open_flags |= O_CLOEXEC;
+#endif
+
+  /* A read-only descriptor alone is not enough: a child under another uid
+     could reopen /proc/self/fd/N for writing, and a memfd is mode 0777.
+     Take away write permission first.  */
+  if (fchmod (tramp_globals.fd, S_IRUSR) != 0)
+    return 0;
+
+  snprintf (path, sizeof (path), "/proc/self/fd/%d", tramp_globals.fd);
+  fd = open (path, open_flags);
+  if (fd == -1)
+    return 0;
+
+  close (tramp_globals.fd);
+  tramp_globals.fd = fd;
+  return 1;
+}
+
 static int
 ffi_tramp_get_temp_file (void)
 {
   ssize_t count;
+  int ret;
 
   tramp_globals.offset = 0;
+
+  /* open_temp_exec_file () leaves errno alone if it has nothing to try.  */
+  errno = 0;
   tramp_globals.fd = open_temp_exec_file ();
+  if (tramp_globals.fd == -1)
+    return tramp_failure ();
 
   /*
-   * Write the trampoline code table into the temporary file and allocate a
-   * trampoline table to make sure that the temporary file can be mapped.
+   * Write the trampoline code table into the temporary file, make the file
+   * read-only and allocate a trampoline table to make sure that the temporary
+   * file can be mapped.
    */
   count = write(tramp_globals.fd, tramp_globals.text, tramp_globals.map_size);
-  if (count >=0 && (size_t)count == tramp_globals.map_size && tramp_table_alloc ())
+  if (count < 0)
+    ret = tramp_failure ();
+  else if ((size_t)count != tramp_globals.map_size
+	   || !ffi_tramp_seal_temp_file () || !ffi_tramp_fd_remember ())
+    ret = 0;
+  else
+    ret = tramp_table_alloc ();
+  if (ret > 0)
     return 1;
 
   close (tramp_globals.fd);
   tramp_globals.fd = -1;
-  return 0;
+  return ret;
 }
 
 #endif /* defined (__linux__) || defined (__CYGWIN__) */
@@ -302,8 +601,15 @@ ffi_tramp_get_temp_file (void)
 static int
 ffi_tramp_init_os (void)
 {
-  if (ffi_tramp_get_libffi ())
-    return 1;
+  int ret;
+
+  /*
+   * Fall back to the temporary file only if the first method cannot work,
+   * not if it merely ran out of resources.
+   */
+  ret = ffi_tramp_get_libffi ();
+  if (ret != 0)
+    return ret;
   return ffi_tramp_get_temp_file ();
 }
 
@@ -352,6 +658,7 @@ static int
 tramp_table_map (struct tramp_table *table)
 {
   char *addr;
+  int ret;
 
   /*
    * Create an anonymous mapping twice the map size. The top half will be used
@@ -360,7 +667,7 @@ tramp_table_map (struct tramp_table *table)
   addr = mmap (NULL, tramp_globals.map_size * 2, PROT_READ | PROT_WRITE,
     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (addr == MAP_FAILED)
-    return 0;
+    return tramp_failure ();
 
   /*
    * Replace the top half of the anonymous mapping with the code table mapping.
@@ -369,9 +676,25 @@ tramp_table_map (struct tramp_table *table)
     MAP_PRIVATE | MAP_FIXED, tramp_globals.fd, tramp_globals.offset);
   if (table->code_table == MAP_FAILED)
     {
+      ret = tramp_failure ();
+      (void) munmap (addr, tramp_globals.map_size * 2);
+      return ret;
+    }
+
+  /*
+   * Every trampoline handed out from this table will run the bytes just
+   * mapped, so make sure they are the trampoline code table and not
+   * whatever another file holds at that offset.  The file was found by
+   * name and is kept open by descriptor number, and either can end up
+   * referring to a file libffi did not mean to use.
+   */
+  if (memcmp (table->code_table, tramp_globals.text,
+	      tramp_globals.map_size) != 0)
+    {
       (void) munmap (addr, tramp_globals.map_size * 2);
       return 0;
     }
+
   table->parm_table = table->code_table + tramp_globals.map_size;
   return 1;
 }
@@ -389,11 +712,17 @@ tramp_table_unmap (struct tramp_table *table)
 
 /*
  * Initialize the static trampoline feature.
+ *
+ * Return 1 if static trampolines are in use and 0 if they cannot be used in
+ * this process; either answer is final.  Return -1 if they could not be set
+ * up for want of file descriptors or memory; nothing is decided then, and
+ * the next call tries again.
  */
 static int
 ffi_tramp_init (void)
 {
   long page_size;
+  int ret;
 
   if (tramp_globals.status == TRAMP_GLOBALS_PASSED)
     return 1;
@@ -431,14 +760,12 @@ ffi_tramp_init (void)
       return 0;
     }
 
-  if (ffi_tramp_init_os ())
-    {
-      tramp_globals.status = TRAMP_GLOBALS_PASSED;
-      return 1;
-    }
-
-  tramp_globals.status = TRAMP_GLOBALS_FAILED;
-  return 0;
+  ret = ffi_tramp_init_os ();
+  if (ret > 0)
+    tramp_globals.status = TRAMP_GLOBALS_PASSED;
+  else if (ret == 0)
+    tramp_globals.status = TRAMP_GLOBALS_FAILED;
+  return ret;
 }
 
 /* ---------------------- Trampoline Table functions ---------------------- */
@@ -448,7 +775,9 @@ ffi_tramp_init (void)
 static void tramp_add (struct tramp *tramp);
 
 /*
- * Allocate and initialize a trampoline table.
+ * Allocate and initialize a trampoline table.  Return 1 on success.  On
+ * failure, return -1 if we ran out of memory or mappings, and 0 if the code
+ * table cannot be mapped at all.
  */
 static int
 tramp_table_alloc (void)
@@ -457,7 +786,7 @@ tramp_table_alloc (void)
   struct tramp *tramp_array, *tramp;
   size_t size;
   char *code, *parm;
-  int i;
+  int i, ret;
 
   /*
    * If we already have tables with free trampolines, there is no need to
@@ -471,11 +800,12 @@ tramp_table_alloc (void)
    */
   table = malloc (sizeof (*table));
   if (table == NULL)
-    return 0;
+    return -1;
 
   /*
    * Allocate new trampoline structures.
    */
+  ret = -1;
   tramp_array = malloc (sizeof (*tramp) * tramp_globals.ntramp);
   if (tramp_array == NULL)
     goto free_table;
@@ -483,7 +813,8 @@ tramp_table_alloc (void)
   /*
    * Map a code table and a parameter table into the caller's address space.
    */
-  if (!tramp_table_map (table))
+  ret = tramp_table_map (table);
+  if (ret <= 0)
     {
       /*
        * Failed to map the code and parameter tables.
@@ -524,7 +855,7 @@ free_tramp_array:
   free (tramp_array);
 free_table:
   free (table);
-  return 0;
+  return ret;
 }
 
 /*
@@ -620,6 +951,13 @@ tramp_del (struct tramp *tramp)
 
 /* ------------------------ Trampoline API functions ------------------------ */
 
+/*
+ * Return 1 if closures use static trampolines, 0 if they do not, and -1 if
+ * that could not be decided yet (see ffi_tramp_init ()).  A caller that gets
+ * -1 must fail instead of allocating closure memory.  No closure exists
+ * before 0 or 1 has been returned, so callers that are handed a closure
+ * never see -1.
+ */
 int
 ffi_tramp_is_supported(void)
 {
@@ -641,13 +979,29 @@ ffi_tramp_alloc (int flags)
 
   ffi_tramp_lock();
 
-  if (!ffi_tramp_init () || flags != 0)
+  if (ffi_tramp_init () <= 0 || flags != 0)
     {
       ffi_tramp_unlock();
       return NULL;
     }
 
-  if (!tramp_table_alloc ())
+  /*
+   * A new code table is about to be mapped from tramp_globals.fd.  If the
+   * descriptor no longer refers to our file, leave the number to whoever
+   * owns it now and acquire the trampoline file again; that also maps the
+   * new table.
+   */
+  if (tramp_globals.nfree_tables == 0 && !ffi_tramp_fd_is_ours ())
+    {
+      tramp_globals.fd = -1;
+      if (ffi_tramp_init_os () <= 0)
+	{
+	  ffi_tramp_unlock();
+	  return NULL;
+	}
+    }
+
+  if (tramp_table_alloc () <= 0)
     {
       ffi_tramp_unlock();
       return NULL;

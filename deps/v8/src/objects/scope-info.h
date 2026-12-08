@@ -7,6 +7,7 @@
 
 #include "src/base/bit-field.h"
 #include "src/common/globals.h"
+#include "src/objects/bit-field-group.h"
 #include "src/objects/dependent-code.h"
 #include "src/objects/fixed-array.h"
 #include "src/objects/function-kind.h"
@@ -44,7 +45,8 @@ struct VariableLookupResult {
   int initializer_position;
 };
 
-// LINT.IfChange(ScopeInfoStructs)
+// Layout of the function_variable_info / module_variables sections of the
+// ScopeInfo tail (see the layout comment at the end of the class).
 struct FunctionVariableInfo {
   TaggedMember<Object> name;
   TaggedMember<Smi> context_or_stack_slot_index;
@@ -55,7 +57,6 @@ struct ModuleVariableInfo {
   TaggedMember<Smi> index;
   TaggedMember<Smi> properties;
 };
-// LINT.ThenChange(src/objects/scope-info.tq)
 
 // ScopeInfo represents information about different scopes of a source
 // program  and the allocation of the scope's variables. Scope information
@@ -66,33 +67,69 @@ struct ModuleVariableInfo {
 // routines.
 V8_OBJECT class ScopeInfo : public HeapObject {
  public:
-  // Bit positions in |flags|.
-  using ScopeTypeBits = base::BitField<ScopeType, 0, 4, uint32_t>;
-  using SloppyEvalCanExtendVarsBit = ScopeTypeBits::Next<bool, 1>;
-  using LanguageModeBit = SloppyEvalCanExtendVarsBit::Next<LanguageMode, 1>;
-  using DeclarationScopeBit = LanguageModeBit::Next<bool, 1>;
-  using ReceiverVariableBits =
-      DeclarationScopeBit::Next<VariableAllocationInfo, 2>;
-  using ClassScopeHasPrivateBrandBit = ReceiverVariableBits::Next<bool, 1>;
-  using HasSavedClassVariableBit = ClassScopeHasPrivateBrandBit::Next<bool, 1>;
-  using AllocatesArgumentsBit = HasSavedClassVariableBit::Next<bool, 1>;
-  using FunctionVariableBits =
-      AllocatesArgumentsBit::Next<VariableAllocationInfo, 2>;
-  using HasInferredFunctionNameBit = FunctionVariableBits::Next<bool, 1>;
-  using HasSimpleParametersBit = HasInferredFunctionNameBit::Next<bool, 1>;
-  using FunctionKindBits = HasSimpleParametersBit::Next<FunctionKind, 5>;
-  using HasOuterScopeInfoBit = FunctionKindBits::Next<bool, 1>;
-  using IsDebugEvaluateScopeBit = HasOuterScopeInfoBit::Next<bool, 1>;
-  using ForceContextAllocationBit = IsDebugEvaluateScopeBit::Next<bool, 1>;
-  using PrivateNameLookupSkipsOuterClassBit =
-      ForceContextAllocationBit::Next<bool, 1>;
-  using HasContextExtensionSlotBit =
-      PrivateNameLookupSkipsOuterClassBit::Next<bool, 1>;
-  using SomeContextHasExtensionBit = HasContextExtensionSlotBit::Next<bool, 1>;
-  using IsHiddenBit = SomeContextHasExtensionBit::Next<bool, 1>;
-  using IsWrappedFunctionBit = IsHiddenBit::Next<bool, 1>;
-  using HasContextCellsBit = IsWrappedFunctionBit::Next<bool, 1>;
-  using IsHoistedInContextBit = HasContextCellsBit::Next<bool, 1>;
+  struct Flags : BitFieldGroup<Flags, uint32_t> {
+    using BitFieldGroup::BitFieldGroup;
+
+    using ScopeTypeBits = base::BitField<ScopeType, 0, 4, uint32_t>;
+    using SloppyEvalCanExtendVarsBit = ScopeTypeBits::Next<bool, 1>;
+    using LanguageModeBit = SloppyEvalCanExtendVarsBit::Next<LanguageMode, 1>;
+    using DeclarationScopeBit = LanguageModeBit::Next<bool, 1>;
+    using ReceiverVariableBits =
+        DeclarationScopeBit::Next<VariableAllocationInfo, 2>;
+    using ClassScopeHasPrivateBrandBit = ReceiverVariableBits::Next<bool, 1>;
+    using HasSavedClassVariableBit =
+        ClassScopeHasPrivateBrandBit::Next<bool, 1>;
+    using AllocatesArgumentsBit = HasSavedClassVariableBit::Next<bool, 1>;
+    using FunctionVariableBits =
+        AllocatesArgumentsBit::Next<VariableAllocationInfo, 2>;
+    using HasInferredFunctionNameBit = FunctionVariableBits::Next<bool, 1>;
+    using HasSimpleParametersBit = HasInferredFunctionNameBit::Next<bool, 1>;
+    using FunctionKindBits = HasSimpleParametersBit::Next<FunctionKind, 5>;
+    using HasOuterScopeInfoBit = FunctionKindBits::Next<bool, 1>;
+    using IsDebugEvaluateScopeBit = HasOuterScopeInfoBit::Next<bool, 1>;
+    using ForceContextAllocationBit = IsDebugEvaluateScopeBit::Next<bool, 1>;
+    using PrivateNameLookupSkipsOuterClassBit =
+        ForceContextAllocationBit::Next<bool, 1>;
+    using HasContextExtensionSlotBit =
+        PrivateNameLookupSkipsOuterClassBit::Next<bool, 1>;
+    using SomeContextHasExtensionBit =
+        HasContextExtensionSlotBit::Next<bool, 1>;
+    using IsHiddenBit = SomeContextHasExtensionBit::Next<bool, 1>;
+    using IsWrappedFunctionBit = IsHiddenBit::Next<bool, 1>;
+    using HasContextCellsBit = IsWrappedFunctionBit::Next<bool, 1>;
+    using IsHoistedInContextBit = HasContextCellsBit::Next<bool, 1>;
+
+    BIT_FIELD_GROUP_ACCESSORS(scope_type, ScopeTypeBits)
+    BIT_FIELD_GROUP_ACCESSORS(sloppy_eval_can_extend_vars,
+                              SloppyEvalCanExtendVarsBit)
+    BIT_FIELD_GROUP_ACCESSORS(language_mode, LanguageModeBit)
+    BIT_FIELD_GROUP_ACCESSORS(declaration_scope, DeclarationScopeBit)
+    BIT_FIELD_GROUP_ACCESSORS(receiver_variable, ReceiverVariableBits)
+    BIT_FIELD_GROUP_ACCESSORS(class_scope_has_private_brand,
+                              ClassScopeHasPrivateBrandBit)
+    BIT_FIELD_GROUP_ACCESSORS(has_saved_class_variable,
+                              HasSavedClassVariableBit)
+    BIT_FIELD_GROUP_ACCESSORS(allocates_arguments, AllocatesArgumentsBit)
+    BIT_FIELD_GROUP_ACCESSORS(function_variable, FunctionVariableBits)
+    BIT_FIELD_GROUP_ACCESSORS(has_inferred_function_name,
+                              HasInferredFunctionNameBit)
+    BIT_FIELD_GROUP_ACCESSORS(has_simple_parameters, HasSimpleParametersBit)
+    BIT_FIELD_GROUP_ACCESSORS(function_kind, FunctionKindBits)
+    BIT_FIELD_GROUP_ACCESSORS(has_outer_scope_info, HasOuterScopeInfoBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_debug_evaluate_scope, IsDebugEvaluateScopeBit)
+    BIT_FIELD_GROUP_ACCESSORS(force_context_allocation,
+                              ForceContextAllocationBit)
+    BIT_FIELD_GROUP_ACCESSORS(private_name_lookup_skips_outer_class,
+                              PrivateNameLookupSkipsOuterClassBit)
+    BIT_FIELD_GROUP_ACCESSORS(has_context_extension_slot,
+                              HasContextExtensionSlotBit)
+    BIT_FIELD_GROUP_ACCESSORS(some_context_has_extension,
+                              SomeContextHasExtensionBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_hidden, IsHiddenBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_wrapped_function, IsWrappedFunctionBit)
+    BIT_FIELD_GROUP_ACCESSORS(has_context_cells, HasContextCellsBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_hoisted_in_context, IsHoistedInContextBit)
+  };
 
   DECL_PRINTER(ScopeInfo)
   DECL_VERIFIER(ScopeInfo)
@@ -122,7 +159,7 @@ V8_OBJECT class ScopeInfo : public HeapObject {
   // Parameters allocated in the context count as context allocated locals. If
   // no contexts are allocated for this scope ContextLength returns 0.
   int ContextLength() const;
-  int ContextHeaderLength() const;
+  V8_EXPORT_PRIVATE int ContextHeaderLength() const;
 
   // Returns true if the respective contexts have a context extension slot.
   V8_EXPORT_PRIVATE bool HasContextExtensionSlot() const;
@@ -169,9 +206,6 @@ V8_OBJECT class ScopeInfo : public HeapObject {
   V8_EXPORT_PRIVATE void SetFunctionName(Tagged<UnionOf<Smi, String>> name);
   V8_EXPORT_PRIVATE void SetInferredFunctionName(Tagged<String> name);
 
-  // Does this scope belong to a function?
-  bool HasPositionInfo() const;
-
   bool IsWrappedFunctionScope() const;
 
   // Return if contexts are allocated for this scope.
@@ -199,7 +233,7 @@ V8_OBJECT class ScopeInfo : public HeapObject {
   int EndPosition() const;
   void SetPositionInfo(int start, int end);
 
-  int UniqueIdInScript() const;
+  V8_EXPORT_PRIVATE int UniqueIdInScript() const;
 
   Tagged<SourceTextModuleInfo> ModuleDescriptorInfo() const;
 
@@ -217,7 +251,7 @@ V8_OBJECT class ScopeInfo : public HeapObject {
 
   // Return the name of a given context local.
   // It should only be used if inlined local names.
-  Tagged<String> ContextInlinedLocalName(int var) const;
+  V8_EXPORT_PRIVATE Tagged<String> ContextInlinedLocalName(int var) const;
 
   // Return the mode of the given context local.
   VariableMode ContextLocalMode(int var) const;
@@ -292,7 +326,7 @@ V8_OBJECT class ScopeInfo : public HeapObject {
   void SetIsDebugEvaluateScope();
 
   // Return the outer ScopeInfo if present.
-  Tagged<ScopeInfo> OuterScopeInfo() const;
+  V8_EXPORT_PRIVATE Tagged<ScopeInfo> OuterScopeInfo() const;
 
   bool is_script_scope() const;
 
@@ -304,20 +338,12 @@ V8_OBJECT class ScopeInfo : public HeapObject {
   // come from debug evaluate but are different to IsDebugEvaluateScope().
   bool IsReplModeScope() const;
 
-  // For LiveEdit we ignore:
-  //   - position info: "unchanged" functions are allowed to move in a script
-  //   - module info: SourceTextModuleInfo::Equals compares exact FixedArray
-  //     addresses which will never match for separate instances.
-  //   - outer scope info: LiveEdit already analyses outer scopes of unchanged
-  //     functions. Also checking it here will break in really subtle cases
-  //     e.g. changing a let to a const in an outer function, which is fine.
-  bool Equals(Tagged<ScopeInfo> other, bool is_live_edit_compare = false,
+  bool Equals(Tagged<ScopeInfo> other,
               int* out_last_checked_field = nullptr) const;
 
   template <typename IsolateT>
   static Handle<ScopeInfo> Create(IsolateT* isolate, Zone* zone, Scope* scope,
-                                  MaybeDirectHandle<ScopeInfo> outer_scope,
-                                  FunctionKind closure_function_kind);
+                                  MaybeDirectHandle<ScopeInfo> outer_scope);
   V8_EXPORT_PRIVATE static DirectHandle<ScopeInfo> CreateForWithScope(
       Isolate* isolate, MaybeDirectHandle<ScopeInfo> outer_scope);
   V8_EXPORT_PRIVATE static DirectHandle<ScopeInfo> CreateForEmptyFunction(
@@ -330,7 +356,7 @@ V8_OBJECT class ScopeInfo : public HeapObject {
   // Serializes empty scope info.
   V8_EXPORT_PRIVATE static Tagged<ScopeInfo> Empty(Isolate* isolate);
 
-  inline uint32_t Flags() const;
+  inline Flags flags() const;
   inline int ParameterCount() const;
   inline int ContextLocalCount() const;
 
@@ -347,12 +373,13 @@ V8_OBJECT class ScopeInfo : public HeapObject {
     kVariablePartStart
   };
 
-  static_assert(LanguageModeSize == 1 << LanguageModeBit::kSize);
-  static_assert(FunctionKindBits::is_valid(FunctionKind::kLastFunctionKind));
+  static_assert(LanguageModeSize == 1 << Flags::LanguageModeBit::kSize);
+  static_assert(
+      Flags::FunctionKindBits::is_valid(FunctionKind::kLastFunctionKind));
 
   // Named field accessors.
-  inline uint32_t flags(RelaxedLoadTag) const;
-  inline void set_flags(uint32_t value, RelaxedStoreTag);
+  inline Flags flags(RelaxedLoadTag) const;
+  inline void set_flags(Flags value, RelaxedStoreTag);
 
   inline int parameter_count() const;
   inline void set_parameter_count(int value);
@@ -421,6 +448,19 @@ V8_OBJECT class ScopeInfo : public HeapObject {
   inline int module_variables_properties(int i) const;
   inline void set_module_variables_properties(int i, int value);
 
+  // Present only for module scopes with at least
+  // kScopeInfoMaxInlinedLocalNamesSize module variables: maps a module
+  // variable's name to its entry index in module_variables, so ModuleIndex()
+  // does not have to scan the entries linearly. (Bundlers routinely emit
+  // modules with hundreds of imported/exported bindings, and every free
+  // variable of every lazily compiled function inside them is resolved
+  // through ModuleIndex().)
+  inline bool HasModuleVariablesHashtable() const;
+  inline Tagged<NameToIndexHashTable> module_variables_hashtable() const;
+  inline void set_module_variables_hashtable(
+      Tagged<NameToIndexHashTable> value,
+      WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
+
   inline Tagged<DependentCode> dependent_code() const;
   inline void set_dependent_code(Tagged<DependentCode> value,
                                  WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
@@ -441,6 +481,7 @@ V8_OBJECT class ScopeInfo : public HeapObject {
   inline int OuterScopeInfoOffset() const;
   inline int ModuleInfoOffset() const;
   inline int ModuleVariablesOffset() const;
+  inline int ModuleVariablesHashtableOffset() const;
   inline int DependentCodeOffset() const;
   inline int UnusedParameterBitsOffset() const;
 
@@ -489,6 +530,7 @@ V8_OBJECT class ScopeInfo : public HeapObject {
   int ModuleInfoIndex() const;
   int ModuleVariableCountIndex() const;
   int ModuleVariablesIndex() const;
+  int ModuleVariablesHashtableIndex() const;
   int DependentCodeIndex() const;
   int UnusedParameterBitsIndex() const;
 
@@ -546,22 +588,54 @@ V8_OBJECT class ScopeInfo : public HeapObject {
   friend class ScopeIterator;
   friend class CodeStubAssembler;
   friend class TorqueGeneratedBitFieldAsserts;
-  friend std::ostream& operator<<(std::ostream& os, VariableAllocationInfo var);
 
  public:
-  // Relaxed-atomic flags word (ScopeFlags bit layout).
-  std::atomic<uint32_t> flags_;
+  V8_TQ_CONST V8_TQ_RELAXED std::atomic<Flags> flags_;
 #if TAGGED_SIZE_8_BYTES
   uint32_t optional_padding_;
 #endif
   // TODO(jgruber): Consider plain uint32_t (or similar) for these.
   TaggedMember<Smi> parameter_count_;
-  TaggedMember<Smi> context_local_count_;
-  TaggedMember<Smi> position_info_start_;
-  TaggedMember<Smi> position_info_end_;
+  V8_TQ_CONST TaggedMember<Smi> context_local_count_;
+  // Match the Torque PositionInfo struct as one struct-typed field.
+  struct PositionInfo {
+    TaggedMember<Smi> start_;
+    TaggedMember<Smi> end_;
+  };
+  PositionInfo position_info_;
   // Variable-length tagged tail. The presence and position of each
-  // sub-section is determined by flags and by header counts; see the
-  // Foo...Offset() accessors below.
+  // sub-section is determined by flags and by header counts; the layout is
+  // defined by the Foo...Offset() accessors above (scope-info-inl.h). In
+  // order:
+  //
+  //   module_variable_count      [scope_type == MODULE_SCOPE]: Smi
+  //   context_local_names        [context_local_count < kMax ? count : 0]:
+  //                              String
+  //   context_local_names_hashtable [kMax <= context_local_count]:
+  //                              NameToIndexHashTable
+  //   context_local_infos        [context_local_count]:
+  //                              SmiTagged<VariableProperties>
+  //   saved_class_variable_info  [has_saved_class_variable]: Smi|Name
+  //   function_variable_info     [function_variable != NONE]:
+  //                              {name: String|Zero, slot_index: Smi}
+  //   inferred_function_name     [has_inferred_function_name]:
+  //                              String|Undefined
+  //   outer_scope_info           [has_outer_scope_info]: ScopeInfo
+  //   module_info                [scope_type == MODULE_SCOPE]:
+  //                              SourceTextModuleInfo
+  //   module_variables           [module_variable_count]:
+  //                              {name: String, index: Smi,
+  //                               properties: SmiTagged<VariableProperties>}
+  //   module_variables_hashtable [MODULE_SCOPE && kMax <= module_var_count]:
+  //                              NameToIndexHashTable
+  //   dependent_code             [sloppy_eval_can_extend_vars]: DependentCode
+  //   unused_parameter_bits      [scope_type == FUNCTION_SCOPE]: Smi
+  //
+  // where kMax is kScopeInfoMaxInlinedLocalNamesSize. Torque only sees the
+  // fixed header; CSA reaches context_local_names / _hashtable /
+  // context_local_infos through CodeStubAssembler::IndexOfLocalName and
+  // GetFunctionContextSlotInitialValue.
+  V8_TQ_NO_TAIL;
   FLEXIBLE_ARRAY_MEMBER(TaggedMember<Object>, data);
 } V8_OBJECT_END;
 
@@ -590,7 +664,8 @@ inline constexpr int ScopeInfo::ConvertOffsetToIndex(int offset) {
   return index;
 }
 
-std::ostream& operator<<(std::ostream& os, VariableAllocationInfo var);
+V8_EXPORT_PRIVATE std::ostream& operator<<(std::ostream& os,
+                                           VariableAllocationInfo var);
 
 }  // namespace internal
 }  // namespace v8

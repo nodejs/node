@@ -11,6 +11,7 @@
 
 #include "src/base/bit-field.h"
 #include "src/common/globals.h"
+#include "src/objects/bit-field-group.h"
 #include "src/objects/fixed-array-base.h"
 #include "src/objects/fixed-array.h"
 #include "src/objects/heap-object.h"
@@ -37,6 +38,7 @@ enum InstanceType : uint16_t;
   V(Filler)                          \
   V(HeapNumber)                      \
   V(HashSeedWrapper)                 \
+  V(UninitializedHeapNumber)         \
   V(Hole)                            \
   V(SeqOneByteString)                \
   V(SeqTwoByteString)                \
@@ -62,6 +64,7 @@ enum InstanceType : uint16_t;
   V(Context)                         \
   V(ContextCell)                     \
   V(CppHeapExternalObject)           \
+  V(CppGCManagedBase)                \
   V(DataHandler)                     \
   V(DescriptorArray)                 \
   V(DoubleStringCache)               \
@@ -86,7 +89,6 @@ enum InstanceType : uint16_t;
   V(JSObjectFast)                    \
   V(JSProxy)                         \
   V(JSRegExp)                        \
-  V(JSSynchronizationPrimitive)      \
   V(JSTypedArray)                    \
   V(JSWeakCollection)                \
   V(JSWeakRef)                       \
@@ -120,6 +122,7 @@ enum InstanceType : uint16_t;
   V(ThinString)                      \
   V(TransitionArray)                 \
   IF_WASM(V, WasmArray)              \
+  IF_WASM(V, WasmCustomMap)          \
   IF_WASM(V, WasmFuncRef)            \
   IF_WASM(V, WasmGlobalObject)       \
   IF_WASM(V, WasmInstanceObject)     \
@@ -200,10 +203,10 @@ using MapHandlesSpan = std::span<DirectHandle<Map>>;
 //      +----------+-------------------------------------------------+
 //      | Byte     | [bit_field]                                     |
 //      |          |   - is_callable (bit 0)                         |
-//      |          |   - has_named_interceptor (bit 1)               |
-//      |          |   - has_indexed_interceptor (bit 2)             |
-//      |          |   - is_undetectable (bit 3)                     |
-//      |          |   - is_access_check_needed (bit 4)              |
+//      |          |   - is_undetectable (bit 1)                     |
+//      |          |   - has_named_interceptor (bit 2)               |
+//      |          |   - is_access_check_needed (bit 3)              |
+//      |          |   - has_indexed_interceptor (bit 4)             |
 //      |          |   - is_constructor (bit 5)                      |
 //      |          |   - is_extended_map (bit 6)                     |
 //      +----------+-------------------------------------------------+
@@ -251,14 +254,18 @@ using MapHandlesSpan = std::span<DirectHandle<Map>>;
 // +---------------+-------------------------------------------------+
 
 V8_OBJECT class Map : public HeapObject {
+  V8_IT_OWN_TYPE;
+
  public:
   // Instance size.
   // Size in bytes or kVariableSizeSentinel if instances do not have
   // a fixed size.
   DECL_INT_ACCESSORS(instance_size)
+  DECL_RELEASE_ACQUIRE_INT_ACCESSORS(instance_size)
   // Size in words or kVariableSizeSentinel if instances do not have
   // a fixed size.
   DECL_INT_ACCESSORS(instance_size_in_words)
+  DECL_RELEASE_ACQUIRE_INT_ACCESSORS(instance_size_in_words)
 
   // [inobject_properties_start_or_constructor_function_index]:
   // Provides access to the inobject properties start offset in words in case of
@@ -322,58 +329,70 @@ V8_OBJECT class Map : public HeapObject {
       int unused_in_property_array);
 
   //
+  // Bit positions for |bit_field|. The order must match MapBits1 in
+  // map.tq.
+  //
+  // The compilers test is_callable | is_undetectable (typeof checks) and
+  // has_named_interceptor | is_access_check_needed (special receiver checks)
+  // as one mask each. Keeping the bits of each pair adjacent makes those masks
+  // contiguous, so they encode as arm64 logical immediates.
+  struct Bits1 : BitFieldGroup<Bits1, uint8_t> {
+    using BitFieldGroup::BitFieldGroup;
+
+    using IsCallableBit = First<bool, 1>;
+    using IsUndetectableBit = IsCallableBit::Next<bool, 1>;
+    using HasNamedInterceptorBit = IsUndetectableBit::Next<bool, 1>;
+    using IsAccessCheckNeededBit = HasNamedInterceptorBit::Next<bool, 1>;
+    using HasIndexedInterceptorBit = IsAccessCheckNeededBit::Next<bool, 1>;
+    using IsConstructorBit = HasIndexedInterceptorBit::Next<bool, 1>;
+    using IsExtendedMapBit = IsConstructorBit::Next<bool, 1>;
+
+    BIT_FIELD_GROUP_ACCESSORS(is_callable, IsCallableBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_undetectable, IsUndetectableBit)
+    BIT_FIELD_GROUP_ACCESSORS(has_named_interceptor, HasNamedInterceptorBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_access_check_needed, IsAccessCheckNeededBit)
+    BIT_FIELD_GROUP_ACCESSORS(has_indexed_interceptor, HasIndexedInterceptorBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_constructor, IsConstructorBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_extended_map, IsExtendedMapBit)
+  };
+
   // Bit field.
   //
   // The setter in this pair calls the relaxed setter if concurrent marking is
   // on, or performs the write non-atomically if it's off. The read is always
   // non-atomically. This is done to have wider TSAN coverage on the cases where
   // it's possible.
-  DECL_PRIMITIVE_ACCESSORS(bit_field, uint8_t)
+  DECL_PRIMITIVE_ACCESSORS(bit_field, Bits1)
 
   // Atomic accessors, used for allowlisting legitimate concurrent accesses.
-  DECL_PRIMITIVE_ACCESSORS(relaxed_bit_field, uint8_t)
-
-  // Bit positions for |bit_field|.
-  struct Bits1 {
-    using IsCallableBit = base::BitField<bool, 0, 1, uint8_t>;
-    using HasNamedInterceptorBit = IsCallableBit::Next<bool, 1>;
-    using HasIndexedInterceptorBit = HasNamedInterceptorBit::Next<bool, 1>;
-    using IsUndetectableBit = HasIndexedInterceptorBit::Next<bool, 1>;
-    using IsAccessCheckNeededBit = IsUndetectableBit::Next<bool, 1>;
-    using IsConstructorBit = IsAccessCheckNeededBit::Next<bool, 1>;
-    using IsExtendedMapBit = IsConstructorBit::Next<bool, 1>;
-  };
+  DECL_PRIMITIVE_ACCESSORS(relaxed_bit_field, Bits1)
 
   //
   // Bit field 2.
   //
-  DECL_PRIMITIVE_ACCESSORS(bit_field2, uint8_t)
-
   // Bit positions for |bit_field2|.
-  struct Bits2 {
-    using NewTargetIsBaseBit = base::BitField<bool, 0, 1, uint8_t>;
+  struct Bits2 : BitFieldGroup<Bits2, uint8_t> {
+    using BitFieldGroup::BitFieldGroup;
+
+    using NewTargetIsBaseBit = First<bool, 1>;
     using IsImmutablePrototypeBit = NewTargetIsBaseBit::Next<bool, 1>;
     using ElementsKindBits = IsImmutablePrototypeBit::Next<ElementsKind, 6>;
+
+    BIT_FIELD_GROUP_ACCESSORS(new_target_is_base, NewTargetIsBaseBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_immutable_prototype, IsImmutablePrototypeBit)
+    BIT_FIELD_GROUP_ACCESSORS(elements_kind, ElementsKindBits)
   };
+
+  DECL_PRIMITIVE_ACCESSORS(bit_field2, Bits2)
 
   //
   // Bit field 3.
   //
-  // {bit_field3} calls the relaxed accessors if concurrent marking is on, or
-  // performs the read/write non-atomically if it's off. This is done to have
-  // wider TSAN coverage on the cases where it's possible.
-  DECL_PRIMITIVE_ACCESSORS(bit_field3, uint32_t)
-
-  DECL_PRIMITIVE_ACCESSORS(relaxed_bit_field3, uint32_t)
-  DECL_PRIMITIVE_ACCESSORS(release_acquire_bit_field3, uint32_t)
-
-  // Clear uninitialized padding space. This ensures that the snapshot content
-  // is deterministic. Depending on the V8 build mode there could be no padding.
-  V8_INLINE void clear_padding();
-
   // Bit positions for |bit_field3|.
-  struct Bits3 {
-    using EnumLengthBits = base::BitField<int32_t, 0, 10, uint32_t>;
+  struct Bits3 : BitFieldGroup<Bits3, uint32_t> {
+    using BitFieldGroup::BitFieldGroup;
+
+    using EnumLengthBits = First<int32_t, 10>;
     using NumberOfOwnDescriptorsBits = EnumLengthBits::Next<int32_t, 10>;
     using IsPrototypeMapBit = NumberOfOwnDescriptorsBits::Next<bool, 1>;
     using IsDictionaryMapBit = IsPrototypeMapBit::Next<bool, 1>;
@@ -386,6 +405,21 @@ V8_OBJECT class Map : public HeapObject {
     using MayHaveInterestingPropertiesBit = IsExtensibleBit::Next<bool, 1>;
     using ConstructionCounterBits =
         MayHaveInterestingPropertiesBit::Next<int32_t, 3>;
+
+    BIT_FIELD_GROUP_ACCESSORS(enum_length, EnumLengthBits)
+    BIT_FIELD_GROUP_ACCESSORS(number_of_own_descriptors,
+                              NumberOfOwnDescriptorsBits)
+    BIT_FIELD_GROUP_ACCESSORS(is_prototype_map, IsPrototypeMapBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_dictionary_map, IsDictionaryMapBit)
+    BIT_FIELD_GROUP_ACCESSORS(owns_descriptors, OwnsDescriptorsBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_in_retained_map_list, IsInRetainedMapListBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_deprecated, IsDeprecatedBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_unstable, IsUnstableBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_migration_target, IsMigrationTargetBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_extensible, IsExtensibleBit)
+    BIT_FIELD_GROUP_ACCESSORS(may_have_interesting_properties,
+                              MayHaveInterestingPropertiesBit)
+    BIT_FIELD_GROUP_ACCESSORS(construction_counter, ConstructionCounterBits)
   };
 
   // Ensure that Torque-defined bit widths for |bit_field3| are as expected.
@@ -395,6 +429,18 @@ V8_OBJECT class Map : public HeapObject {
 
   static_assert(Bits3::NumberOfOwnDescriptorsBits::kMax >=
                 kMaxNumberOfDescriptors);
+
+  // {bit_field3} calls the relaxed accessors if concurrent marking is on, or
+  // performs the read/write non-atomically if it's off. This is done to have
+  // wider TSAN coverage on the cases where it's possible.
+  DECL_PRIMITIVE_ACCESSORS(bit_field3, Bits3)
+
+  DECL_PRIMITIVE_ACCESSORS(relaxed_bit_field3, Bits3)
+  DECL_PRIMITIVE_ACCESSORS(release_acquire_bit_field3, Bits3)
+
+  // Clear uninitialized padding space. This ensures that the snapshot content
+  // is deterministic. Depending on the V8 build mode there could be no padding.
+  V8_INLINE void clear_padding();
 
   static const int kSlackTrackingCounterStart = 7;
   static const int kSlackTrackingCounterEnd = 1;
@@ -903,10 +949,6 @@ V8_OBJECT class Map : public HeapObject {
   V8_EXPORT_PRIVATE static Handle<Map> AsDetachedTypedArray(
       Isolate* isolate, DirectHandle<Map> map);
 
-  static DirectHandle<Map> AsLanguageMode(
-      Isolate* isolate, DirectHandle<Map> initial_map,
-      DirectHandle<SharedFunctionInfo> shared_info);
-
   V8_EXPORT_PRIVATE static Handle<Map> CopyForPreventExtensions(
       Isolate* isolate, DirectHandle<Map> map, PropertyAttributes attrs_to_add,
       DirectHandle<Symbol> transition_marker, const char* reason,
@@ -984,54 +1026,11 @@ V8_OBJECT class Map : public HeapObject {
   inline bool CanTransition() const;
 
   static constexpr std::optional<RootIndex> TryGetMapRootIdxFor(
-      InstanceType type) {
-    switch (type) {
-#define MAKE_CASE(TYPE, Name, name) \
-  case TYPE:                        \
-    return RootIndex::k##Name##Map;
-      STRUCT_LIST(MAKE_CASE)
-#undef MAKE_CASE
-      case DESCRIPTOR_ARRAY_TYPE:
-        return RootIndex::kDescriptorArrayMap;
-      case ON_HEAP_BASIC_BLOCK_PROFILER_DATA_TYPE:
-        return RootIndex::kOnHeapBasicBlockProfilerDataMap;
-      case TURBOFAN_BITSET_TYPE_TYPE:
-        return RootIndex::kTurbofanBitsetTypeMap;
-      case TURBOFAN_UNION_TYPE_TYPE:
-        return RootIndex::kTurbofanUnionTypeMap;
-      case TURBOFAN_RANGE_TYPE_TYPE:
-        return RootIndex::kTurbofanRangeTypeMap;
-      case TURBOFAN_HEAP_CONSTANT_TYPE_TYPE:
-        return RootIndex::kTurbofanHeapConstantTypeMap;
-      case TURBOFAN_OTHER_NUMBER_CONSTANT_TYPE_TYPE:
-        return RootIndex::kTurbofanOtherNumberConstantTypeMap;
-      case TURBOSHAFT_WORD32_RANGE_TYPE_TYPE:
-        return RootIndex::kTurboshaftWord32RangeTypeMap;
-      case TURBOSHAFT_WORD32_SET_TYPE_TYPE:
-        return RootIndex::kTurboshaftWord32SetTypeMap;
-      case TURBOSHAFT_WORD64_RANGE_TYPE_TYPE:
-        return RootIndex::kTurboshaftWord64RangeTypeMap;
-      case TURBOSHAFT_WORD64_SET_TYPE_TYPE:
-        return RootIndex::kTurboshaftWord64SetTypeMap;
-      case TURBOSHAFT_FLOAT64_RANGE_TYPE_TYPE:
-        return RootIndex::kTurboshaftFloat64RangeTypeMap;
-      case TURBOSHAFT_FLOAT64_SET_TYPE_TYPE:
-        return RootIndex::kTurboshaftFloat64SetTypeMap;
-      case SORT_STATE_TYPE:
-        return RootIndex::kSortStateMap;
-#if V8_ENABLE_WEBASSEMBLY
-      case WASM_FAST_API_CALL_DATA_TYPE:
-        return RootIndex::kWasmFastApiCallDataMap;
-      case WASM_STRING_VIEW_ITER_TYPE:
-        return RootIndex::kWasmStringViewIterMap;
-#endif  // V8_ENABLE_WEBASSEMBLY
-      default:
-        break;
-    }
-    return {};
-  }
-  static inline Tagged<Map> GetMapFor(ReadOnlyRoots roots, InstanceType type);
+      InstanceType type);
 
+  // Returns true if this map belongs to the initial Array.prototype or
+  // Object.prototype of any native context (i.e. objects guarded by the
+  // isolate-wide "no elements" protector).
   bool IsMapInArrayPrototypeChain(Isolate* isolate) const;
 
   // Dispatched behavior.
@@ -1195,6 +1194,8 @@ V8_OBJECT class Map : public HeapObject {
   void ReplaceDescriptors(Isolate* isolate,
                           Tagged<DescriptorArray> new_descriptors);
 
+  V8_INLINE static int InstanceSizeInWordsFromBytes(int size_in_bytes);
+
   // This is the replacement for IsMap() which avoids reading the instance type
   // but compares the object's map against given meta_map, so it can be used
   // concurrently without acquire load.
@@ -1226,10 +1227,10 @@ V8_OBJECT class Map : public HeapObject {
   std::atomic<uint8_t> inobject_properties_start_or_constructor_function_index_;
   std::atomic<uint8_t> used_or_unused_instance_size_in_words_;
   std::atomic<uint8_t> visitor_id_;
-  std::atomic<uint16_t> instance_type_;
-  std::atomic<uint8_t> bit_field_;
-  uint8_t bit_field2_;
-  std::atomic<uint32_t> bit_field3_;
+  std::atomic<uint16_t> instance_type_ V8_TQ_TYPE(InstanceType);
+  std::atomic<Bits1> bit_field_;
+  Bits2 bit_field2_;
+  std::atomic<Bits3> bit_field3_;
 #if TAGGED_SIZE_8_BYTES
   uint32_t optional_padding_;
 #endif
@@ -1242,8 +1243,8 @@ V8_OBJECT class Map : public HeapObject {
   TaggedMember<DescriptorArray> instance_descriptors_;
   TaggedMember<DependentCode> dependent_code_;
 #endif
-  TaggedMember<UnionOf<Smi, Cell>> prototype_validity_cell_;
-  TaggedMember<UnionOf<Smi, MaybeWeak<Map>, TransitionArray, PrototypeInfo,
+  TaggedMember<UnionOf<Zero, Cell>> prototype_validity_cell_;
+  TaggedMember<UnionOf<Zero, MaybeWeak<Map>, TransitionArray, PrototypeInfo,
                        PrototypeSharedClosureInfo>>
       transitions_or_prototype_info_;
 } V8_OBJECT_END;
@@ -1264,18 +1265,25 @@ static_assert(offsetof(Map, instance_type_) ==
 // Base class for Maps with extra fields. Subclasses must be defined with
 // @hasSameInstanceTypeAsParent and define padding fields up to kTaggedSize.
 V8_ABSTRACT_OBJECT class ExtendedMap : public Map {
+  V8_IT_REUSE_PARENT;
+
  public:
   // Bit positions for |bit_field_ex|.
-  struct BitsEx {
-    using MapKindBits = base::BitField<ExtendedMapKind, 0, 3, uint8_t>;
+  struct BitsEx : BitFieldGroup<BitsEx, uint8_t> {
+    using BitFieldGroup::BitFieldGroup;
+
+    using MapKindBits = First<ExtendedMapKind, 3>;
     using MapSizeInWordsBits = MapKindBits::Next<uint8_t, 5>;
+
+    BIT_FIELD_GROUP_ACCESSORS(map_kind, MapKindBits)
+    BIT_FIELD_GROUP_ACCESSORS(map_size_in_words, MapSizeInWordsBits)
   };
 
-  inline uint8_t bit_field_ex() const;
-  inline void set_bit_field_ex(uint8_t value);
+  inline BitsEx bit_field_ex() const;
+  inline void set_bit_field_ex(BitsEx value);
 
-  inline uint8_t relaxed_bit_field_ex() const;
-  inline void set_relaxed_bit_field_ex(uint8_t value);
+  inline BitsEx relaxed_bit_field_ex() const;
+  inline void set_relaxed_bit_field_ex(BitsEx value);
 
   inline ExtendedMapKind map_kind() const;
   inline uint8_t map_size_in_words() const;
@@ -1287,7 +1295,7 @@ V8_ABSTRACT_OBJECT class ExtendedMap : public Map {
   static const int kMinimumSize;
   static const int kStartOfStrongExtendedFieldsOffset;
 
-  std::atomic<uint8_t> bit_field_ex_;
+  std::atomic<BitsEx> bit_field_ex_;
   // Leaves kTaggedSize-1 unused bytes, they will be used by subclasses.
 } V8_OBJECT_END;
 
@@ -1306,6 +1314,8 @@ inline constexpr int ExtendedMap::kStartOfStrongExtendedFieldsOffset =
 // Such maps do not have property descriptors, so a typical program
 // needs very limited number of distinct normalized maps.
 class NormalizedMapCache : public WeakFixedArray {
+  V8_IT_NO_AUTO_CHECKER;
+
  public:
   static DirectHandle<NormalizedMapCache> New(Isolate* isolate);
 
