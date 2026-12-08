@@ -37,15 +37,16 @@ jobs:
         id: cpp
         run: |
           source tools/nix/check-v8-cache.sh
-          status=$(v8_cache_status --retry 2)
+          status=$(v8_cache_status --retry 2) || status="curl exit $?"
+          mode=none
           case "$status" in
             200) mode=manual ;;
-            404) mode=none ;;
-            *) echo "::error::V8 cache lookup returned HTTP $status"; exit 1 ;;
+            404) ;;
+            *) echo "::warning::V8 cache lookup failed ($status), using build-mode: none" ;;
           esac
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "path=$V8_STORE_PATH" >> "$GITHUB_OUTPUT"
-          echo "C++ build mode: $mode (V8 cache HTTP $status)" >> "$GITHUB_STEP_SUMMARY"
+          echo "C++ build mode: $mode (V8 cache lookup: $status)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Configure Node.js binary cache
         if: steps.cpp.outputs.mode == 'manual'
@@ -74,9 +75,9 @@ jobs:
         if: steps.cpp.outputs.mode == 'manual'
         run: |
           nix-shell tools/nix/ci-shell.nix --arg ninja null \
-            --run './configure $CONFIG_FLAGS && make -j4 node'
+            --run "./configure \$CONFIG_FLAGS && make -j4 node"
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
-          category: /language:${{matrix.language}}
+          category: /language:${{ matrix.language }}${{ steps.cpp.outputs.mode && format('/{0}', steps.cpp.outputs.mode) || '' }}
