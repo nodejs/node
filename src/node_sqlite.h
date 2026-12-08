@@ -141,6 +141,10 @@ class DatabaseOpenConfiguration {
 
   inline bool get_enable_defensive() const { return defensive_; }
 
+  inline void set_enable_wal(bool flag) { enable_wal_ = flag; }
+
+  inline bool get_enable_wal() const { return enable_wal_; }
+
   inline void set_limit(int sqlite_limit_id, int value) {
     limits_.at(sqlite_limit_id) = value;
   }
@@ -161,6 +165,7 @@ class DatabaseOpenConfiguration {
   bool allow_bare_named_params_ = true;
   bool allow_unknown_named_params_ = false;
   bool defensive_ = true;
+  bool enable_wal_ = false;
   std::array<std::optional<int>, kLimitMapping.size()> limits_{};
 };
 
@@ -351,6 +356,9 @@ class Database : public BaseObject {
 
  private:
   bool Open();
+  // Runs PRAGMA journal_mode = WAL. SQLite reports the resulting mode instead
+  // of an error when the database cannot enter WAL mode.
+  bool EnableWal();
   void DeleteSessions();
 
   ~Database() override;

@@ -204,6 +204,9 @@ compatibility with the class's previous name. See
 <!-- YAML
 added: v22.5.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68097
+    description: Add the `wal` option.
   - version:
      - v25.5.0
      - v24.14.0
@@ -262,6 +265,17 @@ changes:
     language features that allow ordinary SQL to deliberately corrupt the database file are disabled.
     The defensive flag can also be set using `enableDefensive()`.
     **Default:** `true`.
+  * `wal` {boolean} If `true`, the database is opened in [WAL mode][] by executing
+    `PRAGMA journal_mode = WAL`. Readers can run while a writer is active. The
+    journal mode is stored in the database file, so a later connection that
+    leaves this option at its default keeps WAL mode. When `false`, the current
+    journal mode is left unchanged. A new file-backed database uses SQLite's
+    default `delete` mode. After the database is open, the journal mode can
+    also be changed with [`PRAGMA journal_mode`][]. If SQLite cannot switch
+    the database to WAL mode, opening throws an error that includes the journal
+    mode that remained in effect. This includes in-memory databases. This
+    option cannot be `true` when `readOnly` is `true`.
+    **Default:** `false`.
   * `limits` {Object} Configuration for various SQLite limits. These limits
     can be used to prevent excessive resource consumption when handling
     potentially malicious input. See [Run-Time Limits][] and [Limit Constants][]
@@ -2174,12 +2188,14 @@ callback function to indicate what type of operation is being authorized.
 [SQL injection]: https://en.wikipedia.org/wiki/SQL_injection
 [Type conversion between JavaScript and SQLite]: #type-conversion-between-javascript-and-sqlite
 [URI filenames]: https://www.sqlite.org/uri.html
+[WAL mode]: https://www.sqlite.org/wal.html
 [Writing numbers and BigInts]: #writing-numbers-and-bigints
 [`'sqlite.db.query'`]: diagnostics_channel.md#event-sqlitedbquery
 [`ATTACH DATABASE`]: https://www.sqlite.org/lang_attach.html
 [`ERR_INVALID_STATE`]: errors.md#err_invalid_state
 [`ERR_NO_SQLITE`]: errors.md#err_no_sqlite
 [`PRAGMA foreign_keys`]: https://www.sqlite.org/pragma.html#pragma_foreign_keys
+[`PRAGMA journal_mode`]: https://www.sqlite.org/pragma.html#pragma_journal_mode
 [`SQLITE_DBCONFIG_DEFENSIVE`]: https://www.sqlite.org/c3ref/c_dbconfig_defensive.html#sqlitedbconfigdefensive
 [`SQLITE_DETERMINISTIC`]: https://www.sqlite.org/c3ref/c_deterministic.html
 [`SQLITE_DIRECTONLY`]: https://www.sqlite.org/c3ref/c_deterministic.html
