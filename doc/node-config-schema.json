@@ -118,21 +118,6 @@
               "type": "boolean",
               "description": "allow use of child process when any permissions are set"
             },
-            "allow-env": {
-              "oneOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "array",
-                  "minItems": 1,
-                  "items": {
-                    "type": "string"
-                  }
-                }
-              ],
-              "description": "allow access to environment variables when any permissions are set"
-            },
             "allow-ffi": {
               "type": "boolean",
               "description": "allow use of FFI when any permissions are set"
@@ -421,6 +406,10 @@
             "experimental-web-worker": {
               "type": "boolean",
               "description": "experimental Web Worker API"
+            },
+            "experimental-websocket": {
+              "type": "boolean",
+              "description": "experimental WebSocket API"
             },
             "experimental-webstorage": {
               "type": "boolean",
@@ -987,21 +976,6 @@
             "allow-child-process": {
               "type": "boolean",
               "description": "allow use of child process when any permissions are set"
-            },
-            "allow-env": {
-              "oneOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "array",
-                  "minItems": 1,
-                  "items": {
-                    "type": "string"
-                  }
-                }
-              ],
-              "description": "allow access to environment variables when any permissions are set"
             },
             "allow-ffi": {
               "type": "boolean",
