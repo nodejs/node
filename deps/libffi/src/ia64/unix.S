@@ -186,6 +186,12 @@ ffi_call_unix:
 	;;
 
 .Lst_small_struct:
+	// sp points at gp_regs[6] of the ia64_args frame, so only
+	// 16 bytes remain above it; the 16 bytes past that belong to
+	// the caller unless stack arguments were passed.  Drop sp
+	// first so that r8-r11 are staged in gp_regs[4..7], which are
+	// dead now that out4-out7 have been loaded.
+	add	sp = -16, sp
 	cmp.lt	p6, p0 = 8, in3
 	cmp.lt	p7, p0 = 16, in3
 	cmp.lt	p8, p0 = 24, in3

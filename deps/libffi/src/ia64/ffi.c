@@ -259,7 +259,14 @@ ffi_prep_cif_machdep_core(ffi_cif *cif)
     case FFI_TYPE_STRUCT:
       {
         size_t size = cif->rtype->size;
-  	int hfa_type = hfa_element_type (cif->rtype, 0);
+	int hfa_type = FFI_TYPE_VOID;
+
+	/* A homogeneous aggregate comes back in registers only if it has
+	   at most 8 elements.  Do not classify a larger return type: the
+	   walk takes time exponential in the nesting depth for a type
+	   whose nested aggregates list the same member more than once.  */
+	if (size <= 8 * sizeof (__float80))
+	  hfa_type = hfa_element_type (cif->rtype, 0);
 
 	if (hfa_type != FFI_TYPE_VOID)
 	  {
