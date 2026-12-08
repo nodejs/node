@@ -62,7 +62,7 @@ jobs:
         run: make build-ci -j4 V=1 CONFIG_FLAGS="--error-on-warn --v8-enable-temporal-support"
       - name: Test
         working-directory: node
-        run: make test-with-async-hooks -j1 V=1 TEST_CI_ARGS="-p actions --measure-flakiness 9"
+        run: ./tools/test.py -j1 --mode=release -p actions --measure-flakiness 9 async-hooks
       - name: Ensure running tests did not cause any change in the tree
         working-directory: node
         run: git add -A && git diff --name-only --exit-code --staged
