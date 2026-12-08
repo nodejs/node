@@ -1765,7 +1765,7 @@ unless the user specified another socket type.
 added: v0.1.90
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/00000
+    pr-url: https://github.com/nodejs/node/pull/68106
     description: The `timeout` option also destroys sockets upgraded to a
                  different protocol.
   - version: REPLACEME
@@ -1832,7 +1832,7 @@ setTimeout(() => {
 added: v18.2.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/00000
+    pr-url: https://github.com/nodejs/node/pull/68106
     description: Sockets upgraded to a different protocol are also destroyed.
 -->
 
