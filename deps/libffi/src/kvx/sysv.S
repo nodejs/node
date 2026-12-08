@@ -107,7 +107,7 @@ ffi_call_SYSV:
 	/* Fallthrough to .Lend */
 	;;
 .Lend:
-	ld $r24 = (0)[$r12]
+	ld $r24 = (0)[$r20]
 	;;
 	set $ra = $r23
 	lo $r20r21r22r23 = (32)[$r20]

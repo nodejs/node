@@ -301,6 +301,13 @@ ffi_call_pa32:
 	/* void ffi_closure_pa32(void);
 	   Called with closure argument in %r19 */
 	.export ffi_closure_pa32,code
+	/* ffi_prep_closure_loc copies this function's descriptor into every
+	   closure.  Keep the symbol local to the object that libffi is
+	   linked into: if it is exported from an executable (a static
+	   libffi linked with --export-dynamic), its descriptor is bound
+	   lazily and still holds the dynamic linker's resolver stub and a
+	   relocation index when it is copied.  */
+	.hidden ffi_closure_pa32
 	.import ffi_closure_inner_pa32,code
 
 	.type ffi_closure_pa32, @function

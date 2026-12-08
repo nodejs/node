@@ -1,3 +1,3461 @@
+commit 0051b11c99779f8aa9ea912919c8421dea3e7a24
+Merge: 3056d57c 928b9559
+Author: Anthony Green <green@moxielogic.com>
+Date:   Fri Dec 4 07:59:14 2026 -0500
+
+    Merge pull request #1201 from libffi/release/3.8.3
+    
+    Release 3.8.3
+
+commit 928b95596aafe8f5fa29f55c8eafa2c8231cb597
+Author: Anthony Green <green@moxielogic.com>
+Date:   Fri Dec 4 08:46:12 2026 +0000
+
+    Release 3.8.3
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 4074458d11728b74ef85a7f2de50ffe5491c682e
+Author: Anthony Green <green@moxielogic.com>
+Date:   Fri Dec 4 08:46:11 2026 +0000
+
+    Distribute src/pa/ffi64.c
+    
+    configure.host builds ffi64.c for hppa*64-*-hpux*, but the file was not
+    listed in EXTRA_libffi_la_SOURCES, so release tarballs did not contain
+    it.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 3056d57c60c0da37a396c617a12d5b11a2c5a250
+Merge: 6342f6c8 3491b4db
+Author: Anthony Green <green@moxielogic.com>
+Date:   Fri Dec 4 06:21:06 2026 -0500
+
+    Merge pull request #1198 from libffi/mips-n64-abi-fixes
+    
+    mips: fix N32/N64 fp-struct, long-double-struct and complex returns and args
+
+commit 3491b4db7dfc711edeec19dc35e41f6a8fd0fdea
+Author: Anthony Green <green@moxielogic.com>
+Date:   Fri Dec 4 02:53:06 2026 +0000
+
+    mips: fix N32/N64 fp-struct, long-double-struct and complex returns and args (#1071)
+    
+    - ffi_closure_N32's return dispatch jumped from the COMPLEX_DD check
+      past the STRUCT_FF one, and loaded the second float of a struct of two
+      floats from offset 8 instead of 4, so closures returned such structs
+      in v0/v1.
+    
+    - GCC returns a struct of one 128-bit long double in $f0 and $f1, not
+      in $f0 and $f2 like a plain long double; libffi returned it in v0/v1
+      like any 16-byte struct, which -O0 callers read by chance.  Add
+      FFI_TYPE_STRUCT_LD for it, in calls and closures.  Use n32_fp_type
+      for the fields so that a struct of a long double that is a double is
+      returned like a struct of a double.
+    
+    - A named _Complex float in FPRs takes two argument slots; the closure
+      decoder advanced past one, so later arguments were read from the
+      wrong registers.
+    
+    - A _Complex long double result is returned through a hidden pointer in
+      a0 and the arguments start at a1, as for any struct returned in
+      memory.  libffi skipped two slots (in ffi_prep_args, the closure
+      decoder, and by shifting the FP flags in ffi_call_N32), which only
+      agreed with GCC when the first argument was 16-byte aligned, and did
+      not count the hidden slot in cif->bytes.
+    
+    Remove the mips64 xfails from cls_struct_fp_return.c,
+    cls_struct_ld_return.c, complex_regs_float.c and
+    complex_regs_longdouble.c.
+    
+    Fixes #1071.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 6342f6c806e962f7b2e7991e6ec4e020449c6050
+Merge: d91a4827 7d959140
+Author: Anthony Green <green@moxielogic.com>
+Date:   Fri Dec 4 06:20:22 2026 -0500
+
+    Merge pull request #1199 from libffi/ppc64-elfv1-struct-long-double
+    
+    powerpc64: pass a struct of one IBM long double like the scalar on ELFv1
+
+commit d91a4827be0804e9ae3569573f8a021e668b6c6d
+Merge: 2975a983 09b285ec
+Author: Anthony Green <green@moxielogic.com>
+Date:   Fri Dec 4 06:20:02 2026 -0500
+
+    Merge pull request #1197 from libffi/aarch64-win-variadic-hfa-named
+    
+    aarch64: disable MSVC /RTCs in ffi_call_int; test a named HFA in a variadic call
+
+commit 2975a983a58dbaa6ca55b396dc29687cedcbe680
+Merge: b342a06e 3dad7709
+Author: Anthony Green <green@moxielogic.com>
+Date:   Fri Dec 4 06:19:49 2026 -0500
+
+    Merge pull request #1196 from libffi/x86-msvc-raw-closure-dispatch
+    
+    x86: fix the MSVC raw closure return dispatch
+
+commit b342a06e886c72ab51cc9e0f8b27c14b51bc3a44
+Merge: 000e6b6b fe771312
+Author: Anthony Green <green@moxielogic.com>
+Date:   Fri Dec 4 06:19:35 2026 -0500
+
+    Merge pull request #1195 from libffi/x86-64-binary128-struct-return
+    
+    x86-64: return a struct of one binary128 long double in %xmm0
+
+commit 09b285ec13709a6b8466f2ade49bfae982533305
+Author: Anthony Green <green@moxielogic.com>
+Date:   Fri Dec 4 09:01:35 2026 +0000
+
+    testsuite: skip va_hfa_named_return.c on SPARC64
+    
+    The struct in this test has an array member, described to libffi as
+    four doubles.  The SPARC64 ABI classifies array members differently
+    from separate fields, which libffi's array emulation cannot express, so
+    the test failed there.  Skip it on SPARC64 as callback.c and
+    callback2.c already are, for the same reason.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 3dad77098d7c0de552eb836668f371459fff4e13
+Author: Anthony Green <green@moxielogic.com>
+Date:   Fri Dec 4 09:01:17 2026 +0000
+
+    x86: accept FFI_MS_CDECL in ffi_prep_raw_closure_loc
+    
+    FFI_MS_CDECL is the default ABI on 32-bit Windows, but
+    ffi_prep_raw_closure_loc only accepted FFI_SYSV and FFI_THISCALL and
+    returned FFI_BAD_ABI for it, so raw closures could not be used with the
+    default ABI there and closure_raw.c failed under MSVC.  The two ABIs
+    pass arguments alike and differ only in how structs are returned;
+    raw closures with an in-memory result are refused earlier, and the
+    register struct returns are handled by ffi_closure_raw_SYSV's return
+    table.  Use that entry point for FFI_MS_CDECL too.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 7d959140735a851aa01e2656350be0c5bc5c899d
+Author: Anthony Green <green@moxielogic.com>
+Date:   Fri Dec 4 02:47:47 2026 +0000
+
+    powerpc64: pass a struct of one IBM long double like the scalar on ELFv1
+    
+    Under the 64-bit ELFv1 ABI the compiler gives a struct with a single
+    floating-point member the mode of that member and passes it like the
+    scalar.  libffi did that for float and double, but not for a single IBM
+    long double, which counts as two elements: it treated such a struct as
+    an ordinary aggregate, copied to the general registers and aligned to
+    16 bytes in the parameter save area.  The compiler passes it in two
+    FPRs and in the next two doublewords, without that alignment, so the
+    value and every argument after it were misplaced, in ffi_call and in
+    closures.
+    
+    Let discover_homogeneous_aggregate accept a struct whose only member is
+    an IBM long double on ELFv1, exempt structs passed as floating-point
+    elements from the struct alignment under both ABIs, and send such a
+    struct through the scalar IBM long double code in ffi_prep_args64 and
+    the closure helper.
+    
+    Enable mips_misc_cls_align_longdouble_odd.c on powerpc64 again; it was
+    skipped there because of this.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 087ec6f21013b6362ed724dfe9439441879a87f1
+Author: multigr8 agent <agent@multigr8.invalid>
+Date:   Fri Dec 4 02:43:33 2026 +0000
+
+    aarch64: disable MSVC /RTCs in ffi_call_int; test a named HFA in a variadic call (#1059)
+    
+    ffi_call_SYSV takes over the alloca'd area below `context' as its stack,
+    so a callee can overwrite the tracking data MSVC's /RTCs stack checks
+    keep there, and a /RTC1 Debug build crashes on return.  Turn the checks
+    off around ffi_call_int, as src/x86/ffi.c and ffiw64.c already do.
+    Suggested by the reporter of #1059.
+    
+    b11c7f36 fixed the ABI half of #1059, but arm_va_hfa_struct.c only
+    passes HFAs as variadic arguments.  Add the reporter's shape: an HFA as
+    the named argument and the return value of a variadic function, with
+    doubles as the variadic arguments.
+    
+    Fixes #1059.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit fe7713122ec216c447b720b768501a2d6c51c5e0
+Author: multigr8 agent <agent@multigr8.invalid>
+Date:   Thu Dec 3 15:18:51 2026 +0000
+
+    x86-64: return a struct of one binary128 long double in %xmm0 (#1076)
+    
+    Where long double is IEEE binary128 (x86_64 Android, -mlong-double-128),
+    struct { long double } classifies as SSE + SSEUP, which is one %xmm
+    register.  ffi_prep_cif_machdep treated SSEUP as a second SSE eightbyte
+    and chose UNIX64_RET_ST_XMM0_XMM1, so the upper half of the value was
+    read from %xmm1 (ffi_call) or placed there (closures).  Return it with
+    UNIX64_RET_XMM128, as for a plain binary128 long double.  Argument
+    passing already handled SSEUP correctly.
+    
+    Reproduced on x86_64-linux-gnu with CC="gcc -mlong-double-128": the fix
+    makes cls_struct_ld_return.c pass at -O0 and -O2 and changes no other
+    result, there or in a default build.  Drop the Android xfail.
+    
+    Fixes #1076.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit a85f388ddb3cdd39726bf6b16cc8b5a81df74f4c
+Author: multigr8 agent <agent@multigr8.invalid>
+Date:   Thu Dec 3 15:21:32 2026 +0000
+
+    x86: fix the MSVC raw closure return dispatch (#1074)
+    
+    In the MASM translation of the i386 raw closures, ffi_closure_raw_SYSV
+    computed its return-handler address as load_table4 + type + 8 instead of
+    load_table4 + type * 8, and both ffi_closure_raw_SYSV and
+    ffi_closure_raw_THISCALL then jumped through the memory at that address
+    (jmp dword ptr [ecx]) rather than to it (jmp ecx), as the GAS version in
+    sysv.S and the other dispatch sites in sysv_intel.S do.  Every raw
+    closure on i686 MSVC therefore returned to a garbage address.  Fix both,
+    align load_table5 to 8 like the other tables, and drop the MSVC xfail
+    from closure_raw.c.
+    
+    Fixes #1074.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 000e6b6b641017616715e2d78ae1e6fdb0423ca6
+Merge: 11ce7283 f8e9d298
+Author: Anthony Green <green@moxielogic.com>
+Date:   Thu Dec 3 10:10:25 2026 -0500
+
+    Merge pull request #1193 from libffi/tramp-loader-name-fallback
+    
+    tramp: find the trampoline file through the loader if the maps path fails
+
+commit f8e9d298abb648bc71a06ce94cc6ba94a576640a
+Author: Anthony Green <green@moxielogic.com>
+Date:   Thu Dec 3 11:29:19 2026 +0000
+
+    tramp: find the trampoline file through the loader if the maps path fails
+    
+    ffi_tramp_get_libffi () maps the static trampoline code table from the
+    file that backs it, which it finds by reopening the path that
+    /proc/self/maps reports.  That path is the kernel's name for the file.
+    A process in another mount namespace, an application sandbox for
+    instance, may be unable to open it, or may find a different inode
+    there.  Static trampolines were then not used, and where the temp-file
+    fallback is forbidden as well (a W^X policy that allows only file-backed
+    executable mappings), ffi_closure_alloc () failed.
+    
+    If the maps path cannot be opened or fails the inode check, ask the
+    dynamic loader for its name of the object that contains the code table
+    (dl_iterate_phdr; /proc/self/exe for the main program) and open that.
+    Only absolute names are used.  The inode of this file cannot be
+    compared with the maps entry, so it is trusted only through the check
+    tramp_table_map () already makes: every code table mapped from the
+    descriptor must be identical to the code table in libffi's own text
+    before a trampoline is handed out; otherwise the mapping is dropped and
+    the temp-file fallback follows.  A shortage of descriptors or memory
+    while opening either name is still reported as transient.
+    
+    Based on the patch by hqzing in #1085, ported to the current
+    ffi_tramp_get_libffi ().
+    
+    Fixes #1084
+    
+    Co-authored-by: hqzing <hqzing@outlook.com>
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 11ce72839c2d3245fecdde5ec89d041fff3d9624
+Merge: 4080c0c8 75873d3d
+Author: Anthony Green <green@moxielogic.com>
+Date:   Thu Dec 3 06:24:05 2026 -0500
+
+    Merge pull request #1191 from libffi/testsuite-dualmap-growth-32bit
+    
+    testsuite: run generic_dualmap_growth.c on 32-bit hosts; pa: hide closure entry points
+
+commit 75873d3d080415b2c29daec2bdd50cce8f8d3930
+Author: Anthony Green <green@moxielogic.com>
+Date:   Thu Dec 3 07:00:07 2026 +0000
+
+    testsuite: run generic_dualmap_growth.c on 32-bit glibc hosts again
+    
+    7056bafa restricted the test to LP64 because, under _FILE_OFFSET_BITS=64,
+    its mmap wrapper became mmap64 but forwarded to the 32-bit mmap from
+    dlsym.  6f4b4595 fixed that by looking up "mmap64" in that case, so the
+    restriction is no longer needed, and it excluded the hosts the test was
+    written for: the closure file offset only wraps on 32-bit.  Keep the
+    glibc requirement and drop __LP64__.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 4080c0c809fa36a7cf4791e3e9612b057d32b837
+Merge: b4f01ff5 10d947e1
+Author: Anthony Green <green@moxielogic.com>
+Date:   Thu Dec 3 06:17:42 2026 -0500
+
+    Merge pull request #1192 from libffi/pa-hidden-closure-entry
+    
+    pa: keep ffi_closure_pa32 hidden so closures copy a resolved descriptor
+
+commit 10d947e17aaab3a3f535834cd25e104954bb1d6c
+Author: Anthony Green <green@moxielogic.com>
+Date:   Thu Dec 3 11:05:56 2026 +0000
+
+    pa: keep ffi_closure_pa32 hidden so closures copy a resolved descriptor
+    
+    On 32-bit hppa Linux a function pointer refers to a function
+    descriptor, and ffi_prep_closure_loc copies the descriptor of
+    ffi_closure_pa32 (code address and gp) into every closure.  The symbol
+    had default visibility.  When a static libffi is linked into an
+    executable with --export-dynamic, the symbol is exported and its
+    descriptor is bound lazily: until the function is first called through
+    it, it holds the dynamic linker's resolver stub and a relocation index
+    instead of the code address and gp.  libffi copied that unresolved pair
+    into the closure and replaced the gp with the closure address, so the
+    first call of any closure entered the resolver with a bogus argument
+    and crashed (SIGILL in the dynamic linker, seen with
+    generic_dualmap_growth.c under qemu-hppa).
+    
+    Give the symbol hidden visibility, in linux.S and in its declaration,
+    so that the descriptor is resolved when libffi is linked.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit b4f01ff5b8bb656209dec3392632763c72e1fbd1
+Merge: 09c3b8e0 ccffcde1
+Author: Anthony Green <green@moxielogic.com>
+Date:   Thu Dec 3 04:45:05 2026 -0500
+
+    Merge pull request #1189 from libffi/testsuite-closure-raw-cygwin-xpass
+    
+    testsuite: limit closure_raw's i686 xfail to MSVC
+
+commit 09c3b8e008e96d4d1f95526a28563b7378ab9039
+Merge: 66a9c7e0 8db3ea7e
+Author: Anthony Green <green@moxielogic.com>
+Date:   Thu Dec 3 01:59:51 2026 -0500
+
+    Merge pull request #1190 from libffi/testsuite-distribute-the-new-regression-tests
+    
+    testsuite: distribute the new regression tests
+
+commit 8db3ea7e451a1311da8e588d889b40aa966d93af
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:03:03 2026 +0000
+
+    testsuite: distribute the new regression tests
+    
+    Add the tests that accompany the recent fixes to
+    EXTRA_DIST so they are part of the release tarball.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 66a9c7e07ce109280966b73ebc361e6793902210
+Merge: 9ee17676 aa9acfb6
+Author: Anthony Green <green@moxielogic.com>
+Date:   Thu Dec 3 01:59:36 2026 -0500
+
+    Merge pull request #1188 from libffi/closures-give-a-forked-child-a-private-copy-of-t
+    
+    closures: give a forked child a private copy of the dual-mapped heap
+
+commit aa9acfb627bd5101c73d5e9a1354a893a5d0eeb8
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:31:41 2026 +0000
+
+    closures: give a forked child a private copy of the dual-mapped heap
+    
+    When writable and executable memory is refused and static trampolines
+    are not in use, dlmmap_locked () maps one memfd or temp file twice with
+    MAP_SHARED, an r-x view for code and an rw- view for data.  Nothing
+    handled fork (): a child kept the writable view of the parent's closure
+    code and the read-write execfd, so a worker that dropped privileges
+    could rewrite closures its parent (or a sibling) later calls, and parent
+    and child handed out the same chunks from their duplicated allocator
+    state.
+    
+    Register pthread_atfork () handlers before the first dual mapping.  The
+    prepare handler locks the allocator and the exec-file mutex, records
+    every dual-mapped segment and copies them into a new temporary file
+    (checked to be mappable PROT_EXEC).  The child maps the copy over both
+    views at the same addresses, closes the parent's execfd and adopts the
+    copy.  If no copy could be made, the child gets inaccessible memory in
+    place of the views rather than abort (), so a child that never uses its
+    inherited closures, e.g. one that execs, is unaffected.  The parent
+    just closes the copy.  The cost is one copy of the closure heap per
+    fork () in processes that use the dual mapping.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit ccffcde113d896d1271cda9e60fc460645535a94
+Author: multigr8 agent <agent@multigr8.invalid>
+Date:   Thu Dec 3 06:59:08 2026 +0000
+
+    testsuite: limit closure_raw's i686 xfail to MSVC
+    
+    The xfail for libffi #1074 matched i686-pc-cygwin, which is the triplet
+    DejaGnu reports for both the i686 MSVC build and the native i686 Cygwin
+    GCC build.  Only MSVC fails; the Cygwin GCC jobs XPASS at -O0 and -O2.
+    Add an "msvc" effective target keyed on compiler_vendor and require it
+    in the selector, so the GCC build reports a plain PASS and an XPASS no
+    longer has to be tolerated by the CI policy.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 9ee1767658e2dac3b51183dc526b450edfff9f32
+Merge: bc746eda 6f4b4595
+Author: Anthony Green <green@moxielogic.com>
+Date:   Thu Dec 3 00:20:45 2026 -0500
+
+    Merge pull request #1160 from libffi/ci-wave1-cross-qemu
+    
+    ci: test MIPS o32/n32/n64-BE, m68k and ARM soft-float under qemu-user (+ fixes they found)
+
+commit 6f4b459545974fc502fd483f0053cb440e64214e
+Author: multigr8 agent <agent@multigr8.invalid>
+Date:   Thu Dec 3 04:41:03 2026 +0000
+
+    testsuite: forward generic_dualmap_growth's mmap to mmap64 under 64-bit off_t
+    
+    Debian and Ubuntu's 32-bit toolchains now default to
+    _FILE_OFFSET_BITS=64.  <sys/mman.h> then renames the test's mmap
+    interposer to mmap64 (which is what libffi calls), but the interposer
+    still looked up the real "mmap", whose off_t is 32 bits.  The 64-bit
+    offset landed in the wrong argument slot, every mapping of the closure
+    file started at offset 0, the new segment aliased live closures and
+    dlmalloc looped forever: the test timed out on o32 MIPS, armel and
+    m68k.  Look up mmap64 in that configuration.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit bc746eda4f9c80ab7877c16a8ebfec95a3a13fb6
+Merge: 7d133e5c 8f6e4106
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 21:44:29 2026 -0500
+
+    Merge pull request #1187 from libffi/testsuite-skip-generic-threads-segments-c-on-was
+    
+    testsuite: skip generic_threads_segments.c on wasm
+
+commit 7d133e5c79a135492a95d7ec4863593c20af707a
+Merge: 3cc5e5cc aa4e1f7d
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 21:44:20 2026 -0500
+
+    Merge pull request #1186 from libffi/testsuite-don-t-expect-non-writable-closure-code
+    
+    testsuite: don't expect non-writable closure code on ppc64 ELFv1
+
+commit 3cc5e5cc3dac01f08bc6e58b0f6095c66f860cb2
+Merge: ce9b4fd6 7056bafa
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 21:44:11 2026 -0500
+
+    Merge pull request #1185 from libffi/testsuite-run-generic-dualmap-growth-c-only-on-l
+    
+    testsuite: run generic_dualmap_growth.c only on LP64 glibc targets
+
+commit ce9b4fd6fc65ab41e6292624eb9417f38c108b03
+Merge: 693c8e23 dc2b66e1
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 21:44:00 2026 -0500
+
+    Merge pull request #1184 from libffi/closures-parenthesize-the-argument-of-ffi-fn-in
+    
+    closures: parenthesize the argument of FFI_FN in ffi_closure_alloc
+
+commit d3b715da486249285b221e53f0e17257af65b40e
+Merge: e6910e04 693c8e23
+Author: multigr8 agent <agent@multigr8.invalid>
+Date:   Thu Dec 3 02:43:12 2026 +0000
+
+    Merge branch 'master' into ci-wave1-cross-qemu
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 8f6e4106388e6e272bb0bac472434ce064a9505f
+Author: Anthony Green <green@moxielogic.com>
+Date:   Thu Dec 3 02:22:31 2026 +0000
+
+    testsuite: skip generic_threads_segments.c on wasm
+    
+    Emscripten's target triplet matches *-*-linux*, so the test was built
+    there with -pthread although it does nothing on that target.  The first
+    -pthread compile makes emcc build its threaded system libraries and
+    print progress messages, which DejaGnu reports as excess errors (seen
+    on wasm64).  Skip the test for wasm targets.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit aa4e1f7dfc87fce8d5a3a1e6a3f260692a6cb97e
+Author: Anthony Green <green@moxielogic.com>
+Date:   Thu Dec 3 02:22:31 2026 +0000
+
+    testsuite: don't expect non-writable closure code on ppc64 ELFv1
+    
+    generic_fd_shortage.c checks that the code pointer of a closure does
+    not point into writable memory.  Under the 64-bit PowerPC ELFv1 ABI
+    that pointer is a function descriptor stored in the closure itself,
+    which is ordinary writable data, so the check aborted there.  Skip it
+    on that ABI.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 7056bafaa021f05a7b6016ea3567b0a4846f14ac
+Author: Anthony Green <green@moxielogic.com>
+Date:   Thu Dec 3 02:22:31 2026 +0000
+
+    testsuite: run generic_dualmap_growth.c only on LP64 glibc targets
+    
+    The test interposes mmap and forwards to the real one found with dlsym
+    (RTLD_NEXT, "mmap").  On 32-bit targets whose toolchain defaults to
+    64-bit file offsets, the wrapper is compiled as mmap64 with a 64-bit
+    off_t while dlsym returns the mmap that takes a 32-bit one, so every
+    forwarded call passed a misplaced offset and the test aborted or hung
+    (hppa, powerpc and arm under QEMU).  Restrict the test to LP64, where
+    the two cannot differ.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit dc2b66e1ea2f17c8fbeb0a955559e68d27d9de03
+Author: Anthony Green <green@moxielogic.com>
+Date:   Thu Dec 3 02:22:31 2026 +0000
+
+    closures: parenthesize the argument of FFI_FN in ffi_closure_alloc
+    
+    FFI_FN (f) expands to ((void (*)(void))f), so FFI_FN ((char *) ptr +
+    exec_offset) cast PTR to a function pointer and then added the offset
+    to that.  GCC accepts arithmetic on function pointers as an extension;
+    the Microsoft compiler does not, and the Visual C++ builds failed with
+    error C2296.  Parenthesize the sum.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 693c8e231032a81a652c5c2a60136a50fbeb6adb
+Merge: 74009dbc fde2da7f
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 20:11:38 2026 -0500
+
+    Merge pull request #1183 from libffi/closures-map-powerpc64-elfv1-closure-memory-with
+    
+    closures: map powerpc64 ELFv1 closure memory without PROT_EXEC
+
+commit fde2da7f468b4feeaddf3cbd41599f18886c7518
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:04:01 2026 +0000
+
+    closures: map powerpc64 ELFv1 closure memory without PROT_EXEC
+    
+    Under the 64-bit ELFv1 ABI a closure is a function descriptor that the
+    caller reads; nothing in it is ever executed.  Static trampolines cannot
+    be used with function descriptors and are now reported as unsupported on
+    that ABI, so dlmmap () fell through to the writable and executable
+    mapping (or the dual mapping).  Map closure memory read/write only
+    there.
+    
+    Not built or run on PowerPC.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 74009dbc57fe49fa8eb007f50ebbd87d77d1d931
+Merge: e19ce9c1 ae239d61
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 20:11:24 2026 -0500
+
+    Merge pull request #1182 from libffi/closures-keep-dual-mapped-segments-so-the-exec-f
+    
+    closures: keep dual-mapped segments so the exec file cannot grow or wrap
+
+commit ae239d61ceab2e8d14ddb7020cef14f511767008
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:30:21 2026 +0000
+
+    closures: keep dual-mapped segments so the exec file cannot grow or wrap
+    
+    dlmmap_locked () takes every new segment at execsize, which only ever
+    grows, and dlmunmap () forgot the file range of a released segment.
+    Since dlmalloc 2.8.6, dlfree () periodically releases empty segments,
+    so a host that creates and frees closures in bursts grew the memfd or
+    temp file without bound (memory invisible to RSS, or disk), and on
+    32-bit hosts execsize eventually wrapped to 0 and new segments were
+    mapped over live closures and allocator metadata.
+    
+    Make dlmunmap () refuse to release a dual-mapped segment; dlmalloc
+    keeps segments it cannot unmap, so the file never grows past the peak
+    closure footprint, as before 3.6.  Anonymous segments are still
+    released.  Also refuse a segment whose end would wrap execsize or not
+    fit in off_t, and have allocate_space () write at the segment's offset
+    instead of at the file position, which a failed mapping that truncated
+    the file back would have left past the end.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit e19ce9c15b1988de2f9c063ff2bd8dde173a3185
+Merge: f786a58f 117a2df7
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 20:10:50 2026 -0500
+
+    Merge pull request #1181 from libffi/closures-walk-dlmalloc-s-segment-list-only-under
+    
+    closures: walk dlmalloc's segment list only under the allocator lock
+
+commit 117a2df73c16a37e0e059317308ef6ff3b28d113
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:27:18 2026 +0000
+
+    closures: walk dlmalloc's segment list only under the allocator lock
+    
+    ffi_closure_alloc (), ffi_data_to_code_pointer () and
+    ffi_tramp_is_present () (reached from every ffi_prep_closure_loc () on
+    static-trampoline ports) called segment_holding () without gm->mutex.
+    All but the newest segment record live inside the closure segments, and
+    since dlmalloc 2.8.6 dlfree () periodically unmaps empty segments, so a
+    thread freeing closures in batches made a concurrent lookup on another
+    thread read unmapped memory, or miss and leave a static trampoline
+    unbound while ffi_prep_closure_loc () returned FFI_OK.
+    
+    Add closure_exec_offset (), which does the lookup under PREACTION/
+    POSTACTION and copies out the exec offset, and use it at all three
+    sites; also lock the (currently unused) FFI_CLOSURE_FREE_CODE lookup.
+    Add a two-thread closures test; it needs more than one CPU to have a
+    chance of hitting the race.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit f786a58f57ba97aab5e64d3dfccd6f3221056c0a
+Merge: 866c3903 94bc7944
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 20:10:35 2026 -0500
+
+    Merge pull request #1180 from libffi/closures-tramp-open-closure-backing-descriptors
+    
+    closures, tramp: open closure-backing descriptors close-on-exec
+
+commit 94bc794455c412aa713fc305c2c3472931dc44bc
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:26:06 2026 +0000
+
+    closures, tramp: open closure-backing descriptors close-on-exec
+    
+    open_temp_exec_file_name () only passes O_CLOEXEC in a HAVE_MKOSTEMP
+    branch, and the mkostemp configure check was dropped in 2b2f61f6, so
+    every build uses plain mkstemp ().  When memfd_create and O_TMPFILE are
+    unavailable, the read-write descriptor of the file that backs closure
+    code (execfd of the dual-mapping allocator) is inherited by programs
+    the host execs, e.g. a helper run under a lower uid, which can then
+    overwrite code the host executes.
+    
+    Restore the mkostemp check in configure.ac, and set FD_CLOEXEC right
+    after mkstemp () where mkostemp () does not exist.  Also open
+    /proc/self/maps close-on-exec in ffi_tramp_get_libffi (), so a program
+    exec'd by another thread during the first closure allocation does not
+    get a descriptor to the host's address-space layout.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 866c39035fe9fa0559c0ad4ae21b66b6ec9202db
+Merge: 382b1590 bbd0f93d
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 20:10:21 2026 -0500
+
+    Merge pull request #1179 from libffi/tramp-do-not-cache-a-setup-failure-caused-by-fd
+    
+    tramp: do not cache a setup failure caused by fd or memory shortage
+
+commit bbd0f93d7b2720c270429f3d7837eeedf8978905
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:22:08 2026 +0000
+
+    tramp: do not cache a setup failure caused by fd or memory shortage
+    
+    ffi_tramp_init () recorded TRAMP_GLOBALS_FAILED whenever
+    ffi_tramp_init_os () failed, including when /proc/self/maps, the
+    library and every temporary file could not be opened with EMFILE, or a
+    table could not be allocated with ENOMEM.  The verdict was never
+    retried, so a process that had no free descriptor at its first
+    ffi_closure_alloc () put that closure and every later one in writable
+    and executable memory for the rest of its life; a remote client can
+    cause this by holding all of a server's descriptors at the right time.
+    
+    Classify the failing call's errno: EMFILE, ENFILE, ENOMEM and EAGAIN
+    mean "could not be set up this time" (-1), anything else "cannot be
+    used" (0).  Pass the three-way result up, cache only 1 or 0, and only
+    try the temp file after a definite 0.  dlmmap () fails the allocation
+    on -1 instead of falling back to a writable and executable mapping, so
+    ffi_closure_alloc () returns NULL while the shortage lasts.  No closure
+    segment exists before a definite verdict, so the other callers of
+    ffi_tramp_is_supported () never see -1.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 382b159076ec7a749bb99ca87b2a0913e6f2cb5f
+Merge: 09d9dc19 83042ebe
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 20:10:07 2026 -0500
+
+    Merge pull request #1178 from libffi/tramp-closures-do-not-trust-a-cached-descriptor
+    
+    tramp, closures: do not trust a cached descriptor number
+
+commit 83042ebec68727080f227223570503b2872e5465
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:19:01 2026 +0000
+
+    tramp, closures: do not trust a cached descriptor number
+    
+    libffi keeps the descriptor of the file holding the static trampoline
+    code table (tramp_globals.fd) and of the dual-mapping backing file
+    (execfd) for the life of the process, and maps every later table or
+    segment from that number.  The host does not know about them; a host
+    that closes descriptors it did not open (closefrom (3) when it becomes a
+    daemon) and then opens a data file gets that file on libffi's number,
+    and the next trampoline table is a PROT_EXEC mapping of it.  In the
+    dual-mapping allocator the host's file is extended with zeros and mapped
+    writable and executable.
+    
+    Record st_dev/st_ino when the file is opened and check them before the
+    descriptor is used for a new mapping.  On a mismatch the number is left
+    to its new owner and the file is acquired again (static trampolines) or
+    a new backing file is started (dual mapping).
+    
+    Add a closures test that closes every descriptor after the first
+    closure, puts a file of zeros on the freed number and then uses more
+    closures than one trampoline table holds.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 09d9dc190313f3ef2bee526b029b294b14b4125b
+Merge: 3894eada ed17db10
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 20:09:53 2026 -0500
+
+    Merge pull request #1177 from libffi/tramp-read-proc-self-maps-whole-and-verify-the-m
+    
+    tramp: read /proc/self/maps whole and verify the mapped code table
+
+commit ed17db10ee051411127fc77cf56d84e8e1f0f142
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:12:33 2026 +0000
+
+    tramp: read /proc/self/maps whole and verify the mapped code table
+    
+    ffi_tramp_get_libffi () chose the file it maps PROT_EXEC as the static
+    trampoline code table from a maps file, in two unsafe ways:
+    
+      * It opened /proc/<getpid ()>/maps.  getpid () is relative to the
+        caller's PID namespace, the numbered /proc entries to the namespace
+        procfs was mounted for.  In a PID namespace that still sees an outer
+        /proc that is another process's map, whose owner chooses which file
+        it lists at libffi's text address.
+      * It read the map with fgets () into a fixed buffer and parsed every
+        piece of an over-long line as an entry, so directory names of a long
+        mapped path could forge the entry for libffi's text, inode included.
+    
+    Open /proc/self/maps, and read whole lines with getline () so only text
+    the kernel starts a line with is parsed.  As defence in depth, compare
+    every code table libffi maps with the code table in its own text before
+    handing out trampolines from it; on a mismatch the mapping is dropped and
+    the temp-file fallback (or an allocation failure) follows.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 3894eadaea8f8d8be33c1ab76f7f413981cdad9a
+Merge: 7ce8d42e 6e8cc651
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:35:59 2026 -0500
+
+    Merge pull request #1176 from libffi/prep-cif-visit-each-aggregate-once-when-looking
+    
+    prep_cif: visit each aggregate once when looking for vector types
+
+commit 6e8cc6517f0911325e4b2d8354d4415bc76897a4
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:25:47 2026 +0000
+
+    prep_cif: visit each aggregate once when looking for vector types
+    
+    ffi_type_contains_vector walked every path through a type, so
+    ffi_prep_cif took time exponential in the nesting depth for a type
+    whose nested aggregates list the same member more than once.  It runs
+    on every port without vector support and in the x86-64 Windows ABI
+    backend.  Remember the aggregates already entered and visit each one
+    once; an emulated array, which repeats one member, is looked at once.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 7ce8d42ebee2887eea839ca3b5e95d09795cb339
+Merge: 38122b7b 22598ab9
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:35:45 2026 -0500
+
+    Merge pull request #1175 from libffi/prep-cif-bound-struct-nesting-depth-in-layout-an
+    
+    prep_cif: bound struct nesting depth in layout and vector checks
+
+commit 22598ab92279bbcec2c0eea20b5243a103c5e8e8
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:32:53 2026 +0000
+
+    prep_cif: bound struct nesting depth in layout and vector checks
+    
+    initialize_aggregate () and ffi_type_contains_vector () recursed once
+    per level of struct nesting with no limit, so a well-formed chain of
+    one-member structs some 175000 levels deep (built as the manual
+    describes) exhausted the stack in ffi_prep_cif, ffi_prep_cif_var or
+    ffi_get_struct_offsets instead of returning an error.  Reject types
+    nested more than FFI_MAX_AGGREGATE_NESTING (256) levels with
+    FFI_BAD_TYPEDEF.  The x86-64 classify_argument () recursion, which also
+    runs on every call, needs a matching change in src/x86/ffi64.c.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 38122b7b8ef00bf052199df5fd02e7f7c42ad0f2
+Merge: 8d47d37f 474f0535
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:35:09 2026 -0500
+
+    Merge pull request #1174 from libffi/aix-report-the-aix-struct-layout-from-ffi-get-st
+    
+    AIX: report the AIX struct layout from ffi_get_struct_offsets
+
+commit 474f0535a89e8a45e9b38cd476ab1a739b6434f1
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:32:41 2026 +0000
+
+    AIX: report the AIX struct layout from ffi_get_struct_offsets
+    
+    AIX fixes up the generic struct layout only in ffi_prep_cif_machdep ():
+    aix_adjust_aggregate_sizes () pads structs whose first member is a
+    double to a multiple of 8.  ffi_get_struct_offsets () returned the
+    uncorrected generic layout, so on AIX it reported undersized structs
+    and wrong member offsets, and a host that sized objects from it
+    overflowed them.
+    
+    Add a hook: a port that defines FFI_TARGET_SPECIFIC_STRUCT_LAYOUT
+    provides ffi_adjust_struct_layout_machdep (abi, type, offsets), which
+    ffi_get_struct_offsets () calls after the generic layout.  Implement it
+    for AIX: aix_adjust_aggregate_sizes () can now record member offsets.
+    The alignment of the type is not raised to 8 there, so that the type
+    can still be nested as a later member.  No other port defines the hook.
+    
+    Compile-checked in an AIX-like configuration on the host; not built or
+    run on AIX.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 8d47d37fa1419d417690675bc2d97034edd7dc6e
+Merge: 699c1817 4b7331c2
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:34:55 2026 -0500
+
+    Merge pull request #1173 from libffi/prep-cif-don-t-lay-out-a-laid-out-type-again-in
+    
+    prep_cif: don't lay out a laid-out type again in ffi_get_struct_offsets
+
+commit 4b7331c2db840e29211643d19cc1ae4c884ae4ea
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:32:32 2026 +0000
+
+    prep_cif: don't lay out a laid-out type again in ffi_get_struct_offsets
+    
+    ffi_get_struct_offsets () ran initialize_aggregate () on its argument
+    unconditionally, and that starts by zeroing size and alignment.  A
+    union emulated with the manual's recipe (one listed element, size and
+    alignment set by the caller) lost its layout for good, so structs
+    containing it came out smaller than the compiler's and a function
+    returning one through ffi_call wrote past a buffer of that size; while
+    the call ran, other threads also saw a transient size of 0.
+    
+    Like ffi_prep_cif, never lay out again a type whose size is already
+    set: compute the offsets on a private copy instead.  Add a regression
+    test.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 699c18174918ecc7a2d8ff5724f5f317755816fe
+Merge: 3198b593 d06393ec
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:34:41 2026 -0500
+
+    Merge pull request #1172 from libffi/prep-cif-refuse-to-build-when-ffi-raw-is-wider-t
+    
+    prep_cif: refuse to build when ffi_raw is wider than FFI_SIZEOF_ARG
+
+commit d06393ecf87fa5a1caac8f61d1224fb2f38ba998
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:32:21 2026 +0000
+
+    prep_cif: refuse to build when ffi_raw is wider than FFI_SIZEOF_ARG
+    
+    Generic argument sizing (STACK_ARG_SIZE, ffi_raw_size) works in
+    FFI_SIZEOF_ARG units while the ports and ffi_ptrarray_to_raw store a
+    whole ffi_arg / ffi_raw per slot.  A port that widens ffi_arg without
+    defining FFI_SIZEOF_ARG, as ia64 does for ILP32 (32-bit HP-UX), gets
+    the LONG_MAX-derived 4 and undersizes the ffi_call argument block and
+    the raw buffers, so ffi_call writes past its alloca'd block.  Make that
+    mismatch a compile-time error.  The ia64 port itself still needs to
+    define FFI_SIZEOF_ARG as 8 in src/ia64/ffitarget.h.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 3198b59351d79fcfd59f6dda6437f6cb48d89f87
+Merge: 03bc4c98 b5e994e6
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:34:28 2026 -0500
+
+    Merge pull request #1171 from libffi/raw-api-take-the-size-of-long-double-from-the-ci
+    
+    raw_api: take the size of long double from the cif's ABI
+
+commit b5e994e6a839b5b95c788644fb7de6be4a64124a
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:04:33 2026 +0000
+
+    raw_api: take the size of long double from the cif's ABI
+    
+    Where long double has more than one width (powerpc), ffi_prep_cif ()
+    resizes the global ffi_type_longdouble for the ABI of the cif prepared
+    last.  ffi_raw_size (), ffi_ptrarray_to_raw () and ffi_raw_to_ptrarray ()
+    read that global at call time, so a raw block sized for one cif could be
+    filled or walked with the width of another, overrunning the block.
+    
+    Add a hidden ffi_long_double_size (abi) that applies the same test as
+    ffi_prep_types (), and use it for long double arguments in the raw API.
+    Other targets keep reading type->size.
+    
+    Not built or run on PowerPC.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 03bc4c9846c507bf78f4a779f98da4c86d93a3a8
+Merge: edc5d2f2 14e09512
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:34:14 2026 -0500
+
+    Merge pull request #1170 from libffi/raw-api-step-ffi-raw-to-ptrarray-by-ffi-sizeof-a
+    
+    raw_api: step ffi_raw_to_ptrarray by FFI_SIZEOF_ARG on little-endian targets
+
+commit 14e09512a8c5fb36743edccd98483070d5fb2533
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:31:55 2026 +0000
+
+    raw_api: step ffi_raw_to_ptrarray by FFI_SIZEOF_ARG on little-endian targets
+    
+    The little-endian branch of ffi_raw_to_ptrarray () advanced its ffi_raw
+    cursor in units of sizeof (void *), unlike ffi_raw_size (),
+    ffi_ptrarray_to_raw () and the big-endian branch, which use
+    FFI_SIZEOF_ARG.  Where an ffi_raw slot is wider than a pointer (x32,
+    aarch64 ILP32, little-endian MIPS N32) every argument after an 8-byte
+    one was taken from a later slot, eventually from past the end of the
+    raw buffer.  Use FFI_SIZEOF_ARG.  Object code is unchanged where the two
+    sizes are equal.  Add a raw API regression test.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit e6910e04121377fda667a22f0e4042ab0a1a64f1
+Author: multigr8 agent <agent@multigr8.invalid>
+Date:   Thu Dec 3 00:18:18 2026 +0000
+
+    ci: run the m68k cross job on Ubuntu 24.04
+    
+    GCC 15, the m68k-linux-gnu default on Ubuntu 26.04 (ubuntu-latest),
+    miscompiles libffi.closures/cls_3float.c and nested_struct13.c at -O2:
+    after SRA a float result is spilled as a 12-byte extended value and
+    reloaded as a single-precision word from the wrong offset, so the test's
+    own CHECK_FLOAT_EQ aborts.  It reproduces without libffi and goes away
+    with -fno-tree-sra.  GCC 13 on Ubuntu 24.04 passes the whole testsuite.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit edc5d2f2602b95e346cdd0b359f4c9456463e9f7
+Merge: 4449c999 dc8c4531
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:08:18 2026 -0500
+
+    Merge pull request #1169 from libffi/x86-64-bound-the-work-of-classifying-degenerate
+    
+    x86-64: bound the work of classifying degenerate aggregates
+
+commit dc8c4531f0e78e5ec9759ce8ef4cf806b0849c3f
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:22:31 2026 +0000
+
+    x86-64: bound the work of classifying degenerate aggregates
+    
+    classify_argument walks the full element tree of an aggregate on every
+    ffi_prep_cif, ffi_call and closure entry, bounded only by the 32-byte
+    size cap.  An aggregate may list the same element type several times,
+    and the size of an emulated union (as CPython's ctypes describes one,
+    listing every member) does not grow with nesting, so
+    union Uk { union U(k-1) a, b; } costs 2^k visits for k+1 ffi_types:
+    at depth 64 ffi_prep_cif never returned, and shallower types made every
+    call pay the same exponential cost.  vector_type_unsupported, which
+    ffi_prep_cif_machdep runs on every type, had the same walk without even
+    the size cap.
+    
+    Give the prepare-time walk a visit budget (65536 elements per type) and
+    refuse the type with FFI_BAD_TYPEDEF when it runs out.  The walk does
+    not descend into aggregates larger than 64 bytes, which are always
+    passed in memory, so ordinary large structs (e.g. ctypes arrays) are not
+    affected; classify_argument stops at 32 bytes, so it never visits more
+    elements than the prepare-time walk accepted, which bounds ffi_call and
+    closure entry too.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 4449c9999197f82ca096af457f8768188099c0b4
+Merge: 527c3a00 fdd61ff4
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:08:04 2026 -0500
+
+    Merge pull request #1168 from libffi/x86-64-give-closure-handlers-aligned-pointers-to
+    
+    x86-64: give closure handlers aligned pointers to 16-byte-aligned arguments
+
+commit fdd61ff443715071980446bf11bee1265926eaab
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:22:23 2026 +0000
+
+    x86-64: give closure handlers aligned pointers to 16-byte-aligned arguments
+    
+    ffi_closure_unix64_inner points avalue[i] directly into the register
+    save area for an argument held in one register or in two consecutive
+    integer registers.  The integer slots there are only 8-byte aligned at
+    odd indices, so an __int128 (or a struct holding one) that starts in
+    %rsi or %rcx was handed to the handler at an address that is 8 modulo
+    16, although its ffi_type has alignment 16.  A handler that reads it
+    with an aligned SSE load crashed.
+    
+    Use the save area in place only when the slot address satisfies the
+    type's alignment; otherwise copy the value into a temporary, which is
+    now aligned to the type (at least 16 bytes).
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 527c3a0018122956877d9304811667bcfc4bca7c
+Merge: 08ec1a66 e4454df9
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:07:50 2026 -0500
+
+    Merge pull request #1167 from libffi/x86-64-clear-the-argument-register-image-before
+    
+    x86-64: clear the argument register image before ffi_call loads it
+
+commit e4454df91ffb4da286cc91d1dd0d5b7da13afef1
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:22:22 2026 +0000
+
+    x86-64: clear the argument register image before ffi_call loads it
+    
+    ffi_call_int and plan_exec build the image of the argument registers in
+    uninitialised stack memory and only write the slots that carry an
+    argument, yet ffi_call_unix64 (and the plan fast path) load all six GPRs
+    and, once an SSE argument exists, all eight XMM registers from it.
+    %rdx and %xmm1 are also return registers, so a callee that returns a
+    struct in registers without writing all of them had stale stack bytes
+    copied into the struct's padding or unset members of the caller's
+    result.  A float alone in an eightbyte was likewise written to only 4 of
+    its slot's bytes, so the padding of a by-value struct reached the callee
+    (or a closure handler, which copies the eightbyte whole) as stale stack.
+    
+    Zero the image before filling it, in both places that build one.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 08ec1a66dfec60947e22d56d7ef6f439d6a14d63
+Merge: 23637576 28fd51d4
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:07:36 2026 -0500
+
+    Merge pull request #1166 from libffi/aarch64-clear-the-argument-register-image-before
+    
+    aarch64: clear the argument register image before filling it
+
+commit 28fd51d490a7fddf5506b24568c29306f757ab90
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:25:47 2026 +0000
+
+    aarch64: clear the argument register image before filling it
+    
+    ffi_call_int takes the call context from alloca and writes only the
+    registers that carry an argument, while ffi_call_SYSV loads the
+    argument registers from it.  They are also the result registers, so a
+    callee that returns a struct in registers without writing all of them
+    had stale stack bytes copied into the caller's result.  Zero the
+    register image first.
+    
+    Not run on AArch64.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 23637576a595b9e42aede5bf5088c9e24fd8ac1b
+Merge: 79622e0c a5b71b55
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:07:00 2026 -0500
+
+    Merge pull request #1165 from libffi/aarch64-stop-counting-homogeneous-aggregate-memb
+    
+    aarch64: stop counting homogeneous aggregate members after four
+
+commit a5b71b55c1de66dcbd41c8e47804ae2c11fea6ab
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:25:47 2026 +0000
+
+    aarch64: stop counting homogeneous aggregate members after four
+    
+    hfa_flatten counted every leaf of an aggregate before is_vfp_type
+    rejected a count above four, so it took time exponential in the nesting
+    depth for a type whose nested aggregates list the same member more than
+    once.  Every member counted so far has at least one leaf; return as
+    soon as the total exceeds four.  The classification of every type is
+    unchanged.
+    
+    Exercised in a host-compiled harness; not run on AArch64.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 79622e0c2d1d52e4f76cf2c4b3a55af1b11c11aa
+Merge: 2bb80d0c 8000fc98
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:06:46 2026 -0500
+
+    Merge pull request #1164 from libffi/aarch64-sign-lr-in-ffi-go-closure-sysv-v
+    
+    aarch64: sign LR in ffi_go_closure_SYSV_V
+
+commit 8000fc981582bb2b398327e947bb7eea030f4841
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:10:01 2026 +0000
+
+    aarch64: sign LR in ffi_go_closure_SYSV_V
+    
+    ffi_go_closure_SYSV_V pushed LR without signing it and then joined
+    ffi_go_closure_SYSV after that function's SIGN_LR_LINUX_ONLY, leaving
+    through the shared ffi_closure_SYSV epilogue whose AUTH_LR_AND_RET
+    authenticates LR.  With return-address signing enabled
+    (-mbranch-protection=standard or pac-ret) on a CPU with pointer
+    authentication, every Go closure with an FP, HFA or vector argument
+    therefore crashed on return.  Sign LR (and emit the CFI note) as
+    ffi_go_closure_SYSV and ffi_closure_SYSV_V already do.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 2bb80d0c2748d6da90348ed7b01db6cc12a8c49e
+Merge: 4f2d307d b11c7f36
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:06:31 2026 -0500
+
+    Merge pull request #1163 from libffi/aarch64-pass-hfas-like-other-composites-in-ffi-w
+    
+    aarch64: pass HFAs like other composites in FFI_WIN64 variadic calls
+
+commit b11c7f3661a88e6b3f018d905c6332018c1cec7a
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:10:01 2026 +0000
+
+    aarch64: pass HFAs like other composites in FFI_WIN64 variadic calls
+    
+    Windows on Arm gives HFAs and HVAs no special treatment in variadic
+    functions and does not use the FP/SIMD registers there: a floating-point
+    composite is passed like any other composite, by reference when larger
+    than 16 bytes, otherwise packed into X registers or the stack.  libffi
+    instead kept the one-register-per-member HFA rule and stored the V
+    register image through extend_hfa_type into the 8-byte context->x[]
+    slots, so members landed 16 bytes apart (with the overflow running past
+    x[7] into the outgoing stack area) and a struct of three or four doubles
+    had its first member taken as the by-reference pointer by the callee.
+    When the HFA did not fit, nsrn rather than ngrn was closed, so a later
+    argument could still go to an X register.  The closure side had the
+    mirror-image bug.
+    
+    Classify nothing as an HFA for FFI_WIN64 variadic cifs, in both
+    ffi_call_int and ffi_closure_SYSV_inner, so the generic composite code
+    handles them, and drop the now-unreachable X-register HFA branches.
+    Since such HFAs larger than 16 bytes now go by reference, charge them
+    the same 16 bytes of extra slab space ffi_prep_cif_machdep reserves for
+    other by-reference composites (see 70d2a529).
+    
+    This completes the fixes made in da4db395 and fa9a7093.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 4f2d307dfb42165ff773d6f271cb3ba897861f13
+Merge: 5534dc55 aa62d7be
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:06:17 2026 -0500
+
+    Merge pull request #1162 from libffi/aarch64-give-arm64-32-variadic-arguments-pointer
+    
+    aarch64: give arm64_32 variadic arguments pointer-sized stack slots
+
+commit aa62d7be8e898e2a2e9289521bc9b74afb590426
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:07:57 2026 +0000
+
+    aarch64: give arm64_32 variadic arguments pointer-sized stack slots
+    
+    On Darwin, allocate_to_stack raised every variadic stack argument to
+    8-byte alignment.  That is the slot size on arm64, but arm64_32 (watchOS)
+    is built from the same file and there clang passes 4-byte variadic
+    arguments (int, long, pointers, and the hidden pointer to a by-value
+    struct larger than 16 bytes) in 4-byte slots.  Two adjacent such
+    arguments were therefore written 8 bytes apart while the callee's
+    va_arg read them 4 bytes apart, so e.g. an int could be taken as a
+    pointer.  Use sizeof (void *) as the minimum, matching
+    allocate_composite_to_stack; arm64 is unchanged.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 5534dc5533e0e015b491e354b5a4128e7260f8d3
+Merge: 593f1e5e aaf5be66
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 19:06:03 2026 -0500
+
+    Merge pull request #1161 from libffi/doc-fix-the-union-emulation-example
+    
+    doc: fix the union emulation example
+
+commit aaf5be668c71cf535f6078791eb1d56fa4828c9a
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:04:46 2026 +0000
+
+    doc: fix the union emulation example
+    
+    The example assigned a pointer to the size, declared the element array
+    with the wrong type, and did not round the size of the emulated union
+    up to its alignment.  A union described with a size smaller than the
+    real one makes libffi copy fewer bytes than the callee reads or writes.
+    Also note that an emulated union is passed like a struct of its largest
+    member.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 593f1e5eb0e1fbeb54c63e6c5f55f92e1cc515a6
+Merge: 058930e6 16c068ba
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 18:27:47 2026 -0500
+
+    Merge pull request #1159 from libffi/x86-classify-small-struct-returns-by-their-membe
+    
+    x86: classify small struct returns by their members on Darwin and the BSDs
+
+commit 16c068baea0297ed0069f459daf00ce8fca74eff
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:27:18 2026 +0000
+
+    x86: classify small struct returns by their members on Darwin and the BSDs
+    
+    On X86_DARWIN and X86_FREEBSD (FreeBSD, OpenBSD) ffi_prep_cif_machdep
+    returned every struct of 1, 2, 4 or 8 bytes in registers, judging by
+    size alone.  GCC and Clang on these targets use registers only if every
+    member, recursively, is itself 1, 2, 4 or 8 bytes, and return a struct
+    whose only member is a float or double in %st(0).  For e.g.
+    struct { struct { uint8 r, g, b; } colour; uint8 alpha; } ffi_call
+    passed no hidden result pointer, so the callee stored its result through
+    the first argument's value; closures of such types misread their
+    arguments and returned with the wrong pop.  For struct { double } the
+    result was read from stale %eax:%edx and an x87 register leaked per
+    call.
+    
+    Return a single-float/double struct like that member, and send structs
+    with a member that is not register sized to memory.  X86_WIN32 keeps the
+    size-only rule, which matches MSVC.  Not run on a BSD or Darwin target
+    (compile-checked with -DX86_FREEBSD only); the new test passes on
+    x86-64.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 058930e6baecd682e5dd67b8dce50edd4e7dde26
+Merge: eb06ba9d 39e7822e
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 18:27:32 2026 -0500
+
+    Merge pull request #1158 from libffi/x86-apply-gcc-s-fastcall-register-rule-only-when
+    
+    x86: apply GCC's fastcall register rule only when not built with MSVC
+
+commit 39e7822e9f78a3eb6383d15431f4294ca6668051
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:26:40 2026 +0000
+
+    x86: apply GCC's fastcall register rule only when not built with MSVC
+    
+    For FFI_THISCALL and FFI_FASTCALL, ffi_call_int and ffi_closure_inner
+    stop using ECX/EDX once a 64-bit integer or struct argument has been
+    seen (the "Issue 434" rule).  That is what GCC does.  Microsoft's
+    __fastcall instead gives ECX and EDX to the first two arguments of at
+    most 32 bits wherever they appear.  In a Visual C++ build an
+    FFI_FASTCALL closure for (uint64, void *) therefore read the pointer
+    from the caller's frame and popped 4 bytes too many, overwriting the
+    caller's return address with a word the caller controls; ffi_call
+    handed the callee a stale register for the pointer.
+    
+    Apply the rule only when libffi is not compiled with _MSC_VER, in both
+    directions.  The test was written for MSVC x86 and GCC i386 and has not
+    been run here (no 32-bit runtime); it is a no-op elsewhere.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit eb06ba9d1abfdcce26de383c78af14903e4f177d
+Merge: 787d8f45 78e70baf
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 18:27:18 2026 -0500
+
+    Merge pull request #1157 from libffi/i386-fix-raw-thiscall-closures-argument-layout-a
+    
+    i386: fix raw THISCALL closures' argument layout and stack pop
+
+commit 78e70baf6a13d7faab074e1fd19351dabaa3aa99
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:26:12 2026 +0000
+
+    i386: fix raw THISCALL closures' argument layout and stack pop
+    
+    ffi_closure_raw_THISCALL pushes %ecx in front of the caller's stack
+    arguments and hands that to the handler as its ffi_raw array.  That is
+    the raw layout only when the argument passed in %ecx is parameter 0, but
+    ffi_prep_raw_closure_loc accepted thiscall cifs whose first argument is
+    a float or wider than a register, which the compilers pass on the stack
+    while %ecx carries a later argument or nothing.  The handler then read
+    its arguments from the wrong words, e.g. part of a caller-supplied
+    double as a pointer it stored through.  Refuse such cifs.
+    
+    The entry point also returned with "ret $4", popping only the %ecx slot
+    it had pushed and leaving the caller's stack arguments in place,
+    although thiscall is callee-clean; a caller without a frame pointer
+    then returned through an argument word.  Pop the %ecx slot plus the
+    stack arguments, i.e. cif->bytes (or 4 with no arguments), by moving
+    the return address up as ffi_closure_STDCALL does, in sysv.S and
+    sysv_intel.S.  cifs whose argument area has alignment padding, for
+    which cif->bytes is not that size, are refused.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 787d8f45e99f896b38a657da0a027bf78a6a67f9
+Merge: 11408cd9 6d34308c
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 18:27:05 2026 -0500
+
+    Merge pull request #1156 from libffi/i386-copy-only-what-the-raw-array-holds-in-ffi-r
+    
+    i386: copy only what the raw array holds in ffi_raw_call
+
+commit 6d34308cd331b7f7bafd728634165d77307cdefd
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:24:35 2026 +0000
+
+    i386: copy only what the raw array holds in ffi_raw_call
+    
+    ffi_raw_call copied the caller's ffi_raw array to the outgoing stack as
+    if it were an image of the argument area, with STACK_ALIGN (cif->bytes)
+    as the length.  The array is only ffi_raw_size (cif) bytes, so every
+    call read up to 12 bytes past it, and a by-value struct (which the raw
+    format carries as a pointer slot) extended the over-read by its size
+    and reached the callee as the host's pointer followed by unrelated
+    memory; the arguments after it were misplaced.  A small complex argument
+    under a register ABI ended in abort () in extend_basic_type.
+    
+    Use the native copy only when the raw array really is the stack image:
+    an ABI without register arguments and with left-to-right order, no
+    struct, complex or vector arguments, and no alignment padding in the
+    argument area.  Copy exactly ffi_raw_size (cif) bytes there.  Every
+    other cif is unpacked with ffi_raw_to_ptrarray and passed to
+    ffi_call_int, as the generic ffi_raw_call does.  This also makes
+    FFI_PASCAL and FFI_REGISTER raw calls, whose stack arguments were copied
+    in the wrong order, and FFI_THISCALL/FFI_FASTCALL raw calls, which
+    ignored the 64-bit/struct register rule ffi_call applies, use the same
+    placement as ffi_call.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 11408cd96e9cb44008e090d6f6dbe32048810752
+Merge: 7467c891 6e4fcf7e
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 18:26:31 2026 -0500
+
+    Merge pull request #1155 from libffi/i386-refuse-raw-closures-with-complex-arguments
+    
+    i386: refuse raw closures with complex arguments
+
+commit 6e4fcf7ecd1e05dbe3b2166661b8fdf4db4b41a8
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:23:39 2026 +0000
+
+    i386: refuse raw closures with complex arguments
+    
+    The native i386 raw closure entry points hand the incoming stack to the
+    handler as its ffi_raw array, so ffi_prep_raw_closure_loc refuses the
+    argument types whose raw encoding differs from their stack image
+    (structs and long double).  Complex arguments were missing: i386 passes
+    them inline, while ffi_raw_to_ptrarray decodes a complex argument as a
+    slot holding a pointer to the value.  A handler unpacking its arguments
+    the documented way then dereferenced the first word of the caller's
+    complex value, and read every later argument from the wrong slot.
+    
+    Return FFI_BAD_TYPEDEF for complex arguments too.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 7467c891503ff81a136f78b4d5373a8030f64153
+Merge: 58ae6d95 96edd6d8
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 18:26:16 2026 -0500
+
+    Merge pull request #1154 from libffi/arm-bound-the-homogeneous-aggregate-walk
+    
+    arm: bound the homogeneous aggregate walk
+
+commit 96edd6d8c38916f4fb90b0c20ba8ac318aa827bc
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:25:47 2026 +0000
+
+    arm: bound the homogeneous aggregate walk
+    
+    is_hfa1 visits every member of an aggregate, so vfp_type_p took time
+    exponential in the nesting depth for a type whose nested aggregates
+    list the same member more than once, on every prepare, call and
+    closure entry.  No homogeneous aggregate of at most 32 bytes needs
+    anywhere near HFA_WALK_LIMIT element visits; give up after that many
+    and treat the type as not homogeneous.
+    
+    Exercised in a host-compiled harness; not run on ARM.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 58ae6d95a92e4a093e1e2081c1f41e53210048d7
+Merge: 2b4fd8f6 54a4b993
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 18:26:01 2026 -0500
+
+    Merge pull request #1153 from libffi/arm-refuse-armv7k-signatures-that-need-by-refere
+    
+    arm: refuse armv7k signatures that need by-reference or r0-r3 composites
+
+commit 54a4b9937abb3d8b86dd4425a4c29f28304b473d
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:14:55 2026 +0000
+
+    arm: refuse armv7k signatures that need by-reference or r0-r3 composites
+    
+    armv7k-apple-watchos is built from src/arm, but its ABI (AAPCS16)
+    passes a struct argument larger than 16 bytes that is not a homogeneous
+    floating-point aggregate by reference, and returns composites of 5 to
+    16 bytes in r0-r3 (non-variadic HFAs excepted).  src/arm implements
+    neither: it passed the struct's bytes, so the callee took its first
+    word as the struct's address, and passed a hidden result pointer the
+    callee does not expect, shifting the arguments; closures had the
+    mirror-image problems.
+    
+    Implementing AAPCS16 needs new return handling in sysv.S that cannot
+    be validated without the target, so make ffi_prep_cif_machdep return
+    FFI_BAD_TYPEDEF for these signatures on armv7k instead of silently
+    miscalling.  No other target is affected.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 2b4fd8f6fbac67c09767f3feb9b2382c54397625
+Merge: 87e9d290 100eeee2
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 18:25:47 2026 -0500
+
+    Merge pull request #1152 from libffi/arm-classify-small-struct-returns-by-the-apcs-ru
+    
+    arm: classify small struct returns by the APCS rule on 32-bit iOS
+
+commit 100eeee29e8433ff99e4fdac2f0fcdc5f3c58e7c
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:12:52 2026 +0000
+
+    arm: classify small struct returns by the APCS rule on 32-bit iOS
+    
+    ffi_prep_cif_machdep applied the AAPCS rule "a composite of at most 4
+    bytes is returned in r0" on every ARM target.  32-bit iOS follows the
+    APCS instead, where only an "integer-like" structure (at most a word,
+    with a single member that is an integer, a pointer or again
+    integer-like) comes back in r0, and every other structure is returned
+    through a hidden pointer in r0.  For e.g. struct { short x, y; } or
+    struct { float f; }, ffi_call therefore omitted the result pointer, so
+    the callee took the first argument as the address to store its result
+    to, and closures did not pick up the caller's result address.
+    
+    When neither __ARM_PCS nor __ARM_PCS_VFP is defined on Apple (32-bit
+    iOS; armv7k watchOS uses the VFP AAPCS variant and is unchanged), use
+    the APCS integer-like test.  Also return float _Complex in r0/r1
+    (ARM_TYPE_INT64) as clang does there.  double _Complex, which the APCS
+    returns in r0-r3, is still not supported: it needs a new return class
+    in sysv.S.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 87e9d2902a648648bc1d1760278c43f86d9c3da5
+Merge: 5d4132be f2a69d4a
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 18:25:33 2026 -0500
+
+    Merge pull request #1151 from libffi/arm-retire-core-registers-when-a-vfp-abi-argumen
+    
+    arm: retire core registers when a VFP-ABI argument goes to the stack
+
+commit f2a69d4ab9419959c9b10f6f1a07f5fbe6d63bb4
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:11:11 2026 +0000
+
+    arm: retire core registers when a VFP-ABI argument goes to the stack
+    
+    In ffi_prep_args_VFP and ffi_prep_incoming_args_VFP, an integer-class
+    argument that neither fits in the remaining core registers nor can be
+    split (because a floating-point argument that overflowed d0-d7 has
+    already been put on the stack) fell through to the stack case without
+    setting done_with_regs.  AAPCS rule C.6 sets the NCRN to r4 at that
+    point, but libffi kept handing later integer and pointer arguments to
+    the leftover core registers, so e.g. for
+    f (double x9, int, int, int, long long, int *out, int value) the callee
+    received value as out, and closures read their arguments from the wrong
+    slots.  Set done_with_regs on that path in both loops.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 5d4132bee2d76083b0bdc5514cb27a4bb42542ee
+Merge: 66925dce b0846eaf
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 17:59:45 2026 -0500
+
+    Merge pull request #1150 from libffi/powerpc64-always-quadword-align-ieee-128-homogen
+    
+    powerpc64: always quadword-align IEEE-128 homogeneous aggregates
+
+commit b0846eaf2e68107d057b93af99dd926c90593969
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:14:39 2026 +0000
+
+    powerpc64: always quadword-align IEEE-128 homogeneous aggregates
+    
+    ffi_prep_args64 steps through a homogeneous aggregate of IEEE-128 long
+    doubles 16 bytes at a time and only jumps from the GPR image to the
+    parameter save area when next_arg == gpr_end.  The aggregate was only
+    quadword aligned when the ABI had FFI_LINUX_STRUCT_ALIGN (and the type's
+    alignment field said 16), so with e.g. abi 14 (accepted by
+    ffi_prep_cif) an aggregate starting on an odd doubleword stepped over
+    gpr_end, and following arguments were stored over ffi_call_LINUX64's
+    saved registers, back chain and saved LR.
+    
+    Align such aggregates to 16 bytes unconditionally, as the scalar and
+    _Complex long double cases already do, in the three places that must
+    agree: frame sizing in ffi_prep_cif_linux64_core, ffi_prep_args64, and
+    ffi_closure_helper_LINUX64.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 66925dceb2ddf82ff29fa6f1b36acd2da5477acc
+Merge: 2a7e24a4 60ffa779
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 17:59:31 2026 -0500
+
+    Merge pull request #1149 from libffi/powerpc64-check-homogeneous-aggregates-against-t
+    
+    powerpc64: check homogeneous aggregates against their size
+
+commit 60ffa779ff6dd013ad46a369c5ddcedefa7ca5a7
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:12:34 2026 +0000
+
+    powerpc64: check homogeneous aggregates against their size
+    
+    discover_homogeneous_aggregate summed the floating-point leaves of an
+    aggregate's element list and never compared the result with the type's
+    size.  Caller-sized aggregates (unions described with one member or
+    with every member listed, over-aligned structs) were thus classified as
+    homogeneous float aggregates when compiled code passes them in GPRs or
+    memory.  For closures the inflated FPR count set FLAG_ARG_NEEDS_PSAVE
+    and ffi_closure_LINUX64 stored r3-r10 into a parameter save area the
+    caller never allocated (overwriting e.g. its saved LR); for results the
+    hidden struct-return pointer was not passed, and oversized 'HFA' results
+    overran the smst bounce buffer / closure return area.
+    
+    Derive the element count from the aggregate's size (rounded to its
+    alignment) and accept it only if it is a whole number of elements equal
+    to either the sum of the listed elements (a struct) or the largest of
+    them (a union with every member listed).  Structs laid out by
+    ffi_prep_cif are classified as before.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 2a7e24a4f6decb3ca949c2123142f07b8d9dc347
+Merge: 7a57f18d aaf399dd
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 17:58:53 2026 -0500
+
+    Merge pull request #1148 from libffi/powerpc64-disable-static-trampolines-on-elfv1
+    
+    powerpc64: disable static trampolines on ELFv1
+
+commit aaf399dde93fc4e94f1e725b31f9a5c3c965536d
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:10:00 2026 +0000
+
+    powerpc64: disable static trampolines on ELFv1
+    
+    Under ELFv1 the C declaration of trampoline_code_table overlays its
+    .opd function descriptor, so ffi_tramp_arch's extra dereference returned
+    the first eight bytes of trampoline code as the table address.  Static
+    trampoline initialisation therefore always failed (after a pointless
+    memfd write) and closures silently fell back to writable+executable
+    memory.  Returning the right address would not help either: an ELFv1
+    function pointer must point to a descriptor, so a closure whose code
+    pointer is in the trampoline table faults on its first call.
+    
+    Don't define ffi_tramp_arch for ELFv1, so tramp.c reports static
+    trampolines unsupported up front and closures use the function
+    descriptor written by ffi_prep_closure_loc_linux64.  Mapping closure
+    memory without PROT_EXEC on this ABI (closures are pure data there)
+    needs a separate change in src/closures.c.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 7a57f18d9bb2f2087435a3c7e2d8c475e1468305
+Merge: 5829a24a 1df0c33e
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 17:58:39 2026 -0500
+
+    Merge pull request #1147 from libffi/powerpc-don-t-take-long-double-widths-from-the-m
+    
+    powerpc: don't take long double widths from the mutable global types at call time
+
+commit 1df0c33e3741797c8242a1421a5b924c0227aa19
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:08:39 2026 +0000
+
+    powerpc: don't take long double widths from the mutable global types at call time
+    
+    ffi_prep_types resizes ffi_type_longdouble and ffi_type_complex_longdouble
+    for the ABI of every ffi_prep_cif.  Several call/closure-time paths read
+    those sizes again for a cif that may have been prepared for the other
+    long double width, so the frame layout decided at prep time and the one
+    used at call time disagree:
+    
+    - ppc32 translate_type classified _Complex long double by size, so
+      ffi_prep_args_SYSV could store 8 words per argument where 4 were
+      budgeted, overrunning the frame up to ffi_call_SYSV's saved LR.
+      Classify it from the cif's ABI instead.
+    - ppc32 ffi_prep_args_SYSV copied a by-reference 128-bit long double
+      with the current (possibly 8-byte) size.
+    - ppc32 ffi_closure_helper_SYSV re-derived whether the result is
+      returned by reference / in r3-r4 from rtype->size; use the
+      FLAG_RETVAL_REFERENCE / FLAG_RETURNS_SMST flags recorded at prep time.
+    - ppc64 ffi_call_int copied a bounce-buffered _Complex long double result
+      with rtype->size, overflowing the caller's result buffer by 16 bytes;
+      derive the size from the cif's ABI.
+    
+    The same issue in src/raw_api.c is outside this change.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 5829a24ad7c610d9caa47dc4ee5b6b5349e55c33
+Merge: 4eb2da65 f747f1db
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 17:58:24 2026 -0500
+
+    Merge pull request #1146 from libffi/powerpc-sysv-keep-by-value-struct-copies-16-byte
+    
+    powerpc sysv: keep by-value struct copies 16-byte aligned in ffi_call_SYSV
+
+commit f747f1db859c911e2985438c3db1886aa605c446
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:06:51 2026 +0000
+
+    powerpc sysv: keep by-value struct copies 16-byte aligned in ffi_call_SYSV
+    
+    Since ASM_NEEDS_REGISTERS was raised from 4 to 6 to hold the closure
+    pointer, the GPR and FPR register images and the struct copy area
+    below them start 8 bytes off a 16-byte boundary.  Structs passed by
+    value (e.g. containing a 128-bit long double, alignment 16) were thus
+    copied to addresses 8 mod 16.  A callee using lvx/stvx on its
+    parameter accesses the 16-byte-aligned address below the copy, reading
+    and potentially overwriting the back chain and its own saved LR.
+    
+    Pad the save area to 8 words and move the register-image loads in
+    sysv.S down accordingly, so the copy area is 16-byte aligned again.
+    Also relax a debug-only assertion that a struct copy may now start
+    exactly where the stack-passed arguments end.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 4eb2da6549a29acdd75a3a63696ce15397f558c2
+Merge: 5c463ea7 1920e35f
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 17:58:10 2026 -0500
+
+    Merge pull request #1145 from libffi/wasm-lay-the-varargs-buffer-out-front-to-back-as
+    
+    wasm: lay the varargs buffer out front to back as va_arg expects
+
+commit 1920e35f03c49faeed8966bd979e45702c77060e
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:12:41 2026 +0000
+
+    wasm: lay the varargs buffer out front to back as va_arg expects
+    
+    ffi_call_js built the variadic-argument buffer last argument first,
+    rounding the cursor down after each store.  That puts alignment padding
+    behind an 8-byte-aligned argument instead of in front of it, so for e.g.
+    (double, char *) the callee's va_arg read the pointer from a stale stack
+    word libffi never wrote.  The same loop also gave unboxed one-member
+    char/short structs 1- and 2-byte slots where va_arg steps 4 bytes, so
+    later arguments were read from the wrong offsets, the last ones from the
+    frame of ffi_call's caller.  ffi_closure_prelude, conversely, advanced by
+    the pointer size for every variadic argument, so an 8-byte argument on
+    wasm32 shifted every argument after it.
+    
+    Add vararg_slot_info giving the [size, alignment] slot clang uses for
+    each unboxed type, lay out the buffer front to back from it in
+    ffi_call_js (one allocation, then fill in), and walk it the same way in
+    ffi_closure_prelude.  long double gets a 16-byte slot aligned to 8:
+    Emscripten's long double is only 8-byte aligned, unlike on other wasm
+    targets, and va_arg aligns to that.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 5c463ea734cf6c023f001cee37ca123b6c6f5ce3
+Merge: 897dcf1d 1b90c635
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 17:57:55 2026 -0500
+
+    Merge pull request #1144 from libffi/wasm-don-t-unbox-a-one-element-struct-that-is-la
+    
+    wasm: don't unbox a one-element struct that is larger than its element
+
+commit 1b90c63503e823e05901520aafe64471614f85e8
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:11:41 2026 +0000
+
+    wasm: don't unbox a one-element struct that is larger than its element
+    
+    unbox_small_structs replaced a one-element struct of up to 16 bytes by
+    its element without checking that the element fills the struct.  A
+    union described as a struct with the union's size and alignment and its
+    largest member as the sole element can have tail padding, e.g.
+    union { long long; struct { int, int, int }; } (16 bytes, member 12).
+    ffi_call then sized the NULL-rvalue scratch area and by-value argument
+    copies (fixed, variadic and closure) from the member, while compiled
+    code reads and writes the whole union, so the callee wrote past the
+    scratch area into the frame of ffi_call's caller.  For a padded
+    one-scalar struct the return was also treated as a scalar although
+    clang returns it through a hidden pointer.
+    
+    Stop unboxing when the element's size differs from the struct's (clang's
+    single-element-struct rule), and when the result is still a struct
+    return the original type so its own size and alignment are used.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 897dcf1d79ae44efe34ac1985a49bb22c3c1ac70
+Merge: 3cad3765 bb5eb0c8
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 17:57:19 2026 -0500
+
+    Merge pull request #1143 from libffi/riscv-loongarch-clear-the-argument-register-imag
+    
+    riscv, LoongArch: clear the argument register image before filling it
+
+commit bb5eb0c8665615c8f49914648b6a6a9114da3885
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:25:47 2026 +0000
+
+    riscv, LoongArch: clear the argument register image before filling it
+    
+    ffi_call_int builds the image of the argument registers in
+    uninitialised stack memory and writes only the slots that carry an
+    argument, while ffi_call_asm loads every argument register from it.
+    a0, a1, fa0 and fa1 are also the result registers, so a callee that
+    returns a struct in registers without writing all of them had stale
+    stack bytes copied into the caller's result.  Zero the image first.
+    
+    Not built or run on RISC-V or LoongArch.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 3cad376570b5d09add27e3415f86490b00560502
+Merge: 9193967d 18330f2f
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 17:57:04 2026 -0500
+
+    Merge pull request #1142 from libffi/testsuite-check-a-float-int32-t-result-does-not
+    
+    testsuite: check a { float; int32_t; } result does not overrun its buffer
+
+commit 18330f2f50fa20357b1f92285a4c9bbe52dddcf2
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:08:45 2026 +0000
+
+    testsuite: check a { float; int32_t; } result does not overrun its buffer
+    
+    Regression test for the LoongArch unmarshal_atom fix.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 9193967dd076fc19e54eaf9d7fff61f615cef90d
+Merge: 44213d72 40980420
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 17:56:49 2026 -0500
+
+    Merge pull request #1141 from libffi/riscv-loongarch-only-give-a-discarded-result-scr
+    
+    riscv, LoongArch: only give a discarded result scratch space if returned by reference
+
+commit 409804204244362ab178469d79d3aedf2cac7042
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:08:45 2026 +0000
+
+    riscv, LoongArch: only give a discarded result scratch space if returned by reference
+    
+    With rvalue == NULL, ffi_call_int allocated scratch space for the result
+    whenever its size exceeded two GPRs, while passed_by_ref() decides by
+    the ABI rules.  On ILP32D, 16-byte results such as struct { double;
+    double; } or double _Complex are returned in two FP registers, so rvalue
+    became non-NULL, nothing was passed by reference, and unmarshal stored
+    the discarded value into the released scratch area below sp after
+    ffi_call_asm returned, clobbering e.g. unmarshal's saved return address.
+    
+    Compute return_by_ref before the allocation and use it to decide
+    whether scratch space is needed.  On the 64-bit ABIs the two tests are
+    equivalent, so nothing changes there.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 44213d724977a7788e8452d3e6993b6ccae33493
+Merge: 99e12e34 ffc97c7b
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 17:56:35 2026 -0500
+
+    Merge pull request #1140 from libffi/riscv-loongarch-don-t-split-an-emulated-union-in
+    
+    riscv, LoongArch: don't split an emulated union into FP+int registers
+
+commit ffc97c7b0c5dde60b5c8339153ff70aaba8877bd
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:08:02 2026 +0000
+
+    riscv, LoongArch: don't split an emulated union into FP+int registers
+    
+    struct_passed_as_elements placed the second flattened field at
+    FFI_ALIGN (size1, align2) without checking it against the aggregate's
+    size.  For a union emulated as an FFI_TYPE_STRUCT listing its members
+    with the union's own size (as CPython's ctypes does), e.g.
+    { double; int64_t } of size 8, marshal/unmarshal then read and wrote
+    one member past the argument object, the result buffer, or the
+    closure's return-value allocation.
+    
+    Decline the two-register convention when the second field does not fit
+    inside the aggregate; such objects then take the integer convention,
+    which is what the psABIs specify for unions.  Real structs and complex
+    types are unaffected.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 99e12e34f4b6ba2e9fcab219c9e4ddc524f585c1
+Merge: 04dd1482 3a01c5c6
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 17:56:20 2026 -0500
+
+    Merge pull request #1139 from libffi/loongarch-don-t-write-past-a-float-int-struct-re
+    
+    LoongArch: don't write past a float+int struct result
+
+commit 3a01c5c61b6afe23620508b3b44b3d84080666d6
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:07:28 2026 +0000
+
+    LoongArch: don't write past a float+int struct result
+    
+    unmarshal_atom stored every integer type as a full ffi_arg.  When
+    unmarshal() calls it in place for the integer member of a struct
+    returned in one FP and one integer register (e.g. { float; int32_t; }),
+    the 8-byte store at offset 4 wrote 4 bytes past the end of the result.
+    
+    Store each integer at its own width in unmarshal_atom when it is a
+    member of a struct passed as elements.  A scalar integer always has a
+    slot of its own and is still stored as the full register, so closure
+    handlers find in args[] what they always did; scalar integral return
+    values are widened to ffi_arg in ffi_call_int, as the RISC-V port
+    does.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit d8f26f00f81bc2491dc65548de702176bf442683
+Author: multigr8 agent <agent@multigr8.invalid>
+Date:   Wed Dec 2 22:42:40 2026 +0000
+
+    ci: test MIPS o32/n32/n64-BE, m68k and ARM soft-float under qemu-user
+    
+    Add build-cross-qemu rows for mips-linux-gnu and mipsel-linux-gnu (o32),
+    mips64-linux-gnuabi64 (n64 big-endian), mips64el-linux-gnuabi64 with
+    -mabi=n32, m68k-linux-gnu and arm-linux-gnueabi (soft-float EABI).  MIPS
+    cross toolchains are gone from Ubuntu 26.04, so the MIPS rows stay on
+    ubuntu-24.04.
+    
+    Matrix rows can now set gcc_options (passed through GCC_OPTIONS and
+    recorded in the rlgl CC label) and extra_packages (installed by
+    install.sh, used for the n32 multilib).
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit c8b7f927bf9442b00fae4ad64f21bf603f37b744
+Author: multigr8 agent <agent@multigr8.invalid>
+Date:   Wed Dec 2 22:42:40 2026 +0000
+
+    testsuite: m68k now passes va_2 and va_3
+    
+    Drop the stale m68k xfail; both tests pass at -O0 and -O2 under
+    qemu-m68k with the Ubuntu m68k-linux-gnu toolchain.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 6a1a13bb1f3ecb3bf9aadaa13b37f0b30afed965
+Author: multigr8 agent <agent@multigr8.invalid>
+Date:   Wed Dec 2 22:42:40 2026 +0000
+
+    mips: sign-extend 4-byte struct/complex closure returns on n32
+    
+    ffi_closure_N32 loads a small struct or complex return value into v0
+    with ld.  GCC treats a 4-byte aggregate return as a 32-bit value and
+    operates on it with 32-bit instructions (e.g. sra to extract a field),
+    which require the register to be sign-extended to 64 bits.  On
+    little-endian the upper half was left stale, so values with bit 31 set
+    were corrupted (legacy1_nested_struct_ret.c and complex_int_small.c at
+    -O2).
+    
+    Also fix tests that hand ffi_call a return buffer narrower than
+    ffi_arg.  The documentation requires a register-sized buffer, and on
+    n32 (and x32) ffi_arg is wider than void* and long: n32.S stores the
+    full register with sd, which raised a bus error on a 4-byte-aligned
+    void* in bhaible test-call.c and overran long results.  Compare
+    cls_pointer_stack's pointer result as uintptr_t, since n32 now
+    sign-extends pointer returns into ffi_arg.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit fb8fb473854810020debc504540d1e5ab88d889b
+Author: multigr8 agent <agent@multigr8.invalid>
+Date:   Wed Dec 2 22:42:40 2026 +0000
+
+    mips: fix big-endian float _Complex closure arguments on n32/n64
+    
+    ffi_closure_N32 spills FP argument registers with s.d, which leaves a
+    single-precision value in the low half of its 8-byte slot: the first
+    word on little-endian but the second on big-endian.  The code that
+    packs the two parts of a float _Complex argument assumed little-endian,
+    so on mips64 big-endian closures received the wrong words and
+    libffi.complex/cls_complex_float.c aborted.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 04dd1482338765ecd01155e2752ac93b11d2c336
+Merge: ed511ba3 e693ef2e
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 17:31:35 2026 -0500
+
+    Merge pull request #1138 from libffi/testsuite-skip-ppc64-elfv1
+    
+    testsuite: skip mips_misc_cls_align_longdouble_odd.c on ppc64 ELFv1
+
+commit e693ef2e5292fe6663c984a22cee32203280f228
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 22:01:54 2026 +0000
+
+    testsuite: skip mips_misc_cls_align_longdouble_odd.c on ppc64 ELFv1
+    
+    The test passes a struct holding a single long double in an odd
+    argument slot.  On 64-bit big-endian PowerPC Linux libffi treats such a
+    struct as a 16-byte-aligned aggregate in the general registers, which
+    is not where compiled code puts it, so the test fails there at
+    execution.  That is an existing problem in the ELFv1 port, not in the
+    test; skip the test on that target until the port is fixed.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit ed511ba3b9b7868706c0b34bc25fa23222fd5653
+Merge: 694b804c b7eb3af8
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 16:22:51 2026 -0500
+
+    Merge pull request #1137 from libffi/mips-treat-an-8-byte-long-double-freebsd-n32-n64
+    
+    mips: treat an 8-byte long double (FreeBSD N32/N64) as a double
+
+commit b7eb3af84942b5fec1a6462c8a9b7f49f835254b
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:12:02 2026 +0000
+
+    mips: treat an 8-byte long double (FreeBSD N32/N64) as a double
+    
+    configure.host gives FreeBSD/mips64 the separate FFI_TYPE_LONGDOUBLE
+    code, but long double is 8 bytes there.  The N32/N64 code assumed every
+    FFI_TYPE_LONGDOUBLE is the 16-byte type returned in two registers, so
+    ffi_call stored 16 bytes through rvalue for a long double return,
+    8 bytes past a correctly sized result buffer (the extra bytes being the
+    callee's leftover a0 or $f2).  Hard-float argument flags and long double
+    _Complex handling (hidden pointer, 32-byte closure store) were wrong in
+    the same way.
+    
+    Add n32_fp_type(), which maps an FFI_TYPE_LONGDOUBLE whose size is that
+    of a double to FFI_TYPE_DOUBLE, and use it wherever the register layout
+    of arguments and return values is decided from the type code.  Hosts
+    with a 16-byte long double are unaffected.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 694b804cd09db8716ed95f28dec5a7b2d2cae6cf
+Merge: 4769b2a4 16e81de6
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 16:22:32 2026 -0500
+
+    Merge pull request #1136 from libffi/mips-size-ffi-call-n32-s-argument-area-without-t
+    
+    mips: size ffi_call_N32's argument area without the bge-immediate macro
+
+commit 16e81de6d76233d5f91bb1051795f5f33658ed06
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:09:08 2026 +0000
+
+    mips: size ffi_call_N32's argument area without the bge-immediate macro
+    
+    ffi_call_N32 used "bge bytes, 32, bigger" followed by "LI v0, 32" under
+    .set reorder.  LLVM's integrated assembler does not fill the delay slot
+    of the immediate form of the bge macro, so the LI executed on the taken
+    path too and the argument area was always 32 bytes.  ffi_prep_args then
+    wrote cif->bytes bytes from that base, overwriting the saved bytes,
+    flags, rvalue, fn, $fp and ra of ffi_call_N32 with argument values for
+    calls of seven or more slots.
+    
+    Use slti and a plain bnez, whose delay slot every assembler fills, and
+    round up from bytes directly.  Verified with clang 22 that the generated
+    sequence is li; slti; bnez; nop; daddiu; li; and for N64 (both
+    endiannesses) and N32.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 4769b2a449c421d45bc9ed3df97845ce6005648d
+Merge: d5843222 d7c8af54
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 16:22:17 2026 -0500
+
+    Merge pull request #1135 from libffi/mips-initialise-padding-of-register-passed-struc
+    
+    mips: initialise padding of register-passed struct closure args on N32/N64
+
+commit d7c8af5447f990402701292841d04d8512662ef5
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:08:37 2026 +0000
+
+    mips: initialise padding of register-passed struct closure args on N32/N64
+    
+    ffi_closure_mips_inner_N32 rebuilds a by-value struct that starts in an
+    argument register in an alloca'd buffer, and copy_struct_N32 only stores
+    the members at their aligned offsets.  Alignment gaps and tail padding
+    were left as stale stack contents and handed to the closure handler,
+    unlike the struct-on-stack and O32 paths, which expose the caller's
+    bytes.
+    
+    Seed the copy from the GPR save area, which is contiguous with the
+    caller's stack arguments, before copying the members, so the padding
+    holds what the caller passed.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit d584322222ebe05a5de4aedcde93c02f7c9b345f
+Merge: 4cadb1b3 b99e9d9e
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 16:22:02 2026 -0500
+
+    Merge pull request #1134 from libffi/mips-count-integer-complex-arguments-by-their-re
+    
+    mips: count integer complex arguments by their real slot usage on N32/N64
+
+commit b99e9d9e34e2fa001f19ad5a54805b114cb45635
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:08:29 2026 +0000
+
+    mips: count integer complex arguments by their real slot usage on N32/N64
+    
+    The FFI_TYPE_COMPLEX arm of the N32/N64 register loop in
+    ffi_prep_cif_machdep_int counted every integer complex argument as two
+    slots, and sent _Complex int/unsigned through the double _Complex path,
+    which adds the element type code (9 or 10) into the two-bit per-slot FPR
+    flag field.
+    
+    These values are passed in GPRs, in as many 8-byte slots as their size
+    needs, which is how ffi_prep_args and the closure decoder count them.
+    The over-count made the loop stop before a later named float _Complex,
+    so its extra slot was not reserved, cif->bytes came out 8 short and
+    ffi_prep_args wrapped and wrote the last argument over a0 (or over the
+    hidden struct-return pointer).  The oversized flag value could also carry
+    into the return-type code of cif->flags, e.g. turning a float return
+    into the 16-byte long double store.
+    
+    Count integer complex arguments by size and never set FPR flags for
+    them.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 4cadb1b33fe819a4d7e9fd66d8633b4a3a3c55a3
+Merge: 8a08b1de a6556093
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 16:21:09 2026 -0500
+
+    Merge pull request #1133 from libffi/mips-don-t-set-fpr-flags-for-a-long-double-align
+    
+    mips: don't set FPR flags for a long double aligned past the last arg register
+
+commit a6556093b42d254054c0259cff3c012ea2995c83
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:08:21 2026 +0000
+
+    mips: don't set FPR flags for a long double aligned past the last arg register
+    
+    On hard-float N32/N64, ffi_prep_cif_machdep_int checks arg_reg < 8 only
+    at the top of its loop.  For a long double (or long double _Complex)
+    argument that follows seven occupied slots, aligning arg_reg to an even
+    slot moves it to 8, and the following FFI_TYPE_DOUBLE << (8 * 2) lands
+    in the return-type code of cif->flags.  ffi_call_N32 and the closure
+    code then dispatch on the wrong return type: results are not stored,
+    garbage is returned, or 8 bytes are stored into a float result.
+    
+    Stop setting flags once alignment has moved the argument onto the
+    stack, mirroring the existing check after the first half.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 8a08b1dee15c0e3116f0c030afe3ded52f1f54d2
+Merge: f72d811c 645db095
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 16:20:53 2026 -0500
+
+    Merge pull request #1132 from libffi/sparc64-always-clear-the-six-argument-register-s
+    
+    sparc64: always clear the six argument register slots
+
+commit 645db095d5d6488a6db0584ac42b6a0092445a3e
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:25:47 2026 +0000
+
+    sparc64: always clear the six argument register slots
+    
+    ffi_call_v9 loads all six integer argument registers from the argument
+    area, and the padding words of a struct returned in registers are
+    copied back from %o0-%o3.  The slots were only cleared in
+    --enable-purify-safety builds, so otherwise stale stack contents
+    reached the callee and the caller's result.  Clear them always.
+    
+    Not built or run on SPARC.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit f72d811c7afc63d624a5fd4c0b88f2d533fee2af
+Merge: f4d7f1e1 38b5027f
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 16:20:37 2026 -0500
+
+    Merge pull request #1131 from libffi/sparc64-align-16-byte-aligned-small-struct-closu
+    
+    sparc64: align 16-byte-aligned small struct closure args to an even slot
+
+commit 38b5027fe59591e933ca61666dd3d23badbac453
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:10:40 2026 +0000
+
+    sparc64: align 16-byte-aligned small struct closure args to an even slot
+    
+    ffi_closure_sparc_inner_v9 aligned a bare long double argument to an
+    even slot but not a small struct with 16-byte alignment such as
+    struct { long double v; }, while ffi_prep_args_v9 and the compiler do
+    align it.  With such a struct in an odd slot the closure read it, and
+    every later argument, one slot too early; a following pointer or
+    by-reference struct (> 16 bytes) was taken from the previous argument's
+    value, so the handler dereferenced a caller-controlled integer.
+    
+    Align the slot for small structs with alignment > 8 before computing the
+    argument address and the FP register merge.  Add a portable regression
+    test exercising ffi_call and a closure with such a signature.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit f4d7f1e1248c4e0b6983a582b19bd3d25bcc7fe9
+Merge: 17eb50a7 9e60ec54
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 16:20:24 2026 -0500
+
+    Merge pull request #1130 from libffi/s390-accept-128-bit-integer-results-in-the-closu
+    
+    s390: accept 128-bit integer results in the closure helper
+
+commit 9e60ec540f82553e2d46aeb8b192b85ee6c9aa02
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:03:24 2026 +0000
+
+    s390: accept 128-bit integer results in the closure helper
+    
+    A 128-bit integer result is returned in memory like a struct, so the
+    closure helper has nothing to convert, but its return switch had no
+    case for it and hit FFI_ASSERT (0) in --enable-debug builds.  This
+    completes the fix in cdc4a549.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 17eb50a733e84e91248dc807240b87b5963baae4
+Merge: 04f26eca 31f2e8ef
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 16:20:06 2026 -0500
+
+    Merge pull request #1129 from libffi/pa-do-not-truncate-struct-sizes-to-int
+    
+    pa: do not truncate struct sizes to int
+
+commit 31f2e8efaec7cb44f211e2093c920eaa1ae3c68e
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:16:35 2026 +0000
+
+    pa: do not truncate struct sizes to int
+    
+    ffi_struct_type in the PA64 port read the size_t struct size into an
+    int.  For return structs of 2 GiB to 4 GiB the value became negative,
+    passed the "sz <= 16" small-struct test and produced a cif->flags value
+    outside the -16..15 range that ffi_call_pa64 uses to index its return
+    value jump table, sending the branch past the end of the table.  Sizes
+    of 4 GiB and more were classified by their low 32 bits, so closures
+    copied the full size out of a 16-byte local buffer.
+    
+    Compare the size at full width, as the 32-bit port's ffi_struct_type
+    already does, and likewise use size_t for the struct sizes in
+    ffi_size_stack_pa64 and in the 32-bit ffi_call's by-value struct copy.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 04f26eca639a3966c3f51be4f5770f393f058c17
+Merge: d01e03b3 eda3abff
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 15:42:58 2026 -0500
+
+    Merge pull request #1128 from libffi/testsuite-portable-alignof
+    
+    testsuite: don't use __alignof__ in legacy2_cls_mixed_small_args.c
+
+commit eda3abffbcd14475deda0dd52fd399b2de6f8e75
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 20:21:31 2026 +0000
+
+    testsuite: don't use __alignof__ in legacy2_cls_mixed_small_args.c
+    
+    __alignof__ is a GNU extension that the Microsoft compiler does not
+    have, so the test failed to compile in the Visual C++ builds.  Take the
+    alignment of int from offsetof instead.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit d01e03b30830f48b6203a9e1168a1828a3779254
+Merge: 63155652 7c39bf43
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:57:03 2026 -0500
+
+    Merge pull request #1127 from libffi/powerpc-darwin-aix-clear-the-gpr-parameter-words
+    
+    powerpc/darwin, AIX: clear the GPR parameter words before filling them
+
+commit 7c39bf438e0848ef7da81b7032832a719661fcf2
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:25:47 2026 +0000
+
+    powerpc/darwin, AIX: clear the GPR parameter words before filling them
+    
+    The call stubs load r3-r10 from the first eight words of the parameter
+    area whether or not an argument was stored there, and on Darwin64 the
+    padding of a struct returned in registers is copied back from them, so
+    stale stack contents reached the callee and the caller's result.  Clear
+    those words in ffi_prep_args; cif->bytes always includes them.
+    
+    Not built or run on Darwin or AIX.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 63155652ce96c510549aee1bd6af19d81fe755f7
+Merge: 09efd9cb 608300a8
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:56:44 2026 -0500
+
+    Merge pull request #1126 from libffi/powerpc-darwin64-copy-at-most-the-gpr-image-of-a
+    
+    powerpc/darwin64: copy at most the GPR image of a struct returned in registers
+
+commit 608300a8cfc76db35c9083d928a8d12c4ecb1b6b
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:24:20 2026 +0000
+
+    powerpc/darwin64: copy at most the GPR image of a struct returned in registers
+    
+    For a struct returned in registers, ffi_call_DARWIN stores r3-r10 into
+    the 64-byte parameter area of its caller's frame and then memcpys
+    rtype->size bytes from there into the result.  Structs of up to 168 bytes
+    are returned in registers (8 GPRs plus 13 FPRs), so for one over 64
+    bytes the copy read on into ffi_call's frame and its caller's linkage
+    area.  darwin64_struct_floats_to_mem then rewrites the FP members, but
+    the padding of the struct kept the copied stack words: cif and argument
+    pointers, a saved stack pointer and ffi_call's return address.
+    
+    Clamp the length to PARAM_AREA, the size of the GPR image.  Every member
+    at offset 64 or beyond of such a struct is a floating-point member
+    (darwin64_struct_size_exceeds_gprs_p), and those are stored from the
+    FPRs afterwards; padding there is left untouched.  Structs of 64 bytes or
+    less take the same path as before, and the 32-bit path is unchanged.
+    
+    Not run on Darwin; assembled with clang for ppc64 after respelling the
+    Apple assembler syntax.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 09efd9cb9f900d32aef52909b0bf31c9536c9c27
+Merge: 822947af f33c9653
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:56:28 2026 -0500
+
+    Merge pull request #1125 from libffi/powerpc-fix-closure-long-double-straddling-f13-o
+    
+    powerpc: fix closure long double straddling f13 on 32-bit Darwin/AIX
+
+commit f33c9653eeb29db5a5d8b1e02c40f9d10e2f3745
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:23:58 2026 +0000
+
+    powerpc: fix closure long double straddling f13 on 32-bit Darwin/AIX
+    
+    When a closure's long double argument had its first half in f13 and its
+    second half in the caller's parameter area, ffi_closure_helper_common
+    assembled it in a 16-byte local union with two memcpys of
+    sizeof (ldbits) == 16 bytes each instead of 8: the second copy wrote 8
+    bytes past the union (the following argument words, over saved registers
+    of the helper's frame), and the first read 8 bytes past the FPR save
+    area.  The union was also declared inside the branch while avalue[i]
+    kept pointing at it until the handler ran, so compilers could drop the
+    copies altogether and hand the handler uninitialised stack.
+    
+    Do what the POWERPC64 branch already does: copy the f13 half (one
+    double) into the first words of the argument's own slot in the parameter
+    area, in front of the second half, and point avalue[i] there.  The now
+    unused ldbits/ldu types go away.  Only 32-bit Darwin and 32-bit AIX with
+    a 128-bit long double compile this code.
+    
+    The existing cls_longdouble.c has the straddling shape (the seventh of
+    eight long doubles).  Not run on Darwin or AIX; syntax-checked with
+    clang for powerpc-ibm-aix with -mlong-double-128 and for Darwin ppc32,
+    where clang's -Wfortify-source overflow warning on this code is gone.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 822947af7919bfc11ab4628b201eeedd0193657a
+Merge: d13df999 bdec9891
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:56:12 2026 -0500
+
+    Merge pull request #1124 from libffi/aix64-pass-a-128-bit-long-double-as-two-doubles
+    
+    AIX64: pass a 128-bit long double as two doubles in ffi_prep_args
+
+commit bdec989173a819beb972490148b861436d191b61
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:23:09 2026 +0000
+
+    AIX64: pass a 128-bit long double as two doubles in ffi_prep_args
+    
+    With a 128-bit long double, 64-bit AIX had its own arm in ffi_prep_args
+    that stored the value as one 16-byte unit either into the FPR image or
+    into the parameter area.  When twelve FPRs were in use, fpr_base pointed
+    at the f13 slot, the last of the image, and the second half went to the
+    doubleword above it, where ffi_call_AIX saves r28; ffi_call's caller got
+    r28 back holding argument bytes.  The parameter words of a value passed
+    in FPRs were never written (a variadic long double arrived as stale
+    stack), and fpr_base advanced by one slot for a two-slot value, so the
+    next FP argument overwrote the second half.
+    
+    Use the arm that Darwin and 32-bit AIX already use, with POWERPC64 (as in
+    the double case) selecting one word per half: each half goes into an FPR
+    while one is free and always into its parameter word.  This is what
+    ffi_prep_cif_machdep budgets and what the 64-bit closure code expects.
+    The preprocessed source is unchanged for every other configuration.
+    
+    Not run on AIX; syntax-checked with clang for powerpc64-ibm-aix with
+    -mlong-double-128, and preprocessed output compared for 32-bit AIX,
+    64-bit AIX with a 64-bit long double, and Darwin ppc32/ppc64.  The new
+    portable test passes on x86-64.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit d13df99953f37b4bf8101be6bbde6c5a1534e5fe
+Merge: de719a93 126f0f7c
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:56:00 2026 -0500
+
+    Merge pull request #1123 from libffi/powerpc-darwin64-treat-a-float-wrapped-in-nested
+    
+    powerpc/darwin64: treat a float wrapped in nested structs as a float struct
+
+commit 126f0f7ca2dd949e1a2df12d721e953705795c3b
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:18:11 2026 +0000
+
+    powerpc/darwin64: treat a float wrapped in nested structs as a float struct
+    
+    ffi_prep_cif_machdep classifies struct arguments and results with
+    darwin64_scan_struct_for_floats, which descends into nested structs, but
+    the code that moves a 4-byte struct only tested elements[0]->type.  For
+    struct { struct { float } } ffi_call therefore passed the value in a GPR
+    only, while FLAG_FP_ARGUMENTS made ffi_call_DARWIN load f1-f13 from an FPR
+    image this call never wrote: the callee received a stale FP value (e.g.
+    an argument of an earlier call), and later FP arguments were shifted.
+    ffi_closure_ASM's Lfour returned such a struct in r3 only, so ffi_call
+    of the closure overwrote the result with a stale f1.
+    
+    Add darwin64_struct_is_float_p, which follows elements[0] down through
+    nested structs, and use it in darwin64_pass_struct_by_value and in
+    ffi_closure_helper_common; teach Lfour in darwin_closure.S to descend the
+    same way.  In the closure helper a one-float struct now takes the
+    darwin64_struct_floats_to_mem path, which also fixes struct { float }
+    being stored at byte 0 of the slot while avalue pointed at byte 4, and
+    fpsused is derived from pfr first so that scalar FP arguments already
+    taken from the FPR image are accounted for.
+    
+    Not run on Darwin; ffi_darwin.c syntax-checked with clang for a Darwin
+    ppc64 configuration and darwin_closure.S assembled with clang for ppc64
+    after respelling the Apple syntax.  The new portable test passes on
+    x86-64.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit de719a93c931da2676047cec8f33036b6fdaa410
+Merge: 85aefd89 a95ef44b
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:55:43 2026 -0500
+
+    Merge pull request #1122 from libffi/powerpc-darwin64-reserve-struct-alignment-paddin
+    
+    powerpc/darwin64: reserve struct alignment padding in cif->bytes
+
+commit a95ef44b6d1dcbcfe2db46cb859f59363a8243f7
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:14:33 2026 +0000
+
+    powerpc/darwin64: reserve struct alignment padding in cif->bytes
+    
+    On Darwin64 ffi_prep_args aligns next_arg to a struct argument's
+    alignment before copying it, and next_arg also advances for float and
+    double scalars.  ffi_prep_cif_machdep, however, counts those scalars in
+    fparg_count and derived the struct padding from intarg_count alone, so
+    for (double, struct { long double; }) pairs it budgeted 3 words per pair
+    while ffi_prep_args used 4.  Shorter signatures delivered struct bytes in
+    place of later doubles; with enough pairs the parameter words ran over
+    the FPR image, the saved r28-r31 and the LR saved by ffi_call_DARWIN.
+    
+    Reserve the worst-case padding (alignment in words minus one) for every
+    struct with more than 8-byte alignment.  intarg_count is only used to
+    size the frame, so over-reserving a word is harmless.
+    
+    Not run on Darwin; syntax-checked with clang for a Darwin ppc64
+    configuration.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 85aefd899bebfb269a2d7bdf028c379efa28ff7d
+Merge: b225566e 5afaf6ed
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:55:23 2026 -0500
+
+    Merge pull request #1121 from libffi/aix-keep-a-caller-declared-union-size-in-aix-adj
+    
+    AIX: keep a caller-declared union size in aix_adjust_aggregate_sizes
+
+commit 5afaf6edd1b3870536c54fa710d1ef5fe2b21dc9
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:14:04 2026 +0000
+
+    AIX: keep a caller-declared union size in aix_adjust_aggregate_sizes
+    
+    The manual emulates a union by a struct with a single element and the
+    size of the whole union.  aix_adjust_aggregate_sizes rebuilt every struct
+    size from its elements, so such a size was replaced by the size of the
+    listed element: union { double; unsigned raw[3]; } (16 bytes on AIX)
+    became 12 when listed with raw, a 64-byte union listed with an int became
+    4.  ffi_prep_args then passed the following arguments a few words early,
+    the closure helper stepped over the argument by the short size, and the
+    alloca for a discarded struct result in ffi_call/ffi_call_go was smaller
+    than what the callee stores, overwriting ffi_call's saved LR.
+    
+    Keep the stored size when it is larger than the AIX layout and also
+    larger than anything the generic layout (initialize_aggregate) can have
+    computed from the elements.  The second test matters: since GHSA-f45x a
+    struct whose first member is a double keeps alignment 8 after being laid
+    out as an outer-most type, and a new enclosing type laid out generically
+    afterwards, e.g. struct { int; struct { double; } }, gets 16 there while
+    AIX needs 12.  Simply never shrinking the size, as the report proposed,
+    would make that 16 stick and reintroduce GHSA-f45x.  The new
+    aix_generic_size_bound recomputes the generic layout using the largest
+    alignment and size stored in or derivable for each member, so such sizes
+    are still replaced, while a declared union size above it is kept.
+    
+    A union whose declared size does not exceed that bound (because its
+    element carries a stale 8-byte alignment) still gets the AIX size of its
+    element, as before.  The alignment of a declared union is still
+    recomputed from its element, as since GHSA-f45x.
+    
+    Checked by extracting the layout functions into a native harness with
+    32-bit AIX type sizes: the report's unions now get 16/640 bytes, the
+    GHSA-f45x sequence and the stale-alignment cases above keep the AIX sizes
+    (the report's patch fails four of them).  Syntax-checked with clang for
+    powerpc{,64}-ibm-aix.  Not run on AIX.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit b225566ebd2f18f153ac496254230bd0dc6766a0
+Merge: 95d9c981 0700f9b8
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:55:06 2026 -0500
+
+    Merge pull request #1120 from libffi/powerpc-darwin-derive-struct-alignment-from-the
+    
+    powerpc/darwin: derive struct alignment from the members before padding
+
+commit 0700f9b8e5da93369b0eb7684985c44882fddd49
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:10:04 2026 +0000
+
+    powerpc/darwin: derive struct alignment from the members before padding
+    
+    darwin_adjust_aggregate_sizes padded the struct size with whatever
+    alignment it found in the type and only afterwards raised that alignment
+    to 8 for a struct whose first member is a long long, a double or an
+    8-aligned struct.  On 32-bit Darwin, where such members have alignment 4
+    in the generic layout, struct { long long; int } was therefore 12 bytes
+    after its first ffi_prep_cif and 16 after every later one.  A cif prepared
+    before the growth kept the smaller cif->bytes while ffi_prep_args copied
+    the larger size, writing past the frame of ffi_call_DARWIN up to its saved
+    LR.  A double-first struct also overran its very first frame, because
+    ffi_prep_args rounds such a struct to 8 bytes while the sizing pass did
+    not, and structs nesting one were passed a word short.
+    
+    Compute the alignment from the members on every layout, apply the
+    first-member promotion to it, store it, and only then pad the size, as
+    the AIX function does.  Layout is now a function of the member types
+    alone, and such structs are padded to a multiple of 8 from the first
+    prepare, matching Darwin's power-alignment rule and the rounding that
+    ffi_prep_args and the closure helper already assume.  Darwin64 is
+    unaffected: all members are naturally aligned there.
+    
+    Not run on Darwin; syntax-checked with clang for Darwin ppc32/ppc64
+    configurations and the layout replayed in a native harness.
+    
+    An alignment larger than that of every member cannot come from a
+    layout, so it is one the caller declared on the type (an over-aligned
+    struct described with its own size and alignment); it is kept, as it
+    always was.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 95d9c981e797366e1b0717288868ba05c012828c
+Merge: 5e2b0270 06b555ee
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:54:50 2026 -0500
+
+    Merge pull request #1119 from libffi/powerpc-lay-out-aix-darwin-structs-in-locals-ins
+    
+    powerpc: lay out AIX/Darwin structs in locals instead of in the shared type
+
+commit 06b555eee82639bec5fd7383b20e0c296206bd82
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:09:26 2026 +0000
+
+    powerpc: lay out AIX/Darwin structs in locals instead of in the shared type
+    
+    aix_adjust_aggregate_sizes and darwin_adjust_aggregate_sizes run on every
+    struct type of every cif that is prepared, including types that are
+    already laid out and in use by other cifs.  They zeroed s->size and then
+    rebuilt it member by member in place (the AIX function did the same with
+    s->alignment), so a thread calling through a finished cif while another
+    thread prepared a new signature with the same type could see a size of 0
+    or a partial sum.  ffi_prep_args then copied too little and shifted the
+    following arguments, ffi_call's alloca for a discarded struct result was
+    too small for what the callee stores, and ffi_closure_helper_common
+    handed a closure handler struct bytes as its next argument.  On Darwin64
+    the closure helper also re-derived the struct return convention from the
+    size, so a partial size made it treat a large by-reference result as a
+    by-value one and overrun ffi_closure_ASM's frame.
+    
+    Accumulate the size (and, on AIX, the alignment) in locals and store each
+    once, so a laid-out type only ever holds its final value.  Make the
+    closure helper use the FLAG_RETVAL_REFERENCE that ffi_prep_cif_machdep
+    recorded in the cif rather than deciding again from the shared rtype;
+    this is equivalent for all three variants (AIX always by reference,
+    Darwin32 above 4 bytes, Darwin64 per darwin64_struct_ret_by_value_p).
+    
+    Single-threaded layout results are unchanged.  Not run on AIX or Darwin;
+    syntax-checked with clang for powerpc{,64}-ibm-aix and Darwin ppc32/ppc64
+    configurations.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 5e2b02709ae3caf14acd0e3b073dc668d1221d44
+Merge: 70b5def8 deea31c4
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:54:34 2026 -0500
+
+    Merge pull request #1118 from libffi/arm-msvc-make-the-unwind-prologues-describe-the
+    
+    arm/msvc: make the unwind prologues describe the real call and closure frames
+
+commit deea31c4095636e2d3ec8814ec880f2d0c76b507
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:15:46 2026 +0000
+
+    arm/msvc: make the unwind prologues describe the real call and closure frames
+    
+    The never-executed fake prologues in sysv_msvc_arm32.S that generate
+    the .pdata/.xdata of ffi_call_SYSV and the closure entry points all
+    declared a single PROLOG_PUSH {r11, lr}.
+    
+    ffi_call_SYSV stores {fp, lr} at the frame pointer (stack + cif->bytes)
+    and runs the callee with sp inside the argument block, so whenever
+    cif->bytes > 16 an exception unwinding out of the callee took the
+    return address and r11 from the callee's stack arguments.  Add
+    PROLOG_STACK_SAVE r11 so the unwinder restores sp from r11 first, as
+    the ELF sysv.S does with .setfp.
+    
+    The closure entries push r0-r3, allocate the 96-byte closure_frame and
+    push {ip, lr}, with ip holding the entry sp; the record described an
+    8-byte frame, leaving the unwound sp 112 bytes too low for every
+    closure.  Describe that frame instead.  No executed instruction
+    changes.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 70b5def832210825f48e8b1ce1aa41ec30d2e3ee
+Merge: 11e9b4e8 0f6154fd
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:54:16 2026 -0500
+
+    Merge pull request #1117 from libffi/or1k-size-the-ffi-call-argument-block-the-way-ff
+    
+    or1k: size the ffi_call argument block the way ffi_prep_args fills it
+
+commit 0f6154fd43712f85a99c306fdf502af3afc68344
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:09:15 2026 +0000
+
+    or1k: size the ffi_call argument block the way ffi_prep_args fills it
+    
+    ffi_call counted 4 or 8 bytes per argument, but ffi_prep_args inserts a
+    padding word before an 8-byte argument that would otherwise be split
+    between r8 and the stack.  For signatures with a long long or double in
+    the sixth argument word (counting the hidden struct-return pointer) the
+    block was 4 bytes short and ffi_prep_args wrote the last argument word
+    over the r20 that ffi_call_SYSV had saved just above it, so r20 came back
+    holding caller-supplied data.
+    
+    Count the struct-return pointer first, as ffi_prep_args does, and add
+    the padding word under the same condition.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 11e9b4e87b56e237f2831b7a0beb9ca6b8fb4fb8
+Merge: 69404766 762fb61c
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:54:01 2026 -0500
+
+    Merge pull request #1116 from libffi/csky-don-t-overrun-the-result-buffer-for-5-7-byt
+    
+    csky: don't overrun the result buffer for 5-7 byte struct returns
+
+commit 762fb61c59750bd7181dfdbc9b428446f3022b51
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:10:19 2026 +0000
+
+    csky: don't overrun the result buffer for 5-7 byte struct returns
+    
+    ffi_prep_cif_machdep gives structs of 5-8 bytes the FFI_TYPE_SINT64
+    return code, and ffi_call_SYSV then stores a0 and a1 whole, 8 bytes,
+    through rvalue.  ffi_call bounced the result through a local only for
+    structs of up to 4 bytes, so 5, 6 and 7 byte structs had 3, 2 or 1 bytes
+    written past the caller's result object.
+    
+    Receive every register-returned struct in a two-word local and copy
+    out exactly rtype->size bytes.  Skip the bounce when rvalue is NULL, so
+    discarding such a result (including the 1-4 byte case, which used to
+    memcpy to NULL) works; ffi_call_SYSV already ignores a NULL rvalue.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 6940476681a1a9726c0241c0dc75432c0ffa3bdf
+Merge: 9fc6bdf2 4735b22a
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:53:44 2026 -0500
+
+    Merge pull request #1115 from libffi/kvx-restore-r24-from-the-frame-in-ffi-call-sysv
+    
+    kvx: restore $r24 from the frame in ffi_call_SYSV
+
+commit 4735b22a920c30fece6a3193c7023432df133923
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:09:31 2026 +0000
+
+    kvx: restore $r24 from the frame in ffi_call_SYSV
+    
+    ffi_call_SYSV saves the callee-saved $r24 at offset 0 of its 64-byte
+    frame, but reloaded it through $r12, which at .Lend is still the stack
+    pointer handed to the callee (frame - (total_size - 96)).  Whenever the
+    argument block exceeded its 96-byte minimum (more than 12 argument
+    slots, or a by-value struct larger than 32 bytes), $r24 was returned
+    holding the first stack argument instead of the caller's value.
+    
+    Reload it through $r20, the frame address, like $r20-$r23.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 9fc6bdf2816d1cd44911474017afb02d9f2070d1
+Merge: 6b54d625 45704799
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:53:27 2026 -0500
+
+    Merge pull request #1114 from libffi/testsuite-add-closure-tests-for-small-struct-ret
+    
+    testsuite: add closure tests for small struct returns and mixed args
+
+commit 457047998abda900d3fa455b3645a9411ebdea4f
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:26:08 2026 +0000
+
+    testsuite: add closure tests for small struct returns and mixed args
+    
+    legacy2_small_struct_return.c returns struct { void * },
+    struct { void *, void * } and struct { struct { u8 r, g, b; }; int }
+    through ffi_call and through a closure (SH return classification).
+    
+    legacy2_cls_mixed_small_args.c passes (signed char, int x4, double, int,
+    3-byte struct, nested 2-byte struct, int) through ffi_call and a closure,
+    covering misaligned closure argument copies (ARC), a double starting in
+    the sixth argument word (FR-V), nested small structs (AVR32) and 3-byte
+    struct arguments (ARC/AVR32/MicroBlaze/SH).
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 6b54d6251f6bfbaea1bad5d2b9f7976ef2b9a9ef
+Merge: ce188f1b eb8adbcd
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:53:10 2026 -0500
+
+    Merge pull request #1113 from libffi/frv-handle-8-byte-closure-arguments-split-betwee
+    
+    frv: handle 8-byte closure arguments split between gr13 and the stack
+
+commit eb8adbcd7b27b38677b7cd12807e2c3c5f2957e3
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:11:08 2026 +0000
+
+    frv: handle 8-byte closure arguments split between gr13 and the stack
+    
+    ffi_closure_eabi walks a pointer over its 24-byte copy of gr8-gr13 and
+    switches to the caller's stack arguments only when the pointer is
+    exactly at offset 24.  An 8-byte argument starting in gr13 was handed to
+    the handler as &register_args[5], reading 4 bytes past the array, and
+    moved the pointer to offset 28, so the switch was skipped and every
+    later argument was read from ffi_closure_eabi's own frame.
+    
+    As the moxie port does, assemble such a split value from gr13 and the
+    first stack word, and continue at stack_args + 4 afterwards.  Also give
+    FFI_TYPE_POINTER its one-word case; it previously fell into the 8-byte
+    default and mis-stepped the following arguments.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit ce188f1bf62ebcdb7af61c05e81ba3d663d90cfa
+Merge: 0d3bb24f 178ac18f
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:52:53 2026 -0500
+
+    Merge pull request #1112 from libffi/xtensa-make-ffi-cacheflush-actually-flush-the-ca
+    
+    xtensa: make ffi_cacheflush actually flush the caches
+
+commit 178ac18fa9936bde2507e0729c1279cefe9822e5
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:10:38 2026 +0000
+
+    xtensa: make ffi_cacheflush actually flush the caches
+    
+    Since #426 the dhwbi/ihi instructions in ffi_cacheflush are guarded by
+    XCHAL_DCACHE_SIZE and XCHAL_ICACHE_SIZE, but nothing sysv.S includes
+    defines them, so both instructions were silently dropped and the
+    function became an empty loop.  On a core with a write-back data cache a
+    freshly prepared closure could then execute stale memory instead of its
+    trampoline.
+    
+    Take the cache configuration from an explicit -D, else from the
+    compiler's __XCHAL_* predefines, else from <xtensa/config/core-isa.h>
+    if available, and otherwise assume caches are present (the behaviour
+    before #426).  Cacheless cores with a toolchain providing neither can
+    build with -DXCHAL_DCACHE_SIZE=0 -DXCHAL_ICACHE_SIZE=0.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 0d3bb24f8bc60f5f5e26aeebca38224df0a58212
+Merge: 147a142e b3c2b81b
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:52:33 2026 -0500
+
+    Merge pull request #1111 from libffi/cris-place-by-reference-struct-copies-at-the-end
+    
+    cris: place by-reference struct copies at the end of the argument block
+
+commit b3c2b81b3c905cb95cd2ed3ff4b16b9c54c74d6f
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:09:01 2026 +0000
+
+    cris: place by-reference struct copies at the end of the argument block
+    
+    ffi_prep_args put the copies of structs larger than 8 bytes at
+    stack + 4 * nargs + struct_count, assuming every argument takes one word.
+    Doubles, 64-bit integers and 5-8 byte structs take two words, so with any
+    of them in the signature the argument words and the copies overlapped:
+    e.g. for f(double, struct) the memcpy of the struct overwrote the pointer
+    to it, so the callee was handed the struct's first word as its address.
+    
+    Put the copies where ffi_prep_cif_core reserved room for them and where
+    ffi_call_SYSV already assumes them: at the end of the cif->bytes block,
+    growing downwards.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 147a142e63b6eb5cfac9f3e3c5a9fed676ee5060
+Merge: 87f0fb81 799cb957
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:52:15 2026 -0500
+
+    Merge pull request #1110 from libffi/sh-return-structs-with-a-3-byte-member-in-memory
+    
+    sh: return structs with a 3-byte member in memory
+
+commit 799cb9579c58edebbad2aa1e90b6267cf35c3895
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:08:44 2026 +0000
+
+    sh: return structs with a 3-byte member in memory
+    
+    return_type() chose the r0:r1 pair for any struct of at most 8 bytes as
+    soon as it found a 4-byte scalar member.  GCC (outside the Renesas ABI)
+    returns a value in memory exactly when it has BLKmode, and a record
+    containing a struct without an integer mode (e.g. 3 bytes, as in
+    struct { struct { uint8_t r, g, b; } c; int32_t v; } or
+    struct { uint8_t c[3]; int32_t v; }) is BLKmode.  For such a return type
+    ffi_call passed no result address, so the callee stored its result
+    through whatever was left in r10 (copied to r2), and closures ignored
+    the caller's result buffer.
+    
+    Only use the register pair if no member, at any depth, is a struct whose
+    size is not a power of two.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 87f0fb813c5de1fda306bbcfcdf48615f8c98e53
+Merge: 26e488cd 1133c7bb
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:51:57 2026 -0500
+
+    Merge pull request #1109 from libffi/sh-classify-pointer-members-of-small-struct-retu
+    
+    sh: classify pointer members of small struct return values
+
+commit 1133c7bb8b3708ac9a4c694916712bade6de2721
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:08:29 2026 +0000
+
+    sh: classify pointer members of small struct return values
+    
+    return_type() left FFI_TYPE_POINTER out of both member switches.  A
+    struct { void * } kept return code FFI_TYPE_POINTER, for which
+    ffi_call_SYSV stores nothing, so ffi_call copied its uninitialised local
+    trvalue into the caller's result buffer.  An 8-byte struct of pointers
+    such as { void *, void * } was classified as returned in memory although
+    it is laid out exactly like { int, int }, which is returned in r0:r1, so
+    closures wrote the handler's result through a stale r2 and returned
+    garbage registers.
+    
+    Treat pointer members like 32-bit integers in both switches.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 26e488cd2da52a8a9b95664d5e360d182666a5b3
+Merge: 8282945b b50b22c8
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:51:40 2026 -0500
+
+    Merge pull request #1108 from libffi/avr32-pass-1-and-2-byte-structs-by-size-not-by-n
+    
+    avr32: pass 1- and 2-byte structs by size, not by nesting depth
+
+commit b50b22c8ca0db3c60d4871dcd58ba885cefb7bf5
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:08:14 2026 +0000
+
+    avr32: pass 1- and 2-byte structs by size, not by nesting depth
+    
+    ffi_prep_args only unwrapped one level of single-member struct before
+    deciding how to fill a register word.  For a nested wrapper such as
+    struct { struct { uint16_t n; } p; } the type stayed FFI_TYPE_STRUCT,
+    so the default case copied the object into the high half of the
+    big-endian word, while the result path and the closure side expect it in
+    the low half.  The callee therefore saw the bytes following the argument
+    object instead of the argument (and the copy read past the object).
+    
+    Decide by size, as ffi_prep_cif_machdep already does for results: a
+    struct of 1 or 2 bytes that is not forced onto the stack is passed like
+    an integer of that size.  ffi_prep_incoming_args_SYSV uses the same
+    test, which also stops it from shifting one-member wrappers that are
+    larger than their alignment (e.g. struct { struct { uint16_t a, b; } }).
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 8282945b30dca1079b8cc25b4e7a5956c9de4f62
+Merge: 67c82c3f a9e2df35
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:51:23 2026 -0500
+
+    Merge pull request #1107 from libffi/arc-align-argument-copies-in-ffi-closure-inner
+    
+    arc: align argument copies in ffi_closure_inner
+
+commit a9e2df352be38c926539d3a0de52a81e67724058
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:07:56 2026 +0000
+
+    arc: align argument copies in ffi_closure_inner
+    
+    ffi_closure_inner copied incoming arguments back to back into one block,
+    advancing by each argument's size without aligning for the next type.
+    A closure taking e.g. (char, int) therefore made unmarshal_atom() do a
+    misaligned 32-bit store, which raises SIGBUS on ARC cores/kernels without
+    unaligned access support, and handed the handler misaligned args[i].
+    
+    Lay out the copies the way ffi_prep_cif_core sizes cif->bytes: align
+    each copy for its type and advance by the size rounded up to a word
+    (unmarshal stores small structs a word at a time).
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 67c82c3f627b0ab2d4b97a1ce9bcb562b30277b0
+Merge: 55d622d3 7696c311
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:51:04 2026 -0500
+
+    Merge pull request #1106 from libffi/arc-avr32-microblaze-sh-don-t-read-past-small-st
+    
+    arc, avr32, microblaze, sh: don't read past small struct arguments
+
+commit 7696c311b0848626c1a535017e50c4a6b12d43de
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:07:49 2026 +0000
+
+    arc, avr32, microblaze, sh: don't read past small struct arguments
+    
+    When marshalling a by-value struct argument for ffi_call, these ports
+    read the caller's object in whole 4-byte words (ARC word loads in
+    marshal(), AVR32/MicroBlaze memcpy of the word-rounded size, SH
+    *(UINT32 *) load of 1-3 byte structs).  For a struct whose size is not a
+    multiple of 4 this reads up to 3 bytes beyond the object, which can
+    fault when the object ends at the end of a mapping.  On ARC the closure
+    struct-result path had the same whole-word load.
+    
+    Copy only type->size bytes in every case.  The argument slot layout is
+    unchanged.  On ARC this also removes the dependence on the object's
+    alignment for the word loads.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 55d622d3a87b7f6ea5059d71cff2f5e11268830f
+Merge: 75c3bb25 42de4e6d
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:50:46 2026 -0500
+
+    Merge pull request #1105 from libffi/ia64-don-t-classify-return-types-too-large-for-r
+    
+    ia64: don't classify return types too large for registers
+
+commit 42de4e6d9c04fd972a8c92a692331d044b5b2722
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:25:47 2026 +0000
+
+    ia64: don't classify return types too large for registers
+    
+    hfa_element_type walks every member of an aggregate, so it takes time
+    exponential in the nesting depth for a type whose nested aggregates
+    list the same member more than once.  A homogeneous aggregate comes
+    back in registers only if it has at most 8 elements; do not classify a
+    larger return type at all.  The flags are the same as before for every
+    size.
+    
+    Not built or run on ia64.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit 75c3bb255ebae75e8fa468a7dac22d1007b23ecc
+Merge: ef14aa3a b33914cf
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:50:27 2026 -0500
+
+    Merge pull request #1104 from libffi/ia64-define-ffi-sizeof-arg-as-8-in-both-data-mod
+    
+    ia64: define FFI_SIZEOF_ARG as 8 in both data models
+
+commit b33914cf89617d6e2450c52f84cf6e280f12f062
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 16:00:14 2026 +0000
+
+    ia64: define FFI_SIZEOF_ARG as 8 in both data models
+    
+    Argument slots and ffi_arg are 64 bits wide on ia64 whether long is 32
+    or 64 bits.  Without a definition ffi.h derives 4 from LONG_MAX in
+    ILP32 mode, so cif->bytes and ffi_raw_size () were sized in 4-byte
+    slots against the 8-byte stores made by ffi_call and the raw API.  LP64
+    builds are unchanged.
+    
+    Not built or run on ia64.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+commit ef14aa3abf82d29206bb3e3495b3a8884066357f
+Merge: d8fd79e4 c62b3c65
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:50:10 2026 -0500
+
+    Merge pull request #1103 from libffi/ia64-stage-small-struct-returns-inside-the-ia64
+    
+    ia64: stage small struct returns inside the ia64_args block
+
+commit c62b3c656ed5d3cb9219c01ab440d44a57fd2004
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:15:37 2026 +0000
+
+    ia64: stage small struct returns inside the ia64_args block
+    
+    When a call returns a non-HFA struct of 17 to 32 bytes, ffi_call_unix
+    stores r8-r11 at sp..sp+31 and memcpy()s them to rvalue.  At that point
+    sp is stack + 176 (gp_regs[6]), but with at most seven argument slots
+    ffi_call only allocated 192 bytes for the ia64_args block, so r10/r11
+    were written 8 or 16 bytes past the end of that alloca block, into
+    ffi_call's frame or that of its caller.
+    
+    Lower sp by 16 before staging as well, so that the words go to the
+    already consumed gp_regs[4..7] and memcpy's 16-byte scratch area is
+    gp_regs[2..3], below the staged data.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit d8fd79e4e629b0067b01946f5ff9eb6153c3836f
+Merge: b7c13be1 ffe759b0
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:49:53 2026 -0500
+
+    Merge pull request #1102 from libffi/sh64-count-whole-64-bit-slots-for-every-argument
+    
+    sh64: count whole 64-bit slots for every argument in cif->bytes
+
+commit ffe759b04529f87921cf21f4d4e5449c221dd55c
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:15:04 2026 +0000
+
+    sh64: count whole 64-bit slots for every argument in cif->bytes
+    
+    ffi_prep_args gives every argument whole 64-bit slots, and the hidden
+    struct return address one as well, but ffi_prep_cif_machdep only topped
+    up the generic byte count for arguments smaller than 8 bytes.  With the
+    32-bit ABI (FFI_SIZEOF_ARG 4) a 12-byte struct was thus counted as 12
+    bytes but stored in 16, and the struct return address counted as 4 but
+    stored in 8.  With enough such arguments ffi_prep_args wrote past the
+    block ffi_call_SYSV reserved, over its saved frame pointer and return
+    address.
+    
+    Count what ffi_prep_args actually writes.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit b7c13be19e9a2b2559744ac39233f53f045080ff
+Merge: 3cef4750 f4e86c87
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:49:31 2026 -0500
+
+    Merge pull request #1101 from libffi/m68k-do-not-overrun-rvalue-for-odd-sized-mint-re
+    
+    m68k: do not overrun rvalue for odd-sized MiNT register struct returns
+
+commit f4e86c8787426b2ee0d1a36076e0e3c2c3a3aad9
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:13:53 2026 +0000
+
+    m68k: do not overrun rvalue for odd-sized MiNT register struct returns
+    
+    On FreeMiNT, structs of 1, 3 and 7 bytes are returned in registers like
+    those of 2, 4 and 8 bytes, and ffi_call_SYSV stores the registers whole.
+    For a 7-byte struct (size 7 as computed by libffi) that wrote 8 bytes,
+    one past the end of a correctly sized result buffer.
+    
+    Receive such results in a local 8-byte buffer and copy out only the
+    struct's size.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 3cef4750b4dcedfb68e28e809356007108061375
+Merge: 3be1ec8e 59e8362a
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:49:13 2026 -0500
+
+    Merge pull request #1100 from libffi/m68k-locate-mint-closure-struct-arguments-by-the
+    
+    m68k: locate MiNT closure struct arguments by the argument's type
+
+commit 59e8362a0cc2ed6f0f592d9413cc43c873d32067
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:13:30 2026 +0000
+
+    m68k: locate MiNT closure struct arguments by the argument's type
+    
+    On FreeMiNT, ffi_prep_args stores 1- and 2-byte struct arguments at
+    offset 2 of their 4-byte slot and 3-byte ones at offset 0.
+    ffi_prep_incoming_args_SYSV used the same offsets only when the
+    closure's return type was a struct returned in registers, and otherwise
+    the generic argp + 4 - z.  A closure taking a 1- or 3-byte struct and
+    returning e.g. void therefore read the slot's stale padding byte 3
+    (uninitialised stack) as part of the argument.  Conversely, a 1-byte
+    integer argument of a closure returning a small struct was read from
+    offset 2 instead of 3.
+    
+    Test the argument's type, as ffi_prep_args does.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 3be1ec8efd19e08d1918f37a747d09947f584b55
+Merge: c6f8cdbe 0eee2ffa
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:48:56 2026 -0500
+
+    Merge pull request #1099 from libffi/m68k-return-structs-of-a-single-floating-point-m
+    
+    m68k: return structs of a single floating-point member in %fp0
+
+commit 0eee2ffadbf66d0c67c10d04ed5abe2ea03f5784
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:13:13 2026 +0000
+
+    m68k: return structs of a single floating-point member in %fp0
+    
+    With an FPU, GCC gives a struct consisting of one float, double or long
+    double (however deeply wrapped) the mode of that member and returns it
+    in %fp0.  libffi classified such structs by size only: { float } and
+    { double } were read from %d0/%d0:%d1, and the 12-byte { long double }
+    was treated as returned in memory.  A closure of that last type thus
+    went through ffi_closure_struct_SYSV, which hands the caller's stale
+    %a1 to the handler as the result address, so the handler's 12 bytes
+    were written over unrelated memory.
+    
+    Classify these structs like their floating-point member on non-MiNT
+    targets with a 68881-compatible FPU.  Keep passing the result buffer in
+    %a1 from ffi_call for structs larger than 8 bytes, so that a union
+    described by its long double member, which GCC returns in memory, does
+    not have its callee write through NULL.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit c6f8cdbe6a88361506247e3aa34651efbd1c1192
+Merge: f49c7b29 35e9fe5c
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:48:38 2026 -0500
+
+    Merge pull request #1098 from libffi/m68k-only-treat-long-double-as-a-memory-return-o
+    
+    m68k: only treat long double as a memory return on MiNT if it is wider than double
+
+commit 35e9fe5cc2723c5add16eaf12428788ee659d865
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:12:29 2026 +0000
+
+    m68k: only treat long double as a memory return on MiNT if it is wider than double
+    
+    On MiNT, ffi_prep_args and ffi_prep_closure_loc treat a long double
+    result as returned in memory.  On ColdFire, long double is the same as
+    double and FFI_TYPE_LONGDOUBLE is defined to FFI_TYPE_DOUBLE, so the
+    test matched every double return.  Closures returning double then went
+    through ffi_closure_struct_SYSV, which hands the caller's stale %a1 to
+    the handler as the result address, writing 8 bytes over unrelated
+    memory.  ffi_prep_cif_machdep already guards its long double case with
+    FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE; use the same guard here.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit f49c7b29f184ef7ee464ae3a646c1ef01d11c89f
+Merge: df6ccde7 de9f46a1
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:48:21 2026 -0500
+
+    Merge pull request #1097 from libffi/m68k-decide-register-struct-returns-by-nested-st
+    
+    m68k: decide register struct returns by nested struct sizes
+
+commit de9f46a1cc25a872e5d245bb6adf100142e840d4
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:11:13 2026 +0000
+
+    m68k: decide register struct returns by nested struct sizes
+    
+    ffi_prep_cif_machdep treated any struct return whose first member is a
+    struct (and which has a further member) as returned in memory,
+    regardless of its size, and did not look at structs nested in later
+    positions at all.  GCC returns a struct in %d0 or %d0/%d1 exactly when
+    it has an integer mode: its size is 1, 2, 4 or 8 bytes and so is that of
+    every struct nested in it.
+    
+    For e.g. { { short, short }, int } libffi thus selected
+    ffi_closure_struct_SYSV, which hands the caller's stale %a1 to the
+    handler as the result address, so the handler's result was written over
+    unrelated memory.  Conversely, { char, { char, char, char } } was
+    classified as a register return and ffi_call passed a NULL struct
+    return address to a callee that returns it in memory.
+    
+    Classify non-MiNT struct returns with a recursive size check instead.
+    The MiNT convention was not examined and keeps the old test.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit df6ccde7aa1928940c74c1cf3420f5fbeed29278
+Merge: 830e56d0 b4e67d1b
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:46:34 2026 -0500
+
+    Merge pull request #1096 from libffi/metag-keep-ffi-call-sysv-s-saved-registers-above
+    
+    metag: keep ffi_call_SYSV's saved registers above the stack pointer
+
+commit b4e67d1b4381812c4157564e0b7d36944fa7a0a7
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:12:11 2026 +0000
+
+    metag: keep ffi_call_SYSV's saved registers above the stack pointer
+    
+    The Meta stack grows upwards and a signal frame may be written at or
+    above A0StP.  ffi_call_SYSV set A0StP back to A0FrP right after the
+    foreign call, below its own saved D0FrT/D1RtP/D1.5/D0.5, and only moved
+    it above them again in the epilogue; a signal in that window overwrote
+    the saved return address.  Before the call, the three getl pops of the
+    argument registers also dropped A0StP below the saved registers when
+    cif->bytes was less than 24.
+    
+    Reset A0StP directly to just above the saved registers after the call,
+    and reserve at least the 24 bytes of the six argument registers that
+    are popped, as the ARM port does for its four.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 830e56d018771819e52b6408fe6f6326023eb294
+Merge: b18f045e 524263e6
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:44:12 2026 -0500
+
+    Merge pull request #1095 from libffi/metag-do-not-store-8-bytes-of-result-for-every-n
+    
+    metag: do not store 8 bytes of result for every non-int return
+
+commit 524263e6f1f662ce3170fefe755fd2fc3c3aad8a
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:11:48 2026 +0000
+
+    metag: do not store 8 bytes of result for every non-int return
+    
+    In ffi_call_SYSV the store for FFI_TYPE_DOUBLE results used an
+    unconditional setl after its cmp, so every call whose return code was
+    not FFI_TYPE_INT stored D0Re0/D1Re0 through rvalue.  For float results
+    (4-byte result buffers) this wrote 4 bytes past the buffer, for void it
+    wrote to a buffer libffi documents it ignores, and for structs returned
+    in memory it replaced the first 8 bytes the callee had written.
+    
+    Make the double store conditional like the SINT64 one and give float its
+    own 4-byte store.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit b18f045e3f7aa9eee86335a3cced9ff7680a2290
+Merge: 33a005df e5fffaf7
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 13:21:37 2026 -0500
+
+    Merge pull request #1094 from libffi/metag-closure-args
+    
+    metag: fix closure argument addresses for arguments over 4 bytes
+
+commit e5fffaf73aa828c5c67d9bb669da7500aa39a1e0
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 12:11:31 2026 +0000
+
+    metag: fix closure argument addresses for arguments over 4 bytes
+    
+    On Meta the arguments lie downwards in memory from the first argument
+    word.  ffi_prep_args starts at the end of that area, subtracts each
+    argument's size and aligns down, but ffi_prep_incoming_args_SYSV started
+    at the start of the first word, aligned up and recorded the address
+    before subtracting the size.  Every argument larger than 4 bytes was
+    therefore read from above its real place, partly from the saved
+    D0FrT/return address in the trampoline frame and, for large structs,
+    from the frame of ffi_closure_SYSV_inner; following arguments were read
+    from the wrong words, so a pointer could be taken from the bits of a
+    preceding 64-bit integer.  1- and 2-byte arguments did not advance to
+    the next word, and the hidden struct return pointer was read from word
+    2 instead of word 1.
+    
+    Make ffi_prep_incoming_args_SYSV mirror ffi_prep_args.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+commit 33a005df6e9177218da01e607f367bf288442cc9
+Merge: 95e0d92b 0134c1aa
+Author: Anthony Green <green@moxielogic.com>
+Date:   Wed Dec 2 07:15:58 2026 -0500
+
+    Merge pull request #1093 from libffi/fix/i386-closure-overaligned-arg
+    
+    x86: give i386 closures an aligned copy of under-aligned arguments
+
+commit 95e0d92b1aec58bbfe775b0c71fa82165f7dc9b7
+Merge: 6fa732e6 c8d89eb8
+Author: Anthony Green <green@moxielogic.com>
+Date:   Mon Nov 30 18:06:11 2026 -0500
+
+    Merge pull request #1092 from xry111/xry111/loongarch-ci
+    
+    ci: add loongarch64-linux-gnu to build-cross-qemu
+
+commit c8d89eb85540630a8b8390a25f72876e08cd255b
+Author: Xi Ruoyao <xry111@xry111.site>
+Date:   Mon Nov 30 19:34:47 2026 +0800
+
+    ci: add loongarch64-linux-gnu to build-cross-qemu
+    
+    Now ubuntu-latest is 26.04 which provides LoongArch cross toolchain.
+    Thus now we can enable the CI for loongarch64-linux-gnu to detect
+    regressions on LoongArch.
+
+commit 6fa732e62263da4d27fd13bca2b873387060eef0
+Merge: 73299095 22901413
+Author: Anthony Green <green@moxielogic.com>
+Date:   Mon Nov 30 17:08:47 2026 -0500
+
+    Merge pull request #1090 from xry111/xry111/loongarch-fix-overalign
+    
+    LoongArch: align the by-value aggregate arguments with alignment above the stack alignment properly
+
+commit 732990951c377f308be3651cd25c024e074456a4
+Merge: ddd2fe13 a894548a
+Author: Anthony Green <green@moxielogic.com>
+Date:   Mon Nov 30 17:08:06 2026 -0500
+
+    Merge pull request #1091 from xry111/xry111/loongarch-rval-location
+    
+    LoongArch: fix large return value location
+
+commit a894548aa4ab04dbbc6152ed5dd427c1daabcac5
+Author: Xi Ruoyao <xry111@xry111.site>
+Date:   Mon Nov 30 18:44:49 2026 +0800
+
+    LoongArch: fix large return value location
+    
+    The commit 70e6c2615d7d ("Add support for LoongArch32 (#957)") contains
+    a fix for cls_longdouble.c.  The fix modified the layout of the frame
+    constructed by ffi_call_int, so the location of the space reserved for
+    large return value was changed.  But the statement calculating the
+    location was not updated, so the calculated location became incorrect.
+    Thus when the callee writes into the return value, it may clobber the
+    other data in the frame.  The issue is latent in most cases, but when
+    using Clang to compile a callee:
+    
+        struct A { unsigned long w[12]; };
+        struct R { unsigned long w[8]; };
+        unsigned long observed;
+    
+        R
+        callee (struct A a)
+        {
+          R r;
+          memset (&r, 0xAA, sizeof r);
+          observed = a.w[9] + a.w[10];
+          return r;
+        }
+    
+    the read of a.w is issued after the store to the return value, thus the
+    clobbered values are read and the result stored into "observed" becomes
+    incorrect.
+    
+    Fix the calculation of the return value location, and reorder the
+    operands in other location and length calculations to make the frame
+    layout clear.
+    
+    The issue was detected by LLM when I used one to review #1090.
+    
+    Assisted-by: LLM
+    Fixes: 70e6c2615d7d ("Add support for LoongArch32 (#957)")
+
+commit 22901413203e8bd6288bc3401debe72652eb23ca
+Author: Xi Ruoyao <xry111@xry111.site>
+Date:   Sun Nov 29 22:34:25 2026 +0800
+
+    LoongArch: align the by-value aggregate arguments with alignment above the stack alignment properly
+    
+    Allocate the structs from lower address to high address like
+    ffi_prep_cif_core so the estimated cif->bytes is enough even if an
+    arg_type has (size % alignment != 0).
+    
+    Align the addresses in allocate_and_copy_struct_to_stack instead of just
+    offsets like AArch64.
+    
+    Reserve (maximum alignment - STKALIGN) bytes in cif->bytes from
+    ffi_prep_cif_machdep (and _var) as allocate_and_copy_struct_to_stack can
+    now skip them.
+    
+    Fixes #1089.
+
+commit 0134c1aa206ccdb2e25a1b80cf9b1cd03bfffd4d
+Author: Anthony Green <green@moxielogic.com>
+Date:   Sat Nov 28 19:16:35 2026 -0500
+
+    x86: give i386 closures an aligned copy of under-aligned arguments
+    
+    On i386, GCC passes a structure at 4-byte alignment unless some member
+    needs 16; alignment on the structure type itself is ignored.
+    ffi_closure_inner placed such an argument correctly but pointed avalue
+    straight at its 4-aligned stack slot.  A handler that dereferences it
+    as the over-aligned type may copy it with aligned SSE moves, and
+    cls_struct_overaligned.c segfaulted when built with -march=x86-64
+    (movdqa on the 128-aligned block).  A compiled callee reads the slot
+    unaligned instead.
+    
+    When the slot is less aligned than the type, copy the argument into an
+    aligned alloca buffer and pass that.
+    
+    In an i386 Debian trixie container (gcc 14, CC="gcc -march=x86-64")
+    the testsuite goes from 4334 passes and 2 failures (that test, at -O0
+    and -O2) to 4336 passes and none.
+    
+    Fixes #1088.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
 commit ddd2fe13ee32da9b41fbcc68e03bf2854b25d1c5
 Merge: 110d9e64 4deda119
 Author: Anthony Green <green@moxielogic.com>

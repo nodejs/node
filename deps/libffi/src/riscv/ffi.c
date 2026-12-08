@@ -132,6 +132,11 @@ static float_struct_info struct_passed_as_elements(call_builder *cb, ffi_type *t
             return ret;
         if (!IS_FLOAT(fields[0]->type) && !IS_FLOAT(fields[1]->type))
             return ret;
+        /* The second field must lie within the aggregate.  It does not when
+           the caller supplied the size to emulate a union whose members
+           overlap; the psABI passes unions in integer registers. */
+        if (FFI_ALIGN(fields[0]->size, fields[1]->alignment) + fields[1]->size > top->size)
+            return ret;
 
         ret.type1 = fields[0]->type;
         ret.type2 = fields[1]->type;
@@ -384,7 +389,14 @@ ffi_call_int (ffi_cif *cif, void (*fn) (void), void *rvalue, void **avalue,
     /* Allocate space for copies of big structures.  */
     size_t struct_bytes = FFI_ALIGN (cif->bytes, STKALIGN);
     size_t rval_bytes = 0;
-    if (rvalue == NULL && cif->rtype->size > 2*__SIZEOF_POINTER__)
+    call_builder cb;
+    cb.used_float = cb.used_integer = 0;
+    int return_by_ref = passed_by_ref(&cb, cif->rtype, 0);
+    /* A discarded return value only needs scratch space if the callee
+       writes it through a hidden pointer.  One returned in registers,
+       which may be larger than 2*XLEN when it is passed as elements,
+       is simply not unmarshalled.  */
+    if (rvalue == NULL && return_by_ref)
         rval_bytes = FFI_ALIGN(cif->rtype->size, STKALIGN);
     size_t alloc_size = arg_bytes + rval_bytes + struct_bytes + sizeof(call_context);
 
@@ -404,13 +416,17 @@ ffi_call_int (ffi_cif *cif, void (*fn) (void), void *rvalue, void **avalue,
     if (rval_bytes)
         rvalue = (void*)(alloc_base + arg_bytes);
 
-    call_builder cb;
-    cb.used_float = cb.used_integer = 0;
     cb.aregs = (call_context*)(alloc_base + arg_bytes + rval_bytes + struct_bytes);
     cb.used_stack = (void*)alloc_base;
     cb.struct_stack = (void *) (alloc_base + arg_bytes + rval_bytes);
 
-    int return_by_ref = passed_by_ref(&cb, cif->rtype, 0);
+    /* ffi_call_asm loads every argument register from this image, and
+       a0, a1, fa0 and fa1 are also the return registers.  Clear it, so
+       that registers which carry no argument do not pass stale stack
+       contents to the callee or back into a struct result the callee
+       only partly writes.  */
+    memset(cb.aregs, 0, sizeof(call_context));
+
     if (return_by_ref)
         marshal(&cb, &ffi_type_pointer, 0, &rvalue);
 

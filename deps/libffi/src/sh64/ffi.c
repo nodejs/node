@@ -166,6 +166,11 @@ ffi_status ffi_prep_cif_machdep(ffi_cif *cif)
   freg = 0;
   cif->flags2 = 0;
 
+  /* ffi_prep_args stores the struct return address in a whole 64-bit
+     slot; ffi_prep_cif only counted sizeof (void *) for it.  */
+  if (greg)
+    cif->bytes += sizeof (UINT64) - sizeof (void *);
+
   for (i = j = 0; i < cif->nargs; i++)
     {
       type = (cif->arg_types)[i]->type;
@@ -200,9 +205,11 @@ ffi_status ffi_prep_cif_machdep(ffi_cif *cif)
 	      
 	default:
 	  size = (cif->arg_types)[i]->size;
-	  if (size < sizeof (UINT64))
-	    cif->bytes += sizeof (UINT64) - size;
 	  n = (size + sizeof (UINT64) - 1) / sizeof (UINT64);
+	  /* ffi_prep_args advances N whole 64-bit slots for this argument,
+	     whatever its size; ffi_prep_cif only rounded it up to
+	     FFI_SIZEOF_ARG, so account for the rest here.  */
+	  cif->bytes += n * sizeof (UINT64) - size;
 	  if (greg >= NGREGARG)
 	    continue;
 	  else if (greg + n - 1 >= NGREGARG)

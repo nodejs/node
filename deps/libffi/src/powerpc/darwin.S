@@ -211,6 +211,13 @@ L2:
 	addi	r4,r28,LINKAGE_SIZE ; source
 	/* The size is a size_t, should be long.  */
 	lg	r5,0(r29)
+	/* Only r3-r10 were saved above; the rest of a larger struct (up to
+	   168 bytes) is in the FPRs, stored into it below.  Copying more
+	   would leak our caller's frame into the struct's padding.  */
+	cmpi	0,r5,PARAM_AREA
+	ble	L4
+	li	r5,PARAM_AREA
+L4:
 	/* Figure out small structs */
 	cmpi	0,r5,4
 	bgt	L3	; 1, 2 and 4 bytes have special rules.

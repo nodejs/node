@@ -68,6 +68,12 @@ extern unsigned char ffi_arm_trampoline[12] FFI_HIDDEN;
 #include <sys/mman.h>
 #endif
 
+/* 32-bit iOS follows the APCS rather than the AAPCS: the compiler
+   defines neither __ARM_PCS nor __ARM_PCS_VFP there.  */
+#if defined(__APPLE__) && !defined(__ARM_PCS) && !defined(__ARM_PCS_VFP)
+#define ARM_APCS 1
+#endif
+
 /* Forward declares. */
 static int vfp_type_p (const ffi_type *);
 static void layout_vfp_args (ffi_cif *);
@@ -251,6 +257,9 @@ ffi_prep_args_VFP (ffi_cif *cif, int flags, void *rvalue,
 	      FFI_ASSERT (eo_regp < argp);
 	      continue;
 	    }
+	  /* Otherwise the argument goes entirely on the stack, and
+	     AAPCS C.6 retires the remaining core registers.  */
+	  done_with_regs = 1;
 	}
       /* Base case, arguments are passed on the stack */
       stack_used = 1;
@@ -259,12 +268,61 @@ ffi_prep_args_VFP (ffi_cif *cif, int flags, void *rvalue,
     }
 }
 
+#ifdef ARM_APCS
+/* The APCS returns a structure in r0 only if it is "integer-like":
+   no larger than a word, with a single member, at offset 0, that is
+   an integer, a pointer or again integer-like.  Any other structure,
+   e.g. struct { short x, y; } or struct { float f; }, is returned in
+   memory at an address passed in r0.  */
+static int
+apcs_integer_like_p (const ffi_type *ty)
+{
+  if (ty->size > 4)
+    return 0;
+  switch (ty->type)
+    {
+    case FFI_TYPE_FLOAT:
+    case FFI_TYPE_COMPLEX:
+      return 0;
+    case FFI_TYPE_STRUCT:
+      return (ty->elements[0] != NULL && ty->elements[1] == NULL
+	      && apcs_integer_like_p (ty->elements[0]));
+    default:
+      return 1;
+    }
+}
+#endif
+
 /* Perform machine dependent cif processing */
 ffi_status FFI_HIDDEN
 ffi_prep_cif_machdep (ffi_cif *cif)
 {
   int flags = 0, cabi = cif->abi;
   size_t bytes = cif->bytes;
+
+#if defined(__APPLE__) && defined(__ARM_ARCH_7K__)
+  /* The armv7k (watchOS) ABI passes a composite larger than 16 bytes
+     that is not a homogeneous floating-point aggregate by reference,
+     and returns composites of up to 16 bytes in r0-r3 (only HFAs of a
+     non-variadic call come back in VFP registers instead).  Neither is
+     implemented here, so refuse such signatures rather than let the
+     callee or a closure use the wrong memory.  */
+  {
+    ffi_type *rtype = cif->rtype;
+    unsigned i;
+
+    for (i = 0; i < cif->nargs; i++)
+      if (cif->arg_types[i]->type == FFI_TYPE_STRUCT
+	  && cif->arg_types[i]->size > 16
+	  && !vfp_type_p (cif->arg_types[i]))
+	return FFI_BAD_TYPEDEF;
+
+    if ((rtype->type == FFI_TYPE_STRUCT || rtype->type == FFI_TYPE_COMPLEX)
+	&& rtype->size > 4 && rtype->size <= 16
+	&& (cabi != FFI_VFP || !vfp_type_p (rtype)))
+      return FFI_BAD_TYPEDEF;
+  }
+#endif
 
   /* Map out the register placements of VFP register args.  The VFP
      hard-float calling conventions are slightly more sophisticated
@@ -322,7 +380,15 @@ ffi_prep_cif_machdep (ffi_cif *cif)
 	 A Composite Type larger than 4 bytes, or whose size cannot
 	 be determined statically ... is stored in memory at an
 	 address passed [in r0].  */
+#ifdef ARM_APCS
+      /* The APCS only returns integer-like structures in r0, but
+	 returns a float _Complex in r0 and r1.  */
+      if (cif->rtype->type == FFI_TYPE_COMPLEX && cif->rtype->size == 8)
+	flags = ARM_TYPE_INT64;
+      else if (apcs_integer_like_p (cif->rtype))
+#else
       if (cif->rtype->size <= 4)
+#endif
 	flags = ARM_TYPE_INT;
       else
 	{
@@ -572,6 +638,9 @@ ffi_prep_incoming_args_VFP (ffi_cif *cif, void *rvalue, char *stack,
 		}
 	      continue;
 	    }
+	  /* Otherwise the argument is entirely on the stack, and
+	     AAPCS C.6 retires the remaining core registers.  */
+	  done_with_regs = 1;
 	}
 
       stack_used = 1;
@@ -774,8 +843,10 @@ is_hfa0 (const ffi_type *ty)
 /* A subroutine of vfp_type_p.  Given a structure type, return true if all
    of the non-structure elements are the same as CANDIDATE.  */
 
+#define HFA_WALK_LIMIT 1024
+
 static int
-is_hfa1 (const ffi_type *ty, int candidate)
+is_hfa1 (const ffi_type *ty, int candidate, unsigned *budget)
 {
   ffi_type **elements = ty->elements;
   int i;
@@ -784,9 +855,19 @@ is_hfa1 (const ffi_type *ty, int candidate)
     for (i = 0; elements[i]; ++i)
       {
         int t = elements[i]->type;
+
+        /* A type whose nested aggregates list the same member more than
+           once is reachable along a number of paths exponential in the
+           nesting depth.  No homogeneous aggregate of at most 32 bytes
+           needs anywhere near HFA_WALK_LIMIT visits, so give up and call
+           the type non-homogeneous beyond that.  */
+        if (*budget == 0)
+          return 0;
+        --*budget;
+
         if (t == FFI_TYPE_STRUCT || t == FFI_TYPE_COMPLEX)
           {
-            if (!is_hfa1 (elements[i], candidate))
+            if (!is_hfa1 (elements[i], candidate, budget))
               return 0;
           }
         else if (t != candidate)
@@ -809,6 +890,7 @@ vfp_type_p (const ffi_type *ty)
   ffi_type **elements;
   int candidate, i;
   size_t size, ele_count;
+  unsigned budget = HFA_WALK_LIMIT;
 
   /* Quickest tests first.  */
   candidate = ty->type;
@@ -874,7 +956,7 @@ vfp_type_p (const ffi_type *ty)
       int t = elements[i]->type;
       if (t == FFI_TYPE_STRUCT || t == FFI_TYPE_COMPLEX)
         {
-          if (!is_hfa1 (elements[i], candidate))
+          if (!is_hfa1 (elements[i], candidate, &budget))
             return 0;
         }
       else if (t != candidate)

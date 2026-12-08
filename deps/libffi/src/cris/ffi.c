@@ -107,8 +107,12 @@ ffi_prep_args (char *stack, extended_cif * ecif)
 	      {
 		unsigned int uiLocOnStack;
 		z = sizeof (void *);
-		uiLocOnStack = 4 * ecif->cif->nargs + struct_count;
+		/* The copies fill the block from its end downwards, where
+		   ffi_prep_cif_core reserved room for them and where
+		   ffi_call_SYSV expects them.  The argument words do not
+		   always take 4 bytes per argument.  */
 		struct_count = struct_count + (*p_arg)->size;
+		uiLocOnStack = ecif->cif->bytes - struct_count;
 		*(unsigned int *) argp =
 		  (unsigned int) (UINT32 *) (stack + uiLocOnStack);
 		memcpy ((stack + uiLocOnStack), *p_argv, (*p_arg)->size);
