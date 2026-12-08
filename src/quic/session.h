@@ -526,6 +526,7 @@ class Session final : public AsyncWrap, private SessionTicket::AppData::Source {
                  CreateStreamOption option = CreateStreamOption::NOTIFY);
   void RemoveStream(stream_id id);
 
+  void ExtendMaxData(uint64_t max_data);
   void ExtendMaxStreams(stream_id id);
   void ResumeStream(stream_id id);
   void StreamDataBlocked(stream_id id);
