@@ -728,6 +728,10 @@ class V8_EXPORT_PRIVATE MacroAssembler
   // ---------------------------------------------------------------------------
   // Stack limit utilities
   void CompareStackLimit(Register with, StackLimitKind kind);
+  // Checks whether at least {stack_space} bytes are available between {esp}
+  // and the real stack limit without 32-bit unsigned underflow. Leaves CF = 0
+  // ({above_equal}) iff enough stack space is available.
+  void CompareRealStackLimit(uint32_t stack_space);
   Operand StackLimitAsOperand(StackLimitKind kind);
 
   void StackOverflowCheck(Register num_args, Register scratch,
