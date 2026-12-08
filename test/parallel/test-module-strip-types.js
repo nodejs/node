@@ -6,11 +6,6 @@ const assert = require('assert');
 const { stripTypeScriptTypes } = require('node:module');
 const { test } = require('node:test');
 
-common.expectWarning(
-  'ExperimentalWarning',
-  'stripTypeScriptTypes is an experimental feature and might change at any time',
-);
-
 test('stripTypeScriptTypes', () => {
   const source = 'const x: number = 1;';
   const result = stripTypeScriptTypes(source);

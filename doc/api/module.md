@@ -212,12 +212,15 @@ added:
   - v23.2.0
   - v22.13.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68094
+    description: This API is no longer experimental.
   - version: v26.0.0
     pr-url: https://github.com/nodejs/node/pull/61803
     description: Removed `transform` and `sourceMap` options.
 -->
 
-> Stability: 1.2 - Release candidate
+> Stability: 2 - Stable
 
 * `code` {string} The code to strip type annotations from.
 * `options` {Object}
