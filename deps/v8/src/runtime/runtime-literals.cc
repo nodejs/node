@@ -80,7 +80,7 @@ template <class ContextObject>
 MaybeHandle<JSObject> JSObjectWalkVisitor<ContextObject>::StructureWalk(
     Handle<JSObject> object) {
   Isolate* isolate = this->isolate();
-  bool copying = ContextObject::kCopying;
+  constexpr bool copying = ContextObject::kCopying;
 
   {
     StackLimitCheck check(isolate);
@@ -97,11 +97,11 @@ MaybeHandle<JSObject> JSObjectWalkVisitor<ContextObject>::StructureWalk(
   }
 
   Handle<JSObject> copy;
-  if (copying) {
+  if constexpr (copying) {
     // JSFunction objects are not allowed to be in normal boilerplates at all.
     DCHECK(!IsJSFunction(*object));
     DirectHandle<AllocationSite> site_to_pass;
-    if (site_context()->ShouldCreateMemento(object)) {
+    if (site_context()->ShouldTrackAllocationSite(object)) {
       site_to_pass = site_context()->current();
     }
     copy = isolate->factory()->CopyJSObjectWithAllocationSite(object,
@@ -189,8 +189,7 @@ MaybeHandle<JSObject> JSObjectWalkVisitor<ContextObject>::StructureWalk(
     case HOLEY_FROZEN_ELEMENTS:
     case HOLEY_SEALED_ELEMENTS:
     case HOLEY_NONEXTENSIBLE_ELEMENTS:
-    case HOLEY_ELEMENTS:
-    case SHARED_ARRAY_ELEMENTS: {
+    case HOLEY_ELEMENTS: {
       DirectHandle<FixedArray> elements(Cast<FixedArray>(copy->elements()),
                                         isolate);
       uint32_t elements_len = elements->ulength().value();
@@ -266,21 +265,21 @@ class AllocationSiteCreationContext : public AllocationSiteContext {
     if (top().is_null()) {
       // We are creating the top level AllocationSite as opposed to a nested
       // AllocationSite.
-      InitializeTraversal(isolate()->factory()->NewAllocationSite(true));
+      InitializeTraversal(isolate()->factory()->NewAllocationSite());
       scope_site = Handle<AllocationSite>(*top(), isolate());
       if (v8_flags.trace_creation_allocation_sites) {
-        PrintF("*** Creating top level %s AllocationSite %p\n", "Fat",
+        PrintF("*** Creating top level AllocationSite %p\n",
                reinterpret_cast<void*>(scope_site->ptr()));
       }
     } else {
       DCHECK(!current().is_null());
-      scope_site = isolate()->factory()->NewAllocationSite(false);
+      scope_site = isolate()->factory()->NewAllocationSite();
       if (v8_flags.trace_creation_allocation_sites) {
         PrintF(
-            "*** Creating nested %s AllocationSite (top, current, new) (%p, "
+            "*** Creating nested AllocationSite (top, current, new) (%p, "
             "%p, "
             "%p)\n",
-            "Slim", reinterpret_cast<void*>(top()->ptr()),
+            reinterpret_cast<void*>(top()->ptr()),
             reinterpret_cast<void*>(current()->ptr()),
             reinterpret_cast<void*>(scope_site->ptr()));
       }
@@ -309,7 +308,7 @@ class AllocationSiteCreationContext : public AllocationSiteContext {
       }
     }
   }
-  static const bool kCopying = false;
+  static constexpr bool kCopying = false;
 };
 
 MaybeDirectHandle<JSObject> DeepWalk(
@@ -740,12 +739,15 @@ MaybeDirectHandle<JSObject> CreateLiteral(Isolate* isolate,
     vector->SynchronizedSet(literals_slot, *site);
   }
 
-  static_assert(static_cast<int>(ObjectLiteral::kDisableMementos) ==
-                static_cast<int>(ArrayLiteral::kDisableMementos));
-  bool enable_mementos = (flags & ObjectLiteral::kDisableMementos) == 0;
+  static_assert(
+      static_cast<int>(ObjectLiteral::kDisableAllocationSiteTracking) ==
+      static_cast<int>(ArrayLiteral::kDisableAllocationSiteTracking));
+  bool track_allocation_site =
+      (flags & ObjectLiteral::kDisableAllocationSiteTracking) == 0;
 
   // Copy the existing boilerplate.
-  AllocationSiteUsageContext usage_context(isolate, site, enable_mementos);
+  AllocationSiteUsageContext usage_context(isolate, site,
+                                           track_allocation_site);
   usage_context.EnterNewScope();
   MaybeDirectHandle<JSObject> copy = DeepCopy(boilerplate, &usage_context);
   usage_context.ExitScope(site, boilerplate);
@@ -973,7 +975,6 @@ RUNTIME_FUNCTION(Runtime_SetPrototypeProperties) {
     Tagged<Map> js_proto_map = js_proto->map();
     if (IsCustomElementsReceiverMap(js_proto_map) ||
         IsJSTypedArrayMap(js_proto_map) ||
-        IsAlwaysSharedSpaceJSObjectMap(js_proto_map) ||
         js_proto_map->is_access_check_needed() ||
         js_proto_map->has_named_interceptor() ||
         js_proto_map->has_indexed_interceptor() ||

@@ -17,6 +17,31 @@
   'LocalHandlesTest.DereferenceLocalHandleFailsWhenDisallowed': [SKIP, ['mode == debug', FAIL]],
   'PersistentHandlesTest.DereferencePersistentHandleFailsWhenDisallowed': [SKIP, ['mode == debug', FAIL]],
 
+  # These tests always fail.  They are here to test test.py.  If
+  # they don't fail then test.py has failed.
+  #
+  # With the official_build flag CHECK failures and UNREACHABLE do not pass
+  # through the normal V8_Fatal and we can't distinguish FAIL from CRASH.
+  # TODO(v8:13945, olivf) We could make FAILs in official builds
+  #                       distinguishable from crashes and improve the test
+  #                       runner. So far, it only affects very few tests.
+  'UninitializedSerializeTest.TestCheckThatAlwaysFails': [FAIL, ['official_build', CRASH]],
+  'UninitializedSerializeTest.TestFatal': [FAIL],
+
+  # These tests are expected to hit a CHECK (i.e. a FAIL result actually means
+  # the test passed).
+  'VerifiersTest.Fail*': [FAIL, CRASH],
+
+  # BUG(4333). Function name inferrer does not work for ES6 clases.
+  'FuncNameInferenceTest.UpperCaseClass': [FAIL],
+  'FuncNameInferenceTest.LowerCaseClass': [FAIL],
+
+  # Test that serialization with unknown external reference fails.
+  'UninitializedSerializeTest.SnapshotCreatorUnknownExternalReferences': [FAIL],
+  'UninitializedSerializeTest.SnapshotCreatorUnknownHandles': [FAIL],
+  'UninitializedSerializeTest.SnapshotCreatorNoExternalReferencesCustomFail1': [FAIL, ['official_build', CRASH]],
+  'UninitializedSerializeTest.SnapshotCreatorNoExternalReferencesCustomFail2': [FAIL, ['official_build', CRASH]],
+
   # https://crbug.com/v8/8919
   'PlatformTest.StackAlignment': [PASS, ['not clang', SKIP]],
 
@@ -34,11 +59,24 @@
   'Mutex.SharedMutexThreadsFuzz': [PASS, SLOW],
   'ParsingTest.ObjectRestNegativeTestSlow': [PASS, ['mode == debug', SKIP]],
   'SignalAndMutexTest.SignalsPlusSharedMutexes': [PASS, SLOW],
+  'StringsTest.StringOOM*': [PASS, ['mode == debug', SKIP]],
   'TestWithHeapInternals.TestInternalWeakLists': [PASS, SLOW],
+  'UninitializedSerializeTest.CustomSnapshotDataBlobImmortalImmovableRoots': [PASS, ['mode == debug', SKIP]],
+  'UninitializedSerializeTest.StartupSerializerOnce': [PASS, SLOW],
+  'UninitializedSerializeTest.StartupSerializerTwice': [PASS, SLOW],
 
   # Tests that need to run sequentially (e.g. due to memory consumption).
   'JumpTableAssemblerTest.JumpTablePatchingStress': [PASS, HEAVY],
   'LogAllTest.LogAll': [PASS, SLOW, HEAVY],
+  'PtrComprCageTest.SharedPtrComprCageRace': [PASS, HEAVY],
+  'StringsTest.StringOOMNewStringFromOneByte': [PASS, HEAVY],
+  'StringsTest.StringOOMNewStringFromUtf8': [PASS, HEAVY],
+  'UninitializedSerializeTest.ContextSerializerContext': [PASS, SLOW, HEAVY],
+  'UninitializedSerializeTest.ContextSerializerCustomContext': [PASS, SLOW, HEAVY],
+  'UninitializedSerializeTest.SnapshotCompression': [PASS, HEAVY],
+  'UninitializedSerializeTest.StartupSerializerOnceRunScript': [PASS, SLOW, HEAVY],
+  'UninitializedSerializeTest.StartupSerializerTwiceRunScript': [PASS, SLOW, HEAVY],
+  'UninitializedSerializeTest.StaticRootsPredictableSnapshot': [PASS, SLOW, HEAVY],
   'WasmModuleVerifyTest.NGlobals': [PASS, HEAVY],
 
   # BUG(13660): Flaky test.
@@ -48,12 +86,24 @@
   # We cannot run them in unittest mode as they would produce flakes.
   'SmokeTest.*': [SKIP],
 
+  # TODO(391750831, nicohartmann): Currently broken with Turboshaft backend.
+  # Needs to be ported.
+  'BasicBlockProfilerTest.*': [SKIP],
+  'RunLoadStoreTest.*': [SKIP],
+  'RunMachOpsTest.*': [SKIP],
+  'SelectCombineTest.*': [SKIP],
+
   ##############################################################################
   # Behavioural differences between Maglev and Turbofan when the former is used
   # for OptimizeFunctionOnNextCall.
   #
   # Maglev doesn't support compiler::NodeObserver machinery.
+  'CallsWithArrayLikeOrSpreadTest.ReduceJSCallWithArrayLike': [SKIP],
+  'CallsWithArrayLikeOrSpreadTest.ReduceJSCallWithSpread': [SKIP],
+  'CallsWithArrayLikeOrSpreadTest.ReduceJSCreateBoundFunction': [SKIP],
+  'CallsWithArrayLikeOrSpreadTest.ReduceJSCreateClosure': [SKIP],
   'SloppyEqualityTest.SloppyEqualityTest': [SKIP],
+  'VerifyTypeTest.TestVerifyType': [SKIP],
    # RunDeoptTest checks frame->is_turbofan().
   'RunDeoptTest.DeoptSimple': [SKIP],
   'RunDeoptTest.DeoptSimpleInExpr': [SKIP],
@@ -181,15 +231,34 @@
 
   # https://crbug.com/v8/8766
   'AllGolden/BytecodeGeneratorTest.CompilationMatchesExpectation/WideRegisters': [SKIP],
+
+  # Generated instructions could differ due to codegen non-determinism
+  # which periodically fails this test on ppc. Test is also only targeting
+  # builds with static-roots enabled which is off by default on ppc.
+  # BUG(v8:42204346)
+  'UninitializedSerializeTest.StaticRootsPredictableSnapshot': [SKIP],
 }],  # arch == ppc64
 
 ['arch == arm64', {
   # BUG(v8:3154).
   'HeapTest.ReleaseOverReservedPages': [PASS, FAIL],
+
+  # BUG(v8:3385).
+  'UninitializedSerializeTest.StartupSerializerOnceRunScript': [PASS, FAIL],
+  'UninitializedSerializeTest.StartupSerializerTwiceRunScript': [PASS, FAIL],
+
+  # BUG(v8:3155).
+  'StringsUninitializedTest.OneByteArrayJoin': [PASS, ['mode == debug', FAIL]],
 }],  # arch == arm64
 
 ##############################################################################
 ['arch == mips64el or arch == mips64', {
+  # BUG(1075): Unresolved crashes on MIPS also.
+  'UninitializedSerializeTest.StartupSerializerOnce': [SKIP],
+  'UninitializedSerializeTest.StartupSerializerTwice': [SKIP],
+  'UninitializedSerializeTest.StartupSerializerOnceRunScript': [SKIP],
+  'UninitializedSerializeTest.StartupSerializerTwiceRunScript': [SKIP],
+
   # TODO(mips-team): mips64 do not allocate odd register in liftoff.
   'WasmRegisterTest.SpreadSetBitsToAdjacentFpRegs': [SKIP],
 
@@ -198,7 +267,44 @@
 
   # TODO(mips-team): Improve code-size on large RegExp's.
   'HeapTest.TestSizeOfRegExpCode': [SKIP],
+
+  # The uint32 values are sign-extended on MIPS64.
+  'RunLoadStoreTest.RunLoadStoreZeroExtend64': [SKIP],
+  'RunLoadStoreTest.RunUnalignedLoadStoreZeroExtend64': [SKIP],
 }],  # 'arch == mips64el or arch == mips64'
+
+##############################################################################
+['mips_arch_variant == r6', {
+  # For MIPS[64] architecture release 6, fusion multiply-accumulate instructions
+  # will cause failures on several tests that expect exact floating-point
+  # results.
+  'RunMachOpsTest.RunFloat64MulAndFloat64Add1': [SKIP],
+  'RunMachOpsTest.RunFloat64MulAndFloat64Add2': [SKIP],
+  'RunMachOpsTest.RunFloat64MulAndFloat64Sub1': [SKIP],
+  'RunMachOpsTest.RunFloat64MulAndFloat64Sub2': [SKIP],
+}],  # 'mips_arch_variant == r6'
+
+##############################################################################
+['arch == loong64', {
+  # The instruction scheduler is disabled on loong64.
+  'InstructionSchedulerTest.DeoptInMiddleOfBasicBlock': [SKIP],
+  # The uint32 values are sign-extended on loong64.
+  'RunLoadStoreTest.RunLoadStoreZeroExtend64': [SKIP],
+  'RunLoadStoreTest.RunUnalignedLoadStoreZeroExtend64': [SKIP],
+}],  # 'arch == loong64'
+
+##############################################################################
+['system != android and arch in [arm, arm64] and not simulator_run', {
+  # Consumes too much memory on ODROIDs in debug mode and optimize_for_size.
+  'CodeGeneratorTest.FuzzAssemble*': [PASS, ['(mode == debug) and optimize_for_size', SKIP]],
+}],  # 'system != android and arch in [arm, arm64] and not simulator_run'
+
+##############################################################################
+['arch == ppc64 and simulator_run', {
+  # Pass but take too long with the simulator.
+  'TurboshaftCompareCombineTest.CombineCompareWord64Logic1': [PASS, SLOW],
+  'TurboshaftCompareCombineTest.CombineCompareTwoLogicInputs': [PASS, SLOW],
+}],  # 'arch == ppc64 and simulator_run'
 
 ##############################################################################
 ['system == windows and asan', {
@@ -216,11 +322,29 @@
   'Torque.UsingUnderscorePrefixedIdentifierError': [SKIP],
 }],  # system == windows and arch == x64 and mode == release
 
+['system == windows and arch == x64 and mode == debug', {
+  # BUG(v8:6328).
+  'UninitializedSerializeTest.ContextSerializerCustomContext': [SKIP],
+  'UninitializedSerializeTest.StartupSerializerOnce': [SKIP],
+  'UninitializedSerializeTest.StartupSerializerOnceRunScript': [SKIP],
+  'UninitializedSerializeTest.StartupSerializerTwiceRunScript': [SKIP],
+  'UninitializedSerializeTest.StaticRootsPredictableSnapshot': [SKIP],
+  'UninitializedSerializeTest.StartupSerializerTwice': [SKIP],
+}],  # 'system == windows and arch == x64 and mode == debug'
+
 ##############################################################################
 ['asan == True', {
   # Skip tests not suitable for ASAN.
   'AssemblerX64.AssemblerX64XchglOperations': [SKIP],
+
+  # BUG(v8:7587): Strange breakage on Mac.
+  'LogStackTracerTest.PureJSStackTrace': [SKIP],
 }],  # 'asan == True'
+
+['msan == True', {
+  # ICU upstream issues.
+  'StringsTest.CountBreakIterator': [SKIP],
+}],  # 'msan == True'
 
 ['tsan == True', {
   # https://crbug.com/v8/9380
@@ -238,6 +362,9 @@
 
   # Slow tests on TSAN.
   'HeapTest.Regress8014': [SKIP],
+
+  # Too slow for tsan in debug mode:
+  'UninitializedSerializeTest.StaticRootsPredictableSnapshot': [PASS, ['mode == debug', SKIP]],
 
   # BUG(v8:8296). The tests allocate a lot of objects and timeout in
   # the --stress-concurrent-allocation variant.
@@ -279,6 +406,14 @@
 }],  # 'ubsan'
 
 ##############################################################################
+['arch == arm', {
+  # BUG(1075): Unresolved crashes.
+  'UninitializedSerializeTest.StartupSerializerOnce': [SKIP],
+  'UninitializedSerializeTest.StartupSerializerTwice': [SKIP],
+  'UninitializedSerializeTest.StartupSerializerOnceRunScript': [SKIP],
+  'UninitializedSerializeTest.StartupSerializerTwiceRunScript': [SKIP],
+}],  # 'arch == arm'
+
 ['arch == arm and not simulator_run', {
   # Fails on ODROID: https://crbug.com/v8/11634
   'WasmMetricsTest.*': [SKIP],
@@ -295,6 +430,13 @@
   'StreamingCompilationTest.AsyncTestDeserializationFails': [SKIP],
   'StreamingCompilationTest.AsyncTestDeserializationBypassesCompilation': [SKIP],
   'StreamingCompilationTest.AsyncTestIncrementalCaching': [SKIP],
+
+  # Field representation tracking is disabled in nooptimization mode.
+  'FieldTypeTrackingTest.*': [SKIP],
+
+  # %ObserveNode tests rely on TurboFan.
+  'CallsWithArrayLikeOrSpreadTest.*': [SKIP],
+  'VerifyTypeTest.*': [SKIP],
 }],  # variant == nooptimization
 
 ##############################################################################
@@ -320,6 +462,7 @@
 ##############################################################################
 ['system == aix or (arch == ppc64 and byteorder == big)', {
   # TODO(ppc): Fix for platforms with function desciptors.
+  'RunMachOpsTest.RunComputedCodeObject': [SKIP],
   'RunWasmModuleTest.Run_WasmModule_Return114': [SKIP],
   'RunWasmModuleTest.Run_WasmModule_CallAdd': [SKIP],
   'RunWasmModuleTest.Run_WasmModule_CallMain_recursive': [SKIP],
@@ -380,6 +523,9 @@
 
   # Some Wasm functionality is not implemented yet.
   'RunWasmF16Test.*': [SKIP],
+
+  # Skipped for unknown reasons.
+  'UninitializedSerializeTest.StaticRootsPredictableSnapshot': ['pointer_compression', SKIP],
 }],  # arch == riscv64 or arch == riscv32
 
 ['arch == riscv32', {
@@ -392,6 +538,18 @@
 }],  # (arch == riscv64 or arch == riscv32) and not clang
 
 ##############################################################################
+['lower_limits_mode', {
+  # These tests need longer strings.
+  # It might be possible to make some of them compatible with lower limits mode
+  # by using String::kMaxLength instead of hard-coded constants.
+  'SerializeTest.CodeSerializerLargeExternalString': [SKIP],
+  'SerializeTest.CodeSerializerLargeStrings': [SKIP],
+  'StringsUninitializedTest.CheckIntlSegmentIteratorTerminateExecutionInterrupt': [SKIP],
+  'StringsTest.Traverse': [SKIP],
+  'StringsTest.Utf8ConversionPerf': [SKIP],
+}],
+
+##############################################################################
 ['lite_mode', {
   # TODO(mythria): Code logging tests that currently fail with lazy feedback
   # allocation. Fix logging to work without feedback vectors and enable these
@@ -399,6 +557,7 @@
   'LogExternalInterpretedFramesNativeStackTest.ExternalLogEventListenerWithInterpretedFramesNativeStack': [SKIP],
   'LogInterpretedFramesNativeStackTest.LogInterpretedFramesNativeStack': [SKIP],
   'LogInterpretedFramesNativeStackWithSerializationTest.LogInterpretedFramesNativeStackWithSerialization': [SKIP],
+  'SerializeTest.CodeSerializerOnePlusOneWithInterpretedFramesNativeStack': [SKIP],
 }], # lite_mode
 
 ##############################################################################
@@ -408,6 +567,7 @@
   'LogInterpretedFramesNativeStackTest.LogInterpretedFramesNativeStack': [SKIP],
   'LogInterpretedFramesNativeStackWithSerializationTest.LogInterpretedFramesNativeStackWithSerialization': [SKIP],
   'InterpreterTest.InterpreterWithNativeStack': [SKIP],
+  'SerializeTest.CodeSerializerOnePlusOneWithInterpretedFramesNativeStack': [SKIP],
 
   # https://crbug.com/v8/7777
   'HeapTest.OptimizeAfterBytecodeFlushingCandidate': [SKIP],
@@ -426,10 +586,13 @@
   'RunWasmExceptionsTest.RunWasmTurbofan_TryCatchCallIndirect': [SKIP],
   'RunWasmExceptionsTest.RunWasmTurbofan_TryCatchThrow': [SKIP],
   'RunWasmExceptionsTest.RunWasmTurbofan_TryCatchTrapTypeError': [SKIP],
+  'VerifyTypeTest.*': [SKIP],
 }], # jitless
 
 ##############################################################################
 ['has_jitless', {
+  # invocation_count maintenance is disabled.
+  'DebugTest.DebugCoverage*': [SKIP],
   # Feedback collection maintenance is (mostly) disabled.
   'FeedbackVectorTest.Vector*': [SKIP],
   'HeapTest.IncrementalMarkingPreservesMonomorphicCallIC': [SKIP],
@@ -461,9 +624,30 @@
 
   # Tests that generate code at runtime.
   'Assembler*': [SKIP],
+  'AtomicLoadStoreCodegenTest.*': [SKIP],
+  'BasicBlockProfilerTest.*': [SKIP],
+  'BranchCombineTest.*': [SKIP],
+  'CallsWithArrayLikeOrSpreadTest.*': [SKIP],
+  'CodeAssemblerTest.*': [SKIP],
+  'CodeGeneratorTest.*': [SKIP],
+  'ConcurrentSharedFunctionInfoTest.*': [SKIP],
+  'JSContextSpecializationTest.*': [SKIP],
+  'MultipleReturnTest.*': [SKIP],
+  'RunCallsToExternalReferencesTest.*': [SKIP],
+  'RunLoadStoreTest.*': [SKIP],
+  'RunMachOpsSelectLoong64Test.*': [SKIP],
+  'RunMachOpsTest.*': [SKIP],
+  'RunNativeCallsTest.*': [SKIP],
+  'SelectCombineTest.*': [SKIP],
   'SyncPrimitivesArmTest*': [SKIP],
+  'TurboshaftBranchCombineTest.*': [SKIP],
+  'TurboshaftCompareCombineTest.*': [SKIP],
+  'TurboshaftSelectCombineTest.*': [SKIP],
+  'TurboshaftSimdShiftTest.*': [SKIP],
+  'VerifyTypeTest.*': [SKIP],
   'CodePagesTest.*': [SKIP],
   'ConcurrentAllocationUninitializedTest.*': [SKIP],
+  'DebugHelperTest.GetObjectProperties': [SKIP],
   'HeapTest.CodeLargeObjectSpace': [SKIP],
   'TestWithPlatform.CodeLargeObjectSpace64k': [SKIP],
   'HeapTest.CodeObjectRegistry': [SKIP],
@@ -485,7 +669,9 @@
   'RegExpTest.MacroAssemblerNativeSuccess': [SKIP],
   'RegExpTest.MacroAssemblerStackOverflow': [SKIP],
   'RegExpTest.Graph': [SKIP],
+  'SerializeTest.*': [SKIP],
   'SloppyEqualityTest.*' : [SKIP],
+  'SwissNameDictionaryCSATest.*': [SKIP],
   'DisasmX64Test.*': [SKIP],
   'RunBytecodeGraphBuilderTest.*': [SKIP],
   'RunJSBranchesTest.*': [SKIP],
@@ -494,15 +680,31 @@
   'RunJSObjectsTest.*': [SKIP],
   'RunJSOpsTest.*': [SKIP],
   'RunTailCallsTest.*': [SKIP],
+  'UninitializedSerializeTest.*': [SKIP],
+  'UnwinderCodePagesTest.PCIsInV8_LargeCodeObject_CodePagesAPI': [SKIP],
   'WeakReferencesTest.WeakReferencesBasic': [SKIP],
+
+  # Field representation tracking is disabled in jitless mode.
+  'FieldTypeTrackingTest.*': [SKIP],
+
+  # Instruction cache flushing is disabled in jitless mode.
+  'ICacheTest.*': [SKIP],
 
   # Tests generated irregexp code.
   'RegExpTestWithContext.RegExpInterruptReentrantExecution': [SKIP],
 }], # lite_mode or variant == jitless
 
 ##############################################################################
+# The stack unwinder API is only supported on x64, arm64 and arm.
+['arch != x64 and arch != arm64 and arch != arm', {
+  'UnwinderCodePagesTest.*': [SKIP],
+}],
+
+##############################################################################
 ['variant == no_wasm_traps', {
   'APIExceptionTest.*': [SKIP],
+  'DebugTest.*': [SKIP],
+  'DebugUninitializedTest.*': [SKIP],
   'LogTest.*': [SKIP],
   'TestWithIsolate.Issue23768': [SKIP],
   'LogAllTest.LogAll': [SKIP],
@@ -517,9 +719,28 @@
   'BignumDtoaTest.*': [SKIP],
   'DtoaTest.*': [SKIP],
   'DeclsTest.*': [SKIP],
+  'FieldTypeTrackingTest.*': [SKIP],
   'GlobalHandlesTest.*': [SKIP],
+  'GapResolverTest.*': [SKIP],
+  'InObjectSlackTrackingTest.*': [SKIP],
   'ParsingTest/*': [SKIP],
+  'RunMachOpsTest.*': [SKIP],
+  'SerializeTest.*': [SKIP],
+  'StringsTest.*': [SKIP],
+  'StringsUninitializedTest.*': [SKIP],
+  'UninitializedSerializeTest.*': [SKIP],
 }],  # variant == no_wasm_traps
+
+################################################################################
+['variant == always_sparkplug or variant == always_sparkplug_and_stress_regexp_jit', {
+  # %ObserveNode tests rely on TurboFan.
+  'CallsWithArrayLikeOrSpreadTest.*': [SKIP],
+}],
+
+################################################################################
+['variant == no_lfa', {
+  'CallsWithArrayLikeOrSpreadTest.*': [SKIP],
+}],
 
 ##############################################################################
 ['not i18n', {
@@ -559,12 +780,24 @@
 ['variant == conservative_stack_scanning', {
   'RunWasm64Test.RunWasmLiftoff_I64WasmRunner': [SLOW],
   'RunWasm64Test.RunWasmTurbofan_I64WasmRunner': [SLOW],
+  'StringsTest.Traverse': [SLOW],
 }],  # variant == conservative_stack_scanning
 
 ['tsan and mode == debug', {
   'LazyCompileDispatcherTest.CompileLazy2FinishesDispatcherJob': [SKIP],
   'LogAllTest.LogAll': [SKIP],
+  'SerializeTest.*': [PASS, NO_VARIANTS],
+  'UninitializedSerializeTest.*': [PASS, NO_VARIANTS],
 }],
+
+['variant == stress_regexp_jit or variant == always_sparkplug_and_stress_regexp_jit', {
+  'RegExpTestWithContext.InterruptAndTransitionSubjectFromTwoByteToOneByte': [SKIP],
+}],  # variant == stress_regexp_jit or variant == always_sparkplug_and_stress_regexp_jit
+
+['direct_handle', {
+  # Needs --predictable.
+  'UninitializedSerializeTest.StaticRootsPredictableSnapshot': [SKIP],
+}],  # direct_handle
 
 # With the official_build flag exceptions are disabled. Therefore torque
 # tests fail that rely on catching them (v8:13945).
@@ -590,9 +823,14 @@
   # https://crbug.com/v8/14545
   'LogAllTest.LogAll': [SKIP],
   'LogTimerTest.ConsoleTimeEvents': [SKIP],
+  # https://crbug.com/42202404
+  'PtrComprCageTest.SharedPtrComprCageRace': [SKIP],
 }],  # 'system == android'
 
 ['variant == stress_concurrent_inlining', {
+  # crbug.com/v8/11649: Improper access to BreakInfo and friends.
+  'DebugTest.BreakPointInlinedBuiltin': [PASS, FAIL],
+  'DebugTest.BreakPointInlining': [PASS, FAIL],
   # crbug.com/v8/11513: Flakily failing due to the additional compile task.
   'HeapTest.CellsInOptimizedCodeAreWeak': [PASS, FAIL],
   'HeapTest.EnsureAllocationSiteDependentCodesProcessed': [PASS, FAIL],
@@ -609,6 +847,9 @@
   'HeapTest.NewSpaceObjectsInOptimizedCode': [SKIP],
   'TestWithHeapInternals.LeakNativeContextViaMapKeyed': [SKIP],
   'HeapTest.CellsInOptimizedCodeAreWeak': [SKIP],
+  # Type assertions only work without concurrent compilation, but this test
+  # always triggers a concurrent compilation.
+  'ConcurrentSharedFunctionInfoTest.TestConcurrentSharedFunctionInfo': [SKIP],
 }],  # variant == assert_types
 
 ['clang_coverage', {
@@ -622,7 +863,11 @@
   'ConcurrentAllocationUninitializedTest.ConcurrentAllocationInLargeSpace': [SKIP],
   'LogAllTest.LogAll': [SKIP],
   'HeapTest.Regress8014': [SKIP],
+  'PtrComprCageTest.SharedPtrComprCageRace': [SKIP],
   'TestWithHeapInternals.TestInternalWeakLists': [SKIP],
+  'UninitializedSerializeTest.ContextSerializerContext': [SKIP],
+  'UninitializedSerializeTest.ContextSerializerCustomContext': [SKIP],
+  'UninitializedSerializeTest.StartupSerializer*': [SKIP],
 }],  # 'clang_coverage and mode == debug'
 
 ['device_type == bullhead', {
@@ -638,6 +883,11 @@
   'MacroAssemblerTest.TestCheck': [SKIP],
   'MacroAssemblerTest.TestHardAbort': [SKIP],
 }],  # simulator_run
+
+['arch == ppc64 and simulator_run', {
+  # Pass but take too long with the simulator.
+  'DebugTest.DebugBreakStackTrace': [PASS, SLOW],
+}],  # 'arch == ppc64 and simulator_run'
 
 ##############################################################################
 ['sandbox_hardware_support', {
@@ -674,6 +924,12 @@
   'LogAllTest.LogAll': [SKIP],
   'HeapTest.Regress8014': [SKIP],
   'TestWithHeapInternals.TestInternalWeakLists': [SKIP],
+  'UninitializedSerializeTest.ContextSerializerContext': [SKIP],
+  'UninitializedSerializeTest.ContextSerializerCustomContext': [SKIP],
+  'UninitializedSerializeTest.StartupSerializerOnce': [SKIP],
+  'UninitializedSerializeTest.StartupSerializerOnceRunScript': [SKIP],
+  'UninitializedSerializeTest.StartupSerializerTwice': [SKIP],
+  'UninitializedSerializeTest.StartupSerializerTwiceRunScript': [SKIP],
 }],  # 'full_debug'
 
 ##############################################################################
@@ -685,6 +941,7 @@
 ##############################################################################
 ['not test_only_sync_points', {
   # Requires test-only sync points.
+  'ConcurrentMarkingTest.WeakTableOnStackDuringConcurrentMarkingIsStrongified': [SKIP],
   'MergeDeserializedCodeTest.ConcurrentScopeInfoMutationDuringCodeCacheSerialization': [SKIP],
 }],  # not test_only_sync_points
 

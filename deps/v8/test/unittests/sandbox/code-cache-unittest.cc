@@ -3,23 +3,30 @@
 // found in the LICENSE file.
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "include/v8-script.h"
 #include "src/base/memory.h"
+#include "src/base/synchronization-point-support.h"
 #include "src/codegen/compilation-cache.h"
 #include "src/codegen/external-reference.h"
 #include "src/heap/factory-inl.h"
+#include "src/heap/parked-scope-inl.h"
 #include "src/objects/bytecode-array.h"
 #include "src/objects/code.h"
+#include "src/objects/js-collection-inl.h"
+#include "src/objects/string-inl.h"
 #include "src/roots/roots.h"
 #include "src/snapshot/code-serializer.h"
 #include "src/snapshot/serializer-deserializer.h"
 #include "src/snapshot/snapshot-source-sink.h"
 #include "src/snapshot/snapshot-utils.h"
 #include "test/common/flag-utils.h"
+#include "test/unittests/heap/heap-utils.h"
 #include "test/unittests/test-utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -289,6 +296,208 @@ TEST_F(CodeCacheUntrustedSectionTest, TrustedBytecodes) {
     ASSERT_DEATH_IF_SUPPORTED(Consume(cache),
                               EXPECTED_CHECK_WITH_MSG("InTrustedSection"));
   }
+}
+
+TEST_F(CodeCacheUntrustedSectionTest, OffThreadExternalString) {
+  FlagScope<bool> stress_background_compile(&v8_flags.stress_background_compile,
+                                            true);
+
+  static constexpr char kExternalData[] = "hello";
+  v8::Local<v8::String> live_external =
+      v8::String::NewExternalOneByte(
+          isolate(), new v8::StaticOneByteResource(kExternalData))
+          .ToLocalChecked();
+  CppHeapPointerHandle resource_handle =
+      Utils::OpenDirectHandle(*live_external)
+          ->ReadField<CppHeapPointerHandle>(Internals::kStringResourceOffset);
+
+  constexpr uint32_t kPayloadSlots =
+      sizeof(ExternalOneByteString) / kTaggedSize - 1;
+  static_assert(sizeof(ExternalOneByteString) % kTaggedSize == 0);
+  static_assert(kCppHeapPointerSlotSize == kTaggedSize);
+  static_assert(Internals::kStringResourceOffset >= kTaggedSize);
+  static_assert(Internals::kStringResourceOffset % kTaggedSize == 0);
+
+  uint32_t payload[kPayloadSlots] = {};
+  payload[(offsetof(String, length_) - kTaggedSize) / kTaggedSize] =
+      sizeof(kExternalData) - 1;
+  payload[(Internals::kStringResourceOffset - kTaggedSize) / kTaggedSize] =
+      resource_handle;
+
+  SnapshotByteSink extra_object;
+  extra_object.Put(Bytecodes::NewObject::Encode(SnapshotSpace::kOld), "");
+  extra_object.Put(Bytecodes::kRootArray, "");
+  extra_object.PutUint30(
+      static_cast<uint32_t>(RootIndex::kExternalOneByteStringMap), "");
+  extra_object.Put(Bytecodes::kVariableRawData, "");
+  extra_object.PutUint30(kPayloadSlots, "");
+  extra_object.PutRaw(reinterpret_cast<const uint8_t*>(payload),
+                      sizeof(payload), "");
+
+  std::vector<uint8_t> cache = MakeCodeCache(extra_object);
+
+  ASSERT_DEATH_IF_SUPPORTED(Consume(cache),
+                            EXPECTED_CHECK_WITH_MSG("is_main_thread()"));
+}
+
+TEST_F(CodeCacheUntrustedSectionTest, OffThreadExternalStringMakeThin) {
+  FlagScope<bool> stress_background_compile(&v8_flags.stress_background_compile,
+                                            true);
+
+  static constexpr char kExternalData[] = "hello";
+  i_isolate()->factory()->InternalizeUtf8String(kExternalData);
+  v8::Local<v8::String> live_external =
+      v8::String::NewExternalOneByte(
+          isolate(), new v8::StaticOneByteResource(kExternalData))
+          .ToLocalChecked();
+  DirectHandle<String> raw_live = Utils::OpenDirectHandle(*live_external);
+
+  constexpr uint32_t kPayloadSlots =
+      sizeof(ExternalOneByteString) / kTaggedSize - 1;
+  uint32_t payload[kPayloadSlots] = {};
+  std::memcpy(payload,
+              reinterpret_cast<const void*>(raw_live->address() + kTaggedSize),
+              sizeof(payload));
+
+  SnapshotByteSink extra_object;
+  extra_object.Put(Bytecodes::NewObject::Encode(SnapshotSpace::kOld), "");
+  extra_object.Put(Bytecodes::kRootArray, "");
+  extra_object.PutUint30(
+      static_cast<uint32_t>(RootIndex::kExternalInternalizedOneByteStringMap),
+      "");
+  extra_object.Put(Bytecodes::kVariableRawData, "");
+  extra_object.PutUint30(kPayloadSlots, "");
+  extra_object.PutRaw(reinterpret_cast<const uint8_t*>(payload),
+                      sizeof(payload), "");
+
+  std::vector<uint8_t> cache = MakeCodeCache(extra_object);
+
+  ASSERT_DEATH_IF_SUPPORTED(Consume(cache),
+                            EXPECTED_CHECK_WITH_MSG("is_main_thread()"));
+}
+
+TEST_F(CodeCacheUntrustedSectionTest, OffThreadRehashJSMap) {
+  FlagScope<bool> concurrent_cache_deserialization(
+      &v8_flags.concurrent_cache_deserialization, true);
+  ManualGCScope manual_gc_scope(i_isolate());
+
+  v8::Local<v8::Map> donor = v8::Map::New(isolate());
+  CHECK(donor.As<v8::Object>()
+            ->CreateDataProperty(context(), NewString("rehash_test_prop"),
+                                 v8::Integer::New(isolate(), 1))
+            .FromJust());
+  DirectHandle<Map> custom_map(
+      Cast<HeapObject>(*Utils::OpenDirectHandle(*donor))->map(), i_isolate());
+  CHECK_EQ(custom_map->instance_type(), JS_MAP_TYPE);
+
+  static_assert(sizeof(JSMap) == 4 * kTaggedSize);
+  const int size_in_tagged = custom_map->instance_size_in_words();
+  CHECK_GE(size_in_tagged, 4);
+
+  static constexpr char kSyncString[] = "rehash_sync";
+  DirectHandle<String> sync_string =
+      i_isolate()->factory()->InternalizeUtf8String(kSyncString);
+  CHECK(IsSeqOneByteString(*sync_string));
+  constexpr uint32_t kStringSizeInTagged =
+      SeqOneByteString::SizeFor(sizeof(kSyncString) - 1) / kTaggedSize;
+  constexpr uint32_t kStringPayloadSlots = kStringSizeInTagged - 1;
+
+  SnapshotByteSink untrusted;
+  // Deserialized while custom_map has NAME_DICTIONARY_TYPE so it is queued for
+  // rehashing, then custom_map is flipped back to JS_MAP_TYPE at the sync
+  // point before OffThreadObjectDeserializer::Deserialize calls Rehash().
+  untrusted.Put(Bytecodes::NewObject::Encode(SnapshotSpace::kOld), "");
+  untrusted.Put(Bytecodes::kRootArray, "");
+  untrusted.PutUint30(static_cast<uint32_t>(RootIndex::kRegExpMultipleCache),
+                      "");
+  untrusted.Put(Bytecodes::kRootArray, "");
+  untrusted.PutUint30(static_cast<uint32_t>(RootIndex::kEmptyFixedArray), "");
+  untrusted.Put(Bytecodes::kRootArray, "");
+  untrusted.PutUint30(static_cast<uint32_t>(RootIndex::kEmptyFixedArray), "");
+  untrusted.Put(Bytecodes::kRootArray, "");
+  untrusted.PutUint30(static_cast<uint32_t>(RootIndex::kEmptyOrderedHashMap),
+                      "");
+  for (int i = 4; i < size_in_tagged; ++i) {
+    untrusted.Put(Bytecodes::kRootArray, "");
+    untrusted.PutUint30(static_cast<uint32_t>(RootIndex::kUndefinedValue), "");
+  }
+  untrusted.Put(Bytecodes::kSynchronize, "");
+
+  untrusted.Put(Bytecodes::NewObject::Encode(SnapshotSpace::kOld), "");
+  untrusted.Put(Bytecodes::kRootArray, "");
+  untrusted.PutUint30(
+      static_cast<uint32_t>(RootIndex::kInternalizedOneByteStringMap), "");
+  untrusted.PutUint30(kStringSizeInTagged, "");
+  untrusted.Put(Bytecodes::kVariableRawData, "");
+  untrusted.PutUint30(kStringPayloadSlots, "");
+  untrusted.PutRaw(
+      reinterpret_cast<const uint8_t*>(sync_string->address() + kTaggedSize),
+      kStringPayloadSlots * kTaggedSize, "");
+  untrusted.Put(Bytecodes::kSynchronize, "");
+  untrusted.Put(Bytecodes::kSynchronize, "");
+
+  std::vector<uint8_t> cache = ProduceCodeCache();
+  cache.resize(SerializedCodeData::kHeaderSize);
+
+  SnapshotByteSink trusted;
+  trusted.PutUint30(0, "");
+  trusted.Put(Bytecodes::kSynchronize, "");
+  while (!IsAligned(trusted.data()->size(), kPointerAlignment)) {
+    trusted.Put(Bytecodes::kNop, "");
+  }
+  cache.insert(cache.end(), trusted.data()->begin(), trusted.data()->end());
+  SetHeaderValue(&cache, SerializedCodeData::kTrustedPayloadLengthOffset,
+                 static_cast<uint32_t>(trusted.data()->size()));
+
+  cache.insert(cache.end(), untrusted.data()->begin(), untrusted.data()->end());
+  cache.insert(cache.end(), 3, Bytecodes::kNop);
+  while (!IsAligned(cache.size(), kPointerAlignment)) {
+    cache.push_back(Bytecodes::kNop);
+  }
+  UpdateHeader(&cache);
+
+  class DeserializeThread final : public ParkingThread {
+   public:
+    explicit DeserializeThread(
+        std::unique_ptr<v8::ScriptCompiler::ConsumeCodeCacheTask> task)
+        : ParkingThread(base::Thread::Options("DeserializeThread", 2 * MB)),
+          task_(std::move(task)) {}
+    void Run() final { task_->Run(); }
+
+   private:
+    std::unique_ptr<v8::ScriptCompiler::ConsumeCodeCacheTask> task_;
+  };
+
+  ASSERT_DEATH_IF_SUPPORTED(
+      {
+        custom_map->set_instance_type(NAME_DICTIONARY_TYPE);
+        i_isolate()
+            ->roots_table()
+            .slot(RootIndex::kRegExpMultipleCache)
+            .store(*custom_map);
+
+        auto* sync = base::SynchronizationPointSupport::Get();
+        constexpr auto kTimeout = base::TimeDelta::FromSeconds(10);
+        sync->RequestBlockAt("MakeThinString", kTimeout);
+
+        std::unique_ptr<v8::ScriptCompiler::ConsumeCodeCacheTask> task(
+            v8::ScriptCompiler::StartConsumingCodeCache(
+                isolate(),
+                std::make_unique<v8::ScriptCompiler::CachedData>(
+                    cache.data(), static_cast<int>(cache.size()),
+                    v8::ScriptCompiler::CachedData::BufferNotOwned)));
+        CHECK_NOT_NULL(task);
+
+        DeserializeThread thread(std::move(task));
+        CHECK(thread.Start());
+        CHECK(sync->WaitUntilBlocked("MakeThinString", kTimeout));
+
+        custom_map->set_instance_type(JS_MAP_TYPE);
+
+        CHECK(sync->Resume("MakeThinString"));
+        thread.ParkedJoin(i_isolate()->main_thread_local_isolate());
+      },
+      EXPECTED_CHECK_WITH_MSG("is_main_thread()"));
 }
 
 }  // namespace v8::internal
