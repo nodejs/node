@@ -11,7 +11,7 @@ jobs:
   analyze:
     if: github.repository == 'nodejs/node'
     name: Analyze
-    runs-on: ubuntu-slim
+    runs-on: ${{ matrix.language == 'cpp' && 'ubuntu-24.04-arm' || 'ubuntu-slim' }}
     permissions:
       actions: read
       contents: read
@@ -28,15 +28,53 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install Nix
+        if: matrix.language == 'cpp'
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877  # v32.1.0
+
+      - name: Check the V8 cache
+        if: matrix.language == 'cpp'
+        id: cpp
+        run: |
+          source tools/nix/check-v8-cache.sh
+          status=$(v8_cache_status --retry 2)
+          case "$status" in
+            200) mode=manual ;;
+            404) mode=none ;;
+            *) echo "::error::V8 cache lookup returned HTTP $status"; exit 1 ;;
+          esac
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "path=$V8_STORE_PATH" >> "$GITHUB_OUTPUT"
+          echo "C++ build mode: $mode (V8 cache HTTP $status)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Configure Node.js binary cache
+        if: steps.cpp.outputs.mode == 'manual'
+        uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866  # v17
+        with:
+          name: nodejs
+          skipPush: true
+
+      - name: Prepare shared dependencies
+        if: steps.cpp.outputs.mode == 'manual'
+        env:
+          V8_STORE_PATH: ${{ steps.cpp.outputs.path }}
+        run: |
+          nix copy --extra-experimental-features nix-command --from https://nodejs.cachix.org "$V8_STORE_PATH"
+          nix-shell tools/nix/ci-shell.nix --arg ninja null --run true
+
       # Initializes the CodeQL tools for scanning.
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           languages: ${{ matrix.language }}
+          build-mode: ${{ steps.cpp.outputs.mode || 'none' }}
           config-file: ./.github/codeql-config.yml
 
-      - name: Autobuild
-        uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+      - name: Build Node.js with shared V8
+        if: steps.cpp.outputs.mode == 'manual'
+        run: |
+          nix-shell tools/nix/ci-shell.nix --arg ninja null \
+            --run './configure $CONFIG_FLAGS && make -j4 node'
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
