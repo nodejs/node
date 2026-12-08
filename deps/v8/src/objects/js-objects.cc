@@ -23,7 +23,6 @@
 #include "src/heap/heap-inl.h"
 #include "src/heap/heap-layout-inl.h"
 #include "src/heap/mutable-page.h"
-#include "src/heap/pretenuring-handler-inl.h"
 #include "src/heap/read-only-heap.h"
 #include "src/init/bootstrapper.h"
 #include "src/logging/counters.h"
@@ -52,8 +51,6 @@
 #include "src/objects/js-regexp-inl.h"
 #include "src/objects/js-regexp-string-iterator.h"
 #include "src/objects/js-shadow-realm.h"
-#include "src/objects/js-shared-array.h"
-#include "src/objects/js-struct.h"
 #include "src/objects/map-word.h"
 #include "src/objects/object-conversions-inl.h"
 #include "src/objects/property-details.h"
@@ -296,6 +293,92 @@ Maybe<bool> JSReceiver::HasInPrototypeChain(Isolate* isolate,
   }
 }
 
+namespace {
+
+Maybe<bool> CheckIsExtensibleWithPrivate(
+    LookupIterator* it,
+    Maybe<ShouldThrow> should_throw = Nothing<ShouldThrow>()) {
+  DCHECK(it->GetName()->IsAnyPrivateName());
+
+  DirectHandle<JSReceiver> receiver = it->GetStoreTarget<JSReceiver>();
+  DCHECK(!IsJSGlobalProxy(*receiver));
+  Isolate* isolate = it->isolate();
+
+  MessageTemplate disallowed_message =
+      it->GetName()->IsPrivateBrand()
+          ? MessageTemplate::kDefineDisallowedPrivateMethod
+          : MessageTemplate::kDefineDisallowed;
+
+  if (IsJSProxy(*receiver)) {
+    DirectHandle<JSProxy> proxy = Cast<JSProxy>(receiver);
+    if (!proxy->IsRevoked()) {
+      DirectHandle<JSReceiver> handler(Cast<JSReceiver>(proxy->handler()),
+                                       isolate);
+      DirectHandle<Object> trap = JSReceiver::GetDataProperty(
+          isolate, handler, isolate->factory()->isExtensible_string(),
+          AllowAllocation{false});
+      if (!IsNullOrUndefined(*trap)) {
+        isolate->CountUsage(
+            v8::Isolate::kExtendingNonExtensibleWithPrivateProxyTrap);
+      }
+    }
+    if (v8_flags.js_nonextensible_applies_to_private) {
+      // PrivateFieldAdd / InitializeInstanceElements:
+      // If ? IsExtensible(O) is false, throw a TypeError exception.
+      Maybe<bool> is_extensible = JSProxy::IsExtensible(proxy);
+      MAYBE_RETURN(is_extensible, Nothing<bool>());
+      if (!is_extensible.FromJust()) {
+        RETURN_FAILURE(isolate, GetShouldThrow(isolate, should_throw),
+                       NewTypeError(disallowed_message, it->GetName()));
+      }
+      // Calling JSProxy::IsExtensible invokes user JavaScript (the
+      // isExtensible trap), which can re-entrantly install private fields
+      // or mutate the proxy. Restart the iterator to verify that the
+      // private field was not added during the trap.
+      it->Restart();
+    }
+    DCHECK(it->state() == LookupIterator::DATA ||
+           it->state() == LookupIterator::NOT_FOUND);
+    return Just(true);
+  }
+
+  Tagged<Map> receiver_map = receiver->map();
+  if (receiver_map->is_extensible()) return Just(true);
+
+  if (it->state() == LookupIterator::NOT_FOUND) {
+    isolate->CountUsage(v8::Isolate::kExtendingNonExtensibleWithPrivate);
+  }
+  if (v8_flags.js_nonextensible_applies_to_private) {
+    RETURN_FAILURE(isolate, GetShouldThrow(isolate, should_throw),
+                   NewTypeError(disallowed_message, it->GetName()));
+  }
+
+  return Just(true);
+}
+
+}  // namespace
+
+#ifdef DEBUG
+// static
+void JSReceiver::ValidateExtensibilityInvariant(
+    LookupIterator* it, DirectHandle<JSReceiver> receiver) {
+  if (v8_flags.js_nonextensible_applies_to_private &&
+      it->GetName()->IsAnyPrivateName()) {
+    DCHECK(!IsJSGlobalProxy(*receiver));
+    if (IsJSProxy(*receiver)) {
+      Tagged<Object> target = *receiver;
+      while (IsJSProxy(target)) {
+        target = Cast<JSProxy>(target)->target();
+      }
+      DCHECK_IMPLIES(IsJSReceiver(target) && !IsAccessCheckNeeded(target),
+                     Cast<JSReceiver>(target)->map()->is_extensible());
+    } else {
+      DCHECK(receiver->map()->is_extensible());
+    }
+  }
+}
+#endif
+
 // static
 Maybe<bool> JSReceiver::CheckPrivateNameStore(LookupIterator* it,
                                               bool is_define) {
@@ -322,34 +405,30 @@ Maybe<bool> JSReceiver::CheckPrivateNameStore(LookupIterator* it,
           UNREACHABLE();
         }
         continue;
-      case LookupIterator::DATA:
-        if (is_define) {
-          MessageTemplate message =
-              it->GetName()->IsPrivateBrand()
-                  ? MessageTemplate::kInvalidPrivateBrandReinitialization
-                  : MessageTemplate::kInvalidPrivateFieldReinitialization;
-          RETURN_FAILURE(isolate,
-                         GetShouldThrow(isolate, Nothing<ShouldThrow>()),
-                         NewTypeError(message, name_string));
-        }
-        return Just(true);
       case LookupIterator::WASM_OBJECT:
         RETURN_FAILURE(isolate, kThrowOnError,
                        NewTypeError(MessageTemplate::kWasmObjectsAreOpaque));
+      case LookupIterator::DATA:
       case LookupIterator::NOT_FOUND:
-        if (!is_define) {
-          RETURN_FAILURE(
-              isolate, GetShouldThrow(isolate, Nothing<ShouldThrow>()),
-              NewTypeError(MessageTemplate::kInvalidPrivateMemberWrite,
-                           name_string));
-
-        } else if (it->ExtendingNonExtensible(
-                       it->GetStoreTarget<JSReceiver>())) {
-          RETURN_FAILURE(
-              isolate, kThrowOnError,
-              NewTypeError(MessageTemplate::kDefineDisallowed, name_string));
+        if (is_define) {
+          MAYBE_RETURN(CheckIsExtensibleWithPrivate(it), Nothing<bool>());
+          if (it->state() == LookupIterator::DATA) {
+            MessageTemplate reinit_message =
+                it->GetName()->IsPrivateBrand()
+                    ? MessageTemplate::kInvalidPrivateBrandReinitialization
+                    : MessageTemplate::kInvalidPrivateFieldReinitialization;
+            RETURN_FAILURE(isolate,
+                           GetShouldThrow(isolate, Nothing<ShouldThrow>()),
+                           NewTypeError(reinit_message, it->GetName()));
+          }
+          return Just(true);
         }
-        return Just(true);
+        if (it->state() == LookupIterator::DATA) {
+          return Just(true);
+        }
+        RETURN_FAILURE(isolate, GetShouldThrow(isolate, Nothing<ShouldThrow>()),
+                       NewTypeError(MessageTemplate::kInvalidPrivateMemberWrite,
+                                    name_string));
     }
     UNREACHABLE();
   }
@@ -528,9 +607,7 @@ Maybe<bool> JSReceiver::SetOrCopyDataProperties(
         !InstanceTypeChecker::IsJSGlobalProxy(target_instance_type) &&
         // Exclude remote objects (they don't have local properties anyway).
         !(InstanceTypeChecker::IsJSSpecialApiObject(target_instance_type) &&
-          !target->GetCreationContext().has_value()) &&
-        !InstanceTypeChecker::IsAlwaysSharedSpaceJSObject(
-            target_instance_type)) {
+          !target->GetCreationContext().has_value())) {
       // Convert to slow properties if we're guaranteed to overflow the number
       // of descriptors.
       int source_length;
@@ -643,8 +720,6 @@ Tagged<String> JSReceiver::class_name() {
   if (Is<JSWeakMap>(this)) return roots.WeakMap_string();
   if (Is<JSWeakSet>(this)) return roots.WeakSet_string();
   if (IsShared(this)) {
-    if (Is<JSSharedStruct>(this)) return roots.SharedStruct_string();
-    if (Is<JSSharedArray>(this)) return roots.SharedArray_string();
 #if V8_ENABLE_WEBASSEMBLY
     if (Is<WasmObject>(this)) return roots.Object_string();
 #endif
@@ -1039,6 +1114,8 @@ void JSReceiver::DeleteNormalizedProperty(DirectHandle<JSReceiver> object,
         isolate);
 
     DirectHandle<PropertyCell> cell(dictionary->CellAt(entry), isolate);
+    PropertyDetails original_details = cell->property_details();
+    DirectHandle<Object> original_value(cell->value(), isolate);
 
     DirectHandle<GlobalDictionary> new_dictionary =
         GlobalDictionary::DeleteEntry(isolate, dictionary, entry);
@@ -1046,6 +1123,8 @@ void JSReceiver::DeleteNormalizedProperty(DirectHandle<JSReceiver> object,
                                                          kReleaseStore);
 
     cell->ClearAndInvalidate(isolate);
+    PropertyCell::InvalidateCachedPropertyIfNeeded(
+        isolate, new_dictionary, original_details, original_value);
   } else {
     if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
       DirectHandle<SwissNameDictionary> dictionary(
@@ -1337,11 +1416,6 @@ Maybe<bool> JSReceiver::DefineOwnProperty(Isolate* isolate,
     RETURN_FAILURE(isolate, kThrowOnError,
                    NewTypeError(MessageTemplate::kWasmObjectsAreOpaque));
   }
-  if (IsAlwaysSharedSpaceJSObject(*object)) {
-    return AlwaysSharedSpaceJSObject::DefineOwnProperty(
-        isolate, Cast<AlwaysSharedSpaceJSObject>(object), key, desc,
-        should_throw);
-  }
 
   // OrdinaryDefineOwnProperty, by virtue of calling
   // DefineOwnPropertyIgnoreAttributes, can handle arguments
@@ -1535,6 +1609,20 @@ Maybe<InterceptorResult> DefinePropertyWithInterceptorInternal(
   return args.GetBooleanReturnValue(isolate, intercepted, "Definer");
 }
 
+V8_WARN_UNUSED_RESULT Maybe<bool> PerformAccessCheck(LookupIterator* it) {
+  Isolate* isolate = it->isolate();
+  while (it->state() == LookupIterator::ACCESS_CHECK) {
+    if (!it->HasAccess()) {
+      RETURN_ON_EXCEPTION_VALUE(
+          isolate, isolate->ReportFailedAccessCheck(it->GetHolder<JSObject>()),
+          Nothing<bool>());
+      UNREACHABLE();
+    }
+    it->Next();
+  }
+  return Just(true);
+}
+
 }  // namespace
 
 // ES6 9.1.6.1
@@ -1545,15 +1633,7 @@ Maybe<bool> JSReceiver::OrdinaryDefineOwnProperty(
   LookupIterator it(isolate, object, key, LookupIterator::OWN);
 
   // Deal with access checks first.
-  while (it.state() == LookupIterator::ACCESS_CHECK) {
-    if (!it.HasAccess()) {
-      RETURN_ON_EXCEPTION_VALUE(
-          isolate, isolate->ReportFailedAccessCheck(it.GetHolder<JSObject>()),
-          Nothing<bool>());
-      UNREACHABLE();
-    }
-    it.Next();
-  }
+  MAYBE_RETURN(PerformAccessCheck(&it), Nothing<bool>());
 
   // 1. Let current be O.[[GetOwnProperty]](P).
   // 2. ReturnIfAbrupt(current).
@@ -1937,26 +2017,19 @@ Maybe<bool> JSReceiver::CreateDataProperty(Isolate* isolate,
 Maybe<bool> JSReceiver::AddPrivateField(LookupIterator* it,
                                         DirectHandle<Object> value,
                                         Maybe<ShouldThrow> should_throw) {
-  DirectHandle<JSReceiver> receiver = Cast<JSReceiver>(it->GetReceiver());
-  DCHECK(!IsAlwaysSharedSpaceJSObject(*receiver));
   Isolate* isolate = it->isolate();
+#ifdef DEBUG
+  DirectHandle<JSReceiver> receiver = it->GetStoreTarget<JSReceiver>();
   DCHECK(it->GetName()->IsAnyPrivateName());
-  DirectHandle<Symbol> symbol = Cast<Symbol>(it->GetName());
+  ValidateExtensibilityInvariant(it, receiver);
+#endif
 
   for (;; it->Next()) {
     switch (it->state()) {
-      case LookupIterator::JSPROXY: {
-        PropertyDescriptor new_desc;
-        new_desc.set_value(Cast<JSAny>(value));
-        new_desc.set_writable(true);
-        new_desc.set_enumerable(true);
-        new_desc.set_configurable(true);
-        return JSProxy::SetPrivateSymbol(isolate, Cast<JSProxy>(receiver),
-                                         symbol, &new_desc, should_throw);
-      }
       case LookupIterator::WASM_OBJECT:
         RETURN_FAILURE(isolate, kThrowOnError,
                        NewTypeError(MessageTemplate::kWasmObjectsAreOpaque));
+      case LookupIterator::JSPROXY:
       case LookupIterator::MODULE_NAMESPACE:
       case LookupIterator::DATA:
       case LookupIterator::INTERCEPTOR:
@@ -2566,10 +2639,9 @@ MaybeHandle<JSObject> JSObject::New(DirectHandle<JSFunction> constructor,
   ASSIGN_RETURN_ON_EXCEPTION(
       isolate, initial_map,
       JSFunction::GetDerivedMap(isolate, constructor, new_target));
-  constexpr int initial_capacity = PropertyDictionary::kInitialCapacity;
-  Handle<JSObject> result = isolate->factory()->NewFastOrSlowJSObjectFromMap(
-      initial_map, initial_capacity, AllocationType::kYoung, site,
-      new_js_object_type);
+  DCHECK(!initial_map->is_dictionary_map());
+  Handle<JSObject> result = isolate->factory()->NewJSObjectFromMap(
+      initial_map, AllocationType::kYoung, site, new_js_object_type);
   return result;
 }
 
@@ -2577,11 +2649,9 @@ MaybeHandle<JSObject> JSObject::New(DirectHandle<JSFunction> constructor,
 MaybeDirectHandle<JSObject> JSObject::NewWithMap(
     Isolate* isolate, DirectHandle<Map> initial_map,
     DirectHandle<AllocationSite> site, NewJSObjectType new_js_object_type) {
-  constexpr int initial_capacity = PropertyDictionary::kInitialCapacity;
-  DirectHandle<JSObject> result =
-      isolate->factory()->NewFastOrSlowJSObjectFromMap(
-          initial_map, initial_capacity, AllocationType::kYoung, site,
-          new_js_object_type);
+  DCHECK(!initial_map->is_dictionary_map());
+  DirectHandle<JSObject> result = isolate->factory()->NewJSObjectFromMap(
+      initial_map, AllocationType::kYoung, site, new_js_object_type);
   return result;
 }
 
@@ -2753,10 +2823,6 @@ int JSObject::GetHeaderSize(InstanceType type) {
       return JSModuleNamespace::kHeaderSize;
     case JS_DEFERRED_MODULE_NAMESPACE_TYPE:
       return JSDeferredModuleNamespace::kHeaderSize;
-    case JS_SHARED_ARRAY_TYPE:
-      return JSSharedArray::kHeaderSize;
-    case JS_SHARED_STRUCT_TYPE:
-      return JSSharedStruct::kHeaderSize;
 #ifdef V8_TEMPORAL_SUPPORT
     case JS_TEMPORAL_DURATION_TYPE:
       return sizeof(JSTemporalDuration);
@@ -3093,12 +3159,6 @@ void JSObject::JSObjectShortPrint(StringStream* accumulator) {
       accumulator->Add("<JS AsyncGenerator>");
       break;
     }
-    case JS_SHARED_ARRAY_TYPE:
-      accumulator->Add("<JSSharedArray>");
-      break;
-    case JS_SHARED_STRUCT_TYPE:
-      accumulator->Add("<JSSharedStruct>");
-      break;
     case JS_MESSAGE_OBJECT_TYPE:
       accumulator->Add("<JSMessageObject>");
       break;
@@ -3824,6 +3884,7 @@ bool TryFastAddDataProperty(Isolate* isolate, DirectHandle<JSObject> object,
                             DirectHandle<Name> name, DirectHandle<Object> value,
                             PropertyAttributes attributes) {
   DCHECK(IsUniqueName(*name));
+  if (IsSpecialReceiverMap(object->map())) return false;
   Tagged<Map> map =
       TransitionsAccessor(isolate, object->map())
           .SearchTransition(*name, PropertyKind::kData, attributes);
@@ -4683,17 +4744,6 @@ Maybe<bool> JSObject::PreventExtensionsWithTransition(
         isolate, PrototypeIterator::GetCurrent<JSObject>(iter), should_throw);
   }
 
-  // Shared objects are designed to have fixed layout, i.e. their maps are
-  // effectively immutable. They are constructed seal, but the semantics of
-  // ordinary ECMAScript objects allow sealed to be upgraded to frozen. This
-  // upgrade violates the fixed layout invariant and is disallowed.
-  if (IsAlwaysSharedSpaceJSObject(*object)) {
-    DCHECK(FastTestIntegrityLevel(isolate, *object, SEALED));
-    if (attrs != FROZEN) return Just(true);
-    RETURN_FAILURE(isolate, should_throw,
-                   NewTypeError(MessageTemplate::kCannotFreeze));
-  }
-
   if (object->map()->has_named_interceptor() ||
       object->map()->has_indexed_interceptor() ||
       (object->HasTypedArrayOrRabGsabTypedArrayElements() &&
@@ -4865,20 +4915,11 @@ Handle<JSAny> JSObject::FastPropertyAt(Isolate* isolate,
   return Object::WrapForRead(isolate, raw_value, representation);
 }
 
-DirectHandle<JSAny> JSObject::FastPropertyAt(Isolate* isolate,
-                                             DirectHandle<JSObject> object,
-                                             Representation representation,
-                                             FieldIndex index,
-                                             SeqCstAccessTag tag) {
-  Handle<JSAny> raw_value(object->RawFastPropertyAt(index, tag), isolate);
-  return Object::WrapForRead(isolate, raw_value, representation);
-}
-
 // static
 Handle<Object> JSObject::DictionaryPropertyAt(Isolate* isolate,
                                               DirectHandle<JSObject> object,
                                               InternalIndex dict_index) {
-  DCHECK_EQ(ThreadId::Current(), isolate->thread_id());
+  DCHECK_EQ(base::ThreadId::Current(), isolate->thread_id());
   if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
     Tagged<SwissNameDictionary> dict = object->property_dictionary_swiss();
     return handle(dict->ValueAt(dict_index), isolate);
@@ -4914,8 +4955,7 @@ bool JSObject::HasEnumerableElements() {
     case PACKED_FROZEN_ELEMENTS:
     case PACKED_SEALED_ELEMENTS:
     case PACKED_NONEXTENSIBLE_ELEMENTS:
-    case PACKED_DOUBLE_ELEMENTS:
-    case SHARED_ARRAY_ELEMENTS: {
+    case PACKED_DOUBLE_ELEMENTS: {
       uint32_t length = IsJSArray(object)
                             ? Smi::ToUInt(Cast<JSArray>(object)->length())
                             : object->elements()->ulength().value();
@@ -5006,14 +5046,7 @@ MaybeDirectHandle<Object> JSObject::DefineOwnAccessorIgnoreAttributes(
 
   it->UpdateProtector();
 
-  while (it->state() == LookupIterator::ACCESS_CHECK) {
-    if (!it->HasAccess()) {
-      RETURN_ON_EXCEPTION(
-          isolate, isolate->ReportFailedAccessCheck(it->GetHolder<JSObject>()));
-      UNREACHABLE();
-    }
-    it->Next();
-  }
+  MAYBE_RETURN_NULL(PerformAccessCheck(it));
 
   auto object = Cast<JSObject>(it->GetReceiver());
   // Ignore accessors on typed arrays.
@@ -5040,18 +5073,9 @@ MaybeDirectHandle<Object> JSObject::SetAccessor(DirectHandle<JSObject> object,
   PropertyKey key(isolate, name);
   LookupIterator it(isolate, object, key, LookupIterator::OWN_SKIP_INTERCEPTOR);
 
-  // Duplicate ACCESS_CHECK outside of GetPropertyAttributes for the case that
-  // the FailedAccessCheckCallbackFunction doesn't throw an exception.
-  while (it.state() == LookupIterator::ACCESS_CHECK) {
-    if (!it.HasAccess()) {
-      RETURN_ON_EXCEPTION(isolate, isolate->ReportFailedAccessCheck(object));
-      UNREACHABLE();
-    }
-    it.Next();
-  }
-
   // Ignore accessors on typed arrays.
   if (it.IsElement() && object->HasTypedArrayOrRabGsabTypedArrayElements()) {
+    DCHECK_NE(it.state(), LookupIterator::ACCESS_CHECK);
     return it.factory()->undefined_value();
   }
 
@@ -5071,6 +5095,8 @@ Maybe<bool> JSObject::CheckIfCanDefineAsConfigurable(
     Isolate* isolate, LookupIterator* it, DirectHandle<Object> value,
     Maybe<ShouldThrow> should_throw) {
   DCHECK(IsJSObject(*it->GetReceiver()));
+  // Deal with access checks first.
+  MAYBE_RETURN(PerformAccessCheck(it), Nothing<bool>());
   if (it->IsFound()) {
     Maybe<PropertyAttributes> attributes = GetPropertyAttributes(it);
     MAYBE_RETURN(attributes, Nothing<bool>());
@@ -5763,21 +5789,16 @@ bool JSObject::UpdateAllocationSite(Isolate* isolate,
                                     DirectHandle<JSObject> object,
                                     ElementsKind to_kind) {
   if (!IsJSArray(*object)) return false;
-  if (!HeapLayout::InYoungGeneration(*object)) return false;
-  if (HeapLayout::InAnyLargeSpace(*object)) return false;
 
   DirectHandle<AllocationSite> site;
   {
     DisallowGarbageCollection no_gc;
-
-    Heap* heap = isolate->heap();
-    Tagged<AllocationMemento> memento =
-        PretenuringHandler::FindAllocationMemento<
-            PretenuringHandler::kForRuntime>(heap, object->map(), *object);
-    if (memento.is_null()) return false;
-
-    // Walk through to the Allocation Site
-    site = direct_handle(memento->GetAllocationSite(), heap->isolate());
+    Tagged<AllocationSite> raw_site;
+    if (!isolate->allocation_site_cache()->Lookup(Cast<JSArray>(*object),
+                                                  &raw_site)) {
+      return false;
+    }
+    site = direct_handle(raw_site, isolate);
   }
   return AllocationSite::DigestTransitionFeedback<update_or_check>(
       isolate, site, to_kind);
@@ -5860,7 +5881,6 @@ uint32_t JSObject::GetFastElementsUsage() {
     case PACKED_FROZEN_ELEMENTS:
     case PACKED_SEALED_ELEMENTS:
     case PACKED_NONEXTENSIBLE_ELEMENTS:
-    case SHARED_ARRAY_ELEMENTS:
       return Is<JSArray>(this) ? Smi::ToUInt(Cast<JSArray>(this)->length())
                                : store->ulength().value();
     case FAST_SLOPPY_ARGUMENTS_ELEMENTS:
@@ -5921,17 +5941,6 @@ Maybe<bool> JSObject::HasRealNamedCallbackProperty(
   Maybe<PropertyAttributes> maybe_result = GetPropertyAttributes(&it);
   return maybe_result.IsJust() ? Just(it.state() == LookupIterator::ACCESSOR)
                                : Nothing<bool>();
-}
-
-Tagged<Object> JSObject::RawFastPropertyAtCompareAndSwap(
-    FieldIndex index, Tagged<Object> expected, Tagged<Object> value,
-    SeqCstAccessTag tag) {
-  return HeapObject::SeqCst_CompareAndSwapField(
-      expected, value,
-      [=, this](Tagged<Object> expected_value, Tagged<Object> new_value) {
-        return RawFastPropertyAtCompareAndSwapInternal(index, expected_value,
-                                                       new_value, tag);
-      });
 }
 
 void JSGlobalObject::InvalidatePropertyCell(DirectHandle<JSGlobalObject> global,
