@@ -260,6 +260,8 @@ class TLSWrap : public AsyncWrap,
   static void GetEphemeralKeyInfo(
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetFinished(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void GetNegotiatedGroup(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetPeerCertificate(
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetPeerX509Certificate(
