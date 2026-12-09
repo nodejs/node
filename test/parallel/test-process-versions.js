@@ -25,6 +25,7 @@ const expected_keys = [
   'ada',
   'nbytes',
   'merve',
+  'igname',
 ];
 
 
@@ -77,6 +78,7 @@ const commonTemplate = /^\d+\.\d+\.\d+(?:-.*)?$/;
 assert.match(process.versions.acorn, commonTemplate);
 assert.match(process.versions.ares, commonTemplate);
 assert.match(process.versions.brotli, commonTemplate);
+assert.match(process.versions.igname, commonTemplate);
 assert.match(process.versions.llhttp, commonTemplate);
 assert.match(process.versions.merve, commonTemplate);
 assert.match(process.versions.node, commonTemplate);

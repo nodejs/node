@@ -629,6 +629,14 @@ DEP_CATALOG = [
       root / 'deps/libffi/configure.ac', 'libffi'),
   },
   {
+    'name': 'igname',
+    'description': 'YAML 1.2 parser and emitter',
+    'purl_base': 'pkg:github/jasnell/igname',
+    'version_fn': lambda root: version_from_c_macros(
+      root / 'deps/igname/include/igname/igname.hpp',
+      'IGNAME_VERSION_MAJOR', 'IGNAME_VERSION_MINOR', 'IGNAME_VERSION_PATCH'),
+  },
+  {
     'name': 'merve',
     'description': 'String interning library',
     'purl_base': 'pkg:github/anonrig/merve',

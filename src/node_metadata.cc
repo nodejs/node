@@ -4,6 +4,7 @@
 #include "amaro_version.h"
 #include "ares.h"
 #include "brotli/encode.h"
+#include "igname/igname.hpp"
 #include "llhttp.h"
 #include "merve.h"
 #include "nbytes.h"
@@ -143,6 +144,8 @@ Metadata::Versions::Versions() {
 
   acorn = ACORN_VERSION;
   merve = MERVE_VERSION;
+  igname = NODE_STRINGIFY(IGNAME_VERSION_MAJOR) "." NODE_STRINGIFY(
+      IGNAME_VERSION_MINOR) "." NODE_STRINGIFY(IGNAME_VERSION_PATCH);
   uvwasi = UVWASI_VERSION_STRING;
   zstd = ZSTD_VERSION_STRING;
 

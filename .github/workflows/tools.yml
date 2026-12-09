@@ -25,6 +25,7 @@ on:
           - gyp-next
           - histogram
           - icu
+          - igname
           - inspector_protocol
           - libffi
           - libuv
@@ -156,6 +157,14 @@ jobs:
             requires-python: true
             run: |
               ./tools/dep_updaters/update-icu.sh > temp-output
+              cat temp-output
+              tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
+              rm temp-output
+          - id: igname
+            subsystem: deps
+            label: dependencies
+            run: |
+              ./tools/dep_updaters/update-igname.sh > temp-output
               cat temp-output
               tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
               rm temp-output
