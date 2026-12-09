@@ -1607,7 +1607,7 @@ If the socket is `ref`ed calling `ref` again will have no effect.
 <!-- YAML
 added: v0.5.10
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67402
     description: The peer path is now reported for Unix domain sockets.
 -->

@@ -692,6 +692,7 @@ server.on('keylog', (line, tlsSocket) => {
 added: v0.9.2
 changes:
   - version:
+     - v27.0.0-alpha.0.3.0
      - v26.15.0
      - v24.24.0
      - v22.24.0
@@ -777,6 +778,7 @@ An npm module like [asn1.js][] may be used to parse the certificates.
 added: v0.9.2
 changes:
   - version:
+     - v27.0.0-alpha.0.3.0
      - v26.15.0
      - v24.24.0
      - v22.24.0
@@ -1368,7 +1370,7 @@ to implement the `tls-unique` channel binding from [RFC 5929][].
 ### `tlsSocket.getNegotiatedGroup()`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 * Returns: {string|undefined} The name of the TLS group used for key
@@ -2639,7 +2641,7 @@ console.log(tls.getCiphers()); // ['aes128-gcm-sha256', 'aes128-sha', ...]
 ## `tls.getGroups()`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 * Returns: {string\[]}
@@ -2680,7 +2682,7 @@ console.log(tls.getCertificateCompressionAlgorithms()); // ['zlib', 'brotli', 'z
 
 <!-- YAML
 added: v12.3.0
-deprecated: REPLACEME
+deprecated: v27.0.0-alpha.0.3.0
 -->
 
 > Stability: 0 - Deprecated. Use [`tls.getCACertificates()`][] instead.

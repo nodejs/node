@@ -1998,7 +1998,7 @@ The output of this option is less detailed than this document.
 ### `--hide-internal-stack-frames`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 Collapse stack frames that originate from Node.js internal modules (those
@@ -2368,7 +2368,7 @@ added:
   - v26.5.0
   - v24.19.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67778
     description: Text imports are unflagged but still experimental.
 -->
@@ -3091,7 +3091,7 @@ forked processes, or clustered processes.
 <!-- YAML
 added: v22.0.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67736
     description: Forwards signals to the script and propagates its exit status.
   - version:
@@ -3633,7 +3633,7 @@ with crypto support (default).
 ### `--tls-groups=list`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 Set [`tls.DEFAULT_ECDH_CURVE`][], the default colon-separated list of TLS

@@ -4565,7 +4565,7 @@ Used when a given value is out of the accepted range.
 ### `ERR_VM_MODULE_CANNOT_CREATE_CACHED_DATA`
 
 <!-- YAML
-removed: REPLACEME
+removed: v27.0.0-alpha.0.3.0
 -->
 
 Cached data cannot be created for modules which have already been evaluated.

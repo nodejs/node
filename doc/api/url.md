@@ -851,7 +851,7 @@ console.log(myPattern.test('https://nodejs.org/docs/latest/api/dns.html'));
 ### Class: `URLPatternList`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 > Stability: 1.0 - Early development
