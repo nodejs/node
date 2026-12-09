@@ -36,6 +36,7 @@ subSystemLabels:
   /^src\/node_bob*/: c++, quic
   /^src\/node_sea/: single-executable
   /^src\/node_sqlite.*/: c++, sqlite
+  /^src\/(?:json5_parser|json_strip_impl|json_utils\.cc|node_(?:json5|toml|yaml))/: c++, formats
   /^src\/node_config_file.*/: c++, config
   /^src\/node_dotenv.*/: c++, config
   /^src\/node_options.*/: c++, config
@@ -89,6 +90,7 @@ subSystemLabels:
   /^deps\/ngtcp2\//: quic
   /^deps\/amaro\//: strip-types
   /^deps\/libffi\//: dependencies, ffi
+  /^deps\/(?:igname|pomodoro)\//: dependencies, formats
   /^deps\/([^/]+)/: dependencies, $1
 
   ## JS subsystems
@@ -124,6 +126,8 @@ exlusiveLabels:
   /^test\/(?:parallel|sequential)\/test-(?:[^/]+-)?permission(?:-|\.)/: test, permission
   /^test\/ffi\/test-ffi-permissions?(?:-|\.)/: test, permission, ffi
   /^test\/(?:ffi\/|parallel\/test-ffi-)/: test, ffi
+  /^test\/parallel\/test-(?:formats|toml|yaml)(?:-|\.)/: test, formats
+  /^test\/fixtures\/(?:json5-tests|toml)\//: test, formats
   /^test\/addons\/no-addons\/permission\.js$/: test, addons, permission
   /^test\/es-module\/test-[^/]*-permission(?:-|\.)/: test, esm, permission
   /^test\/module-hooks\/test-[^/]*-permission(?:-|\.)/: test, module, loaders, permission
@@ -204,6 +208,7 @@ allJsSubSystems:
   - events
   - esm
   - ffi
+  - formats
   - fs
   - http
   - https
