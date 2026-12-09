@@ -11,7 +11,7 @@
  */
 
 #define PLATFORM "platform: darwin64-x86_64-cc"
-#define DATE "built on: Tue Dec  1 19:01:58 2026 UTC"
+#define DATE "built on: Wed Dec  9 21:15:47 2026 UTC"
 
 /*
  * Generate compiler_flags as an array of individual characters. This is a

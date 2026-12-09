@@ -39,7 +39,6 @@ static const char * const openssl_disabled_features[] = {
 	"CT-VALIDATION",
 	"DEMOS",
 	"EC_EXPLICIT_CURVES",
-	"EC_NISTP_64_GCC_128",
 	"EGD",
 	"EXTERNAL-TESTS",
 	"FIPS-JITTER",
