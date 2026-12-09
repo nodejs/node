@@ -2581,9 +2581,14 @@ classes and the one-shot synchronous convenience methods:
   whole input in memory and return the whole output as one buffer.
 
 The codecs let a caller own the output buffer, so it can be reused, pooled, or
-aligned. There is no thread pool hop and no stream machinery, which makes them a
-good fit for parsers that consume decompressed data right away (for example, a
-tar parser).
+aligned, and they avoid the thread pool hop and the `Transform` overhead of the
+streaming classes. In exchange, each `process()` or `end()` call runs
+synchronously on the calling thread and blocks until the codec has finished, so
+the work is no longer offloaded to the thread pool and a long call can stall the
+event loop. That lower per-call latency makes them a good fit for parsers that
+consume decompressed data right away (for example, a tar parser), but a library
+author should weigh the synchronous, blocking behavior before doing compression
+or decompression on a hot path.
 
 These classes are available:
 
