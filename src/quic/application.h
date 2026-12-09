@@ -147,6 +147,8 @@ class Session::Application : public MemoryRetainer {
     // By default do nothing.
   }
 
+  virtual void ExtendMaxRemoteStreamsBidi(uint64_t max_streams) {}
+
   // Different Applications may wish to set some application data in the
   // session ticket (e.g. http/3 would set server settings in the application
   // data). The first byte written MUST be the Application::Type enum value.
