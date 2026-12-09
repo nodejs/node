@@ -170,6 +170,7 @@ template("node_gn_build") {
       "deps/brotli",
       "deps/cares",
       "deps/histogram",
+      "deps/igname",
       "deps/llhttp",
       "deps/merve",
       "deps/nbytes",

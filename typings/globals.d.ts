@@ -49,6 +49,7 @@ import { UVBinding } from './internalBinding/uv';
 import { WASIBinding } from './internalBinding/wasi';
 import { WatchdogBinding } from './internalBinding/watchdog';
 import { WorkerBinding } from './internalBinding/worker';
+import { YAMLBinding } from './internalBinding/yaml';
 import { ZlibBinding } from './internalBinding/zlib';
 
 interface InternalBindingMap {
@@ -103,6 +104,7 @@ interface InternalBindingMap {
   wasi: WASIBinding;
   watchdog: WatchdogBinding;
   worker: WorkerBinding;
+  yaml: YAMLBinding;
   zlib: ZlibBinding;
 }
 
