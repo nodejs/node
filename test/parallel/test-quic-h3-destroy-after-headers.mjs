@@ -56,7 +56,7 @@ const clientSession = await connect(serverEndpoint.address, {
 await clientSession.opened;
 
 // The abandoned request still gets its headers and a clean end of stream.
-const abandoned = await request(clientSession, '/abandon');
+const abandoned = request(clientSession, '/abandon');
 abandoned.onreset = mustNotCall();
 const abandonedStatus = Promise.withResolvers();
 abandoned.onheaders = mustCall((headers) => {
@@ -71,7 +71,7 @@ assert.strictEqual(bytes, 0);
 await abandoned.closed;
 
 // The session still works: a second request gets a response.
-const ok = await request(clientSession, '/ok');
+const ok = request(clientSession, '/ok');
 const status = Promise.withResolvers();
 ok.onheaders = mustCall((headers) => status.resolve(headers[':status']));
 assert.strictEqual(await status.promise, 200);

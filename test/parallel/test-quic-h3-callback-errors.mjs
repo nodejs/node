@@ -195,12 +195,12 @@ async function makeServer(onheadersHandler, extraOpts = {}) {
     servername: 'example.com',
     verifyPeer: 'manual',
     transportParams: { maxIdleTimeout: 1 },
-    onorigin: mustCall(function() {
-      throw new Error('onorigin error');
-    }),
     onerror: mustCall(function(error) {
       assert.strictEqual(error.message, 'onorigin error');
     }),
+  });
+  clientSession.onorigin = mustCall(function() {
+    throw new Error('onorigin error');
   });
   await clientSession.opened;
 
