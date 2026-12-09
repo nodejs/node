@@ -1009,6 +1009,482 @@ changes:
 
 Decompress a raw deflate stream.
 
+## Class: `zlib.TarEntry`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The tar archive API is experimental. Using any part of it (this class among
+them) emits an experimental warning the first time; merely importing
+`node:zlib` does not.
+
+An entry of a tar archive, as passed to the callbacks of [`zlib.TarParser`][],
+[`zlib.listTar()`][] and [`zlib.extractTar()`][], and as yielded by
+[`zlib.tarEntries()`][]. The static methods of this class create the entries
+that [`zlib.createTarArchive()`][] writes.
+
+The [v7][], [ustar][], [pax][] and [GNU][] formats are understood. Pax extended
+headers and GNU long names are not entries of their own: they are already
+applied to the entry that they describe.
+
+Archives that tar implementations read differently from one another are read
+as [node-tar][] reads them, so that an archive does not show different entries
+to the two:
+
+* A directory has no content, whatever its size field says, and a file whose
+  path ends with `/` is a directory.
+* Numeric header fields are read up to the first byte that is not an octal
+  digit, after optional white space and a sign. A negative size is `0`.
+* Of a GNU long name and a pax `path` for the same entry, the last one in the
+  archive wins.
+* A global pax header does not set the `path` of the entries that follow it.
+* An entry without a path, a link without a link path, and any other entry
+  with a link path are dropped, and reported as [`ERR_TAR_INVALID_ENTRY`][]
+  warnings. What follows the header of a dropped entry is read as a header,
+  and the extended headers that preceded it apply to the next entry.
+
+### Static method: `zlib.TarEntry.create(path, data[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `path` {string} The path of the entry within the archive. A trailing `/`
+  makes a directory entry.
+* `data` {Buffer|TypedArray|DataView|ArrayBuffer} The whole content of the
+  entry. Must be empty when `path` names a directory.
+* `options` {Object}
+  * `mode` {integer} The permission bits. **Default:** `0o644` (`0o755` for
+    directories).
+  * `mtime` {Date} The modification time. It is written in whole seconds.
+    **Default:** the current time.
+  * `uid` {integer} The numeric user id of the owner. **Default:** `0`.
+  * `gid` {integer} The numeric group id of the owner. **Default:** `0`.
+  * `uname` {string} The user name of the owner. **Default:** `''`.
+  * `gname` {string} The group name of the owner. **Default:** `''`.
+* Returns: {TarEntry}
+
+Creates the entry of a file or of a directory. There is no asynchronous work
+to do, such as compressing the content, so there is no `Promise`-returning
+variant.
+
+The entry keeps a view of `data`, not a copy: do not change `data` before the
+archive is written. An entry created this way can be written to more than one
+archive.
+
+### Static method: `zlib.TarEntry.createLink(path, target[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `path` {string} The path of the entry within the archive.
+* `target` {string} The path, within the archive, of the entry to link to.
+* `options` {Object} See [`zlib.TarEntry.create()`][]. The default `mode` is
+  `0o644`.
+* Returns: {TarEntry}
+
+Creates the entry of a hard link. The entry that `target` names must come
+earlier in the archive, for the link to be created when the archive is
+extracted.
+
+### Static method: `zlib.TarEntry.createStream(path, source, options)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `path` {string} The path of the entry within the archive. Must not end with
+  `/`.
+* `source` {AsyncIterable|Iterable} Yields the content of the entry, as
+  `Uint8Array` chunks.
+* `options` {Object}
+  * `size` {integer} The number of bytes that `source` yields. Required.
+  * `mode`, `mtime`, `uid`, `gid`, `uname`, `gname`: see
+    [`zlib.TarEntry.create()`][].
+* Returns: {TarEntry}
+
+Creates the entry of a file whose content is read from `source` when the
+archive is written, without buffering it in memory. In a tar archive the size
+of an entry is written before its content, so it must be known up front.
+[`zlib.createTarArchive()`][] fails with an [`ERR_TAR_INVALID_ENTRY`][] error
+when `source` yields more or fewer bytes than `size`.
+
+`source` is read once: such an entry can be written to one archive only.
+[`zlib.createTarArchiveSync()`][] accepts it only if `source` is a synchronous
+`Iterable`.
+
+Because `source` may hold an operating system resource (a file read stream,
+say), the entry is disposable: its `Symbol.dispose` and `Symbol.asyncDispose`
+methods destroy `source` if it was not read. An entry given to an archive is
+disposed of by that archive (see [`zlib.createTarArchive()`][]); dispose of an
+entry directly only when it was created but never given to one. Disposing of
+any other kind of entry does nothing.
+
+### Static method: `zlib.TarEntry.createSymlink(path, target[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `path` {string} The path of the entry within the archive.
+* `target` {string} The target of the symbolic link.
+* `options` {Object} See [`zlib.TarEntry.create()`][]. The default `mode` is
+  `0o777`.
+* Returns: {TarEntry}
+
+Creates the entry of a symbolic link. `target` is stored as is: when the
+archive is read, treat it as untrusted.
+
+### `tarEntry.atime`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {Date|null}
+
+The access time of the entry, or `null` when the archive does not record it.
+Only pax and GNU archives can.
+
+### `tarEntry.body`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {Object|null}
+
+The content of the entry. It is only set on the entries yielded by
+[`zlib.tarEntries()`][], and is `null` everywhere else. The object is async
+iterable, yielding {Buffer} chunks, and has the following members:
+
+* `buffer()` Returns: {Promise} Fulfills with the whole content as a
+  {Buffer}.
+* `text([encoding])` Returns: {Promise} Fulfills with the whole content as a
+  string, decoded with `encoding`. **Default:** `'utf8'`.
+* `skip()` Returns: {Promise} Fulfills once the rest of the content has been
+  skipped.
+
+The content can be read only once: a second call to `buffer()` or `text()`, or
+a second iteration, rejects with [`ERR_INVALID_STATE`][].
+
+### `tarEntry.ctime`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {Date|null}
+
+The status change time of the entry, or `null` when the archive does not
+record it.
+
+### `tarEntry.devmajor`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The major device number of a `'CharacterDevice'` or `'BlockDevice'` entry, and
+`0` for any other type.
+
+### `tarEntry.devminor`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The minor device number of a `'CharacterDevice'` or `'BlockDevice'` entry, and
+`0` for any other type.
+
+### `tarEntry.gid`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The numeric identifier of the group that owns the entry.
+
+### `tarEntry.gname`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {string}
+
+The name of the group that owns the entry, or `''`.
+
+### `tarEntry.linkpath`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {string}
+
+The target of a `'SymbolicLink'` or `'Link'` entry, and `''` for any other
+type. The target of a `'Link'` (a hard link) is the path of another entry of
+the archive.
+
+### `tarEntry.mode`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The permission bits of the entry.
+
+### `tarEntry.mtime`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {Date|null}
+
+The modification time of the entry, or `null` when the archive holds a value
+that a `Date` cannot represent.
+
+### `tarEntry.offset`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The position of the header of the entry in the (uncompressed) archive, in
+bytes. The content of the entry starts 512 bytes later.
+
+### `tarEntry.path`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {string}
+
+The path of the entry, exactly as the archive stores it: it may be absolute,
+contain `..` components, or end with a `/`. Never use it to build a file system
+path without checking it. [`zlib.extractTar()`][] does those checks.
+
+### `tarEntry.pax`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {Object|null}
+
+The pax extended header records that apply to the entry, global ones included,
+as an object without `Object.prototype` in its prototype chain, whose values
+are strings. `null` when there are none.
+
+### `tarEntry.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The size of the content of the entry, in bytes.
+
+### `tarEntry.type`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {string}
+
+The type of the entry: `'File'`, `'Directory'`, `'SymbolicLink'`, `'Link'`
+(a hard link), `'CharacterDevice'`, `'BlockDevice'`, `'FIFO'`,
+`'ContiguousFile'`, one of the less common `'SolarisACL'`, `'GNUDumpDir'`,
+`'Inode'`, `'ContinuationFile'`, `'OldGnuLongPath'`, `'SparseFile'` and
+`'TapeVolumeHeader'`, or `'Unsupported'` for anything else.
+
+### `tarEntry.uid`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The numeric identifier of the user that owns the entry.
+
+### `tarEntry.uname`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {string}
+
+The name of the user that owns the entry, or `''`.
+
+## Class: `zlib.TarParser`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The tar archive API is experimental. Using any part of it (this class among
+them) emits an experimental warning the first time; merely importing
+`node:zlib` does not.
+
+The push parser that the rest of the tar archive API is built on. It does no
+I/O, does not decompress, and creates no streams: it is fed chunks of an
+uncompressed archive with [`tarParser.write()`][], and calls back
+synchronously for what it finds in them.
+
+```mjs
+import { TarParser } from 'node:zlib';
+import { readFileSync } from 'node:fs';
+
+const parser = new TarParser({
+  onentry(entry) {
+    console.log(entry.path, entry.size);
+    // Only the content of package.json is wanted.
+    return entry.path === 'package/package.json';
+  },
+  ondata(chunk, entry) {
+    console.log(chunk.toString());
+  },
+});
+parser.write(readFileSync('package.tar'));
+parser.end();
+```
+
+```cjs
+const { TarParser } = require('node:zlib');
+const { readFileSync } = require('node:fs');
+
+const parser = new TarParser({
+  onentry(entry) {
+    console.log(entry.path, entry.size);
+    // Only the content of package.json is wanted.
+    return entry.path === 'package/package.json';
+  },
+  ondata(chunk, entry) {
+    console.log(chunk.toString());
+  },
+});
+parser.write(readFileSync('package.tar'));
+parser.end();
+```
+
+### `new zlib.TarParser([options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `onentry` {Function} Called with each {TarEntry}. Return `false` to skip
+    the content of the entry.
+  * `ondata` {Function} Called with a {Buffer} and the {TarEntry} it belongs
+    to, for each part of the content of an entry that was not skipped. The
+    buffer is a view of the chunk given to [`tarParser.write()`][]: copy it to
+    keep it past the call if the chunk may be reused. Without this callback,
+    the content of every entry is skipped.
+  * `onentryend` {Function} Called with the {TarEntry}, after the last part of
+    its content. It is not called for the entries that were skipped.
+  * `onwarn` {Function} Called with an {Error} for each problem that the parser
+    recovers from, such as a header with an invalid checksum
+    ([`ERR_TAR_INVALID_ENTRY`][]).
+  * `strict` {boolean} Throw those errors instead. **Default:** `false`.
+  * `maxMetaSize` {integer} The largest pax extended header or GNU long name
+    that is kept in memory, in bytes. Larger ones are skipped, with a warning.
+    **Default:** `1048576` (1 MiB).
+
+Errors thrown by the callbacks are thrown by [`tarParser.write()`][]. The
+parser must not be used after it has thrown.
+
+### `tarParser.done`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {boolean}
+
+`true` once the end of the archive has been found: its end marker, or the end
+of the input. What is written afterwards is ignored.
+
+### `tarParser.end()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Tells the parser that there is no more input. Throws
+[`ERR_TAR_INVALID_ARCHIVE`][] if the archive is truncated. A missing end
+marker, and missing padding after the last entry, are accepted.
+
+### `tarParser.skip(n)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `n` {integer} A number of bytes, at most [`tarParser.skippable`][].
+
+Tells the parser that the next `n` bytes of the archive will not be written,
+because the source of the archive moved past them.
+
+### `tarParser.skipBody()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {boolean} `false` if no content is being delivered.
+
+Skips the rest of the content of the entry that is being delivered. `ondata`
+and `onentryend` are not called for it anymore.
+
+### `tarParser.skippable`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The number of bytes that the parser would ignore if they were written next:
+what is left of the content of a skipped entry, and its padding. A source that
+can seek, such as a file, can jump over them instead of reading them, and call
+[`tarParser.skip()`][].
+
+### `tarParser.write(chunk)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `chunk` {Buffer|TypedArray|DataView} The next part of the uncompressed
+  archive, of any size.
+
+Parses `chunk`, calling the callbacks. The parser copies what it needs to keep
+between calls, so `chunk` can be reused once the call returns.
+
 ## Class: `zlib.Unzip`
 
 <!-- YAML
@@ -2562,6 +3038,225 @@ added: v0.5.8
 
 Creates and returns a new [`InflateRaw`][] object.
 
+## `zlib.createTarArchive(entries[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The tar archive API is experimental. Using any part of it (this function among
+them) emits an experimental warning the first time; merely importing
+`node:zlib` does not.
+
+* `entries` {Iterable|AsyncIterable} of [`TarEntry`][].
+* `options` {Object}
+  * `compression` {string} When `'gzip'`, the archive is compressed as it is
+    written, as described below. **Default:** `undefined`, the archive is not
+    compressed.
+  * `level` {integer} The compression level, from `0` to `9`, or `-1` for the
+    default of zlib. Only used with `compression`. **Default:** `-1`.
+* Returns: {stream.Readable} A byte stream of the archive.
+
+Writes `entries` to a tar archive. By default the archive is not compressed:
+pipe it through [`zlib.createGzip()`][], for example, to make a `.tar.gz`
+file.
+
+```mjs
+import { createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { Buffer } from 'node:buffer';
+import { TarEntry, createGzip, createTarArchive } from 'node:zlib';
+
+const entries = [
+  TarEntry.create('pkg/', Buffer.alloc(0)),
+  TarEntry.create('pkg/hello.txt', Buffer.from('Hello, world!')),
+  TarEntry.createSymlink('pkg/link', 'hello.txt'),
+];
+await pipeline(
+  createTarArchive(entries),
+  createGzip(),
+  createWriteStream('archive.tar.gz'),
+);
+```
+
+```cjs
+const { createWriteStream } = require('node:fs');
+const { pipeline } = require('node:stream/promises');
+const { TarEntry, createGzip, createTarArchive } = require('node:zlib');
+
+const entries = [
+  TarEntry.create('pkg/', Buffer.alloc(0)),
+  TarEntry.create('pkg/hello.txt', Buffer.from('Hello, world!')),
+  TarEntry.createSymlink('pkg/link', 'hello.txt'),
+];
+pipeline(
+  createTarArchive(entries),
+  createGzip(),
+  createWriteStream('archive.tar.gz'),
+);
+```
+
+Entries are written in iteration order, as ustar headers. What such a header
+cannot hold is written to a pax extended header before it: a path that is too
+long or not ASCII, a size of 8 GiB or more, large user and group ids, and
+modification times before 1970. Nothing deduplicates paths, and nothing
+creates the entries of the parent directories of an entry.
+
+The fields of an entry can be changed before it is written, and are checked
+then. The entries that [`zlib.tarEntries()`][] yields can be written too, as
+long as their [`tarEntry.body`][] was not read. This rewrites an archive
+without holding it in memory:
+
+```mjs
+import { createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { createTarArchive, tarEntries } from 'node:zlib';
+
+async function* withoutTests() {
+  for await (const entry of tarEntries('package.tgz')) {
+    if (!entry.path.startsWith('package/test/')) yield entry;
+  }
+}
+await pipeline(createTarArchive(withoutTests()), createWriteStream('small.tar'));
+```
+
+The entries are owned by the returned stream, and must not be reused, except
+for the ones that hold their data (see [`zlib.TarEntry.create()`][]). If the
+stream is destroyed before its end, or fails, it destroys the source of the
+entry that it was writing, and disposes of every entry that is still queued,
+so that no file descriptor leaks. An `AsyncIterable` of entries is closed
+instead (its `return()` method is called), without being read any further.
+
+### Parallel compression
+
+A gzip stream is compressed sequentially, so piping an archive through
+[`zlib.createGzip()`][] uses one thread however many are available, and is
+usually what limits the speed of writing a `.tar.gz` file. With the
+`compression` option set to `'gzip'`, the archive is cut into blocks of
+1 MiB instead. Each block is compressed on its own, several at a time on the
+libuv thread pool, and the results are written in order:
+
+```mjs
+import { createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { tarFiles } from 'node:zlib';
+
+await pipeline(
+  tarFiles([['./build/index.js', 'app/index.js']], { compression: 'gzip' }),
+  createWriteStream('app.tar.gz'),
+);
+```
+
+```cjs
+const { createWriteStream } = require('node:fs');
+const { pipeline } = require('node:stream/promises');
+const { tarFiles } = require('node:zlib');
+
+pipeline(
+  tarFiles([['./build/index.js', 'app/index.js']], { compression: 'gzip' }),
+  createWriteStream('app.tar.gz'),
+);
+```
+
+The output is a _multi-member_ gzip stream: one gzip member for each block,
+one after the other. This is valid gzip ([RFC 1952][]), and `gzip`, `tar`,
+[`zlib.gunzip()`][], [`zlib.createGunzip()`][] and the tar functions of this
+module read it as a single archive. Some gzip readers stop at the end of the
+first member, though, and would only see the beginning of the archive: this
+is why the option has to be asked for. Pipe an uncompressed archive through
+[`zlib.createGzip()`][] to get a single-member stream that every reader
+accepts. A multi-member stream is also slightly larger, as no block can refer
+to the data of the one before it.
+
+At most 8 blocks are compressed at a time, and no more of the archive is
+buffered than that. How many are compressed in parallel depends on the size
+of the thread pool (see [`UV_THREADPOOL_SIZE`][]), which the compression
+shares with the file system operations.
+
+## `zlib.createTarArchiveSync(entries[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The tar archive API is experimental. Using any part of it (this function among
+them) emits an experimental warning the first time; merely importing
+`node:zlib` does not.
+
+* `entries` {Iterable} of [`TarEntry`][].
+* `options` {Object}
+  * `compression` {string} When `'gzip'`, the archive is compressed.
+    **Default:** `undefined`, the archive is not compressed.
+  * `level` {integer} The compression level, from `0` to `9`, or `-1` for the
+    default of zlib. Only used with `compression`. **Default:** `-1`.
+* Returns: {Iterator} of the {Buffer} chunks of the archive.
+
+The synchronous version of [`zlib.createTarArchive()`][]. An entry created
+with [`zlib.TarEntry.createStream()`][] is accepted only if its source is a
+synchronous `Iterable`; otherwise an [`ERR_INVALID_STATE`][] error is thrown
+when its turn comes.
+
+```cjs
+const { writeFileSync } = require('node:fs');
+const { TarEntry, createTarArchiveSync } = require('node:zlib');
+
+const chunks = createTarArchiveSync([
+  TarEntry.create('hello.txt', Buffer.from('Hello, world!')),
+]);
+writeFileSync('archive.tar', Buffer.concat([...chunks]));
+```
+
+As with [`zlib.createTarArchive()`][], the entries are owned by the returned
+iterator: if the iteration stops early, the entry that stopped it and the
+ones that are still queued are disposed of.
+
+With the `compression` option, the archive has the format that
+[`zlib.createTarArchive()`][] writes with it, a multi-member gzip stream of
+blocks of 1 MiB, but the blocks are compressed one after the other, on the
+calling thread.
+
+## `zlib.createTarExtractStream([options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The tar archive API is experimental. Using any part of it (this function among
+them) emits an experimental warning the first time; merely importing
+`node:zlib` does not.
+
+* `options` {Object} The options of [`zlib.extractTar()`][]. Brotli is not
+  detected: set `compression` to `'brotli'` for it.
+* Returns: {stream.Writable}
+
+Creates a writable stream that extracts the archive written to it. It finishes
+once everything has been written to the file system, and is destroyed with the
+error if the extraction fails.
+
+```mjs
+import { createTarExtractStream } from 'node:zlib';
+import { pipeline } from 'node:stream/promises';
+
+const response = await fetch('https://example.org/archive.tar.gz');
+await pipeline(response.body, createTarExtractStream({ cwd: 'out' }));
+```
+
+```cjs
+const { createTarExtractStream } = require('node:zlib');
+const { pipeline } = require('node:stream/promises');
+
+(async () => {
+  const response = await fetch('https://example.org/archive.tar.gz');
+  await pipeline(response.body, createTarExtractStream({ cwd: 'out' }));
+})();
+```
+
 ## `zlib.createUnzip([options])`
 
 <!-- YAML
@@ -2778,6 +3473,176 @@ added:
 
 Creates and returns a new [`ZstdDecompress`][] object.
 
+## `zlib.extractTar(source[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The tar archive API is experimental. Using any part of it (this function among
+them) emits an experimental warning the first time; merely importing
+`node:zlib` does not.
+
+* `source` {string|URL|Buffer|TypedArray|DataView|ArrayBuffer|Blob|ReadableStream|Iterable|AsyncIterable}
+  The archive. A string or a {URL} is the path of an archive file. Anything
+  else is the content of the archive: all of it, or its chunks, as an iterable
+  or an async iterable such as a {stream.Readable}.
+* `options` {Object}
+  * `cwd` {string|URL} The directory to extract into. It is created if needed.
+    **Default:** `process.cwd()`.
+  * `compression` {string|boolean} `'gzip'`, `'zstd'` or `'brotli'` to
+    decompress the archive, `true` for gzip, or `false` for an archive that is
+    not compressed. **Default:** detected: gzip and zstd from the first bytes
+    of the archive, brotli from a `source` path ending with `.br` or `.tbr`.
+  * `strip` {integer} The number of leading path components to remove from
+    the entry paths. Entries with fewer components are not extracted.
+    **Default:** `0`.
+  * `filter` {Function} Called with the path and the {TarEntry} of each entry.
+    Return `false` to leave the entry out.
+  * `onentry` {Function} Called with each {TarEntry} that passed the filter,
+    before it is extracted.
+  * `onwarn` {Function} Called with an {Error} and, when there is one, the
+    {TarEntry} that it is about, for each problem that does not stop the
+    extraction. See below.
+  * `strict` {boolean} Fail on those problems instead. **Default:** `false`.
+  * `keep` {boolean} Do not replace the files that already exist.
+    **Default:** `false`.
+  * `newer` {boolean} Replace the files that already exist only when the entry
+    is newer. **Default:** `false`.
+  * `noMtime` {boolean} Do not set the modification times from the archive.
+    **Default:** `false`.
+  * `preserveOwner` {boolean} Set the owner of what is extracted from the
+    numeric identifiers in the archive. **Default:** `true` when the process
+    runs as root, `false` otherwise.
+  * `uid` {integer} Set this user as the owner of everything that is extracted.
+  * `gid` {integer} Set this group as the owner of everything that is
+    extracted.
+  * `chmod` {boolean} Set the modes exactly as `umask` gives them, rather than
+    letting the umask of the process apply. **Default:** `false`.
+  * `umask` {integer|string} The bits to remove from the modes.
+    **Default:** `process.umask()`.
+  * `fmode` {integer|string} The mode of the files whose entry has none.
+    **Default:** `0o666`.
+  * `dmode` {integer|string} The mode of the directories whose entry has none,
+    and of the directories that no entry describes. **Default:** `0o777`.
+  * `maxDepth` {number} The deepest path that is extracted, in components.
+    **Default:** `1024`.
+  * `preservePaths` {boolean} Allow absolute paths, `..` components and
+    extraction through symbolic links. Never set it for an archive that is not
+    trusted. **Default:** `false`.
+  * `maxMetaSize` {integer} See [`new zlib.TarParser()`][].
+  * `jobs` {integer} The most files that are written at the same time.
+    **Default:** `64`.
+  * `highWaterMark` {integer} How much file content may wait in memory to be
+    written, in bytes, before the archive stops being read.
+    **Default:** `33554432` (32 MiB).
+* Returns: {Promise} Fulfills with `undefined` once the archive is extracted.
+
+Extracts a tar archive into a directory. Regular files, directories, symbolic
+links and hard links are extracted; entries of any other type are reported
+with [`ERR_TAR_UNSUPPORTED_FEATURE`][] and left out. What already exists at
+the path of an entry is replaced, unless `keep` or `newer` says otherwise.
+
+```mjs
+import { extractTar } from 'node:zlib';
+
+// The compression is detected.
+await extractTar('package.tgz', { cwd: 'out', strip: 1 });
+
+// From a stream.
+const response = await fetch('https://example.org/archive.tar.zst');
+await extractTar(response.body, {
+  cwd: 'out',
+  filter: (path) => !path.endsWith('.map'),
+  onwarn: (err, entry) => console.warn(entry?.path, err.message),
+});
+```
+
+```cjs
+const { extractTar } = require('node:zlib');
+
+(async () => {
+  // The compression is detected.
+  await extractTar('package.tgz', { cwd: 'out', strip: 1 });
+
+  // From a stream.
+  const response = await fetch('https://example.org/archive.tar.zst');
+  await extractTar(response.body, {
+    cwd: 'out',
+    filter: (path) => !path.endsWith('.map'),
+    onwarn: (err, entry) => console.warn(entry?.path, err.message),
+  });
+})();
+```
+
+Archives are untrusted input. Unless `preservePaths` is set, extraction never
+writes outside of `cwd`:
+
+* entries whose path contains a `..` component are not extracted
+  ([`ERR_TAR_UNSAFE_ENTRY`][]), and absolute paths are made relative to `cwd`;
+* nothing is written through a symbolic link, whether the archive made it or it
+  was there before: files are created exclusively (an existing file, link or
+  symbolic link is removed first), and every directory on the way to an entry
+  must be a real directory;
+* hard links to a target outside of `cwd`, or to a target reached through a
+  symbolic link, are not made;
+* paths deeper than `maxDepth` are not extracted.
+
+Symbolic links are made with the target that the archive gives, which can be
+anywhere: what reads the extracted tree afterwards has to take that into
+account. The sizes of the entries are not bounded either. Use `filter` to
+enforce a policy on them.
+
+A problem with one entry (an unsafe path, an unsupported type, a file system
+error) does not stop the extraction: it is passed to `onwarn`, and the
+extraction goes on with the next entry. With `strict`, the first such problem
+rejects the promise instead; an absolute path that was made relative is the
+exception, and is still only passed to `onwarn`. A truncated or corrupt archive
+always rejects with [`ERR_TAR_INVALID_ARCHIVE`][]. In both cases, what was
+extracted before the failure is left in place.
+
+The archive is decompressed and parsed on the main thread, in slices, while the
+file system operations run concurrently in the libuv thread pool. The order of
+the entries is kept wherever it matters, so the result is the same as
+extracting them one after the other.
+
+## `zlib.extractTarSync(source[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The tar archive API is experimental. Using any part of it (this function among
+them) emits an experimental warning the first time; merely importing
+`node:zlib` does not.
+
+* `source` {string|URL|Buffer|TypedArray|DataView|ArrayBuffer|Iterable} The
+  archive. A string or a {URL} is the path of an archive file. Anything else
+  is the content of the archive: all of it, or an iterable of its chunks.
+* `options` {Object} The options of [`zlib.extractTar()`][], except `jobs` and
+  `highWaterMark`.
+
+The synchronous version of [`zlib.extractTar()`][], with the same guarantees.
+Problems that stop the extraction are thrown. As with the synchronous
+`node:fs` APIs, it blocks the Node.js event loop until the archive is
+extracted.
+
+```mjs
+import { extractTarSync } from 'node:zlib';
+
+extractTarSync('archive.tar', { cwd: 'out' });
+```
+
+```cjs
+const { extractTarSync } = require('node:zlib');
+
+extractTarSync('archive.tar', { cwd: 'out' });
+```
+
 ## `zlib.getMaxZipContentSize()`
 
 <!-- YAML
@@ -2794,6 +3659,74 @@ them) emits an experimental warning the first time; merely importing
 
 The current default ceiling, in bytes, applied by [`zipEntry.content()`][]
 when no explicit `maxSize` is given. **Default:** `268435456` (256 MiB).
+
+## `zlib.listTar(source[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The tar archive API is experimental. Using any part of it (this function among
+them) emits an experimental warning the first time; merely importing
+`node:zlib` does not.
+
+* `source` {string|URL|Buffer|TypedArray|DataView|ArrayBuffer|Blob|ReadableStream|Iterable|AsyncIterable}
+  The archive. See [`zlib.extractTar()`][].
+* `options` {Object}
+  * `compression` {string|boolean} See [`zlib.extractTar()`][].
+  * `filter` {Function} Called with the path and the {TarEntry} of each entry.
+    Return `false` to leave the entry out.
+  * `onentry` {Function} Called with each {TarEntry} that passed the filter,
+    as it is found. When it is given, the entries are not collected.
+  * `onwarn` {Function} Called with an {Error} for each problem that the
+    parser recovers from. See [`new zlib.TarParser()`][].
+  * `strict` {boolean} Reject on those problems instead. **Default:** `false`.
+  * `maxMetaSize` {integer} See [`new zlib.TarParser()`][].
+* Returns: {Promise} Fulfills with a {TarEntry\[]}, or with `undefined` when
+  `onentry` is given.
+
+Lists the entries of a tar archive, without reading their content. When
+`source` is the path of an archive that is not compressed, the content of the
+entries is not even read from the file.
+
+```mjs
+import { listTar } from 'node:zlib';
+
+for (const entry of await listTar('archive.tar.gz')) {
+  console.log(entry.type, entry.size, entry.path);
+}
+```
+
+```cjs
+const { listTar } = require('node:zlib');
+
+(async () => {
+  for (const entry of await listTar('archive.tar.gz')) {
+    console.log(entry.type, entry.size, entry.path);
+  }
+})();
+```
+
+## `zlib.listTarSync(source[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The tar archive API is experimental. Using any part of it (this function among
+them) emits an experimental warning the first time; merely importing
+`node:zlib` does not.
+
+* `source` {string|URL|Buffer|TypedArray|DataView|ArrayBuffer|Iterable} The
+  archive. See [`zlib.extractTarSync()`][].
+* `options` {Object} The options of [`zlib.listTar()`][].
+* Returns: {TarEntry\[]|undefined} `undefined` when `onentry` is given.
+
+The synchronous version of [`zlib.listTar()`][].
 
 ## `zlib.setMaxZipContentSize(size)`
 
@@ -2815,6 +3748,125 @@ whose central directory declares a member larger than this is rejected
 before allocating memory for it. Streaming reads
 ([`zipEntry.contentIterator()`][], [`zipFile.stream()`][]) are bounded-memory
 by design and are not affected by this setting.
+
+## `zlib.tarEntries(source[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The tar archive API is experimental. Using any part of it (this function among
+them) emits an experimental warning the first time; merely importing
+`node:zlib` does not.
+
+* `source` {string|URL|Buffer|TypedArray|DataView|ArrayBuffer|Blob|ReadableStream|Iterable|AsyncIterable}
+  The archive. See [`zlib.extractTar()`][].
+* `options` {Object}
+  * `compression` {string|boolean} See [`zlib.extractTar()`][].
+  * `filter` {Function} Called with the path and the {TarEntry} of each entry.
+    Return `false` to leave the entry out.
+  * `onwarn` {Function} Called with an {Error} for each problem that the
+    parser recovers from. See [`new zlib.TarParser()`][].
+  * `strict` {boolean} Fail on those problems instead. **Default:** `false`.
+  * `maxMetaSize` {integer} See [`new zlib.TarParser()`][].
+* Returns: {AsyncIterator} of {TarEntry}, each with its
+  [`body`][`tarEntry.body`].
+
+Reads the entries of a tar archive one at a time, with their content. The
+archive is read as the iteration goes on, and no further than needed: the
+content of an entry has to be read before asking for the next entry, and what
+is left unread is skipped.
+
+```mjs
+import { tarEntries } from 'node:zlib';
+
+for await (const entry of tarEntries('package.tgz')) {
+  if (entry.path === 'package/package.json') {
+    console.log(JSON.parse(await entry.body.text()).version);
+    break;
+  }
+}
+```
+
+```cjs
+const { tarEntries } = require('node:zlib');
+
+(async () => {
+  for await (const entry of tarEntries('package.tgz')) {
+    if (entry.path === 'package/package.json') {
+      console.log(JSON.parse(await entry.body.text()).version);
+      break;
+    }
+  }
+})();
+```
+
+Leaving the loop early, as above, stops reading the archive and releases it.
+An iterator that is driven by hand has to be closed with its `return()` method
+for that, unless it is run to its end.
+
+## `zlib.tarFiles(files[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The tar archive API is experimental. Using any part of it (this function among
+them) emits an experimental warning the first time; merely importing
+`node:zlib` does not.
+
+* `files` {Iterable|AsyncIterable} of `[sourcePath, entryPath]` pairs: an
+  array, a `Map`, the result of `Object.entries()`, a generator, and so on.
+* `options` {Object}
+  * `followSymlinks` {boolean} When `true`, a symbolic link is archived as the
+    file or directory that it points to. When `false`, it is archived as a
+    symbolic link. **Default:** `true`.
+  * `compression` {string} When `'gzip'`, the archive is compressed as it is
+    written, into a multi-member gzip stream: see
+    [`zlib.createTarArchive()`][]. **Default:** `undefined`, the archive is
+    not compressed.
+  * `level` {integer} The compression level, from `0` to `9`, or `-1` for the
+    default of zlib. Only used with `compression`. **Default:** `-1`.
+* Returns: {stream.Readable} A byte stream of the archive.
+
+Creates an archive from files on disk, with [`zlib.createTarArchive()`][].
+Each entry records the permission bits, the modification time and the numeric
+owner of its file. A directory becomes a directory entry: what it contains is
+not added, so list every file to archive.
+
+The entries are written in the order of `files`, but the files are read ahead
+of the one that is being written, several at a time. A regular file of up to
+1 MiB is read whole; a larger one is streamed, not buffered in memory. At
+most 16 files are read ahead, so at most 16 MiB of content waits in memory,
+and `files` is not iterated further than that: it can be a lazy or an endless
+iterable. If a file cannot be read, the entries of the files before it are
+still written before the archive fails.
+
+Anything other than a regular file, a directory or a symbolic link (a FIFO or
+a device, for example) fails the archive with an
+[`ERR_TAR_UNSUPPORTED_FEATURE`][] error. So does a file that gets shorter
+while it is read, with an [`ERR_TAR_INVALID_ENTRY`][] error; a file that grows
+is archived up to the size that it had when it was opened.
+
+```mjs
+import { createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { createGzip, tarFiles } from 'node:zlib';
+
+await pipeline(
+  tarFiles([
+    ['./build', 'app'],
+    ['./build/index.js', 'app/index.js'],
+    ['./README.md', 'app/README.md'],
+  ]),
+  createGzip(),
+  createWriteStream('app.tar.gz'),
+);
+```
 
 ## Convenience methods
 
@@ -3545,7 +4597,9 @@ Create a Zstandard decompression transform.
 [Brotli decompressor options]: #decompressor-options
 [Brotli parameters]: #brotli-constants
 [Cyclic redundancy check]: https://en.wikipedia.org/wiki/Cyclic_redundancy_check
+[GNU]: https://www.gnu.org/software/tar/manual/html_node/Standard.html
 [Memory usage tuning]: #memory-usage-tuning
+[RFC 1952]: https://www.rfc-editor.org/rfc/rfc1952.html
 [RFC 3720]: https://www.rfc-editor.org/rfc/rfc3720.html
 [RFC 7932]: https://www.rfc-editor.org/rfc/rfc7932.html
 [Streams API]: stream.md
@@ -3560,6 +4614,10 @@ Create a Zstandard decompression transform.
 [`DeflateRaw`]: #class-zlibdeflateraw
 [`Deflate`]: #class-zlibdeflate
 [`ERR_INVALID_STATE`]: errors.md#err_invalid_state
+[`ERR_TAR_INVALID_ARCHIVE`]: errors.md#err_tar_invalid_archive
+[`ERR_TAR_INVALID_ENTRY`]: errors.md#err_tar_invalid_entry
+[`ERR_TAR_UNSAFE_ENTRY`]: errors.md#err_tar_unsafe_entry
+[`ERR_TAR_UNSUPPORTED_FEATURE`]: errors.md#err_tar_unsupported_feature
 [`ERR_ZIP_ARCHIVE_TOO_LARGE`]: errors.md#err_zip_archive_too_large
 [`ERR_ZIP_ENTRY_CORRUPT`]: errors.md#err_zip_entry_corrupt
 [`ERR_ZIP_ENTRY_NOT_FOUND`]: errors.md#err_zip_entry_not_found
@@ -3571,6 +4629,8 @@ Create a Zstandard decompression transform.
 [`Gzip`]: #class-zlibgzip
 [`InflateRaw`]: #class-zlibinflateraw
 [`Inflate`]: #class-zlibinflate
+[`TarEntry`]: #class-zlibtarentry
+[`UV_THREADPOOL_SIZE`]: cli.md#uv_threadpool_sizesize
 [`Unzip`]: #class-zlibunzip
 [`ZipBuffer`]: #class-zlibzipbuffer
 [`ZipEntry`]: #class-zlibzipentry
@@ -3580,11 +4640,16 @@ Create a Zstandard decompression transform.
 [`ZstdDecompress`]: #class-zlibzstddecompress
 [`buffer.kMaxLength`]: buffer.md#bufferkmaxlength
 [`deflateInit2` and `inflateInit2`]: https://zlib.net/manual.html#Advanced
+[`new zlib.TarParser()`]: #new-zlibtarparseroptions
 [`node:stream/iter`]: stream_iter.md
 [`pipeTo()`]: stream_iter.md#pipetosource-transforms-writer-options
 [`pipeline()`]: stream.md#streampipelinesource-transforms-destination-callback
 [`pull()`]: stream_iter.md#pullsource-transforms-options
 [`stream.Transform`]: stream.md#class-streamtransform
+[`tarEntry.body`]: #tarentrybody
+[`tarParser.skip()`]: #tarparserskipn
+[`tarParser.skippable`]: #tarparserskippable
+[`tarParser.write()`]: #tarparserwritechunk
 [`zipBuffer.add()`]: #zipbufferaddfilename-data-options
 [`zipBuffer.addSync()`]: #zipbufferaddsyncfilename-data-options
 [`zipBuffer.comment`]: #zipbuffercomment
@@ -3613,16 +4678,32 @@ Create a Zstandard decompression transform.
 [`zipFile.get()`]: #zipfilegetname
 [`zipFile.stream()`]: #zipfilestreamname-options
 [`zipFile.values()`]: #zipfilevalues
+[`zlib.TarEntry.create()`]: #static-method-zlibtarentrycreatepath-data-options
+[`zlib.TarEntry.createStream()`]: #static-method-zlibtarentrycreatestreampath-source-options
+[`zlib.TarParser`]: #class-zlibtarparser
 [`zlib.ZipEntry.create()`]: #static-method-zlibzipentrycreatefilename-data-options
 [`zlib.ZipEntry.createStream()`]: #static-method-zlibzipentrycreatestreamfilename-source-options
 [`zlib.ZipEntry.createSymlink()`]: #static-method-zlibzipentrycreatesymlinkfilename-target-options
 [`zlib.ZipEntry.createSync()`]: #static-method-zlibzipentrycreatesyncfilename-data-options
 [`zlib.ZipFile.open()`]: #static-method-zlibzipfileopenfilename-options
 [`zlib.crc32()`]: #zlibcrc32data-value
+[`zlib.createGunzip()`]: #zlibcreategunzipoptions
+[`zlib.createGzip()`]: #zlibcreategzipoptions
+[`zlib.createTarArchive()`]: #zlibcreatetararchiveentries-options
+[`zlib.createTarArchiveSync()`]: #zlibcreatetararchivesyncentries-options
 [`zlib.createZipArchive()`]: #zlibcreateziparchiveentries-options
 [`zlib.createZipArchiveSync()`]: #zlibcreateziparchivesyncentries-options
+[`zlib.extractTar()`]: #zlibextracttarsource-options
+[`zlib.extractTarSync()`]: #zlibextracttarsyncsource-options
 [`zlib.getMaxZipContentSize()`]: #zlibgetmaxzipcontentsize
+[`zlib.gunzip()`]: #zlibgunzipbuffer-options-callback
+[`zlib.listTar()`]: #zliblisttarsource-options
+[`zlib.tarEntries()`]: #zlibtarentriessource-options
 [`zlib.zstdCompress()`]: #zlibzstdcompressbuffer-options-callback
 [convenience methods]: #convenience-methods
+[node-tar]: https://github.com/isaacs/node-tar
+[pax]: https://pubs.opengroup.org/onlinepubs/9799919799/utilities/pax.html#tag_20_94_13_01
+[ustar]: https://pubs.opengroup.org/onlinepubs/9799919799/utilities/pax.html#tag_20_94_13_06
+[v7]: https://man.freebsd.org/cgi/man.cgi?query=tar&sektion=5
 [zlib documentation]: https://zlib.net/manual.html#Constants
 [zlib.createGzip example]: #zlib
