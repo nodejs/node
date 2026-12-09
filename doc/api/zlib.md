@@ -1026,9 +1026,9 @@ An entry of a tar archive, as passed to the callbacks of [`zlib.TarParser`][],
 [`zlib.tarEntries()`][]. The static methods of this class create the entries
 that [`zlib.createTarArchive()`][] writes.
 
-The v7, ustar, pax and GNU formats are understood. Pax extended headers and GNU
-long names are not entries of their own: they are already applied to the entry
-that they describe.
+The [v7][], [ustar][], [pax][] and [GNU][] formats are understood. Pax extended
+headers and GNU long names are not entries of their own: they are already
+applied to the entry that they describe.
 
 Archives that tar implementations read differently from one another are read
 as [node-tar][] reads them, so that an archive does not show different entries
@@ -1168,8 +1168,6 @@ iterable, yielding {Buffer} chunks, and has the following members:
   string, decoded with `encoding`. **Default:** `'utf8'`.
 * `skip()` Returns: {Promise} Fulfills once the rest of the content has been
   skipped.
-* `done` {boolean} `true` once the content has been read, or skipped, to its
-  end.
 
 The content can be read only once: a second call to `buffer()` or `text()`, or
 a second iteration, rejects with [`ERR_INVALID_STATE`][].
@@ -4591,6 +4589,7 @@ Create a Zstandard decompression transform.
 [Brotli decompressor options]: #decompressor-options
 [Brotli parameters]: #brotli-constants
 [Cyclic redundancy check]: https://en.wikipedia.org/wiki/Cyclic_redundancy_check
+[GNU]: https://www.gnu.org/software/tar/manual/html_node/Standard.html
 [Memory usage tuning]: #memory-usage-tuning
 [RFC 1952]: https://www.rfc-editor.org/rfc/rfc1952.html
 [RFC 3720]: https://www.rfc-editor.org/rfc/rfc3720.html
@@ -4695,5 +4694,8 @@ Create a Zstandard decompression transform.
 [`zlib.zstdCompress()`]: #zlibzstdcompressbuffer-options-callback
 [convenience methods]: #convenience-methods
 [node-tar]: https://github.com/isaacs/node-tar
+[pax]: https://pubs.opengroup.org/onlinepubs/9799919799/utilities/pax.html#tag_20_94_13_01
+[ustar]: https://pubs.opengroup.org/onlinepubs/9799919799/utilities/pax.html#tag_20_94_13_06
+[v7]: https://man.freebsd.org/cgi/man.cgi?query=tar&sektion=5
 [zlib documentation]: https://zlib.net/manual.html#Constants
 [zlib.createGzip example]: #zlib

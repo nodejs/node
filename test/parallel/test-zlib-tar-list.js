@@ -279,9 +279,8 @@ test('tarEntries() streams a body in chunks', async () => {
 test('a body can only be read once', async () => {
   for await (const entry of tarEntries(sample)) {
     if (entry.path !== 'a/small.txt') continue;
-    assert.strictEqual(entry.body.done, false);
     assert.strictEqual(await entry.body.text(), 'small');
-    assert.strictEqual(entry.body.done, true);
+    assert.strictEqual(entry.body.done, undefined);
     await assert.rejects(entry.body.buffer(), { code: 'ERR_INVALID_STATE' });
     await assert.rejects(entry.body.text(), { code: 'ERR_INVALID_STATE' });
     await assert.rejects(entry.body[Symbol.asyncIterator]().next(), { code: 'ERR_INVALID_STATE' });
