@@ -1454,14 +1454,16 @@ certificate.
 The certificate may contain information about the public key, depending on
 the key type.
 
-For RSA keys, the following properties may be defined:
+For RSA and RSA-PSS keys, the following properties may be defined:
 
 * `bits` {number} The RSA bit size. Example: `1024`.
 * `exponent` {string} The RSA exponent, as a string in hexadecimal number
   notation. Example: `'0x010001'`.
 * `modulus` {string} The RSA modulus, as a hexadecimal string. Example:
   `'B56CE45CB7...'`.
-* `pubkey` {Buffer} The public key.
+* `pubkey` {Buffer} The DER-encoded SubjectPublicKeyInfo (SPKI). For RSA-PSS
+  keys, it includes the RSA-PSS algorithm identifier and any restrictions in
+  the public key's RSA-PSS parameters.
 
 For EC keys, the following properties may be defined:
 

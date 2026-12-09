@@ -688,8 +688,6 @@ class Rsa final {
 
   using CipherParams = Cipher::CipherParams;
 
-  BIOPointer derPublicKey() const;
-
   static DataPointer encrypt(const EVPKeyPointer& key,
                              const CipherParams& params,
                              const Buffer<const void> in);
@@ -700,7 +698,6 @@ class Rsa final {
  private:
 #if NCRYPTO_USE_OPENSSL_PROVIDER
   bool rsa_ = false;
-  bool rsa_pss_ = false;
   DeleteFnPtr<BIGNUM, BN_free> n_;
   DeleteFnPtr<BIGNUM, BN_free> e_;
   DeleteFnPtr<BIGNUM, BN_clear_free> d_;

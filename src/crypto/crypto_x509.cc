@@ -1321,15 +1321,6 @@ static MaybeLocal<Value> GetX509NameObject(Environment* env,
   return result;
 }
 
-MaybeLocal<Object> GetPubKey(Environment* env,
-                             const ncrypto::Rsa& rsa,
-                             X509ConversionMode mode) {
-  auto bio = rsa.derPublicKey();
-  Local<Value> ret;
-  if (!ToBuffer(env, &bio, mode).ToLocal(&ret)) return {};
-  return ret.As<Object>();
-}
-
 MaybeLocal<Value> GetModulusString(Environment* env,
                                    const BIGNUM* n,
                                    X509ConversionMode mode) {
@@ -1487,7 +1478,10 @@ MaybeLocal<Object> X509ToObject(Environment* env,
         if (values[5].IsEmpty()) return false;
         values[6] = GetExponentString(env, pub_key.e, mode);  // exponent
         if (values[6].IsEmpty()) return false;
-        values[7] = GetPubKey(env, rsa, mode);  // pubkey
+        // Encode the certificate key to preserve its RSA-PSS restrictions.
+        const auto key = cert.getPublicKey();
+        auto bio = key.value.derPublicKey();
+        values[7] = ToBuffer(env, &bio, mode);  // pubkey
         if (values[7].IsEmpty()) return false;
         values[8] =
             Integer::New(env->isolate(),
