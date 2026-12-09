@@ -1342,6 +1342,7 @@ struct Session::Impl final : public MemoryRetainer {
     NGTCP2_CALLBACK_SCOPE(session)
     Debug(
         session, "Max remote bidi streams increased to %" PRIu64, max_streams);
+    session->application().ExtendMaxRemoteStreamsBidi(max_streams);
     return NGTCP2_SUCCESS;
   }
 

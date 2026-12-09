@@ -238,3 +238,105 @@ const decoder = new TextDecoder();
   await clientSession.close();
   await serverEndpoint.close();
 }
+
+{
+  const serverDone = Promise.withResolvers();
+
+  const serverEndpoint = await listen(mustCall(async (ss) => {
+    ss.onstream = mustCall(async (stream) => {
+      await stream.closed;
+      ss.close();
+      serverDone.resolve();
+    });
+  }), {
+    sni: { '*': { keys: [key], certs: [cert] } },
+    onheaders: mustCall(function() {
+      this.sendHeaders({ ':status': '200' }, { terminal: true });
+    }),
+  });
+
+  const clientSession = await connect(serverEndpoint.address, {
+    servername: 'localhost',
+    verifyPeer: 'manual',
+    transportParams: { initialMaxStreamsBidi: 0 },
+  });
+  await clientSession.opened;
+
+  const stream = clientSession.createBidirectionalStream({
+    headers: {
+      ':method': 'GET',
+      ':path': '/',
+      ':scheme': 'https',
+      ':authority': 'localhost',
+    },
+    onheaders: mustCall(function(headers) {
+      assert.strictEqual(headers[':status'], 200);
+    }),
+  });
+  stream.setPriority({ level: 'high' });
+
+  await Promise.all([stream.closed, serverDone.promise]);
+  await clientSession.close();
+  await serverEndpoint.close();
+}
+
+{
+  const serverDone = Promise.withResolvers();
+
+  const serverEndpoint = await listen(mustCall(async (ss) => {
+    ss.onstream = mustCall(async (stream) => {
+      if (stream.id === 4n) {
+        await bytes(stream);
+        assert.deepStrictEqual(stream.priority, { level: 'high', incremental: false });
+        stream.writer.endSync();
+      }
+      await stream.closed;
+      if (stream.id === 4n) {
+        ss.close();
+        serverDone.resolve();
+      }
+    }, 2);
+  }), {
+    sni: { '*': { keys: [key], certs: [cert] } },
+    transportParams: { initialMaxStreamsBidi: 1 },
+    onheaders: mustCall(function(headers) {
+      this.sendHeaders({ ':status': '200' },
+                       { terminal: headers[':path'] === '/first' });
+    }, 2),
+  });
+
+  const clientSession = await connect(serverEndpoint.address, {
+    servername: 'localhost',
+    verifyPeer: 'manual',
+    transportParams: { initialMaxStreamsBidi: 1 },
+  });
+  await clientSession.opened;
+
+  const stream1 = clientSession.createBidirectionalStream({
+    headers: {
+      ':method': 'GET',
+      ':path': '/first',
+      ':scheme': 'https',
+      ':authority': 'localhost',
+    },
+    onheaders: mustCall(),
+  });
+  await stream1.closed;
+
+  const stream2 = clientSession.createBidirectionalStream({
+    onheaders: mustCall(function() {
+      this.setPriority({ level: 'high' });
+      this.writer.endSync();
+    }),
+  });
+  stream2.sendHeaders({
+    ':method': 'POST',
+    ':path': '/second',
+    ':scheme': 'https',
+    ':authority': 'localhost',
+  }, { terminal: false });
+
+  await Promise.all([bytes(stream2), stream2.closed, serverDone.promise]);
+  await clientSession.close();
+  await serverEndpoint.close();
+}
