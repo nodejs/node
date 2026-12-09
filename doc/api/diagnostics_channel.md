@@ -1641,7 +1641,7 @@ diagnosticsChannel.subscribe('crypto.fips.indicator', (message) => {
 ##### Event: `'crypto.asymmetric.operation'`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 * `api` {string} `'node'` for the `node:crypto` APIs or `'webcrypto'` for the
@@ -1982,7 +1982,7 @@ Emitted when [`net.Server.listen()`][] is returning an error.
 #### TLS
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 > Stability: 1 - Experimental

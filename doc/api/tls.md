@@ -691,7 +691,7 @@ server.on('keylog', (line, tlsSocket) => {
 <!-- YAML
 added: v0.9.2
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs-private/node-private/pull/951
     description: The `sessionData` is now opaque and bound to the SNI.
   - version: v0.11.12
@@ -773,7 +773,7 @@ An npm module like [asn1.js][] may be used to parse the certificates.
 <!-- YAML
 added: v0.9.2
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs-private/node-private/pull/951
     description: The `sessionData` is now opaque and bound to the SNI.
 -->
@@ -1359,7 +1359,7 @@ to implement the `tls-unique` channel binding from [RFC 5929][].
 ### `tlsSocket.getNegotiatedGroup()`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 * Returns: {string|undefined} The name of the TLS group used for key
@@ -2618,7 +2618,7 @@ console.log(tls.getCiphers()); // ['aes128-gcm-sha256', 'aes128-sha', ...]
 ## `tls.getGroups()`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 * Returns: {string\[]}
@@ -2659,7 +2659,7 @@ console.log(tls.getCertificateCompressionAlgorithms()); // ['zlib', 'brotli', 'z
 
 <!-- YAML
 added: v12.3.0
-deprecated: REPLACEME
+deprecated: v27.0.0-alpha.0.3.0
 -->
 
 > Stability: 0 - Deprecated. Use [`tls.getCACertificates()`][] instead.

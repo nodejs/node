@@ -4503,7 +4503,7 @@ events, timed out sockets must be handled explicitly.
 #### `request.signal`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 * Type: {AbortSignal}
@@ -4676,7 +4676,7 @@ After this event, no more events will be emitted on the response object.
 #### Event: `'sendingHeaders'`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 Emitted synchronously, exactly once, immediately before the response headers are
