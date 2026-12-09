@@ -49,6 +49,7 @@ for (const [label, abandon] of cases) {
   const serverEndpoint = await listen(mustCall((serverSession) => {
     serverSession.onerror = () => {};
   }), {
+    alpn: ['h3'],
     sni: { '*': { keys: [key], certs: [cert] } },
     onheaders: mustCall(function(headers) {
       // Submit response headers, then abandon the first request in the
@@ -61,6 +62,7 @@ for (const [label, abandon] of cases) {
   });
 
   const clientSession = await connect(serverEndpoint.address, {
+    alpn: 'h3',
     servername: 'localhost',
     verifyPeer: 'manual',
   });
