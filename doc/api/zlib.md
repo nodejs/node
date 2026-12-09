@@ -2812,7 +2812,15 @@ them) emits an experimental warning the first time; merely importing
 Sets the default ceiling used by [`zipEntry.content()`][] when no explicit
 `maxSize` option is given. This is a guard against zip bombs: an archive
 whose central directory declares a member larger than this is rejected
-before allocating memory for it. Streaming reads
+before allocating memory for it. The ceiling applies to a single entry; it
+does not bound the aggregate decompressed size when an application reads
+every entry in an archive. A highly-compressible bomb can be split across
+many entries, each individually below this ceiling, and still cause a large
+amount of decompression work from a small archive. A caller processing an
+untrusted archive should therefore enforce its own total budget (for
+example, by passing a per-call `maxSize`, by using
+[`zipEntry.contentIterator()`][] and summing chunk lengths as they are read,
+or by limiting which entries it requests). Streaming reads
 ([`zipEntry.contentIterator()`][], [`zipFile.stream()`][]) are bounded-memory
 by design and are not affected by this setting.
 
