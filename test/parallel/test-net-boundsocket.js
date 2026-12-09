@@ -450,3 +450,107 @@ if (common.hasIPv6) {
     bound.close();
   }
 }
+
+// Server adoption with AbortSignal: aborting inside the listening callback
+// closes the server and emits 'close'.
+{
+  const controller = new AbortController();
+  const bound = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+  const server = net.createServer();
+
+  server.on('close', common.mustCall());
+
+  server.listen({
+    handle: bound,
+    signal: controller.signal,
+  }, common.mustCall(() => {
+    controller.abort();
+  }));
+}
+
+// Server adoption with AbortSignal: aborting immediately after listen()
+// closes the server without leaking the handle.
+{
+  const controller = new AbortController();
+  const bound = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+  const server = net.createServer();
+
+  server.on('close', common.mustCall());
+
+  server.listen({
+    handle: bound,
+    signal: controller.signal,
+  });
+  controller.abort();
+}
+
+// Server adoption with a pre-aborted AbortSignal closes the server.
+{
+  const bound = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+  const server = net.createServer();
+
+  server.on('close', common.mustCall());
+
+  server.listen({
+    handle: bound,
+    signal: AbortSignal.abort(),
+  });
+}
+
+// Server adoption with an invalid signal throws before consuming BoundSocket.
+{
+  const bound = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+  const server = net.createServer();
+
+  assert.throws(() => {
+    server.listen({
+      handle: bound,
+      signal: 'INVALID_SIGNAL',
+    });
+  }, {
+    code: 'ERR_INVALID_ARG_TYPE',
+    name: 'TypeError',
+  });
+
+  // Ownership was not transferred, so address() and close() still work.
+  assert.strictEqual(typeof bound.address().port, 'number');
+  bound.close();
+}
+
+// Pipe BoundSocket adoption with AbortSignal closes the server on abort.
+{
+  const controller = new AbortController();
+  const bound = new net.BoundSocket({ path: `${common.PIPE}-signal` });
+  const server = net.createServer();
+
+  server.on('close', common.mustCall());
+
+  server.listen({
+    handle: bound,
+    signal: controller.signal,
+  }, common.mustCall(() => {
+    controller.abort();
+  }));
+}
+
+// Failed BoundSocket adoption must not register the abort listener on the
+// server, so a subsequent listen() on the same server is unaffected.
+{
+  const controller = new AbortController();
+  const bound = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+  bound.close();
+
+  const server = net.createServer();
+  assert.throws(() => {
+    server.listen({
+      handle: bound,
+      signal: controller.signal,
+    });
+  }, { code: 'ERR_SOCKET_HANDLE_ADOPTED' });
+
+  server.listen(0, '127.0.0.1', common.mustCall(() => {
+    controller.abort();
+    assert.strictEqual(server.listening, true);
+    server.close(common.mustCall());
+  }));
+}
