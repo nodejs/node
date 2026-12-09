@@ -4,6 +4,7 @@
 #include "util-inl.h"
 #include "v8.h"
 
+#define IGNAME_USE_SIMDUTF
 #include "igname/emitter.hpp"
 #include "igname/igname.hpp"
 
