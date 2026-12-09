@@ -7,8 +7,8 @@ if (!common.hasCrypto)
 
 const {
   X509Certificate,
-  createHash,
   createPrivateKey,
+  createPublicKey,
   generateKeyPairSync,
   createSign,
 } = require('crypto');
@@ -29,29 +29,29 @@ const key = readFileSync(fixtures.path('keys', 'agent1-key.pem'));
 const ca = readFileSync(fixtures.path('keys', 'ca1-cert.pem'));
 
 const privateKey = createPrivateKey(key);
+const spkiDer = { format: 'der', type: 'spki' };
 
 if (!isBoringSSL) {
-  const expectedPubkeys = [
-    [
-      'rsa_pss_cert_2048.pem',
-      292,
-      'dff998a209bfa2e6ded1208c6e57f5b6bdedfa44b631265e3e244f38e637f6e4',
-    ],
-    [
-      'rsa_pss_cert_2048_sha256_sha256_16.pem',
-      342,
-      'da0bcd53fbe3969c7cc2730f86abc34e0e1c340264bbdfa3faf01484c2eeece0',
-    ],
-  ];
-
-  for (const [name, length, digest] of expectedPubkeys) {
+  for (const [name, restrictions] of [
+    ['rsa_pss_cert_2048.pem', {}],
+    ['rsa_pss_cert_2048_sha256_sha256_16.pem', {
+      hashAlgorithm: 'sha256',
+      mgf1HashAlgorithm: 'sha256',
+      saltLength: 16,
+    }],
+  ]) {
     const pssCert = new X509Certificate(
       readFileSync(fixtures.path('keys', name)));
     const pubkey = pssCert.toLegacyObject().pubkey;
-    assert.strictEqual(pubkey.length, length);
-    assert.strictEqual(
-      createHash('sha256').update(pubkey).digest('hex'),
-      digest);
+    assert.deepStrictEqual(pubkey, pssCert.publicKey.export(spkiDer), name);
+
+    const imported = createPublicKey({ key: pubkey, ...spkiDer });
+    assert.strictEqual(imported.asymmetricKeyType, 'rsa-pss', name);
+    assert.deepStrictEqual(imported.asymmetricKeyDetails, {
+      modulusLength: 2048,
+      publicExponent: 65537n,
+      ...restrictions,
+    }, name);
   }
 }
 
@@ -381,6 +381,7 @@ oans248kpal88CGqsN2so/wZKxVnpiXlPHMdiNL7hRSUqlHkUi07FrP2Htg8kjI=
   assert.deepStrictEqual(legacyObject.subject, legacyObjectCheck.subject);
   assert.deepStrictEqual(legacyObject.issuer, legacyObjectCheck.issuer);
   assert.deepStrictEqual(legacyObject.infoAccess, legacyObjectCheck.infoAccess);
+  assert.deepStrictEqual(legacyObject.pubkey, x509.publicKey.export(spkiDer));
   assert.match(legacyObject.modulus, legacyObjectCheck.modulusPattern);
   assert.strictEqual(legacyObject.bits, legacyObjectCheck.bits);
   assert.strictEqual(legacyObject.exponent, legacyObjectCheck.exponent);
