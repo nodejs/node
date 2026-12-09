@@ -16,8 +16,8 @@
 #include "v8.h"
 
 #define POMODORO_USE_SIMDUTF
-#include "pomodoro/pomodoro.hpp"
 #include "pomodoro/emitter.hpp"
+#include "pomodoro/pomodoro.hpp"
 
 namespace node {
 namespace toml {
@@ -94,10 +94,10 @@ class ParseHandler : public pomodoro::BaseHandler {
 
   bool OnInteger(const pomodoro::Place& place, int64_t value) {
     HandleScope scope(isolate_);
-    Local<Value> num = use_bigint_
-                           ? BigInt::New(isolate_, value).As<Value>()
-                           : Number::New(isolate_, static_cast<double>(value))
-                                 .As<Value>();
+    Local<Value> num =
+        use_bigint_
+            ? BigInt::New(isolate_, value).As<Value>()
+            : Number::New(isolate_, static_cast<double>(value)).As<Value>();
     return SetValue(place, num);
   }
 
@@ -273,8 +273,7 @@ bool DateToDatetime(double ms, pomodoro::Datetime* dt) {
   const int64_t z = days + 719468;
   const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
   const uint32_t doe = static_cast<uint32_t>(z - era * 146097);
-  const uint32_t yoe =
-      (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  const uint32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
   const int64_t y = static_cast<int64_t>(yoe) + era * 400;
   const uint32_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
   const uint32_t mp = (5 * doy + 2) / 153;
@@ -422,11 +421,10 @@ class Stringifier {
     }
 
     Local<Array> keys;
-    if (!obj->GetOwnPropertyNames(
-                context_,
-                static_cast<PropertyFilter>(v8::ONLY_ENUMERABLE |
-                                            v8::SKIP_SYMBOLS),
-                KeyConversionMode::kConvertToString)
+    if (!obj->GetOwnPropertyNames(context_,
+                                  static_cast<PropertyFilter>(
+                                      v8::ONLY_ENUMERABLE | v8::SKIP_SYMBOLS),
+                                  KeyConversionMode::kConvertToString)
              .ToLocal(&keys)) {
       return false;
     }
