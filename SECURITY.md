@@ -287,6 +287,10 @@ then untrusted input must not lead to arbitrary JavaScript code execution.
 * Inputs provided to it by the code it is asked to run, as it is the
   responsibility of the application to perform the required input validations,
   e.g. the input to `JSON.parse()`.
+  Unlike string keys, integer keys in `Map` and `Set` have non-randomized
+  hashes. Collisions chosen by an attacker who controls the input can make
+  operations take quadratic time. Applications should validate input, limit
+  the number of untrusted keys, or use alternative data structures.
 * Any connection used for inspector (debugger protocol) regardless of being
   opened by command line options or Node.js APIs, and regardless of the remote
   end being on the local machine or remote.
