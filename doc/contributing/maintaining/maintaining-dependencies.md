@@ -13,7 +13,6 @@ This a list of all the dependencies:
 * [amaro][]
 * [brotli][]
 * [c-ares][]
-* [merve][]
 * [corepack][]
 * [crates][]
 * [googletest][]
@@ -25,6 +24,7 @@ This a list of all the dependencies:
 * [libuv][]
 * [LIEF][]
 * [llhttp][]
+* [merve][]
 * [nbytes][]
 * [ncrypto][]
 * [nghttp2][]
@@ -33,6 +33,7 @@ This a list of all the dependencies:
 * [npm][]
 * [openssl][]
 * [perfetto][]
+* [pomodoro][]
 * [postject][]
 * [simdjson][]
 * [sqlite][]
@@ -406,6 +407,11 @@ See [maintaining-openssl][] for more information.
 The [perfetto](https://github.com/google/perfetto) dependency is used to
 generate performance traces for Node.js and V8.
 
+### Pomodoro
+
+The [pomodoro](https://github.com/jasnell/pomodoro) dependency is
+a header-only C++ library for parsing and serializing TOML.
+
 ### postject
 
 The [postject](https://github.com/nodejs/postject) dependency is used for the
@@ -490,6 +496,7 @@ according to [RFC 8878](https://datatracker.ietf.org/doc/html/rfc8878).
 [npm]: #npm
 [openssl]: #openssl
 [perfetto]: #perfetto
+[pomodoro]: #pomodoro
 [postject]: #postject
 [simdjson]: #simdjson
 [sqlite]: #sqlite

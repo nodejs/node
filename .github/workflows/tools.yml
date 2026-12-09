@@ -37,6 +37,7 @@ on:
           - nghttp3
           - ngtcp2
           - perfetto
+          - pomodoro
           - postject
           - root-certificates
           - simdjson
@@ -258,6 +259,14 @@ jobs:
             label: dependencies
             run: |
               ./tools/dep_updaters/update-perfetto.sh > temp-output
+              cat temp-output
+              tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
+              rm temp-output
+          - id: pomodoro
+            subsystem: deps
+            label: dependencies
+            run: |
+              ./tools/dep_updaters/update-pomodoro.sh > temp-output
               cat temp-output
               tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
               rm temp-output
