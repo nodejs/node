@@ -7,9 +7,9 @@
 // assertion failure in nghttp3 (conn->tx.ctrl != NULL).
 //
 // The test creates an H3 server and a client that immediately closes the
-// session before the handshake completes. The server creates the H3
-// application during ALPN negotiation, but Start() (which binds control
-// streams) hasn't been called yet when the session is torn down.
+// session before the handshake completes. The server attaches the H3
+// application, but Start() (which binds control streams) hasn't
+// been called yet when the session is torn down.
 // The server must handle this gracefully without crashing.
 
 import { hasQuic, skip, mustNotCall } from '../common/index.mjs';

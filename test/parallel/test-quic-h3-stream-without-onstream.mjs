@@ -151,11 +151,7 @@ const kNonConsumerCallbacks = ['oninfo', 'ontrailers', 'onwanttrailers'];
   // session actually attaches to a received stream.
   const bootstrap = await listen(mustCall((session) => {
     session.onerror = () => {};
-  }), {
-    alpn: ['h3'],
-    sni: { '*': { keys: [key], certs: [cert] } },
-    onstream: () => {},
-  });
+  }), { alpn: ['h3'], sni: { '*': { keys: [key], certs: [cert] } }, onstream: () => {} });
   const bootSession = await connect(bootstrap.address, {
     alpn: 'h3',
     servername: 'localhost',
