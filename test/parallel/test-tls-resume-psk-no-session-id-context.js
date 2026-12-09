@@ -107,7 +107,14 @@ async function test(version, ciphers) {
   // The ticket of the low application must not get into the high one, which
   // has to run its own PSK callback and reject the low identity.
   await connect(high, session);
-  assert.deepStrictEqual(high.observed.calls, ['low'], version);
+
+  // We must see a 'low' call. We may also see a preceding call, because TLS 1.3
+  // clients offer their ticket as a PSK identity too, which reaches here if its
+  // random bytes (up to the first NUL) happen to be valid UTF-8.
+  const { calls } = high.observed;
+  assert.ok(calls.length === 1 || calls.length === 2, version);
+  assert.strictEqual(calls.at(-1), 'low', version);
+
   assert.deepStrictEqual(high.observed.accepted, [], version);
 
   low.close();
