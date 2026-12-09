@@ -46,6 +46,7 @@ dc.subscribe('quic.session.goaway', mustCall((msg) => {
     serverSession = ss;
     ss.onstream = mustCall(2);
   }), {
+    alpn: ['h3'],
     sni: { '*': { keys: [key], certs: [cert] } },
     onheaders: mustCall(function(headers) {
       const path = headers[':path'];
@@ -67,6 +68,7 @@ dc.subscribe('quic.session.goaway', mustCall((msg) => {
   });
 
   const clientSession = await connect(serverEndpoint.address, {
+    alpn: 'h3',
     servername: 'localhost',
     verifyPeer: 'manual',
     // Ongoaway fires when the peer sends GOAWAY.

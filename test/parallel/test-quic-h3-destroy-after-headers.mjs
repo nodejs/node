@@ -34,6 +34,7 @@ function request(session, path) {
 const serverEndpoint = await listen(mustCall((serverSession) => {
   serverSession.onerror = () => {};
 }), {
+  alpn: ['h3'],
   sni: { '*': { keys: [key], certs: [cert] } },
   onheaders: mustCall(function(headers) {
     const abandon = headers[':path'] === '/abandon';
@@ -48,6 +49,7 @@ const serverEndpoint = await listen(mustCall((serverSession) => {
 });
 
 const clientSession = await connect(serverEndpoint.address, {
+  alpn: 'h3',
   servername: 'localhost',
   verifyPeer: 'manual',
 });

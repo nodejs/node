@@ -25,12 +25,14 @@ const serverEndpoint = await listen(mustCall(async (serverSession) => {
   serverOpened.resolve();
   serverSession.close();
 }), {
+  alpn: ['h3'],
   sni: { '*': { keys: [key], certs: [cert] } },
 });
 
 assert.notStrictEqual(serverEndpoint.address, undefined);
 
 const clientSession = await connect(serverEndpoint.address, {
+  alpn: 'h3',
   servername: 'localhost',
   verifyPeer: 'manual',
 });

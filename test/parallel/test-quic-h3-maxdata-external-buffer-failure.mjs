@@ -33,6 +33,7 @@ const endpoint = await listen((session) => {
     for await (const _ of stream) { /* reading extends the window */ }
   };
 }, {
+  alpn: ['h3'],
   sni: { '*': { keys: [key], certs: [cert] } },
   transportParams: {
     initialMaxStreamDataBidiRemote: 1024 * 1024,  // Make sure maxstreamdata does not block
@@ -42,6 +43,7 @@ const endpoint = await listen((session) => {
 });
 
 const session = await connect(endpoint.address, {
+  alpn: 'h3',
   servername: 'localhost',
   verifyPeer: 'manual',
 });

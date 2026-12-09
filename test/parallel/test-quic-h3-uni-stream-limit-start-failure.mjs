@@ -20,6 +20,7 @@ const cert = fixtures.readKey('agent1-cert.pem');
 const serverEndpoint = await listen(async (serverSession) => {
   await serverSession.closed;
 }, {
+  alpn: ['h3'],
   sni: { '*': { keys: [key], certs: [cert] } },
   // No uni streams allowed:
   transportParams: { initialMaxStreamsUni: 0 },
@@ -29,6 +30,7 @@ const serverEndpoint = await listen(async (serverSession) => {
 // Expect the client to cleanly fail - not crash the process
 await assert.rejects(async () => {
   const clientSession = await connect(serverEndpoint.address, {
+    alpn: 'h3',
     servername: 'localhost',
     verifyPeer: 'manual',
   });

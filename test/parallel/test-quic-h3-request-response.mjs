@@ -41,6 +41,7 @@ const serverEndpoint = await listen(mustCall(async (serverSession) => {
     serverDone.resolve();
   });
 }), {
+  alpn: ['h3'],
   sni: { '*': { keys: [key], certs: [cert] } },
   // Default ALPN is h3 — omitted intentionally to exercise the default.
   //
@@ -73,6 +74,7 @@ const serverEndpoint = await listen(mustCall(async (serverSession) => {
 });
 
 const clientSession = await connect(serverEndpoint.address, {
+  alpn: 'h3',
   servername: 'localhost',
   verifyPeer: 'manual',
   // Default ALPN is h3.
