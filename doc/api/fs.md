@@ -7995,6 +7995,35 @@ added:
 This property is `true` if the underlying file has not been opened yet,
 i.e. before the `'ready'` event is emitted.
 
+#### `readStream.start`
+
+<!-- YAML
+
+added: v0.1.31
+
+-->
+
+* Type: {integer|undefined}
+
+The byte offset the stream started reading from, as specified in the `start`
+option passed to `fs.createReadStream()`. If no `start` option was specified,
+this property is `undefined`, and the stream reads sequentially from the
+current file position.
+
+#### `readStream.end`
+
+<!-- YAML
+
+added: v0.1.31
+
+-->
+
+* Type: {integer}
+
+The byte offset the stream will stop reading at, as specified in the `end`
+option passed to `fs.createReadStream()`. If no `end` option was specified,
+this property is `Infinity`.
+
 ### Class: `fs.Stats`
 
 <!-- YAML
