@@ -150,6 +150,11 @@ const decoder = new TextDecoder();
   const serverDone = Promise.withResolvers();
 
   const serverEndpoint = await listen(mustCall(async (ss) => {
+    ss.onsettings = mustCall((appopt) => {
+      assert.strictEqual(appopt.enableDatagrams, true);
+      assert.strictEqual(appopt.enableConnectProtocol, false);
+      // Must be false, as this is only sent from server side
+    });
     ss.onstream = mustCall(async (stream) => {
       await stream.closed;
       ss.close();
@@ -164,11 +169,6 @@ const decoder = new TextDecoder();
       this.writer.writeSync(encoder.encode('settings-ok'));
       this.writer.endSync();
     }),
-    onapplication: mustCall((appopt) => {
-      assert.strictEqual(appopt.enableDatagrams, true);
-      assert.strictEqual(appopt.enableConnectProtocol, false);
-      // Must be false, as this is only sent from server side
-    })
   });
 
   const clientSession = await connect(serverEndpoint.address, {
@@ -177,7 +177,7 @@ const decoder = new TextDecoder();
     verifyPeer: 'manual',
     application: { enableConnectProtocol: true, enableDatagrams: true },
   });
-  clientSession.onapplication = mustCall((appopt) => {
+  clientSession.onsettings = mustCall((appopt) => {
     assert.strictEqual(appopt.enableConnectProtocol, true);
     assert.strictEqual(appopt.enableDatagrams, true);
   });

@@ -13,7 +13,7 @@ if (!hasQuic) {
   skip('QUIC is not enabled');
 }
 
-const { listen, connect } = await import('node:quic');
+const { listen, connect, Http3Session } = await import('node:quic');
 const { createPrivateKey } = await import('node:crypto');
 const { bytes } = await import('stream/iter');
 
@@ -51,10 +51,13 @@ const decoder = new TextDecoder();
     }),
   });
 
-  const clientSession = await connect(serverEndpoint.address, {
+  const connection = await connect(serverEndpoint.address, {
     alpn: 'h3',
+    autoStart: false,
     servername: 'example.com',
     verifyPeer: 'manual',
+  });
+  const clientSession = Http3Session.start(connection, {
     // Client receives ORIGIN frame via onorigin callback.
     onorigin: mustCall(function(origins) {
       assert.ok(Array.isArray(origins));
@@ -131,10 +134,13 @@ const decoder = new TextDecoder();
     }),
   });
 
-  const clientSession = await connect(serverEndpoint.address, {
+  const connection = await connect(serverEndpoint.address, {
     alpn: 'h3',
+    autoStart: false,
     servername: 'custom-port.example.com',
     verifyPeer: 'manual',
+  });
+  const clientSession = Http3Session.start(connection, {
     onorigin: mustCall(function(origins) {
       assert.ok(Array.isArray(origins));
 
