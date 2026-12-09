@@ -116,7 +116,7 @@ assert.strictEqual(stringify({ [Symbol('k')]: 1 }), '{}');
 
 // Keys are strings, quoted when they would read back as something else.
 roundTrip({ '': 1, 'a b': 2, 'true': 3, '1': 4, '?': 5, 'k: v': 6, 'multi\nline': 7, '[x]': 8,
-            '__proto__': 9, ['x'.repeat(1100)]: 10 });
+            ['__proto__']: 9, ['x'.repeat(1100)]: 10 });
 assert.deepStrictEqual(Object.keys(parse(stringify({ b: 1, a: 2, 1: 3 }))), ['1', 'b', 'a']);
 
 // The replacer.
@@ -134,6 +134,15 @@ assert.strictEqual(stringify({ a: 1 }, () => undefined), undefined);
   const keys = ['a'];
   Object.defineProperty(keys, 0, { get() { keys.push('b'); return 'a'; } });
   assert.strictEqual(stringify({ a: 1, b: 2 }, keys), '{a: 1}');
+}
+{
+  const withLength = (array, length) => new Proxy(array, {
+    get: (target, key) => (key === 'length' ? length : Reflect.get(target, key)),
+  });
+  assert.strictEqual(stringify(withLength([1, 2], 1.5)), '[1]');
+  assert.strictEqual(stringify(withLength([1, 2], NaN)), '[]');
+  assert.strictEqual(stringify(withLength([1, 2], -1)), '[]');
+  assert.strictEqual(stringify({ a: 1, b: 2 }, withLength(['a', 'b'], 1.5)), '{a: 1}');
 }
 {
   const holders = [];

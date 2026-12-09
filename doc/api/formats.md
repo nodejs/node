@@ -157,9 +157,9 @@ console.log(yaml.stringify(config, null, 2));
 Strings are written without quotes when a parser would read them back
 unchanged. A string that would resolve to another type, such as `'true'` or
 `'1.5'`, that is empty or holds characters with a meaning in YAML, is quoted. A
-string with several lines becomes a literal block scalar in block style. The
-output of block style ends with a line break; the output of flow style does
-not.
+string with several lines can be written as a literal block scalar in block
+style. The output of block style ends with a line break; the output of flow
+style does not.
 
 ```mjs
 import yaml from 'node:formats/yaml';
