@@ -382,7 +382,7 @@ Gets and sets the port portion of the URL.
 
 The port value may be a number or a string containing a number in the range
 `0` to `65535` (inclusive). Setting the value to the default port of the
-`URL` objects given `protocol` will result in the `port` value becoming
+`URL` object's given `protocol` will result in the `port` value becoming
 the empty string (`''`).
 
 The port value can be an empty string in which case the port depends on
@@ -538,7 +538,7 @@ console.log(myURL.href);
 // Prints https://example.org/abc?abc=xyz
 ```
 
-Any invalid URL characters appearing in the value assigned the `search`
+Any invalid URL characters appearing in the value assigned to the `search`
 property will be [percent-encoded][]. The selection of which
 characters to percent-encode may vary somewhat from what the [`url.parse()`][]
 and [`url.format()`][] methods would produce.
@@ -586,7 +586,7 @@ console.log(myURL.href);
 // Prints https://123:xyz@example.com/
 ```
 
-Any invalid URL characters appearing in the value assigned the `username`
+Any invalid URL characters appearing in the value assigned to the `username`
 property will be [percent-encoded][]. The selection of which
 characters to percent-encode may vary somewhat from what the [`url.parse()`][]
 and [`url.format()`][] methods would produce.
