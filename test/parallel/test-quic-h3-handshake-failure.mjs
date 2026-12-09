@@ -29,6 +29,7 @@ const cert = fixtures.readKey('agent1-cert.pem');
 const serverEndpoint = await listen(async (serverSession) => {
   await serverSession.closed;
 }, {
+  alpn: ['h3'],
   sni: { '*': { keys: [key], certs: [cert] } },
   onheaders: mustNotCall(),
 });
@@ -41,6 +42,7 @@ const clientSession = await connect(serverEndpoint.address, {
   verifyPeer: 'manual',
   // h3 ALPN — must match the server so the H3 application is selected
   // on the server side before we tear it down.
+  alpn: 'h3',
 });
 
 // Close immediately — don't wait for handshake.

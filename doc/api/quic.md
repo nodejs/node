@@ -3150,7 +3150,7 @@ The negotiated ALPN determines which Application implementation is used
 for the session. `'h3'` and `'h3-*'` variants select the HTTP/3
 application; all other values select the default application.
 
-Default: `'h3'`
+This option is required; omitting it throws `ERR_MISSING_OPTION`.
 
 #### `sessionOptions.application`
 
@@ -4183,9 +4183,7 @@ added:
 
 When the negotiated ALPN identifier is `'h3'` (or one of the `'h3-*'`
 draft variants), the QUIC session runs the HTTP/3 application backed
-by `nghttp3`. `'h3'` is the default ALPN for `quic.connect()` and
-`quic.listen()`, so HTTP/3 is what you get unless you select a
-different ALPN explicitly.
+by `nghttp3`.
 
 Selecting the HTTP/3 application enables a number of stream- and
 session-level capabilities that are not available to non-HTTP/3
@@ -4227,7 +4225,7 @@ import { connect } from 'node:quic';
 import process from 'node:process';
 
 const session = await connect('example.com:443', {
-  // ALPN defaults to 'h3'.
+  alpn: 'h3',
   servername: 'example.com',
 });
 await session.opened;
@@ -4283,8 +4281,8 @@ const endpoint = await listen((session) => {
   // stream. It is optional here: with `onheaders` configured below,
   // request streams are consumed through that callback.
 }, {
+  alpn: ['h3'],
   sni: { '*': { keys: [defaultKey], certs: [defaultCert] } },
-  // ALPN defaults to 'h3'.
   onheaders(headers) {
     // `this` is the QuicStream. Pseudo-headers are available on the
     // request header block (`:method`, `:path`, `:scheme`,
