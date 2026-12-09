@@ -1974,12 +1974,15 @@ class Parser {
       const char* v = p_;
       while (p_ < end_ && *p_ >= '0' && *p_ <= '9') ++p_;
       if (p_ == v || Peek() != '.') return Fail("invalid YAML version");
-      const std::string_view major(v, p_ - v);
+      // Not "major" and "minor": some systems define those as macros.
+      const std::string_view major_version(v, p_ - v);
       ++p_;
-      const char* minor = p_;
+      const char* minor_version = p_;
       while (p_ < end_ && *p_ >= '0' && *p_ <= '9') ++p_;
-      if (p_ == minor || !IsBlankZ(p_)) return Fail("invalid YAML version");
-      if (major != "1") return Fail("unsupported YAML version");
+      if (p_ == minor_version || !IsBlankZ(p_)) {
+        return Fail("invalid YAML version");
+      }
+      if (major_version != "1") return Fail("unsupported YAML version");
       return ExpectLineEnd("unexpected content after a %YAML directive");
     }
     if (directive == "TAG") {
