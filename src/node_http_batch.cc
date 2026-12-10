@@ -688,6 +688,10 @@ class BatchServer : public AsyncWrap {
   void MemoryInfo(MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(BatchServer)
   SET_SELF_SIZE(BatchServer)
+  // Like an unref()ed handle, which lets the process exit while it is open.
+  bool IsNotIndicativeOfMemoryLeakAtExit() const override {
+    return IsWeakOrDetached() || !refed_;
+  }
 
   uint32_t NextId() {
     do {
