@@ -2310,6 +2310,12 @@ int Http2Session::OnSendData(
   return 0;
 }
 
+static bool HeadersEndStream(int options) {
+  return (options & STREAM_OPTION_EMPTY_PAYLOAD) &&
+         (!(options & STREAM_OPTION_GET_TRAILERS) ||
+          (options & STREAM_OPTION_AUTO_EMPTY_TRAILERS));
+}
+
 // Creates a new Http2Stream and submits a new http2 request.
 Http2Stream* Http2Session::SubmitRequest(
     const Http2Priority& priority,
@@ -2319,14 +2325,14 @@ Http2Stream* Http2Session::SubmitRequest(
   Debug(this, "submitting request");
   Http2Scope h2scope(this);
   Http2Stream* stream = nullptr;
-  Http2Stream::Provider::Stream prov(options);
-  *ret = nghttp2_submit_request(
-      session_.get(),
-      &priority,
-      headers.data(),
-      headers.length(),
-      *prov,
-      nullptr);
+  Http2Stream::Provider::Stream prov;
+  bool end_stream = HeadersEndStream(options);
+  *ret = nghttp2_submit_request(session_.get(),
+                                &priority,
+                                headers.data(),
+                                headers.length(),
+                                end_stream ? nullptr : *prov,
+                                nullptr);
   CHECK_NE(*ret, NGHTTP2_ERR_NOMEM);
   if (*ret > 0) [[likely]] {
     stream = Http2Stream::New(this, *ret, NGHTTP2_HCAT_HEADERS, options);
@@ -2663,13 +2669,13 @@ int Http2Stream::SubmitResponse(const Http2Headers& headers, int options) {
   if (!is_writable())
     options |= STREAM_OPTION_EMPTY_PAYLOAD;
 
-  Http2Stream::Provider::Stream prov(this, options);
-  int ret = nghttp2_submit_response(
-      session_->session(),
-      id_,
-      headers.data(),
-      headers.length(),
-      *prov);
+  Http2Stream::Provider::Stream prov(this);
+  bool end_stream = HeadersEndStream(options);
+  int ret = nghttp2_submit_response(session_->session(),
+                                    id_,
+                                    headers.data(),
+                                    headers.length(),
+                                    end_stream ? nullptr : *prov);
   CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
   return ret;
 }
@@ -2746,7 +2752,7 @@ int Http2Stream::SubmitEmptyTrailers() {
   CHECK(!this->is_destroyed());
   Http2Scope h2scope(this);
   Debug(this, "sending empty trailers");
-  Http2Stream::Provider::Stream prov(this, 0);
+  Http2Stream::Provider::Stream prov(this);
   int ret = nghttp2_submit_data(
       session_->session(), NGHTTP2_FLAG_END_STREAM, id_, *prov);
   CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
@@ -3025,15 +3031,13 @@ bool Http2Stream::AddHeader(nghttp2_rcbuf* name,
 }
 
 // A Provider is the thing that provides outbound DATA frame data.
-Http2Stream::Provider::Provider(Http2Stream* stream, int options) {
+Http2Stream::Provider::Provider(Http2Stream* stream) {
   CHECK(!stream->is_destroyed());
   provider_.source.ptr = stream;
-  empty_ = options & STREAM_OPTION_EMPTY_PAYLOAD;
 }
 
-Http2Stream::Provider::Provider(int options) {
+Http2Stream::Provider::Provider() {
   provider_.source.ptr = nullptr;
-  empty_ = options & STREAM_OPTION_EMPTY_PAYLOAD;
 }
 
 Http2Stream::Provider::~Provider() {
@@ -3042,13 +3046,12 @@ Http2Stream::Provider::~Provider() {
 
 // The Stream Provider pulls data from a linked list of uv_buf_t structs
 // built via the StreamBase API and the Streams js API.
-Http2Stream::Provider::Stream::Stream(int options)
-    : Http2Stream::Provider(options) {
+Http2Stream::Provider::Stream::Stream() : Http2Stream::Provider() {
   provider_.read_callback = Http2Stream::Provider::Stream::OnRead;
 }
 
-Http2Stream::Provider::Stream::Stream(Http2Stream* stream, int options)
-    : Http2Stream::Provider(stream, options) {
+Http2Stream::Provider::Stream::Stream(Http2Stream* stream)
+    : Http2Stream::Provider(stream) {
   provider_.read_callback = Http2Stream::Provider::Stream::OnRead;
 }
 
