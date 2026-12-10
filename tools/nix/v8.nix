@@ -29,6 +29,7 @@ let
   useSharedSimdutf = builtins.elem "--shared-simdutf" configureFlags;
   useSharedTemporal = builtins.elem "--shared-temporal_capi" configureFlags;
   useSharedZlib = builtins.elem "--shared-zlib" configureFlags;
+  useSharedV8Zlib = builtins.elem "--shared-v8-zlib" configureFlags;
 
   src =
     let
@@ -87,6 +88,7 @@ let
           ++ lib.optional useSharedAbseil ../../deps/v8/third_party/abseil-cpp
           ++ lib.optional useSharedHighway ../../deps/v8/third_party/highway
           ++ lib.optional useSharedSimdutf ../../deps/v8/third_party/simdutf
+          ++ lib.optional useSharedV8Zlib ../../deps/v8/third_party/zlib
         ));
       trackedFiles =
         ({

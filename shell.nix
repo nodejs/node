@@ -88,6 +88,7 @@ let
     "--v8-${if withTemporal then "enable" else "disable"}-temporal-support"
   ]
   ++ builtins.map (depName: "--shared-${depName}") sharedV8Deps
+  ++ pkgs.lib.optional (builtins.elem "zlib" sharedV8Deps) "--shared-v8-zlib"
   ++ pkgs.lib.optional withPerfetto "--with-perfetto";
 
   v8Derivation =
