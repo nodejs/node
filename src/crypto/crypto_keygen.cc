@@ -47,7 +47,7 @@ Maybe<void> NamedKeyPairGenTraits::AdditionalConfig(
   // Traditional key generation accepts lowercase key types; Web Crypto passes
   // normalized algorithm names and checks availability during normalization.
   if (algorithm == nullptr ||
-    (!algorithm->isOkp() && !algorithm->isPqc() && !algorithm->isGost()) ||
+      (!algorithm->isOkp() && !algorithm->isPqc() && !algorithm->isGost()) ||
       (mode != kCryptoJobWebCrypto &&
        (std::string_view(*name, name.length()) != algorithm->keyTypeName() ||
         !algorithm->isAvailable()))) {
