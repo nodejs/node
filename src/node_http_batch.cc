@@ -887,7 +887,7 @@ class BatchServer : public AsyncWrap {
 
   static long VerifyError(Connection* conn) {  // NOLINT(runtime/int)
     // TLS 1.3 resumption reports X509_V_OK without a certificate.
-    if (SSL_get0_peer_certificate(conn->ssl) == nullptr)
+    if (!ncrypto::X509Pointer::PeerFrom(conn->ssl))
       return X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT;
     return conn->ssl.verifyPeerCertificate().value_or(
         X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT);
