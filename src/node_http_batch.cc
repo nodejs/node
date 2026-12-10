@@ -565,7 +565,7 @@ struct Connection {
   BaseObjectPtr<crypto::SecureContext> sni_context;
   uint64_t reneg_window_start = 0;
   uint32_t renegotiations = 0;
-  bool tls_verified = false;
+  bool tls_rejected = false;  // The client certificate was refused.
   bool handshake_done = false;
   bool sni_pending = false;
   bool sni_done = false;
@@ -879,7 +879,7 @@ class BatchServer : public AsyncWrap {
 
  public:
   // With rejectUnauthorized, a client certificate that failed verification
-  // ends the connection before any request is read, as tls.Server does.
+  // ends the connection once the handshake is done, as tls.Server does.
   bool PeerAccepted(Connection* conn) {
     if (!request_cert_ || !reject_unauthorized_) return true;
     return VerifyError(conn) == X509_V_OK;
@@ -1522,14 +1522,13 @@ void Connection::OnCiphertext(const char* data, size_t len) {
       Close(true);
       return;
     }
+    if (tls_rejected) {
+      // Like tls.Server, which destroys the socket before 'secureConnection'.
+      ReportTlsError("ECONNRESET", "socket hang up");
+      Close(true);
+      return;
+    }
     if (n > 0) {
-      if (!tls_verified) {
-        tls_verified = true;
-        if (!server->PeerAccepted(this)) {
-          Close(true);
-          return;
-        }
-      }
       OnData(plain, static_cast<size_t>(n));
       if (closing) return;
       continue;
@@ -1866,6 +1865,10 @@ static void InfoCallback(const SSL* ssl, int where, int ret) {
   }
   if ((where & SSL_CB_HANDSHAKE_DONE) && !conn->handshake_done) {
     conn->handshake_done = true;
+    if (!conn->server->PeerAccepted(conn)) {
+      conn->tls_rejected = true;
+      return;
+    }
     conn->reneg_window_start = uv_now(conn->server->loop());
     if (conn->timeout_ms == 0 && conn->server->default_timeout() != 0)
       conn->SetTimeout(conn->server->default_timeout());
