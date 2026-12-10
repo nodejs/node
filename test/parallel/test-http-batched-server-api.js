@@ -564,6 +564,31 @@ test('listen() reports an address in use', async () => {
   await stop(server);
 });
 
+test('listen() takes over the handle of a net.Server on a Unix socket', async () => {
+  if (common.isWindows) return;
+  const tmpdir = require('../common/tmpdir');
+  tmpdir.refresh();
+  const pipe = net.createServer(common.mustNotCall());
+  await new Promise((resolve) => pipe.listen(common.PIPE, resolve));
+  const server = createBatchedServer(common.mustCall((req, res) => {
+    res.end('ok');
+  }));
+  await new Promise((resolve) => server.listen({ handle: pipe }, resolve));
+  assert.strictEqual(server.address(), common.PIPE);
+  assert.strictEqual(server.unref(), server);
+  assert.strictEqual(server.ref(), server);
+  const text = await new Promise((resolve) => {
+    const socket = net.connect(common.PIPE);
+    let received = '';
+    socket.setEncoding('latin1');
+    socket.on('data', (chunk) => { received += chunk; });
+    socket.on('close', () => resolve(received));
+    socket.write(getAndClose);
+  });
+  assert.match(text, /\r\n\r\nok$/);
+  await stop(server);
+});
+
 test('listen() reports descriptors it cannot listen on', async () => {
   if (common.isWindows) return;
   const fs = require('fs');
