@@ -167,6 +167,50 @@ NetworkAgent::createResponseFromObject(v8::Local<v8::Context> context,
       .build();
 }
 
+std::unique_ptr<protocol::Network::Initiator> NetworkAgent::createInitiator(
+    v8::Local<v8::Context> context, Local<Object> params) {
+  Isolate* isolate = env_->isolate();
+  Local<Value> initiator_val;
+  if (!params->Get(context, FIXED_ONE_BYTE_STRING(isolate, "initiator"))
+           .ToLocal(&initiator_val)) {
+    return {};
+  }
+  const v8_inspector::V8StackTrace* stack = nullptr;
+  if (initiator_val->IsObject()) {
+    if (auto* captured =
+            NetworkInitiator::FromObject(env_, initiator_val.As<Object>())) {
+      stack = captured->stack();
+    }
+  }
+  return protocol::Network::Initiator::create()
+      .setType(protocol::Network::Initiator::TypeEnum::Script)
+      .setStack(
+          stack
+              ? stack->buildInspectorObject(0)
+              : v8_inspector_->captureStackTrace(true)->buildInspectorObject(0))
+      .build();
+}
+
+std::unique_ptr<protocol::Network::WebSocketRequest>
+NetworkAgent::createWebSocketRequest(v8::Local<v8::Context> context,
+                                     Local<Object> request) {
+  HandleScope handle_scope(Isolate::GetCurrent());
+  Local<Object> headers_obj;
+  if (!ObjectGetRequired(
+          context, request, "headers", &headers_obj, "request.")) {
+    return {};
+  }
+  std::unique_ptr<protocol::Network::Headers> headers =
+      createHeadersFromObject(context, headers_obj);
+  if (!headers) {
+    return {};
+  }
+
+  return protocol::Network::WebSocketRequest::create()
+      .setHeaders(std::move(headers))
+      .build();
+}
+
 std::unique_ptr<protocol::Network::WebSocketResponse>
 NetworkAgent::createWebSocketResponse(v8::Local<v8::Context> context,
                                       Local<Object> response) {
@@ -194,6 +238,27 @@ NetworkAgent::createWebSocketResponse(v8::Local<v8::Context> context,
       .build();
 }
 
+std::unique_ptr<protocol::Network::WebSocketFrame>
+NetworkAgent::createWebSocketFrame(v8::Local<v8::Context> context,
+                                   Local<Object> response) {
+  HandleScope handle_scope(Isolate::GetCurrent());
+  double opcode;
+  bool mask;
+  protocol::String payload_data;
+  if (!ObjectGetRequired(context, response, "opcode", &opcode, "response.") ||
+      !ObjectGetRequired(context, response, "mask", &mask, "response.") ||
+      !ObjectGetRequired(
+          context, response, "payloadData", &payload_data, "response.")) {
+    return {};
+  }
+
+  return protocol::Network::WebSocketFrame::create()
+      .setOpcode(opcode)
+      .setMask(mask)
+      .setPayloadData(payload_data)
+      .build();
+}
+
 NetworkAgent::NetworkAgent(
     NetworkInspector* inspector,
     v8_inspector::V8Inspector* v8_inspector,
@@ -211,9 +276,14 @@ NetworkAgent::NetworkAgent(
   event_notifier_map_["dataSent"] = &NetworkAgent::dataSent;
   event_notifier_map_["dataReceived"] = &NetworkAgent::dataReceived;
   event_notifier_map_["webSocketCreated"] = &NetworkAgent::webSocketCreated;
+  event_notifier_map_["webSocketWillSendHandshakeRequest"] =
+      &NetworkAgent::webSocketWillSendHandshakeRequest;
   event_notifier_map_["webSocketClosed"] = &NetworkAgent::webSocketClosed;
   event_notifier_map_["webSocketHandshakeResponseReceived"] =
       &NetworkAgent::webSocketHandshakeResponseReceived;
+  event_notifier_map_["webSocketFrameReceived"] =
+      &NetworkAgent::webSocketFrameReceived;
+  event_notifier_map_["webSocketFrameSent"] = &NetworkAgent::webSocketFrameSent;
 }
 
 void NetworkAgent::webSocketCreated(v8::Local<v8::Context> context,
@@ -225,12 +295,35 @@ void NetworkAgent::webSocketCreated(v8::Local<v8::Context> context,
     return;
   }
   std::unique_ptr<protocol::Network::Initiator> initiator =
-      protocol::Network::Initiator::create()
-          .setType(protocol::Network::Initiator::TypeEnum::Script)
-          .setStack(
-              v8_inspector_->captureStackTrace(true)->buildInspectorObject(0))
-          .build();
+      createInitiator(context, params);
+  if (!initiator) {
+    return;
+  }
+  active_websockets_.insert(request_id);
   frontend_->webSocketCreated(request_id, url, std::move(initiator));
+}
+
+void NetworkAgent::webSocketWillSendHandshakeRequest(
+    v8::Local<v8::Context> context, v8::Local<v8::Object> params) {
+  protocol::String request_id;
+  double timestamp;
+  double wall_time;
+  Local<Object> request_obj;
+  if (!ObjectGetRequired(context, params, "requestId", &request_id) ||
+      !ObjectGetRequired(context, params, "timestamp", &timestamp) ||
+      !ObjectGetRequired(context, params, "wallTime", &wall_time) ||
+      !ObjectGetRequired(context, params, "request", &request_obj)) {
+    return;
+  }
+  auto request = createWebSocketRequest(context, request_obj);
+  if (!request) {
+    return;
+  }
+  if (!active_websockets_.contains(request_id)) {
+    return;
+  }
+  frontend_->webSocketWillSendHandshakeRequest(
+      request_id, timestamp, wall_time, std::move(request));
 }
 
 void NetworkAgent::webSocketClosed(v8::Local<v8::Context> context,
@@ -239,6 +332,9 @@ void NetworkAgent::webSocketClosed(v8::Local<v8::Context> context,
   double timestamp;
   if (!ObjectGetRequired(context, params, "requestId", &request_id) ||
       !ObjectGetRequired(context, params, "timestamp", &timestamp)) {
+    return;
+  }
+  if (active_websockets_.erase(request_id) == 0) {
     return;
   }
   frontend_->webSocketClosed(request_id, timestamp);
@@ -258,8 +354,51 @@ void NetworkAgent::webSocketHandshakeResponseReceived(
   if (!response) {
     return;
   }
+  if (!active_websockets_.contains(request_id)) {
+    return;
+  }
   frontend_->webSocketHandshakeResponseReceived(
       request_id, timestamp, std::move(response));
+}
+
+void NetworkAgent::webSocketFrameReceived(v8::Local<v8::Context> context,
+                                          v8::Local<v8::Object> params) {
+  protocol::String request_id;
+  double timestamp;
+  Local<Object> response_obj;
+  if (!ObjectGetRequired(context, params, "requestId", &request_id) ||
+      !ObjectGetRequired(context, params, "timestamp", &timestamp) ||
+      !ObjectGetRequired(context, params, "response", &response_obj)) {
+    return;
+  }
+  auto response = createWebSocketFrame(context, response_obj);
+  if (!response) {
+    return;
+  }
+  if (!active_websockets_.contains(request_id)) {
+    return;
+  }
+  frontend_->webSocketFrameReceived(request_id, timestamp, std::move(response));
+}
+
+void NetworkAgent::webSocketFrameSent(v8::Local<v8::Context> context,
+                                      v8::Local<v8::Object> params) {
+  protocol::String request_id;
+  double timestamp;
+  Local<Object> response_obj;
+  if (!ObjectGetRequired(context, params, "requestId", &request_id) ||
+      !ObjectGetRequired(context, params, "timestamp", &timestamp) ||
+      !ObjectGetRequired(context, params, "response", &response_obj)) {
+    return;
+  }
+  auto response = createWebSocketFrame(context, response_obj);
+  if (!response) {
+    return;
+  }
+  if (!active_websockets_.contains(request_id)) {
+    return;
+  }
+  frontend_->webSocketFrameSent(request_id, timestamp, std::move(response));
 }
 
 void NetworkAgent::emitNotification(v8::Local<v8::Context> context,
@@ -291,6 +430,7 @@ protocol::DispatchResponse NetworkAgent::enable(
 }
 
 protocol::DispatchResponse NetworkAgent::disable() {
+  active_websockets_.clear();
   inspector_->Disable();
   return protocol::DispatchResponse::Success();
 }
@@ -443,20 +583,11 @@ void NetworkAgent::requestWillBeSent(v8::Local<v8::Context> context,
     return;
   }
 
-  const v8_inspector::V8StackTrace* stack = nullptr;
-  Local<Object> initiator_obj;
-  if (ObjectGetObject(context, params, "initiator").ToLocal(&initiator_obj)) {
-    if (auto* captured = NetworkInitiator::FromObject(env_, initiator_obj)) {
-      stack = captured->stack();
-    }
-  }
   std::unique_ptr<protocol::Network::Initiator> initiator =
-      protocol::Network::Initiator::create()
-          .setType(protocol::Network::Initiator::TypeEnum::Script)
-          .setStack(stack ? stack->buildInspectorObject(0)
-                          : v8_inspector_->captureStackTrace(true)
-                                ->buildInspectorObject(0))
-          .build();
+      createInitiator(context, params);
+  if (!initiator) {
+    return;
+  }
 
   if (requests_.contains(request_id)) {
     // Duplicate entry, ignore it.
