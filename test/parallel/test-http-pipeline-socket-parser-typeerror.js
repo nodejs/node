@@ -8,7 +8,6 @@ require('../common');
 const http = require('http');
 const net = require('net');
 
-let once = false;
 let first = null;
 let second = null;
 
@@ -21,9 +20,6 @@ let done;
 
 const server = http
   .createServer((req, res) => {
-    if (!once) server.close();
-    once = true;
-
     if (first === null) {
       first = res;
       return;
@@ -42,6 +38,9 @@ const server = http
     done();
   })
   .on('upgrade', (req, socket) => {
+    // Every request has been dispatched by now. A request that arrives behind
+    // a response in flight after `server.close()` is not processed.
+    server.close();
     second.end(chunk, () => {
       socket.end();
     });
