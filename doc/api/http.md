@@ -1764,14 +1764,14 @@ unless the user specified another socket type.
 <!-- YAML
 added: v0.1.90
 changes:
-  - version: v27.0.0-alpha.0.3.0
-    pr-url: https://github.com/nodejs/node/pull/67851
-    description: Added the `options` argument with the `timeout` option.
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/66000
     description: Connections that are still active when the method is called
                  now close once they go idle, instead of staying open until
                  `server.keepAliveTimeout` elapses.
+  - version: v27.0.0-alpha.0.3.0
+    pr-url: https://github.com/nodejs/node/pull/67851
+    description: Added the `options` argument with the `timeout` option.
   - version:
       - v19.0.0
     pr-url: https://github.com/nodejs/node/pull/43522
