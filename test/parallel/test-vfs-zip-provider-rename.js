@@ -130,6 +130,44 @@ const renamers = [
       await assert.rejects(rename(myVfs, '/moved', '/moved/sub'), { code: 'EINVAL' }, label);
     }
 
+    // A trailing slash on either path names the same directory. An unmounted
+    // VFS passes it through to the provider, where the explicit `dst/` and
+    // `src/` entries must still be treated as directories, not files.
+    {
+      const zip = new zlib.ZipBuffer(await buildArchive([
+        ['src/a.txt', 'A'],
+        ['dst/', ''],
+      ]));
+      const myVfs = vfs.create(new vfs.ZipProvider(zip));
+      await rename(myVfs, '/src', '/dst/');
+      assert.deepStrictEqual(sortedKeys(zip), ['dst/', 'dst/a.txt']);
+      assert.strictEqual(myVfs.readFileSync('/dst/a.txt', 'utf8'), 'A');
+    }
+    {
+      const zip = new zlib.ZipBuffer(await buildArchive([
+        ['src/', ''],
+        ['src/a.txt', 'A'],
+      ]));
+      const myVfs = vfs.create(new vfs.ZipProvider(zip));
+      await rename(myVfs, '/src/', '/moved');
+      assert.deepStrictEqual(sortedKeys(zip), ['moved/', 'moved/a.txt']);
+      assert.strictEqual(myVfs.readFileSync('/moved/a.txt', 'utf8'), 'A');
+    }
+
+    // An archive holding both `x` and `x/` is ambiguous; renaming a directory
+    // onto `x` is rejected with ENOTDIR, with or without a trailing slash.
+    for (const target of ['/x', '/x/']) {
+      const zip = new zlib.ZipBuffer(await buildArchive([
+        ['src/a.txt', 'A'],
+        ['x', 'FILE'],
+        ['x/', ''],
+      ]));
+      const before = sortedKeys(zip);
+      const myVfs = vfs.create(new vfs.ZipProvider(zip));
+      await assert.rejects(rename(myVfs, '/src', target), { code: 'ENOTDIR' }, label);
+      assert.deepStrictEqual(sortedKeys(zip), before);
+    }
+
     // Disk-backed archive: a failed rename leaves the file on disk unchanged.
     {
       const file = path.join(tmpdir.path, `rename-${label}.zip`);
