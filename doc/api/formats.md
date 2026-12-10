@@ -139,6 +139,9 @@ and `undefined`, functions and symbols are left out of mappings and become
 once is written once, with an anchor, and as an alias afterwards, so a value
 with cycles can be serialized.
 
+If a value is still a `JSON.rawJSON()` object after the replacer runs,
+`stringify()` throws an [`ERR_INVALID_ARG_VALUE`][] error.
+
 ```mjs
 import yaml from 'node:formats/yaml';
 
@@ -193,6 +196,7 @@ than 1000 levels, throw an error: [`yaml.parse()`][] could not read them back.
 
 [YAML 1.2]: https://yaml.org/spec/1.2.2/
 [`--experimental-yaml`]: cli.md#--experimental-yaml
+[`ERR_INVALID_ARG_VALUE`]: errors.md#err_invalid_arg_value
 [`ERR_INVALID_YAML`]: errors.md#err_invalid_yaml
 [`JSON.parse()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/parse
 [`JSON.stringify()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/stringify
