@@ -339,6 +339,116 @@ test('setSecureContext changes the certificate of new connections', async () => 
   await stop(server);
 });
 
+test('client certificates are verified and reported', async () => {
+  const server = https.createServer({
+    batched: true,
+    ...tlsOptions,
+    ca: [fixtures.readKey('ca1-cert.pem')],
+    requestCert: true,
+    rejectUnauthorized: false,
+  }, common.mustCall((req, res) => {
+    const socket = req.socket;
+    const certificate = socket.getPeerCertificate();
+    res.end(JSON.stringify({
+      authorized: socket.authorized,
+      authorizationError: socket.authorizationError,
+      subject: certificate.subject?.CN,
+      issuer: socket.getPeerCertificate(true).issuerCertificate?.subject.CN,
+    }));
+  }, 3));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const report = async (options) => JSON.parse(
+    (await tlsRequest(port, options)).body);
+  assert.deepStrictEqual(await report(tlsOptions), {
+    authorized: true,
+    authorizationError: null,
+    subject: 'agent1',
+    issuer: 'ca1',
+  });
+  // A certificate of another authority.
+  assert.deepStrictEqual(await report({
+    key: fixtures.readKey('agent3-key.pem'),
+    cert: fixtures.readKey('agent3-cert.pem'),
+  }), {
+    authorized: false,
+    authorizationError: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+    subject: 'agent3',
+  });
+  assert.deepStrictEqual(await report(), {
+    authorized: false,
+    authorizationError: 'UNABLE_TO_GET_ISSUER_CERT',
+  });
+  await stop(server);
+});
+
+test('servers that do not request certificates report none', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    const socket = req.socket;
+    assert.strictEqual(socket.authorized, false);
+    assert.strictEqual(socket.authorizationError, undefined);
+    assert.deepStrictEqual(socket.getPeerCertificate(), {});
+    assert.strictEqual(socket._secureEstablished, true);
+    res.end('ok');
+  }));
+  assert.strictEqual((await tlsRequest(port)).body, 'ok');
+  await stop(server);
+});
+
+test('resumed sessions are reported', async () => {
+  const server = https.createServer({
+    batched: true,
+    ...tlsOptions,
+    sessionTimeout: 60,
+    ticketKeys: Buffer.alloc(48, 1),
+  }, common.mustCall((req, res) => {
+    res.end(String(req.socket.isSessionReused()));
+  }, 2));
+  assert.strictEqual(server.sessionTimeout, 60);
+  assert.deepStrictEqual(server.ticketKeys, Buffer.alloc(48, 1));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const connect = (session) => new Promise((resolve, reject) => {
+    const socket = tls.connect({
+      port,
+      host: '127.0.0.1',
+      rejectUnauthorized: false,
+      maxVersion: 'TLSv1.2',
+      session,
+    }, () => {
+      socket.write('GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+    });
+    let text = '';
+    let received;
+    socket.on('session', (session) => { received = session; });
+    socket.setEncoding('latin1');
+    socket.on('data', (chunk) => { text += chunk; });
+    socket.on('error', reject);
+    socket.on('close', () => resolve({
+      session: received,
+      body: text.slice(text.indexOf('\r\n\r\n') + 4),
+    }));
+  });
+  const first = await connect();
+  assert.strictEqual(first.body, 'false');
+  assert.strictEqual((await connect(first.session)).body, 'true');
+  await stop(server);
+});
+
+test('server names without a context get the default certificate', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.end(`${req.socket.servername}`);
+  }));
+  server.addContext('three.example', {
+    key: fixtures.readKey('agent3-key.pem'),
+    cert: fixtures.readKey('agent3-cert.pem'),
+  });
+  assert.deepStrictEqual(await tlsRequest(port, { servername: 'other.example' }), {
+    cn: 'agent1', alpn: false, body: 'other.example',
+  });
+  await stop(server);
+});
+
 test('SNICallback and ALPNCallback errors are tlsClientErrors', async () => {
   const sniError = new Error('no context');
   const withSni = https.createServer({
@@ -377,6 +487,39 @@ test('SNICallback and ALPNCallback errors are tlsClientErrors', async () => {
     ALPNCallback: common.mustNotCall(),
     ALPNProtocols: ['http/1.1'],
   }), { code: 'ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS' });
+});
+
+test('handshakes that stall or break are tlsClientErrors', async () => {
+  const server = https.createServer({
+    batched: true,
+    ...tlsOptions,
+    handshakeTimeout: 50,
+  }, common.mustNotCall());
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const nextError = common.mustCall(() => new Promise((resolve) => {
+    server.once('tlsClientError', common.mustCall(resolve));
+  }), 2);
+
+  let error = nextError();
+  const idle = net.connect(port, '127.0.0.1');
+  idle.on('error', () => {});
+  const closed = new Promise((resolve) => idle.on('close', resolve));
+  assert.strictEqual((await error).code, 'ERR_TLS_HANDSHAKE_TIMEOUT');
+  // The server closes the connection.
+  await closed;
+
+  error = nextError();
+  const broken = net.connect(port, '127.0.0.1', () => {
+    // The start of a TLS record, then nothing.
+    broken.write(Buffer.from([0x16, 0x03, 0x01, 0x02, 0x00, 0x01]),
+                 () => broken.destroy());
+  });
+  broken.on('error', () => {});
+  const err = await error;
+  assert.strictEqual(err.code, 'ECONNRESET');
+  assert.strictEqual(err.message, 'socket hang up');
+  await stop(server);
 });
 
 (async () => {
