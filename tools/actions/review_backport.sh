@@ -2,9 +2,15 @@
 
 BACKPORT_PR=$1
 
-[ -x "$(command -v gh || true)" ] || {
+GH_BIN=$(command -v "${GH_BIN-gh}" || true)
+[ -x "$GH_BIN" ] || [ -x "$(command -v jq || true)" ] || {
     # shellcheck disable=SC2016
-    echo 'Missing required `gh` dependency' >&2
+    echo 'Missing required `gh` or `jq` dependency' >&2
+    exit 1
+}
+[ -x "$(command -v curl || true)" ] || {
+    # shellcheck disable=SC2016
+    echo 'Missing required `curl` dependency' >&2
     exit 1
 }
 [ -n "$BACKPORT_PR" ] || {
@@ -25,10 +31,20 @@ set -ex
 
 REMOTE=${GIT_REMOTE:-https://github.com/${GH_REPO:-nodejs/node}.git}
 
+BACKPORT_PR_URL=
 case "$BACKPORT_PR" in
+  (https://github.com/*/pull/[0-9]*[!0-9]*) ;;
   (https://github.com/*/pull/[0-9]*) BACKPORT_PR_URL=$BACKPORT_PR ;;
-  (*) BACKPORT_PR_URL=$(gh pr view "$BACKPORT_PR" --json url --jq .url) ;;
+  (*) ;;
 esac
+[ -n "$BACKPORT_PR_URL" ] || {
+  [ -x "$GH_BIN" ] || {
+    # shellcheck disable=SC2016
+    echo 'Missing `gh` dependency to resolve PR URL. Please provide a normalized URL or set GH_BIN in your env' >&2
+    exit 1
+  }
+  BACKPORT_PR_URL=$("$GH_BIN" pr view "$BACKPORT_PR" --json url --jq .url)
+}
 
 WORKDIR=$(mktemp -d)
 trap 'set -x; rm -rf "$WORKDIR"; set +x; trap - EXIT; exit' EXIT INT HUP
@@ -54,7 +70,13 @@ ORIGINAL_COMMITS=$(
       continue
     }
 
-    ORIGINAL_BASE=$(gh pr view "$PR_URL" --json baseRefName -q '.baseRefName')
+    if [ -x "$GH_BIN" ]; then
+      ORIGINAL_BASE=$("$GH_BIN" pr view "$PR_URL" --json baseRefName -q '.baseRefName')
+    else
+      PR_API_URL=$(printf '%s\n' "$PR_URL" | sed 's|^https://github\.com/\([^/]*/[^/]*\)/pull/\([0-9][0-9]*\).*|https://api.github.com/repos/\1/pulls/\2|')
+      curl -fsSLo "$WORKDIR/pr.json" -H 'Accept: application/vnd.github+json' "$PR_API_URL"
+      ORIGINAL_BASE=$(jq -r '.base.ref' "$WORKDIR/pr.json")
+    fi
     [ "$ORIGINAL_BASE" = "$LAST_FETCHED" ] || {
       git fetch "$REMOTE" "$ORIGINAL_BASE"
       LAST_FETCHED="$ORIGINAL_BASE"
@@ -81,9 +103,11 @@ ${DIFF_CMD:-diff} "$ORIGINAL" "$BACKPORT" || echo "diff command exited with $?" 
 
 set +x
 
-printf "Approve the PR using gh? [y/N] "
-read -r r
-[ "$r" != "y" ] || {
-  set -x
-  gh pr review "$BACKPORT_PR" --approve
+[ ! -x "$GH_BIN" ] || {
+  printf "Approve the PR using gh? [y/N] "
+  read -r r
+  [ "$r" != "y" ] || {
+    set -x
+    "$GH_BIN" pr review "$BACKPORT_PR_URL" --approve
+  }
 }
