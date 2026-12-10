@@ -127,7 +127,13 @@ class FakeStream extends EventEmitter {
   assert.strictEqual(frames[1].payloadLength, largePayload.byteLength);
   assert.deepStrictEqual(frames[1].payload, largePayload);
 
-  // 1c. 64-bit payload length exceeding Number.MAX_SAFE_INTEGER fails cleanly.
+  // 1c. 64-bit payload length with MSB set or exceeding Number.MAX_SAFE_INTEGER fails cleanly.
+  const msbSetParser = new WebSocketFrameParser(common.mustNotCall());
+  msbSetParser.execute(Buffer.from([
+    0x82, 127, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x61,
+  ]));
+  assert.strictEqual(msbSetParser.failed, true);
+
   const unsafeLenParser = new WebSocketFrameParser(common.mustNotCall());
   unsafeLenParser.execute(Buffer.from([
     0x82, 127, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -154,22 +160,28 @@ class FakeStream extends EventEmitter {
     'HTTP/1.1 101 Switching Protocols\r\n' +
     'Connection: Upgrade\r\n' +
     'Upgrade: websocket\r\n\r\n';
-  skipper.execute(Buffer.from(splitInterim.slice(0, 35), 'latin1'), (d) => outputs.push(d));
+  skipper.execute(Buffer.from(splitInterim.slice(0, 12), 'latin1'), (d) => outputs.push(d));
+  skipper.execute(Buffer.from(splitInterim.slice(12, 35), 'latin1'), (d) => outputs.push(d));
   skipper.execute(Buffer.from(splitInterim.slice(35, 85), 'latin1'), (d) => outputs.push(d));
   skipper.execute(Buffer.from(splitInterim.slice(85), 'latin1'), (d) => outputs.push(d));
   skipper.execute(Buffer.from('after-done'), (d) => outputs.push(Buffer.from(d)));
   assert.strictEqual(accepted, 1);
   assert.deepStrictEqual(outputs, [Buffer.from('after-done')]);
 
-  // Malformed status line and empty prelude reject cleanly; reject() is idempotent.
+  // Empty header block and malformed status line reject cleanly; reject() is idempotent.
   let rejectCount = 0;
+  const emptyHeader = new HttpUpgradePreludeSkipper({
+    onAccepted: common.mustNotCall(),
+    onRejected: () => { rejectCount++; },
+  });
+  emptyHeader.execute(Buffer.from('\r\n\r\n'), common.mustNotCall());
   const badStatus = new HttpUpgradePreludeSkipper({
     onAccepted: common.mustNotCall(),
     onRejected: () => { rejectCount++; },
   });
   badStatus.execute(Buffer.from('NOT_HTTP\r\n\r\n'), common.mustNotCall());
   badStatus.reject();
-  assert.strictEqual(rejectCount, 1);
+  assert.strictEqual(rejectCount, 2);
 
   // Split 403 rejection across two chunks.
   let splitReject = 0;
@@ -311,6 +323,67 @@ class FakeStream extends EventEmitter {
   dc.unsubscribe('websocket.server.frameSent', srvSent);
   srvSock2.write('HTTP/1.1 101 Switching Protocols\r\n');
   assert.strictEqual(srvSock2.write, origSrvWrite2);
+
+  // Client upgrade-only subscriber leaves socket untouched.
+  const clientUpgradeOnlySock = new FakeStream();
+  const origClientPush = clientUpgradeOnlySock.push;
+  const onClientUpgradeOnly = common.mustCall();
+  dc.subscribe('http.client.request.upgrade', onClientUpgradeOnly);
+  observeClientWebSocketUpgrade(
+    {},
+    { statusCode: 101, headers: { upgrade: 'websocket' } },
+    clientUpgradeOnlySock,
+    Buffer.alloc(0),
+  );
+  assert.strictEqual(clientUpgradeOnlySock.push, origClientPush);
+  dc.unsubscribe('http.client.request.upgrade', onClientUpgradeOnly);
+
+  // Oversized skip with null request is ignored safely; closed wrapped methods are no-ops.
+  const nullReqSock = new FakeStream();
+  const onNullRecv = common.mustNotCall();
+  const onNullSent = common.mustNotCall();
+  dc.subscribe('websocket.client.frameReceived', onNullRecv);
+  dc.subscribe('websocket.client.frameSent', onNullSent);
+  observeClientWebSocketUpgrade(
+    null,
+    { statusCode: 101, headers: { upgrade: 'websocket' } },
+    nullReqSock,
+    Buffer.alloc(0),
+  );
+  const savedWrappedPush = nullReqSock.push;
+  const savedWrappedWrite = nullReqSock.write;
+  const hugeHeaderNull = Buffer.alloc(10);
+  hugeHeaderNull[0] = 0x81;
+  hugeHeaderNull[1] = 127;
+  hugeHeaderNull.writeUInt32BE(0, 2);
+  hugeHeaderNull.writeUInt32BE(kDefaultMaxObservedFrameBytes + 16, 6);
+  nullReqSock.push(hugeHeaderNull);
+  nullReqSock.emit('close');
+  // Calling retained references after close must safely no-op observation.
+  savedWrappedPush.call(nullReqSock, encodeFrame(0x1, 'post-close'));
+  savedWrappedWrite.call(nullReqSock, encodeFrame(0x1, 'post-close', { masked: true }));
+  dc.unsubscribe('websocket.client.frameReceived', onNullRecv);
+  dc.unsubscribe('websocket.client.frameSent', onNullSent);
+
+  // Server accepts 101 after frameSent unsubscribed while frameReceived remains subscribed.
+  const srvRecv3 = common.mustCall((m) => assert.strictEqual(m.payload.toString(), 'in'));
+  const srvSent3 = common.mustNotCall();
+  dc.subscribe('websocket.server.frameReceived', srvRecv3);
+  dc.subscribe('websocket.server.frameSent', srvSent3);
+  const srvSock4 = new FakeStream();
+  observeServerWebSocketUpgrade(
+    { headers: { upgrade: 'websocket' } },
+    srvSock4,
+    srvSock4,
+    encodeFrame(0x1, 'in', { masked: true }),
+  );
+  dc.unsubscribe('websocket.server.frameSent', srvSent3);
+  srvSock4.write(Buffer.concat([
+    Buffer.from('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'),
+    encodeFrame(0x1, 'ignored-sent'),
+  ]));
+  srvSock4.emit('close');
+  dc.unsubscribe('websocket.server.frameReceived', srvRecv3);
 
   // Server accepts 101 after frameReceived unsubscribed while frameSent remains subscribed.
   const srvSent2 = common.mustCall((m) => assert.strictEqual(m.payload.toString(), 'ok'));

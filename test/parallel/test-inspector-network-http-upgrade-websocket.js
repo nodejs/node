@@ -7,6 +7,7 @@ common.skipIfInspectorDisabled();
 
 const assert = require('node:assert');
 const crypto = require('node:crypto');
+const dc = require('node:diagnostics_channel');
 const { once } = require('node:events');
 const http = require('node:http');
 const inspector = require('node:inspector/promises');
@@ -610,6 +611,93 @@ async function testFailedUpgradeWithBodyReportsErrorFallback() {
   assert.ok(failMsg.params.errorText.length > 0);
 }
 
+async function testDestroyedUpgradeAndDefensiveGuards() {
+  // 1. Provisional upgrade request with body destroyed before receiving a response
+  //    cleans up pending state without emitting spurious WebSocket events.
+  const holdServer = http.createServer(common.mustCall((req) => {
+    req.resume();
+  }));
+  await new Promise((resolve) => holdServer.listen(0, '127.0.0.1', resolve));
+
+  const onWsCreated = common.mustNotCall();
+  session.on('Network.webSocketCreated', onWsCreated);
+
+  const req = http.request({
+    host: '127.0.0.1',
+    port: holdServer.address().port,
+    path: '/aborted-upgrade',
+    method: 'POST',
+    headers: {
+      Connection: 'Upgrade',
+      Upgrade: 'websocket',
+    },
+  });
+  req.on('error', () => {});
+  req.write('partial-body');
+  await new Promise((resolve) => {
+    req.once('close', resolve);
+    setTimeout(() => req.destroy(), 20);
+  });
+  session.off('Network.webSocketCreated', onWsCreated);
+  holdServer.closeAllConnections();
+  holdServer.close();
+
+  // 2. Late-enabled upgrade (request created before Network.enable) still
+  //    assigns a requestId and emits the WebSocket lifecycle.
+  await session.post('Network.disable');
+  const wsServer = new WebSocketServer({});
+  await wsServer.start();
+
+  const lateReq = http.get({
+    host: '127.0.0.1',
+    port: wsServer.port,
+    path: '/late-enable',
+    headers: {
+      'Connection': 'Upgrade',
+      'Upgrade': 'websocket',
+      'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+      'Sec-WebSocket-Version': '13',
+    },
+  });
+  lateReq.on('error', common.mustNotCall());
+  await session.post('Network.enable');
+
+  const lateCreated = once(session, 'Network.webSocketCreated');
+  const lateClosed = once(session, 'Network.webSocketClosed');
+  lateReq.on('upgrade', common.mustCall((res, socket) => {
+    socket.end(encodeFrame(0x8, Buffer.alloc(0), { masked: true }));
+    socket.resume();
+  }));
+  const [[createdMsg]] = await Promise.all([lateCreated, lateClosed]);
+  assert.strictEqual(createdMsg.params.url, `ws://127.0.0.1:${wsServer.port}/late-enable`);
+  wsServer.server.close();
+
+  // 3. Defensive guards: frame/HTTP events for untracked or already-upgraded
+  //    requests are ignored cleanly.
+  const untracked = {};
+  dc.channel('websocket.client.frameSent').publish({
+    request: untracked, opcode: 1, fin: true, masked: true, compressed: false, payload: Buffer.from('x'),
+  });
+  dc.channel('websocket.client.frameReceived').publish({
+    request: untracked, opcode: 1, fin: true, masked: false, compressed: false, payload: Buffer.from('x'),
+  });
+  dc.channel('http.client.request.error').publish({
+    request: lateReq, error: new Error('ignored-after-upgrade'),
+  });
+  dc.channel('http.client.request.bodyChunkSent').publish({
+    request: lateReq, chunk: Buffer.from('ignored'),
+  });
+  dc.channel('http.client.request.bodySent').publish({
+    request: lateReq,
+  });
+  dc.channel('http.client.response.bodyChunkReceived').publish({
+    request: lateReq, chunk: Buffer.from('ignored'),
+  });
+  dc.channel('http.client.response.finish').publish({
+    request: lateReq, response: { headers: {}, statusCode: 200, once() {} },
+  });
+}
+
 async function test() {
   await session.post('Network.enable');
   await testUpgradedWebSocket();
@@ -618,6 +706,7 @@ async function test() {
   await testUpgradeWithoutListenerReportsFailure();
   await testRejectedOversizedBodyDoesNotReturnEmptyString();
   await testFailedUpgradeWithBodyReportsErrorFallback();
+  await testDestroyedUpgradeAndDefensiveGuards();
   await testLateSessionGetsNoOrphanEventsAndNonWsUpgrade();
   session.disconnect();
 }
