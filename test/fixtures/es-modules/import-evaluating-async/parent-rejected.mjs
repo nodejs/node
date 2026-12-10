@@ -1,0 +1,1 @@
+import './shared-rejected.mjs';
