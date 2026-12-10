@@ -339,6 +339,46 @@ test('setSecureContext changes the certificate of new connections', async () => 
   await stop(server);
 });
 
+test('SNICallback and ALPNCallback errors are tlsClientErrors', async () => {
+  const sniError = new Error('no context');
+  const withSni = https.createServer({
+    batched: true,
+    ...tlsOptions,
+    SNICallback: common.mustCall((servername, callback) => callback(sniError)),
+  }, common.mustNotCall());
+  withSni.on('tlsClientError', common.mustCall((err, socket) => {
+    assert.strictEqual(err, sniError);
+    assert.ok(socket instanceof tls.TLSSocket);
+    assert.strictEqual(socket.servername, 'a.example');
+  }));
+  await new Promise((resolve) => withSni.listen(0, '127.0.0.1', resolve));
+  await assert.rejects(tlsRequest(withSni.address().port,
+                                  { servername: 'a.example' }),
+                       { code: 'ECONNRESET' });
+  await stop(withSni);
+
+  const withAlpn = https.createServer({
+    batched: true,
+    ...tlsOptions,
+    ALPNCallback: common.mustCall(() => 'not-offered'),
+  }, common.mustNotCall());
+  withAlpn.on('tlsClientError', common.mustCall((err) => {
+    assert.strictEqual(err.code, 'ERR_TLS_ALPN_CALLBACK_INVALID_RESULT');
+  }));
+  await new Promise((resolve) => withAlpn.listen(0, '127.0.0.1', resolve));
+  await assert.rejects(tlsRequest(withAlpn.address().port,
+                                  { ALPNProtocols: ['a', 'b'] }),
+                       { code: 'ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL' });
+  await stop(withAlpn);
+
+  assert.throws(() => https.createServer({
+    batched: true,
+    ...tlsOptions,
+    ALPNCallback: common.mustNotCall(),
+    ALPNProtocols: ['http/1.1'],
+  }), { code: 'ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS' });
+});
+
 (async () => {
   for (const { name, fn } of tests) {
     try {
