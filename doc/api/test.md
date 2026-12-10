@@ -1445,6 +1445,9 @@ added:
   - v19.6.0
   - v18.15.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68100
+    description: Added the `tree` reporter.
   - version: v23.0.0
     pr-url: https://github.com/nodejs/node/pull/54548
     description: The default reporter on non-TTY stdout is changed from `tap` to
@@ -1480,6 +1483,11 @@ The following built-reporters are supported:
   The `lcov` reporter outputs test coverage when used with the
   [`--experimental-test-coverage`][] flag.
 
+* `tree`
+  The `tree` reporter outputs the test results in a human-readable format,
+  grouping them by file and showing each test below its parent. It ends with
+  a summary of the execution and the list of the failed tests and files.
+
 The exact output of these reporters is subject to change between versions of
 Node.js, and should not be relied on programmatically. If programmatic access
 to the test runner's output is required, use the events emitted by the
@@ -1488,11 +1496,11 @@ to the test runner's output is required, use the events emitted by the
 The reporters are available via the `node:test/reporters` module:
 
 ```mjs
-import { tap, spec, dot, junit, lcov } from 'node:test/reporters';
+import { tap, spec, dot, junit, lcov, tree } from 'node:test/reporters';
 ```
 
 ```cjs
-const { tap, spec, dot, junit, lcov } = require('node:test/reporters');
+const { tap, spec, dot, junit, lcov, tree } = require('node:test/reporters');
 ```
 
 ### Custom reporters
