@@ -61,7 +61,9 @@ if (mode === 'tcp' || mode === 'pipe') {
     });
     server.on('close', common.mustCall());
     if (mode === 'pipe') {
-      server.listen(process.env.BATCHED_PIPE);
+      server.listen(process.env.BATCHED_PIPE, common.mustCall(() => {
+        assert.strictEqual(server.address(), process.env.BATCHED_PIPE);
+      }));
     } else {
       server.listen(0, '127.0.0.1');
     }
