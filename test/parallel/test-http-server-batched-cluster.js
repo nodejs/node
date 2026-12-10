@@ -39,8 +39,9 @@ if (mode === 'tcp' || mode === 'pipe') {
       addresses.add(mode === 'pipe' ? address.address : address.port);
       if (++listening < 2) return;
       assert.strictEqual(addresses.size, 1);
+      // The absolute path may be too long to connect to.
       const target = mode === 'pipe' ?
-        { socketPath: address.address } :
+        { socketPath: common.PIPE } :
         { host: '127.0.0.1', port: address.port };
       const workers = Object.values(cluster.workers)
         .map((worker) => String(worker.process.pid));
