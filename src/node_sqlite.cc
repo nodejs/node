@@ -2211,12 +2211,10 @@ void Database::Close(const FunctionCallbackInfo<Value>& args) {
 }
 
 void Database::Dispose(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  // Ignore errors from closing. Termination still propagates, since the
+  // TryCatch destructor re-throws it.
   v8::TryCatch try_catch(args.GetIsolate());
   Close(args);
-  // Closing finalizes statements, which can run user code (e.g. the `finally`
-  // block of a virtual table generator). If that code terminates execution,
-  // e.g. via process.exit() in a worker, let the termination propagate.
-  if (try_catch.HasCaught() && !try_catch.CanContinue()) return;
 }
 
 void Database::Prepare(const FunctionCallbackInfo<Value>& args) {
