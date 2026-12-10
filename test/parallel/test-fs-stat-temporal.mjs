@@ -46,13 +46,6 @@ function closeEnough(actual, expected, margin) {
             `expected ${expected} ± ${margin}, got ${actual}`);
 }
 
-// Ensure that accessed atime and mtime are enumerable
-function validateEnumerability(stats) {
-  const keys = Object.keys(stats);
-  assert.ok(keys.includes('atimeInstant'));
-  assert.ok(keys.includes('mtimeInstant'));
-}
-
 async function runTest(atimeMs, mtimeMs, margin = 0) {
   margin += Number.EPSILON;
 
@@ -71,28 +64,24 @@ async function runTest(atimeMs, mtimeMs, margin = 0) {
   closeEnough(stats.mtimeMs, mtimeMs, margin);
   closeEnough(stats.atimeInstant.epochMilliseconds, atimeMs, margin);
   closeEnough(stats.mtimeInstant.epochMilliseconds, mtimeMs, margin);
-  validateEnumerability(stats);
 
   const statsBigint = await fsPromises.stat(filepath, { bigint: true });
-  closeEnough(statsBigint.atimeMs, BigInt(atimeMs), margin);
-  closeEnough(statsBigint.mtimeMs, BigInt(mtimeMs), margin);
+  closeEnough(statsBigint.atimeMs, atimeMs, margin);
+  closeEnough(statsBigint.mtimeMs, mtimeMs, margin);
   closeEnough(statsBigint.atimeInstant.epochMilliseconds, atimeMs, margin);
   closeEnough(statsBigint.mtimeInstant.epochMilliseconds, mtimeMs, margin);
-  validateEnumerability(statsBigint);
 
   const statsSync = fs.statSync(filepath);
   closeEnough(statsSync.atimeMs, atimeMs, margin);
   closeEnough(statsSync.mtimeMs, mtimeMs, margin);
   closeEnough(statsSync.atimeInstant.epochMilliseconds, atimeMs, margin);
   closeEnough(statsSync.mtimeInstant.epochMilliseconds, mtimeMs, margin);
-  validateEnumerability(statsSync);
 
   const statsSyncBigint = fs.statSync(filepath, { bigint: true });
-  closeEnough(statsSyncBigint.atimeMs, BigInt(atimeMs), margin);
-  closeEnough(statsSyncBigint.mtimeMs, BigInt(mtimeMs), margin);
+  closeEnough(statsSyncBigint.atimeMs, atimeMs, margin);
+  closeEnough(statsSyncBigint.mtimeMs, mtimeMs, margin);
   closeEnough(statsSyncBigint.atimeInstant.epochMilliseconds, atimeMs, margin);
   closeEnough(statsSyncBigint.mtimeInstant.epochMilliseconds, mtimeMs, margin);
-  validateEnumerability(statsSyncBigint);
 }
 
 // Too high/low numbers produce too different results on different platforms

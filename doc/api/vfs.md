@@ -796,8 +796,7 @@ added: v26.9.0
 
 ### `Stats` objects
 
-VFS `Stats` objects are real instances of [`fs.Stats`][] (or
-[`fs.BigIntStats`][] when `{ bigint: true }` is requested). Their
+VFS `Stats` objects are real instances of [`fs.Stats`][]. Their
 fields use synthetic but stable values:
 
 * `dev` is `4085` (the VFS device id).
@@ -821,7 +820,6 @@ fields use synthetic but stable values:
 [`VirtualProvider`]: #class-virtualprovider
 [`ZipProvider`]: #class-zipprovider
 [`ffi.dlopen()`]: ffi.md#ffidlopenpath-definitions
-[`fs.BigIntStats`]: fs.md#class-fsstats
 [`fs.Stats`]: fs.md#class-fsstats
 [`fs.rename()`]: fs.md#fsrenameoldpath-newpath-callback
 [`fs.rm()`]: fs.md#fsrmpath-options-callback

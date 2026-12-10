@@ -8001,6 +8001,13 @@ i.e. before the `'ready'` event is emitted.
 added: v0.1.21
 changes:
   - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    description: The `Stats` and `BigIntStats` interfaces have been
+                 amalgamated. The `bigint` option now only applies to non-time
+                 properties; both millisecond (number) and nanosecond (bigint)
+                 timestamp properties are always present. Accessors that return
+                 `Date` and `Temporal.Instant` objects are now read-only.
+  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/67491
     description: Calling the constructor directly now throws an
                  `ERR_ILLEGAL_CONSTRUCTOR` error.
@@ -8024,10 +8031,14 @@ A {fs.Stats} object provides information about a file.
 
 Objects returned from [`fs.stat()`][], [`fs.lstat()`][], [`fs.fstat()`][], and
 their synchronous counterparts are of this type.
-If `bigint` in the `options` passed to those methods is true, the numeric values
-will be `bigint` instead of `number`, and the object will contain additional
-nanosecond-precision properties suffixed with `Ns`.
-`Stat` objects are not to be created directly using the `new` keyword.
+
+If `bigint` in the `options` passed to those methods is true, then the
+non-timestamp numeric values (`dev`, `ino`, `mode`, `nlink`, `uid`, `gid`,
+`rdev`, `size`, `blksize`, and `blocks`) will be `bigint` instead of `number`.
+
+`Stats` objects cannot be created directly using the `new` keyword.
+
+An example with `bigint: false`:
 
 ```console
 Stats {
@@ -8045,6 +8056,10 @@ Stats {
   mtimeMs: 1318289051000.1,
   ctimeMs: 1318289051000.1,
   birthtimeMs: 1318289051000.1,
+  atimeNs: 1318289051000100000n,
+  mtimeNs: 1318289051000100000n,
+  ctimeNs: 1318289051000100000n,
+  birthtimeNs: 1318289051000100000n,
 
   // Instances of Date
   atime: Mon, 10 Oct 2011 23:24:11 GMT,
@@ -8060,10 +8075,10 @@ Stats {
 }
 ```
 
-`bigint` version:
+An example with `bigint: true`:
 
 ```console
-BigIntStats {
+Stats {
   dev: 2114n,
   ino: 48064969n,
   mode: 33188n,
@@ -8074,14 +8089,14 @@ BigIntStats {
   size: 527n,
   blksize: 4096n,
   blocks: 8n,
-  atimeMs: 1318289051000n,
-  mtimeMs: 1318289051000n,
-  ctimeMs: 1318289051000n,
-  birthtimeMs: 1318289051000n,
-  atimeNs: 1318289051000000000n,
-  mtimeNs: 1318289051000000000n,
-  ctimeNs: 1318289051000000000n,
-  birthtimeNs: 1318289051000000000n,
+  atimeMs: 1318289051000.1,
+  mtimeMs: 1318289051000.1,
+  ctimeMs: 1318289051000.1,
+  birthtimeMs: 1318289051000.1,
+  atimeNs: 1318289051000100000n,
+  mtimeNs: 1318289051000100000n,
+  ctimeNs: 1318289051000100000n,
+  birthtimeNs: 1318289051000100000n,
 
   // Instances of Date
   atime: Mon, 10 Oct 2011 23:24:11 GMT,
@@ -8090,14 +8105,14 @@ BigIntStats {
   birthtime: Mon, 10 Oct 2011 23:24:11 GMT,
 
   // Instances of Temporal.Instant
-  atimeInstant: 2011-10-10T23:24:11Z,
-  mtimeInstant: 2011-10-10T23:24:11Z,
-  ctimeInstant: 2011-10-10T23:24:11Z,
-  birthtimeInstant: 2011-10-10T23:24:11Z
+  atimeInstant: 2011-10-10T23:24:11.0001Z,
+  mtimeInstant: 2011-10-10T23:24:11.0001Z,
+  ctimeInstant: 2011-10-10T23:24:11.0001Z,
+  birthtimeInstant: 2011-10-10T23:24:11.0001Z
 }
 ```
 
-### Static method: `Stats.isStats(value)`
+#### Static method: `Stats.isStats(value)`
 
 <!-- YAML
 added: v27.0.0-alpha.0.3.0
@@ -8106,33 +8121,22 @@ added: v27.0.0-alpha.0.3.0
 * `value` {any}
 * Returns: {boolean}
 
-Returns `true` if `value` is a `fs.Stats` object, including objects returned
-when `bigint` option was set to `true`. Returns `false` otherwise.
-
-Prefer this method over `value instanceof fs.Stats`.
+Returns `true` if `value` is a `fs.Stats` object, or `false` otherwise.
 
 ```mjs
-import { statSync, Stats } from 'node:fs';
+import { statSync, statfsSync, Stats } from 'node:fs';
 
-const stats = statSync('/etc/hosts');
-const statsBigInt = statSync('/etc/hosts', { bigint: true });
-
-Stats.isStats(stats); // true
-Stats.isStats(statsBigInt); // true
-stats instanceof Stats; // true
-statsBigInt instanceof Stats; // false
+Stats.isStats(statSync('/etc/hosts')); // true
+Stats.isStats(statfsSync('/etc/hosts')); // false
+Stats.isStats({ __proto__: Stats.prototype }); // false
 ```
 
 ```cjs
-const { statSync, Stats } = require('node:fs');
+const { statSync, statfsSync, Stats } = require('node:fs');
 
-const stats = statSync('/etc/hosts');
-const statsBigInt = statSync('/etc/hosts', { bigint: true });
-
-Stats.isStats(stats); // true
-Stats.isStats(statsBigInt); // true
-stats instanceof Stats; // true
-statsBigInt instanceof Stats; // false
+Stats.isStats(statSync('/etc/hosts')); // true
+Stats.isStats(statfsSync('/etc/hosts')); // false
+Stats.isStats({ __proto__: Stats.prototype }); // false
 ```
 
 #### `stats.isBlockDevice()`
@@ -8213,6 +8217,20 @@ Returns `true` if the {fs.Stats} object describes a symbolic link.
 
 This method is only valid when using [`fs.lstat()`][].
 
+#### `stats.toJSON()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Object}
+
+Returns a new object containing all enumerable properties of the {fs.Stats}
+instance, omitting the nanosecond properties (`atimeNs`, `mtimeNs`, `ctimeNs`,
+and `birthtimeNs`) and converting any `bigint` property values to `number`.
+This method ensures that serialization with `JSON.stringify()` does not fail
+due to the presence of `bigint` property values.
+
 #### `stats.dev`
 
 * Type: {number|bigint}
@@ -8280,9 +8298,13 @@ The number of blocks allocated for this file.
 
 <!-- YAML
 added: v8.1.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    description: This value is now always a `number`.
 -->
 
-* Type: {number|bigint}
+* Type: {number}
 
 The timestamp indicating the last time this file was accessed expressed in
 milliseconds since the POSIX Epoch.
@@ -8291,9 +8313,13 @@ milliseconds since the POSIX Epoch.
 
 <!-- YAML
 added: v8.1.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    description: This value is now always a `number`.
 -->
 
-* Type: {number|bigint}
+* Type: {number}
 
 The timestamp indicating the last time this file was modified expressed in
 milliseconds since the POSIX Epoch.
@@ -8302,9 +8328,13 @@ milliseconds since the POSIX Epoch.
 
 <!-- YAML
 added: v8.1.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    description: This value is now always a `number`.
 -->
 
-* Type: {number|bigint}
+* Type: {number}
 
 The timestamp indicating the last time the file status was changed expressed
 in milliseconds since the POSIX Epoch.
@@ -8313,9 +8343,13 @@ in milliseconds since the POSIX Epoch.
 
 <!-- YAML
 added: v8.1.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    description: This value is now always a `number`.
 -->
 
-* Type: {number|bigint}
+* Type: {number}
 
 The timestamp indicating the creation time of this file expressed in
 milliseconds since the POSIX Epoch.
@@ -8324,12 +8358,15 @@ milliseconds since the POSIX Epoch.
 
 <!-- YAML
 added: v12.10.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    description: The property is always present, irrespective of the `bigint`
+                 option.
 -->
 
 * Type: {bigint}
 
-Only present when `bigint: true` is passed into the method that generates
-the object.
 The timestamp indicating the last time this file was accessed expressed in
 nanoseconds since the POSIX Epoch.
 
@@ -8337,12 +8374,15 @@ nanoseconds since the POSIX Epoch.
 
 <!-- YAML
 added: v12.10.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    description: The property is always present, irrespective of the `bigint`
+                 option.
 -->
 
 * Type: {bigint}
 
-Only present when `bigint: true` is passed into the method that generates
-the object.
 The timestamp indicating the last time this file was modified expressed in
 nanoseconds since the POSIX Epoch.
 
@@ -8350,12 +8390,15 @@ nanoseconds since the POSIX Epoch.
 
 <!-- YAML
 added: v12.10.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    description: The property is always present, irrespective of the `bigint`
+                 option.
 -->
 
 * Type: {bigint}
 
-Only present when `bigint: true` is passed into the method that generates
-the object.
 The timestamp indicating the last time the file status was changed expressed
 in nanoseconds since the POSIX Epoch.
 
@@ -8363,12 +8406,15 @@ in nanoseconds since the POSIX Epoch.
 
 <!-- YAML
 added: v12.10.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    description: The property is always present, irrespective of the `bigint`
+                 option.
 -->
 
 * Type: {bigint}
 
-Only present when `bigint: true` is passed into the method that generates
-the object.
 The timestamp indicating the creation time of this file expressed in
 nanoseconds since the POSIX Epoch.
 
@@ -8412,26 +8458,69 @@ added: v0.11.13
 
 The timestamp indicating the creation time of this file.
 
+#### `stats.atimeInstant`
+
+<!-- YAML
+added: v0.11.13
+-->
+
+* Type: {Temporal.Instant}
+
+A `Temporal.Instant` object corresponding to the last time this file was
+accessed.
+
+#### `stats.mtimeInstant`
+
+<!-- YAML
+added: v0.11.13
+-->
+
+* Type: {Temporal.Instant}
+
+A `Temporal.Instant` object corresponding to the last time this file was
+modified.
+
+#### `stats.ctimeInstant`
+
+<!-- YAML
+added: v0.11.13
+-->
+
+* Type: {Temporal.Instant}
+
+A `Temporal.Instant` object corresponding to the last time the file status was
+changed.
+
+#### `stats.birthtimeInstant`
+
+<!-- YAML
+added: v0.11.13
+-->
+
+* Type: {Temporal.Instant}
+
+A `Temporal.Instant` object corresponding to the creation time of this file.
+
 #### Stat time values
 
 The `atimeMs`, `mtimeMs`, `ctimeMs`, `birthtimeMs` properties are
-numeric values that hold the corresponding times in milliseconds. Their
-precision is platform specific. When `bigint: true` is passed into the
-method that generates the object, the properties will be [bigints][],
-otherwise they will be [numbers][MDN-Number].
+[numbers][MDN-Number] that hold the corresponding times in milliseconds. Their
+precision is platform specific.
 
 The `atimeNs`, `mtimeNs`, `ctimeNs`, `birthtimeNs` properties are
-[bigints][] that hold the corresponding times in nanoseconds. They are
-only present when `bigint: true` is passed into the method that generates
-the object. Their precision is platform specific.
+[bigints][] that hold the corresponding times in nanoseconds. Their precision
+is platform specific.
 
-`atime`, `mtime`, `ctime`, and `birthtime` are
-[`Date`][MDN-Date] object alternate representations of the various times. The
-`Date` and number values are not connected. Assigning a new number value, or
-mutating the `Date` value, will not be reflected in the corresponding alternate
-representation.
+`atime`, `mtime`, `ctime`, and `birthtime` are read-only getters returning
+[`Date`][MDN-Date] object representations of the various times. These
+properties are lazily constructed from the corresponding millisecond property.
 
-The times in the stat object have the following semantics:
+`atimeInstant`, `mtimeInstant`, `ctimeInstant`, and `birthtimeInstant` are
+read-only getters returning [`Temporal.Instant`][MDN-Temporal-Instant] object
+representations of the various times. These properties are lazily constructed
+from the corresponding nanosecond property.
+
+The times in the `fs.Stats` object have the following semantics:
 
 * `atime` "Access Time": Time when file data last accessed. Changed
   by the mknod(2), utimes(2), and read(2) system calls.
@@ -9773,6 +9862,7 @@ the file contents.
 [Glob patterns]: #glob-patterns
 [MDN-Date]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date
 [MDN-Number]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Data_structures#number_type
+[MDN-Temporal-Instant]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Temporal/Instant
 [MSDN-Rel-Path]: https://docs.microsoft.com/en-us/windows/desktop/FileIO/naming-a-file#fully-qualified-vs-relative-paths
 [MSDN-Using-Streams]: https://docs.microsoft.com/en-us/windows/desktop/FileIO/using-streams
 [Naming Files, Paths, and Namespaces]: https://docs.microsoft.com/en-us/windows/desktop/FileIO/naming-a-file
