@@ -8011,9 +8011,7 @@ current file position.
 #### `readStream.end`
 
 <!-- YAML
-
 added: v0.1.31
-
 -->
 
 * Type: {integer}
