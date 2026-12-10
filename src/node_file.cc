@@ -1328,15 +1328,10 @@ static void FStat(const FunctionCallbackInfo<Value>& args) {
     FS_ASYNC_TRACE_BEGIN0(UV_FS_FSTAT, req_wrap_async)
     AsyncCall(
         env, req_wrap_async, args, "fstat", UTF8, AfterStat, uv_fs_fstat, fd);
-  } else {  // fstat(fd, use_bigint, undefined, do_not_throw_error)
-    bool do_not_throw_error = args[2]->IsTrue();
-    const auto should_throw = [do_not_throw_error](int result) {
-      return is_uv_error(result) && !do_not_throw_error;
-    };
+  } else {  // fstat(fd, use_bigint)
     FSReqWrapSync req_wrap_sync("fstat");
     FS_SYNC_TRACE_BEGIN(fstat);
-    int err =
-        SyncCallAndThrowIf(should_throw, env, &req_wrap_sync, uv_fs_fstat, fd);
+    int err = SyncCallAndThrowOnError(env, &req_wrap_sync, uv_fs_fstat, fd);
     FS_SYNC_TRACE_END(fstat);
     if (is_uv_error(err)) {
       return;
