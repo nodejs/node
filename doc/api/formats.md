@@ -112,20 +112,21 @@ console.log(yaml.parse('a: [1, 2', { throwIfInvalid: false }));
 // undefined
 ```
 
-### `yaml.stringify(value[, replacer[, space]])`
+### `yaml.stringify(value[, options])`
 
 <!-- YAML
 added: REPLACEME
 -->
 
 * `value` {any} The value to serialize.
-* `replacer` {Function|Array} A function that transforms each value before it
-  is written, or an array of the property names to include, with the meaning
-  they have in [`JSON.stringify()`][].
-* `space` {number|string} The indentation of block style. A number is the
-  count of spaces per level, a string of spaces is used as is; at most 9
-  spaces are used. Without `space`, or with `0` or an empty string, the
-  document is written in flow style on one line.
+* `options` {Object}
+  * `replacer` {Function|Array} A function that transforms each value before
+    it is written, or an array of the property names to include, with the
+    meaning they have in [`JSON.stringify()`][].
+  * `space` {number|string} The indentation of block style. A number is the
+    count of spaces per level, a string of spaces is used as is; at most 9
+    spaces are used. With `0` or an empty string, the document is written in
+    flow style on one line. **Default:** `2`.
 * Returns: {string|undefined} The YAML document, or `undefined` when `value`
   has no representation.
 
@@ -144,13 +145,17 @@ import yaml from 'node:formats/yaml';
 const config = { name: 'app', ports: [8080, 8443], tls: true };
 
 console.log(yaml.stringify(config));
-// {name: app, ports: [8080, 8443], tls: true}
-
-console.log(yaml.stringify(config, null, 2));
 // name: app
 // ports:
 //   - 8080
 //   - 8443
+// tls: true
+
+console.log(yaml.stringify(config, { space: 0 }));
+// {name: app, ports: [8080, 8443], tls: true}
+
+console.log(yaml.stringify(config, { replacer: ['name', 'tls'] }));
+// name: app
 // tls: true
 ```
 
@@ -164,7 +169,7 @@ style does not.
 ```mjs
 import yaml from 'node:formats/yaml';
 
-console.log(yaml.stringify({ version: '1.0', script: 'npm ci\nnpm test\n' }, null, 2));
+console.log(yaml.stringify({ version: '1.0', script: 'npm ci\nnpm test\n' }));
 // version: '1.0'
 // script: |
 //   npm ci
@@ -177,7 +182,7 @@ Shared objects become anchors and aliases:
 import yaml from 'node:formats/yaml';
 
 const defaults = { retries: 3 };
-console.log(yaml.stringify({ web: defaults, worker: defaults }, null, 2));
+console.log(yaml.stringify({ web: defaults, worker: defaults }));
 // web: &1
 //   retries: 3
 // worker: *1
