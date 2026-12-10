@@ -602,27 +602,22 @@ class Http2Stream : public AsyncWrap,
 
 class Http2Stream::Provider {
  public:
-  Provider(Http2Stream* stream, int options);
-  explicit Provider(int options);
+  explicit Provider(Http2Stream* stream);
+  Provider();
   virtual ~Provider();
 
-  nghttp2_data_provider* operator*() {
-    return !empty_ ? &provider_ : nullptr;
-  }
+  nghttp2_data_provider* operator*() { return &provider_; }
 
-  class FD;
   class Stream;
+
  protected:
   nghttp2_data_provider provider_;
-
- private:
-  bool empty_ = false;
 };
 
 class Http2Stream::Provider::Stream : public Http2Stream::Provider {
  public:
-  Stream(Http2Stream* stream, int options);
-  explicit Stream(int options);
+  explicit Stream(Http2Stream* stream);
+  Stream();
 
   static ssize_t OnRead(nghttp2_session* session,
                         int32_t id,
