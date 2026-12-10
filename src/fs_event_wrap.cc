@@ -78,16 +78,13 @@ class FSEventWrap: public HandleWrap {
 
   uv_fs_event_t handle_;
   enum encoding encoding_ = kDefaultEncoding;
-  // The path being watched, used to re-check read permission for the
-  // descendants reported by libuv when the permission model is enabled.
-  std::string watched_path_;
   // Whether the watched path is a directory. The names reported for a watched
   // file are the file itself, so they are not checked as descendants.
   bool watched_is_dir_ = true;
   // The path that read permission was checked on, and that the reported
-  // entries are checked against. It is the canonical path, or the equivalent
-  // form of it that goes through a system symbolic link (see
-  // SystemAliasForm()).
+  // entries are checked against. It is the canonical path, the user's spelling
+  // when only case differs on Windows, or a macOS system symbolic link
+  // (see SystemAliasForm()).
   std::string check_path_;
 };
 
@@ -222,10 +219,26 @@ void FSEventWrap::Start(const FunctionCallbackInfo<Value>& args) {
   CHECK_NOT_NULL(*path);
   THROW_IF_INSUFFICIENT_PERMISSIONS(
       env, permission::PermissionScope::kFileSystemRead, *path);
-  // Resolve the path once. The permission check, the events and the watch
-  // itself all use this canonical path, so a relative path or a symbolic link
-  // that changes after this point has no effect.
+  // Resolve the path once so a relative path or a symbolic link that changes
+  // after this point has no effect on the permission check or reported events.
   std::string resolved = ResolveWatchedPath(env, *path);
+  std::string watch_path = resolved;
+#ifdef _WIN32
+  // uv_fs_realpath() normalizes case, including the drive letter. When only
+  // case differs, use the user's spelling for permissions and the original
+  // namespaced path for libuv. StringEqualNoCase folds ASCII only; non-ASCII
+  // differences retain the canonical path. In a case-sensitive NTFS directory,
+  // a junction FOO may point to a distinct foo. This case-only match follows
+  // the link; a case-insensitive lookup is outside this scope.
+  std::string lexical = *path;
+  FromNamespacedPath(&lexical);
+  lexical = node::PathResolve(env, {lexical});
+  if (StringEqualNoCase(lexical.c_str(), resolved.c_str())) {
+    resolved = std::move(lexical);
+    watch_path = *path;
+  }
+#endif
+
   std::string check_path = resolved;
   if (env->permission()->enabled() &&
       !env->permission()->is_granted(
@@ -244,7 +257,6 @@ void FSEventWrap::Start(const FunctionCallbackInfo<Value>& args) {
     }
   }
   wrap->check_path_ = check_path;
-  wrap->watched_path_ = resolved;
   wrap->watched_is_dir_ = IsDirectory(resolved);
 
   unsigned int flags = 0;
@@ -258,8 +270,7 @@ void FSEventWrap::Start(const FunctionCallbackInfo<Value>& args) {
     return args.GetReturnValue().Set(err);
   }
 
-  err = uv_fs_event_start(
-      &wrap->handle_, OnEvent, wrap->watched_path_.c_str(), flags);
+  err = uv_fs_event_start(&wrap->handle_, OnEvent, watch_path.c_str(), flags);
   wrap->MarkAsInitialized();
 
   if (err != 0) {

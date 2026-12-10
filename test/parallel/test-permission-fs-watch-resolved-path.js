@@ -234,5 +234,6 @@ async function testDotDotThroughLink() {
   await testOutsideLink();
   await testInsideLink();
   await testUserAliasDenied();
-  await testDotDotThroughLink();
+  // On Windows, path.resolve() collapses `..` before the path reaches C++.
+  if (!common.isWindows) await testDotDotThroughLink();
 })().then(common.mustCall());

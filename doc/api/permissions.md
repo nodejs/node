@@ -552,7 +552,10 @@ Developers relying on --permission to sandbox untrusted code should be aware tha
   that access has been granted to, for example when a symbolic link in a
   granted directory points outside of it. On macOS, `/var`, `/tmp` and `/etc`
   are treated as their `/private` counterparts; no other symbolic link is
-  followed outside of the granted paths.
+  followed outside of the granted paths. On POSIX systems, a `..` that follows
+  a symbolic link is resolved by following the link, so the resulting path is
+  checked against the granted paths. On Windows, `..` is collapsed lexically
+  first.
 
 [Security Policy]: https://github.com/nodejs/node/blob/main/SECURITY.md
 [`--allow-addons`]: cli.md#--allow-addons
