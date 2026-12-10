@@ -134,8 +134,9 @@ character "E" appended to the traditional abbreviations):
   recorded traffic against later decryption by a quantum computer.
 
 Perfect forward secrecy is enabled by default. With TLSv1.3, the default group
-list prefers `X25519MLKEM768`. With TLSv1.2, which does not support the
-post-quantum groups, ECDHE is used. The `ecdhCurve` option can be used to
+list prefers hybrid post-quantum groups such as `X25519MLKEM768`, followed by
+P-384 (see [`tls.DEFAULT_ECDH_CURVE`][]). With TLSv1.2, which does not support
+the post-quantum groups, ECDHE is used. The `ecdhCurve` option can be used to
 customize the list of supported ECDH curves for TLSv1.2 and below, and the list
 of supported TLS groups for TLSv1.3. See [`tls.createSecureContext()`][] for
 more info.
@@ -2710,8 +2711,8 @@ changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/68164
     description: With OpenSSL 3.5 or later, `'auto'` selects a Node.js group
-                 list that adds `SecP384r1MLKEM1024` and accepts a key share
-                 for any supported classical group.
+                 list that adds `SecP384r1MLKEM1024` and prefers P-384 over
+                 other classical groups.
   - version: v10.0.0
     pr-url: https://github.com/nodejs/node/pull/16853
     description: Default value changed to `'auto'`.
@@ -2723,10 +2724,10 @@ clients and servers. The default value is `'auto'`, or the value of the
 selects this list:
 
 ```text
-?*X25519MLKEM768:?SecP256r1MLKEM768:?SecP384r1MLKEM1024:?curveSM2MLKEM768 / ?*X25519:?secp256r1:?X448:?secp384r1:?secp521r1 / ?curveSM2 / ?ffdhe2048:?ffdhe3072
+?*X25519MLKEM768:?SecP256r1MLKEM768:?SecP384r1MLKEM1024:?curveSM2MLKEM768 / ?*secp384r1:?secp521r1:?X25519:?secp256r1:?X448 / ?curveSM2 / ?ffdhe2048:?ffdhe3072
 ```
 
-Clients send key shares for `X25519MLKEM768` and `X25519`. See the OpenSSL
+Clients send key shares for `X25519MLKEM768` and `secp384r1`. See the OpenSSL
 [group list format][] for the meaning of the `/`, `*` and `?` syntax.
 
 With earlier OpenSSL versions, `'auto'` selects the OpenSSL default list. See

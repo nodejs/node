@@ -24,17 +24,18 @@ const tests = [
   // Default client and server.
   [{}, {}, 'X25519MLKEM768'],
   [{ ecdhCurve: 'auto' }, { ecdhCurve: 'auto' }, 'X25519MLKEM768'],
-  // The server accepts a key share for any classical group without a retry.
+  // The server prefers P-384 among the classical groups, without a retry for
+  // clients that only sent an X25519 key share.
   [{}, { ecdhCurve: '*secp384r1:X25519' }, 'secp384r1'],
   [{ ecdhCurve: 'auto' }, { ecdhCurve: '*secp384r1:X25519' }, 'secp384r1'],
   [{}, { ecdhCurve: '*X25519:secp384r1' }, 'x25519'],
   // The server accepts SecP384r1MLKEM1024 in its post-quantum tier.
   [{}, { ecdhCurve: '*SecP384r1MLKEM1024:*X25519' }, 'SecP384r1MLKEM1024'],
-  // The default client sends an X25519 key share, which a server that prefers
-  // P-384 within a single tier selects to avoid a retry.
-  [{ ecdhCurve: 'secp384r1:X25519' }, {}, 'x25519'],
+  // The default client sends a P-384 key share, which a server that prefers
+  // P-384 within a single tier selects.
+  [{ ecdhCurve: 'secp384r1:X25519' }, {}, 'secp384r1'],
   // TLSv1.2 has no key shares, so the server picks its first supported group.
-  [{}, { maxVersion: 'TLSv1.2' }, 'x25519'],
+  [{}, { maxVersion: 'TLSv1.2' }, 'secp384r1'],
   [{ ecdhCurve: 'SecP384r1MLKEM1024:DEFAULT' },
    { ecdhCurve: '*SecP384r1MLKEM1024:*X25519MLKEM768' },
    'SecP384r1MLKEM1024'],
