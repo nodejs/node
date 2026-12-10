@@ -10,6 +10,7 @@ const { open } = fs.promises;
 const path = require('path');
 const tmpdir = require('../common/tmpdir');
 const assert = require('assert');
+const { getEventListeners } = require('node:events');
 const { finished } = require('stream/promises');
 const { buffer } = require('stream/consumers');
 const tmpDir = tmpdir.path;
@@ -42,7 +43,43 @@ async function validateRead() {
   );
 }
 
+async function validateFailedStreamConstruction() {
+  const filePath = path.resolve(tmpDir, 'tmp-constructor.txt');
+  const cases = [
+    ['createReadStream', { end: -1 }, 'ERR_OUT_OF_RANGE'],
+    ['createReadStream', { highWaterMark: -1 }, 'ERR_INVALID_ARG_VALUE'],
+    ['createWriteStream', { start: -1 }, 'ERR_OUT_OF_RANGE'],
+    ['createWriteStream', { highWaterMark: -1 }, 'ERR_INVALID_ARG_VALUE'],
+  ];
+
+  for (const [method, options, code] of cases) {
+    const fileHandle = await open(filePath, 'w+');
+    const closeListeners = fileHandle.listenerCount('close');
+    assert.throws(() => fileHandle[method](options), { code });
+    await fileHandle.stat();
+    assert.strictEqual(fileHandle.listenerCount('close'), closeListeners);
+    await fileHandle.close();
+  }
+}
+
+async function validateFailedWriteStreamWithSignal() {
+  const filePath = path.resolve(tmpDir, 'tmp-constructor-signal.txt');
+  const fileHandle = await open(filePath, 'w+');
+  const controller = new AbortController();
+
+  assert.throws(() => fileHandle.createWriteStream({
+    encoding: 'buffer',
+    signal: controller.signal,
+  }), { code: 'ERR_UNKNOWN_ENCODING' });
+  await fileHandle.stat();
+  assert.strictEqual(fileHandle.listenerCount('close'), 0);
+  assert.strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
+  await fileHandle.close();
+}
+
 Promise.all([
   validateWrite(),
   validateRead(),
+  validateFailedStreamConstruction(),
+  validateFailedWriteStreamWithSignal(),
 ]).then(common.mustCall());
