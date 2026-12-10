@@ -117,6 +117,17 @@ assert.throws(() => flow(Object(1n)), { code: 'ERR_INVALID_ARG_VALUE' });
   }
 }
 
+// JSON.rawJSON() objects throw unless the replacer converts them.
+{
+  const digits = '602214076000000000000000';
+  const raw = JSON.rawJSON(digits);
+  const input = { avogadro: raw };
+  assert.throws(() => stringify(input), { code: 'ERR_INVALID_ARG_VALUE', message: /JSON\.rawJSON\(\)/ });
+  const replacer = (key, value) => (JSON.isRawJSON(value) ? value.rawJSON : value);
+  assert.deepStrictEqual(parse(stringify(input, { replacer })), { avogadro: digits });
+  roundTrip({ rawJSON: digits });
+}
+
 // Values without a representation are skipped in mappings, null in sequences.
 assert.strictEqual(flow(undefined), undefined);
 assert.strictEqual(flow(() => {}), undefined);
