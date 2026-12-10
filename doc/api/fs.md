@@ -8001,7 +8001,7 @@ i.e. before the `'ready'` event is emitted.
 added: v0.1.21
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68167
     description: The `Stats` and `BigIntStats` interfaces have been
                  amalgamated. The `bigint` option now only applies to non-time
                  properties; both millisecond (number) and nanosecond (bigint)
@@ -8300,7 +8300,7 @@ The number of blocks allocated for this file.
 added: v8.1.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68167
     description: This value is now always a `number`.
 -->
 
@@ -8315,7 +8315,7 @@ milliseconds since the POSIX Epoch.
 added: v8.1.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68167
     description: This value is now always a `number`.
 -->
 
@@ -8330,7 +8330,7 @@ milliseconds since the POSIX Epoch.
 added: v8.1.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68167
     description: This value is now always a `number`.
 -->
 
@@ -8345,7 +8345,7 @@ in milliseconds since the POSIX Epoch.
 added: v8.1.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68167
     description: This value is now always a `number`.
 -->
 
@@ -8360,7 +8360,7 @@ milliseconds since the POSIX Epoch.
 added: v12.10.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68167
     description: The property is always present, irrespective of the `bigint`
                  option.
 -->
@@ -8376,7 +8376,7 @@ nanoseconds since the POSIX Epoch.
 added: v12.10.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68167
     description: The property is always present, irrespective of the `bigint`
                  option.
 -->
@@ -8392,7 +8392,7 @@ nanoseconds since the POSIX Epoch.
 added: v12.10.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68167
     description: The property is always present, irrespective of the `bigint`
                  option.
 -->
@@ -8408,7 +8408,7 @@ in nanoseconds since the POSIX Epoch.
 added: v12.10.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68167
     description: The property is always present, irrespective of the `bigint`
                  option.
 -->
