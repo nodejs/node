@@ -61,7 +61,9 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -2777,11 +2779,8 @@ void BatchServer::GetSockName(const FunctionCallbackInfo<Value>& args) {
     int err = uv_pipe_getsockname(
         reinterpret_cast<uv_pipe_t*>(server->listener_), path, &len);
     if (err != 0) return args.GetReturnValue().Set(err);
-    Local<String> str;
-    if (String::NewFromUtf8(server->env()->isolate(),
-                            path,
-                            v8::NewStringType::kNormal,
-                            static_cast<int>(len))
+    Local<Value> str;
+    if (ToV8Value(server->env()->context(), std::string_view(path, len))
             .ToLocal(&str)) {
       args.GetReturnValue().Set(str);
     }
@@ -3220,7 +3219,8 @@ void BatchServer::PeerVerifyError(const FunctionCallbackInfo<Value>& args) {
 }
 
 // tlsInfo(connectionId, out) fills out with servername, alpnProtocol,
-// protocol and cipher name.
+// protocol, cipher (like TLSSocket#getCipher()), sessionReused and
+// secureEstablished.
 void BatchServer::TlsInfo(const FunctionCallbackInfo<Value>& args) {
 #if HAVE_OPENSSL
   Connection* conn = ConnectionFromArgs(args);
@@ -3229,28 +3229,36 @@ void BatchServer::TlsInfo(const FunctionCallbackInfo<Value>& args) {
   Isolate* isolate = conn->env->isolate();
   Local<Context> context = conn->env->context();
   Local<Object> out = args[1].As<Object>();
-  auto set = [&](const char* key, const char* value) {
-    Local<Value> v = value == nullptr
-                         ? Local<Value>(v8::False(isolate))
-                         : Local<Value>(OneByteString(isolate, value));
-    out->Set(context, OneByteString(isolate, key), v).Check();
+  auto set = [&](const char* key, Local<Value> value) {
+    return out->Set(context, OneByteString(isolate, key), value).IsJust();
   };
-  set("servername", SSL_get_servername(conn->ssl, TLSEXT_NAMETYPE_host_name));
+  auto string_or_false = [&](std::optional<std::string_view> value) {
+    return value.has_value() ? Local<Value>(OneByteString(isolate, *value))
+                             : Local<Value>(v8::False(isolate));
+  };
   const unsigned char* alpn;
   unsigned int alpn_length;
   SSL_get0_alpn_selected(conn->ssl, &alpn, &alpn_length);
-  std::string selected(reinterpret_cast<const char*>(alpn), alpn_length);
-  set("alpnProtocol", alpn_length == 0 ? nullptr : selected.c_str());
-  set("protocol", SSL_get_version(conn->ssl));
-  set("cipher", SSL_get_cipher_name(conn->ssl));
-  out->Set(context,
-           OneByteString(isolate, "sessionReused"),
-           v8::Boolean::New(isolate, SSL_session_reused(conn->ssl) == 1))
-      .Check();
-  out->Set(context,
-           OneByteString(isolate, "secureEstablished"),
-           v8::Boolean::New(isolate, conn->handshake_done))
-      .Check();
+  std::optional<std::string_view> selected;
+  if (alpn_length != 0) {
+    selected.emplace(reinterpret_cast<const char*>(alpn), alpn_length);
+  }
+  if (conn->ssl.getCipher() != nullptr) {
+    Local<Object> cipher;
+    if (!crypto::GetCipherInfo(conn->env, conn->ssl).ToLocal(&cipher) ||
+        !set("cipher", cipher)) {
+      return;
+    }
+  }
+  if (!set("servername", string_or_false(conn->ssl.getServerName())) ||
+      !set("alpnProtocol", string_or_false(selected)) ||
+      !set("protocol", OneByteString(isolate, SSL_get_version(conn->ssl))) ||
+      !set("sessionReused",
+           v8::Boolean::New(isolate, SSL_session_reused(conn->ssl) == 1)) ||
+      !set("secureEstablished",
+           v8::Boolean::New(isolate, conn->handshake_done))) {
+    return;
+  }
 #endif
 }
 
@@ -3309,11 +3317,13 @@ static void Initialize(Local<Object> target,
   for (const std::string& name : KnownHeaderNames()) {
     headers.push_back(OneByteString(isolate, name.data(), name.size()));
   }
-  target
-      ->Set(context,
-            FIXED_ONE_BYTE_STRING(isolate, "knownHeaders"),
-            Array::New(isolate, headers.data(), headers.size()))
-      .Check();
+  if (target
+          ->Set(context,
+                FIXED_ONE_BYTE_STRING(isolate, "knownHeaders"),
+                Array::New(isolate, headers.data(), headers.size()))
+          .IsNothing()) {
+    return;
+  }
 
   // Method names indexed by llhttp's method number.
   v8::LocalVector<Value> methods(isolate, 64);
@@ -3323,11 +3333,13 @@ static void Initialize(Local<Object> target,
   methods[num] = FIXED_ONE_BYTE_STRING(isolate, #string);
   HTTP_METHOD_MAP(V)
 #undef V
-  target
-      ->Set(context,
-            FIXED_ONE_BYTE_STRING(isolate, "methods"),
-            Array::New(isolate, methods.data(), methods.size()))
-      .Check();
+  if (target
+          ->Set(context,
+                FIXED_ONE_BYTE_STRING(isolate, "methods"),
+                Array::New(isolate, methods.data(), methods.size()))
+          .IsNothing()) {
+    return;
+  }
 }
 
 static void RegisterExternalReferences(ExternalReferenceRegistry* registry) {

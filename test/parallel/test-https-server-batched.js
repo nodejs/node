@@ -108,6 +108,33 @@ test('selects http/1.1 with ALPN', async () => {
   await stop(server);
 });
 
+test('reports the cipher and protocol like tls.TLSSocket', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.end(JSON.stringify({
+      cipher: req.socket.getCipher(),
+      protocol: req.socket.getProtocol(),
+    }));
+  }));
+  const { actual, expected } = await new Promise((resolve, reject) => {
+    https.get({
+      host: '127.0.0.1',
+      port,
+      rejectUnauthorized: false,
+    }, common.mustCall((res) => {
+      const expected = {
+        cipher: { ...res.socket.getCipher() },
+        protocol: res.socket.getProtocol(),
+      };
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { data += chunk; });
+      res.on('end', () => resolve({ actual: JSON.parse(data), expected }));
+    })).on('error', reject);
+  });
+  assert.deepStrictEqual(actual, expected);
+  await stop(server);
+});
+
 test('a client going away aborts the request in flight', async () => {
   const { promise, resolve } = Promise.withResolvers();
   const { server, port } = await start(common.mustCall((req, res) => {
