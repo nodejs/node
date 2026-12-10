@@ -566,6 +566,113 @@ test('clients without an accepted certificate are refused', async () => {
   await stop(server);
 });
 
+test('sockets report the protocol selected with ALPN', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.end(JSON.stringify(req.socket.alpnProtocol));
+  }, 2));
+  assert.strictEqual(
+    (await tlsRequest(port, { ALPNProtocols: ['http/1.1'] })).body,
+    '"http/1.1"');
+  assert.strictEqual((await tlsRequest(port)).body, 'false');
+  await stop(server);
+});
+
+test('the server timeout starts once the connection is secure', async () => {
+  const { server, port } = await start(common.mustNotCall());
+  server.setTimeout(50, common.mustCall((socket) => {
+    assert.ok(socket instanceof tls.TLSSocket);
+    assert.strictEqual(socket._secureEstablished, true);
+    socket.destroy();
+  }));
+  await new Promise((resolve) => {
+    const socket = tls.connect({
+      port,
+      host: '127.0.0.1',
+      rejectUnauthorized: false,
+    });
+    socket.on('error', () => {});
+    socket.on('close', resolve);
+  });
+  await stop(server);
+});
+
+test('a connection reset during the handshake is a tlsClientError', async () => {
+  let transport;
+  const server = https.createServer({
+    batched: true,
+    ...tlsOptions,
+    // The handshake waits for a context that never comes.
+    SNICallback: common.mustCall(() => transport.resetAndDestroy()),
+  }, common.mustNotCall());
+  const error = new Promise((resolve) => {
+    server.on('tlsClientError', common.mustCall(resolve));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  transport = net.connect(server.address().port, '127.0.0.1');
+  const socket = tls.connect({
+    socket: transport,
+    servername: 'a.example',
+    rejectUnauthorized: false,
+  });
+  socket.on('error', () => {});
+  const err = await error;
+  assert.strictEqual(err.code, 'ECONNRESET');
+  assert.strictEqual(err.message, 'socket hang up');
+  await stop(server);
+});
+
+test('upgraded connections outlive the request timeouts', async () => {
+  const server = https.createServer({
+    batched: true,
+    ...tlsOptions,
+    headersTimeout: 50,
+    requestTimeout: 50,
+    connectionsCheckingInterval: 10,
+  }, common.mustNotCall());
+  server.on('upgrade', common.mustCall((req, stream) => {
+    stream.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: echo\r\n' +
+                 'Connection: Upgrade\r\n\r\n');
+    stream.pipe(stream);
+  }));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const connect = () => new Promise((resolve) => {
+    const socket = tls.connect({
+      port,
+      host: '127.0.0.1',
+      rejectUnauthorized: false,
+    }, () => resolve(socket));
+    socket.setEncoding('latin1');
+  });
+  const read = (socket, end) => new Promise((resolve) => {
+    let text = '';
+    socket.on('data', function ondata(chunk) {
+      text += chunk;
+      if (!text.endsWith(end)) return;
+      socket.removeListener('data', ondata);
+      resolve(text);
+    });
+  });
+
+  const upgraded = await connect();
+  upgraded.write('GET / HTTP/1.1\r\nHost: x\r\nUpgrade: echo\r\n' +
+                 'Connection: Upgrade\r\n\r\n');
+  assert.match(await read(upgraded, '\r\n\r\n'),
+               /^HTTP\/1\.1 101 Switching Protocols\r\n/);
+
+  // A request that never completes times out in the meantime.
+  const stalled = await connect();
+  stalled.write('GET / HTTP/1.1\r\nHost: x\r\n');
+  assert.match(await read(stalled, '\r\n\r\n'),
+               /^HTTP\/1\.1 408 Request Timeout\r\n/);
+  stalled.destroy();
+
+  upgraded.write('still here');
+  assert.strictEqual(await read(upgraded, 'still here'), 'still here');
+  upgraded.destroy();
+  await stop(server);
+});
+
 (async () => {
   for (const { name, fn } of tests) {
     try {
