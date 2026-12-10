@@ -53,9 +53,17 @@ void Sha256Stream::Final(uint8_t digest[kSizeOfSha256Digest]) {
 const uint8_t* Sha256Hash(const void* data, size_t len, uint8_t* digest) {
   DCHECK_IMPLIES(len > 0, data != nullptr);
   DCHECK_NOT_NULL(digest);
-  static constexpr uint8_t kEmpty = 0;
-  return ::SHA256(len > 0 ? static_cast<const uint8_t*>(data) : &kEmpty, len,
-                  digest);
+  // Sha256Stream uses SHA256_Init/Update/Final, which compute the digest
+  // directly and always succeed. In OpenSSL 3+, the one-shot ::SHA256()
+  // fetches an implementation from the OpenSSL providers (such as "default"
+  // and "fips") loaded in the process-wide default library context. It fails
+  // when the embedder changes those providers or the default properties at run
+  // time so that none matches, such as requiring FIPS with no FIPS provider
+  // loaded.
+  Sha256Stream stream;
+  stream.Update(data, len);
+  stream.Final(digest);
+  return digest;
 }
 
 }  // namespace internal
