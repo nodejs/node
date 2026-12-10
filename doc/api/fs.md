@@ -7998,9 +7998,7 @@ i.e. before the `'ready'` event is emitted.
 #### `readStream.start`
 
 <!-- YAML
-
 added: v0.1.31
-
 -->
 
 * Type: {integer|undefined}
