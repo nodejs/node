@@ -264,7 +264,11 @@ test('maxConnections drops connections over the limit', async () => {
   server.maxConnections = 1;
   const { promise, resolve } = Promise.withResolvers();
   server.on('drop', common.mustCall((data) => {
+    assert.strictEqual(data.localAddress, '127.0.0.1');
+    assert.strictEqual(data.localPort, port);
+    assert.strictEqual(data.localFamily, 'IPv4');
     assert.strictEqual(data.remoteAddress, '127.0.0.1');
+    assert.strictEqual(data.remoteFamily, 'IPv4');
     resolve();
   }));
   const first = net.connect(port, '127.0.0.1');
