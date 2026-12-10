@@ -1,0 +1,576 @@
+// Flags: --expose-internals
+'use strict';
+const common = require('../common');
+const assert = require('assert');
+const dns = require('dns');
+const net = require('net');
+const { checkSupportReusePort } = require('../common/net');
+const { createBatchedServer } = require('internal/http/batched');
+
+// The request, response and server API of the internal batched server.
+
+async function start(handler, options) {
+  const server = createBatchedServer(options, handler);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { server, port: server.address().port };
+}
+
+function stop(server) {
+  return new Promise((resolve) => {
+    server.closeAllConnections();
+    server.close(resolve);
+  });
+}
+
+// Writes `data` to a raw connection and resolves with everything the server
+// sends until the connection closes.
+function raw(port, data) {
+  return new Promise((resolve) => {
+    const socket = net.connect(port, '127.0.0.1');
+    let received = '';
+    socket.setEncoding('latin1');
+    socket.on('data', (chunk) => { received += chunk; });
+    socket.on('error', () => {});
+    socket.on('close', () => resolve(received));
+    socket.write(data);
+  });
+}
+
+const get = 'GET / HTTP/1.1\r\nHost: x\r\n\r\n';
+const getAndClose = 'GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n';
+
+const tests = [];
+function test(name, fn) {
+  tests.push({ name, fn });
+}
+
+test('response headers are read, replaced, appended and removed', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    assert.strictEqual(res.setHeader('X-A', '1'), res);
+    res.setHeader('x-a', '2');
+    assert.strictEqual(res.getHeader('X-A'), '2');
+    assert.strictEqual(res.hasHeader('x-A'), true);
+    assert.strictEqual(res.hasHeader('x-b'), false);
+    assert.strictEqual(res.getHeader('x-b'), undefined);
+
+    assert.strictEqual(res.appendHeader('X-B', 'one'), res);
+    res.appendHeader('x-b', 'two');
+    res.appendHeader('x-b', ['three', 'four']);
+    assert.deepStrictEqual(res.getHeader('x-b'), ['one', 'two', 'three', 'four']);
+
+    res.setHeader('X-Gone', 'yes');
+    res.removeHeader('x-gone');
+    res.removeHeader('x-never-set');
+    assert.deepStrictEqual(res.getHeaderNames(), ['x-a', 'x-b']);
+    assert.deepStrictEqual(res.getHeaders(), {
+      '__proto__': null,
+      'x-a': '2',
+      'x-b': ['one', 'two', 'three', 'four'],
+    });
+
+    res.flushHeaders();
+    assert.strictEqual(res.headersSent, true);
+    assert.throws(() => res.setHeader('x-c', '1'), {
+      code: 'ERR_HTTP_HEADERS_SENT',
+    });
+    assert.throws(() => res.appendHeader('x-c', '1'), {
+      code: 'ERR_HTTP_HEADERS_SENT',
+    });
+    assert.throws(() => res.removeHeader('x-a'), {
+      code: 'ERR_HTTP_HEADERS_SENT',
+    });
+    assert.throws(() => res.writeHead(200), { code: 'ERR_HTTP_HEADERS_SENT' });
+    res.end();
+  }));
+  const text = await raw(port, getAndClose);
+  assert.match(text, /\r\nx-a: 2\r\n/);
+  assert.match(text, /\r\nX-B: one\r\nX-B: two\r\nX-B: three\r\nX-B: four\r\n/);
+  assert.doesNotMatch(text, /x-gone/i);
+  await stop(server);
+});
+
+test('writeHead() takes headers as an object or as a flat array', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    if (req.url === '/object') {
+      assert.strictEqual(res.writeHead(201, { 'X-From': 'object' }), res);
+      res.end();
+    } else if (req.url === '/array') {
+      res.writeHead(202, 'Fine', ['X-From', 'array', 'X-From', 'twice']);
+      res.end();
+    } else if (req.url === '/unknown') {
+      res.writeHead(299);
+      res.end();
+    } else {
+      assert.throws(() => res.writeHead(99), {
+        code: 'ERR_HTTP_INVALID_STATUS_CODE',
+      });
+      assert.throws(() => res.writeHead('200'), {
+        code: 'ERR_HTTP_INVALID_STATUS_CODE',
+      });
+      res.end();
+    }
+  }, 4));
+  const text = await raw(port,
+                         'GET /object HTTP/1.1\r\nHost: x\r\n\r\n' +
+                         'GET /array HTTP/1.1\r\nHost: x\r\n\r\n' +
+                         'GET /unknown HTTP/1.1\r\nHost: x\r\n\r\n' +
+                         'GET /invalid HTTP/1.1\r\nHost: x\r\n' +
+                         'Connection: close\r\n\r\n');
+  const [, object, array, unknown, invalid] = text.split('HTTP/1.1 ');
+  assert.match(object, /^201 Created\r\nX-From: object\r\n/);
+  assert.match(array, /^202 Fine\r\nX-From: array\r\nX-From: twice\r\n/);
+  assert.match(unknown, /^299 unknown\r\n/);
+  assert.match(invalid, /^200 OK\r\n/);
+  await stop(server);
+});
+
+test('an invalid statusCode produces a 500 response', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.statusCode = 1000;
+    res.end('never sent');
+  }));
+  server.on('error', common.mustCall((err) => {
+    assert.strictEqual(err.code, 'ERR_HTTP_INVALID_STATUS_CODE');
+  }));
+  const response = await fetch(`http://127.0.0.1:${port}/`);
+  assert.strictEqual(response.status, 500);
+  assert.strictEqual(await response.text(), 'Internal Server Error');
+  await stop(server);
+});
+
+test('Date, Connection and Transfer-Encoding set by the user are kept', async () => {
+  const date = 'Thu, 01 Jan 1970 00:00:00 GMT';
+  const { server, port } = await start(common.mustCall((req, res) => {
+    if (req.url === '/date') {
+      res.setHeader('Date', date);
+      res.setHeader('Connection', 'keep-alive');
+      res.end('dated');
+    } else if (req.url === '/no-date') {
+      res.sendDate = false;
+      res.end('undated');
+    } else if (req.url === '/chunked') {
+      res.setHeader('Transfer-Encoding', 'chunked');
+      res.end('hello');
+    } else {
+      res.setHeader('Connection', 'close');
+      res.end('last');
+    }
+  }, 4));
+  const text = await raw(port,
+                         'GET /date HTTP/1.1\r\nHost: x\r\n\r\n' +
+                         'GET /no-date HTTP/1.1\r\nHost: x\r\n\r\n' +
+                         'GET /chunked HTTP/1.1\r\nHost: x\r\n\r\n' +
+                         'GET /close HTTP/1.1\r\nHost: x\r\n\r\n');
+  const [, dated, undated, chunked, last] = text.split('HTTP/1.1 ');
+  assert.strictEqual(dated.match(/date: /ig).length, 1);
+  assert.ok(dated.includes(`Date: ${date}\r\n`));
+  assert.strictEqual(dated.match(/connection: /ig).length, 1);
+  assert.doesNotMatch(undated, /date: /i);
+  assert.strictEqual(chunked.match(/transfer-encoding: /ig).length, 1);
+  assert.doesNotMatch(chunked, /content-length/i);
+  assert.match(chunked, /\r\n\r\n5\r\nhello\r\n0\r\n\r\n$/);
+  // The server closes the connection, as the response says.
+  assert.strictEqual(last.match(/connection: /ig).length, 1);
+  assert.match(last, /\r\nConnection: close\r\n/);
+  assert.match(last, /\r\n\r\nlast$/);
+  await stop(server);
+});
+
+test('write() and end() take an encoding and a callback', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    if (req.url === '/write') {
+      res.write('68656c', 'hex', common.mustCall());
+      res.write('lo', common.mustCall());
+      res.end(common.mustCall());
+    } else if (req.url === '/end') {
+      res.end('776f726c64', 'hex', common.mustCall());
+    } else {
+      res.end('!', common.mustCall(() => {
+        // Ending twice only runs the callback.
+        assert.strictEqual(res.end('ignored', common.mustCall()), res);
+      }));
+    }
+  }, 3));
+  const base = `http://127.0.0.1:${port}`;
+  assert.strictEqual(await (await fetch(`${base}/write`)).text(), 'hello');
+  assert.strictEqual(await (await fetch(`${base}/end`)).text(), 'world');
+  assert.strictEqual(await (await fetch(`${base}/callback`)).text(), '!');
+  await stop(server);
+});
+
+test('write() after end() reports ERR_STREAM_WRITE_AFTER_END', async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.end('done');
+    res.on('error', common.mustCall((err) => {
+      assert.strictEqual(err.code, 'ERR_STREAM_WRITE_AFTER_END');
+      resolve();
+    }));
+    assert.strictEqual(res.write('late', common.mustCall((err) => {
+      assert.strictEqual(err.code, 'ERR_STREAM_WRITE_AFTER_END');
+    })), false);
+  }));
+  const response = await fetch(`http://127.0.0.1:${port}/`);
+  assert.strictEqual(await response.text(), 'done');
+  await promise;
+  await stop(server);
+});
+
+test('destroy() closes the connection and emits error and close', async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const error = new Error('gone');
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.on('error', common.mustCall((err) => assert.strictEqual(err, error)));
+    res.on('close', common.mustCall(resolve));
+    assert.strictEqual(res.destroy(error), res);
+    assert.strictEqual(res.destroyed, true);
+    // Neither a second destroy() nor end() does anything more.
+    assert.strictEqual(res.destroy(new Error('ignored')), res);
+    res.end('never sent');
+  }));
+  assert.strictEqual(await raw(port, get), '');
+  await promise;
+  await stop(server);
+});
+
+test('destroy() after end() leaves the response alone', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.end('complete');
+    res.on('close', common.mustCall());
+    res.destroy();
+  }));
+  const response = await fetch(`http://127.0.0.1:${port}/`);
+  assert.strictEqual(await response.text(), 'complete');
+  await stop(server);
+});
+
+test('a handler throwing after the head was sent aborts the response', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.setHeader('Content-Length', 10);
+    res.write('part');
+    throw new Error('boom');
+  }));
+  server.on('error', common.mustCall((err) => {
+    assert.strictEqual(err.message, 'boom');
+  }));
+  const text = await raw(port, get);
+  assert.doesNotMatch(text, /Internal Server Error/);
+  assert.doesNotMatch(text, /^HTTP\/1\.1 500/);
+  await stop(server);
+});
+
+test('throwing data and end listeners produce a 500 response', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    req.on(req.url.slice(1), common.mustCall(() => {
+      throw new Error(req.url);
+    }));
+  }, 2));
+  server.on('error', common.mustCall((err) => {
+    assert.match(err.message, /^\/(data|end)$/);
+  }, 2));
+  for (const event of ['data', 'end']) {
+    const response = await fetch(`http://127.0.0.1:${port}/${event}`, {
+      method: 'POST',
+      body: 'payload',
+    });
+    assert.strictEqual(response.status, 500);
+    assert.strictEqual(await response.text(), 'Internal Server Error');
+  }
+  await stop(server);
+});
+
+test('a throwing aborted listener is an uncaught exception', async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const error = new Error('in aborted');
+  const { server, port } = await start(common.mustCall((req) => {
+    req.on('aborted', common.mustCall(() => { throw error; }));
+  }));
+  process.once('uncaughtException', common.mustCall((err) => {
+    assert.strictEqual(err, error);
+    resolve();
+  }));
+  const socket = net.connect(port, '127.0.0.1', () => {
+    socket.write('POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nabc',
+                 () => setImmediate(() => socket.destroy()));
+  });
+  await promise;
+  await stop(server);
+});
+
+test('request headers can be replaced', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    assert.strictEqual(req.headers['x-test'], 'yes');
+    const replaced = { replaced: 'yes' };
+    req.headers = replaced;
+    assert.strictEqual(req.headers, replaced);
+    res.end();
+  }));
+  const response = await fetch(`http://127.0.0.1:${port}/`, {
+    headers: { 'x-test': 'yes' },
+  });
+  assert.strictEqual(response.status, 200);
+  await stop(server);
+});
+
+test('many chunks written in one turn are all sent', async () => {
+  const chunk = 'x'.repeat(15000);
+  const count = 100;
+  const { server, port } = await start(common.mustCall((req, res) => {
+    for (let i = 0; i < count; i++) res.write(chunk);
+    res.end();
+  }, 2));
+  // Twice: the second response is written after the first one grew the
+  // buffer of the batch.
+  for (let i = 0; i < 2; i++) {
+    const response = await fetch(`http://127.0.0.1:${port}/`);
+    assert.strictEqual(await response.text(), chunk.repeat(count));
+  }
+  await stop(server);
+});
+
+test('the request listener can be the only argument', async () => {
+  const server = createBatchedServer(common.mustCall((req, res) => {
+    res.end('ok');
+  }));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/`);
+  assert.strictEqual(await response.text(), 'ok');
+  await stop(server);
+
+  assert.throws(() => createBatchedServer('options'), {
+    code: 'ERR_INVALID_ARG_TYPE',
+  });
+  assert.throws(() => createBatchedServer({}, 'listener'), {
+    code: 'ERR_INVALID_ARG_TYPE',
+  });
+});
+
+test('timeouts can be changed before and while listening', async () => {
+  const server = createBatchedServer({ keepAliveTimeout: 1, headersTimeout: 2 });
+  assert.strictEqual(server.keepAliveTimeout, 1);
+  assert.strictEqual(server.headersTimeout, 2);
+  server.keepAliveTimeout = 3;
+  server.headersTimeout = 60000;
+  assert.strictEqual(server.keepAliveTimeout, 3);
+  assert.strictEqual(server.headersTimeout, 60000);
+  server.on('request', common.mustCall((req, res) => res.end('ok')));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  server.keepAliveTimeout = 1;
+  server.headersTimeout = 30000;
+
+  // The idle connection is closed by the keep-alive timeout.
+  const text = await raw(server.address().port, get);
+  assert.match(text, /\r\n\r\nok$/);
+  await stop(server);
+});
+
+test('ref(), unref() and closeIdleConnections()', async () => {
+  const server = createBatchedServer(common.mustCall((req, res) => {
+    res.end('ok');
+  }));
+  // Without a handle the calls only record the state.
+  assert.strictEqual(server.unref(), server);
+  assert.strictEqual(server.ref(), server);
+  server.closeIdleConnections();
+  server.closeAllConnections();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  assert.strictEqual(server.unref(), server);
+  assert.strictEqual(server.ref(), server);
+
+  const closed = raw(server.address().port, get);
+  // closeIdleConnections() ends the connection once its response is out.
+  server.once('request', () => setImmediate(() => server.closeIdleConnections()));
+  assert.match(await closed, /\r\n\r\nok$/);
+  await stop(server);
+});
+
+test('an unref()ed server does not keep the process alive', async () => {
+  const server = createBatchedServer(common.mustNotCall());
+  server.unref();
+  server.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  assert.strictEqual(typeof server.address().port, 'number');
+});
+
+test('close() on a server that is not listening', async () => {
+  const server = createBatchedServer(common.mustNotCall());
+  const err = await new Promise((resolve) => server.close(resolve));
+  assert.strictEqual(err.code, 'ERR_SERVER_NOT_RUNNING');
+  // Without a callback 'close' is still emitted.
+  await new Promise((resolve) => server.once('close', resolve).close());
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { promise, resolve } = Promise.withResolvers();
+  server.close(common.mustSucceed());
+  server.close(common.mustCall((err) => {
+    assert.strictEqual(err.code, 'ERR_SERVER_NOT_RUNNING');
+    resolve();
+  }));
+  await promise;
+});
+
+test('listen() takes an AbortSignal', async () => {
+  const server = createBatchedServer(common.mustNotCall());
+  assert.throws(() => server.listen({ port: 0, signal: 'signal' }), {
+    code: 'ERR_INVALID_ARG_TYPE',
+  });
+
+  const controller = new AbortController();
+  await new Promise((resolve) => {
+    server.listen({ port: 0, host: '127.0.0.1', signal: controller.signal },
+                  resolve);
+  });
+  assert.strictEqual(server.listening, true);
+  const closed = new Promise((resolve) => server.once('close', resolve));
+  controller.abort();
+  await closed;
+  assert.strictEqual(server.listening, false);
+
+  // An aborted signal closes the server before it listens.
+  const aborted = createBatchedServer(common.mustNotCall());
+  aborted.on('listening', common.mustNotCall());
+  const { promise, resolve } = Promise.withResolvers();
+  aborted.on('close', common.mustCall(resolve));
+  aborted.listen({ port: 0, signal: AbortSignal.abort() });
+  await promise;
+  assert.strictEqual(aborted.listening, false);
+});
+
+test('listen() rejects handles without a descriptor', () => {
+  const server = createBatchedServer(common.mustNotCall());
+  assert.throws(() => server.listen({ handle: {} }), {
+    code: 'ERR_INVALID_ARG_VALUE',
+  });
+  assert.throws(() => server.listen({ fd: -1 }), {
+    code: 'ERR_INVALID_ARG_VALUE',
+  });
+  assert.strictEqual(server.listening, false);
+});
+
+test('listen() takes over the handle of a net.Server', async () => {
+  if (common.isWindows) return;
+  const tcp = net.createServer();
+  await new Promise((resolve) => tcp.listen(0, '127.0.0.1', resolve));
+  const { port } = tcp.address();
+  const server = createBatchedServer(common.mustCall((req, res) => {
+    res.end('ok');
+  }));
+  await new Promise((resolve) => server.listen({ handle: tcp }, resolve));
+  assert.strictEqual(server.address().port, port);
+  const response = await fetch(`http://127.0.0.1:${port}/`);
+  assert.strictEqual(await response.text(), 'ok');
+  await stop(server);
+});
+
+test('listen() applies the options of net.Server#listen()', async () => {
+  if (common.isWindows) return;
+  const fs = require('fs');
+  const tmpdir = require('../common/tmpdir');
+  tmpdir.refresh();
+  const pipe = createBatchedServer(common.mustNotCall());
+  await new Promise((resolve) => {
+    pipe.listen({ path: common.PIPE, readableAll: true, writableAll: true },
+                resolve);
+  });
+  const { mode } = fs.statSync(common.PIPE);
+  assert.notStrictEqual(mode & fs.constants.S_IROTH, 0);
+  assert.notStrictEqual(mode & fs.constants.S_IWOTH, 0);
+  await stop(pipe);
+
+  if (common.hasIPv6) {
+    const v6 = createBatchedServer(common.mustNotCall());
+    await new Promise((resolve) => {
+      v6.listen({ port: 0, host: '::', ipv6Only: true }, resolve);
+    });
+    assert.strictEqual(v6.address().family, 'IPv6');
+    await stop(v6);
+  }
+
+  const reusable = await checkSupportReusePort().then(() => true, () => false);
+  if (reusable) {
+    const first = createBatchedServer(common.mustNotCall());
+    await new Promise((resolve) => {
+      first.listen({ port: 0, host: '127.0.0.1', reusePort: true }, resolve);
+    });
+    const { port } = first.address();
+    const second = createBatchedServer(common.mustNotCall());
+    await new Promise((resolve) => {
+      second.listen({ port, host: '127.0.0.1', reusePort: true }, resolve);
+    });
+    assert.strictEqual(second.address().port, port);
+    await stop(first);
+    await stop(second);
+  }
+});
+
+test('listen() without a host accepts connections on any address', async () => {
+  const server = createBatchedServer(common.mustCall((req, res) => {
+    res.end('ok');
+  }));
+  await new Promise((resolve) => server.listen(resolve));
+  const { port } = server.address();
+  const response = await fetch(`http://127.0.0.1:${port}/`);
+  assert.strictEqual(await response.text(), 'ok');
+  await stop(server);
+});
+
+test('listen() resolves host names', async () => {
+  const lookup = dns.lookup;
+  const server = createBatchedServer(common.mustCall((req, res) => {
+    res.end('ok');
+  }));
+  dns.lookup = common.mustCall((host, callback) => {
+    assert.strictEqual(host, 'batched.test');
+    process.nextTick(callback, null, '127.0.0.1', 4);
+  });
+  await new Promise((resolve) => server.listen(0, 'batched.test', resolve));
+  assert.strictEqual(server.address().address, '127.0.0.1');
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/`);
+  assert.strictEqual(await response.text(), 'ok');
+  await stop(server);
+
+  const failing = createBatchedServer(common.mustNotCall());
+  const error = new Error('lookup failed');
+  dns.lookup = common.mustCall((host, callback) => {
+    process.nextTick(callback, error);
+  });
+  const { promise, resolve } = Promise.withResolvers();
+  failing.on('listening', common.mustNotCall());
+  failing.on('error', common.mustCall((err) => {
+    assert.strictEqual(err, error);
+    resolve();
+  }));
+  failing.listen(0, 'batched.test');
+  await promise;
+  dns.lookup = lookup;
+});
+
+test('listen() reports an address in use', async () => {
+  const { server, port } = await start(common.mustNotCall());
+  const second = createBatchedServer(common.mustNotCall());
+  const { promise, resolve } = Promise.withResolvers();
+  second.on('listening', common.mustNotCall());
+  second.on('error', common.mustCall((err) => {
+    assert.strictEqual(err.code, 'EADDRINUSE');
+    assert.strictEqual(err.syscall, 'listen');
+    assert.strictEqual(err.address, '127.0.0.1');
+    assert.strictEqual(err.port, port);
+    resolve();
+  }));
+  second.listen(port, '127.0.0.1');
+  await promise;
+  assert.strictEqual(second.listening, false);
+  assert.strictEqual(second.address(), null);
+  await stop(server);
+});
+
+(async () => {
+  for (const { name, fn } of tests) {
+    try {
+      await fn();
+    } catch (err) {
+      err.message = `${name}: ${err.message}`;
+      throw err;
+    }
+  }
+})().then(common.mustCall());
