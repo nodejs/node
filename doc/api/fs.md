@@ -8052,12 +8052,12 @@ i.e. before the `'ready'` event is emitted.
 added: v0.1.21
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/67716
-    description: Added `Stats.isStats` static method.
-  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/66634
     description: On Windows, negative times are no longer reinterpreted as
                  times after `2038-01-19T03:14:07Z`.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67716
+    description: Added `Stats.isStats` static method.
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/67491
     description: Calling the constructor directly now throws an
