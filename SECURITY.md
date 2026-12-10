@@ -221,7 +221,9 @@ For a behavior to be considered a DoS vulnerability, the PoC must meet the follo
 * The API has stable (2.0) status.
 * The behavior is significant enough to cause a denial of service quickly
   or in a context not controlled by the Node.js application developer (for example, HTTP parsing).
-* The behavior is directly exploitable by an untrusted source without requiring application mistakes.
+* The behavior is directly exploitable by an untrusted source without relying on application
+  mistakes or missing application safeguards (for example, application-defined limits on how much
+  work the application requests or how much data it retains).
 * The behavior cannot be reasonably mitigated through standard operational practices (like process recycling).
 * The behavior occurs deterministically under normal usage patterns rather than edge cases.
 * The behavior occurs at a rate that would cause practical resource exhaustion within a practical timeframe under
