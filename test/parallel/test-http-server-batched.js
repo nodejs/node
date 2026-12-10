@@ -284,21 +284,22 @@ test('maxConnections drops connections over the limit', async () => {
 test('listens on Unix sockets and existing handles', {
   skip: common.isWindows,
 }, async () => {
+  const fs = require('fs');
   const tmpdir = require('../common/tmpdir');
   tmpdir.refresh();
-  const handler = common.mustCall((req, res) => res.end('ok'), 2);
-  const pipe = http.createServer({ batched: true }, handler);
-  await new Promise((resolve) => pipe.listen(common.PIPE, resolve));
-  assert.strictEqual(pipe.address(), common.PIPE);
-  const body = await new Promise((resolve) => {
-    http.get({ socketPath: common.PIPE }, (res) => {
+  const handler = common.mustCall((req, res) => res.end('ok'), 3);
+  const getBody = (options) => new Promise((resolve) => {
+    http.get({ ...options, agent: false }, (res) => {
       res.setEncoding('latin1');
       let data = '';
       res.on('data', (chunk) => { data += chunk; });
       res.on('end', () => resolve(data));
     });
   });
-  assert.strictEqual(body, 'ok');
+  const pipe = http.createServer({ batched: true }, handler);
+  await new Promise((resolve) => pipe.listen(common.PIPE, resolve));
+  assert.strictEqual(pipe.address(), common.PIPE);
+  assert.strictEqual(await getBody({ socketPath: common.PIPE }), 'ok');
   await stop(pipe);
 
   const tcp = net.createServer();
@@ -308,6 +309,16 @@ test('listens on Unix sockets and existing handles', {
   const response = await fetch(`http://127.0.0.1:${fromHandle.address().port}/`);
   assert.strictEqual(await response.text(), 'ok');
   await stop(fromHandle);
+
+  // The path of a Unix socket stays in place when its server is taken over.
+  const unix = net.createServer(common.mustNotCall());
+  await new Promise((resolve) => unix.listen(common.PIPE, resolve));
+  const fromUnix = http.createServer({ batched: true }, handler);
+  await new Promise((resolve) => fromUnix.listen(unix, resolve));
+  assert.strictEqual(fromUnix.address(), common.PIPE);
+  assert.strictEqual(await getBody({ socketPath: common.PIPE }), 'ok');
+  await stop(fromUnix);
+  assert.strictEqual(fs.existsSync(common.PIPE), false);
 });
 
 test('responses wait for slow clients', async () => {
