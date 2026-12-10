@@ -127,9 +127,9 @@ Depending on the value of `devEngines.packageManager.onFail`:
   of mismatch.
 
 If the top-level `packageManager` field is missing, Corepack will use the
-package manager defined in `devEngines.packageManager` – in which case you must
-provide a specific version in `devEngines.packageManager.version`, ideally with
-a hash, as explained in the previous section:
+package manager defined in `devEngines.packageManager`. You should provide a
+specific version in `devEngines.packageManager.version`, ideally with a hash, as
+explained in the previous section:
 
 ```json
 {
@@ -141,6 +141,16 @@ a hash, as explained in the previous section:
   }
 }
 ```
+
+When `devEngines.packageManager.version` is a range rather than a specific
+version, Corepack resolves it the same way as when a range is given on the
+command line: the latest version matching the range is looked up on the npm
+registry, which means the resolution requires network access (or a cache
+containing a matching version, see [Offline Workflow](#offline-workflow)), and
+may change over time. Set `COREPACK_ENABLE_AUTO_PIN=1` to have Corepack add the
+resolved version to the `packageManager` field. When
+`devEngines.packageManager.version` is missing, Corepack falls back to its
+[Known Good Release](#known-good-releases) for that package manager.
 
 ## Known Good Releases
 
@@ -264,8 +274,15 @@ suitable for use with `corepack install -g`.
 ### `corepack use <name[@<version>]>`
 
 When run, this command will retrieve the latest release matching the provided
-descriptor, assign it to the project's package.json file, and automatically
+descriptor, assign it to the project's `package.json` file, and automatically
 perform an install.
+
+Corepack locates the project manifest by searching the current directory and
+traversing parent directories until a `package.json` is found. In a monorepo or
+workspace structure, it searches upwards for an existing `package.json` that
+defines a `packageManager` field. If no `package.json` exists anywhere in the
+directory hierarchy, a new `package.json` with the assigned `packageManager`
+specification will be created in the current directory.
 
 ### `corepack up`
 
@@ -348,6 +365,25 @@ same major line. Should you need to upgrade to a new major, use an explicit
   authorization header when connecting to a npm type registry. Note that both
   environment variables are required and as plain text. If you want to send an
   empty password, explicitly set `COREPACK_NPM_PASSWORD` to an empty string.
+
+  `COREPACK_NPM_TOKEN`, `COREPACK_NPM_USERNAME`, and `COREPACK_NPM_PASSWORD`
+  are only sent to the origin of `COREPACK_NPM_REGISTRY` (or the default
+  registry). If a `.corepack.env` file sets `COREPACK_NPM_REGISTRY` while any
+  of those credentials is set in your environment, Corepack refuses to run
+  unless `COREPACK_NPM_REGISTRY` is also set in your environment.
+
+- `COREPACK_ON_UNVERIFIED_DOWNLOAD` can be set to:
+  - `warn` (case insensitive): attempting to download an unsigned version without
+    providing a hash will emit a warning to stderr.
+  - `error` (case insensitive): attempting to download an unsigned version without
+    providing a hash will fail with an error, and nothing gets downloaded.
+  - `strict-warn` (case insensitive): same as `warn`, and additionally emits a
+    warning when downloading a version that is not pinned by a hash, even when
+    its signature can be verified.
+  - `strict-error` (case insensitive): same as `error`, and additionally fails
+    when downloading a version that is not pinned by a hash, even when its
+    signature can be verified.
+  - `ignore` (or any other unsupported value): disables that security feature.
 
 - `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` are supported through
   [`NODE_USE_ENV_PROXY=1`](https://nodejs.org/api/cli.html#node_use_env_proxy1).

@@ -6,6 +6,7 @@
 
 #include <optional>
 
+#include "src/codegen/callable.h"
 #include "src/compiler/access-builder.h"
 #include "src/compiler/access-info.h"
 #include "src/compiler/compilation-dependencies.h"
@@ -215,20 +216,17 @@ std::optional<Node*> PropertyAccessBuilder::FoldLoadDictPrototypeConstant(
   if (!value) return {};
 
   for (MapRef map : access_info.lookup_start_object_maps()) {
-    DirectHandle<Map> map_handle = map.object();
     // Non-JSReceivers that passed AccessInfoFactory::ComputePropertyAccessInfo
     // must have different lookup start map.
-    if (!IsJSReceiverMap(*map_handle)) {
+    if (!map.IsJSReceiverMap()) {
       // Perform the implicit ToObject for primitives here.
       // Implemented according to ES6 section 7.3.2 GetV (V, P).
-      Tagged<JSFunction> constructor =
-          Map::GetConstructorFunction(
-              *map_handle, *broker()->target_native_context().object())
-              .value();
-      // {constructor.initial_map()} is loaded/stored with acquire-release
-      // semantics for constructors.
-      map = MakeRefAssumeMemoryFence(broker(), constructor->initial_map());
-      DCHECK(IsJSObjectMap(*map.object()));
+      OptionalJSFunctionRef constructor =
+          broker()->target_native_context().GetConstructorFunction(broker(),
+                                                                   map);
+      if (!constructor.has_value()) return {};
+      map = constructor->initial_map(broker());
+      DCHECK(map.IsJSObjectMap());
     }
     dependencies()->DependOnConstantInDictionaryPrototypeChain(
         map, access_info.name(), value.value(), PropertyKind::kData);
@@ -387,6 +385,24 @@ Node* PropertyAccessBuilder::BuildLoadDataField(
   return BuildLoadDataField(name, storage, std::move(field_access),
                             access_info.field_index().is_inobject(), effect,
                             control);
+}
+
+Node* PropertyAccessBuilder::BuildLoadDictionaryField(
+    NameRef name, PropertyAccessInfo const& access_info,
+    Node* lookup_start_object, Node* receiver, Node** effect, Node** control,
+    FeedbackSource const& source, Node* context, Node* frame_state) {
+  DCHECK(!V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL);
+  DCHECK(access_info.IsDictionaryDataField());
+  DCHECK(source.IsValid());
+
+  Node* value = graph()->NewNode(simplified()->LoadDictionaryField(
+                                     access_info.dictionary_index(), name,
+                                     source, receiver != lookup_start_object),
+                                 lookup_start_object, receiver, context,
+                                 frame_state, *effect, *control);
+  *effect = value;
+  *control = value;
+  return value;
 }
 
 }  // namespace compiler

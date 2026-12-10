@@ -468,13 +468,13 @@ Maybe<size_t> StringBytes::StorageSize(Isolate* isolate,
   Local<String> str;
   if (!val->ToString(isolate->GetCurrentContext()).ToLocal(&str))
     return Nothing<size_t>();
-  String::ValueView view(isolate, str);
+  const size_t length = str->Length();
   size_t data_size = 0;
 
   switch (encoding) {
     case ASCII:
     case LATIN1:
-      data_size = view.length();
+      data_size = length;
       break;
 
     case BUFFER:
@@ -482,24 +482,24 @@ Maybe<size_t> StringBytes::StorageSize(Isolate* isolate,
       // A single UCS2 codepoint never takes up more than 3 utf8 bytes.
       // It is an exercise for the caller to decide when a string is
       // long enough to justify calling Size() instead of StorageSize()
-      data_size = 3 * view.length();
+      data_size = 3 * length;
       break;
 
     case UCS2:
-      data_size = view.length() * sizeof(uint16_t);
+      data_size = length * sizeof(uint16_t);
       break;
 
     case BASE64URL:
-      data_size = simdutf::base64_length_from_binary(view.length(),
-                                                     simdutf::base64_url);
+      data_size =
+          simdutf::base64_length_from_binary(length, simdutf::base64_url);
       break;
 
     case BASE64:
-      data_size = simdutf::base64_length_from_binary(view.length());
+      data_size = simdutf::base64_length_from_binary(length);
       break;
 
     case HEX:
-      data_size = view.length() / 2;
+      data_size = length / 2;
       break;
 
     default:
@@ -533,8 +533,10 @@ Maybe<size_t> StringBytes::Size(Isolate* isolate,
         return Just<size_t>(simdutf::utf8_length_from_latin1(
             reinterpret_cast<const char*>(view.data8()), view.length()));
       }
-      return Just<size_t>(simdutf::utf8_length_from_utf16(
-          reinterpret_cast<const char16_t*>(view.data16()), view.length()));
+      return Just<size_t>(
+          simdutf::utf8_length_from_utf16_with_replacement(
+              reinterpret_cast<const char16_t*>(view.data16()), view.length())
+              .count);
 
     case UCS2:
       return Just(view.length() * sizeof(uint16_t));
@@ -749,8 +751,8 @@ MaybeLocal<Value> StringBytes::Encode(Isolate* isolate,
       }
       if (reinterpret_cast<uintptr_t>(buf) % 2 != 0) {
         return EncodeTwoByteString(
-            isolate, str_len, [buf, buflen](uint16_t* dst) {
-              memcpy(dst, buf, buflen);
+            isolate, str_len, [buf, str_len](uint16_t* dst) {
+              memcpy(dst, buf, str_len * sizeof(*dst));
             });
       }
       return ExternTwoByteString::NewFromCopy(

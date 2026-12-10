@@ -32,7 +32,7 @@ fs.openSync = function() {
 };
 fs.closeSync = common.mustCall((fd) => {
   assert.strictEqual(fd, 42);
-}, 2);
+}, 3);
 fs.readSync = function() {
   throw new Error('BAM');
 };
@@ -50,6 +50,13 @@ internalBinding('fs').fstat = function() {
   throw new Error('EBADF: bad file descriptor, fstat');
 };
 
+assert.throws(function() {
+  fs.readFileSync('dummy');
+}, { message: 'EBADF: bad file descriptor, fstat' });
+assert.throws(function() {
+  // User-supplied fd must not be closed on fstat error
+  fs.readFileSync(42);
+}, { message: 'EBADF: bad file descriptor, fstat' });
 assert.throws(function() {
   // Fast path: writeFileSync utf8
   fs.writeFileSync('dummy', 'xxx');

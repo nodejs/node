@@ -7,6 +7,7 @@
 
 #include <utility>
 
+#include "src/common/globals.h"
 #include "src/heap/marking.h"
 #include "src/objects/heap-object.h"
 
@@ -14,6 +15,7 @@ namespace v8::internal {
 
 class NormalPage;
 
+template <ConcurrencyMode kConcurrencyMode>
 class LiveObjectRange final {
  public:
   class iterator final {
@@ -35,14 +37,14 @@ class LiveObjectRange final {
     bool operator!=(iterator other) const { return !(*this == other); }
 
     value_type operator*() {
-      return std::make_pair(
-          current_object_,
-          SafeHeapObjectSize(static_cast<uint32_t>(current_size_)));
+      return std::make_pair(current_object_, SafeHeapObjectSize(current_size_));
     }
 
    private:
     inline bool AdvanceToNextMarkedObject();
     inline void AdvanceToNextValidObject();
+    static inline std::pair<Tagged<Map>, SafeHeapObjectSize> ReadMapAndSize(
+        Tagged<HeapObject> object);
 
     const NormalPage* const page_ = nullptr;
     const MarkBit::CellType* const cells_ = nullptr;
@@ -51,7 +53,7 @@ class LiveObjectRange final {
     MarkingBitmap::CellType current_cell_ = 0;
     Tagged<HeapObject> current_object_;
     Tagged<Map> current_map_;
-    int current_size_ = 0;
+    uint32_t current_size_ = 0;
   };
 
   explicit LiveObjectRange(const NormalPage* page) : page_(page) {}

@@ -17,7 +17,7 @@ const encoder = new TextEncoder();
 
 const serverEndpoint = await listen(mustCall(async (serverSession) => {
   serverSession.onstream = mustCall(async (stream) => {
-    for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+    for await (const _ of stream) { /* drain */ }
     stream.writer.endSync();
     await stream.closed;
     serverSession.close();
@@ -29,7 +29,7 @@ await clientSession.opened;
 
 // Test 1: setBody after setBody throws.
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   stream.setBody(encoder.encode('first'));
 
   assert.throws(() => stream.setBody(encoder.encode('second')), {
@@ -37,13 +37,13 @@ await clientSession.opened;
     message: /outbound already configured/,
   });
 
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  for await (const _ of stream) { /* drain */ }
   await stream.closed;
 }
 
 // Test 2: setBody after writer accessed throws.
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   // Access the writer — this prevents setBody from being used.
   const w = stream.writer;
   w.endSync();
@@ -53,7 +53,12 @@ await clientSession.opened;
     message: /writer already accessed/,
   });
 
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  // The server handles only the first stream and then closes its session, so
+  // this stream is never answered and never receives a FIN. Reading it
+  // therefore surfaces the truncation rather than ending cleanly.
+  await assert.rejects((async () => {
+    for await (const _ of stream) { /* drain */ }
+  })(), { code: 'ERR_QUIC_STREAM_ABORTED' });
   await stream.closed;
 }
 

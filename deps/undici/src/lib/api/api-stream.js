@@ -4,7 +4,7 @@ const assert = require('node:assert')
 const { AsyncResource } = require('node:async_hooks')
 const { InvalidArgumentError, InvalidReturnValueError } = require('../core/errors')
 const util = require('../core/util')
-const { addSignal, removeSignal } = require('./abort-signal')
+const { addSignal, removeSignal, dispatchWithSignal } = require('./abort-signal')
 
 function noop () {}
 
@@ -104,6 +104,9 @@ class StreamHandler extends AsyncResource {
     this.trailers = null
     this.body = body
     this.onInfo = onInfo || null
+    // Set once the factory's writable is tracked: from then on its lifecycle
+    // owns the callback, which must not be invoked from onResponseError.
+    this.responseStarted = false
 
     if (util.isStream(body)) {
       body.on('error', (err) => {
@@ -173,12 +176,16 @@ class StreamHandler extends AsyncResource {
       }
 
       this.callback = null
-      this.runInAsyncScope(callback, null, err || null, { opaque, trailers })
+      if (callback) {
+        this.runInAsyncScope(callback, null, err || null, { opaque, trailers })
+      }
 
       if (err) {
         abort(err)
       }
     })
+
+    this.responseStarted = true
 
     res.on('drain', () => controller.resume())
 
@@ -231,7 +238,7 @@ class StreamHandler extends AsyncResource {
     if (res) {
       this.res = null
       util.destroy(res, err)
-    } else if (callback) {
+    } else if (callback && !this.responseStarted) {
       this.callback = null
       queueMicrotask(() => {
         this.runInAsyncScope(callback, null, err, { opaque })
@@ -257,7 +264,11 @@ function stream (opts, factory, callback) {
   try {
     const handler = new StreamHandler(opts, factory, callback)
 
-    this.dispatch(opts, handler)
+    if (opts.signal == null) {
+      this.dispatch(opts, handler)
+    } else {
+      dispatchWithSignal(this, opts, handler)
+    }
   } catch (err) {
     if (typeof callback !== 'function') {
       throw err

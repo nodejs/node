@@ -34,20 +34,37 @@ const serverEndpoint = await listen(mustCall((serverSession) => {
 const clientSession = await connect(serverEndpoint.address);
 await clientSession.opened;
 
+let opened = 0;
+
 // First uni stream opens immediately.
-const s1 = await clientSession.createUnidirectionalStream({
+const s1 = clientSession.createUnidirectionalStream({
   body: encoder.encode('uni 1'),
+  waitUntilAvailable: false,
+});
+
+// eslint-disable-next-line node-core/must-call-assert
+s1.opened.then(() => {
+  opened++;
 });
 
 // Second uni stream is pending (limit = 1).
-const s2 = await clientSession.createUnidirectionalStream({
+const s2 = clientSession.createUnidirectionalStream({
   body: encoder.encode('uni 2'),
 });
+
+// eslint-disable-next-line node-core/must-call-assert
+s2.opened.then(() => {
+  opened++;
+});
 assert.strictEqual(s2.pending, true);
+
+await s1.opened;
+assert.strictEqual(opened, 1);
 
 // Wait for both to complete.
 await s1.closed;
 await allDone.promise;
+assert.strictEqual(opened, 2);
 await s2.closed;
 
 await clientSession.close();

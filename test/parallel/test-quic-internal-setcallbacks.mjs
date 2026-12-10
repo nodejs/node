@@ -26,6 +26,7 @@ const callbacks = {
   onSessionOrigin() {},
   onSessionGoaway() {},
   onSessionVersionNegotiation() {},
+  onStreamAvailable() {},
   onStreamCreated() {},
   onStreamBlocked() {},
   onStreamClose() {},
@@ -37,7 +38,6 @@ const callbacks = {
 };
 // Fail if any callback is missing
 for (const fn of Object.keys(callbacks)) {
-  // eslint-disable-next-line no-unused-vars
   const { [fn]: _, ...rest } = callbacks;
   assert.throws(() => quic.setCallbacks(rest), {
     code: 'ERR_MISSING_ARGS',

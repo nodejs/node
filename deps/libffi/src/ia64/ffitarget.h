@@ -32,6 +32,12 @@
 #error "Please do not include ffitarget.h directly into your source.  Use ffi.h instead."
 #endif
 
+/* Argument slots and ffi_arg are 64 bits wide in both data models; without
+   this ffi.h derives 4 from LONG_MAX in ILP32 mode, undersizing cif->bytes
+   and ffi_raw_size() against the 8-byte stores made by ffi_call and the
+   raw API.  */
+#define FFI_SIZEOF_ARG 8
+
 #ifndef LIBFFI_ASM
 typedef unsigned long long          ffi_arg;
 typedef signed long long            ffi_sarg;

@@ -976,13 +976,17 @@ const contextifiedObject = vm.createContext({ secret: 42 });
 added:
  - v13.7.0
  - v12.17.0
+changes:
+  - version: v27.0.0-alpha.0.3.0
+    pr-url: https://github.com/nodejs/node/pull/67508
+    description: This method can be called at any time.
 -->
 
 * Returns: {Buffer}
 
 Creates a code cache that can be used with the `SourceTextModule` constructor's
-`cachedData` option. Returns a `Buffer`. This method may be called any number
-of times before the module has been evaluated.
+`cachedData` option. Returns a `Buffer`. This method may be called at any
+time and any number of times.
 
 The code cache of the `SourceTextModule` doesn't contain any JavaScript
 observable states. The code cache is safe to be saved along side the script
@@ -992,7 +996,10 @@ Functions in the `SourceTextModule` source can be marked as lazily compiled
 and they are not compiled at construction of the `SourceTextModule`. These
 functions are going to be compiled when they are invoked the first time. The
 code cache serializes the metadata that V8 currently knows about the
-`SourceTextModule` that it can use to speed up future compilations.
+`SourceTextModule` that it can use to speed up future compilations. If you
+create the code cache after the module has been evaluated, the code cache can
+also contain the functions that were compiled while the module ran, or when
+they were called later.
 
 ```js
 // Create an initial module

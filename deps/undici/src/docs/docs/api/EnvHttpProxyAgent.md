@@ -25,8 +25,9 @@ it is used only for HTTPS requests.
 proxied. Each entry may include a leading dot or `*.` wildcard (for example
 `.example.com`) to match subdomains, and an optional `:port` suffix to restrict
 the match to a specific port. A request bypasses the proxy when its host equals
-an entry or is a subdomain of one. Setting `no_proxy` to `*` bypasses the proxy
-for every request.
+an entry or is a subdomain of one. A trailing dot is ignored on both sides, so
+`example.com.` and `example.com` match each other. Setting `no_proxy` to `*`
+bypasses the proxy for every request.
 
 The uppercase variants `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` are also
 honored. When both the lowercase and uppercase forms of a variable are set, the
@@ -64,6 +65,15 @@ Creates a new `EnvHttpProxyAgent`. Any options other than `httpProxy`,
 [`ProxyAgent`][] instances. Constructing the agent only configures it; it does
 not affect any request until it is registered as a dispatcher, either globally
 with `setGlobalDispatcher()` or per-request through the `dispatcher` option.
+
+The TLS options for the connection to the target server, given as `requestTls`
+or as a `connect` object, apply on every route: direct (no proxy configured),
+hosts matching `noProxy`, and proxied through an HTTP, HTTPS, or SOCKS5 proxy.
+When both are set they are merged key by key, and keys set in `connect` take
+precedence over `requestTls` on every route. `proxyTls` applies only to the connection to the
+proxy server, and the target TLS options are never applied to it. When `connect`
+is a function it is used as-is on direct routes, where `requestTls` is then not
+applied, and it is not used on proxied routes.
 
 ```mjs
 import { EnvHttpProxyAgent } from 'undici'

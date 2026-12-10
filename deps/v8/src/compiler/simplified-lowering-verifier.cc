@@ -280,7 +280,8 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CheckAndSet(node, InputType(node, 0), InputTruncation(node, 0));
       break;
     }
-    case IrOpcode::kChangeFloat64ToInt64: {
+    case IrOpcode::kChangeFloat64ToInt64:
+    case IrOpcode::kTruncateFloat64ToInt64: {
       Truncation output_trunc =
           JoinTruncation(InputTruncation(node, 0), Truncation::Word64());
       CheckAndSet(node, InputType(node, 0), output_trunc);
@@ -351,6 +352,13 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       break;
     }
     case IrOpcode::kDeadValue: {
+      for (int i = 0; i < node->op()->ValueInputCount(); ++i) {
+        Node* input = NodeProperties::GetValueInput(node, i);
+        CHECK(!IrOpcode::IsConstantOpcode(input->opcode()));
+        CHECK(!IrOpcode::IsMachineConstantOpcode(input->opcode()));
+        CHECK_NE(input->opcode(), IrOpcode::kPlug);
+        CHECK(InputType(node, i).IsNone());
+      }
       CheckAndSet(node, Type::None(), Truncation::Any());
       break;
     }
@@ -504,6 +512,7 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(Dead)
       CASE(Plug)
       CASE(MajorGCForCompilerTesting)
+      IF_SANDBOX(CASE, LoadTrustedPointer)
       CASE(StaticAssert)
       // Simplified change operators
       CASE(ChangeTaggedSignedToInt32)
@@ -512,6 +521,8 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(ChangeTaggedToUint32)
       CASE(ChangeTaggedToFloat64)
       CASE(ChangeTaggedToTaggedSigned)
+      CASE(ChangeTaggedToTaggedPointer)
+      CASE(ChangeSmiOrHoleToFloat64)
       CASE(ChangeNumberOrHoleToFloat64)
       CASE(ChangeInt64ToTagged)
       CASE(ChangeUint32ToTagged)
@@ -523,6 +534,7 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(ChangeInt64ToBigInt)
       CASE(ChangeUint64ToBigInt)
       CASE(TruncateNumberOrOddballToWord32)
+      CASE(TruncateSmiOrHoleToWord32)
       CASE(TruncateNumberOrOddballOrHoleToWord32)
       CASE(TruncateTaggedToFloat64)
       CASE(TruncateTaggedToFloat64PreserveUndefined)
@@ -555,6 +567,9 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(CheckedUint64ToTaggedSigned)
       CASE(CheckedFloat64ToAdditiveSafeInteger)
       CASE(CheckedFloat64ToInt64)
+      CASE(CheckedInt32ToUint64)
+      CASE(CheckedInt64ToUint64)
+      CASE(CheckedFloat64ToUint64)
       CASE(CheckedTaggedSignedToInt32)
       CASE(CheckedTaggedToInt32)
       CASE(CheckedTaggedToArrayIndex)
@@ -562,6 +577,7 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(CheckedTaggedToFloat64)
       CASE(CheckedTaggedToAdditiveSafeInteger)
       CASE(CheckedTaggedToInt64)
+      CASE(CheckedTaggedToUint64)
       SIMPLIFIED_COMPARE_BINOP_LIST(CASE)
       SIMPLIFIED_NUMBER_BINOP_LIST(CASE)
       SIMPLIFIED_BIGINT_BINOP_LIST(CASE)
@@ -628,7 +644,7 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(LoadImmutable)
       CASE(Store)
       CASE(StorePair)
-      CASE(StoreIndirectPointer)
+      CASE(StoreTrustedPointer)
       CASE(StackSlot)
       CASE(Word32Popcnt)
       CASE(Word64Popcnt)
@@ -649,7 +665,6 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(ChangeFloat64ToUint32)
       CASE(ChangeFloat64ToUint64)
       CASE(Float64SilenceNaN)
-      CASE(TruncateFloat64ToInt64)
       CASE(TruncateFloat64ToUint32)
       CASE(TruncateFloat32ToInt32)
       CASE(TruncateFloat32ToUint32)
@@ -700,8 +715,8 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(Word32PairShl)
       CASE(Word32PairShr)
       CASE(Word32PairSar)
-      CASE(ProtectedLoad)
-      CASE(ProtectedStore)
+      CASE(TrappingLoad)
+      CASE(TrappingStore)
       CASE(LoadTrapOnNull)
       CASE(StoreTrapOnNull)
       CASE(MemoryBarrier)
@@ -717,6 +732,7 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       JS_CONTEXT_OP_LIST(CASE)
       JS_CALL_OP_LIST(CASE)
       JS_CONSTRUCT_OP_LIST(CASE)
+      CASE(JSAsyncFunctionAwait)
       CASE(JSAsyncFunctionEnter)
       CASE(JSAsyncFunctionReject)
       CASE(JSAsyncFunctionResolve)
@@ -749,7 +765,7 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
         break;
       }
       MACHINE_SIMD128_OP_LIST(CASE)
-      IF_WASM(MACHINE_SIMD256_OP_LIST, CASE)
+      IF_SIMD256(MACHINE_SIMD256_OP_LIST, CASE)
       IF_WASM(SIMPLIFIED_WASM_OP_LIST, CASE) {
         // SIMD operators should not be in the graph, yet.
         UNREACHABLE();

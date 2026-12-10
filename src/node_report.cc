@@ -6,6 +6,7 @@
 #include "node_internals.h"
 #include "node_metadata.h"
 #include "node_mutex.h"
+#include "node_watchdog.h"
 #include "node_worker.h"
 #include "permission/permission.h"
 #include "util.h"
@@ -61,9 +62,7 @@ static void WriteNodeReport(Isolate* isolate,
                             std::string_view filename,
                             std::ostream& out,
                             Local<Value> error,
-                            bool compact,
-                            bool exclude_network = false,
-                            bool exclude_env = false);
+                            bool compact);
 static void PrintVersionInformation(JSONWriter* writer,
                                     bool exclude_network = false);
 static void PrintJavaScriptErrorStack(JSONWriter* writer,
@@ -97,9 +96,18 @@ static void WriteNodeReport(Isolate* isolate,
                             std::string_view filename,
                             std::ostream& out,
                             Local<Value> error,
-                            bool compact,
-                            bool exclude_network,
-                            bool exclude_env) {
+                            bool compact) {
+  // The report exclusion options are per-environment, so fall back to the
+  // process-wide defaults when there is no environment.
+  const bool exclude_network = env != nullptr
+                                   ? env->options()->report_exclude_network
+                                   : per_process::cli_options->per_isolate
+                                         ->per_env->report_exclude_network;
+  const bool exclude_env =
+      env != nullptr
+          ? env->report_exclude_env()
+          : per_process::cli_options->per_isolate->per_env->report_exclude_env;
+
   // Obtain the current time and the pid.
   TIME_TYPE tm_struct;
   DiagnosticFilename::LocalTime(&tm_struct);
@@ -227,29 +235,49 @@ static void WriteNodeReport(Isolate* isolate,
 
   writer.json_arraystart("workers");
   if (env != nullptr) {
-    Mutex workers_mutex;
-    ConditionVariable notify;
-    std::vector<std::string> worker_infos;
+    // Shared with the callbacks, which can outlive this function if a Worker
+    // thread does not respond in time.
+    struct WorkerInfos {
+      Mutex mutex;
+      ConditionVariable notify;
+      std::vector<std::string> infos;
+    };
+    auto shared = std::make_shared<WorkerInfos>();
     size_t expected_results = 0;
 
     env->ForEachWorker([&](Worker* w) {
-      expected_results += w->RequestInterrupt([&, w = w](Environment* env) {
-        std::ostringstream os;
-        std::string name =
-            "Worker thread subreport [" + std::string(w->name()) + "]";
-        GetNodeReport(env, name, trigger, Local<Value>(), os);
+      expected_results += w->RequestInterrupt(
+          [shared, w, trigger = std::string(trigger)](Environment* env) {
+            std::ostringstream os;
+            std::string name =
+                "Worker thread subreport [" + std::string(w->name()) + "]";
+            GetNodeReport(env, name, trigger, Local<Value>(), os);
 
-        Mutex::ScopedLock lock(workers_mutex);
-        worker_infos.emplace_back(os.str());
-        notify.Signal(lock);
-      });
+            Mutex::ScopedLock lock(shared->mutex);
+            shared->infos.emplace_back(os.str());
+            shared->notify.Signal(lock);
+          });
     });
 
-    Mutex::ScopedLock lock(workers_mutex);
-    worker_infos.reserve(expected_results);
-    while (worker_infos.size() < expected_results)
-      notify.Wait(lock);
-    for (const std::string& worker_info : worker_infos)
+    // --process-timeout forces the process to exit shortly after it triggers
+    // the report, so do not wait for Worker threads that are blocked, e.g. in
+    // a synchronous native call. They are left out of the report.
+    const bool wait_forever = trigger != kProcessTimeoutReportTrigger;
+    const uint64_t deadline =
+        uv_hrtime() + kProcessTimeoutResponseGraceMs * 1000 * 1000;
+    Mutex::ScopedLock lock(shared->mutex);
+    shared->infos.reserve(expected_results);
+    while (shared->infos.size() < expected_results) {
+      const uint64_t now = uv_hrtime();
+      if (wait_forever) {
+        shared->notify.Wait(lock);
+      } else if (now < deadline) {
+        shared->notify.TimedWait(lock, deadline - now);
+      } else {
+        break;
+      }
+    }
+    for (const std::string& worker_info : shared->infos)
       writer.json_element(JSONWriter::ForeignJSON { worker_info });
   }
   writer.json_arrayend();
@@ -492,8 +520,20 @@ static void PrintJavaScriptStack(JSONWriter* writer,
 
   writer->json_keyvalue("message", trigger);
   writer->json_arraystart("stack");
+  const bool hide_internal = ShouldHideInternalStackFrames(isolate);
+  int hidden = 0;
+  auto flush_hidden = [&]() {
+    if (hidden == 0) return;
+    writer->json_element("at " + FormatHiddenStackFrames(hidden));
+    hidden = 0;
+  };
   for (int i = 0; i < stack->GetFrameCount(); i++) {
     Local<StackFrame> frame = stack->GetFrame(isolate, i);
+    if (hide_internal && IsInternalStackFrame(isolate, frame)) {
+      hidden++;
+      continue;
+    }
+    flush_hidden();
 
     Utf8Value function_name(isolate, frame->GetFunctionName());
     Utf8Value script_name(isolate, frame->GetScriptName());
@@ -504,6 +544,7 @@ static void PrintJavaScriptStack(JSONWriter* writer,
         "at %s (%s:%d:%d)", function_name, script_name, line_number, column);
     writer->json_element(stack_line);
   }
+  flush_hidden();
   writer->json_arrayend();
   writer->json_objectstart("errorProperties");
   writer->json_objectend();
@@ -527,23 +568,23 @@ static void PrintJavaScriptErrorStack(JSONWriter* writer,
     return;
   }
 
-  int line = ss.find('\n');
-  if (line == -1) {
-    writer->json_keyvalue("message", ss);
+  std::string_view rest = ss;
+  size_t line_end = rest.find('\n');
+  if (line_end == std::string_view::npos) {
+    writer->json_keyvalue("message", rest);
   } else {
-    std::string l = ss.substr(0, line);
-    writer->json_keyvalue("message", l);
+    writer->json_keyvalue("message", rest.substr(0, line_end));
     writer->json_arraystart("stack");
-    ss = ss.substr(line + 1);
-    line = ss.find('\n');
-    while (line != -1) {
-      l = ss.substr(0, line);
-      l.erase(l.begin(), std::ranges::find_if(l, [](int ch) {
-                return !std::iswspace(ch);
-              }));
+    rest.remove_prefix(line_end + 1);
+    while (!rest.empty()) {
+      line_end = rest.find('\n');
+      std::string_view l = rest.substr(0, line_end);
+      rest.remove_prefix(line_end == std::string_view::npos ? rest.size()
+                                                            : line_end + 1);
+      const auto first = std::ranges::find_if(
+          l, [](unsigned char ch) { return !std::iswspace(ch); });
+      l.remove_prefix(first - l.begin());
       writer->json_element(l);
-      ss = ss.substr(line + 1);
-      line = ss.find('\n');
     }
     writer->json_arrayend();
   }
@@ -900,24 +941,8 @@ std::string TriggerNodeReport(Isolate* isolate,
     compact = per_process::cli_options->report_compact;
   }
 
-  bool exclude_network = env != nullptr ? env->options()->report_exclude_network
-                                        : per_process::cli_options->per_isolate
-                                              ->per_env->report_exclude_network;
-  bool exclude_env =
-      env != nullptr
-          ? env->report_exclude_env()
-          : per_process::cli_options->per_isolate->per_env->report_exclude_env;
-
-  report::WriteNodeReport(isolate,
-                          env,
-                          message,
-                          trigger,
-                          filename,
-                          *outstream,
-                          error,
-                          compact,
-                          exclude_network,
-                          exclude_env);
+  report::WriteNodeReport(
+      isolate, env, message, trigger, filename, *outstream, error, compact);
 
   // Do not close stdout/stderr, only close files we opened.
   if (outfile.is_open()) {
@@ -968,23 +993,8 @@ void GetNodeReport(Isolate* isolate,
   if (isolate != nullptr) {
     env = Environment::GetCurrent(isolate);
   }
-  bool exclude_network = env != nullptr ? env->options()->report_exclude_network
-                                        : per_process::cli_options->per_isolate
-                                              ->per_env->report_exclude_network;
-  bool exclude_env =
-      env != nullptr
-          ? env->report_exclude_env()
-          : per_process::cli_options->per_isolate->per_env->report_exclude_env;
-  report::WriteNodeReport(isolate,
-                          env,
-                          message,
-                          trigger,
-                          "",
-                          out,
-                          error,
-                          false,
-                          exclude_network,
-                          exclude_env);
+  report::WriteNodeReport(
+      isolate, env, message, trigger, "", out, error, false);
 }
 
 // External function to trigger a report, writing to a supplied stream.
@@ -997,23 +1007,8 @@ void GetNodeReport(Environment* env,
   if (env != nullptr) {
     isolate = env->isolate();
   }
-  bool exclude_network = env != nullptr ? env->options()->report_exclude_network
-                                        : per_process::cli_options->per_isolate
-                                              ->per_env->report_exclude_network;
-  bool exclude_env =
-      env != nullptr
-          ? env->report_exclude_env()
-          : per_process::cli_options->per_isolate->per_env->report_exclude_env;
-  report::WriteNodeReport(isolate,
-                          env,
-                          message,
-                          trigger,
-                          "",
-                          out,
-                          error,
-                          false,
-                          exclude_network,
-                          exclude_env);
+  report::WriteNodeReport(
+      isolate, env, message, trigger, "", out, error, false);
 }
 
 }  // namespace node

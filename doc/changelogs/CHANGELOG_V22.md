@@ -9,6 +9,10 @@
 </tr>
 <tr>
 <td>
+<a href="#22.24.0">22.24.0</a><br/>
+<a href="#22.23.5">22.23.5</a><br/>
+<a href="#22.23.4">22.23.4</a><br/>
+<a href="#22.23.3">22.23.3</a><br/>
 <a href="#22.23.2">22.23.2</a><br/>
 <a href="#22.23.1">22.23.1</a><br/>
 <a href="#22.23.0">22.23.0</a><br/>
@@ -51,6 +55,7 @@
 </table>
 
 * Other Versions
+  * [27.x](CHANGELOG_V27.md)
   * [26.x](CHANGELOG_V26.md)
   * [25.x](CHANGELOG_V25.md)
   * [24.x](CHANGELOG_V24.md)
@@ -77,6 +82,252 @@
   * [0.10.x](CHANGELOG_V010.md)
   * [io.js](CHANGELOG_IOJS.md)
   * [Archive](CHANGELOG_ARCHIVE.md)
+
+<a id="22.24.0"></a>
+
+## 2026-12-09, Version 22.24.0 'Jod' (LTS), @aduh95
+
+This is a security release.
+
+### Notable Changes
+
+* (CVE-2026-143941) http2: keep FileHandle alive during in-flight reads (Paolo Insogna) – High
+* (CVE-2026-143942) tls: reset authorized when renegotiating (Tim Perry) – High
+* (CVE-2026-143943) tls: handle bracketed IPv6 server identities (Paolo Insogna) – High
+* (CVE-2026-143948) crypto: avoid prompts when parsing public PEM (Filip Skokan) – High
+* (CVE-2026-143884) http2: detect termination after GOAWAY is sent (Paolo Insogna) – Medium
+* (CVE-2026-143936) http2: retain inbound DATA memory until consumed (Paolo Insogna) – Medium
+* (CVE-2026-143937) tls: disable resumption for PSK servers with no session id context (Paolo Insogna) – Medium
+* (CVE-2026-143938) tls: treat an explicit empty ca list as own trust store (Paolo Insogna) – Medium
+* (CVE-2026-143940) tls: apply crl of a certificate-less context (Paolo Insogna) – Medium
+* (CVE-2026-143947) tls: harden external sessions with SNI binding (Matteo Collina) – Medium
+* (CVE-2026-144275) http: redact credentials in unparsable proxy URLs (Paolo Insogna) – Medium
+* (CVE-2026-144276) https: prevent per-request identity check reuse (Paolo Insogna) – Medium
+* (CVE-2026-144277) tls: only resume authorized client sessions under verification (Paolo Insogna) – Medium
+* (CVE-2026-144283) tls,http,http2: stop dispatching on destroyed sockets (Paolo Insogna) – Medium
+* (CVE-2026-123873) permission: check heap snapshot destination (RafaelGSS) – Low
+* http2: send deferred RST\_STREAM on stream destroy (Yuya Inoue)
+* deps: update undici to 6.29.2 (mcollina)
+* deps: update llhttp to 9.5.0 (Node.js GitHub Bot)
+* deps: update corepack to 0.37.0 (Node.js GitHub Bot)
+* src: fix build with `--shared-brotli` (Lazizbek Ergashev)
+* deps: update nbytes to 0.1.5 (Node.js GitHub Bot)
+* deps: update minimatch to 10.2.6 (Node.js GitHub Bot)
+* deps: update simdjson to 5.3.0 (Node.js GitHub Bot)
+* deps: update zstd to 1.6.0 (Node.js GitHub Bot)
+* deps: update openssl to 3.5.10 (Node.js GitHub Bot)
+
+### Commits
+
+* \[[`f07aa8c5c5`](https://github.com/nodejs/node/commit/f07aa8c5c5)] - **(CVE-2026-143948)** **crypto**: avoid prompts when parsing public PEM (Filip Skokan) [nodejs-private/node-private#1075](https://github.com/nodejs-private/node-private/pull/1075)
+* \[[`1200e692aa`](https://github.com/nodejs/node/commit/1200e692aa)] - **deps**: update undici to 6.29.2 (mcollina) [#68015](https://github.com/nodejs/node/pull/68015)
+* \[[`c18f251875`](https://github.com/nodejs/node/commit/c18f251875)] - **deps**: update llhttp to 9.5.0 (Node.js GitHub Bot) [#68035](https://github.com/nodejs/node/pull/68035)
+* \[[`a49101310c`](https://github.com/nodejs/node/commit/a49101310c)] - **deps**: update corepack to 0.37.0 (Node.js GitHub Bot) [#68030](https://github.com/nodejs/node/pull/68030)
+* \[[`d761e4531b`](https://github.com/nodejs/node/commit/d761e4531b)] - **deps**: update nbytes to 0.1.5 (Node.js GitHub Bot) [#67688](https://github.com/nodejs/node/pull/67688)
+* \[[`331417352b`](https://github.com/nodejs/node/commit/331417352b)] - **deps**: update nbytes to 0.1.4 (Node.js GitHub Bot) [#62698](https://github.com/nodejs/node/pull/62698)
+* \[[`d622b229c5`](https://github.com/nodejs/node/commit/d622b229c5)] - **deps**: update minimatch to 10.2.6 (Node.js GitHub Bot) [#64945](https://github.com/nodejs/node/pull/64945)
+* \[[`c42978cf99`](https://github.com/nodejs/node/commit/c42978cf99)] - **deps**: update minimatch to 10.2.5 (Node.js GitHub Bot) [#62594](https://github.com/nodejs/node/pull/62594)
+* \[[`c5a4c7f394`](https://github.com/nodejs/node/commit/c5a4c7f394)] - **deps**: update simdjson to 5.3.0 (Node.js GitHub Bot) [#67860](https://github.com/nodejs/node/pull/67860)
+* \[[`0310e67067`](https://github.com/nodejs/node/commit/0310e67067)] - **deps**: update simdjson to 5.2.0 (Node.js GitHub Bot) [#67690](https://github.com/nodejs/node/pull/67690)
+* \[[`edce57fe74`](https://github.com/nodejs/node/commit/edce57fe74)] - **deps**: update simdjson to 5.1.1 (Node.js GitHub Bot) [#67332](https://github.com/nodejs/node/pull/67332)
+* \[[`3a29862b5d`](https://github.com/nodejs/node/commit/3a29862b5d)] - **deps**: update simdjson to 5.1.0 (Node.js GitHub Bot) [#67172](https://github.com/nodejs/node/pull/67172)
+* \[[`7dab39cd8d`](https://github.com/nodejs/node/commit/7dab39cd8d)] - **deps**: update simdjson to 5.0.5 (Node.js GitHub Bot) [#66817](https://github.com/nodejs/node/pull/66817)
+* \[[`a85f4ae690`](https://github.com/nodejs/node/commit/a85f4ae690)] - **deps**: update simdjson to 5.0.3 (Daniel Lemire) [#66620](https://github.com/nodejs/node/pull/66620)
+* \[[`cb5e67862d`](https://github.com/nodejs/node/commit/cb5e67862d)] - **deps**: update simdjson to 4.6.11 (Node.js GitHub Bot) [#65834](https://github.com/nodejs/node/pull/65834)
+* \[[`8f96b5dc3e`](https://github.com/nodejs/node/commit/8f96b5dc3e)] - **deps**: update simdjson to 4.6.9 (Node.js GitHub Bot) [#65655](https://github.com/nodejs/node/pull/65655)
+* \[[`c96d3409fe`](https://github.com/nodejs/node/commit/c96d3409fe)] - **deps**: update simdjson to 4.6.7 (Node.js GitHub Bot) [#65318](https://github.com/nodejs/node/pull/65318)
+* \[[`93d6b2298f`](https://github.com/nodejs/node/commit/93d6b2298f)] - **deps**: update simdjson to 4.6.6 (Node.js GitHub Bot) [#64942](https://github.com/nodejs/node/pull/64942)
+* \[[`78097a61f7`](https://github.com/nodejs/node/commit/78097a61f7)] - **deps**: update simdjson to 4.6.4 (Node.js GitHub Bot) [#62811](https://github.com/nodejs/node/pull/62811)
+* \[[`2a4c4b6448`](https://github.com/nodejs/node/commit/2a4c4b6448)] - **deps**: update simdjson to 4.6.1 (Node.js GitHub Bot) [#62592](https://github.com/nodejs/node/pull/62592)
+* \[[`bc6cf6a7b7`](https://github.com/nodejs/node/commit/bc6cf6a7b7)] - **deps**: update zlib to 1.4-02826db (Node.js GitHub Bot) [#67858](https://github.com/nodejs/node/pull/67858)
+* \[[`cfc5618476`](https://github.com/nodejs/node/commit/cfc5618476)] - **deps**: update zlib to 1.4-401d185 (Node.js GitHub Bot) [#67689](https://github.com/nodejs/node/pull/67689)
+* \[[`ba67461af5`](https://github.com/nodejs/node/commit/ba67461af5)] - **deps**: update zlib to 1.4-ec453dc (Node.js GitHub Bot) [#67475](https://github.com/nodejs/node/pull/67475)
+* \[[`1c4d237f22`](https://github.com/nodejs/node/commit/1c4d237f22)] - **deps**: update zlib to 1.3.2.1-motley-9f9f52c (Node.js GitHub Bot) [#66989](https://github.com/nodejs/node/pull/66989)
+* \[[`5f6dc973f1`](https://github.com/nodejs/node/commit/5f6dc973f1)] - **deps**: update zlib to 1.3.2.1-motley-456ae73 (Node.js GitHub Bot) [#66330](https://github.com/nodejs/node/pull/66330)
+* \[[`2898b79b8b`](https://github.com/nodejs/node/commit/2898b79b8b)] - **deps**: update zlib to 1.3.2.1-motley-285e94b (Node.js GitHub Bot) [#65835](https://github.com/nodejs/node/pull/65835)
+* \[[`1c87671e6f`](https://github.com/nodejs/node/commit/1c87671e6f)] - **deps**: update zlib to 1.3.2.1-motley-5eb4d7e (Node.js GitHub Bot) [#65494](https://github.com/nodejs/node/pull/65494)
+* \[[`c1b1da3ae7`](https://github.com/nodejs/node/commit/c1b1da3ae7)] - **deps**: update zlib to 1.3.2.1-motley-8002e91 (Node.js GitHub Bot) [#65316](https://github.com/nodejs/node/pull/65316)
+* \[[`40219e5a41`](https://github.com/nodejs/node/commit/40219e5a41)] - **deps**: update zlib to 1.3.2.1-motley-42c2f19 (Node.js GitHub Bot) [#64744](https://github.com/nodejs/node/pull/64744)
+* \[[`ad9facc1d1`](https://github.com/nodejs/node/commit/ad9facc1d1)] - **deps**: update zlib to 1.3.2.1-motley-8b3aa8a (Node.js GitHub Bot) [#64295](https://github.com/nodejs/node/pull/64295)
+* \[[`2fe884cb20`](https://github.com/nodejs/node/commit/2fe884cb20)] - **deps**: update zlib to 1.3.2.1-motley-3246f1b (Node.js GitHub Bot) [#63773](https://github.com/nodejs/node/pull/63773)
+* \[[`602875bff2`](https://github.com/nodejs/node/commit/602875bff2)] - **deps**: update zstd to 1.6.0 (Node.js GitHub Bot) [#67775](https://github.com/nodejs/node/pull/67775)
+* \[[`384bbae085`](https://github.com/nodejs/node/commit/384bbae085)] - **deps**: update archs files for openssl-3.5.10 (Node.js GitHub Bot) [#67939](https://github.com/nodejs/node/pull/67939)
+* \[[`c49815732f`](https://github.com/nodejs/node/commit/c49815732f)] - **deps**: upgrade openssl sources to openssl-3.5.10 (Node.js GitHub Bot) [#67939](https://github.com/nodejs/node/pull/67939)
+* \[[`a2d18e87ce`](https://github.com/nodejs/node/commit/a2d18e87ce)] - **doc**: list CVE-2026-106072 in v22 changelog (inoway46) [#66984](https://github.com/nodejs/node/pull/66984)
+* \[[`8942d52278`](https://github.com/nodejs/node/commit/8942d52278)] - **(CVE-2026-144275)** **http**: redact credentials in unparsable proxy URLs (Paolo Insogna) [nodejs-private/node-private#1071](https://github.com/nodejs-private/node-private/pull/1071)
+* \[[`2830de894e`](https://github.com/nodejs/node/commit/2830de894e)] - **http**: re-check pending data before flushing on reused sockets (Paolo Insogna) [#67606](https://github.com/nodejs/node/pull/67606)
+* \[[`3c8b5a6d98`](https://github.com/nodejs/node/commit/3c8b5a6d98)] - **(CVE-2026-143936)** **http2**: retain inbound DATA memory until consumed (Paolo Insogna) [nodejs-private/node-private#1074](https://github.com/nodejs-private/node-private/pull/1074)
+* \[[`bd889f19c4`](https://github.com/nodejs/node/commit/bd889f19c4)] - **(CVE-2026-143884)** **http2**: detect termination after GOAWAY is sent (Paolo Insogna) [nodejs-private/node-private#1073](https://github.com/nodejs-private/node-private/pull/1073)
+* \[[`f589439196`](https://github.com/nodejs/node/commit/f589439196)] - **(CVE-2026-123868)** **http2**: charge inbound DATA retained by streams to maxSessionMemory (Matteo Collina) [nodejs-private/node-private#1000](https://github.com/nodejs-private/node-private/pull/1000)
+* \[[`4355d35994`](https://github.com/nodejs/node/commit/4355d35994)] - **http2**: fix write deadlock exposed by larger window sizes (Tim Perry) [#65440](https://github.com/nodejs/node/pull/65440)
+* \[[`b5a5de93bb`](https://github.com/nodejs/node/commit/b5a5de93bb)] - **http2**: send deferred RST\_STREAM on stream destroy (Yuya Inoue) [#67372](https://github.com/nodejs/node/pull/67372)
+* \[[`f106a4d079`](https://github.com/nodejs/node/commit/f106a4d079)] - **(CVE-2026-143941)** **http2**: keep FileHandle alive during in-flight reads (Paolo Insogna) [nodejs-private/node-private#1067](https://github.com/nodejs-private/node-private/pull/1067)
+* \[[`70926cec97`](https://github.com/nodejs/node/commit/70926cec97)] - **(CVE-2026-144276)** **https**: prevent per-request identity check reuse (Paolo Insogna) [nodejs-private/node-private#1058](https://github.com/nodejs-private/node-private/pull/1058)
+* \[[`94ca9a3596`](https://github.com/nodejs/node/commit/94ca9a3596)] - **(CVE-2026-123873)** **permission**: check heap snapshot destination (RafaelGSS) [nodejs-private/node-private#969](https://github.com/nodejs-private/node-private/pull/969)
+* \[[`771bf35a68`](https://github.com/nodejs/node/commit/771bf35a68)] - **src**: fix build with `--shared-brotli` (Lazizbek Ergashev) [#66895](https://github.com/nodejs/node/pull/66895)
+* \[[`c02727f0e1`](https://github.com/nodejs/node/commit/c02727f0e1)] - **test**: skip one more SEA test on win32 (Stewart X Addison) [#66952](https://github.com/nodejs/node/pull/66952)
+* \[[`2a84623e39`](https://github.com/nodejs/node/commit/2a84623e39)] - **(CVE-2026-143940)** **tls**: apply crl of a certificate-less context (Paolo Insogna) [nodejs-private/node-private#1072](https://github.com/nodejs-private/node-private/pull/1072)
+* \[[`d2704cf682`](https://github.com/nodejs/node/commit/d2704cf682)] - **(CVE-2026-144277)** **tls**: only resume authorized client sessions under verification (Paolo Insogna) [nodejs-private/node-private#1055](https://github.com/nodejs-private/node-private/pull/1055)
+* \[[`e4976aae2b`](https://github.com/nodejs/node/commit/e4976aae2b)] - **(SEMVER-MINOR)** **(CVE-2026-143947)** **tls**: harden external sessions with SNI binding (Matteo Collina) [nodejs-private/node-private#951](https://github.com/nodejs-private/node-private/pull/951)
+* \[[`81222716c8`](https://github.com/nodejs/node/commit/81222716c8)] - **tls**: defer re-entrant calls to SSL state machine from JS (Tim Perry) [#65105](https://github.com/nodejs/node/pull/65105)
+* \[[`a4aea53036`](https://github.com/nodejs/node/commit/a4aea53036)] - **tls**: route event listener exceptions through error handlers (Antoine du Hamel) [#63822](https://github.com/nodejs/node/pull/63822)
+* \[[`2eba3eef44`](https://github.com/nodejs/node/commit/2eba3eef44)] - **(CVE-2026-143943)** **tls**: handle bracketed IPv6 server identities (Paolo Insogna) [nodejs-private/node-private#1062](https://github.com/nodejs-private/node-private/pull/1062)
+* \[[`b58a2c947d`](https://github.com/nodejs/node/commit/b58a2c947d)] - **(CVE-2026-143942)** **tls**: reset authorized when renegotiating (Tim Perry) [nodejs-private/node-private#1033](https://github.com/nodejs-private/node-private/pull/1033)
+* \[[`de781da91e`](https://github.com/nodejs/node/commit/de781da91e)] - **(CVE-2026-143938)** **tls**: treat an explicit empty ca list as own trust store (Paolo Insogna) [nodejs-private/node-private#1068](https://github.com/nodejs-private/node-private/pull/1068)
+* \[[`362449e024`](https://github.com/nodejs/node/commit/362449e024)] - **(CVE-2026-143937)** **tls**: disable resumption for PSK servers with no session id context (Paolo Insogna) [nodejs-private/node-private#1070](https://github.com/nodejs-private/node-private/pull/1070)
+* \[[`4703d188ed`](https://github.com/nodejs/node/commit/4703d188ed)] - **(CVE-2026-144283)** **tls,http,http2**: stop dispatching on destroyed sockets (Paolo Insogna) [nodejs-private/node-private#1089](https://github.com/nodejs-private/node-private/pull/1089)
+
+<a id="22.23.5"></a>
+
+## 2026-11-11, Version 22.23.5 'Jod' (LTS), @aduh95
+
+This is a security release.
+
+### Notable Changes
+
+* (CVE-2026-123863) http2: release headers when a stream is removed (Matteo Collina) – High
+* (CVE-2026-123864) tls,http: prevent nested parser execution from empty writes (Matteo Collina) – High
+* (CVE-2026-123865) http2: detect streams abandoned by nghttp2 (Matteo Collina) – High
+* (CVE-2026-123866) http2: retain buffers until socket writes finish (Matteo Collina) – High
+* (CVE-2026-123872) tls: disable resumption for mTLS with no session id context (Tim Perry) – High
+* (CVE-2026-123872) tls: don't allow renegotiation or HRR to change SNI (Tim Perry) – High
+* (CVE-2026-123872) tls: don't allow TLS resumption to change SNI (Tim Perry) – High
+* (CVE-2026-123874) http2: retain streams during pending writes (Matteo Collina) – High
+* (CVE-2026-123828) http2: avoid overflowing ALTSVC buffers (Matteo Collina) – Medium
+* (CVE-2026-123867) tls: apply the CA of SNI contexts without a certificate (Matteo Collina) – Medium
+* (CVE-2026-123868) http2: charge inbound DATA retained by streams to maxSessionMemory (Matteo Collina) – Medium
+* (CVE-2026-123871) http: redact proxy credentials in invalid proxy URL errors (Matteo Collina) – Medium
+* (CVE-2026-123875) http2: guard against null write request on cancelled stream (Matteo Collina) – Medium
+* (CVE-2026-123877) https: isolate Agent TLS policy keys (Matteo Collina) – Medium
+* (CVE-2026-123829) permission: do not leak denied descendants in recursive fs.watch (RafaelGSS) – Low
+* (CVE-2026-123862) zlib: handle params callback after destroy (Matteo Collina) – Low
+* (CVE-2026-123873) permission: check heap snapshot destination (RafaelGSS) – Low
+* deps: update llhttp to 9.4.4 (Antoine du Hamel)
+* deps: update sqlite to 3.54.1 (Node.js GitHub Bot)
+
+### Commits
+
+* \[[`554fff40f0`](https://github.com/nodejs/node/commit/554fff40f0)] - **deps**: update llhttp to 9.4.4 (Antoine du Hamel) [nodejs-private/node-private#1038](https://github.com/nodejs-private/node-private/pull/1038)
+* \[[`6577cbf231`](https://github.com/nodejs/node/commit/6577cbf231)] - **deps**: update sqlite to 3.54.1 (Node.js GitHub Bot) [#66816](https://github.com/nodejs/node/pull/66816)
+* \[[`61d93c6086`](https://github.com/nodejs/node/commit/61d93c6086)] - **deps**: update sqlite to 3.54.0 (Node.js GitHub Bot) [#66663](https://github.com/nodejs/node/pull/66663)
+* \[[`cd18f6bdff`](https://github.com/nodejs/node/commit/cd18f6bdff)] - **http**: redact proxy credentials in invalid proxy URL errors (Matteo Collina) [nodejs-private/node-private#1001](https://github.com/nodejs-private/node-private/pull/1001)
+* \[[`6cd7e80d68`](https://github.com/nodejs/node/commit/6cd7e80d68)] - **http2**: retain buffers until socket writes finish (Matteo Collina) [nodejs-private/node-private#1017](https://github.com/nodejs-private/node-private/pull/1017)
+* \[[`9bce421783`](https://github.com/nodejs/node/commit/9bce421783)] - **http2**: release headers when a stream is removed (Matteo Collina) [nodejs-private/node-private#1026](https://github.com/nodejs-private/node-private/pull/1026)
+* \[[`30fd852c0d`](https://github.com/nodejs/node/commit/30fd852c0d)] - **http2**: detect streams abandoned by nghttp2 (Matteo Collina) [#66641](https://github.com/nodejs/node/pull/66641)
+* \[[`21fb5d0348`](https://github.com/nodejs/node/commit/21fb5d0348)] - **http2**: guard against null write request on cancelled stream (Matteo Collina) [#67252](https://github.com/nodejs/node/pull/67252)
+* \[[`af6fbb6564`](https://github.com/nodejs/node/commit/af6fbb6564)] - **https**: isolate Agent TLS policy keys (Matteo Collina) [nodejs-private/node-private#1036](https://github.com/nodejs-private/node-private/pull/1036)
+* \[[`5c9eed3b1e`](https://github.com/nodejs/node/commit/5c9eed3b1e)] - **permission**: do not leak denied descendants in recursive fs.watch (RafaelGSS) [nodejs-private/node-private#967](https://github.com/nodejs-private/node-private/pull/967)
+* \[[`5e497aec89`](https://github.com/nodejs/node/commit/5e497aec89)] - **src**: fix the fs permission tree node on wildcard nodes (James M Snell) [nodejs-private/node-private#986](https://github.com/nodejs-private/node-private/pull/986)
+* \[[`06af164d09`](https://github.com/nodejs/node/commit/06af164d09)] - **tls**: disable resumption for mTLS with no session id context (Tim Perry) [nodejs-private/node-private#1030](https://github.com/nodejs-private/node-private/pull/1030)
+* \[[`209c7e4d83`](https://github.com/nodejs/node/commit/209c7e4d83)] - **tls**: don't allow renegotiation or HRR to change SNI (Tim Perry) [nodejs-private/node-private#1030](https://github.com/nodejs-private/node-private/pull/1030)
+* \[[`05e452f075`](https://github.com/nodejs/node/commit/05e452f075)] - **tls**: don't allow TLS resumption to change SNI (Tim Perry) [nodejs-private/node-private#1030](https://github.com/nodejs-private/node-private/pull/1030)
+* \[[`67da864a89`](https://github.com/nodejs/node/commit/67da864a89)] - **tls**: apply the CA of SNI contexts without a certificate (Matteo Collina) [nodejs-private/node-private#1020](https://github.com/nodejs-private/node-private/pull/1020)
+* \[[`c841c6c7f1`](https://github.com/nodejs/node/commit/c841c6c7f1)] - **tls,http**: prevent nested parser execution from empty writes (Matteo Collina) [nodejs-private/node-private#1021](https://github.com/nodejs-private/node-private/pull/1021)
+* \[[`ea159e84dd`](https://github.com/nodejs/node/commit/ea159e84dd)] - **zlib**: handle params callback after destroy (Matteo Collina) [nodejs-private/node-private#1037](https://github.com/nodejs-private/node-private/pull/1037)
+
+<a id="22.23.4"></a>
+
+## 2026-10-21, Version 22.23.4 'Jod' (LTS), @aduh95
+
+This is a security release.
+
+### Notable Changes
+
+* (CVE-2026-105481) http: ensure agent data guard works without I/O (James M Snell)
+* (CVE-2026-105482) dns: validate resolve inputs for null bytes (James M Snell)
+* (CVE-2026-106069, CVE-2026-106072) tls: reject non-canonical IP addresses (Matteo Collina)
+* (CVE-2026-106073) permission: check permission model in realpathSync (RafaelGSS)
+* (CVE-2026-106074) crypto: reset random caches across snapshots (Filip Skokan)
+* (CVE-2026-111497) src: expose `BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH` (Antoine du Hamel)
+* (CVE-2026-111497) deps: brotli: cherry-pick 0ed4268a4401abcb44720963 (Evgenii Kliuchnikov)
+* crypto: update root certificates to NSS 3.131.1 (Antoine du Hamel)
+* deps: update c-ares to 1.34.9 (Node.js GitHub Bot)
+* deps: update timezone to 2026e (Node.js GitHub Bot)
+* deps: upgrade openssl sources to openssl-3.5.9 (Node.js GitHub Bot)
+* deps: update sqlite to 3.53.4 (Node.js GitHub Bot)
+* deps: update undici to 6.29.1 (Node.js GitHub Bot)
+
+### Commits
+
+* \[[`68fa0df6d6`](https://github.com/nodejs/node/commit/68fa0df6d6)] - **crypto**: update root certificates to NSS 3.131.1 (Antoine du Hamel) [#66877](https://github.com/nodejs/node/pull/66877)
+* \[[`dd6b47573b`](https://github.com/nodejs/node/commit/dd6b47573b)] - **crypto**: reset random caches across snapshots (Filip Skokan) [nodejs-private/node-private#987](https://github.com/nodejs-private/node-private/pull/987)
+* \[[`a62b7d5362`](https://github.com/nodejs/node/commit/a62b7d5362)] - **crypto**: harden X.509 conversion and formatting (Filip Skokan) [nodejs-private/node-private#966](https://github.com/nodejs-private/node-private/pull/966)
+* \[[`ec9e5e4a3e`](https://github.com/nodejs/node/commit/ec9e5e4a3e)] - **crypto**: update root certificates to NSS 3.129 (Node.js GitHub Bot) [#66496](https://github.com/nodejs/node/pull/66496)
+* \[[`a538a9515d`](https://github.com/nodejs/node/commit/a538a9515d)] - **deps**: update c-ares to 1.34.9 (Node.js GitHub Bot) [#66868](https://github.com/nodejs/node/pull/66868)
+* \[[`67d294739f`](https://github.com/nodejs/node/commit/67d294739f)] - **deps**: brotli: cherry-pick 0ed4268a4401abcb44720963 (Evgenii Kliuchnikov) [nodejs-private/node-private#1002](https://github.com/nodejs-private/node-private/pull/1002)
+* \[[`1ab9db8a74`](https://github.com/nodejs/node/commit/1ab9db8a74)] - **deps**: update timezone to 2026e (Node.js GitHub Bot) [#66419](https://github.com/nodejs/node/pull/66419)
+* \[[`52b4bcab03`](https://github.com/nodejs/node/commit/52b4bcab03)] - **deps**: update timezone to 2026d (Node.js GitHub Bot) [#66333](https://github.com/nodejs/node/pull/66333)
+* \[[`60f4833d41`](https://github.com/nodejs/node/commit/60f4833d41)] - **deps**: update archs files for openssl-3.5.9 (Node.js GitHub Bot) [#66396](https://github.com/nodejs/node/pull/66396)
+* \[[`05470dc308`](https://github.com/nodejs/node/commit/05470dc308)] - **deps**: upgrade openssl sources to openssl-3.5.9 (Node.js GitHub Bot) [#66396](https://github.com/nodejs/node/pull/66396)
+* \[[`47333fe4f4`](https://github.com/nodejs/node/commit/47333fe4f4)] - **deps**: update sqlite to 3.53.4 (Node.js GitHub Bot) [#64745](https://github.com/nodejs/node/pull/64745)
+* \[[`98258b855f`](https://github.com/nodejs/node/commit/98258b855f)] - **deps**: update sqlite to 3.53.3 (Node.js GitHub Bot) [#64180](https://github.com/nodejs/node/pull/64180)
+* \[[`a8349b6408`](https://github.com/nodejs/node/commit/a8349b6408)] - **deps**: update sqlite to 3.53.2 (Node.js GitHub Bot) [#63774](https://github.com/nodejs/node/pull/63774)
+* \[[`e9e295bcc1`](https://github.com/nodejs/node/commit/e9e295bcc1)] - **deps**: cherry-pick e807d4e379 from SQLite (Junsu Han) [#63525](https://github.com/nodejs/node/pull/63525)
+* \[[`512a9b61f0`](https://github.com/nodejs/node/commit/512a9b61f0)] - **deps**: update sqlite to 3.53.1 (Node.js GitHub Bot) [#63217](https://github.com/nodejs/node/pull/63217)
+* \[[`e708247254`](https://github.com/nodejs/node/commit/e708247254)] - **deps**: update sqlite to 3.53.0 (Node.js GitHub Bot) [#62699](https://github.com/nodejs/node/pull/62699)
+* \[[`857be5afa3`](https://github.com/nodejs/node/commit/857be5afa3)] - **deps**: update undici to 6.29.1 (Node.js GitHub Bot) [#66765](https://github.com/nodejs/node/pull/66765)
+* \[[`19c5056002`](https://github.com/nodejs/node/commit/19c5056002)] - **dns**: validate resolve inputs for null bytes (James M Snell) [nodejs-private/node-private#984](https://github.com/nodejs-private/node-private/pull/984)
+* \[[`e7b2985d59`](https://github.com/nodejs/node/commit/e7b2985d59)] - **http**: ensure agent data guard works without I/O (James M Snell) [nodejs-private/node-private#983](https://github.com/nodejs-private/node-private/pull/983)
+* \[[`50ab804edc`](https://github.com/nodejs/node/commit/50ab804edc)] - **permission**: check permission model in realpathSync (RafaelGSS) [nodejs-private/node-private#973](https://github.com/nodejs-private/node-private/pull/973)
+* \[[`a18ec92752`](https://github.com/nodejs/node/commit/a18ec92752)] - **src**: expose `BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH` (Antoine du Hamel) [nodejs-private/node-private#1002](https://github.com/nodejs-private/node-private/pull/1002)
+* \[[`4342503fd8`](https://github.com/nodejs/node/commit/4342503fd8)] - **tls**: reject chains containing blocked public keys (Ulises Gascon) [#66871](https://github.com/nodejs/node/pull/66871)
+* \[[`d7663560ac`](https://github.com/nodejs/node/commit/d7663560ac)] - **tls**: reject non-canonical IP addresses (Matteo Collina) [nodejs-private/node-private#982](https://github.com/nodejs-private/node-private/pull/982)
+* \[[`beb4cd4cd3`](https://github.com/nodejs/node/commit/beb4cd4cd3)] - **tls**: match IPv6 hosts against IP-Address SANs (Pascal Garber) [#64145](https://github.com/nodejs/node/pull/64145)
+* \[[`4b42e56aaf`](https://github.com/nodejs/node/commit/4b42e56aaf)] - **tools**: retry Gatekeeper check and stapling after notarization (Ryan Aslett) [#66855](https://github.com/nodejs/node/pull/66855)
+
+<a id="22.23.3"></a>
+
+## 2026-09-23, Version 22.23.3 'Jod' (LTS), @aduh95 prepared by @juanarbol
+
+### Notable Changes
+
+* \[[`fe2a6b2be8`](https://github.com/nodejs/node/commit/fe2a6b2be8)] - **crypto**: update root certificates to NSS 3.125 (Node.js GitHub Bot) [#64746](https://github.com/nodejs/node/pull/64746)
+* \[[`871167ddfd`](https://github.com/nodejs/node/commit/871167ddfd)] - **deps**: update corepack to 0.36.0 (Node.js GitHub Bot) [#65653](https://github.com/nodejs/node/pull/65653)
+* \[[`b816fc8958`](https://github.com/nodejs/node/commit/b816fc8958)] - **deps**: upgrade npm to 10.9.9 (npm team) [#64884](https://github.com/nodejs/node/pull/64884)
+* \[[`e306521444`](https://github.com/nodejs/node/commit/e306521444)] - **deps**: update icu to 78.3 (Node.js GitHub Bot) [#62324](https://github.com/nodejs/node/pull/62324)
+* \[[`a9cb31129f`](https://github.com/nodejs/node/commit/a9cb31129f)] - **deps**: update OpenSSL 3.5.8 (Node.js GitHub Bot) [#65542](https://github.com/nodejs/node/pull/65542)
+* \[[`2a3548e51c`](https://github.com/nodejs/node/commit/2a3548e51c)] - **deps**: update Undici to 6.28.1 (mcollina) [#65790](https://github.com/nodejs/node/pull/65790)
+* \[[`3909ff2c4a`](https://github.com/nodejs/node/commit/3909ff2c4a)] - **node-api**: support `SharedArrayBuffer` in `napi_create_typedarray` (Yilong Li) [#62710](https://github.com/nodejs/node/pull/62710)
+* \[[`66de6349ad`](https://github.com/nodejs/node/commit/66de6349ad)] - **node-api**: add `napi_create_external_sharedarraybuffer` (Ben Noordhuis) [#62623](https://github.com/nodejs/node/pull/62623)
+
+### Commits
+
+* \[[`44cf27b8fa`](https://github.com/nodejs/node/commit/44cf27b8fa)] - **build**: update binary-upload to use correct tarball name (Stewart X Addison) [#65282](https://github.com/nodejs/node/pull/65282)
+* \[[`fe2a6b2be8`](https://github.com/nodejs/node/commit/fe2a6b2be8)] - **crypto**: update root certificates to NSS 3.125 (Node.js GitHub Bot) [#64746](https://github.com/nodejs/node/pull/64746)
+* \[[`71feba6b69`](https://github.com/nodejs/node/commit/71feba6b69)] - **crypto**: update root certificates to NSS 3.123.1 (Node.js GitHub Bot) [#63527](https://github.com/nodejs/node/pull/63527)
+* \[[`871167ddfd`](https://github.com/nodejs/node/commit/871167ddfd)] - **deps**: update corepack to 0.36.0 (Node.js GitHub Bot) [#65653](https://github.com/nodejs/node/pull/65653)
+* \[[`2a3548e51c`](https://github.com/nodejs/node/commit/2a3548e51c)] - **deps**: update undici to 6.28.1 (mcollina) [#65790](https://github.com/nodejs/node/pull/65790)
+* \[[`59d853a4df`](https://github.com/nodejs/node/commit/59d853a4df)] - **deps**: update archs files for openssl-3.5.8 (Node.js GitHub Bot) [#65542](https://github.com/nodejs/node/pull/65542)
+* \[[`a9cb31129f`](https://github.com/nodejs/node/commit/a9cb31129f)] - **deps**: upgrade openssl sources to openssl-3.5.8 (Node.js GitHub Bot) [#65542](https://github.com/nodejs/node/pull/65542)
+* \[[`3376e27de2`](https://github.com/nodejs/node/commit/3376e27de2)] - **deps**: V8: cherry-pick a6eaf7574109 (Camillo Bruni) [#65402](https://github.com/nodejs/node/pull/65402)
+* \[[`b816fc8958`](https://github.com/nodejs/node/commit/b816fc8958)] - **deps**: upgrade npm to 10.9.9 (npm team) [#64884](https://github.com/nodejs/node/pull/64884)
+* \[[`4e4bd1b104`](https://github.com/nodejs/node/commit/4e4bd1b104)] - **deps**: update timezone to 2026c (Node.js GitHub Bot) [#64588](https://github.com/nodejs/node/pull/64588)
+* \[[`7d82841b4e`](https://github.com/nodejs/node/commit/7d82841b4e)] - **deps**: update c-ares to 1.34.8 (Node.js GitHub Bot) [#64330](https://github.com/nodejs/node/pull/64330)
+* \[[`01855a19d3`](https://github.com/nodejs/node/commit/01855a19d3)] - **deps**: c-ares: cherry-pick 8ba37af8e3fb (René) [#64110](https://github.com/nodejs/node/pull/64110)
+* \[[`23fb398c3d`](https://github.com/nodejs/node/commit/23fb398c3d)] - **deps**: update corepack to 0.35.0 (Node.js GitHub Bot) [#63375](https://github.com/nodejs/node/pull/63375)
+* \[[`5286330365`](https://github.com/nodejs/node/commit/5286330365)] - **deps**: update corepack to 0.34.7 (Node.js GitHub Bot) [#62810](https://github.com/nodejs/node/pull/62810)
+* \[[`6d6c3c98b1`](https://github.com/nodejs/node/commit/6d6c3c98b1)] - **deps**: update timezone to 2026b (Node.js GitHub Bot) [#62962](https://github.com/nodejs/node/pull/62962)
+* \[[`e306521444`](https://github.com/nodejs/node/commit/e306521444)] - **deps**: update icu to 78.3 (Node.js GitHub Bot) [#62324](https://github.com/nodejs/node/pull/62324)
+* \[[`d9cb8468a3`](https://github.com/nodejs/node/commit/d9cb8468a3)] - **doc**: clarify `filter` option of `sqlite.database.applyChangeset` (Antoine du Hamel) [#63515](https://github.com/nodejs/node/pull/63515)
+* \[[`c9c5662d91`](https://github.com/nodejs/node/commit/c9c5662d91)] - **doc**: add sxa GPG key (ed25519) (Stewart X Addison) [#64193](https://github.com/nodejs/node/pull/64193)
+* \[[`37f21068c4`](https://github.com/nodejs/node/commit/37f21068c4)] - **fs**: restore fs patchability in ESM loader (Joyee Cheung) [#62835](https://github.com/nodejs/node/pull/62835)
+* \[[`7c2df5dd96`](https://github.com/nodejs/node/commit/7c2df5dd96)] - **http2**: avoid uaf while receiving and sending rst\_stream (esgor) [#64166](https://github.com/nodejs/node/pull/64166)
+* \[[`3909ff2c4a`](https://github.com/nodejs/node/commit/3909ff2c4a)] - **node-api**: support SharedArrayBuffer in napi\_create\_typedarray (Yilong Li) [#62710](https://github.com/nodejs/node/pull/62710)
+* \[[`66de6349ad`](https://github.com/nodejs/node/commit/66de6349ad)] - **node-api**: add napi\_create\_external\_sharedarraybuffer (Ben Noordhuis) [#62623](https://github.com/nodejs/node/pull/62623)
+* \[[`ce9139107f`](https://github.com/nodejs/node/commit/ce9139107f)] - **src**: escape Windows environment variables in task runner (Antoine du Hamel) [#65217](https://github.com/nodejs/node/pull/65217)
+* \[[`839480a471`](https://github.com/nodejs/node/commit/839480a471)] - **test**: fix link-local dgram scope assertion (Filip Skokan) [#65629](https://github.com/nodejs/node/pull/65629)
+* \[[`40eac4a32f`](https://github.com/nodejs/node/commit/40eac4a32f)] - **test**: account for varied OpenSSL CCM final behaviours (Filip Skokan) [#65542](https://github.com/nodejs/node/pull/65542)
+* \[[`75098a9e8c`](https://github.com/nodejs/node/commit/75098a9e8c)] - **tools**: update gr2m/create-or-update-pull-request-action to v1.10.1 (Mike McCready) [#63065](https://github.com/nodejs/node/pull/63065)
+* \[[`08b6ac0416`](https://github.com/nodejs/node/commit/08b6ac0416)] - **tools**: revert OpenSSL update workflow to ubuntu-latest (Richard Lau) [#62627](https://github.com/nodejs/node/pull/62627)
+* \[[`02cafc479f`](https://github.com/nodejs/node/commit/02cafc479f)] - **tools**: fix commit linter for semver-major release proposals (Antoine du Hamel) [#62993](https://github.com/nodejs/node/pull/62993)
+* \[[`6f6cd3768d`](https://github.com/nodejs/node/commit/6f6cd3768d)] - **tools**: sync mk-ca-bundle.pl with curl (Archkon) [#64753](https://github.com/nodejs/node/pull/64753)
+* \[[`bc5753d438`](https://github.com/nodejs/node/commit/bc5753d438)] - **tools**: remove `envinfo` from our workflows (Antoine du Hamel) [#64259](https://github.com/nodejs/node/pull/64259)
+* \[[`d68ee9f8a5`](https://github.com/nodejs/node/commit/d68ee9f8a5)] - **tools**: validate version number in release proposal commit message lint (Antoine du Hamel) [#64070](https://github.com/nodejs/node/pull/64070)
+* \[[`38ee2e895f`](https://github.com/nodejs/node/commit/38ee2e895f)] - **tools**: avoid test/fixtures/wpt/README.md conflicts (Filip Skokan) [#63938](https://github.com/nodejs/node/pull/63938)
+* \[[`fdc65e489f`](https://github.com/nodejs/node/commit/fdc65e489f)] - **tools**: use different branch for tool updates on staging branches (Antoine du Hamel) [#63110](https://github.com/nodejs/node/pull/63110)
+* \[[`e5a6fde002`](https://github.com/nodejs/node/commit/e5a6fde002)] - **tools**: update gyp-next to 0.22.1 (Node.js GitHub Bot) [#62961](https://github.com/nodejs/node/pull/62961)
+* \[[`5fbbad6e82`](https://github.com/nodejs/node/commit/5fbbad6e82)] - **url**: handle unparsable serialized URLs in setters (Matteo Collina) [#64651](https://github.com/nodejs/node/pull/64651)
+* \[[`ed019e4854`](https://github.com/nodejs/node/commit/ed019e4854)] - **util**: preserve function names without source map names (Hiroki Osame) [#65108](https://github.com/nodejs/node/pull/65108)
 
 <a id="22.23.2"></a>
 

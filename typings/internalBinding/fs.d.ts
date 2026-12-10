@@ -96,9 +96,9 @@ declare namespace InternalFSBinding {
   function fstat(fd: number, useBigint: boolean, req: FSReqCallback<Float64Array | BigUint64Array>): void;
   function fstat(fd: number, useBigint: true, req: FSReqCallback<BigUint64Array>): void;
   function fstat(fd: number, useBigint: false, req: FSReqCallback<Float64Array>): void;
-  function fstat(fd: number, useBigint: boolean, req: undefined, shouldNotThrow: boolean): Float64Array | BigUint64Array;
-  function fstat(fd: number, useBigint: true, req: undefined, shouldNotThrow: boolean): BigUint64Array;
-  function fstat(fd: number, useBigint: false, req: undefined, shouldNotThrow: boolean): Float64Array;
+  function fstat(fd: number, useBigint: boolean): Float64Array | BigUint64Array;
+  function fstat(fd: number, useBigint: true): BigUint64Array;
+  function fstat(fd: number, useBigint: false): Float64Array;
   function fstat(fd: number, useBigint: boolean, usePromises: typeof kUsePromises): Promise<Float64Array | BigUint64Array>;
   function fstat(fd: number, useBigint: true, usePromises: typeof kUsePromises): Promise<BigUint64Array>;
   function fstat(fd: number, useBigint: false, usePromises: typeof kUsePromises): Promise<Float64Array>;
@@ -145,6 +145,10 @@ declare namespace InternalFSBinding {
   function mkdtemp(prefix: string, encoding: unknown, req: undefined, ctx: FSSyncContext): string;
   function mkdtemp(prefix: string, encoding: unknown, usePromises: typeof kUsePromises): Promise<string>;
   function mkdtemp(prefix: string, encoding: unknown): string;
+
+  function mkstemp(prefix: StringOrBuffer, encoding: unknown, req: FSReqCallback<[StringOrBuffer, number]>): void;
+  function mkstemp(prefix: StringOrBuffer, encoding: unknown): [StringOrBuffer, number];
+  function mkstemp(prefix: StringOrBuffer, encoding: unknown, usePromises: typeof kUsePromises): Promise<[StringOrBuffer, FileHandle]>;
 
   function mkdir(path: string, mode: number, recursive: boolean, req: FSReqCallback<void | string>): void;
   function mkdir(path: string, mode: number, recursive: true, req: FSReqCallback<string>): void;
@@ -277,6 +281,7 @@ export interface FsBinding {
   lstat: typeof InternalFSBinding.lstat;
   lutimes: typeof InternalFSBinding.lutimes;
   mkdtemp: typeof InternalFSBinding.mkdtemp;
+  mkstemp: typeof InternalFSBinding.mkstemp;
   mkdir: typeof InternalFSBinding.mkdir;
   open: typeof InternalFSBinding.open;
   openFileHandle: typeof InternalFSBinding.openFileHandle;

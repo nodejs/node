@@ -8,6 +8,7 @@
 
 import { hasQuic, skip, mustCall } from '../common/index.mjs';
 import assert from 'node:assert';
+import { dump } from 'node:stream/iter';
 
 if (!hasQuic) {
   skip('QUIC is not enabled');
@@ -56,17 +57,17 @@ const client1 = await connect(serverEndpoint.address, {
 });
 await client1.opened;
 
-const s1 = await client1.createBidirectionalStream({
+const s1 = client1.createBidirectionalStream({
   body: encoder.encode('session1'),
 });
-for await (const _ of s1) { /* drain */ } // eslint-disable-line no-unused-vars
+await dump(s1);
 await s1.closed;
 
 await serverDone1.promise;
 
 // Trigger the stateless reset.
 // eslint-disable-next-line no-unused-vars
-const s1b = await client1.createBidirectionalStream({
+const s1b = client1.createBidirectionalStream({
   body: encoder.encode('trigger'),
 });
 await assert.rejects(client1.closed, { code: 'ERR_QUIC_TRANSPORT_ERROR' });
@@ -81,10 +82,10 @@ const client2 = await connect(serverEndpoint.address, {
 });
 await client2.opened;
 
-const s2 = await client2.createBidirectionalStream({
+const s2 = client2.createBidirectionalStream({
   body: encoder.encode('session2'),
 });
-for await (const _ of s2) { /* drain */ } // eslint-disable-line no-unused-vars
+await dump(s2);
 await s2.closed;
 
 // If the bug is present, this never resolves and the test hangs.

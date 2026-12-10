@@ -5,6 +5,12 @@
 <!-- YAML
 added: v22.5.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67698
+    description: No longer disableable with the `--no-experimental-sqlite` CLI flag.
+  - version: v27.0.0-alpha.0.2.0
+    pr-url: https://github.com/nodejs/node/pull/67654
+    description: SQLite is now stable.
   - version:
      - v25.7.0
      - v24.15.0
@@ -17,7 +23,7 @@ changes:
     description: SQLite is no longer behind `--experimental-sqlite` but still experimental.
 -->
 
-> Stability: 1.2 - Release candidate.
+> Stability: 2 - Stable
 
 <!-- source_link=lib/sqlite.js -->
 
@@ -36,12 +42,15 @@ This module is only available under the `node:` scheme. SQL trace events can
 be observed via the [`diagnostics_channel`][] module. See
 [`'sqlite.db.query'`][] for details.
 
+When Node.js is built without SQLite support, loading this module throws
+[`ERR_NO_SQLITE`][].
+
 The following example shows the basic usage of the `node:sqlite` module to open
 an in-memory database, write data to the database, and then read the data back.
 
 ```mjs
-import { DatabaseSync } from 'node:sqlite';
-const database = new DatabaseSync(':memory:');
+import { Database } from 'node:sqlite';
+const database = new Database(':memory:');
 
 // Execute SQL statements from strings.
 database.exec(`
@@ -66,8 +75,8 @@ query.close();
 ```
 
 ```cjs
-const { DatabaseSync } = require('node:sqlite');
-const database = new DatabaseSync(':memory:');
+const { Database } = require('node:sqlite');
+const database = new Database(':memory:');
 
 // Execute SQL statements from strings.
 database.exec(`
@@ -101,17 +110,24 @@ exception.
 
 | Storage class | JavaScript to SQLite                                            | SQLite to JavaScript                  |
 | ------------- | --------------------------------------------------------------- | ------------------------------------- |
-| `NULL`        | {null}                                                          | {null}                                |
-| `INTEGER`     | {number}, {bigint}, or {boolean}                                | {number} or {bigint} _(configurable)_ |
+| `NULL`        | {null} or {undefined}                                           | {null}                                |
+| `INTEGER`     | {bigint} or {boolean}                                           | {number} or {bigint} _(configurable)_ |
 | `REAL`        | {number}                                                        | {number}                              |
 | `TEXT`        | {string}                                                        | {string}                              |
 | `BLOB`        | {TypedArray}, {DataView}, {ArrayBuffer}, or {SharedArrayBuffer} | {Uint8Array}                          |
+
+A {number} is always written as `REAL`, even when it has no fractional part;
+see [Writing numbers and BigInts][].
 
 Booleans are written as the `INTEGER` values `1` and `0`. Like any other
 `INTEGER` value, they are read back as {number} by default, or as {bigint}
 values (`1n` and `0n`) when reading BigInts is enabled. Writing a {bigint} that
 does not fit in a signed 64-bit integer throws an `ERR_INVALID_ARG_VALUE`
 error.
+
+`undefined` is written as `NULL`, so passing it explicitly is equivalent to
+omitting a named parameter. `NULL` always reads back as {null}, never
+`undefined`.
 
 APIs that read values from SQLite have a configuration option that determines
 whether `INTEGER` values are converted to `number` or `bigint` in JavaScript,
@@ -120,7 +136,46 @@ option for user-defined functions. If Node.js reads an `INTEGER` value from
 SQLite that is outside the JavaScript [safe integer][] range, and the option to
 read BigInts is not enabled, then an `ERR_OUT_OF_RANGE` error will be thrown.
 
-## Class: `DatabaseSync`
+### Writing numbers and BigInts
+
+A {number} is always written as `REAL`, even when it has no fractional part,
+because every JavaScript {number} is a double. Use a {bigint} to write
+`INTEGER`:
+
+```js
+const database = new Database(':memory:');
+
+console.log(database.prepare('SELECT typeof(?) AS type').get(3));
+// Prints: [Object: null prototype] { type: 'real' }
+console.log(database.prepare('SELECT typeof(?) AS type').get(3n));
+// Prints: [Object: null prototype] { type: 'integer' }
+```
+
+This distinction keeps the mapping between the two languages unambiguous: it is
+what makes it possible to write a `REAL` such as `3.0`, which would otherwise be
+indistinguishable from the `INTEGER` `3`.
+
+Most of the time the distinction does not matter, because a column's [type
+affinity][] converts the value on the way in. Writing the {number} `3` to a
+column declared `INTEGER` stores the `INTEGER` `3`. It matters when no affinity
+applies, such as a column declared `TEXT`, a column declared without a type, or
+an expression:
+
+```js
+const database = new Database(':memory:');
+database.exec('CREATE TABLE users(id TEXT, name TEXT)');
+database.exec("INSERT INTO users VALUES ('3', 'Alice')");
+
+const query = database.prepare('SELECT name FROM users WHERE id = ?');
+
+// The number 3 is REAL, so it compares as '3.0' and does not match.
+console.log(query.get(3));
+// Prints: undefined
+console.log(query.get(3n));
+// Prints: [Object: null prototype] { name: 'Alice' }
+```
+
+## Class: `Database`
 
 <!-- YAML
 added: v22.5.0
@@ -140,11 +195,18 @@ changes:
 This class represents a single [connection][] to a SQLite database. All APIs
 exposed by this class execute synchronously.
 
-### `new DatabaseSync(path[, options])`
+`DatabaseSync` is a deprecated alias for `Database`, kept for backward
+compatibility with the class's previous name. See
+[DEP0210](deprecations.md#dep0210-sqlitedatabasesync).
+
+### `new Database(path[, options])`
 
 <!-- YAML
 added: v22.5.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68097
+    description: Add the `wal` option.
   - version:
      - v25.5.0
      - v24.14.0
@@ -165,7 +227,9 @@ changes:
 * `path` {string | Buffer | URL} The path of the database. A SQLite database can be
   stored in a file or completely [in memory][]. To use a file-backed database,
   the path should be a file path. To use an in-memory database, the path
-  should be the special name `':memory:'`.
+  should be the special name `':memory:'`. When the [Permission Model][] is
+  enabled, {URL} objects and [URI filenames][] (paths starting with `file:`)
+  are not supported and an exception is thrown.
 * `options` {Object} Configuration options for the database connection. The
   following options are supported:
   * `open` {boolean} If `true`, the database is opened by the constructor. When
@@ -201,6 +265,17 @@ changes:
     language features that allow ordinary SQL to deliberately corrupt the database file are disabled.
     The defensive flag can also be set using `enableDefensive()`.
     **Default:** `true`.
+  * `wal` {boolean} If `true`, the database is opened in [WAL mode][] by executing
+    `PRAGMA journal_mode = WAL`. Readers can run while a writer is active. The
+    journal mode is stored in the database file, so a later connection that
+    leaves this option at its default keeps WAL mode. When `false`, the current
+    journal mode is left unchanged. A new file-backed database uses SQLite's
+    default `delete` mode. After the database is open, the journal mode can
+    also be changed with [`PRAGMA journal_mode`][]. If SQLite cannot switch
+    the database to WAL mode, opening throws an error that includes the journal
+    mode that remained in effect. This includes in-memory databases. This
+    option cannot be `true` when `readOnly` is `true`.
+    **Default:** `false`.
   * `limits` {Object} Configuration for various SQLite limits. These limits
     can be used to prevent excessive resource consumption when handling
     potentially malicious input. See [Run-Time Limits][] and [Limit Constants][]
@@ -219,7 +294,7 @@ changes:
     * `variableNumber` {number} Maximum number of SQL variables.
     * `triggerDepth` {number} Maximum trigger recursion depth.
 
-Constructs a new `DatabaseSync` instance.
+Constructs a new `Database` instance.
 
 ### `database.aggregate(name, options)`
 
@@ -243,7 +318,8 @@ Registers a new aggregate function with the SQLite database. This method is a wr
     JavaScript numbers. **Default:** `false`.
   * `varargs` {boolean} If `true`, `options.step` and `options.inverse` may be invoked with any number of
     arguments (between zero and [`SQLITE_MAX_FUNCTION_ARG`][]). If `false`,
-    `inverse` and `step` must be invoked with exactly `length` arguments.
+    `inverse` and `step` must be invoked with exactly `length` arguments, and
+    their `length` properties must be integers.
     **Default:** `false`.
   * `start` {number | string | null | Array | Object | Function} The identity
     value for the aggregation function. This value is used when the aggregation
@@ -261,9 +337,9 @@ Registers a new aggregate function with the SQLite database. This method is a wr
 When used as a window function, the `result` function will be called multiple times.
 
 ```cjs
-const { DatabaseSync } = require('node:sqlite');
+const { Database } = require('node:sqlite');
 
-const db = new DatabaseSync(':memory:');
+const db = new Database(':memory:');
 db.exec(`
   CREATE TABLE t3(x, y);
   INSERT INTO t3 VALUES ('a', 4),
@@ -283,9 +359,9 @@ query.get(); // { total: 21 }
 ```
 
 ```mjs
-import { DatabaseSync } from 'node:sqlite';
+import { Database } from 'node:sqlite';
 
-const db = new DatabaseSync(':memory:');
+const db = new Database(':memory:');
 db.exec(`
   CREATE TABLE t3(x, y);
   INSERT INTO t3 VALUES ('a', 4),
@@ -331,11 +407,11 @@ added:
 
 Loads a shared library into the database connection. This method is a wrapper
 around [`sqlite3_load_extension()`][]. It is required to enable the
-`allowExtension` option when constructing the `DatabaseSync` instance.
+`allowExtension` option when constructing the `Database` instance.
 
 ```mjs
-import { DatabaseSync } from 'node:sqlite';
-const database = new DatabaseSync(':memory:', { allowExtension: true });
+import { Database } from 'node:sqlite';
+const database = new Database(':memory:', { allowExtension: true });
 
 // Load using the entry point derived from the filename.
 database.loadExtension('./decimal.dylib');
@@ -345,8 +421,8 @@ database.loadExtension('./base64.dylib', 'sqlite3_base64_init');
 ```
 
 ```cjs
-const { DatabaseSync } = require('node:sqlite');
-const database = new DatabaseSync(':memory:', { allowExtension: true });
+const { Database } = require('node:sqlite');
+const database = new Database(':memory:', { allowExtension: true });
 
 // Load using the entry point derived from the filename.
 database.loadExtension('./decimal.dylib');
@@ -430,7 +506,8 @@ added:
     JavaScript numbers. **Default:** `false`.
   * `varargs` {boolean} If `true`, `function` may be invoked with any number of
     arguments (between zero and [`SQLITE_MAX_FUNCTION_ARG`][]). If `false`,
-    `function` must be invoked with exactly `function.length` arguments.
+    `function` must be invoked with exactly `function.length` arguments, which
+    must be an integer.
     **Default:** `false`.
 * `fn` {Function} The JavaScript function to call when the SQLite function is
   invoked. The return value of this function should be a valid SQLite data type:
@@ -445,7 +522,9 @@ wrapper around [`sqlite3_create_function_v2()`][].
 <!-- YAML
 added: v24.10.0
 changes:
-  - version: REPLACEME
+  - version:
+    - v26.8.0
+    - v24.22.0
     pr-url: https://github.com/nodejs/node/pull/65156
     description: Accessing the invoking database connection from the authorizer
                  callback now throws.
@@ -500,8 +579,8 @@ Operations that touch no SQLite state stay available from the callback:
 `{ done: true }`.
 
 ```cjs
-const { DatabaseSync, constants } = require('node:sqlite');
-const db = new DatabaseSync(':memory:');
+const { Database, constants } = require('node:sqlite');
+const db = new Database(':memory:');
 
 // Set up an authorizer that denies all table creation
 db.setAuthorizer((actionCode) => {
@@ -524,8 +603,8 @@ try {
 ```
 
 ```mjs
-import { DatabaseSync, constants } from 'node:sqlite';
-const db = new DatabaseSync(':memory:');
+import { Database, constants } from 'node:sqlite';
+const db = new Database(':memory:');
 
 // Set up an authorizer that denies all table creation
 db.setAuthorizer((actionCode) => {
@@ -582,7 +661,7 @@ An object for getting and setting SQLite database limits at runtime.
 Each property corresponds to an SQLite limit and can be read or written.
 
 ```js
-const db = new DatabaseSync(':memory:');
+const db = new Database(':memory:');
 
 // Read current limit
 console.log(db.limits.length);
@@ -606,7 +685,7 @@ Setting a property to `Infinity` resets the limit to its compile-time maximum va
 added: v22.5.0
 -->
 
-Opens the database specified in the `path` argument of the `DatabaseSync`
+Opens the database specified in the `path` argument of the `Database`
 constructor. This method should only be used when the database is not opened via
 the constructor. An exception is thrown if the database is already open.
 
@@ -628,9 +707,9 @@ Serializes the database into a binary representation, returned as a
 database. This method is a wrapper around [`sqlite3_serialize()`][].
 
 ```mjs
-import { DatabaseSync } from 'node:sqlite';
+import { Database } from 'node:sqlite';
 
-const db = new DatabaseSync(':memory:');
+const db = new Database(':memory:');
 db.exec('CREATE TABLE t(key INTEGER PRIMARY KEY, value TEXT)');
 db.exec("INSERT INTO t VALUES (1, 'hello')");
 const buffer = db.serialize();
@@ -638,9 +717,9 @@ console.log(buffer.length); // Prints the byte length of the database
 ```
 
 ```cjs
-const { DatabaseSync } = require('node:sqlite');
+const { Database } = require('node:sqlite');
 
-const db = new DatabaseSync(':memory:');
+const db = new Database(':memory:');
 db.exec('CREATE TABLE t(key INTEGER PRIMARY KEY, value TEXT)');
 db.exec("INSERT INTO t VALUES (1, 'hello')");
 const buffer = db.serialize();
@@ -670,15 +749,15 @@ function, an aggregate function, an authorizer, or a changeset filter or conflic
 handler. This method is a wrapper around [`sqlite3_deserialize()`][].
 
 ```mjs
-import { DatabaseSync } from 'node:sqlite';
+import { Database } from 'node:sqlite';
 
-const original = new DatabaseSync(':memory:');
+const original = new Database(':memory:');
 original.exec('CREATE TABLE t(key INTEGER PRIMARY KEY, value TEXT)');
 original.exec("INSERT INTO t VALUES (1, 'hello')");
 const buffer = original.serialize();
 original.close();
 
-const clone = new DatabaseSync(':memory:');
+const clone = new Database(':memory:');
 clone.deserialize(buffer);
 using query = clone.prepare('SELECT value FROM t');
 console.log(query.get());
@@ -686,15 +765,15 @@ console.log(query.get());
 ```
 
 ```cjs
-const { DatabaseSync } = require('node:sqlite');
+const { Database } = require('node:sqlite');
 
-const original = new DatabaseSync(':memory:');
+const original = new Database(':memory:');
 original.exec('CREATE TABLE t(key INTEGER PRIMARY KEY, value TEXT)');
 original.exec("INSERT INTO t VALUES (1, 'hello')");
 const buffer = original.serialize();
 original.close();
 
-const clone = new DatabaseSync(':memory:');
+const clone = new Database(':memory:');
 clone.deserialize(buffer);
 using query = clone.prepare('SELECT value FROM t');
 console.log(query.get());
@@ -706,10 +785,12 @@ console.log(query.get());
 <!-- YAML
 added: v22.5.0
 changes:
-  - version: REPLACEME
+  - version: v26.8.0
     pr-url: https://github.com/nodejs/node/pull/62757
     description: Add the `persistent` option.
-  - version: REPLACEME
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/65157
     description: Throw `ERR_INVALID_ARG_VALUE` if `sql` contains no statements.
 -->
@@ -729,7 +810,7 @@ changes:
     be retained for a long time and likely reused many times. SQLite currently
     responds to this hint by avoiding lookaside memory. Corresponds to the
     [`SQLITE_PREPARE_PERSISTENT`][] flag. **Default:** `false`.
-* Returns: {StatementSync} The prepared statement.
+* Returns: {Statement} The prepared statement.
 
 Compiles a SQL statement into a [prepared statement][]. This method is a wrapper
 around [`sqlite3_prepare_v3()`][].
@@ -777,13 +858,13 @@ statement for future use.
 > literals, where it performs string interpolation.
 >
 > ```js
-> // This a safe example of binding a parameter to a tagged statement.
+> // This is a safe example of binding a parameter to a tagged statement.
 > sqlTagStore.run`INSERT INTO t1 (id) VALUES (${id})`;
 >
 > // This is an *unsafe* example of an untagged template string.
 > // `id` is interpolated into the query text as a string.
 > // This can lead to SQL injection and data corruption.
-> db.run(`INSERT INTO t1 (id) VALUES (${id})`);
+> db.exec(`INSERT INTO t1 (id) VALUES (${id})`);
 > ```
 
 The tag store will match a statement from the cache if the query strings
@@ -809,9 +890,9 @@ syntax. Do not add parameter binding placeholders (`?` etc.) to the SQL query
 string itself.
 
 ```mjs
-import { DatabaseSync } from 'node:sqlite';
+import { Database } from 'node:sqlite';
 
-const db = new DatabaseSync(':memory:');
+const db = new Database(':memory:');
 const sql = db.createTagStore();
 
 db.exec('CREATE TABLE users (id INT, name TEXT)');
@@ -836,9 +917,9 @@ console.log(allUsers);
 ```
 
 ```cjs
-const { DatabaseSync } = require('node:sqlite');
+const { Database } = require('node:sqlite');
 
-const db = new DatabaseSync(':memory:');
+const db = new Database(':memory:');
 const sql = db.createTagStore();
 
 db.exec('CREATE TABLE users (id INT, name TEXT)');
@@ -860,6 +941,114 @@ console.log(allUsers);
 //   { id: 1, name: 'Alice' },
 //   { id: 2, name: 'Bob' }
 // ]
+```
+
+### `database.createModule(name, options)`
+
+<!-- YAML
+added: v26.11.0
+-->
+
+* `name` {string} The name of the virtual table module. This name is used in
+  `CREATE VIRTUAL TABLE ... USING name` statements and as an eponymous table
+  name.
+* `options` {Object} Module configuration settings.
+  * `columns` {Array} An array of column definitions. Each element is an object
+    with the following properties:
+    * `name` {string} The name of the column.
+    * `type` {string} The declared type of the column. Must be one of
+      `'INTEGER'`, `'TEXT'`, `'REAL'`, `'BLOB'`, or `'ANY'`.
+    * `hidden` {boolean} If `true`, the column is hidden and acts as a
+      parameter for table-valued function usage. **Default:** `false`.
+  * `rows` {Function} A function called to produce rows when the virtual table
+    is queried. The function receives values for hidden columns (parameters) as
+    arguments, in the order they are defined. Must return an iterable (such as
+    an array or generator) where each element is an array of column values.
+  * `directOnly` {boolean} If `true`, the virtual table can only be used in
+    top-level SQL statements and cannot be used inside triggers or views.
+    **Default:** `false`.
+  * `useBigIntArguments` {boolean} If `true`, integer parameters passed to
+    `rows` are converted to `BigInt`s. **Default:** `false`.
+
+Registers a virtual table module with the database. This method is a wrapper
+around [`sqlite3_create_module_v2()`][]. Virtual tables allow JavaScript code
+to provide the backing data for SQL tables. The registered module can be used
+in two ways:
+
+* **Eponymous table**: Query the module name directly without creating a table
+  (e.g., `SELECT * FROM module_name`).
+* **Named virtual table**: Use `CREATE VIRTUAL TABLE t USING module_name` to
+  create a persistent virtual table.
+
+Hidden columns can be used to pass parameters to the `rows` function using
+table-valued function syntax (e.g., `SELECT * FROM module_name(param1, param2)`).
+
+Values yielded by `rows` follow the rules in [Writing numbers and BigInts][]:
+a {number} is stored as `REAL` and a {bigint} is stored as `INTEGER`,
+regardless of the column's declared `type`. Unlike an ordinary table, a virtual
+table does not apply column affinity to the values it returns, so yield a
+{bigint} when a column needs `INTEGER` storage:
+
+```js
+db.createModule('counter', {
+  columns: [{ name: 'value', type: 'INTEGER' }],
+  *rows() {
+    yield [1];   // typeof(value) is 'real'
+    yield [2n];  // typeof(value) is 'integer'
+  },
+});
+```
+
+```cjs
+const { Database } = require('node:sqlite');
+
+const db = new Database(':memory:');
+
+db.createModule('generate_series', {
+  columns: [
+    { name: 'value', type: 'INTEGER' },
+    { name: 'start', type: 'INTEGER', hidden: true },
+    { name: 'stop', type: 'INTEGER', hidden: true },
+    { name: 'step', type: 'INTEGER', hidden: true },
+  ],
+  *rows(start, stop, step) {
+    start ??= 0;
+    stop ??= 10;
+    step ??= 1;
+    for (let i = start; i <= stop; i += step) {
+      yield [i];
+    }
+  },
+});
+
+console.log(db.prepare('SELECT * FROM generate_series(1, 5, 1)').all());
+// Prints: [ { value: 1 }, { value: 2 }, { value: 3 }, { value: 4 }, { value: 5 } ]
+```
+
+```mjs
+import { Database } from 'node:sqlite';
+
+const db = new Database(':memory:');
+
+db.createModule('generate_series', {
+  columns: [
+    { name: 'value', type: 'INTEGER' },
+    { name: 'start', type: 'INTEGER', hidden: true },
+    { name: 'stop', type: 'INTEGER', hidden: true },
+    { name: 'step', type: 'INTEGER', hidden: true },
+  ],
+  *rows(start, stop, step) {
+    start ??= 0;
+    stop ??= 10;
+    step ??= 1;
+    for (let i = start; i <= stop; i += step) {
+      yield [i];
+    }
+  },
+});
+
+console.log(db.prepare('SELECT * FROM generate_series(1, 5, 1)').all());
+// Prints: [ { value: 1 }, { value: 2 }, { value: 3 }, { value: 4 }, { value: 5 } ]
 ```
 
 ### `database.createSession([options])`
@@ -922,10 +1111,10 @@ An exception is thrown if the database is not
 open. This method is a wrapper around [`sqlite3changeset_apply()`][].
 
 ```mjs
-import { DatabaseSync } from 'node:sqlite';
+import { Database } from 'node:sqlite';
 
-const sourceDb = new DatabaseSync(':memory:');
-const targetDb = new DatabaseSync(':memory:');
+const sourceDb = new Database(':memory:');
+const targetDb = new Database(':memory:');
 
 sourceDb.exec('CREATE TABLE data(key INTEGER PRIMARY KEY, value TEXT)');
 targetDb.exec('CREATE TABLE data(key INTEGER PRIMARY KEY, value TEXT)');
@@ -942,10 +1131,10 @@ targetDb.applyChangeset(changeset);
 ```
 
 ```cjs
-const { DatabaseSync } = require('node:sqlite');
+const { Database } = require('node:sqlite');
 
-const sourceDb = new DatabaseSync(':memory:');
-const targetDb = new DatabaseSync(':memory:');
+const sourceDb = new Database(':memory:');
+const targetDb = new Database(':memory:');
 
 sourceDb.exec('CREATE TABLE data(key INTEGER PRIMARY KEY, value TEXT)');
 targetDb.exec('CREATE TABLE data(key INTEGER PRIMARY KEY, value TEXT)');
@@ -1014,8 +1203,11 @@ wrapper around [`sqlite3session_patchset()`][].
 ### `session.close()`
 
 Closes the session. An exception is thrown if the database or the session is not open,
-or if the session is currently generating a changeset or patchset. This method is a
-wrapper around [`sqlite3session_delete()`][].
+or if the session is currently generating a changeset or patchset. An
+[`ERR_INVALID_STATE`][] error is thrown if the method is called from a callback that
+SQLite invoked, such as an authorizer callback, a user-defined function, or a
+[`'sqlite.db.query'`][] subscriber, because SQLite may still be using the session.
+This method is a wrapper around [`sqlite3session_delete()`][].
 
 ### `session[Symbol.dispose]()`
 
@@ -1023,9 +1215,12 @@ wrapper around [`sqlite3session_delete()`][].
 added: v24.9.0
 -->
 
-Closes the session. If the session is already closed, does nothing.
+Closes the session. If the session is already closed, then this is a no-op. An
+[`ERR_INVALID_STATE`][] error is thrown if the session is currently generating
+a changeset or patchset, or if the method is called from a callback that SQLite
+invoked, under the same conditions as [`session.close()`][].
 
-## Class: `StatementSync`
+## Class: `Statement`
 
 <!-- YAML
 added: v22.5.0
@@ -1035,6 +1230,10 @@ This class represents a single [prepared statement][]. This class cannot be
 instantiated via its constructor. Instead, instances are created via the
 `database.prepare()` method. All APIs exposed by this class execute
 synchronously.
+
+`StatementSync` is a deprecated alias for `Statement`, kept for backward
+compatibility with the class's previous name. See
+[DEP0211](deprecations.md#dep0211-sqlitestatementsync).
 
 A prepared statement is an efficient binary representation of the SQL used to
 create it. Prepared statements are parameterizable, and can be invoked multiple
@@ -1083,6 +1282,11 @@ Binding a key that does not name a parameter of the statement throws an
 `ERR_INVALID_STATE` error unless unknown named parameters are ignored. See
 [`statement.setAllowUnknownNamedParameters()`][].
 
+Parameters that are never bound are `NULL`, and binding `undefined` has the same
+effect, so `{ $a: undefined }` and `{}` are equivalent. Because `undefined` is
+not an object, passing it in place of `namedParameters` binds it as an anonymous
+parameter instead.
+
 See [Type conversion between JavaScript and SQLite][] for the values that can be
 bound. Binding any other value throws an `ERR_INVALID_ARG_TYPE` error.
 
@@ -1091,10 +1295,17 @@ bound. Binding any other value throws an `ERR_INVALID_ARG_TYPE` error.
 <!-- YAML
 added: v22.5.0
 changes:
-  - version: REPLACEME
+  - version: v26.10.0
+    pr-url: https://github.com/nodejs/node/pull/65709
+    description: Bind `undefined` to `NULL`.
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62001
     description: Add support for boolean values in bound parameters.
-  - version: REPLACEME
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62061
     description: Add support for `ArrayBuffer` and `SharedArrayBuffer` objects in bound parameters.
   - version:
@@ -1106,7 +1317,8 @@ changes:
 
 * `namedParameters` {Object} An optional object used to bind named parameters.
   The keys of this object are used to configure the mapping.
-* `...anonymousParameters` {null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
+* `...anonymousParameters`
+  {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Zero or more values to bind to anonymous parameters.
 * Returns: {Array} An array of objects. Each object corresponds to a row
   returned by executing the prepared statement. The keys and values of each
@@ -1121,7 +1333,9 @@ the values in `namedParameters` and `anonymousParameters`. See
 ### `statement.close()`
 
 <!-- YAML
-added: REPLACEME
+added:
+  - v26.8.0
+  - v24.22.0
 -->
 
 Finalizes the prepared statement. An exception is thrown if the statement is
@@ -1131,6 +1345,19 @@ that the statement itself triggered, such as a user-defined function, an
 aggregate function, or a [`'sqlite.db.query'`][] subscriber. Idle statements
 on the same connection can be finalized from such a callback. This method is a
 wrapper around [`sqlite3_finalize()`][].
+
+### `statement.columnCount`
+
+<!-- YAML
+added: v27.0.0-alpha.0.2.0
+-->
+
+* Type: {number} The number of columns in the result set returned by the
+  prepared statement.
+
+This property is `0` for statements that do not return data, such as `INSERT`,
+`UPDATE`, and `DELETE` statements without a `RETURNING` clause. This property
+is a wrapper around [`sqlite3_column_count()`][].
 
 ### `statement.columns()`
 
@@ -1179,10 +1406,17 @@ execution of this prepared statement. This property is a wrapper around
 <!-- YAML
 added: v22.5.0
 changes:
-  - version: REPLACEME
+  - version: v26.10.0
+    pr-url: https://github.com/nodejs/node/pull/65709
+    description: Bind `undefined` to `NULL`.
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62001
     description: Add support for boolean values in bound parameters.
-  - version: REPLACEME
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62061
     description: Add support for `ArrayBuffer` and `SharedArrayBuffer` objects in bound parameters.
   - version:
@@ -1194,7 +1428,8 @@ changes:
 
 * `namedParameters` {Object} An optional object used to bind named parameters.
   The keys of this object are used to configure the mapping.
-* `...anonymousParameters` {null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
+* `...anonymousParameters`
+  {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Zero or more values to bind to anonymous parameters.
 * Returns: {Object|undefined} An object corresponding to the first row returned
   by executing the prepared statement. The keys and values of the object
@@ -1214,10 +1449,17 @@ added:
   - v23.4.0
   - v22.13.0
 changes:
-  - version: REPLACEME
+  - version: v26.10.0
+    pr-url: https://github.com/nodejs/node/pull/65709
+    description: Bind `undefined` to `NULL`.
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62001
     description: Add support for boolean values in bound parameters.
-  - version: REPLACEME
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62061
     description: Add support for `ArrayBuffer` and `SharedArrayBuffer` objects in bound parameters.
   - version:
@@ -1229,7 +1471,8 @@ changes:
 
 * `namedParameters` {Object} An optional object used to bind named parameters.
   The keys of this object are used to configure the mapping.
-* `...anonymousParameters` {null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
+* `...anonymousParameters`
+  {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Zero or more values to bind to anonymous parameters.
 * Returns: {Iterator} An iterable iterator of objects. Each object corresponds to a row
   returned by executing the prepared statement. The keys and values of each
@@ -1244,7 +1487,7 @@ the values in `namedParameters` and `anonymousParameters`. See
 ### `statement.resetStats()`
 
 <!-- YAML
-added: REPLACEME
+added: v26.8.0
 -->
 
 Resets every counter reported by [`statement.stat()`][] back to zero, except
@@ -1258,10 +1501,17 @@ executions of the same prepared statement.
 <!-- YAML
 added: v22.5.0
 changes:
-  - version: REPLACEME
+  - version: v26.10.0
+    pr-url: https://github.com/nodejs/node/pull/65709
+    description: Bind `undefined` to `NULL`.
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62001
     description: Add support for boolean values in bound parameters.
-  - version: REPLACEME
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62061
     description: Add support for `ArrayBuffer` and `SharedArrayBuffer` objects in bound parameters.
   - version:
@@ -1273,7 +1523,8 @@ changes:
 
 * `namedParameters` {Object} An optional object used to bind named parameters.
   The keys of this object are used to configure the mapping.
-* `...anonymousParameters` {null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
+* `...anonymousParameters`
+  {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Zero or more values to bind to anonymous parameters.
 * Returns: {Object}
   * `changes` {number|bigint} The number of rows modified, inserted, or deleted
@@ -1373,7 +1624,9 @@ wrapper around [`sqlite3_sql()`][].
 ### `statement[Symbol.dispose]()`
 
 <!-- YAML
-added: REPLACEME
+added:
+  - v26.8.0
+  - v24.22.0
 -->
 
 Finalizes the prepared statement. If the prepared statement is already
@@ -1384,7 +1637,7 @@ this statement is currently executing, under the same conditions as
 ### `statement.stat(counter)`
 
 <!-- YAML
-added: REPLACEME
+added: v26.8.0
 -->
 
 * `counter` {string} The name of the counter to read. One of:
@@ -1442,17 +1695,25 @@ class execute synchronously.
 <!-- YAML
 added: v24.9.0
 changes:
-  - version: REPLACEME
+  - version: v26.10.0
+    pr-url: https://github.com/nodejs/node/pull/65709
+    description: Bind `undefined` to `NULL`.
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62001
     description: Add support for boolean values in bound parameters.
-  - version: REPLACEME
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62061
     description: Add support for `ArrayBuffer` and `SharedArrayBuffer` objects in bound parameters.
 -->
 
 * `stringElements` {string\[]} Template literal elements containing the SQL
   query.
-* `...boundParameters` {null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
+* `...boundParameters`
+  {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Parameter values to be bound to placeholders in the template string.
 * Returns: {Array} An array of objects representing the rows returned by the query.
 
@@ -1467,17 +1728,25 @@ called directly.
 <!-- YAML
 added: v24.9.0
 changes:
-  - version: REPLACEME
+  - version: v26.10.0
+    pr-url: https://github.com/nodejs/node/pull/65709
+    description: Bind `undefined` to `NULL`.
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62001
     description: Add support for boolean values in bound parameters.
-  - version: REPLACEME
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62061
     description: Add support for `ArrayBuffer` and `SharedArrayBuffer` objects in bound parameters.
 -->
 
 * `stringElements` {string\[]} Template literal elements containing the SQL
   query.
-* `...boundParameters` {null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
+* `...boundParameters`
+  {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Parameter values to be bound to placeholders in the template string.
 * Returns: {Object | undefined} An object representing the first row returned by
   the query, or `undefined` if no rows are returned.
@@ -1492,17 +1761,25 @@ called directly.
 <!-- YAML
 added: v24.9.0
 changes:
-  - version: REPLACEME
+  - version: v26.10.0
+    pr-url: https://github.com/nodejs/node/pull/65709
+    description: Bind `undefined` to `NULL`.
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62001
     description: Add support for boolean values in bound parameters.
-  - version: REPLACEME
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62061
     description: Add support for `ArrayBuffer` and `SharedArrayBuffer` objects in bound parameters.
 -->
 
 * `stringElements` {string\[]} Template literal elements containing the SQL
   query.
-* `...boundParameters` {null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
+* `...boundParameters`
+  {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Parameter values to be bound to placeholders in the template string.
 * Returns: {Iterator} An iterator that yields objects representing the rows returned by the query.
 
@@ -1516,17 +1793,25 @@ called directly.
 <!-- YAML
 added: v24.9.0
 changes:
-  - version: REPLACEME
+  - version: v26.10.0
+    pr-url: https://github.com/nodejs/node/pull/65709
+    description: Bind `undefined` to `NULL`.
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62001
     description: Add support for boolean values in bound parameters.
-  - version: REPLACEME
+  - version:
+     - v26.8.0
+     - v24.21.0
     pr-url: https://github.com/nodejs/node/pull/62061
     description: Add support for `ArrayBuffer` and `SharedArrayBuffer` objects in bound parameters.
 -->
 
 * `stringElements` {string\[]} Template literal elements containing the SQL
   query.
-* `...boundParameters` {null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
+* `...boundParameters`
+  {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Parameter values to be bound to placeholders in the template string.
 * Returns: {Object} An object containing information about the execution, including `changes` and `lastInsertRowid`.
 
@@ -1567,9 +1852,9 @@ A read-only property that returns the maximum number of prepared statements the 
 added: v24.9.0
 -->
 
-* Type: {DatabaseSync}
+* Type: {Database}
 
-A read-only property that returns the `DatabaseSync` object associated with this `SQLTagStore`.
+A read-only property that returns the `Database` object associated with this `SQLTagStore`.
 
 ### `sqlTagStore.clear()`
 
@@ -1591,9 +1876,10 @@ changes:
     description: The `path` argument now supports Buffer and URL objects.
 -->
 
-* `sourceDb` {DatabaseSync} The database to backup. The source database must be open.
+* `sourceDb` {Database} The database to backup. The source database must be open.
 * `path` {string | Buffer | URL} The path where the backup will be created. If the file already exists,
-  the contents will be overwritten.
+  the contents will be overwritten. When the [Permission Model][] is enabled, {URL} objects and
+  [URI filenames][] (paths starting with `file:`) are not supported and an exception is thrown.
 * `options` {Object} Optional configuration for the backup. The
   following properties are supported:
   * `source` {string} Name of the source database. This can be `'main'` (the default primary database) or any other
@@ -1611,14 +1897,14 @@ This method makes a database backup. This method abstracts the [`sqlite3_backup_
 and [`sqlite3_backup_finish()`][] functions.
 
 The backed-up database can be used normally during the backup process. Mutations coming from the same connection - same
-{DatabaseSync} - object will be reflected in the backup right away. However, mutations from other connections will cause
+{Database} - object will be reflected in the backup right away. However, mutations from other connections will cause
 the backup process to restart.
 
 ```cjs
-const { backup, DatabaseSync } = require('node:sqlite');
+const { backup, Database } = require('node:sqlite');
 
 (async () => {
-  const sourceDb = new DatabaseSync('source.db');
+  const sourceDb = new Database('source.db');
   const totalPagesTransferred = await backup(sourceDb, 'backup.db', {
     rate: 1, // Copy one page at a time.
     progress: ({ totalPages, remainingPages }) => {
@@ -1631,9 +1917,9 @@ const { backup, DatabaseSync } = require('node:sqlite');
 ```
 
 ```mjs
-import { backup, DatabaseSync } from 'node:sqlite';
+import { backup, Database } from 'node:sqlite';
 
-const sourceDb = new DatabaseSync('source.db');
+const sourceDb = new Database('source.db');
 const totalPagesTransferred = await backup(sourceDb, 'backup.db', {
   rate: 1, // Copy one page at a time.
   progress: ({ totalPages, remainingPages }) => {
@@ -1897,13 +2183,19 @@ callback function to indicate what type of operation is being authorized.
 [Constants Passed To The Conflict Handler]: https://www.sqlite.org/session/c_changeset_conflict.html
 [Constants Returned From The Conflict Handler]: https://www.sqlite.org/session/c_changeset_abort.html
 [Limit Constants]: https://www.sqlite.org/c3ref/c_limit_attached.html
+[Permission Model]: permissions.md#permission-model
 [Run-Time Limits]: https://www.sqlite.org/c3ref/limit.html
 [SQL injection]: https://en.wikipedia.org/wiki/SQL_injection
 [Type conversion between JavaScript and SQLite]: #type-conversion-between-javascript-and-sqlite
+[URI filenames]: https://www.sqlite.org/uri.html
+[WAL mode]: https://www.sqlite.org/wal.html
+[Writing numbers and BigInts]: #writing-numbers-and-bigints
 [`'sqlite.db.query'`]: diagnostics_channel.md#event-sqlitedbquery
 [`ATTACH DATABASE`]: https://www.sqlite.org/lang_attach.html
 [`ERR_INVALID_STATE`]: errors.md#err_invalid_state
+[`ERR_NO_SQLITE`]: errors.md#err_no_sqlite
 [`PRAGMA foreign_keys`]: https://www.sqlite.org/pragma.html#pragma_foreign_keys
+[`PRAGMA journal_mode`]: https://www.sqlite.org/pragma.html#pragma_journal_mode
 [`SQLITE_DBCONFIG_DEFENSIVE`]: https://www.sqlite.org/c3ref/c_dbconfig_defensive.html#sqlitedbconfigdefensive
 [`SQLITE_DETERMINISTIC`]: https://www.sqlite.org/c3ref/c_deterministic.html
 [`SQLITE_DIRECTONLY`]: https://www.sqlite.org/c3ref/c_deterministic.html
@@ -1915,17 +2207,20 @@ callback function to indicate what type of operation is being authorized.
 [`database.serialize()`]: #databaseserializedbname
 [`database.setAuthorizer()`]: #databasesetauthorizercallback
 [`diagnostics_channel`]: diagnostics_channel.md
+[`session.close()`]: #sessionclose
 [`sqlite3_backup_finish()`]: https://www.sqlite.org/c3ref/backup_finish.html#sqlite3backupfinish
 [`sqlite3_backup_init()`]: https://www.sqlite.org/c3ref/backup_finish.html#sqlite3backupinit
 [`sqlite3_backup_step()`]: https://www.sqlite.org/c3ref/backup_finish.html#sqlite3backupstep
 [`sqlite3_changes64()`]: https://www.sqlite.org/c3ref/changes.html
 [`sqlite3_close_v2()`]: https://www.sqlite.org/c3ref/close.html
+[`sqlite3_column_count()`]: https://www.sqlite.org/c3ref/column_count.html
 [`sqlite3_column_database_name()`]: https://www.sqlite.org/c3ref/column_database_name.html
 [`sqlite3_column_decltype()`]: https://www.sqlite.org/c3ref/column_decltype.html
 [`sqlite3_column_name()`]: https://www.sqlite.org/c3ref/column_name.html
 [`sqlite3_column_origin_name()`]: https://www.sqlite.org/c3ref/column_database_name.html
 [`sqlite3_column_table_name()`]: https://www.sqlite.org/c3ref/column_database_name.html
 [`sqlite3_create_function_v2()`]: https://www.sqlite.org/c3ref/create_function.html
+[`sqlite3_create_module_v2()`]: https://www.sqlite.org/c3ref/create_module.html
 [`sqlite3_create_window_function()`]: https://www.sqlite.org/c3ref/create_function.html
 [`sqlite3_db_filename()`]: https://sqlite.org/c3ref/db_filename.html
 [`sqlite3_deserialize()`]: https://sqlite.org/c3ref/deserialize.html
@@ -1958,3 +2253,4 @@ callback function to indicate what type of operation is being authorized.
 [parameters are bound]: https://www.sqlite.org/c3ref/bind_blob.html
 [prepared statement]: https://www.sqlite.org/c3ref/stmt.html
 [safe integer]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/isSafeInteger
+[type affinity]: https://www.sqlite.org/datatype3.html#type_affinity

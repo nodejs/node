@@ -302,6 +302,59 @@ CheckMapsParameters const& CheckMapsParametersOf(Operator const* op) {
   return OpParameter<CheckMapsParameters>(op);
 }
 
+bool operator==(LoadDictionaryFieldParameters const& lhs,
+                LoadDictionaryFieldParameters const& rhs) {
+  return lhs.dictionary_index() == rhs.dictionary_index() &&
+         lhs.name() == rhs.name() && lhs.feedback() == rhs.feedback() &&
+         lhs.is_super() == rhs.is_super();
+}
+
+size_t hash_value(LoadDictionaryFieldParameters const& p) {
+  FeedbackSource::Hash feedback_hash;
+  return base::hash_combine(p.dictionary_index().raw_value(), p.name(),
+                            feedback_hash(p.feedback()), p.is_super());
+}
+
+std::ostream& operator<<(std::ostream& os,
+                         LoadDictionaryFieldParameters const& p) {
+  return os << p.dictionary_index().raw_value() << ", " << p.name() << ", "
+            << p.feedback() << ", is_super: " << p.is_super();
+}
+
+LoadDictionaryFieldParameters const& LoadDictionaryFieldParametersOf(
+    Operator const* op) {
+  DCHECK_EQ(IrOpcode::kLoadDictionaryField, op->opcode());
+  return OpParameter<LoadDictionaryFieldParameters>(op);
+}
+
+bool operator==(CheckHomomorphicParameters const& lhs,
+                CheckHomomorphicParameters const& rhs) {
+  return lhs.name() == rhs.name() &&
+         lhs.homomorphic_array() == rhs.homomorphic_array() &&
+         lhs.handler_value() == rhs.handler_value() &&
+         lhs.check_heap_object() == rhs.check_heap_object() &&
+         lhs.feedback() == rhs.feedback();
+}
+
+size_t hash_value(CheckHomomorphicParameters const& p) {
+  FeedbackSource::Hash feedback_hash;
+  return base::hash_combine(p.name(), p.homomorphic_array(), p.handler_value(),
+                            p.check_heap_object(), feedback_hash(p.feedback()));
+}
+
+std::ostream& operator<<(std::ostream& os,
+                         CheckHomomorphicParameters const& p) {
+  return os << p.name() << ", " << p.homomorphic_array() << ", "
+            << p.handler_value() << ", " << p.check_heap_object() << ", "
+            << p.feedback();
+}
+
+CheckHomomorphicParameters const& CheckHomomorphicParametersOf(
+    Operator const* op) {
+  DCHECK_EQ(IrOpcode::kCheckHomomorphic, op->opcode());
+  return OpParameter<CheckHomomorphicParameters>(op);
+}
+
 ZoneRefSet<Map> const& CompareMapsParametersOf(Operator const* op) {
   DCHECK_EQ(IrOpcode::kCompareMaps, op->opcode());
   return OpParameter<ZoneRefSet<Map>>(op);
@@ -372,12 +425,13 @@ bool operator==(const ElementsTransitionWithMultipleSources& lhs,
   return lhs.sources() == rhs.sources();
 }
 
-size_t hash_value(ElementsTransition transition) {
+V8_EXPORT_PRIVATE size_t hash_value(ElementsTransition transition) {
   return base::hash_combine(static_cast<uint8_t>(transition.mode()),
                             transition.source(), transition.target());
 }
 
-size_t hash_value(ElementsTransitionWithMultipleSources transition) {
+V8_EXPORT_PRIVATE size_t
+hash_value(ElementsTransitionWithMultipleSources transition) {
   return base::hash_combine(transition.target(), transition.sources());
 }
 
@@ -765,9 +819,11 @@ bool operator==(CheckTaggedInputParameters const& lhs,
 
 const CheckMinusZeroParameters& CheckMinusZeroParametersOf(const Operator* op) {
   DCHECK(op->opcode() == IrOpcode::kCheckedTaggedToInt32 ||
+         op->opcode() == IrOpcode::kCheckedTaggedToUint64 ||
          op->opcode() == IrOpcode::kCheckedTaggedToAdditiveSafeInteger ||
          op->opcode() == IrOpcode::kCheckedTaggedToInt64 ||
          op->opcode() == IrOpcode::kCheckedFloat64ToInt32 ||
+         op->opcode() == IrOpcode::kCheckedFloat64ToUint64 ||
          op->opcode() == IrOpcode::kCheckedFloat64ToAdditiveSafeInteger ||
          op->opcode() == IrOpcode::kCheckedFloat64ToInt64);
   return OpParameter<CheckMinusZeroParameters>(op);
@@ -881,6 +937,8 @@ bool operator==(AssertNotNullParameters const& lhs,
   V(ChangeTaggedToUint32, Operator::kNoProperties, 1, 0)                     \
   V(ChangeTaggedToFloat64, Operator::kNoProperties, 1, 0)                    \
   V(ChangeTaggedToTaggedSigned, Operator::kNoProperties, 1, 0)               \
+  V(ChangeTaggedToTaggedPointer, Operator::kNoProperties, 1, 0)              \
+  V(ChangeSmiOrHoleToFloat64, Operator::kNoProperties, 1, 0)                 \
   V(ChangeNumberOrHoleToFloat64, Operator::kNoProperties, 1, 0)              \
   V(ChangeFloat64ToTaggedPointer, Operator::kNoProperties, 1, 0)             \
   V(ChangeFloat64HoleToTagged, Operator::kNoProperties, 1, 0)                \
@@ -898,6 +956,7 @@ bool operator==(AssertNotNullParameters const& lhs,
   V(TruncateTaggedToBit, Operator::kNoProperties, 1, 0)                      \
   V(TruncateTaggedPointerToBit, Operator::kNoProperties, 1, 0)               \
   V(TruncateNumberOrOddballToWord32, Operator::kNoProperties, 1, 0)          \
+  V(TruncateSmiOrHoleToWord32, Operator::kNoProperties, 1, 0)                \
   V(TruncateNumberOrOddballOrHoleToWord32, Operator::kNoProperties, 1, 0)    \
   V(TruncateTaggedToFloat64, Operator::kNoProperties, 1, 0)                  \
   V(TruncateTaggedToFloat64PreserveUndefined, Operator::kNoProperties, 1, 0) \
@@ -1006,6 +1065,8 @@ bool operator==(AssertNotNullParameters const& lhs,
   V(CheckedUint32ToInt32, 1, 1)              \
   V(CheckedUint32ToTaggedSigned, 1, 1)       \
   V(CheckedUint64ToInt32, 1, 1)              \
+  V(CheckedInt32ToUint64, 1, 1)              \
+  V(CheckedInt64ToUint64, 1, 1)              \
   V(CheckedUint64ToInt64, 1, 1)              \
   V(CheckedUint64ToTaggedSigned, 1, 1)
 
@@ -1108,9 +1169,12 @@ struct SimplifiedOperatorGlobalCache final {
   DEOPTIMIZE_REASON_LIST(CHECK_IF)
 #undef CHECK_IF
 
+  // Looking up a string key can internalize it in place into a ThinString,
+  // so Operator::kNoWrite (and thus Operator::kEliminatable) does not hold.
   struct FindOrderedHashMapEntryOperator final : public Operator {
     FindOrderedHashMapEntryOperator()
-        : Operator(IrOpcode::kFindOrderedHashMapEntry, Operator::kEliminatable,
+        : Operator(IrOpcode::kFindOrderedHashMapEntry,
+                   Operator::kNoThrow | Operator::kNoDeopt,
                    "FindOrderedHashMapEntry", 2, 1, 1, 1, 1, 0) {}
   };
   FindOrderedHashMapEntryOperator kFindOrderedHashMapEntry;
@@ -1124,12 +1188,24 @@ struct SimplifiedOperatorGlobalCache final {
   FindOrderedHashMapEntryForInt32KeyOperator
       kFindOrderedHashMapEntryForInt32Key;
 
+  // Looking up a string key can internalize it in place into a ThinString,
+  // so Operator::kNoWrite (and thus Operator::kEliminatable) does not hold.
   struct FindOrderedHashSetEntryOperator final : public Operator {
     FindOrderedHashSetEntryOperator()
-        : Operator(IrOpcode::kFindOrderedHashSetEntry, Operator::kEliminatable,
+        : Operator(IrOpcode::kFindOrderedHashSetEntry,
+                   Operator::kNoThrow | Operator::kNoDeopt,
                    "FindOrderedHashSetEntry", 2, 1, 1, 1, 1, 0) {}
   };
   FindOrderedHashSetEntryOperator kFindOrderedHashSetEntry;
+
+  // Inputs: receiver (JSWeakCollection), key (Object).
+  // Output: looked-up value (Object) or undefined.
+  struct WeakCollectionGetOperator final : public Operator {
+    WeakCollectionGetOperator()
+        : Operator(IrOpcode::kWeakCollectionGet, Operator::kEliminatable,
+                   "WeakCollectionGet", 2, 1, 1, 1, 1, 0) {}
+  };
+  WeakCollectionGetOperator kWeakCollectionGet;
 
   template <CheckForMinusZeroMode kMode>
   struct ChangeFloat64ToTaggedOperator final
@@ -1221,6 +1297,21 @@ struct SimplifiedOperatorGlobalCache final {
       kCheckedFloat64ToInt64DontCheckForMinusZeroOperator;
 
   template <CheckForMinusZeroMode kMode>
+  struct CheckedFloat64ToUint64Operator final
+      : public Operator1<CheckMinusZeroParameters> {
+    CheckedFloat64ToUint64Operator()
+        : Operator1<CheckMinusZeroParameters>(
+              IrOpcode::kCheckedFloat64ToUint64,
+              Operator::kFoldable | Operator::kNoThrow,
+              "CheckedFloat64ToUint64", 1, 1, 1, 1, 1, 0,
+              CheckMinusZeroParameters(kMode, FeedbackSource())) {}
+  };
+  CheckedFloat64ToUint64Operator<CheckForMinusZeroMode::kCheckForMinusZero>
+      kCheckedFloat64ToUint64CheckForMinusZeroOperator;
+  CheckedFloat64ToUint64Operator<CheckForMinusZeroMode::kDontCheckForMinusZero>
+      kCheckedFloat64ToUint64DontCheckForMinusZeroOperator;
+
+  template <CheckForMinusZeroMode kMode>
   struct CheckedTaggedToInt32Operator final
       : public Operator1<CheckMinusZeroParameters> {
     CheckedTaggedToInt32Operator()
@@ -1266,6 +1357,21 @@ struct SimplifiedOperatorGlobalCache final {
       kCheckedTaggedToInt64CheckForMinusZeroOperator;
   CheckedTaggedToInt64Operator<CheckForMinusZeroMode::kDontCheckForMinusZero>
       kCheckedTaggedToInt64DontCheckForMinusZeroOperator;
+
+  template <CheckForMinusZeroMode kMode>
+  struct CheckedTaggedToUint64Operator final
+      : public Operator1<CheckMinusZeroParameters> {
+    CheckedTaggedToUint64Operator()
+        : Operator1<CheckMinusZeroParameters>(
+              IrOpcode::kCheckedTaggedToUint64,
+              Operator::kFoldable | Operator::kNoThrow, "CheckedTaggedToUint64",
+              1, 1, 1, 1, 1, 0,
+              CheckMinusZeroParameters(kMode, FeedbackSource())) {}
+  };
+  CheckedTaggedToUint64Operator<CheckForMinusZeroMode::kCheckForMinusZero>
+      kCheckedTaggedToUint64CheckForMinusZeroOperator;
+  CheckedTaggedToUint64Operator<CheckForMinusZeroMode::kDontCheckForMinusZero>
+      kCheckedTaggedToUint64DontCheckForMinusZeroOperator;
 
   template <CheckTaggedInputMode kMode>
   struct CheckedTaggedToFloat64Operator final
@@ -1416,7 +1522,7 @@ struct SimplifiedOperatorGlobalCache final {
     StringToLowerCaseIntlOperator()
         : Operator(IrOpcode::kStringToLowerCaseIntl,
                    Operator::kFoldable | Operator::kIdempotent,
-                   "StringToLowerCaseIntl", 3, 1, 1, 1, 1, 1) {}
+                   "StringToLowerCaseIntl", 3, 1, 1, 1, 1, 2) {}
   };
   StringToLowerCaseIntlOperator kStringToLowerCaseIntl;
 
@@ -1424,9 +1530,16 @@ struct SimplifiedOperatorGlobalCache final {
     StringToUpperCaseIntlOperator()
         : Operator(IrOpcode::kStringToUpperCaseIntl,
                    Operator::kFoldable | Operator::kIdempotent,
-                   "StringToUpperCaseIntl", 3, 1, 1, 1, 1, 1) {}
+                   "StringToUpperCaseIntl", 3, 1, 1, 1, 1, 2) {}
   };
   StringToUpperCaseIntlOperator kStringToUpperCaseIntl;
+
+  struct StringLocaleCompareIntlOperator final : public Operator {
+    StringLocaleCompareIntlOperator()
+        : Operator(IrOpcode::kStringLocaleCompareIntl, Operator::kNoProperties,
+                   "StringLocaleCompareIntl", 6, 1, 1, 1, 1, 2) {}
+  };
+  StringLocaleCompareIntlOperator kStringLocaleCompareIntl;
 
 #define SPECULATIVE_NUMBER_BINOP(Name)                                     \
   template <NumberOperationHint kHint>                                     \
@@ -1532,7 +1645,18 @@ GET_FROM_CACHE(FindOrderedHashMapEntryForInt32Key)
 GET_FROM_CACHE(LoadFieldByIndex)
 GET_FROM_CACHE(StringToLowerCaseIntl)
 GET_FROM_CACHE(StringToUpperCaseIntl)
+GET_FROM_CACHE(StringLocaleCompareIntl)
 #undef GET_FROM_CACHE
+
+const Operator* SimplifiedOperatorBuilder::LoadDictionaryField(
+    InternalIndex dictionary_index, NameRef name,
+    const FeedbackSource& feedback, bool is_super) {
+  return zone()->New<Operator1<LoadDictionaryFieldParameters>>(
+      IrOpcode::kLoadDictionaryField, Operator::kNoProperties,
+      "LoadDictionaryField", 4, 1, 1, 1, 1, 2,
+      LoadDictionaryFieldParameters(dictionary_index, name, feedback,
+                                    is_super));
+}
 
 const Operator* SimplifiedOperatorBuilder::FindOrderedCollectionEntry(
     CollectionKind collection_kind) {
@@ -1542,6 +1666,11 @@ const Operator* SimplifiedOperatorBuilder::FindOrderedCollectionEntry(
     case CollectionKind::kSet:
       return &cache_.kFindOrderedHashSetEntry;
   }
+  UNREACHABLE();
+}
+
+const Operator* SimplifiedOperatorBuilder::WeakCollectionGet() {
+  return &cache_.kWeakCollectionGet;
 }
 
 #define GET_FROM_CACHE_WITH_FEEDBACK(Name, value_input_count,               \
@@ -1632,6 +1761,7 @@ const Operator* SimplifiedOperatorBuilder::NumberSilenceNaN(
     case SilenceNanMode::kPreserveUndefined:
       return &cache_.kNumberSilenceNanPreserveUndefinedOperator;
   }
+  UNREACHABLE();
 }
 
 const Operator* SimplifiedOperatorBuilder::RuntimeAbort(AbortReason reason) {
@@ -1927,6 +2057,22 @@ const Operator* SimplifiedOperatorBuilder::CheckedFloat64ToInt64(
       1, 1, 1, 0, CheckMinusZeroParameters(mode, feedback));
 }
 
+const Operator* SimplifiedOperatorBuilder::CheckedFloat64ToUint64(
+    CheckForMinusZeroMode mode, const FeedbackSource& feedback) {
+  if (!feedback.IsValid()) {
+    switch (mode) {
+      case CheckForMinusZeroMode::kCheckForMinusZero:
+        return &cache_.kCheckedFloat64ToUint64CheckForMinusZeroOperator;
+      case CheckForMinusZeroMode::kDontCheckForMinusZero:
+        return &cache_.kCheckedFloat64ToUint64DontCheckForMinusZeroOperator;
+    }
+  }
+  return zone()->New<Operator1<CheckMinusZeroParameters>>(
+      IrOpcode::kCheckedFloat64ToUint64,
+      Operator::kFoldable | Operator::kNoThrow, "CheckedFloat64ToUint64", 1, 1,
+      1, 1, 1, 0, CheckMinusZeroParameters(mode, feedback));
+}
+
 const Operator* SimplifiedOperatorBuilder::CheckedTaggedToInt32(
     CheckForMinusZeroMode mode, const FeedbackSource& feedback) {
   if (!feedback.IsValid()) {
@@ -1974,6 +2120,22 @@ const Operator* SimplifiedOperatorBuilder::CheckedTaggedToInt64(
       IrOpcode::kCheckedTaggedToInt64, Operator::kFoldable | Operator::kNoThrow,
       "CheckedTaggedToInt64", 1, 1, 1, 1, 1, 0,
       CheckMinusZeroParameters(mode, feedback));
+}
+
+const Operator* SimplifiedOperatorBuilder::CheckedTaggedToUint64(
+    CheckForMinusZeroMode mode, const FeedbackSource& feedback) {
+  if (!feedback.IsValid()) {
+    switch (mode) {
+      case CheckForMinusZeroMode::kCheckForMinusZero:
+        return &cache_.kCheckedTaggedToUint64CheckForMinusZeroOperator;
+      case CheckForMinusZeroMode::kDontCheckForMinusZero:
+        return &cache_.kCheckedTaggedToUint64DontCheckForMinusZeroOperator;
+    }
+  }
+  return zone()->New<Operator1<CheckMinusZeroParameters>>(
+      IrOpcode::kCheckedTaggedToUint64,
+      Operator::kFoldable | Operator::kNoThrow, "CheckedTaggedToUint64", 1, 1,
+      1, 1, 1, 0, CheckMinusZeroParameters(mode, feedback));
 }
 
 const Operator* SimplifiedOperatorBuilder::CheckedTaggedToFloat64(
@@ -2033,6 +2195,20 @@ const Operator* SimplifiedOperatorBuilder::CheckMaps(
       "CheckMaps",                                     // name
       1, 1, 1, 0, 1, 0,                                // counts
       parameters);                                     // parameter
+}
+
+const Operator* SimplifiedOperatorBuilder::CheckHomomorphic(
+    NameRef name, WeakHomomorphicFixedArrayRef homomorphic_array,
+    int handler_value, bool check_heap_object, const FeedbackSource& feedback) {
+  CheckHomomorphicParameters const parameters(
+      name, homomorphic_array, handler_value, check_heap_object, feedback);
+  Operator::Properties operator_props = Operator::kNoThrow | Operator::kNoWrite;
+  return zone()->New<Operator1<CheckHomomorphicParameters>>(  // --
+      IrOpcode::kCheckHomomorphic,                            // opcode
+      operator_props,                                         // flags
+      "CheckHomomorphic",                                     // name
+      1, 1, 1, 0, 1, 0,                                       // counts
+      parameters);                                            // parameter
 }
 
 const Operator* SimplifiedOperatorBuilder::MapGuard(ZoneRefSet<Map> maps) {
@@ -2226,7 +2402,7 @@ const Operator* SimplifiedOperatorBuilder::TypedArrayLength(
       IrOpcode::kTypedArrayLength,                                   // opcode
       Operator::kNoWrite | Operator::kNoThrow | Operator::kNoDeopt,  // flags
       "TypedArrayLength",                                            // name
-      1, 0, 0, 1, 0, 0,                                              // counts
+      1, 1, 1, 1, 1, 0,                                              // counts
       elements_kind);  // parameter
 }
 

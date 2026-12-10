@@ -3,12 +3,42 @@
 
 const common = require('../common');
 const assert = require('assert');
-const { pullSync, fromSync, bytesSync, tapSync } = require('stream/iter');
+const {
+  pullSync,
+  fromSync,
+  bytesSync,
+  tapSync,
+  toStreamable,
+} = require('stream/iter');
 
 function testPullSyncIdentity() {
   // No transforms - just pass through
   const data = bytesSync(pullSync(fromSync('hello')));
   assert.deepStrictEqual(data, new TextEncoder().encode('hello'));
+}
+
+function testPullSyncNormalizesSourceAtCallTime() {
+  let protocolCalls = 0;
+  let iteratorCalls = 0;
+  const source = {
+    [toStreamable]() {
+      protocolCalls++;
+      return {
+        *[Symbol.iterator]() {
+          iteratorCalls++;
+          yield 'data';
+        },
+      };
+    },
+  };
+
+  const result = pullSync(source);
+  assert.strictEqual(protocolCalls, 1);
+  assert.strictEqual(iteratorCalls, 0);
+  assert.strictEqual(new TextDecoder().decode(bytesSync(result)), 'data');
+  assert.strictEqual(protocolCalls, 1);
+  assert.strictEqual(iteratorCalls, 1);
+  assert.throws(() => pullSync(null), { code: 'ERR_INVALID_ARG_TYPE' });
 }
 
 function testPullSyncStatelessTransform() {
@@ -44,6 +74,20 @@ function testPullSyncStatefulTransform() {
   assert.strictEqual(data, 'data-END');
 }
 
+function testPullSyncStatefulTransformReceiver() {
+  const descriptor = {};
+  descriptor.transform = common.mustCall(
+    function*(source) {
+      assert.strictEqual(this, descriptor);
+      yield* source;
+    });
+
+  assert.strictEqual(
+    new TextDecoder().decode(bytesSync(pullSync(fromSync('receiver'), descriptor))),
+    'receiver',
+  );
+}
+
 function testPullSyncChainedTransforms() {
   const addExcl = (chunks) => {
     if (chunks === null) return null;
@@ -65,7 +109,6 @@ function testPullSyncSourceError() {
     throw new Error('sync source boom');
   }
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of pullSync(failingSource())) { /* consume */ }
   }, { message: 'sync source boom' });
 }
@@ -81,7 +124,6 @@ function testPullSyncEmptySource() {
 function testTapSyncCallbackError() {
   const badTap = tapSync(() => { throw new Error('tapSync boom'); });
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of pullSync(fromSync('hello'), badTap)) { /* consume */ }
   }, { message: 'tapSync boom' });
 }
@@ -93,7 +135,6 @@ function testPullSyncStatelessTransformError() {
     throw new Error('stateless transform boom');
   };
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of pullSync(fromSync('hello'), badTransform)) { /* consume */ }
   }, { message: 'stateless transform boom' });
 }
@@ -109,7 +150,6 @@ function testPullSyncStatefulTransformError() {
     },
   };
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of pullSync(fromSync('hello'), badStateful)) { /* consume */ }
   }, { message: 'stateful transform boom' });
 }
@@ -150,7 +190,6 @@ function testPullSyncStatelessTransformFlushError() {
     return chunks;
   };
   assert.throws(() => {
-    // eslint-disable-next-line no-unused-vars
     for (const _ of pullSync(fromSync('hello'), badFlush)) { /* consume */ }
   }, { message: 'flush boom' });
 }
@@ -166,19 +205,21 @@ function testPullSyncEmptySourceType() {
 // Invalid transform argument
 function testPullSyncInvalidTransform() {
   assert.throws(
-    () => { for (const _ of pullSync(fromSync('x'), 42)) { /* consume */ } },  // eslint-disable-line no-unused-vars
+    () => { for (const _ of pullSync(fromSync('x'), 42)) { /* consume */ } },
     { code: 'ERR_INVALID_ARG_TYPE' },
   );
   assert.throws(
-    () => { for (const _ of pullSync(fromSync('x'), null)) { /* consume */ } },  // eslint-disable-line no-unused-vars
+    () => { for (const _ of pullSync(fromSync('x'), null)) { /* consume */ } },
     { code: 'ERR_INVALID_ARG_TYPE' },
   );
 }
 
 Promise.all([
   testPullSyncIdentity(),
+  testPullSyncNormalizesSourceAtCallTime(),
   testPullSyncStatelessTransform(),
   testPullSyncStatefulTransform(),
+  testPullSyncStatefulTransformReceiver(),
   testPullSyncChainedTransforms(),
   testPullSyncSourceError(),
   testPullSyncEmptySource(),

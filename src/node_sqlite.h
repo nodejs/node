@@ -6,6 +6,7 @@
 #include "base_object.h"
 #include "lru_cache-inl.h"
 #include "node_mem.h"
+#include "node_sqlite_vfs.h"
 #include "sqlite3.h"
 #include "util.h"
 
@@ -13,6 +14,7 @@
 #include <array>
 #include <list>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <unordered_set>
@@ -139,13 +141,17 @@ class DatabaseOpenConfiguration {
 
   inline bool get_enable_defensive() const { return defensive_; }
 
-  inline void set_initial_limit(int sqlite_limit_id, int value) {
-    initial_limits_.at(sqlite_limit_id) = value;
+  inline void set_enable_wal(bool flag) { enable_wal_ = flag; }
+
+  inline bool get_enable_wal() const { return enable_wal_; }
+
+  inline void set_limit(int sqlite_limit_id, int value) {
+    limits_.at(sqlite_limit_id) = value;
   }
 
-  inline const std::array<std::optional<int>, kLimitMapping.size()>&
-  initial_limits() const {
-    return initial_limits_;
+  inline const std::array<std::optional<int>, kLimitMapping.size()>& limits()
+      const {
+    return limits_;
   }
 
  private:
@@ -159,13 +165,14 @@ class DatabaseOpenConfiguration {
   bool allow_bare_named_params_ = true;
   bool allow_unknown_named_params_ = false;
   bool defensive_ = true;
-  std::array<std::optional<int>, kLimitMapping.size()> initial_limits_{};
+  bool enable_wal_ = false;
+  std::array<std::optional<int>, kLimitMapping.size()> limits_{};
 };
 
-class DatabaseSync;
-class DatabaseSyncLimits;
-class StatementSyncIterator;
-class StatementSync;
+class Database;
+class DatabaseLimits;
+class StatementIterator;
+class Statement;
 class BackupJob;
 class Session;
 
@@ -173,25 +180,33 @@ inline void FinalizeStatement(sqlite3_stmt* stmt) {
   sqlite3_finalize(stmt);
 }
 
+inline void CloseConnection(sqlite3* db) {
+  sqlite3_close_v2(db);
+}
+
+inline void FinishBackup(sqlite3_backup* backup) {
+  sqlite3_backup_finish(backup);
+}
+
 using StatementPtr = DeleteFnPtr<sqlite3_stmt, FinalizeStatement>;
+using ConnectionPtr = DeleteFnPtr<sqlite3, CloseConnection>;
+using BackupPtr = DeleteFnPtr<sqlite3_backup, FinishBackup>;
+using SessionPtr = DeleteFnPtr<sqlite3_session, sqlite3session_delete>;
 
 class StatementExecutionHelper {
  public:
-  static v8::MaybeLocal<v8::Value> All(Environment* env,
-                                       StatementSync* statement);
-  static v8::MaybeLocal<v8::Object> Run(Environment* env,
-                                        StatementSync* statement);
-  static BaseObjectPtr<StatementSyncIterator> Iterate(
-      Environment* env, BaseObjectPtr<StatementSync> stmt);
+  static v8::MaybeLocal<v8::Value> All(Environment* env, Statement* statement);
+  static v8::MaybeLocal<v8::Object> Run(Environment* env, Statement* statement);
+  static BaseObjectPtr<StatementIterator> Iterate(
+      Environment* env, BaseObjectPtr<Statement> stmt);
   static v8::MaybeLocal<v8::Value> ColumnToValue(Environment* env,
                                                  sqlite3_stmt* stmt,
                                                  const int column,
                                                  bool use_big_ints);
-  static v8::MaybeLocal<v8::Value> Get(Environment* env,
-                                       StatementSync* statement);
+  static v8::MaybeLocal<v8::Value> Get(Environment* env, Statement* statement);
 };
 
-class DatabaseSync;
+class Database;
 
 class BindingData : public BaseObject {
  public:
@@ -203,7 +218,8 @@ class BindingData : public BaseObject {
   SET_MEMORY_INFO_NAME(BindingData)
   SET_SELF_SIZE(BindingData)
 
-  std::unordered_set<DatabaseSync*> open_databases;
+  std::unordered_set<Database*> open_databases;
+  std::weak_ptr<SQLitePermissionVFS> permission_vfs;
 
   static void CreatePerContextProperties(v8::Local<v8::Object> target,
                                          v8::Local<v8::Value> unused,
@@ -212,7 +228,7 @@ class BindingData : public BaseObject {
   static void RegisterExternalReferences(ExternalReferenceRegistry* registry);
 };
 
-class DatabaseSync : public BaseObject {
+class Database : public BaseObject {
  public:
   enum InternalFields {
     kAuthorizerCallback = BaseObject::kInternalFieldCount,
@@ -220,11 +236,11 @@ class DatabaseSync : public BaseObject {
     kInternalFieldCount
   };
 
-  DatabaseSync(Environment* env,
-               v8::Local<v8::Object> object,
-               DatabaseOpenConfiguration&& open_config,
-               bool open,
-               bool allow_load_extension);
+  Database(Environment* env,
+           v8::Local<v8::Object> object,
+           DatabaseOpenConfiguration&& open_config,
+           bool open,
+           bool allow_load_extension);
   void MemoryInfo(MemoryTracker* tracker) const override;
   static void New(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Open(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -250,6 +266,7 @@ class DatabaseSync : public BaseObject {
   static void Serialize(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Deserialize(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetAuthorizer(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void CreateModule(const v8::FunctionCallbackInfo<v8::Value>& args);
   static int AuthorizerCallback(void* user_data,
                                 int action_code,
                                 const char* param1,
@@ -264,8 +281,13 @@ class DatabaseSync : public BaseObject {
   void RemoveBackup(BackupJob* backup);
   void AddBackup(BackupJob* backup);
   void FinalizeBackups();
-  void UntrackStatement(StatementSync* statement);
+  void TrackStatement(Statement* statement);
+  void UntrackStatement(Statement* statement);
   bool IsOpen();
+  // SQL functions are one of several paths by which SQLite can invoke JS.
+  size_t GetUserDefinedFunctionCount() const {
+    return user_defined_functions_.size();
+  }
   bool use_big_ints() const { return open_config_.get_use_big_ints(); }
   bool return_arrays() const { return open_config_.get_return_arrays(); }
   bool allow_bare_named_params() const {
@@ -275,6 +297,12 @@ class DatabaseSync : public BaseObject {
     return open_config_.get_allow_unknown_named_params();
   }
   sqlite3* Connection();
+  void SetLimit(int sqlite_limit_id, int value);
+  std::shared_ptr<SQLitePermissionVFS> PermissionVFS() const {
+    return permission_vfs_;
+  }
+  // Throws the permission error if the permission VFS caused the last failure.
+  bool ThrowIfPermissionDenied();
 
   // In some situations, such as when using custom functions, it is possible
   // that SQLite reports an error while JavaScript already has a pending
@@ -288,6 +316,17 @@ class DatabaseSync : public BaseObject {
   void IncrementCallbackDepth() { ++callback_depth_; }
   void DecrementCallbackDepth() { --callback_depth_; }
   bool IsInCallback() const { return callback_depth_ > 0; }
+
+  void IncrementDestructorDepth() { ++destructor_depth_; }
+  void DecrementDestructorDepth() { --destructor_depth_; }
+  bool IsInDestructor() const { return destructor_depth_ > 0; }
+
+  // SQLite reaches back into JavaScript from inside its pre-update hook, while
+  // it is still walking this connection's session list. Session objects are
+  // weak, so a garbage collection during such a callback could collect one and
+  // free memory SQLite is still using. Returns a strong reference to every
+  // attached session so that a callback can hold them for its duration.
+  std::vector<BaseObjectPtr<Session>> PinSessions() const;
 
   // SQLite forbids an authorizer callback from doing anything that modifies
   // the database connection that invoked it, which includes preparing and
@@ -312,50 +351,60 @@ class DatabaseSync : public BaseObject {
   void DecrementTraceSuppressionDepth() { --trace_suppression_depth_; }
   bool AreTraceEventsSuppressed() const { return trace_suppression_depth_ > 0; }
 
-  SET_MEMORY_INFO_NAME(DatabaseSync)
-  SET_SELF_SIZE(DatabaseSync)
+  SET_MEMORY_INFO_NAME(Database)
+  SET_SELF_SIZE(Database)
 
  private:
   bool Open();
+  // Runs PRAGMA journal_mode = WAL. SQLite reports the resulting mode instead
+  // of an error when the database cannot enter WAL mode.
+  bool EnableWal();
   void DeleteSessions();
 
-  ~DatabaseSync() override;
+  ~Database() override;
   DatabaseOpenConfiguration open_config_;
   bool allow_load_extension_;
   bool enable_load_extension_;
-  struct ConnectionDeleter {
-    void operator()(sqlite3* db) const { sqlite3_close_v2(db); }
-  };
-  std::unique_ptr<sqlite3, ConnectionDeleter> connection_;
+  ConnectionPtr connection_;
   bool ignore_next_sqlite_error_;
   int callback_depth_ = 0;
+  int destructor_depth_ = 0;
   int authorizer_depth_ = 0;
   int trace_suppression_depth_ = 0;
   std::vector<sqlite3_stmt*> stepping_statements_;
+  std::shared_ptr<SQLitePermissionVFS> permission_vfs_;
 
+  // SQLite owns these scalar and aggregate/window function registrations. Its
+  // destroy callbacks untrack replaced functions and failed registrations.
+  std::unordered_set<const void*> user_defined_functions_;
   std::set<BackupJob*> backups_;
   std::unordered_set<Session*> sessions_;
-  std::unordered_set<StatementSync*> statements_;
-  BaseObjectPtr<diagnostics_channel::Channel> trace_channel_;
+  std::unordered_set<Statement*> statements_;
+  // Weak ref: BindingData is the sole owner of Channels, so a strong ref here
+  // would outlive the binding that backs it during environment cleanup.
+  BaseObjectWeakPtr<diagnostics_channel::Channel> trace_channel_;
 
-  friend class DatabaseSyncLimits;
+  friend class UserDefinedFunction;
+  friend class CustomAggregate;
+  friend class DatabaseLimits;
   friend class Session;
   friend class SQLTagStore;
   friend class StatementExecutionHelper;
+  friend class VirtualTableModule;
 };
 
-class StatementSync : public BaseObject {
+class Statement : public BaseObject {
  public:
-  StatementSync(Environment* env,
-                v8::Local<v8::Object> object,
-                BaseObjectPtr<DatabaseSync> db,
-                StatementPtr stmt);
+  Statement(Environment* env,
+            v8::Local<v8::Object> object,
+            BaseObjectPtr<Database> db,
+            StatementPtr stmt);
   void MemoryInfo(MemoryTracker* tracker) const override;
   static v8::Local<v8::FunctionTemplate> GetConstructorTemplate(
       Environment* env);
-  static BaseObjectPtr<StatementSync> Create(Environment* env,
-                                             BaseObjectPtr<DatabaseSync> db,
-                                             StatementPtr stmt);
+  static BaseObjectPtr<Statement> Create(Environment* env,
+                                         BaseObjectPtr<Database> db,
+                                         StatementPtr stmt);
   static void All(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Iterate(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Get(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -363,6 +412,8 @@ class StatementSync : public BaseObject {
   static void Columns(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SourceSQLGetter(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void ExpandedSQLGetter(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void ColumnCountGetter(
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Stat(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void ResetStats(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -376,17 +427,19 @@ class StatementSync : public BaseObject {
   static void Dispose(const v8::FunctionCallbackInfo<v8::Value>& args);
   v8::MaybeLocal<v8::Value> ColumnToValue(const int column);
   v8::MaybeLocal<v8::Name> ColumnNameToName(const int column);
-  bool GetCachedColumnNames(v8::LocalVector<v8::Name>* keys);
+  // Call after sqlite3_step(), which may re-prepare, and before RowToObject.
+  bool UpdateRowCache();
+  v8::MaybeLocal<v8::Object> RowToObject(v8::LocalVector<v8::Value>* values);
   void Finalize();
   bool IsFinalized();
 
-  SET_MEMORY_INFO_NAME(StatementSync)
-  SET_SELF_SIZE(StatementSync)
+  SET_MEMORY_INFO_NAME(Statement)
+  SET_SELF_SIZE(Statement)
 
  private:
-  ~StatementSync() override;
+  ~Statement() override;
   void Close();
-  BaseObjectPtr<DatabaseSync> db_;
+  BaseObjectPtr<Database> db_;
   StatementPtr statement_;
   bool return_arrays_ = false;
   bool use_big_ints_;
@@ -397,35 +450,37 @@ class StatementSync : public BaseObject {
   inline int ResetStatement();
   std::vector<v8::Global<v8::Name>> cached_column_names_;
   int cached_column_names_reprepare_count_ = -1;
+  // Set instead of cached_column_names_ when the names fit a template.
+  v8::Global<v8::DictionaryTemplate> cached_row_template_;
   void InvalidateColumnNameCache();
   bool BindParams(const v8::FunctionCallbackInfo<v8::Value>& args);
   bool BindValue(const v8::Local<v8::Value>& value, const int index);
 
-  friend class DatabaseSync;
-  friend class StatementSyncIterator;
+  friend class Database;
+  friend class StatementIterator;
   friend class SQLTagStore;
   friend class StatementExecutionHelper;
 };
 
-class StatementSyncIterator : public BaseObject {
+class StatementIterator : public BaseObject {
  public:
-  StatementSyncIterator(Environment* env,
-                        v8::Local<v8::Object> object,
-                        BaseObjectPtr<StatementSync> stmt);
+  StatementIterator(Environment* env,
+                    v8::Local<v8::Object> object,
+                    BaseObjectPtr<Statement> stmt);
   void MemoryInfo(MemoryTracker* tracker) const override;
   static v8::Local<v8::FunctionTemplate> GetConstructorTemplate(
       Environment* env);
-  static BaseObjectPtr<StatementSyncIterator> Create(
-      Environment* env, BaseObjectPtr<StatementSync> stmt);
+  static BaseObjectPtr<StatementIterator> Create(Environment* env,
+                                                 BaseObjectPtr<Statement> stmt);
   static void Next(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Return(const v8::FunctionCallbackInfo<v8::Value>& args);
 
-  SET_MEMORY_INFO_NAME(StatementSyncIterator)
-  SET_SELF_SIZE(StatementSyncIterator)
+  SET_MEMORY_INFO_NAME(StatementIterator)
+  SET_SELF_SIZE(StatementIterator)
 
  private:
-  ~StatementSyncIterator() override;
-  BaseObjectPtr<StatementSync> stmt_;
+  ~StatementIterator() override;
+  BaseObjectPtr<Statement> stmt_;
   bool done_;
   uint64_t statement_reset_generation_;
 };
@@ -436,8 +491,8 @@ class Session : public BaseObject {
  public:
   Session(Environment* env,
           v8::Local<v8::Object> object,
-          BaseObjectPtr<DatabaseSync> database,
-          sqlite3_session* session);
+          BaseObjectPtr<Database> database,
+          SessionPtr session);
   ~Session() override;
   template <Sqlite3ChangesetGenFunc sqliteChangesetFunc>
   static void Changeset(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -446,8 +501,8 @@ class Session : public BaseObject {
   static v8::Local<v8::FunctionTemplate> GetConstructorTemplate(
       Environment* env);
   static BaseObjectPtr<Session> Create(Environment* env,
-                                       BaseObjectPtr<DatabaseSync> database,
-                                       sqlite3_session* session);
+                                       BaseObjectPtr<Database> database,
+                                       SessionPtr session);
 
   void MemoryInfo(MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(Session)
@@ -455,14 +510,11 @@ class Session : public BaseObject {
 
  private:
   void Delete();
-  struct SessionDeleter {
-    void operator()(sqlite3_session* s) const { sqlite3session_delete(s); }
-  };
-  std::unique_ptr<sqlite3_session, SessionDeleter> session_;
-  BaseObjectPtr<DatabaseSync> database_;  // The Parent Database
+  SessionPtr session_;
+  BaseObjectPtr<Database> database_;  // The Parent Database
   bool is_generating_changeset_ = false;
 
-  friend class DatabaseSync;
+  friend class Database;
 };
 
 class SQLTagStore : public BaseObject {
@@ -474,11 +526,12 @@ class SQLTagStore : public BaseObject {
 
   SQLTagStore(Environment* env,
               v8::Local<v8::Object> object,
-              BaseObjectWeakPtr<DatabaseSync> database,
+              BaseObjectWeakPtr<Database> database,
               int capacity);
   ~SQLTagStore() override;
-  static BaseObjectPtr<SQLTagStore> Create(
-      Environment* env, BaseObjectWeakPtr<DatabaseSync> database, int capacity);
+  static BaseObjectPtr<SQLTagStore> Create(Environment* env,
+                                           BaseObjectWeakPtr<Database> database,
+                                           int capacity);
   static v8::Local<v8::FunctionTemplate> GetConstructorTemplate(
       Environment* env);
   static void All(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -494,20 +547,31 @@ class SQLTagStore : public BaseObject {
   SET_SELF_SIZE(SQLTagStore)
 
  private:
-  static BaseObjectPtr<StatementSync> PrepareStatement(
+  static BaseObjectPtr<Statement> PrepareStatement(
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static bool ResetAndBindStatement(
       Environment* env,
-      StatementSync* stmt,
+      Statement* stmt,
       const v8::FunctionCallbackInfo<v8::Value>& args);
-  BaseObjectWeakPtr<DatabaseSync> database_;
-  LRUCache<std::string, BaseObjectPtr<StatementSync>> sql_tags_;
+  // Performs the state checks, statement preparation, and parameter binding
+  // shared by Run(), Iterate(), Get(), and All(). On success, `*out` is set to
+  // the prepared statement. On failure, a JavaScript exception is pending and
+  // `*out` is left empty.
+  static void PrepareForExecution(
+      const v8::FunctionCallbackInfo<v8::Value>& args,
+      BaseObjectPtr<Statement>* out);
+  BaseObjectWeakPtr<Database> database_;
+  LRUCache<std::string, BaseObjectPtr<Statement>> sql_tags_;
   friend class StatementExecutionHelper;
 };
 
+// Guards a window in which SQLite hands control back to JavaScript. Construct
+// it before allocating anything on the V8 heap, since the pinned sessions
+// below are what keep a garbage collection during that window safe.
 class CallbackDepthGuard {
  public:
-  explicit CallbackDepthGuard(DatabaseSync* db) : db_(db) {
+  explicit CallbackDepthGuard(Database* db)
+      : db_(db), pinned_sessions_(db->PinSessions()) {
     db_->IncrementCallbackDepth();
   }
   ~CallbackDepthGuard() { db_->DecrementCallbackDepth(); }
@@ -515,12 +579,30 @@ class CallbackDepthGuard {
   CallbackDepthGuard& operator=(const CallbackDepthGuard&) = delete;
 
  private:
-  DatabaseSync* db_;
+  Database* db_;
+  std::vector<BaseObjectPtr<Session>> pinned_sessions_;
+};
+
+// Marks a window in which SQLite is being torn down from a C++ destructor.
+// Those destructors run from V8 garbage collection callbacks, where executing
+// JavaScript is forbidden, so callbacks reached through them must not call back
+// into JavaScript.
+class DestructorScope {
+ public:
+  explicit DestructorScope(Database* db) : db_(db) {
+    db_->IncrementDestructorDepth();
+  }
+  ~DestructorScope() { db_->DecrementDestructorDepth(); }
+  DestructorScope(const DestructorScope&) = delete;
+  DestructorScope& operator=(const DestructorScope&) = delete;
+
+ private:
+  Database* db_;
 };
 
 class TraceEventSuppressionGuard {
  public:
-  explicit TraceEventSuppressionGuard(DatabaseSync* db) : db_(db) {
+  explicit TraceEventSuppressionGuard(Database* db) : db_(db) {
     db_->IncrementTraceSuppressionDepth();
   }
   ~TraceEventSuppressionGuard() { db_->DecrementTraceSuppressionDepth(); }
@@ -529,12 +611,12 @@ class TraceEventSuppressionGuard {
       delete;
 
  private:
-  DatabaseSync* db_;
+  Database* db_;
 };
 
 class SteppingStatementGuard {
  public:
-  SteppingStatementGuard(DatabaseSync* db, sqlite3_stmt* stmt) : db_(db) {
+  SteppingStatementGuard(Database* db, sqlite3_stmt* stmt) : db_(db) {
     db_->PushSteppingStatement(stmt);
   }
   ~SteppingStatementGuard() { db_->PopSteppingStatement(); }
@@ -542,12 +624,12 @@ class SteppingStatementGuard {
   SteppingStatementGuard& operator=(const SteppingStatementGuard&) = delete;
 
  private:
-  DatabaseSync* db_;
+  Database* db_;
 };
 
 class AuthorizerDepthGuard {
  public:
-  explicit AuthorizerDepthGuard(DatabaseSync* db) : db_(db) {
+  explicit AuthorizerDepthGuard(Database* db) : db_(db) {
     db_->IncrementAuthorizerDepth();
   }
   ~AuthorizerDepthGuard() { db_->DecrementAuthorizerDepth(); }
@@ -555,14 +637,14 @@ class AuthorizerDepthGuard {
   AuthorizerDepthGuard& operator=(const AuthorizerDepthGuard&) = delete;
 
  private:
-  DatabaseSync* db_;
+  Database* db_;
 };
 
 class UserDefinedFunction {
  public:
   UserDefinedFunction(Environment* env,
                       v8::Local<v8::Function> fn,
-                      BaseObjectWeakPtr<DatabaseSync> db,
+                      BaseObjectWeakPtr<Database> db,
                       bool use_bigint_args);
   ~UserDefinedFunction();
   static void xFunc(sqlite3_context* ctx, int argc, sqlite3_value** argv);
@@ -571,21 +653,21 @@ class UserDefinedFunction {
  private:
   Environment* env_;
   v8::Global<v8::Function> fn_;
-  BaseObjectWeakPtr<DatabaseSync> db_;
+  BaseObjectWeakPtr<Database> db_;
   bool use_bigint_args_;
 };
 
-class DatabaseSyncLimits : public BaseObject {
+class DatabaseLimits : public BaseObject {
  public:
-  DatabaseSyncLimits(Environment* env,
-                     v8::Local<v8::Object> object,
-                     BaseObjectWeakPtr<DatabaseSync> database);
-  ~DatabaseSyncLimits() override;
+  DatabaseLimits(Environment* env,
+                 v8::Local<v8::Object> object,
+                 BaseObjectWeakPtr<Database> database);
+  ~DatabaseLimits() override;
 
   void MemoryInfo(MemoryTracker* tracker) const override;
   static v8::Local<v8::ObjectTemplate> GetTemplate(Environment* env);
-  static BaseObjectPtr<DatabaseSyncLimits> Create(
-      Environment* env, BaseObjectWeakPtr<DatabaseSync> database);
+  static BaseObjectPtr<DatabaseLimits> Create(
+      Environment* env, BaseObjectWeakPtr<Database> database);
 
   static v8::Intercepted LimitsGetter(
       v8::Local<v8::Name> property,
@@ -593,17 +675,109 @@ class DatabaseSyncLimits : public BaseObject {
   static v8::Intercepted LimitsSetter(
       v8::Local<v8::Name> property,
       v8::Local<v8::Value> value,
-      const v8::PropertyCallbackInfo<void>& info);
+      const v8::PropertyCallbackInfo<v8::Boolean>& info);
   static v8::Intercepted LimitsQuery(
       v8::Local<v8::Name> property,
       const v8::PropertyCallbackInfo<v8::Integer>& info);
   static void LimitsEnumerator(const v8::PropertyCallbackInfo<v8::Array>& info);
 
-  SET_MEMORY_INFO_NAME(DatabaseSyncLimits)
-  SET_SELF_SIZE(DatabaseSyncLimits)
+  SET_MEMORY_INFO_NAME(DatabaseLimits)
+  SET_SELF_SIZE(DatabaseLimits)
 
  private:
-  BaseObjectWeakPtr<DatabaseSync> database_;
+  BaseObjectWeakPtr<Database> database_;
+};
+
+struct NodeVTab {
+  sqlite3_vtab base;
+  class VirtualTableModule* module;
+};
+
+struct NodeVTabCursor {
+  sqlite3_vtab_cursor base;
+  class VirtualTableModule* module;
+  v8::Global<v8::Object> iterator;
+  v8::Global<v8::Value> current_row;
+  // The value each hidden column was constrained to, indexed by schema column
+  // index and empty for visible columns. These are owned copies, since the
+  // values SQLite passes to xFilter are only valid for that call.
+  std::vector<sqlite3_value*> hidden_values;
+  sqlite3_int64 rowid;
+  bool done;
+  // Set while xClose is running. A nested sqlite3_reset() can otherwise call
+  // xClose on this same cursor again and free it twice.
+  bool closing = false;
+};
+
+class VirtualTableModule {
+ public:
+  VirtualTableModule(Environment* env,
+                     BaseObjectWeakPtr<Database> db,
+                     v8::Local<v8::Function> rows_fn,
+                     std::string&& schema_sql,
+                     int num_columns,
+                     std::vector<int>&& hidden_col_indices,
+                     bool use_bigint_args,
+                     bool direct_only);
+  ~VirtualTableModule();
+
+  static int xCreate(sqlite3* db,
+                     void* pAux,
+                     int argc,
+                     const char* const* argv,
+                     sqlite3_vtab** ppVTab,
+                     char** pzErr);
+  static int xBestIndex(sqlite3_vtab* pVTab, sqlite3_index_info* pInfo);
+  static int xDisconnect(sqlite3_vtab* pVTab);
+  static int xDestroy(sqlite3_vtab* pVTab);
+  static int xOpen(sqlite3_vtab* pVTab, sqlite3_vtab_cursor** ppCursor);
+  static int xClose(sqlite3_vtab_cursor* pCursor);
+  static int xFilter(sqlite3_vtab_cursor* pCursor,
+                     int idxNum,
+                     const char* idxStr,
+                     int argc,
+                     sqlite3_value** argv);
+  static int xNext(sqlite3_vtab_cursor* pCursor);
+  static int xEof(sqlite3_vtab_cursor* pCursor);
+  static int xColumn(sqlite3_vtab_cursor* pCursor, sqlite3_context* ctx, int i);
+  static int xRowid(sqlite3_vtab_cursor* pCursor, sqlite3_int64* pRowid);
+  static void xDestroyModule(void* pAux);
+
+ private:
+  // Suppresses the SQLite error text so the pending JavaScript exception is
+  // what surfaces to the caller. Always returns SQLITE_ERROR.
+  int PropagateJSError();
+
+  // Reports a violation of the iteration protocol by the `rows` function.
+  // Unlike PropagateJSError there is no JavaScript exception to surface, so an
+  // error message has to be supplied. Always returns SQLITE_ERROR.
+  static int ReportProtocolError(sqlite3_vtab* vtab, const char* message);
+
+  // False while the database is being torn down from a destructor, which runs
+  // from a garbage collection callback where JavaScript cannot be executed.
+  bool CanCallIntoJS() const;
+
+  // Runs the iterator's return() method so generator `finally` blocks still run
+  // when an iterator is abandoned while suspended. Returns true if the return()
+  // threw; the exception is re-thrown for the caller to surface.
+  bool CloseIterator(NodeVTabCursor* cursor);
+
+  static void ReleaseHiddenValues(NodeVTabCursor* cursor);
+
+  Environment* env_;
+  BaseObjectWeakPtr<Database> db_;
+  v8::Global<v8::Function> rows_fn_;
+  std::string schema_sql_;
+  int num_columns_;
+  std::vector<int> hidden_col_indices_;
+  // Maps schema column index to row array index for visible columns.
+  // Hidden columns are mapped to -1.
+  std::vector<int> col_index_map_;
+  bool use_bigint_args_;
+  bool direct_only_;
+  sqlite3_module module_def_;
+
+  friend class Database;
 };
 
 }  // namespace sqlite

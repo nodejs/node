@@ -4,12 +4,13 @@
 const common = require('../common');
 const assert = require('assert');
 const {
+  dump,
   from,
   share,
   text,
 } = require('stream/iter');
 
-const { setTimeout } = require('timers/promises');
+const { setTimeout, setImmediate } = require('timers/promises');
 
 // =============================================================================
 // Async share()
@@ -111,7 +112,7 @@ async function testShareCancelMidIteration() {
   assert.strictEqual(items.length, 1);
   assert.strictEqual(items[0], 'a');
 
-  await new Promise(setImmediate);
+  await setImmediate();
   assert.strictEqual(sourceReturnCalled, true);
 }
 
@@ -123,7 +124,6 @@ async function testShareCancelWithReason() {
 
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of consumer) {
         assert.fail('Should not reach here');
       }
@@ -140,6 +140,70 @@ async function testShareCancelWithFalsyReason() {
     shared.cancel(reason);
 
     await assert.rejects(iterator.next(), (error) => error === reason);
+  }
+}
+
+async function testShareCancelWhileSourcePullPending() {
+  const noReason = { __proto__: null };
+
+  for (const reason of [noReason, 0]) {
+    const sourceStarted = Promise.withResolvers();
+    const sourceNext = Promise.withResolvers();
+    let nextCalls = 0;
+    let returnCalls = 0;
+    const source = {
+      __proto__: null,
+      [Symbol.asyncIterator]() {
+        return {
+          __proto__: null,
+          next() {
+            nextCalls++;
+            sourceStarted.resolve();
+            return sourceNext.promise;
+          },
+          async return() {
+            returnCalls++;
+            return { __proto__: null, done: true, value: undefined };
+          },
+        };
+      },
+    };
+    const shared = share(source);
+    const iterator = shared.pull()[Symbol.asyncIterator]();
+    const read = iterator.next().then(
+      (value) => ({ __proto__: null, rejected: false, value }),
+      (error) => ({ __proto__: null, rejected: true, error }),
+    );
+
+    await sourceStarted.promise;
+    if (reason === noReason) {
+      shared.cancel();
+    } else {
+      shared.cancel(reason);
+    }
+
+    const timedOut = { __proto__: null };
+    const outcome = await Promise.race([
+      read,
+      setImmediate(timedOut),
+    ]);
+    assert.notStrictEqual(outcome, timedOut);
+    if (reason === noReason) {
+      assert.strictEqual(outcome.rejected, false);
+      assert.strictEqual(outcome.value.done, true);
+    } else {
+      assert.strictEqual(outcome.rejected, true);
+      assert.strictEqual(outcome.error, reason);
+    }
+    assert.strictEqual(nextCalls, 1);
+
+    sourceNext.resolve({
+      __proto__: null,
+      done: false,
+      value: [Uint8Array.of(1)],
+    });
+    await setImmediate();
+    assert.strictEqual(returnCalls, 1);
   }
 }
 
@@ -242,7 +306,6 @@ async function testShareAlreadyAborted() {
   const consumer = shared.pull();
 
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of consumer) {
       assert.fail('Should not reach here');
     }
@@ -263,13 +326,32 @@ async function testShareSourceError() {
   const c2 = shared.pull();
 
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
-    for await (const _ of c1) { /* consume */ }
+    await dump(c1);
   }, { message: 'share source boom' });
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
-    for await (const _ of c2) { /* consume */ }
+    await dump(c2);
   }, { message: 'share source boom' });
+}
+
+async function testShareSourceErrorFollowsBufferedData() {
+  const reason = new Error('share source boom');
+  async function* failingSource() {
+    yield [Uint8Array.of(1)];
+    throw reason;
+  }
+
+  const shared = share(failingSource());
+  const fast = shared.pull()[Symbol.asyncIterator]();
+  const slow = shared.pull()[Symbol.asyncIterator]();
+  const returned = shared.pull()[Symbol.asyncIterator]();
+  await returned.return();
+
+  assert.deepStrictEqual((await fast.next()).value, [Uint8Array.of(1)]);
+  await assert.rejects(fast.next(), (error) => error === reason);
+
+  assert.deepStrictEqual((await slow.next()).value, [Uint8Array.of(1)]);
+  await assert.rejects(slow.next(), (error) => error === reason);
+  assert.strictEqual((await returned.next()).done, true);
 }
 
 async function testShareLateJoiningConsumer() {
@@ -295,6 +377,64 @@ async function testShareLateJoiningConsumer() {
   assert.strictEqual(data2, '');
 }
 
+async function testShareRetainsBufferWhenAllConsumersDetach() {
+  // Data that a consumer had not read yet must stay available to consumers
+  // that attach after every previous consumer has detached.
+  const enc = new TextEncoder();
+  async function* gen() {
+    yield [enc.encode('a')];
+    yield [enc.encode('b')];
+    yield [enc.encode('c')];
+  }
+  const shared = share(gen(), { budget: 16384 });
+  const c1 = shared.pull()[Symbol.asyncIterator]();
+  const c2 = shared.pull()[Symbol.asyncIterator]();
+  assert.deepStrictEqual((await c1.next()).value, [enc.encode('a')]);
+  // c2 has not read 'a' yet; it is the last consumer to detach.
+  await c1.return();
+  await c2.return();
+  assert.strictEqual(shared.consumerCount, 0);
+
+  assert.strictEqual(await text(shared.pull()), 'abc');
+}
+
+async function testShareDropOldestSplitsOversizedBatches() {
+  // from() combines the values of this sync generator into a single batch
+  // that is much larger than the budget. Evicting that batch as a whole would
+  // leave the slower consumer with nothing at all.
+  function* source() {
+    for (let i = 0; i < 50; i++) {
+      const chunk = new Uint8Array(4096);
+      chunk[0] = i;
+      yield chunk;
+    }
+  }
+  const shared = share(source(), {
+    budget: 65536,
+    backpressure: 'drop-oldest',
+  });
+  const fast = shared.pull()[Symbol.asyncIterator]();
+  const slow = shared.pull()[Symbol.asyncIterator]();
+
+  const fastSeen = [];
+  for (let r = await fast.next(); !r.done; r = await fast.next()) {
+    for (const chunk of r.value) fastSeen.push(chunk[0]);
+  }
+  assert.deepStrictEqual(fastSeen, Array.from({ length: 50 }, (_, i) => i));
+
+  const slowSeen = [];
+  for (let r = await slow.next(); !r.done; r = await slow.next()) {
+    for (const chunk of r.value) slowSeen.push(chunk[0]);
+  }
+  // The slow consumer lost the oldest chunks but keeps an in-order suffix
+  // that fits the budget.
+  assert.ok(slowSeen.length > 0);
+  assert.ok(slowSeen.length * 4096 < 65536);
+  assert.deepStrictEqual(
+    slowSeen,
+    Array.from({ length: slowSeen.length }, (_, i) => 50 - slowSeen.length + i));
+}
+
 async function testShareConsumerBreak() {
   // Verify that a consumer breaking mid-iteration detaches properly
   const enc = new TextEncoder();
@@ -310,7 +450,6 @@ async function testShareConsumerBreak() {
   assert.strictEqual(shared.consumerCount, 2);
 
   // c1 breaks after first batch
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of c1) {
     break;
   }
@@ -365,6 +504,57 @@ async function testShareConsumerConcurrentNextCalls() {
   assert.strictEqual(dec.decode(r2.value[0]), 'second');
 }
 
+// A sync source is read as the consumers pull, including values that are
+// normalized asynchronously, and its errors reach every consumer after the
+// data before them.
+async function testShareSyncSource() {
+  const reason = new Error('sync source boom');
+  function* source() {
+    yield [Uint8Array.of(1)];
+    yield Promise.resolve(Uint8Array.of(2));
+    yield 'c';
+    yield [Uint8Array.of(4)];
+    throw reason;
+  }
+  const shared = share(source());
+  const consumers = [shared.pull(), shared.pull()];
+  const read = async (consumer) => {
+    const values = [];
+    try {
+      for await (const batch of consumer) values.push(...batch.map((c) => c[0]));
+    } catch (error) {
+      values.push(error);
+    }
+    return values;
+  };
+  const results = await Promise.all(consumers.map(read));
+  for (const values of results) {
+    assert.deepStrictEqual(values, [1, 2, 99, 4, reason]);
+  }
+
+  // Concurrent next() calls get the batches in order.
+  function* numbers() {
+    for (let i = 0; i < 4; i++) yield [Uint8Array.of(i)];
+  }
+  const it = share(numbers()).pull()[Symbol.asyncIterator]();
+  const all = await Promise.all([it.next(), it.next(), it.next(), it.next(),
+                                 it.next()]);
+  assert.deepStrictEqual(all.map((r) => (r.done ? 'done' : r.value[0][0])),
+                         [0, 1, 2, 3, 'done']);
+
+  // 'strict' backpressure rejects a consumer that would exceed the budget
+  // when another one lags.
+  function* big() {
+    for (let i = 0; i < 4; i++) yield [new Uint8Array(8)];
+  }
+  const strict = share(big(), { budget: 16 });
+  const fast = strict.pull()[Symbol.asyncIterator]();
+  strict.pull();
+  await fast.next();
+  await fast.next();
+  await assert.rejects(fast.next(), { code: 'ERR_OUT_OF_RANGE' });
+}
+
 // share() accepts string source directly (normalized via from())
 async function testShareStringSource() {
   const shared = share('hello-share');
@@ -374,19 +564,24 @@ async function testShareStringSource() {
 
 Promise.all([
   testBasicShare(),
+  testShareSyncSource(),
   testShareMultipleConsumers(),
   testShareConsumerCount(),
   testShareCancel(),
   testShareCancelMidIteration(),
   testShareCancelWithReason(),
   testShareCancelWithFalsyReason(),
+  testShareCancelWhileSourcePullPending(),
   testShareAbortSignal(),
   testShareAbortSignalWhileSourcePullPending(),
   testSharePullAbortSignalRejectsPendingNext(),
   testSharePullPreAbortedSignalDoesNotAddConsumer(),
   testShareAlreadyAborted(),
   testShareSourceError(),
+  testShareSourceErrorFollowsBufferedData(),
   testShareLateJoiningConsumer(),
+  testShareRetainsBufferWhenAllConsumersDetach(),
+  testShareDropOldestSplitsOversizedBatches(),
   testShareConsumerBreak(),
   testShareMultipleConsumersConcurrentPull(),
   testShareConsumerConcurrentNextCalls(),

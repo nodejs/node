@@ -10,6 +10,7 @@
 
 import { hasQuic, skip, mustCall } from '../common/index.mjs';
 import assert from 'node:assert';
+import { dump } from 'node:stream/iter';
 
 if (!hasQuic) {
   skip('QUIC is not enabled');
@@ -73,10 +74,10 @@ assert.strictEqual(info1.earlyDataAccepted, false);
 await Promise.all([gotTicket.promise, gotToken.promise]);
 
 // Send data to verify the connection works.
-const s1 = await cs1.createBidirectionalStream({
+const s1 = cs1.createBidirectionalStream({
   body: encoder.encode('first'),
 });
-for await (const _ of s1) { /* drain */ } // eslint-disable-line no-unused-vars
+await dump(s1);
 await Promise.all([s1.closed, cs1.closed]);
 
 // --- ZRTT-02: Second connection — 0-RTT with ticket + token ---
@@ -89,7 +90,7 @@ const cs2 = await connect(serverEndpoint.address, {
 });
 
 // Send data BEFORE the handshake completes — true 0-RTT.
-const s2 = await cs2.createBidirectionalStream();
+const s2 = cs2.createBidirectionalStream();
 await s2.writer.write(encoder.encode('early data'));
 
 // Now wait for handshake completion.
@@ -98,7 +99,7 @@ assert.strictEqual(info2.earlyDataAttempted, true);
 assert.strictEqual(info2.earlyDataAccepted, true);
 
 await s2.writer.end();
-for await (const _ of s2) { /* drain */ } // eslint-disable-line no-unused-vars
+await dump(s2);
 await s2.closed;
 
 // Verify the server saw the early data flag.

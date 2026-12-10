@@ -33,6 +33,7 @@
 #include <openssl/ssl.h>
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace node {
@@ -53,6 +54,23 @@ class TLSWrap : public AsyncWrap,
   };
 
   enum class UnderlyingStreamWriteStatus { kHasActive, kVacancy };
+
+  // The SSL library's state machine is not reentrant. Node holds this scope
+  // across every call into it, so that JS the SSL library invokes on its own
+  // stack is recognised and kept from re-entering.
+  class SSLLibraryCallScope {
+   public:
+    explicit SSLLibraryCallScope(TLSWrap* wrap) : wrap_(wrap) {
+      wrap_->ssl_library_call_depth_++;
+    }
+    ~SSLLibraryCallScope() { wrap_->ssl_library_call_depth_--; }
+
+    SSLLibraryCallScope(const SSLLibraryCallScope&) = delete;
+    SSLLibraryCallScope& operator=(const SSLLibraryCallScope&) = delete;
+
+   private:
+    TLSWrap* wrap_;
+  };
 
   static void Initialize(v8::Local<v8::Object> target,
                          v8::Local<v8::Value> unused,
@@ -77,6 +95,11 @@ class TLSWrap : public AsyncWrap,
     flags_.awaiting_new_session = on;
   }
   inline void enable_session_callbacks() { flags_.session_callbacks = true; }
+  inline bool is_resumption_disabled() const {
+    return flags_.resumption_disabled;
+  }
+  bool BindSessionsToServerName(std::string_view servername);
+  bool PinServerName(std::string_view servername);
   inline bool is_server() const { return kind_ == Kind::kServer; }
   inline bool is_client() const { return kind_ == Kind::kClient; }
   inline bool is_awaiting_new_session() const {
@@ -138,7 +161,7 @@ class TLSWrap : public AsyncWrap,
   }
 
  private:
-  // OpenSSL structures are opaque. Estimate SSL memory size for OpenSSL 1.1.1b:
+  // OpenSSL structures are opaque. Estimate SSL memory usage:
   //   SSL: 6224
   //   SSL->SSL3_STATE: 1040
   //   ...some buffers: 42 * 1024
@@ -194,6 +217,16 @@ class TLSWrap : public AsyncWrap,
   // underlying stream even if there is no clear text to read or write.
   void Cycle();
 
+  inline bool in_ssl_library_call() const {
+    return ssl_library_call_depth_ > 0;
+  }
+
+  // Setup Cycle() after a library call, to flush anything DoWrite() held back
+  void ScheduleDeferredCycle();
+
+  // Flush a shutdown held back by DoShutdown(), if there is one.
+  void FlushPendingShutdown();
+
   // Implement StreamListener:
   // Returns buf that points into enc_in_.
   uv_buf_t OnStreamAlloc(size_t size) override;
@@ -201,12 +234,14 @@ class TLSWrap : public AsyncWrap,
   void OnStreamAfterWrite(WriteWrap* w, int status) override;
 
   int SetCACerts(SecureContext* sc);
-
-  static int SelectSNIContextCallback(SSL* s, int* ad, void* arg);
+  int AddCRLs(SecureContext* sc);
+  bool UseSecureContext(SecureContext* sc, bool require_credentials);
 
   static void CertCbDone(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void ClientHelloDone(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void DestroySSL(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void DisableRenegotiation(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
   static void EnableCertCb(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void EnableALPNCb(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void EnableKeylogCallback(
@@ -225,9 +260,13 @@ class TLSWrap : public AsyncWrap,
   static void GetEphemeralKeyInfo(
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetFinished(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void GetNegotiatedGroup(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetPeerCertificate(
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetPeerX509Certificate(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void HasPeerCertificate(
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetPeerFinished(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetProtocol(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -285,6 +324,14 @@ class TLSWrap : public AsyncWrap,
   v8::Global<v8::ArrayBufferView> ocsp_response_;
   BaseObjectPtr<SecureContext> sni_context_;
   BaseObjectPtr<SecureContext> sc_;
+#ifndef OPENSSL_IS_BORINGSSL
+  // The context whose trust store, possibly with CRLs of other contexts added,
+  // verifies the peer certificate. Defaults to `sc_`.
+  BaseObjectPtr<SecureContext> trust_context_;
+  // The trust store set with SSL_set1_verify_cert_store(), owned by `ssl_`.
+  X509_STORE* verify_store_ = nullptr;
+#endif
+  std::string servername_;
 
   // BIO buffers hold encrypted data.
   BIO* enc_in_ = nullptr;   // StreamListener fills this for SSL_read().
@@ -294,6 +341,9 @@ class TLSWrap : public AsyncWrap,
   size_t write_size_ = 0;
   BaseObjectPtr<AsyncWrap> current_write_;
   BaseObjectPtr<AsyncWrap> current_empty_write_;
+  // Set when DoShutdown() was called while the SSL library was on the stack,
+  // and so has yet to send close_notify.
+  BaseObjectPtr<AsyncWrap> pending_shutdown_;
   std::string error_;
 
   // TODO(@jasnell): These state flags should be revisited.
@@ -305,6 +355,9 @@ class TLSWrap : public AsyncWrap,
   struct Flags {
     bool session_callbacks : 1;
     bool awaiting_new_session : 1;
+    bool resumption_disabled : 1;
+    // The connection authenticates its peer with a TLS-PSK callback.
+    bool psk_callback_enabled : 1;
     // 'onclienthello' has been emitted for this connection.
     bool hello_emitted : 1;
     // JS has answered it by calling clientHelloDone().
@@ -314,14 +367,22 @@ class TLSWrap : public AsyncWrap,
     bool shutdown : 1;
     bool cert_cb_running : 1;
     bool eof : 1;
+    bool deferred_cycle_scheduled : 1;
     bool established : 1;
     bool write_callback_scheduled : 1;
     bool has_active_write_issued_by_prev_listener : 1;
     bool alpn_callback_enabled : 1;
+    bool servername_pinned : 1;
+    // The handshake in progress is the peer's attempt to renegotiate, which
+    // the TLS library is refusing.
+    bool renegotiation_refused : 1;
   };
   Flags flags_{};
 
   int cycle_depth_ = 0;
+
+  // Nesting depth of calls into the SSL library. See SSLLibraryCallScope.
+  int ssl_library_call_depth_ = 0;
 
   // SSL_set_cert_cb
   CertCb cert_cb_ = nullptr;

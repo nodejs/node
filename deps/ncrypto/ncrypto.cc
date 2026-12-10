@@ -8,68 +8,37 @@
 #include <openssl/pkcs12.h>
 #include <openssl/rand.h>
 #include <openssl/x509v3.h>
+#if !NCRYPTO_USE_BORINGSSL
+#include <openssl/asn1err.h>
+#include <openssl/decoder.h>
+#endif
 #if NCRYPTO_USE_BORINGSSL_EVP_DO_ALL_FALLBACK
 #include <openssl/bytestring.h>
 #include <openssl/cipher.h>
 #endif
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <climits>
 #include <cstring>
 #include <string_view>
-#if OPENSSL_VERSION_MAJOR >= 3
+#include <vector>
+#ifndef OPENSSL_IS_BORINGSSL
 #include <openssl/core_names.h>
 #include <openssl/params.h>
 #include <openssl/provider.h>
 #include <openssl/store.h>
 #include <openssl/ui.h>
-#if OPENSSL_WITH_ARGON2
+#if defined(OSSL_KDF_PARAM_ARGON2_LANES)
 #include <openssl/thread.h>
 #endif
 #endif
-#if OPENSSL_WITH_PQC
-struct PQCMapping {
-  const char* name;
-  int nid;
-};
 
-constexpr static PQCMapping pqc_mappings[] = {
-    {"ML-DSA-44", EVP_PKEY_ML_DSA_44},
-    {"ML-DSA-65", EVP_PKEY_ML_DSA_65},
-    {"ML-DSA-87", EVP_PKEY_ML_DSA_87},
-    {"ML-KEM-768", EVP_PKEY_ML_KEM_768},
-    {"ML-KEM-1024", EVP_PKEY_ML_KEM_1024},
-
-#if OPENSSL_WITH_PQC_ML_KEM_512
-    {"ML-KEM-512", EVP_PKEY_ML_KEM_512},
-#endif
-#if OPENSSL_WITH_PQC_SLH_DSA
-    {"SLH-DSA-SHA2-128f", EVP_PKEY_SLH_DSA_SHA2_128F},
-    {"SLH-DSA-SHA2-128s", EVP_PKEY_SLH_DSA_SHA2_128S},
-    {"SLH-DSA-SHA2-192f", EVP_PKEY_SLH_DSA_SHA2_192F},
-    {"SLH-DSA-SHA2-192s", EVP_PKEY_SLH_DSA_SHA2_192S},
-    {"SLH-DSA-SHA2-256f", EVP_PKEY_SLH_DSA_SHA2_256F},
-    {"SLH-DSA-SHA2-256s", EVP_PKEY_SLH_DSA_SHA2_256S},
-    {"SLH-DSA-SHAKE-128f", EVP_PKEY_SLH_DSA_SHAKE_128F},
-    {"SLH-DSA-SHAKE-128s", EVP_PKEY_SLH_DSA_SHAKE_128S},
-    {"SLH-DSA-SHAKE-192f", EVP_PKEY_SLH_DSA_SHAKE_192F},
-    {"SLH-DSA-SHAKE-192s", EVP_PKEY_SLH_DSA_SHAKE_192S},
-    {"SLH-DSA-SHAKE-256f", EVP_PKEY_SLH_DSA_SHAKE_256F},
-    {"SLH-DSA-SHAKE-256s", EVP_PKEY_SLH_DSA_SHAKE_256S},
-#endif
-};
-
-#endif
-
-// EVP_PKEY_CTX_set_dsa_paramgen_q_bits was added in OpenSSL 1.1.1e.
-#if OPENSSL_VERSION_NUMBER < 0x1010105fL
-#define EVP_PKEY_CTX_set_dsa_paramgen_q_bits(ctx, qbits)                       \
-  EVP_PKEY_CTX_ctrl((ctx),                                                     \
-                    EVP_PKEY_DSA,                                              \
-                    EVP_PKEY_OP_PARAMGEN,                                      \
-                    EVP_PKEY_CTRL_DSA_PARAMGEN_Q_BITS,                         \
-                    (qbits),                                                   \
-                    nullptr)
+// Ubuntu 22.04's default libssl-dev still lacks EVP_PKEY_PRIVATE_KEY when
+// fully updated. The macro was added upstream in OpenSSL 3.0.12.
+#if !NCRYPTO_USE_BORINGSSL && !defined(EVP_PKEY_PRIVATE_KEY)
+#define EVP_PKEY_PRIVATE_KEY                                                   \
+  (EVP_PKEY_KEY_PARAMETERS | OSSL_KEYMGMT_SELECT_PRIVATE_KEY)
 #endif
 
 namespace ncrypto {
@@ -78,7 +47,16 @@ using BignumCtxPointer = DeleteFnPtr<BN_CTX, BN_CTX_free>;
 using BignumGenCallbackPointer = DeleteFnPtr<BN_GENCB, BN_GENCB_free>;
 using NetscapeSPKIPointer = DeleteFnPtr<NETSCAPE_SPKI, NETSCAPE_SPKI_free>;
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+struct ASN1SequenceDeleter final {
+  void operator()(ASN1_SEQUENCE_ANY* sequence) const {
+    sk_ASN1_TYPE_pop_free(sequence, ASN1_TYPE_free);
+  }
+};
+
+using ASN1SequencePointer =
+    std::unique_ptr<ASN1_SEQUENCE_ANY, ASN1SequenceDeleter>;
+
+#if !NCRYPTO_USE_BORINGSSL
 using X509PubKeyPointer = DeleteFnPtr<X509_PUBKEY, X509_PUBKEY_free>;
 // OSSL_STORE_close() returns int, so it needs a void-returning adapter to be
 // usable as a DeleteFnPtr deleter.
@@ -90,27 +68,21 @@ using UIMethodPointer = DeleteFnPtr<UI_METHOD, UI_destroy_method>;
 #endif
 
 const EVP_CIPHER* GetCipherCtxCipher(const EVP_CIPHER_CTX* ctx) {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return EVP_CIPHER_CTX_get0_cipher(ctx);
-#else
+#elif NCRYPTO_USE_BORINGSSL
   return EVP_CIPHER_CTX_cipher(ctx);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 const EVP_MD* GetDigestCtxMd(const EVP_MD_CTX* ctx) {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER || NCRYPTO_USE_BORINGSSL
   return EVP_MD_CTX_get0_md(ctx);
-#else
-  return EVP_MD_CTX_md(ctx);
-#endif
 }
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
-using ASN1StringPointer = DeleteFnPtr<ASN1_STRING, ASN1_STRING_free>;
+#if !NCRYPTO_USE_BORINGSSL
 using OSSLParamBldPointer = DeleteFnPtr<OSSL_PARAM_BLD, OSSL_PARAM_BLD_free>;
-using RsaPssParamsPointer = DeleteFnPtr<RSA_PSS_PARAMS, RSA_PSS_PARAMS_free>;
-using X509AlgorPointer = DeleteFnPtr<X509_ALGOR, X509_ALGOR_free>;
-using X509PubkeyPointer = DeleteFnPtr<X509_PUBKEY, X509_PUBKEY_free>;
 struct OSSLParamDeleter {
   void operator()(OSSL_PARAM* params) const {
     if (params == nullptr) return;
@@ -129,12 +101,37 @@ struct OpenSSLBufferDeleter {
 };
 using OpenSSLBufferPointer =
     std::unique_ptr<unsigned char, OpenSSLBufferDeleter>;
+
+struct RsaOtherPrimeParamNames {
+  const char* factor;
+  const char* exponent;
+  const char* coefficient;
+};
+
+#define RSA_OTHER_PRIME_PARAM_NAMES(prime, coefficient)                        \
+  {                                                                            \
+    OSSL_PKEY_PARAM_RSA_FACTOR #prime, OSSL_PKEY_PARAM_RSA_EXPONENT #prime,    \
+        OSSL_PKEY_PARAM_RSA_COEFFICIENT #coefficient                           \
+  }
+
+constexpr std::array<RsaOtherPrimeParamNames, 8> kRsaOtherPrimeParamNames = {{
+    RSA_OTHER_PRIME_PARAM_NAMES(3, 2),
+    RSA_OTHER_PRIME_PARAM_NAMES(4, 3),
+    RSA_OTHER_PRIME_PARAM_NAMES(5, 4),
+    RSA_OTHER_PRIME_PARAM_NAMES(6, 5),
+    RSA_OTHER_PRIME_PARAM_NAMES(7, 6),
+    RSA_OTHER_PRIME_PARAM_NAMES(8, 7),
+    RSA_OTHER_PRIME_PARAM_NAMES(9, 8),
+    RSA_OTHER_PRIME_PARAM_NAMES(10, 9),
+}};
+
+#undef RSA_OTHER_PRIME_PARAM_NAMES
 #endif
 
 static constexpr int kX509NameFlagsRFC2253WithinUtf8JSON =
     XN_FLAG_RFC2253 & ~ASN1_STRFLGS_ESC_MSB & ~ASN1_STRFLGS_ESC_CTRL;
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
 template <typename Pointer>
 bool GetPKeyBnParam(const EVP_PKEY* pkey, const char* name, Pointer* out) {
   BIGNUM* bn = nullptr;
@@ -198,8 +195,10 @@ bool GetOptionalPKeyBnParam(const EVP_PKEY* pkey,
   return true;
 }
 
-EVPKeyPointer NewPKeyFromData(int id, int selection, OSSL_PARAM* params) {
-  auto ctx = EVPKeyCtxPointer::NewFromID(id);
+EVPKeyPointer NewPKeyFromData(const KeyAlgorithm& algorithm,
+                              int selection,
+                              OSSL_PARAM* params) {
+  auto ctx = EVPKeyCtxPointer::NewFromAlgorithm(algorithm);
   if (!ctx || EVP_PKEY_fromdata_init(ctx.get()) != 1) return {};
 
   EVP_PKEY* pkey = nullptr;
@@ -239,7 +238,7 @@ EVPKeyPointer NewDhPKey(const BIGNUM* p,
 
   OSSLParamPointer params(OSSL_PARAM_BLD_to_param(bld.get()));
   if (!params) return {};
-  return NewPKeyFromData(EVP_PKEY_DH, selection, params.get());
+  return NewPKeyFromData(KeyAlgorithm::DH, selection, params.get());
 }
 
 EVPKeyPointer NewDhPKey(const char* group_name,
@@ -248,7 +247,7 @@ EVPKeyPointer NewDhPKey(const char* group_name,
   if (group_name == nullptr) return {};
 
   if (pub == nullptr && priv == nullptr) {
-    EVPKeyCtxPointer ctx(EVP_PKEY_CTX_new_from_name(nullptr, "DH", nullptr));
+    auto ctx = EVPKeyCtxPointer::NewFromAlgorithm(KeyAlgorithm::DH);
     OSSL_PARAM params[] = {
         OSSL_PARAM_construct_utf8_string(
             OSSL_PKEY_PARAM_GROUP_NAME, const_cast<char*>(group_name), 0),
@@ -284,7 +283,7 @@ EVPKeyPointer NewDhPKey(const char* group_name,
 
   OSSLParamPointer params(OSSL_PARAM_BLD_to_param(bld.get()));
   if (!params) return {};
-  return NewPKeyFromData(EVP_PKEY_DH, selection, params.get());
+  return NewPKeyFromData(KeyAlgorithm::DH, selection, params.get());
 }
 
 bool GetDhParams(const EVP_PKEY* pkey,
@@ -335,14 +334,22 @@ constexpr BoringSSLCipher kBoringSSLCiphers[] = {
 
 // ============================================================================
 
+namespace {
+// ERR_clear_error() resets every slot of the error queue even when it is
+// empty, which costs several times more than checking for an error first.
+void ClearErrorQueue() {
+  if (ERR_peek_error() != 0) ERR_clear_error();
+}
+}  // namespace
+
 ClearErrorOnReturn::ClearErrorOnReturn(CryptoErrorList* errors)
     : errors_(errors) {
-  ERR_clear_error();
+  ClearErrorQueue();
 }
 
 ClearErrorOnReturn::~ClearErrorOnReturn() {
   if (errors_ != nullptr) errors_->capture();
-  ERR_clear_error();
+  ClearErrorQueue();
 }
 
 unsigned long ClearErrorOnReturn::peekError() {  // NOLINT(runtime/int)
@@ -400,7 +407,7 @@ DataPointer DataPointer::Alloc(size_t len) {
 }
 
 DataPointer DataPointer::SecureAlloc(size_t len) {
-#ifndef OPENSSL_IS_BORINGSSL
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   auto ptr = OPENSSL_secure_zalloc(len);
   if (ptr == nullptr) return {};
   // OPENSSL_secure_zalloc transparently falls back to a regular allocation
@@ -409,12 +416,14 @@ DataPointer DataPointer::SecureAlloc(size_t len) {
   // free function (OPENSSL_secure_clear_free vs. OPENSSL_clear_free) and
   // callers of isSecure() get a truthful answer.
   return DataPointer(ptr, len, CRYPTO_secure_allocated(ptr) == 1);
-#else
+#elif defined(OPENSSL_IS_BORINGSSL)
   // BoringSSL does not implement the OPENSSL_secure_zalloc API.
   auto ptr = OPENSSL_malloc(len);
   if (ptr == nullptr) return {};
   memset(ptr, 0, len);
   return DataPointer(ptr, len);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -494,41 +503,80 @@ Buffer<void> DataPointer::release() {
   return buf;
 }
 
+void DataPointer::truncate(size_t len) {
+  if (len >= len_) return;
+  if (data_ != nullptr) {
+    OPENSSL_cleanse(static_cast<unsigned char*>(data_) + len, len_ - len);
+  }
+  len_ = len;
+}
+
 DataPointer DataPointer::resize(size_t len) {
   const size_t actual_len = std::min(len_, len);
   if (actual_len == len_) return std::move(*this);
+  if (data_ == nullptr) return {};
 
-  auto buf = release();
-  if (actual_len == 0) return DataPointer(buf.data, actual_len);
+  if (!secure_ && actual_len != 0) {
+    MarkPopErrorOnReturn mark_pop_error_on_return;
+    if (auto* data = OPENSSL_realloc(data_, actual_len)) {
+      data_ = data;
+      len_ = actual_len;
+      return std::move(*this);
+    }
+  }
 
-  buf.data = OPENSSL_realloc(buf.data, actual_len);
-  buf.len = actual_len;
-  return DataPointer(buf);
+  // Keep the allocation when it cannot be resized.
+  truncate(actual_len);
+  return std::move(*this);
 }
 
 // ============================================================================
+namespace {
+// This generation only coordinates cache invalidation. It does not make
+// OpenSSL default property changes safe to race with crypto operations.
+std::atomic<uint64_t> fips_state_generation{0};
+
+bool isFipsEnabledRaw() {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  return EVP_default_properties_is_fips_enabled(nullptr) == 1;
+#elif defined(OPENSSL_IS_BORINGSSL)
+  return FIPS_mode() == 1;
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+}  // namespace
+
 bool isFipsEnabled() {
   ClearErrorOnReturn clear_error_on_return;
-#if OPENSSL_VERSION_MAJOR >= 3
-  return EVP_default_properties_is_fips_enabled(nullptr) == 1;
-#else
-  return FIPS_mode() == 1;
-#endif
+  return isFipsEnabledRaw();
 }
 
 bool setFipsEnabled(bool enable, CryptoErrorList* errors) {
-  if (isFipsEnabled() == enable) return true;
+  const bool was_enabled = isFipsEnabled();
+  if (was_enabled == enable) return true;
   ClearErrorOnReturn clearErrorOnReturn(errors);
-#if OPENSSL_VERSION_MAJOR >= 3
-  return EVP_default_properties_enable_fips(nullptr, enable ? 1 : 0) == 1;
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  const bool success =
+      EVP_default_properties_enable_fips(nullptr, enable ? 1 : 0) == 1;
+#elif defined(OPENSSL_IS_BORINGSSL)
+  const bool success = FIPS_mode_set(enable ? 1 : 0) == 1;
 #else
-  return FIPS_mode_set(enable ? 1 : 0) == 1;
+#error "Unsupported crypto backend"
 #endif
+  if (success && isFipsEnabledRaw() != was_enabled) {
+    fips_state_generation.fetch_add(1, std::memory_order_release);
+  }
+  return success;
+}
+
+uint64_t getFipsStateGeneration() {
+  return fips_state_generation.load(std::memory_order_acquire);
 }
 
 bool testFipsEnabled() {
   ClearErrorOnReturn clear_error_on_return;
-#if OPENSSL_VERSION_MAJOR >= 3
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   OSSL_PROVIDER* fips_provider = nullptr;
   if (OSSL_PROVIDER_available(nullptr, "fips")) {
     fips_provider = OSSL_PROVIDER_load(nullptr, "fips");
@@ -537,12 +585,14 @@ bool testFipsEnabled() {
   int result = OSSL_PROVIDER_self_test(fips_provider);
   OSSL_PROVIDER_unload(fips_provider);
   return result;
-#else
+#elif defined(OPENSSL_IS_BORINGSSL)
 #ifdef OPENSSL_FIPS
   return FIPS_selftest();
 #else  // OPENSSL_FIPS
   return false;
 #endif  // OPENSSL_FIPS
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -605,8 +655,7 @@ size_t BignumPointer::encodeInto(unsigned char* out) const {
 }
 
 size_t BignumPointer::encodePaddedInto(unsigned char* out, size_t size) const {
-  if (!bn_) return 0;
-  return BN_bn2binpad(bn_.get(), out, size);
+  return EncodePaddedInto(bn_.get(), out, size);
 }
 
 DataPointer BignumPointer::Encode(const BIGNUM* bn) {
@@ -632,17 +681,23 @@ std::optional<unsigned long> BignumPointer::getWord()  // NOLINT(runtime/int)
 }
 
 DataPointer BignumPointer::EncodePadded(const BIGNUM* bn, size_t s) {
-  if (bn == nullptr) return DataPointer();
-  size_t size = std::max(s, static_cast<size_t>(GetByteCount(bn)));
+  if (bn == nullptr) return {};
+  const size_t size = std::max(s, static_cast<size_t>(GetByteCount(bn)));
+  if (size > INT_MAX) return {};
+
+  const int width = static_cast<int>(size);
   auto buf = DataPointer::Alloc(size);
-  BN_bn2binpad(bn, reinterpret_cast<unsigned char*>(buf.get()), size);
+  if (!buf || BN_bn2binpad(bn, buf.get<unsigned char>(), width) != width) {
+    return {};
+  }
   return buf;
 }
 size_t BignumPointer::EncodePaddedInto(const BIGNUM* bn,
                                        unsigned char* out,
                                        size_t size) {
   if (bn == nullptr) return 0;
-  return BN_bn2binpad(bn, out, size);
+  const int written = BN_bn2binpad(bn, out, size);
+  return written < 0 ? 0 : static_cast<size_t>(written);
 }
 
 int BignumPointer::operator<=>(const BignumPointer& other) const noexcept {
@@ -694,6 +749,8 @@ BignumPointer BignumPointer::clone() {
 int BignumPointer::isPrime(int nchecks,
                            BignumPointer::PrimeCheckCallback innerCb) const {
   BignumCtxPointer ctx(BN_CTX_new());
+  if (!ctx) [[unlikely]]
+    return -1;
   BignumGenCallbackPointer cb(nullptr);
   if (innerCb != nullptr) {
     cb = BignumGenCallbackPointer(BN_GENCB_new());
@@ -710,8 +767,18 @@ int BignumPointer::isPrime(int nchecks,
         },
         &innerCb);
   }
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
-  return BN_check_prime(get(), ctx.get(), cb.get());
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  const int minimum_checks = GetBitCount(get()) > 2048 ? 128 : 64;
+  const int repetitions =
+      nchecks > minimum_checks ? 1 + (nchecks - 1) / minimum_checks : 1;
+  for (int i = 0; i < repetitions; i++) {
+    // BN_check_prime() may return without invoking the callback (e.g. small
+    // primes resolved by trial division), so check cancellation here too.
+    if (i > 0 && innerCb != nullptr && !innerCb(1, -1)) return -1;
+    const int result = BN_check_prime(get(), ctx.get(), cb.get());
+    if (result != 1) return result;
+  }
+  return 1;
 #elif NCRYPTO_USE_BORINGSSL
   int is_probably_prime = 0;
   if (BN_primality_test(
@@ -720,7 +787,7 @@ int BignumPointer::isPrime(int nchecks,
   }
   return is_probably_prime;
 #else
-  return BN_is_prime_ex(get(), nchecks, ctx.get(), cb.get());
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -742,7 +809,7 @@ bool BignumPointer::generate(const PrimeConfig& params,
   if (innerCb != nullptr) {
     cb = BignumGenCallbackPointer(BN_GENCB_new());
     if (!cb) [[unlikely]]
-      return -1;
+      return false;
     BN_GENCB_set(
         cb.get(),
         [](int a, int b, BN_GENCB* ctx) mutable -> int {
@@ -790,22 +857,24 @@ bool CSPRNG(void* buffer, size_t length) {
   auto buf = reinterpret_cast<unsigned char*>(buffer);
   do {
     if (1 == RAND_status()) {
-#if OPENSSL_VERSION_MAJOR >= 3
+#if NCRYPTO_USE_OPENSSL_PROVIDER
       if (1 == RAND_bytes_ex(nullptr, buf, length, 0)) {
         return true;
       }
-#else
+#elif defined(OPENSSL_IS_BORINGSSL)
       while (length > INT_MAX && 1 == RAND_bytes(buf, INT_MAX)) {
         buf += INT_MAX;
         length -= INT_MAX;
       }
       if (length <= INT_MAX && 1 == RAND_bytes(buf, static_cast<int>(length)))
         return true;
+#else
+#error "Unsupported crypto backend"
 #endif
     }
-#if OPENSSL_VERSION_MAJOR >= 3
+#ifndef OPENSSL_IS_BORINGSSL
     const auto code = ERR_peek_last_error();
-    // A misconfigured OpenSSL 3 installation may report 1 from RAND_poll()
+    // A misconfigured OpenSSL installation may report 1 from RAND_poll()
     // and RAND_status() but fail in RAND_bytes() if it cannot look up
     // a matching algorithm for the CSPRNG.
     if (ERR_GET_LIB(code) == ERR_LIB_RAND) {
@@ -840,7 +909,7 @@ int PasswordCallback(char* buf, int size, int rwflag, void* u) {
   return -1;
 }
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
 namespace {
 struct StorePassphraseData {
   Buffer<char> passphrase{.data = nullptr, .len = 0};
@@ -903,6 +972,7 @@ int64_t PortableTimeGM(struct tm* t) {
 // SPKAC
 
 bool VerifySpkac(const char* input, size_t length) {
+  ClearErrorOnReturn clear_error_on_return;
 #ifdef OPENSSL_IS_BORINGSSL
   // OpenSSL uses EVP_DecodeBlock, which explicitly removes trailing characters,
   // while BoringSSL uses EVP_DecodedLength and EVP_DecodeBase64, which do not.
@@ -921,6 +991,7 @@ bool VerifySpkac(const char* input, size_t length) {
 }
 
 BIOPointer ExportPublicKey(const char* input, size_t length) {
+  ClearErrorOnReturn clear_error_on_return;
   BIOPointer bio(BIO_new(BIO_s_mem()));
   if (!bio) return {};
 
@@ -942,6 +1013,7 @@ BIOPointer ExportPublicKey(const char* input, size_t length) {
 }
 
 Buffer<char> ExportChallenge(const char* input, size_t length) {
+  ClearErrorOnReturn clear_error_on_return;
 #ifdef OPENSSL_IS_BORINGSSL
   // OpenSSL uses EVP_DecodeBlock, which explicitly removes trailing characters,
   // while BoringSSL uses EVP_DecodedLength and EVP_DecodeBase64, which do not.
@@ -969,6 +1041,19 @@ enum class AltNameOption {
   NONE,
   UTF8,
 };
+
+std::optional<std::string> ObjectToText(const ASN1_OBJECT* object,
+                                        bool no_name) {
+  if (object == nullptr) return std::nullopt;
+  int length = OBJ_obj2txt(nullptr, 0, object, no_name);
+  if (length <= 0 || length == INT_MAX) return std::nullopt;
+
+  std::string text(static_cast<size_t>(length) + 1, '\0');
+  int actual = OBJ_obj2txt(text.data(), length + 1, object, no_name);
+  if (actual != length) return std::nullopt;
+  text.resize(static_cast<size_t>(length));
+  return text;
+}
 
 bool IsSafeAltName(const char* name, size_t length, AltNameOption option) {
   for (size_t i = 0; i < length; i++) {
@@ -1009,32 +1094,36 @@ bool IsSafeAltName(const char* name, size_t length, AltNameOption option) {
   return true;
 }
 
-void PrintAltName(const BIOPointer& out,
-                  const char* name,
-                  size_t length,
-                  AltNameOption option = AltNameOption::NONE,
-                  const char* safe_prefix = nullptr) {
+[[nodiscard]] bool PrintAltName(const BIOPointer& out,
+                                const char* name,
+                                size_t length,
+                                AltNameOption option = AltNameOption::NONE,
+                                const char* safe_prefix = nullptr) {
+  if (!out || (name == nullptr && length != 0)) return false;
   if (IsSafeAltName(name, length, option)) {
     // For backward-compatibility, append "safe" names without any
     // modifications.
     if (safe_prefix != nullptr) {
-      BIO_printf(out.get(), "%s:", safe_prefix);
+      if (!BIOPointer::PrintfAll(out, "%s:", safe_prefix)) return false;
     }
-    BIO_write(out.get(), name, length);
+    if (length != 0 &&
+        !BIOPointer::WriteAll(out, std::string_view(name, length))) {
+      return false;
+    }
   } else {
     // If a name is not "safe", we cannot embed it without special
     // encoding. This does not usually happen, but we don't want to hide
     // it from the user either. We use JSON compatible escaping here.
-    BIO_write(out.get(), "\"", 1);
+    if (!BIOPointer::WriteAll(out, "\"")) return false;
     if (safe_prefix != nullptr) {
-      BIO_printf(out.get(), "%s:", safe_prefix);
+      if (!BIOPointer::PrintfAll(out, "%s:", safe_prefix)) return false;
     }
     for (size_t j = 0; j < length; j++) {
       char c = static_cast<char>(name[j]);
       if (c == '\\') {
-        BIO_write(out.get(), "\\\\", 2);
+        if (!BIOPointer::WriteAll(out, "\\\\")) return false;
       } else if (c == '"') {
-        BIO_write(out.get(), "\\\"", 2);
+        if (!BIOPointer::WriteAll(out, "\\\"")) return false;
       } else if ((c >= ' ' && c != ',' && c <= '~') ||
                  (option == AltNameOption::UTF8 && (c & 0x80))) {
         // Note that the above condition explicitly excludes commas, which means
@@ -1043,48 +1132,62 @@ void PrintAltName(const BIOPointer& out,
         // it correctly either way. We only do this to account for third-party
         // code that might be splitting the string at commas (as Node.js itself
         // used to do).
-        BIO_write(out.get(), &c, 1);
+        if (!BIOPointer::WriteAll(out, std::string_view(&c, 1))) return false;
       } else {
         // Control character or non-ASCII character. We treat everything as
         // Latin-1, which corresponds to the first 255 Unicode code points.
         const char hex[] = "0123456789abcdef";
         char u[] = {'\\', 'u', '0', '0', hex[(c & 0xf0) >> 4], hex[c & 0x0f]};
-        BIO_write(out.get(), u, sizeof(u));
+        if (!BIOPointer::WriteAll(out, std::string_view(u, sizeof(u)))) {
+          return false;
+        }
       }
     }
-    BIO_write(out.get(), "\"", 1);
+    if (!BIOPointer::WriteAll(out, "\"")) return false;
   }
+  return true;
 }
 
 // This function emulates the behavior of i2v_GENERAL_NAME in a safer and less
 // ambiguous way. "othername:" entries use the GENERAL_NAME_print format.
 bool PrintGeneralName(const BIOPointer& out, const GENERAL_NAME* gen) {
+  if (!out || gen == nullptr) return false;
   if (gen->type == GEN_DNS) {
     ASN1_IA5STRING* name = gen->d.dNSName;
-    BIO_write(out.get(), "DNS:", 4);
+    if (name == nullptr) return false;
+    if (!BIOPointer::WriteAll(out, "DNS:")) return false;
     // Note that the preferred name syntax (see RFCs 5280 and 1034) with
     // wildcards is a subset of what we consider "safe", so spec-compliant DNS
     // names will never need to be escaped.
-    PrintAltName(out,
-                 reinterpret_cast<const char*>(ASN1_STRING_get0_data(name)),
-                 ASN1_STRING_length(name));
+    int length = ASN1_STRING_length(name);
+    return length >= 0 && PrintAltName(out,
+                                       reinterpret_cast<const char*>(
+                                           ASN1_STRING_get0_data(name)),
+                                       static_cast<size_t>(length));
   } else if (gen->type == GEN_EMAIL) {
     ASN1_IA5STRING* name = gen->d.rfc822Name;
-    BIO_write(out.get(), "email:", 6);
-    PrintAltName(out,
-                 reinterpret_cast<const char*>(ASN1_STRING_get0_data(name)),
-                 ASN1_STRING_length(name));
+    if (name == nullptr) return false;
+    if (!BIOPointer::WriteAll(out, "email:")) return false;
+    int length = ASN1_STRING_length(name);
+    return length >= 0 && PrintAltName(out,
+                                       reinterpret_cast<const char*>(
+                                           ASN1_STRING_get0_data(name)),
+                                       static_cast<size_t>(length));
   } else if (gen->type == GEN_URI) {
     ASN1_IA5STRING* name = gen->d.uniformResourceIdentifier;
-    BIO_write(out.get(), "URI:", 4);
+    if (name == nullptr) return false;
+    if (!BIOPointer::WriteAll(out, "URI:")) return false;
     // The set of "safe" names was designed to include just about any URI,
     // with a few exceptions, most notably URIs that contains commas (see
     // RFC 2396). In other words, most legitimate URIs will not require
     // escaping.
-    PrintAltName(out,
-                 reinterpret_cast<const char*>(ASN1_STRING_get0_data(name)),
-                 ASN1_STRING_length(name));
+    int length = ASN1_STRING_length(name);
+    return length >= 0 && PrintAltName(out,
+                                       reinterpret_cast<const char*>(
+                                           ASN1_STRING_get0_data(name)),
+                                       static_cast<size_t>(length));
   } else if (gen->type == GEN_DIRNAME) {
+    if (gen->d.dirn == nullptr) return false;
     // Earlier versions of Node.js used X509_NAME_oneline to print the X509_NAME
     // object. The format was non standard and should be avoided. The use of
     // X509_NAME_oneline is discouraged by OpenSSL but was required for backward
@@ -1097,9 +1200,9 @@ bool PrintGeneralName(const BIOPointer& out, const GENERAL_NAME* gen) {
     // format may contain Unicode characters and it is likely to contain commas,
     // which require escaping. Fortunately, the recently safeguarded function
     // PrintAltName handles all of that safely.
-    BIO_printf(out.get(), "DirName:");
-    BIOPointer tmp(BIO_new(BIO_s_mem()));
-    NCRYPTO_ASSERT_TRUE(tmp);
+    if (!BIOPointer::WriteAll(out, "DirName:")) return false;
+    BIOPointer tmp = BIOPointer::NewMem();
+    if (!tmp) return false;
     if (X509_NAME_print_ex(
             tmp.get(), gen->d.dirn, 0, kX509NameFlagsRFC2253WithinUtf8JSON) <
         0) {
@@ -1107,47 +1210,57 @@ bool PrintGeneralName(const BIOPointer& out, const GENERAL_NAME* gen) {
     }
     char* oline = nullptr;
     long n_bytes = BIO_get_mem_data(tmp.get(), &oline);  // NOLINT(runtime/int)
-    NCRYPTO_ASSERT_TRUE(n_bytes >= 0);
-    PrintAltName(out,
-                 oline,
-                 static_cast<size_t>(n_bytes),
-                 ncrypto::AltNameOption::UTF8,
-                 nullptr);
+    if (n_bytes < 0) return false;
+    return PrintAltName(out,
+                        oline,
+                        static_cast<size_t>(n_bytes),
+                        ncrypto::AltNameOption::UTF8,
+                        nullptr);
   } else if (gen->type == GEN_IPADD) {
-    BIO_printf(out.get(), "IP Address:");
+    if (!BIOPointer::WriteAll(out, "IP Address:")) return false;
     const ASN1_OCTET_STRING* ip = gen->d.ip;
+    if (ip == nullptr) return false;
     const unsigned char* b = ASN1_STRING_get0_data(ip);
     int ip_len = ASN1_STRING_length(ip);
+    if (ip_len < 0 || (b == nullptr && ip_len != 0)) return false;
     if (ip_len == 4) {
-      BIO_printf(out.get(), "%d.%d.%d.%d", b[0], b[1], b[2], b[3]);
+      return BIOPointer::PrintfAll(out, "%d.%d.%d.%d", b[0], b[1], b[2], b[3]);
     } else if (ip_len == 16) {
       for (unsigned int j = 0; j < 8; j++) {
         uint16_t pair = (b[2 * j] << 8) | b[2 * j + 1];
-        BIO_printf(out.get(), (j == 0) ? "%X" : ":%X", pair);
+        if (!BIOPointer::PrintfAll(out, (j == 0) ? "%X" : ":%X", pair)) {
+          return false;
+        }
       }
     } else {
-#if OPENSSL_VERSION_MAJOR >= 3
-      BIO_printf(out.get(), "<invalid length=%d>", ip_len);
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+      return BIOPointer::PrintfAll(out, "<invalid length=%d>", ip_len);
+#elif NCRYPTO_USE_BORINGSSL
+      return BIOPointer::WriteAll(out, "<invalid>");
 #else
-      BIO_printf(out.get(), "<invalid>");
+#error "Unsupported crypto backend"
 #endif
     }
   } else if (gen->type == GEN_RID) {
     // Unlike OpenSSL's default implementation, never print the OID as text and
     // instead always print its numeric representation.
-    char oline[256];
-    OBJ_obj2txt(oline, sizeof(oline), gen->d.rid, true);
-    BIO_printf(out.get(), "Registered ID:%s", oline);
+    auto oid = ObjectToText(gen->d.rid, true);
+    return oid.has_value() && BIOPointer::WriteAll(out, "Registered ID:") &&
+           BIOPointer::WriteAll(out, oid.value());
   } else if (gen->type == GEN_OTHERNAME) {
+    if (gen->d.otherName == nullptr || gen->d.otherName->type_id == nullptr ||
+        gen->d.otherName->value == nullptr) {
+      return false;
+    }
     // The format that is used here is based on OpenSSL's implementation of
-    // GENERAL_NAME_print (as of OpenSSL 3.0.1). Earlier versions of Node.js
+    // GENERAL_NAME_print. Earlier versions of Node.js
     // instead produced the same format as i2v_GENERAL_NAME, which was somewhat
     // awkward, especially when passed to translatePeerCertificate.
     bool unicode = true;
     const char* prefix = nullptr;
-    // OpenSSL 1.1.1 does not support othername in GENERAL_NAME_print and may
+    // BoringSSL does not support othername in GENERAL_NAME_print and may
     // not define these NIDs.
-#if OPENSSL_VERSION_MAJOR >= 3
+#if !NCRYPTO_USE_BORINGSSL
     int nid = OBJ_obj2nid(gen->d.otherName->type_id);
     switch (nid) {
       case NID_id_on_SmtpUTF8Mailbox:
@@ -1167,35 +1280,41 @@ bool PrintGeneralName(const BIOPointer& out, const GENERAL_NAME* gen) {
         prefix = "NAIRealm";
         break;
     }
-#endif  // OPENSSL_VERSION_MAJOR >= 3
+#endif  // !NCRYPTO_USE_BORINGSSL
     int val_type = gen->d.otherName->value->type;
     if (prefix == nullptr || (unicode && val_type != V_ASN1_UTF8STRING) ||
         (!unicode && val_type != V_ASN1_IA5STRING)) {
-      BIO_printf(out.get(), "othername:<unsupported>");
+      return BIOPointer::WriteAll(out, "othername:<unsupported>");
     } else {
-      BIO_printf(out.get(), "othername:");
+      if (!BIOPointer::WriteAll(out, "othername:")) return false;
       if (unicode) {
         auto name = gen->d.otherName->value->value.utf8string;
-        PrintAltName(out,
-                     reinterpret_cast<const char*>(ASN1_STRING_get0_data(name)),
-                     ASN1_STRING_length(name),
-                     AltNameOption::UTF8,
-                     prefix);
+        if (name == nullptr) return false;
+        int length = ASN1_STRING_length(name);
+        return length >= 0 && PrintAltName(out,
+                                           reinterpret_cast<const char*>(
+                                               ASN1_STRING_get0_data(name)),
+                                           static_cast<size_t>(length),
+                                           AltNameOption::UTF8,
+                                           prefix);
       } else {
         auto name = gen->d.otherName->value->value.ia5string;
-        PrintAltName(out,
-                     reinterpret_cast<const char*>(ASN1_STRING_get0_data(name)),
-                     ASN1_STRING_length(name),
-                     AltNameOption::NONE,
-                     prefix);
+        if (name == nullptr) return false;
+        int length = ASN1_STRING_length(name);
+        return length >= 0 && PrintAltName(out,
+                                           reinterpret_cast<const char*>(
+                                               ASN1_STRING_get0_data(name)),
+                                           static_cast<size_t>(length),
+                                           AltNameOption::NONE,
+                                           prefix);
       }
     }
   } else if (gen->type == GEN_X400) {
     // TODO(tniessen): this is what OpenSSL does, implement properly instead
-    BIO_printf(out.get(), "X400Name:<unsupported>");
+    return BIOPointer::WriteAll(out, "X400Name:<unsupported>");
   } else if (gen->type == GEN_EDIPARTY) {
     // TODO(tniessen): this is what OpenSSL does, implement properly instead
-    BIO_printf(out.get(), "EdiPartyName:<unsupported>");
+    return BIOPointer::WriteAll(out, "EdiPartyName:<unsupported>");
   } else {
     // This is safe because X509V3_EXT_d2i would have returned nullptr in this
     // case already.
@@ -1208,20 +1327,30 @@ bool PrintGeneralName(const BIOPointer& out, const GENERAL_NAME* gen) {
 
 bool SafeX509SubjectAltNamePrint(const BIOPointer& out,
                                  const X509_EXTENSION* ext) {
+  if (!out || ext == nullptr) return false;
   // const_cast needed for OpenSSL < 4.0 which lacks const-correctness
   auto* mext = const_cast<X509_EXTENSION*>(ext);
-  auto ret = OBJ_obj2nid(X509_EXTENSION_get_object(mext));
+  const ASN1_OBJECT* object = X509_EXTENSION_get_object(mext);
+  if (object == nullptr) return false;
+  auto ret = OBJ_obj2nid(object);
   if (ret != NID_subject_alt_name) return false;
 
   GENERAL_NAMES* names = static_cast<GENERAL_NAMES*>(X509V3_EXT_d2i(mext));
   if (names == nullptr) return false;
 
-  bool ok = true;
+  const OPENSSL_SIZE_T count = sk_GENERAL_NAME_num(names);
+  bool ok = count > 0;
 
-  for (OPENSSL_SIZE_T i = 0; i < sk_GENERAL_NAME_num(names); i++) {
+  for (OPENSSL_SIZE_T i = 0; ok && i < count; i++) {
     GENERAL_NAME* gen = sk_GENERAL_NAME_value(names, i);
+    if (gen == nullptr) {
+      ok = false;
+      break;
+    }
 
-    if (i != 0) BIO_write(out.get(), ", ", 2);
+    if (i != 0 && !(ok = BIOPointer::WriteAll(out, ", "))) {
+      break;
+    }
 
     if (!(ok = ncrypto::PrintGeneralName(out, gen))) {
       break;
@@ -1233,33 +1362,47 @@ bool SafeX509SubjectAltNamePrint(const BIOPointer& out,
 }
 
 bool SafeX509InfoAccessPrint(const BIOPointer& out, const X509_EXTENSION* ext) {
+  if (!out || ext == nullptr) return false;
   // const_cast needed for OpenSSL < 4.0 which lacks const-correctness
   auto* mext = const_cast<X509_EXTENSION*>(ext);
-  auto ret = OBJ_obj2nid(X509_EXTENSION_get_object(mext));
+  const ASN1_OBJECT* object = X509_EXTENSION_get_object(mext);
+  if (object == nullptr) return false;
+  auto ret = OBJ_obj2nid(object);
   if (ret != NID_info_access) return false;
 
   AUTHORITY_INFO_ACCESS* descs =
       static_cast<AUTHORITY_INFO_ACCESS*>(X509V3_EXT_d2i(mext));
   if (descs == nullptr) return false;
 
-  bool ok = true;
+  const OPENSSL_SIZE_T count = sk_ACCESS_DESCRIPTION_num(descs);
+  bool ok = count > 0;
 
-  for (OPENSSL_SIZE_T i = 0; i < sk_ACCESS_DESCRIPTION_num(descs); i++) {
+  for (OPENSSL_SIZE_T i = 0; ok && i < count; i++) {
     ACCESS_DESCRIPTION* desc = sk_ACCESS_DESCRIPTION_value(descs, i);
+    if (desc == nullptr || desc->method == nullptr ||
+        desc->location == nullptr) {
+      ok = false;
+      break;
+    }
 
-    if (i != 0) BIO_write(out.get(), "\n", 1);
+    if (i != 0 && !(ok = BIOPointer::WriteAll(out, "\n"))) {
+      break;
+    }
 
-    char objtmp[80];
-    i2t_ASN1_OBJECT(objtmp, sizeof(objtmp), desc->method);
-    BIO_printf(out.get(), "%s - ", objtmp);
+    auto method = ObjectToText(desc->method, false);
+    if (!(ok = method.has_value() &&
+               BIOPointer::WriteAll(out, method.value()) &&
+               BIOPointer::WriteAll(out, " - "))) {
+      break;
+    }
     if (!(ok = ncrypto::PrintGeneralName(out, desc->location))) {
       break;
     }
   }
   sk_ACCESS_DESCRIPTION_pop_free(descs, ACCESS_DESCRIPTION_free);
 
-#if OPENSSL_VERSION_MAJOR < 3
-  BIO_write(out.get(), "\n", 1);
+#if NCRYPTO_USE_BORINGSSL
+  if (ok && !BIOPointer::WriteAll(out, "\n")) return false;
 #endif
 
   return ok;
@@ -1296,7 +1439,7 @@ X509View X509Pointer::view() const {
 }
 
 BIOPointer X509View::toPEM() const {
-  ClearErrorOnReturn clearErrorOnReturn;
+  MarkPopErrorOnReturn mark_pop_error_on_return;
   if (cert_ == nullptr) return {};
   BIOPointer bio(BIO_new(BIO_s_mem()));
   if (!bio) return {};
@@ -1305,7 +1448,7 @@ BIOPointer X509View::toPEM() const {
 }
 
 BIOPointer X509View::toDER() const {
-  ClearErrorOnReturn clearErrorOnReturn;
+  MarkPopErrorOnReturn mark_pop_error_on_return;
   if (cert_ == nullptr) return {};
   BIOPointer bio(BIO_new(BIO_s_mem()));
   if (!bio) return {};
@@ -1314,85 +1457,119 @@ BIOPointer X509View::toDER() const {
 }
 
 const X509Name X509View::getSubjectName() const {
-  ClearErrorOnReturn clearErrorOnReturn;
+  MarkPopErrorOnReturn mark_pop_error_on_return;
   if (cert_ == nullptr) return {};
   return X509Name(X509_get_subject_name(cert_));
 }
 
 const X509Name X509View::getIssuerName() const {
-  ClearErrorOnReturn clearErrorOnReturn;
+  MarkPopErrorOnReturn mark_pop_error_on_return;
   if (cert_ == nullptr) return {};
   return X509Name(X509_get_issuer_name(cert_));
 }
 
 BIOPointer X509View::getSubject() const {
-  ClearErrorOnReturn clearErrorOnReturn;
+  MarkPopErrorOnReturn mark_pop_error_on_return;
   if (cert_ == nullptr) return {};
-  BIOPointer bio(BIO_new(BIO_s_mem()));
+  const X509_NAME* name = X509_get_subject_name(cert_);
+  if (name == nullptr) return {};
+  BIOPointer bio = BIOPointer::NewMem();
   if (!bio) return {};
-  if (X509_NAME_print_ex(bio.get(),
-                         X509_get_subject_name(cert_),
-                         0,
-                         kX509NameFlagsMultiline) <= 0) {
+  if (X509_NAME_print_ex(bio.get(), name, 0, kX509NameFlagsMultiline) < 0) {
     return {};
   }
   return bio;
 }
 
-BIOPointer X509View::getSubjectAltName() const {
-  ClearErrorOnReturn clearErrorOnReturn;
+BIOPointer X509View::getSubjectAltName(bool* has_extension) const {
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  if (has_extension != nullptr) *has_extension = false;
   if (cert_ == nullptr) return {};
-  BIOPointer bio(BIO_new(BIO_s_mem()));
-  if (!bio) return {};
   int index = X509_get_ext_by_NID(cert_, NID_subject_alt_name, -1);
-  if (index < 0 ||
-      !SafeX509SubjectAltNamePrint(bio, X509_get_ext(cert_, index))) {
+  if (index < 0) return {};
+  if (has_extension != nullptr) *has_extension = true;
+
+  const X509_EXTENSION* extension = X509_get_ext(cert_, index);
+  BIOPointer bio = BIOPointer::NewMem();
+  if (!bio || extension == nullptr ||
+      !SafeX509SubjectAltNamePrint(bio, extension)) {
     return {};
   }
   return bio;
 }
 
 BIOPointer X509View::getIssuer() const {
-  ClearErrorOnReturn clearErrorOnReturn;
+  MarkPopErrorOnReturn mark_pop_error_on_return;
   if (cert_ == nullptr) return {};
-  BIOPointer bio(BIO_new(BIO_s_mem()));
+  const X509_NAME* name = X509_get_issuer_name(cert_);
+  if (name == nullptr) return {};
+  BIOPointer bio = BIOPointer::NewMem();
   if (!bio) return {};
-  if (X509_NAME_print_ex(
-          bio.get(), X509_get_issuer_name(cert_), 0, kX509NameFlagsMultiline) <=
-      0) {
+  if (X509_NAME_print_ex(bio.get(), name, 0, kX509NameFlagsMultiline) < 0) {
     return {};
   }
   return bio;
 }
 
-BIOPointer X509View::getInfoAccess() const {
-  ClearErrorOnReturn clearErrorOnReturn;
+BIOPointer X509View::getInfoAccess(bool* has_extension) const {
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  if (has_extension != nullptr) *has_extension = false;
   if (cert_ == nullptr) return {};
+  const int index = X509_get_ext_by_NID(cert_, NID_info_access, -1);
+  if (index < 0) return {};
+  if (has_extension != nullptr) *has_extension = true;
   BIOPointer bio(BIO_new(BIO_s_mem()));
   if (!bio) return {};
-  int index = X509_get_ext_by_NID(cert_, NID_info_access, -1);
-  if (index < 0) return {};
-  if (!SafeX509InfoAccessPrint(bio, X509_get_ext(cert_, index))) {
+  const X509_EXTENSION* extension = X509_get_ext(cert_, index);
+  if (extension == nullptr || !SafeX509InfoAccessPrint(bio, extension)) {
     return {};
   }
   return bio;
 }
+
+namespace {
+bool IsX509TimePrintable(const ASN1_TIME* time) {
+#if NCRYPTO_USE_BORINGSSL
+  // BoringSSL's ASN1_TIME_check() accepts legacy timezone offsets that its
+  // ASN1_TIME_print() deliberately rejects. Use the same strict conversion
+  // path as its printer so the fallback is selected before writing output.
+  int64_t ignored{};
+  return ASN1_TIME_to_posix(time, &ignored) == 1;
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  return ASN1_TIME_check(time) == 1;
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+}  // namespace
 
 BIOPointer X509View::getValidFrom() const {
-  ClearErrorOnReturn clearErrorOnReturn;
+  MarkPopErrorOnReturn mark_pop_error_on_return;
   if (cert_ == nullptr) return {};
-  BIOPointer bio(BIO_new(BIO_s_mem()));
+  const ASN1_TIME* time = X509_get0_notBefore(cert_);
+  if (time == nullptr) return {};
+  BIOPointer bio = BIOPointer::NewMem();
   if (!bio) return {};
-  ASN1_TIME_print(bio.get(), X509_get0_notBefore(cert_));
+  if (IsX509TimePrintable(time)) {
+    if (ASN1_TIME_print(bio.get(), time) <= 0) return {};
+  } else if (!BIOPointer::WriteAll(bio, "Bad time value")) {
+    return {};
+  }
   return bio;
 }
 
 BIOPointer X509View::getValidTo() const {
-  ClearErrorOnReturn clearErrorOnReturn;
+  MarkPopErrorOnReturn mark_pop_error_on_return;
   if (cert_ == nullptr) return {};
-  BIOPointer bio(BIO_new(BIO_s_mem()));
+  const ASN1_TIME* time = X509_get0_notAfter(cert_);
+  if (time == nullptr) return {};
+  BIOPointer bio = BIOPointer::NewMem();
   if (!bio) return {};
-  ASN1_TIME_print(bio.get(), X509_get0_notAfter(cert_));
+  if (IsX509TimePrintable(time)) {
+    if (ASN1_TIME_print(bio.get(), time) <= 0) return {};
+  } else if (!BIOPointer::WriteAll(bio, "Bad time value")) {
+    return {};
+  }
   return bio;
 }
 
@@ -1406,6 +1583,7 @@ std::optional<std::string_view> X509View::getSignatureAlgorithm() const {
 }
 
 std::optional<std::string> X509View::getSignatureAlgorithmOID() const {
+  MarkPopErrorOnReturn mark_pop_error_on_return;
   if (cert_ == nullptr) return std::nullopt;
   const X509_ALGOR* alg = nullptr;
   X509_get0_signature(nullptr, &alg, cert_);
@@ -1413,37 +1591,46 @@ std::optional<std::string> X509View::getSignatureAlgorithmOID() const {
   const ASN1_OBJECT* obj = nullptr;
   X509_ALGOR_get0(&obj, nullptr, nullptr, alg);
   if (obj == nullptr) return std::nullopt;
-  std::array<char, 128> buf{};
-  int len = OBJ_obj2txt(buf.data(), buf.size(), obj, 1);
-  if (len < 0 || static_cast<size_t>(len) >= buf.size()) return std::nullopt;
-  return std::string(buf.data(), static_cast<size_t>(len));
+  return ObjectToText(obj, true);
 }
 
-int64_t X509View::getValidToTime() const {
-#ifdef OPENSSL_IS_BORINGSSL
+std::optional<int64_t> X509View::getValidToTime() const {
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  if (cert_ == nullptr) return std::nullopt;
+  const ASN1_TIME* time = X509_get0_notAfter(cert_);
+  if (time == nullptr) return std::nullopt;
+#if NCRYPTO_USE_BORINGSSL
   // Boringssl does not implement ASN1_TIME_to_tm in a public way,
   // and only recently added ASN1_TIME_to_posix. Some boringssl
   // users on older version may still need to patch around this
   // or use a different implementation.
-  int64_t tp;
-  ASN1_TIME_to_posix(X509_get0_notAfter(cert_), &tp);
+  int64_t tp{};
+  if (ASN1_TIME_to_posix(time, &tp) != 1) return std::nullopt;
   return tp;
-#else
-  struct tm tp;
-  ASN1_TIME_to_tm(X509_get0_notAfter(cert_), &tp);
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  struct tm tp {};
+  if (ASN1_TIME_to_tm(time, &tp) != 1) return std::nullopt;
   return PortableTimeGM(&tp);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
-int64_t X509View::getValidFromTime() const {
-#ifdef OPENSSL_IS_BORINGSSL
-  int64_t tp;
-  ASN1_TIME_to_posix(X509_get0_notBefore(cert_), &tp);
+std::optional<int64_t> X509View::getValidFromTime() const {
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  if (cert_ == nullptr) return std::nullopt;
+  const ASN1_TIME* time = X509_get0_notBefore(cert_);
+  if (time == nullptr) return std::nullopt;
+#if NCRYPTO_USE_BORINGSSL
+  int64_t tp{};
+  if (ASN1_TIME_to_posix(time, &tp) != 1) return std::nullopt;
   return tp;
-#else
-  struct tm tp;
-  ASN1_TIME_to_tm(X509_get0_notBefore(cert_), &tp);
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  struct tm tp {};
+  if (ASN1_TIME_to_tm(time, &tp) != 1) return std::nullopt;
   return PortableTimeGM(&tp);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -1480,29 +1667,234 @@ bool X509View::isCA() const {
   return X509_check_ca(const_cast<X509*>(cert_)) == 1;
 }
 
+namespace {
+bool CopyStringBytes(const ASN1_STRING* value,
+                     std::vector<unsigned char>* output) {
+  if (value == nullptr) return false;
+  const int length = ASN1_STRING_length(value);
+  const unsigned char* data = ASN1_STRING_get0_data(value);
+  if (length < 0 || (length > 0 && data == nullptr)) return false;
+  if (length == 0) {
+    output->clear();
+  } else {
+    output->assign(data, data + static_cast<size_t>(length));
+  }
+  return true;
+}
+
+bool CanConvertNameValueToUtf8(const ASN1_STRING* value) {
+  if (value == nullptr) return false;
+  switch (ASN1_STRING_type(value)) {
+    case V_ASN1_UTF8STRING:
+    case V_ASN1_NUMERICSTRING:
+    case V_ASN1_PRINTABLESTRING:
+    case V_ASN1_T61STRING:
+    case V_ASN1_IA5STRING:
+    case V_ASN1_UTCTIME:
+    case V_ASN1_GENERALIZEDTIME:
+    case V_ASN1_ISO64STRING:
+    case V_ASN1_UNIVERSALSTRING:
+    case V_ASN1_BMPSTRING:
+      return true;
+    default:
+      return false;
+  }
+}
+
+std::optional<size_t> GetEncodedRdnCount(const X509_NAME* name) {
+  const unsigned char* der = nullptr;
+  size_t der_length = 0;
+  if (X509_NAME_get0_der(name, &der, &der_length) != 1 || der == nullptr ||
+      der_length > static_cast<size_t>(LONG_MAX)) {
+    return std::nullopt;
+  }
+
+  const unsigned char* cursor = der;
+  ASN1SequencePointer rdns(d2i_ASN1_SEQUENCE_ANY(
+      nullptr, &cursor, static_cast<long>(der_length)));  // NOLINT(runtime/int)
+  if (!rdns || cursor != der + der_length) return std::nullopt;
+
+  const OPENSSL_SIZE_T count = sk_ASN1_TYPE_num(rdns.get());
+  for (OPENSSL_SIZE_T i = 0; i < count; i++) {
+    const ASN1_TYPE* rdn = sk_ASN1_TYPE_value(rdns.get(), i);
+    if (rdn == nullptr || ASN1_TYPE_get(rdn) != V_ASN1_SET) {
+      return std::nullopt;
+    }
+  }
+  return static_cast<size_t>(count);
+}
+
+std::optional<X509NameInspection> InspectName(const X509_NAME* name) {
+  if (name == nullptr) return std::nullopt;
+  const int count = X509_NAME_entry_count(name);
+  if (count < 0) return std::nullopt;
+  const auto encoded_rdn_count = GetEncodedRdnCount(name);
+  if (!encoded_rdn_count.has_value()) return std::nullopt;
+
+  X509NameInspection output;
+  output.reserve(static_cast<size_t>(count));
+  int previous_set = -1;
+  for (int i = 0; i < count; i++) {
+    const X509_NAME_ENTRY* entry = X509_NAME_get_entry(name, i);
+    if (entry == nullptr) return std::nullopt;
+
+    const ASN1_OBJECT* object = X509_NAME_ENTRY_get_object(entry);
+    const ASN1_STRING* value = X509_NAME_ENTRY_get_data(entry);
+    auto oid = ObjectToText(object, true);
+    const int set = X509_NAME_ENTRY_set(entry);
+    if (!oid.has_value() || value == nullptr || set < 0 ||
+        (set != previous_set &&
+         (previous_set == INT_MAX || set != previous_set + 1))) {
+      return std::nullopt;
+    }
+    previous_set = set;
+
+    X509NameAttribute attribute{
+        .set = set,
+        .oid = std::move(oid.value()),
+    };
+    if (CanConvertNameValueToUtf8(value)) {
+      unsigned char* data = nullptr;
+      const int length = ASN1_STRING_to_UTF8(&data, value);
+      DataPointer owned(data, length > 0 ? static_cast<size_t>(length) : 0);
+      if (length < 0 || (length > 0 && !owned)) return std::nullopt;
+      attribute.value =
+          length == 0 ? std::string()
+                      : std::string(reinterpret_cast<const char*>(owned.get()),
+                                    static_cast<size_t>(length));
+    }
+    output.push_back(std::move(attribute));
+  }
+  const size_t inspected_rdn_count =
+      previous_set < 0 ? 0 : static_cast<size_t>(previous_set) + 1;
+  if (inspected_rdn_count != encoded_rdn_count.value()) return std::nullopt;
+  return output;
+}
+
+template <typename GetExtension>
+std::optional<std::vector<X509RawExtension>> InspectExtensions(
+    OPENSSL_SIZE_T count, GetExtension get_extension) {
+  std::vector<X509RawExtension> output;
+  output.reserve(static_cast<size_t>(count));
+  for (OPENSSL_SIZE_T i = 0; i < count; i++) {
+    const X509_EXTENSION* extension = get_extension(i);
+    if (extension == nullptr) return std::nullopt;
+
+    auto* mutable_extension = const_cast<X509_EXTENSION*>(extension);
+    auto oid = ObjectToText(X509_EXTENSION_get_object(mutable_extension), true);
+    const ASN1_OCTET_STRING* value = X509_EXTENSION_get_data(mutable_extension);
+    if (!oid.has_value() || value == nullptr) return std::nullopt;
+
+    X509RawExtension inspected{
+        .oid = std::move(oid.value()),
+        .critical = X509_EXTENSION_get_critical(mutable_extension) != 0,
+    };
+    if (!CopyStringBytes(value, &inspected.value)) return std::nullopt;
+    output.push_back(std::move(inspected));
+  }
+  return output;
+}
+}  // namespace
+
+std::optional<std::vector<X509RawExtension>> inspectX509Extensions(
+    const STACK_OF(X509_EXTENSION) * extensions) {
+  if (extensions == nullptr) return std::nullopt;
+  return InspectExtensions(sk_X509_EXTENSION_num(extensions),
+                           [extensions](OPENSSL_SIZE_T index) {
+                             return sk_X509_EXTENSION_value(extensions, index);
+                           });
+}
+
+std::optional<int64_t> X509View::getVersion() const {
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  if (cert_ == nullptr) return std::nullopt;
+  const long version = X509_get_version(cert_);  // NOLINT(runtime/int)
+  if (version < 0 || version > 2) return std::nullopt;
+  return static_cast<int64_t>(version) + 1;
+}
+
+std::optional<X509NameInspection> X509View::inspectSubjectName() const {
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  if (cert_ == nullptr) return std::nullopt;
+  return InspectName(X509_get_subject_name(cert_));
+}
+
+std::optional<X509NameInspection> X509View::inspectIssuerName() const {
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  if (cert_ == nullptr) return std::nullopt;
+  return InspectName(X509_get_issuer_name(cert_));
+}
+
+std::optional<std::vector<X509RawExtension>> X509View::inspectExtensions()
+    const {
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  if (cert_ == nullptr) return std::nullopt;
+  const int count = X509_get_ext_count(cert_);
+  if (count < 0) return std::nullopt;
+  return InspectExtensions(
+      static_cast<OPENSSL_SIZE_T>(count), [this](OPENSSL_SIZE_T index) {
+        return X509_get_ext(cert_, static_cast<int>(index));
+      });
+}
+
 bool X509View::isIssuedBy(const X509View& issuer) const {
-  ClearErrorOnReturn clearErrorOnReturn;
+  MarkPopErrorOnReturn mark_pop_error_on_return;
   if (cert_ == nullptr || issuer.cert_ == nullptr) return false;
   return X509_check_issued(const_cast<X509*>(issuer.cert_),
                            const_cast<X509*>(cert_)) == X509_V_OK;
 }
 
-bool X509View::checkPrivateKey(const EVPKeyPointer& pkey) const {
-  ClearErrorOnReturn clearErrorOnReturn;
-  if (cert_ == nullptr || pkey == nullptr) return false;
-  return X509_check_private_key(const_cast<X509*>(cert_), pkey.get()) == 1;
+X509View::CheckKeyResult X509View::checkPrivateKey(
+    const EVPKeyPointer& pkey) const {
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  if (cert_ == nullptr || pkey == nullptr) {
+    return CheckKeyResult::OPERATION_FAILED;
+  }
+
+  EVPKeyPointer certificate_key(X509_get_pubkey(const_cast<X509*>(cert_)));
+  if (!certificate_key) return CheckKeyResult::OPERATION_FAILED;
+#if NCRYPTO_USE_BORINGSSL
+  if (EVP_PKEY_is_opaque(certificate_key.get()) ||
+      EVP_PKEY_is_opaque(pkey.get())) {
+    return CheckKeyResult::UNSUPPORTED_OPERATION;
+  }
+#endif
+  const int result = EVP_PKEY_eq(certificate_key.get(), pkey.get());
+  switch (result) {
+    case 1:
+      return CheckKeyResult::MATCH;
+    case 0:
+    case -1:
+      return CheckKeyResult::NO_MATCH;
+    case -2:
+      return CheckKeyResult::UNSUPPORTED_OPERATION;
+    default:
+      return CheckKeyResult::OPERATION_FAILED;
+  }
 }
 
-bool X509View::checkPublicKey(const EVPKeyPointer& pkey) const {
+Result<bool, int> X509View::checkPublicKey(const EVPKeyPointer& pkey) const {
   ClearErrorOnReturn clearErrorOnReturn;
-  if (cert_ == nullptr || pkey == nullptr) return false;
-  return X509_verify(const_cast<X509*>(cert_), pkey.get()) == 1;
+  if (cert_ == nullptr || pkey == nullptr) return Result<bool, int>(-1);
+  const int result = X509_verify(const_cast<X509*>(cert_), pkey.get());
+  if (result >= 0) return Result<bool, int>(result == 1);
+
+  const auto error = ERR_peek_last_error();
+#if !NCRYPTO_USE_BORINGSSL
+  // A wrong key type or malformed signature BIT STRING cannot verify.
+  if (ERR_GET_LIB(error) == ERR_LIB_ASN1 &&
+      (ERR_GET_REASON(error) == ASN1_R_WRONG_PUBLIC_KEY_TYPE ||
+       ERR_GET_REASON(error) == ASN1_R_INVALID_BIT_STRING_BITS_LEFT)) {
+    return Result<bool, int>(false);
+  }
+#endif
+  return Result<bool, int>(int{result}, error);
 }
 
 X509View::CheckMatch X509View::checkHost(const std::string_view host,
                                          int flags,
                                          DataPointer* peerName) const {
-  ClearErrorOnReturn clearErrorOnReturn;
+  MarkPopErrorOnReturn mark_pop_error_on_return;
   if (cert_ == nullptr) return CheckMatch::NO_MATCH;
   char* peername;
   switch (X509_check_host(
@@ -1525,7 +1917,7 @@ X509View::CheckMatch X509View::checkHost(const std::string_view host,
 
 X509View::CheckMatch X509View::checkEmail(const std::string_view email,
                                           int flags) const {
-  ClearErrorOnReturn clearErrorOnReturn;
+  MarkPopErrorOnReturn mark_pop_error_on_return;
   if (cert_ == nullptr) return CheckMatch::NO_MATCH;
   switch (X509_check_email(
       const_cast<X509*>(cert_), email.data(), email.size(), flags)) {
@@ -1540,11 +1932,12 @@ X509View::CheckMatch X509View::checkEmail(const std::string_view email,
   }
 }
 
-X509View::CheckMatch X509View::checkIp(const std::string_view ip,
+X509View::CheckMatch X509View::checkIp(const Buffer<const unsigned char>& ip,
                                        int flags) const {
-  ClearErrorOnReturn clearErrorOnReturn;
+  MarkPopErrorOnReturn mark_pop_error_on_return;
   if (cert_ == nullptr) return CheckMatch::NO_MATCH;
-  switch (X509_check_ip_asc(const_cast<X509*>(cert_), ip.data(), flags)) {
+  if (ip.len != 4 && ip.len != 16) return CheckMatch::INVALID_NAME;
+  switch (X509_check_ip(const_cast<X509*>(cert_), ip.data, ip.len, flags)) {
     case 0:
       return CheckMatch::NO_MATCH;
     case 1:
@@ -1600,7 +1993,7 @@ X509Pointer X509View::clone() const {
 Result<X509Pointer, int> X509Pointer::Parse(
     Buffer<const unsigned char> buffer) {
   ClearErrorOnReturn clearErrorOnReturn;
-  BIOPointer bio(BIO_new_mem_buf(buffer.data, buffer.len));
+  auto bio = BIOPointer::New(buffer);
   if (!bio) return Result<X509Pointer, int>(ERR_get_error());
 
   X509Pointer pem(
@@ -1614,53 +2007,83 @@ Result<X509Pointer, int> X509Pointer::Parse(
   return Result<X509Pointer, int>(ERR_get_error());
 }
 
-bool X509View::enumUsages(UsageCallback callback) const {
-  if (cert_ == nullptr) return false;
-  StackOfASN1 eku(static_cast<STACK_OF(ASN1_OBJECT)*>(
-      X509_get_ext_d2i(cert_, NID_ext_key_usage, nullptr, nullptr)));
-  if (!eku) return false;
+X509View::UsageResult X509View::enumUsages(UsageCallback callback) const {
+  if (cert_ == nullptr) return UsageResult::OPERATION_FAILED;
+  StackOfASN1 eku;
+  int critical = -1;
+  {
+    MarkPopErrorOnReturn mark_pop_error_on_return;
+    eku.reset(static_cast<STACK_OF(ASN1_OBJECT)*>(
+        X509_get_ext_d2i(cert_, NID_ext_key_usage, &critical, nullptr)));
+  }
+  if (!eku) {
+    // The decoder reports absence as -1 and duplicate extensions as -2.
+    return critical == -1 ? UsageResult::ABSENT : UsageResult::OPERATION_FAILED;
+  }
   const int count = sk_ASN1_OBJECT_num(eku.get());
-  char buf[256]{};
 
   for (int i = 0; i < count; i++) {
-    if (OBJ_obj2txt(buf, sizeof(buf), sk_ASN1_OBJECT_value(eku.get(), i), 1) >=
-        0) {
-      callback(buf);
+    std::optional<std::string> usage;
+    {
+      MarkPopErrorOnReturn mark_pop_error_on_return;
+      usage = ObjectToText(sk_ASN1_OBJECT_value(eku.get(), i), true);
     }
+    if (!usage.has_value()) return UsageResult::OPERATION_FAILED;
+    callback(usage->c_str());
   }
-  return true;
+  return UsageResult::PRESENT;
 }
 
 bool X509View::ifRsa(KeyCallback<Rsa> callback) const {
   if (cert_ == nullptr) return true;
-  OSSL3_CONST EVP_PKEY* pkey = X509_get0_pubkey(cert_);
-  auto id = EVP_PKEY_id(pkey);
-  if (id == EVP_PKEY_RSA || id == EVP_PKEY_RSA2 || id == EVP_PKEY_RSA_PSS) {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
-    Rsa rsa(pkey);
+  OSSL3_CONST EVP_PKEY* pkey;
+  {
+    MarkPopErrorOnReturn mark_pop_error_on_return;
+    pkey = X509_get0_pubkey(cert_);
+  }
+  if (pkey == nullptr) return true;
+  if (EVPKeyPointer::isRsaVariant(pkey)) {
+    std::optional<Rsa> rsa;
+    {
+      MarkPopErrorOnReturn mark_pop_error_on_return;
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+      rsa.emplace(pkey);
+#elif NCRYPTO_USE_BORINGSSL
+      rsa.emplace(EVP_PKEY_get0_RSA(pkey));
 #else
-    Rsa rsa(EVP_PKEY_get0_RSA(pkey));
+#error "Unsupported crypto backend"
 #endif
-    if (!rsa) [[unlikely]]
+    }
+    if (!*rsa) [[unlikely]]
       return true;
-    return callback(rsa);
+    return callback(*rsa);
   }
   return true;
 }
 
 bool X509View::ifEc(KeyCallback<Ec> callback) const {
   if (cert_ == nullptr) return true;
-  OSSL3_CONST EVP_PKEY* pkey = X509_get0_pubkey(cert_);
-  auto id = EVP_PKEY_id(pkey);
-  if (id == EVP_PKEY_EC) {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
-    Ec ec(pkey);
+  OSSL3_CONST EVP_PKEY* pkey;
+  {
+    MarkPopErrorOnReturn mark_pop_error_on_return;
+    pkey = X509_get0_pubkey(cert_);
+  }
+  if (pkey == nullptr) return true;
+  if (EVPKeyPointer::isA(pkey, KeyAlgorithm::EC)) {
+    std::optional<Ec> ec;
+    {
+      MarkPopErrorOnReturn mark_pop_error_on_return;
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+      ec.emplace(pkey);
+#elif NCRYPTO_USE_BORINGSSL
+      ec.emplace(EVP_PKEY_get0_EC_KEY(pkey));
 #else
-    Ec ec(EVP_PKEY_get0_EC_KEY(pkey));
+#error "Unsupported crypto backend"
 #endif
-    if (!ec) [[unlikely]]
+    }
+    if (!*ec) [[unlikely]]
       return true;
-    return callback(ec);
+    return callback(*ec);
   }
   return true;
 }
@@ -1685,10 +2108,12 @@ X509Pointer X509Pointer::IssuerFrom(const SSL_CTX* ctx, const X509View& cert) {
 }
 
 X509Pointer X509Pointer::PeerFrom(const SSLPointer& ssl) {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return X509Pointer(SSL_get1_peer_certificate(ssl.get()));
-#else
+#elif NCRYPTO_USE_BORINGSSL
   return X509Pointer(SSL_get_peer_certificate(ssl.get()));
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -1776,8 +2201,10 @@ BIOPointer BIOPointer::NewSecMem() {
 #ifdef OPENSSL_IS_BORINGSSL
   // Boringssl does not implement the BIO_s_secmem API.
   return BIOPointer(BIO_new(BIO_s_mem()));
-#else
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
   return BIOPointer(BIO_new(BIO_s_secmem()));
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -1787,7 +2214,15 @@ BIOPointer BIOPointer::New(const BIO_METHOD* method) {
 }
 
 BIOPointer BIOPointer::New(const void* data, size_t len) {
-  return BIOPointer(BIO_new_mem_buf(data, len));
+#if NCRYPTO_USE_BORINGSSL
+  using BioLength = ossl_ssize_t;
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  using BioLength = int;
+#else
+#error "Unsupported crypto backend"
+#endif
+  if (!std::in_range<BioLength>(len)) return {};
+  return BIOPointer(BIO_new_mem_buf(data, static_cast<BioLength>(len)));
 }
 
 BIOPointer BIOPointer::NewFile(const char* filename, const char* mode) {
@@ -1809,29 +2244,34 @@ int BIOPointer::Write(BIOPointer* bio, std::string_view message) {
   return BIO_write(bio->get(), message.data(), message.size());
 }
 
+bool BIOPointer::WriteAll(const BIOPointer& bio, std::string_view message) {
+  if (!bio) return false;
+  while (!message.empty()) {
+    const size_t chunk_size =
+        std::min(message.size(), static_cast<size_t>(INT_MAX));
+    const int length = static_cast<int>(chunk_size);
+    if (BIO_write(bio.get(), message.data(), length) != length) return false;
+    message.remove_prefix(chunk_size);
+  }
+  return true;
+}
+
 // ============================================================================
 // DHPointer
 
 namespace {
-bool EqualNoCase(const std::string_view a, const std::string_view b) {
-  if (a.size() != b.size()) return false;
-  return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](char a, char b) {
-    return std::tolower(a) == std::tolower(b);
-  });
-}
-
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
 const char* GetOpenSSLDhGroupName(const std::string_view name,
                                   DHPointer::FindGroupOption option) {
   if (option != DHPointer::FindGroupOption::NO_SMALL_PRIMES &&
-      EqualNoCase(name, "modp5")) {
+      CaseInsensitiveNameEqual()(name, "modp5")) {
     return "modp_1536";
   }
-  if (EqualNoCase(name, "modp14")) return "modp_2048";
-  if (EqualNoCase(name, "modp15")) return "modp_3072";
-  if (EqualNoCase(name, "modp16")) return "modp_4096";
-  if (EqualNoCase(name, "modp17")) return "modp_6144";
-  if (EqualNoCase(name, "modp18")) return "modp_8192";
+  if (CaseInsensitiveNameEqual()(name, "modp14")) return "modp_2048";
+  if (CaseInsensitiveNameEqual()(name, "modp15")) return "modp_3072";
+  if (CaseInsensitiveNameEqual()(name, "modp16")) return "modp_4096";
+  if (CaseInsensitiveNameEqual()(name, "modp17")) return "modp_6144";
+  if (CaseInsensitiveNameEqual()(name, "modp18")) return "modp_8192";
   return nullptr;
 }
 
@@ -1897,7 +2337,7 @@ std::optional<int> CheckDhParams(const BIGNUM* p,
                                  const BIGNUM* g,
                                  const BIGNUM* q,
                                  const BIGNUM* j) {
-  // TODO(panva): In a semver-major, consider tightening OpenSSL 3 validation
+  // TODO(panva): In a semver-major, consider tightening OpenSSL validation
   // to report generator and q failures as strictly as legacy DH_check().
   if (p == nullptr || g == nullptr) return std::nullopt;
 
@@ -1985,7 +2425,7 @@ std::optional<int> CheckDhParams(const BIGNUM* p,
 #endif
 }  // namespace
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
 DHPointer::DHPointer(EVPKeyPointer&& key, const char* group_name)
     : dh_(key.release()), group_name_(group_name) {}
 
@@ -1993,12 +2433,14 @@ DHPointer::DHPointer(BignumPointer&& p,
                      BignumPointer&& g,
                      const char* group_name)
     : p_(std::move(p)), g_(std::move(g)), group_name_(group_name) {}
-#else
+#elif NCRYPTO_USE_BORINGSSL
 DHPointer::DHPointer(DH* dh) : dh_(dh) {}
+#else
+#error "Unsupported crypto backend"
 #endif
 
 DHPointer::DHPointer(DHPointer&& other) noexcept
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
     : dh_(other.dh_.release()),
       p_(std::move(other.p_)),
       g_(std::move(other.g_)),
@@ -2007,9 +2449,11 @@ DHPointer::DHPointer(DHPointer&& other) noexcept
       group_name_(other.group_name_) {
   other.group_name_ = nullptr;
 }
-#else
+#elif NCRYPTO_USE_BORINGSSL
     : dh_(other.release()) {
 }
+#else
+#error "Unsupported crypto backend"
 #endif
 
 DHPointer& DHPointer::operator=(DHPointer&& other) noexcept {
@@ -2023,14 +2467,16 @@ DHPointer::~DHPointer() {
 }
 
 void DHPointer::reset(
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
     EVP_PKEY* dh
-#else
+#elif NCRYPTO_USE_BORINGSSL
     DH* dh
+#else
+#error "Unsupported crypto backend"
 #endif
 ) {
   dh_.reset(dh);
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
   p_.reset();
   g_.reset();
   pub_key_.reset();
@@ -2039,7 +2485,7 @@ void DHPointer::reset(
 #endif
 }
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
 EVP_PKEY* DHPointer::release() {
   if (!dh_ && p_ && g_) {
     auto pkey =
@@ -2056,16 +2502,18 @@ EVP_PKEY* DHPointer::release() {
   group_name_ = nullptr;
   return dh_.release();
 }
-#else
+#elif NCRYPTO_USE_BORINGSSL
 DH* DHPointer::release() {
   return dh_.release();
 }
+#else
+#error "Unsupported crypto backend"
 #endif
 
 BignumPointer DHPointer::FindGroup(const std::string_view name,
                                    FindGroupOption option) {
 #define V(n, p)                                                                \
-  if (EqualNoCase(name, n)) return BignumPointer(p(nullptr));
+  if (CaseInsensitiveNameEqual()(name, n)) return BignumPointer(p(nullptr));
   if (option != FindGroupOption::NO_SMALL_PRIMES) {
 #ifndef OPENSSL_IS_BORINGSSL
     // Boringssl does not support the 768 and 1024 small primes
@@ -2098,22 +2546,24 @@ DHPointer DHPointer::FromGroup(const std::string_view name,
   auto generator = GetStandardGenerator();
   if (!generator) return {};  // Unable to create the generator.
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   const char* group_name = GetOpenSSLDhGroupName(name, option);
   return DHPointer(std::move(group), std::move(generator), group_name);
-#else
+#elif NCRYPTO_USE_BORINGSSL
   return New(std::move(group), std::move(generator));
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 DHPointer DHPointer::New(BignumPointer&& p, BignumPointer&& g) {
   if (!p || !g) return {};
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   auto pkey = NewDhPKey(p.get(), g.get());
   if (!pkey) return {};
   return DHPointer(std::move(pkey));
-#else
+#elif NCRYPTO_USE_BORINGSSL
   DHPointer dh(DH_new());
   if (!dh) return {};
 
@@ -2128,12 +2578,14 @@ DHPointer DHPointer::New(BignumPointer&& p, BignumPointer&& g) {
   g.release();
 
   return dh;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 DHPointer DHPointer::New(size_t bits, unsigned int generator) {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
-  auto param_ctx = EVPKeyCtxPointer::NewFromID(EVP_PKEY_DH);
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  auto param_ctx = EVPKeyCtxPointer::NewFromAlgorithm(KeyAlgorithm::DH);
   if (!param_ctx.initForParamgen() ||
       !param_ctx.setDhParameters(bits, generator)) {
     return {};
@@ -2142,7 +2594,7 @@ DHPointer DHPointer::New(size_t bits, unsigned int generator) {
   auto key_params = param_ctx.paramgen();
   if (!key_params) return {};
   return DHPointer(std::move(key_params));
-#else
+#elif NCRYPTO_USE_BORINGSSL
   DHPointer dh(DH_new());
   if (!dh) return {};
 
@@ -2151,16 +2603,27 @@ DHPointer DHPointer::New(size_t bits, unsigned int generator) {
   }
 
   return dh;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 DHPointer::CheckResult DHPointer::check() {
   ClearErrorOnReturn clearErrorOnReturn;
   if (!*this) return DHPointer::CheckResult::NONE;
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   // TODO(panva): In a semver-major, consider validating named DH groups
   // through the provider instead of preserving the historical verifyError.
   if (group_name_ != nullptr) return CheckResult::NONE;
+
+  // Like DH_check(), skip primality checks for groups OpenSSL recognizes from
+  // explicitly supplied parameters.
+  size_t group_name_len = 0;
+  if (dh_ &&
+      EVP_PKEY_get_group_name(dh_.get(), nullptr, 0, &group_name_len) == 1 &&
+      group_name_len > 0) {
+    return CheckResult::NONE;
+  }
 
   DeleteFnPtr<BIGNUM, BN_free> p;
   DeleteFnPtr<BIGNUM, BN_free> g;
@@ -2185,11 +2648,13 @@ DHPointer::CheckResult DHPointer::check() {
   auto codes = CheckDhParams(p_bn, g_bn, q_bn, j_bn);
   if (!codes) return DHPointer::CheckResult::CHECK_FAILED;
   return static_cast<CheckResult>(*codes);
-#else
+#elif NCRYPTO_USE_BORINGSSL
   int codes = 0;
   if (DH_check(dh_.get(), &codes) != 1)
     return DHPointer::CheckResult::CHECK_FAILED;
   return static_cast<CheckResult>(codes);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -2199,7 +2664,7 @@ DHPointer::CheckPublicKeyResult DHPointer::checkPublicKey(
   if (!pub_key || !*this) {
     return DHPointer::CheckPublicKeyResult::CHECK_FAILED;
   }
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   DeleteFnPtr<BIGNUM, BN_free> p;
   DeleteFnPtr<BIGNUM, BN_free> g;
   const BIGNUM* p_bn = p_.get();
@@ -2247,7 +2712,7 @@ DHPointer::CheckPublicKeyResult DHPointer::checkPublicKey(
     return DHPointer::CheckPublicKeyResult::INVALID;
   }
   return CheckPublicKeyResult::NONE;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   int codes = 0;
   if (DH_check_pub_key(dh_.get(), pub_key.get(), &codes) != 1) {
     return DHPointer::CheckPublicKeyResult::CHECK_FAILED;
@@ -2261,102 +2726,116 @@ DHPointer::CheckPublicKeyResult DHPointer::checkPublicKey(
     return DHPointer::CheckPublicKeyResult::INVALID;
   }
   return CheckPublicKeyResult::NONE;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 DataPointer DHPointer::getPrime() const {
   if (!*this) return {};
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (p_) return p_.encode();
 
   DeleteFnPtr<BIGNUM, BN_free> p;
   DeleteFnPtr<BIGNUM, BN_free> g;
   if (!GetDhParams(dh_.get(), &p, &g)) return {};
   return BignumPointer::Encode(p.get());
-#else
+#elif NCRYPTO_USE_BORINGSSL
   const BIGNUM* p;
   DH_get0_pqg(dh_.get(), &p, nullptr, nullptr);
   return BignumPointer::Encode(p);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 size_t DHPointer::getPrimeBits() const {
   if (!*this) return 0;
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (p_) return BignumPointer::GetBitCount(p_.get());
 
   DeleteFnPtr<BIGNUM, BN_free> p;
   DeleteFnPtr<BIGNUM, BN_free> g;
   if (!GetDhParams(dh_.get(), &p, &g)) return 0;
   return BignumPointer::GetBitCount(p.get());
-#else
+#elif NCRYPTO_USE_BORINGSSL
   const BIGNUM* p;
   DH_get0_pqg(dh_.get(), &p, nullptr, nullptr);
   return BignumPointer::GetBitCount(p);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 DataPointer DHPointer::getGenerator() const {
   if (!*this) return {};
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (g_) return g_.encode();
 
   DeleteFnPtr<BIGNUM, BN_free> p;
   DeleteFnPtr<BIGNUM, BN_free> g;
   if (!GetDhParams(dh_.get(), &p, &g)) return {};
   return BignumPointer::Encode(g.get());
-#else
+#elif NCRYPTO_USE_BORINGSSL
   const BIGNUM* g;
   DH_get0_pqg(dh_.get(), nullptr, nullptr, &g);
   return BignumPointer::Encode(g);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 DataPointer DHPointer::getPublicKey() const {
   if (!*this) return {};
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (pub_key_) return pub_key_.encode();
   if (!dh_) return {};
 
   DeleteFnPtr<BIGNUM, BN_free> pub_key;
   if (!GetDhKeys(dh_.get(), &pub_key, nullptr)) return {};
   return BignumPointer::Encode(pub_key.get());
-#else
+#elif NCRYPTO_USE_BORINGSSL
   const BIGNUM* pub_key;
   DH_get0_key(dh_.get(), &pub_key, nullptr);
   return BignumPointer::Encode(pub_key);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 DataPointer DHPointer::getPrivateKey() const {
   if (!*this) return {};
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (pvt_key_) return pvt_key_.encode();
   if (!dh_) return {};
 
   DeleteFnPtr<BIGNUM, BN_clear_free> pvt_key;
   if (!GetDhKeys(dh_.get(), nullptr, &pvt_key)) return {};
   return BignumPointer::Encode(pvt_key.get());
-#else
+#elif NCRYPTO_USE_BORINGSSL
   const BIGNUM* pvt_key;
   DH_get0_key(dh_.get(), nullptr, &pvt_key);
   return BignumPointer::Encode(pvt_key);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 bool DHPointer::hasPrivateKey() const {
   if (!*this) return false;
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (pvt_key_) return true;
   if (!dh_) return false;
 
   DeleteFnPtr<BIGNUM, BN_clear_free> pvt_key;
   if (!GetDhKeys(dh_.get(), nullptr, &pvt_key)) return false;
   return pvt_key != nullptr;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   const BIGNUM* pvt_key = nullptr;
   DH_get0_key(dh_.get(), nullptr, &pvt_key);
   return pvt_key != nullptr;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -2364,7 +2843,7 @@ DataPointer DHPointer::generateKeys() {
   ClearErrorOnReturn clearErrorOnReturn;
   if (!*this) return {};
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (p_ && g_) {
     if (!pvt_key_ && !GenerateDhPrivateKey(&pvt_key_, p_.get(), group_name_)) {
       return {};
@@ -2421,26 +2900,30 @@ DataPointer DHPointer::generateKeys() {
   if (EVP_PKEY_keygen(ctx.get(), &generated) != 1) return {};
   dh_.reset(generated);
   return getPublicKey();
-#else
+#elif NCRYPTO_USE_BORINGSSL
   // Key generation failed
   if (!DH_generate_key(dh_.get())) return {};
 
   return getPublicKey();
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 size_t DHPointer::size() const {
   if (!*this) return 0;
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (p_) return BignumPointer::GetByteCount(p_.get());
 
   const int bits = EVP_PKEY_get_bits(dh_.get());
   return bits > 0 ? (static_cast<size_t>(bits) + 7) / 8 : 0;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   int ret = DH_size(dh_.get());
   // DH_size can return a -1 on error but we just want to return a 0
   // in that case so we don't wrap around when returning the size_t.
   return ret >= 0 ? static_cast<size_t>(ret) : 0;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -2448,7 +2931,7 @@ DataPointer DHPointer::computeSecret(const BignumPointer& peer) const {
   ClearErrorOnReturn clearErrorOnReturn;
   if (!*this || !peer) return {};
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (p_ && pvt_key_) {
     auto secret = BignumPointer::NewSecure();
     BignumCtxPointer ctx(BN_CTX_new());
@@ -2493,7 +2976,7 @@ DataPointer DHPointer::computeSecret(const BignumPointer& peer) const {
     return {};
   }
   return dp.resize(out_size);
-#else
+#elif NCRYPTO_USE_BORINGSSL
   auto dp = DataPointer::Alloc(size());
   if (!dp) return {};
 
@@ -2511,12 +2994,14 @@ DataPointer DHPointer::computeSecret(const BignumPointer& peer) const {
   }
 
   return dp;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 bool DHPointer::setPublicKey(BignumPointer&& key) {
   if (!*this) return false;
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (p_ && g_) {
     pub_key_ = std::move(key);
     return true;
@@ -2538,7 +3023,7 @@ bool DHPointer::setPublicKey(BignumPointer&& key) {
   if (!pkey) return false;
   dh_.reset(pkey.release());
   return true;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   if (DH_set0_key(dh_.get(), key.get(), nullptr) == 1) {
     // If DH_set0_key returns successfully, then dh_ takes ownership of the
     // BIGNUM, so we must release it here. Unfortunately coverity does not
@@ -2548,12 +3033,14 @@ bool DHPointer::setPublicKey(BignumPointer&& key) {
     return true;
   }
   return false;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 bool DHPointer::setPrivateKey(BignumPointer&& key) {
   if (!*this) return false;
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (p_ && g_) {
     pvt_key_ = std::move(key);
     return true;
@@ -2575,7 +3062,7 @@ bool DHPointer::setPrivateKey(BignumPointer&& key) {
   if (!pkey) return false;
   dh_.reset(pkey.release());
   return true;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   if (DH_set0_key(dh_.get(), nullptr, key.get()) == 1) {
     // If DH_set0_key returns successfully, then dh_ takes ownership of the
     // BIGNUM, so we must release it here. Unfortunately coverity does not
@@ -2585,6 +3072,8 @@ bool DHPointer::setPrivateKey(BignumPointer&& key) {
     return true;
   }
   return false;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -2597,7 +3086,7 @@ DataPointer DHPointer::stateless(const EVPKeyPointer& ourKey,
   if (!ctx || EVP_PKEY_derive_init(ctx.get()) <= 0) {
     return {};
   }
-  // TODO(panva): In a semver-major, consider padding OpenSSL 3 DH derivation
+  // TODO(panva): In a semver-major, consider padding OpenSSL DH derivation
   // results here to match DiffieHellman::computeSecret().
   if (EVP_PKEY_derive_set_peer(ctx.get(), theirKey.get()) <= 0 ||
       EVP_PKEY_derive(ctx.get(), nullptr, &out_size) <= 0) {
@@ -2625,17 +3114,34 @@ DataPointer DHPointer::stateless(const EVPKeyPointer& ourKey,
 // ============================================================================
 // KDF
 
-const EVP_MD* getDigestByName(const char* name) {
-  // Historically, "dss1" and "DSS1" were DSA aliases for SHA-1
-  // exposed through the public API.
-  if (strcmp(name, "dss1") == 0 || strcmp(name, "DSS1") == 0) [[unlikely]] {
-    return EVP_sha1();
-  }
-  return EVP_get_digestbyname(name);
+#if !NCRYPTO_USE_BORINGSSL
+KDF::KDF(EVP_KDF* kdf) : kdf_(kdf) {}
+
+KDF KDF::Fetch(const char* algorithm, OSSL_LIB_CTX* libctx) {
+  return KDF(EVP_KDF_fetch(libctx, algorithm, nullptr));
 }
 
-const EVP_CIPHER* getCipherByName(const char* name) {
-  return EVP_get_cipherbyname(name);
+bool KDF::derive(const Buffer<unsigned char>& out,
+                 const OSSL_PARAM* params) const {
+  if (!kdf_) return false;
+  DeleteFnPtr<EVP_KDF_CTX, EVP_KDF_CTX_free> ctx(EVP_KDF_CTX_new(kdf_.get()));
+  return ctx && EVP_KDF_derive(ctx.get(), out.data, out.len, params) == 1;
+}
+#endif
+
+const EVP_MD* getDigestByName(const char* name) {
+#if NCRYPTO_USE_BORINGSSL
+  // BoringSSL exposes SHA-3 and SHAKE256 through EVP_MD descriptors without
+  // registering their names or assigning them NIDs.
+  if (CaseInsensitiveNameEqual()(name, "sha3-256")) return EVP_sha3_256();
+  if (CaseInsensitiveNameEqual()(name, "sha3-384")) return EVP_sha3_384();
+  if (CaseInsensitiveNameEqual()(name, "sha3-512")) return EVP_sha3_512();
+  if (CaseInsensitiveNameEqual()(name, "shake256") ||
+      CaseInsensitiveNameEqual()(name, "shake-256")) {
+    return EVP_shake256();
+  }
+#endif
+  return EVP_get_digestbyname(name);
 }
 
 bool checkHkdfLength(const Digest& md, size_t length) {
@@ -2658,16 +3164,6 @@ DataPointer hkdf(const Digest& md,
     return {};
   }
 
-  auto ctx = EVPKeyCtxPointer::NewFromID(EVP_PKEY_HKDF);
-  // OpenSSL < 3.0.0 accepted only a void* as the argument of
-  // EVP_PKEY_CTX_set_hkdf_md.
-  const EVP_MD* md_ptr = md;
-  if (!ctx || !EVP_PKEY_derive_init(ctx.get()) ||
-      !EVP_PKEY_CTX_set_hkdf_md(ctx.get(), md_ptr) ||
-      !EVP_PKEY_CTX_add1_hkdf_info(ctx.get(), info.data, info.len)) {
-    return {};
-  }
-
   std::string_view actual_salt;
   static const char default_salt[EVP_MAX_MD_SIZE] = {0};
   if (salt.len > 0) {
@@ -2676,12 +3172,9 @@ DataPointer hkdf(const Digest& md,
     actual_salt = {default_salt, static_cast<unsigned>(md.size())};
   }
 
-  // We do not use EVP_PKEY_HKDF_MODE_EXTRACT_AND_EXPAND because and instead
-  // implement the extraction step ourselves because EVP_PKEY_derive does not
-  // handle zero-length keys, which are required for Web Crypto.
-  // TODO(jasnell): Once OpenSSL 1.1.1 support is dropped completely, and once
-  // BoringSSL is confirmed to support it, wen can hopefully drop this and use
-  // EVP_KDF directly which does support zero length keys.
+  // Keep extraction as a one-shot HMAC because BoringSSL's EVP_PKEY_derive
+  // rejects the zero-length keys Web Crypto allows. Both backends expand a
+  // pseudorandom key of exactly one digest block.
   unsigned char pseudorandom_key[EVP_MAX_MD_SIZE];
   unsigned pseudorandom_key_len = sizeof(pseudorandom_key);
 
@@ -2694,26 +3187,113 @@ DataPointer hkdf(const Digest& md,
            &pseudorandom_key_len) == nullptr) {
     return {};
   }
-  if (!EVP_PKEY_CTX_hkdf_mode(ctx.get(), EVP_PKEY_HKDEF_MODE_EXPAND_ONLY) ||
+
+  auto buf = DataPointer::Alloc(length);
+  if (!buf) return {};
+
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  // Expand through EVP_KDF directly. The EVP_PKEY_HKDF interface reaches the
+  // same provider implementation, but only after allocating a second context
+  // and translating every parameter across the legacy bridge.
+  auto kdf = KDF::Fetch(OSSL_KDF_NAME_HKDF);
+  if (!kdf) return {};
+
+  const char* md_name = EVP_MD_get0_name(md);
+  if (md_name == nullptr) return {};
+
+  int mode = EVP_KDF_HKDF_MODE_EXPAND_ONLY;
+  std::array<OSSL_PARAM, 5> params;
+  size_t n = 0;
+  params[n++] = OSSL_PARAM_construct_int(OSSL_KDF_PARAM_MODE, &mode);
+  params[n++] = OSSL_PARAM_construct_utf8_string(
+      OSSL_KDF_PARAM_DIGEST, const_cast<char*>(md_name), 0);
+  params[n++] = OSSL_PARAM_construct_octet_string(
+      OSSL_KDF_PARAM_KEY, pseudorandom_key, pseudorandom_key_len);
+  if (info.len > 0) {
+    params[n++] = OSSL_PARAM_construct_octet_string(
+        OSSL_KDF_PARAM_INFO, const_cast<unsigned char*>(info.data), info.len);
+  }
+  params[n++] = OSSL_PARAM_construct_end();
+
+  if (!kdf.derive({buf.get<unsigned char>(), length}, params.data())) {
+    return {};
+  }
+#elif NCRYPTO_USE_BORINGSSL
+  auto ctx = EVPKeyCtxPointer::NewFromName("HKDF");
+  if (!ctx || !EVP_PKEY_derive_init(ctx.get()) ||
+      !EVP_PKEY_CTX_set_hkdf_md(ctx.get(), md) ||
+      !EVP_PKEY_CTX_add1_hkdf_info(ctx.get(), info.data, info.len) ||
+      !EVP_PKEY_CTX_hkdf_mode(ctx.get(), EVP_PKEY_HKDEF_MODE_EXPAND_ONLY) ||
       !EVP_PKEY_CTX_set1_hkdf_key(
           ctx.get(), pseudorandom_key, pseudorandom_key_len)) {
     return {};
   }
 
-  auto buf = DataPointer::Alloc(length);
-  if (!buf) return {};
-
   if (EVP_PKEY_derive(
           ctx.get(), static_cast<unsigned char*>(buf.get()), &length) <= 0) {
     return {};
   }
+#else
+#error "Unsupported crypto backend"
+#endif
 
   return buf;
 }
 
+#if !NCRYPTO_USE_BORINGSSL
+namespace {
+bool ScryptDerive(const Buffer<const char>& pass,
+                  const Buffer<const unsigned char>& salt,
+                  uint64_t N,
+                  uint64_t r,
+                  uint64_t p,
+                  uint64_t maxmem,
+                  unsigned char* out,
+                  size_t length) {
+  // EVP_PBE_scrypt limits these parameters to the provider's declared width.
+  if (r > UINT32_MAX || p > UINT32_MAX) {
+    ERR_raise(ERR_LIB_EVP, EVP_R_PARAMETER_TOO_LARGE);
+    return false;
+  }
+
+  // Keep EVP_PBE_scrypt's 32 MiB default instead of the provider's default.
+  if (maxmem == 0) maxmem = 32 * 1024 * 1024;
+
+  auto kdf = KDF::Fetch(OSSL_KDF_NAME_SCRYPT);
+  if (!kdf) return false;
+
+  unsigned char empty_salt = 0;
+  OSSL_PARAM params[] = {
+      OSSL_PARAM_construct_octet_string(
+          OSSL_KDF_PARAM_PASSWORD,
+          const_cast<char*>(pass.data == nullptr ? "" : pass.data),
+          pass.data == nullptr ? 0 : pass.len),
+      OSSL_PARAM_construct_octet_string(
+          OSSL_KDF_PARAM_SALT,
+          salt.data == nullptr ? &empty_salt
+                               : const_cast<unsigned char*>(salt.data),
+          salt.data == nullptr ? 0 : salt.len),
+      OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_SCRYPT_N, &N),
+      OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_SCRYPT_R, &r),
+      OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_SCRYPT_P, &p),
+      OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_SCRYPT_MAXMEM, &maxmem),
+      OSSL_PARAM_END,
+  };
+  return kdf.derive({out, length}, params);
+}
+}  // namespace
+#endif
+
 bool checkScryptParams(uint64_t N, uint64_t r, uint64_t p, uint64_t maxmem) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  // A null output validates the parameters without deriving a key.
+  return ScryptDerive({nullptr, 0}, {nullptr, 0}, N, r, p, maxmem, nullptr, 0);
+#elif NCRYPTO_USE_BORINGSSL
   return EVP_PBE_scrypt(nullptr, 0, nullptr, 0, N, r, p, maxmem, nullptr, 0) ==
          1;
+#else
+#error "Unsupported crypto backend"
+#endif
 }
 
 DataPointer scrypt(const Buffer<const char>& pass,
@@ -2728,6 +3308,10 @@ DataPointer scrypt(const Buffer<const char>& pass,
   }
 
   auto dp = DataPointer::Alloc(length);
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  if (dp && ScryptDerive(
+                pass, salt, N, r, p, maxmem, dp.get<unsigned char>(), length)) {
+#elif NCRYPTO_USE_BORINGSSL
   if (dp && EVP_PBE_scrypt(pass.data,
                            pass.len,
                            salt.data,
@@ -2738,6 +3322,9 @@ DataPointer scrypt(const Buffer<const char>& pass,
                            maxmem,
                            reinterpret_cast<unsigned char*>(dp.get()),
                            length)) {
+#else
+#error "Unsupported crypto backend"
+#endif
     return dp;
   }
 
@@ -2754,6 +3341,44 @@ DataPointer pbkdf2(const Digest& md,
   }
 
   auto dp = DataPointer::Alloc(length);
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  if (!dp) return {};
+  auto kdf = KDF::Fetch(OSSL_KDF_NAME_PBKDF2);
+  if (!kdf) return {};
+
+  const char* md_name = EVP_MD_get0_name(md);
+  if (md_name == nullptr) return {};
+
+#if OPENSSL_VERSION_MAJOR < 4
+  // Match PKCS5_PBKDF2_HMAC: OpenSSL 3 disables the provider's lower bounds,
+  // while OpenSSL 4 leaves them at their provider defaults.
+  int pkcs5 = 1;
+#endif
+  int iteration_count = static_cast<int>(iterations);
+  unsigned char empty_salt = 0;
+  OSSL_PARAM params[] = {
+    OSSL_PARAM_construct_octet_string(
+        OSSL_KDF_PARAM_PASSWORD,
+        const_cast<char*>(pass.data == nullptr ? "" : pass.data),
+        pass.data == nullptr ? 0 : pass.len),
+#if OPENSSL_VERSION_MAJOR < 4
+    OSSL_PARAM_construct_int(OSSL_KDF_PARAM_PKCS5, &pkcs5),
+#endif
+    OSSL_PARAM_construct_octet_string(
+        OSSL_KDF_PARAM_SALT,
+        salt.data == nullptr && salt.len == 0
+            ? &empty_salt
+            : const_cast<unsigned char*>(salt.data),
+        salt.len),
+    OSSL_PARAM_construct_int(OSSL_KDF_PARAM_ITER, &iteration_count),
+    OSSL_PARAM_construct_utf8_string(
+        OSSL_KDF_PARAM_DIGEST, const_cast<char*>(md_name), 0),
+    OSSL_PARAM_END,
+  };
+  if (kdf.derive({dp.get<unsigned char>(), length}, params)) {
+    return dp;
+  }
+#elif NCRYPTO_USE_BORINGSSL
   const EVP_MD* md_ptr = md;
   if (dp && PKCS5_PBKDF2_HMAC(pass.data,
                               pass.len,
@@ -2765,11 +3390,14 @@ DataPointer pbkdf2(const Digest& md,
                               reinterpret_cast<unsigned char*>(dp.get()))) {
     return dp;
   }
+#else
+#error "Unsupported crypto backend"
+#endif
 
   return {};
 }
 
-#if OPENSSL_WITH_ARGON2
+#if defined(OSSL_KDF_PARAM_ARGON2_LANES)
 DataPointer argon2(const Buffer<const char>& pass,
                    const Buffer<const unsigned char>& salt,
                    uint32_t lanes,
@@ -2800,9 +3428,10 @@ DataPointer argon2(const Buffer<const char>& pass,
   // per-context. It inherits no configuration, so availability is checked
   // against the default context, otherwise Argon2 works in FIPS mode.
   DeleteFnPtr<OSSL_LIB_CTX, OSSL_LIB_CTX_free> ctx;
-  if (lanes > 1) {
-    if (!DeleteFnPtr<EVP_KDF, EVP_KDF_free>{
-            EVP_KDF_fetch(nullptr, algorithm.data(), nullptr)}) {
+  uint32_t threads = lanes == 0 ? 0 : 1;
+  if (lanes > 1 && (OSSL_get_thread_support_flags() &
+                    OSSL_THREAD_SUPPORT_FLAG_DEFAULT_SPAWN) != 0) {
+    if (!KDF::Fetch(algorithm.data())) {
       return {};
     }
 
@@ -2811,25 +3440,23 @@ DataPointer argon2(const Buffer<const char>& pass,
       return {};
     }
 
-    if (OSSL_set_max_threads(ctx.get(), lanes) != 1) {
-      return {};
+    MarkPopErrorOnReturn mark_pop_error_on_return;
+    if (OSSL_set_max_threads(ctx.get(), lanes) == 1) {
+      threads = lanes;
+    } else {
+      // Lane count is an Argon2 input; worker threads are only an
+      // optimization. Compute the same lanes serially if unavailable.
+      ctx.reset();
     }
   }
 
-  auto kdf = DeleteFnPtr<EVP_KDF, EVP_KDF_free>{
-      EVP_KDF_fetch(ctx.get(), algorithm.data(), nullptr)};
+  auto kdf = KDF::Fetch(algorithm.data(), ctx.get());
   if (!kdf) {
     return {};
   }
 
-  auto kctx =
-      DeleteFnPtr<EVP_KDF_CTX, EVP_KDF_CTX_free>{EVP_KDF_CTX_new(kdf.get())};
-  if (!kctx) {
-    return {};
-  }
-
   std::vector<OSSL_PARAM> params;
-  params.reserve(9);
+  params.reserve(10);
 
   params.push_back(OSSL_PARAM_construct_octet_string(
       OSSL_KDF_PARAM_PASSWORD,
@@ -2837,12 +3464,15 @@ DataPointer argon2(const Buffer<const char>& pass,
       pass.len));
   params.push_back(OSSL_PARAM_construct_octet_string(
       OSSL_KDF_PARAM_SALT, const_cast<unsigned char*>(salt.data), salt.len));
-  params.push_back(OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_THREADS, &lanes));
+  params.push_back(
+      OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_THREADS, &threads));
   params.push_back(
       OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_LANES, &lanes));
   params.push_back(
       OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_MEMCOST, &memcost));
   params.push_back(OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ITER, &iter));
+  params.push_back(
+      OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_VERSION, &version));
 
   if (ad.len != 0) {
     params.push_back(OSSL_PARAM_construct_octet_string(
@@ -2859,10 +3489,7 @@ DataPointer argon2(const Buffer<const char>& pass,
   params.push_back(OSSL_PARAM_construct_end());
 
   auto dp = DataPointer::Alloc(length);
-  if (dp && EVP_KDF_derive(kctx.get(),
-                           reinterpret_cast<unsigned char*>(dp.get()),
-                           length,
-                           params.data()) == 1) {
+  if (dp && kdf.derive({dp.get<unsigned char>(), length}, params.data())) {
     return dp;
   }
 
@@ -2874,15 +3501,18 @@ DataPointer argon2(const Buffer<const char>& pass,
 
 EVPKeyPointer::PrivateKeyEncodingConfig::PrivateKeyEncodingConfig(
     const PrivateKeyEncodingConfig& other)
-    : PrivateKeyEncodingConfig(
-          other.output_key_object, other.format, other.type) {
-  cipher = other.cipher;
-  if (other.passphrase.has_value()) {
-    auto& otherPassphrase = other.passphrase.value();
-    auto newPassphrase = DataPointer::Alloc(otherPassphrase.size());
-    memcpy(newPassphrase.get(), otherPassphrase.get(), otherPassphrase.size());
-    passphrase = std::move(newPassphrase);
+    : AsymmetricKeyEncodingConfig(other), cipher(other.cipher) {
+  if (!other.passphrase.has_value()) return;
+  const auto& source = *other.passphrase;
+  if (!source || source.size() == 0) {
+    passphrase.emplace(nullptr, source.size());
+    return;
   }
+  // Keep the length on allocation failure so a failed copy cannot be used
+  // as an empty passphrase.
+  auto copy = DataPointer::Alloc(source.size());
+  if (copy) memcpy(copy.get(), source.get(), source.size());
+  passphrase = std::move(copy);
 }
 
 EVPKeyPointer::AsymmetricKeyEncodingConfig::AsymmetricKeyEncodingConfig(
@@ -2897,136 +3527,282 @@ EVPKeyPointer::PrivateKeyEncodingConfig::operator=(
   return *new (this) PrivateKeyEncodingConfig(other);
 }
 
+// clang-format off
+// NOLINTBEGIN(whitespace/line_length)
+const KeyAlgorithm KeyAlgorithm::RSA("RSA", Family::Other);
+const KeyAlgorithm KeyAlgorithm::RSA_PSS("RSA-PSS", Family::Other);
+const KeyAlgorithm KeyAlgorithm::DSA("DSA", Family::Other);
+const KeyAlgorithm KeyAlgorithm::DH("DH", Family::Other);
+const KeyAlgorithm KeyAlgorithm::EC("EC", Family::Other);
+const KeyAlgorithm KeyAlgorithm::ED25519("Ed25519", Family::EdDSA);
+const KeyAlgorithm KeyAlgorithm::ED448("Ed448", Family::EdDSA);
+const KeyAlgorithm KeyAlgorithm::X25519("X25519", Family::XDH);
+const KeyAlgorithm KeyAlgorithm::X448("X448", Family::XDH);
+const KeyAlgorithm KeyAlgorithm::SM2("SM2", Family::Other, /* has_key_type */ false);
+const KeyAlgorithm KeyAlgorithm::ML_DSA_44("ML-DSA-44", Family::MLDSA);
+const KeyAlgorithm KeyAlgorithm::ML_DSA_65("ML-DSA-65", Family::MLDSA);
+const KeyAlgorithm KeyAlgorithm::ML_DSA_87("ML-DSA-87", Family::MLDSA);
+const KeyAlgorithm KeyAlgorithm::ML_KEM_512("ML-KEM-512", Family::MLKEM);
+const KeyAlgorithm KeyAlgorithm::ML_KEM_768("ML-KEM-768", Family::MLKEM);
+const KeyAlgorithm KeyAlgorithm::ML_KEM_1024("ML-KEM-1024", Family::MLKEM);
+const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHA2_128F("SLH-DSA-SHA2-128f", Family::SLHDSA);
+const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHA2_128S("SLH-DSA-SHA2-128s", Family::SLHDSA);
+const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHA2_192F("SLH-DSA-SHA2-192f", Family::SLHDSA);
+const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHA2_192S("SLH-DSA-SHA2-192s", Family::SLHDSA);
+const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHA2_256F("SLH-DSA-SHA2-256f", Family::SLHDSA);
+const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHA2_256S("SLH-DSA-SHA2-256s", Family::SLHDSA);
+const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHAKE_128F("SLH-DSA-SHAKE-128f", Family::SLHDSA);
+const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHAKE_128S("SLH-DSA-SHAKE-128s", Family::SLHDSA);
+const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHAKE_192F("SLH-DSA-SHAKE-192f", Family::SLHDSA);
+const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHAKE_192S("SLH-DSA-SHAKE-192s", Family::SLHDSA);
+const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHAKE_256F("SLH-DSA-SHAKE-256f", Family::SLHDSA);
+const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHAKE_256S("SLH-DSA-SHAKE-256s", Family::SLHDSA);
+// NOLINTEND(whitespace/line_length)
+// clang-format on
+
+namespace {
+#if !NCRYPTO_USE_BORINGSSL
+constexpr char kSignatureContextString[] = "context-string";
+constexpr char kSignatureInstance[] = "instance";
+#endif
+const KeyAlgorithm* const kKeyAlgorithms[] = {
+    &KeyAlgorithm::RSA,
+    &KeyAlgorithm::RSA_PSS,
+    &KeyAlgorithm::DSA,
+    &KeyAlgorithm::DH,
+    &KeyAlgorithm::EC,
+    &KeyAlgorithm::ED25519,
+    &KeyAlgorithm::ED448,
+    &KeyAlgorithm::X25519,
+    &KeyAlgorithm::X448,
+    &KeyAlgorithm::SM2,
+    &KeyAlgorithm::ML_DSA_44,
+    &KeyAlgorithm::ML_DSA_65,
+    &KeyAlgorithm::ML_DSA_87,
+    &KeyAlgorithm::ML_KEM_512,
+    &KeyAlgorithm::ML_KEM_768,
+    &KeyAlgorithm::ML_KEM_1024,
+    &KeyAlgorithm::SLH_DSA_SHA2_128F,
+    &KeyAlgorithm::SLH_DSA_SHA2_128S,
+    &KeyAlgorithm::SLH_DSA_SHA2_192F,
+    &KeyAlgorithm::SLH_DSA_SHA2_192S,
+    &KeyAlgorithm::SLH_DSA_SHA2_256F,
+    &KeyAlgorithm::SLH_DSA_SHA2_256S,
+    &KeyAlgorithm::SLH_DSA_SHAKE_128F,
+    &KeyAlgorithm::SLH_DSA_SHAKE_128S,
+    &KeyAlgorithm::SLH_DSA_SHAKE_192F,
+    &KeyAlgorithm::SLH_DSA_SHAKE_192S,
+    &KeyAlgorithm::SLH_DSA_SHAKE_256F,
+    &KeyAlgorithm::SLH_DSA_SHAKE_256S,
+};
+}  // namespace
+
+const KeyAlgorithm* KeyAlgorithm::FromName(const char* name) {
+  if (name == nullptr) return nullptr;
+  for (const auto* algorithm : kKeyAlgorithms) {
+    if (CaseInsensitiveNameEqual()(name, algorithm->name())) return algorithm;
+  }
+  return nullptr;
+}
+
+bool KeyAlgorithm::isRsa() const {
+  return this == &RSA || this == &RSA_PSS;
+}
+
+bool KeyAlgorithm::isPqc() const {
+  return family_ == Family::MLDSA || family_ == Family::MLKEM ||
+         family_ == Family::SLHDSA;
+}
+
+bool KeyAlgorithm::isOkp() const {
+  return family_ == Family::EdDSA || family_ == Family::XDH;
+}
+
+bool KeyAlgorithm::isOneShot() const {
+  return family_ == Family::EdDSA || family_ == Family::MLDSA ||
+         family_ == Family::SLHDSA;
+}
+
+bool KeyAlgorithm::supportsRawPublic() const {
+  return isOkp() || isPqc();
+}
+
+bool KeyAlgorithm::supportsRawPrivate() const {
+  return isOkp() || family_ == Family::SLHDSA;
+}
+
+size_t KeyAlgorithm::seedSize() const {
+  if (family_ == Family::MLDSA) return 32;
+  if (family_ == Family::MLKEM) return 64;
+  return 0;
+}
+
+namespace {
+#if NCRYPTO_USE_BORINGSSL
+struct BoringSSLKeyAlgorithm {
+  const char* name;
+  int id;
+  const EVP_PKEY_ALG* (*raw_key_algorithm)() = nullptr;
+};
+
+// BoringSSL requires native key IDs and EVP_PKEY_ALG descriptors for raw keys;
+// keep both adapters in the same table.
+// clang-format off
+// NOLINTBEGIN(whitespace/line_length)
+const BoringSSLKeyAlgorithm kBoringSSLKeyAlgorithms[] = {
+    {KeyAlgorithm::RSA.name(), EVP_PKEY_RSA},
+    {KeyAlgorithm::RSA_PSS.name(), EVP_PKEY_RSA_PSS},
+    {KeyAlgorithm::DSA.name(), EVP_PKEY_DSA},
+    {KeyAlgorithm::DH.name(), EVP_PKEY_DH},
+    {KeyAlgorithm::EC.name(), EVP_PKEY_EC},
+    {KeyAlgorithm::ED25519.name(), EVP_PKEY_ED25519, EVP_pkey_ed25519},
+    {KeyAlgorithm::X25519.name(), EVP_PKEY_X25519, EVP_pkey_x25519},
+    {"HKDF", EVP_PKEY_HKDF},
+    {KeyAlgorithm::ED448.name(), EVP_PKEY_ED448},
+    {KeyAlgorithm::X448.name(), EVP_PKEY_X448},
+    {KeyAlgorithm::ML_DSA_44.name(), EVP_PKEY_ML_DSA_44, EVP_pkey_ml_dsa_44},
+    {KeyAlgorithm::ML_DSA_65.name(), EVP_PKEY_ML_DSA_65, EVP_pkey_ml_dsa_65},
+    {KeyAlgorithm::ML_DSA_87.name(), EVP_PKEY_ML_DSA_87, EVP_pkey_ml_dsa_87},
+    {KeyAlgorithm::ML_KEM_768.name(), EVP_PKEY_ML_KEM_768, EVP_pkey_ml_kem_768},
+    {KeyAlgorithm::ML_KEM_1024.name(), EVP_PKEY_ML_KEM_1024, EVP_pkey_ml_kem_1024},
+    {KeyAlgorithm::SLH_DSA_SHA2_128S.name(), EVP_PKEY_SLH_DSA_SHA2_128S, EVP_pkey_slh_dsa_sha2_128s},
+    {KeyAlgorithm::SLH_DSA_SHAKE_256F.name(), EVP_PKEY_SLH_DSA_SHAKE_256F, EVP_pkey_slh_dsa_shake_256f},
+};
+// NOLINTEND(whitespace/line_length)
+// clang-format on
+
+const BoringSSLKeyAlgorithm* FindBoringSSLKeyAlgorithm(const char* name) {
+  if (name == nullptr) return nullptr;
+  for (const auto& algorithm : kBoringSSLKeyAlgorithms) {
+    if (CaseInsensitiveNameEqual()(name, algorithm.name)) return &algorithm;
+  }
+  return nullptr;
+}
+
+int GetBoringSSLKeyId(const char* name) {
+  const auto* algorithm = FindBoringSSLKeyAlgorithm(name);
+  return algorithm == nullptr ? NID_undef : algorithm->id;
+}
+
+const EVP_PKEY_ALG* GetBoringSSLKeyAlgorithm(const KeyAlgorithm& algorithm) {
+  const auto* entry = FindBoringSSLKeyAlgorithm(algorithm.name());
+  return entry != nullptr && entry->raw_key_algorithm != nullptr
+             ? entry->raw_key_algorithm()
+             : nullptr;
+}
+#endif
+}  // namespace
+
+void ConfigurePqcEncoding() {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  []<typename T>(T*) {
+    if constexpr (requires(T * provider) {
+                    OSSL_PROVIDER_add_conf_parameter(provider, "", "");
+                  }) {
+      // Configure all loaded providers to prefer seed-only format for ML-KEM
+      // and ML-DSA private keys in PKCS#8 export, falling back to priv-only
+      // when a seed is not available. The provider encoder reads these
+      // parameters at encoding time via ossl_prov_ctx_get_param().
+      OSSL_PROVIDER_do_all(
+          nullptr,
+          [](T* provider, void*) -> int {
+            OSSL_PROVIDER_add_conf_parameter(
+                provider, "ml-kem.output_formats", "seed-only,priv-only");
+            OSSL_PROVIDER_add_conf_parameter(
+                provider, "ml-dsa.output_formats", "seed-only,priv-only");
+            return 1;
+          },
+          nullptr);
+    }
+  }(static_cast<OSSL_PROVIDER*>(nullptr));
+#elif defined(OPENSSL_IS_BORINGSSL)
+  // BoringSSL already serializes ML-KEM and ML-DSA private keys in seed form.
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
+bool KeyAlgorithm::isAvailable() const {
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  return static_cast<bool>(EVPKeyCtxPointer::NewFromName(name_));
+}
+
 EVPKeyPointer EVPKeyPointer::New() {
   return EVPKeyPointer(EVP_PKEY_new());
 }
 
 EVPKeyPointer EVPKeyPointer::NewRawPublic(
-    int id, const Buffer<const unsigned char>& data) {
-  if (id == 0) return {};
-  return EVPKeyPointer(
-      EVP_PKEY_new_raw_public_key(id, nullptr, data.data, data.len));
+    const KeyAlgorithm& algorithm, const Buffer<const unsigned char>& data) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  return EVPKeyPointer(EVP_PKEY_new_raw_public_key_ex(
+      nullptr, algorithm.name(), nullptr, data.data, data.len));
+#elif NCRYPTO_USE_BORINGSSL
+  const auto* alg = GetBoringSSLKeyAlgorithm(algorithm);
+  if (alg == nullptr) return {};
+  return EVPKeyPointer(EVP_PKEY_from_raw_public_key(alg, data.data, data.len));
+#else
+#error "Unsupported crypto backend"
+#endif
 }
 
 EVPKeyPointer EVPKeyPointer::NewRawPrivate(
-    int id, const Buffer<const unsigned char>& data) {
-  if (id == 0) return {};
-  return EVPKeyPointer(
-      EVP_PKEY_new_raw_private_key(id, nullptr, data.data, data.len));
-}
-
-#if OPENSSL_WITH_PQC
-namespace {
-constexpr size_t kPqcMlDsaSeedSize = 32;
-constexpr size_t kPqcMlKemSeedSize = 64;
-
-size_t GetPqcSeedSize(int id) {
-  switch (id) {
-    case EVP_PKEY_ML_DSA_44:
-    case EVP_PKEY_ML_DSA_65:
-    case EVP_PKEY_ML_DSA_87:
-      return kPqcMlDsaSeedSize;
-#if OPENSSL_WITH_PQC_ML_KEM_512
-    case EVP_PKEY_ML_KEM_512:
-#endif
-    case EVP_PKEY_ML_KEM_768:
-    case EVP_PKEY_ML_KEM_1024:
-      return kPqcMlKemSeedSize;
-    default:
-      unreachable();
-  }
-}
-
-#if OPENSSL_WITH_BORINGSSL_PQC
-const EVP_PKEY_ALG* GetPqcSeedAlg(int id) {
-  switch (id) {
-    case EVP_PKEY_ML_DSA_44:
-      return EVP_pkey_ml_dsa_44();
-    case EVP_PKEY_ML_DSA_65:
-      return EVP_pkey_ml_dsa_65();
-    case EVP_PKEY_ML_DSA_87:
-      return EVP_pkey_ml_dsa_87();
-    case EVP_PKEY_ML_KEM_768:
-      return EVP_pkey_ml_kem_768();
-    case EVP_PKEY_ML_KEM_1024:
-      return EVP_pkey_ml_kem_1024();
-    default:
-      unreachable();
-  }
-}
+    const KeyAlgorithm& algorithm, const Buffer<const unsigned char>& data) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  return EVPKeyPointer(EVP_PKEY_new_raw_private_key_ex(
+      nullptr, algorithm.name(), nullptr, data.data, data.len));
+#elif NCRYPTO_USE_BORINGSSL
+  const auto* alg = GetBoringSSLKeyAlgorithm(algorithm);
+  if (alg == nullptr) return {};
+  return EVPKeyPointer(EVP_PKEY_from_raw_private_key(alg, data.data, data.len));
 #else
-const char* GetPqcSeedParamName(int id) {
-  switch (id) {
-    case EVP_PKEY_ML_DSA_44:
-    case EVP_PKEY_ML_DSA_65:
-    case EVP_PKEY_ML_DSA_87:
-      return OSSL_PKEY_PARAM_ML_DSA_SEED;
-    case EVP_PKEY_ML_KEM_512:
-    case EVP_PKEY_ML_KEM_768:
-    case EVP_PKEY_ML_KEM_1024:
-      return OSSL_PKEY_PARAM_ML_KEM_SEED;
-    default:
-      unreachable();
-  }
-}
+#error "Unsupported crypto backend"
 #endif
+}
 
-EVPKeyPointer NewPqcKeyFromSeed(int id,
-                                const Buffer<const unsigned char>& data) {
-#if OPENSSL_WITH_BORINGSSL_PQC
+EVPKeyPointer EVPKeyPointer::NewRawSeed(
+    const KeyAlgorithm& algorithm, const Buffer<const unsigned char>& data) {
+  if (algorithm.seedSize() == 0) return {};
+#if NCRYPTO_USE_BORINGSSL
+  const auto* seed_alg = GetBoringSSLKeyAlgorithm(algorithm);
+  if (seed_alg == nullptr) return {};
   return EVPKeyPointer(
-      EVP_PKEY_from_private_seed(GetPqcSeedAlg(id), data.data, data.len));
-#else
+      EVP_PKEY_from_private_seed(seed_alg, data.data, data.len));
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  // ML-DSA and ML-KEM both use the provider parameter "seed".
   OSSL_PARAM params[] = {
-      OSSL_PARAM_construct_octet_string(GetPqcSeedParamName(id),
-                                        const_cast<unsigned char*>(data.data),
-                                        data.len),
+      OSSL_PARAM_construct_octet_string(
+          "seed", const_cast<unsigned char*>(data.data), data.len),
       OSSL_PARAM_END};
-
-  auto ctx = EVPKeyCtxPointer::NewFromID(id);
+  auto ctx = EVPKeyCtxPointer::NewFromAlgorithm(algorithm);
   if (!ctx) return {};
-
   EVP_PKEY* pkey = nullptr;
   if (EVP_PKEY_fromdata_init(ctx.get()) <= 0 ||
       EVP_PKEY_fromdata(ctx.get(), &pkey, EVP_PKEY_KEYPAIR, params) <= 0) {
     return {};
   }
   return EVPKeyPointer(pkey);
-#endif
-}
-
-bool GetPqcSeed(EVP_PKEY* pkey, int id, const Buffer<unsigned char>& out) {
-  size_t len = out.len;
-#if OPENSSL_WITH_BORINGSSL_PQC
-  return EVP_PKEY_get_private_seed(pkey, out.data, &len) == 1;
 #else
-  return EVP_PKEY_get_octet_string_param(
-             pkey, GetPqcSeedParamName(id), out.data, out.len, &len) == 1;
+#error "Unsupported crypto backend"
 #endif
 }
-}  // namespace
-
-EVPKeyPointer EVPKeyPointer::NewRawSeed(
-    int id, const Buffer<const unsigned char>& data) {
-  return NewPqcKeyFromSeed(id, data);
-}
-#endif
 
 EVPKeyPointer EVPKeyPointer::NewDH(DHPointer&& dh) {
   if (!dh) return {};
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return EVPKeyPointer(dh.release());
-#else
+#elif NCRYPTO_USE_BORINGSSL
   auto key = New();
   if (!key) return {};
   if (EVP_PKEY_assign_DH(key.get(), dh.get())) {
     dh.release();
   }
   return key;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
 EVPKeyPointer EVPKeyPointer::NewRSA(const Rsa& rsa) {
   const auto public_key = rsa.getPublicKey();
   if (public_key.n == nullptr || public_key.e == nullptr) return {};
@@ -3060,14 +3836,27 @@ EVPKeyPointer EVPKeyPointer::NewRSA(const Rsa& rsa) {
             bld.get(), OSSL_PKEY_PARAM_RSA_COEFFICIENT1, private_key.qi) != 1) {
       return {};
     }
+
+    const auto other_prime_infos = rsa.getOtherPrimeInfos();
+    if (other_prime_infos.size() > kRsaOtherPrimeParamNames.size()) return {};
+    for (size_t i = 0; i < other_prime_infos.size(); i++) {
+      const auto& info = other_prime_infos[i];
+      const auto& names = kRsaOtherPrimeParamNames[i];
+      if (info.r == nullptr || info.d == nullptr || info.t == nullptr ||
+          OSSL_PARAM_BLD_push_BN(bld.get(), names.factor, info.r) != 1 ||
+          OSSL_PARAM_BLD_push_BN(bld.get(), names.exponent, info.d) != 1 ||
+          OSSL_PARAM_BLD_push_BN(bld.get(), names.coefficient, info.t) != 1) {
+        return {};
+      }
+    }
     selection = EVP_PKEY_KEYPAIR;
   }
 
   OSSLParamPointer params(OSSL_PARAM_BLD_to_param(bld.get()));
   if (!params) return {};
-  return NewPKeyFromData(EVP_PKEY_RSA, selection, params.get());
+  return NewPKeyFromData(KeyAlgorithm::RSA, selection, params.get());
 }
-#else
+#elif NCRYPTO_USE_BORINGSSL
 EVPKeyPointer EVPKeyPointer::NewRSA(RSAPointer&& rsa) {
   if (!rsa) return {};
   auto key = New();
@@ -3077,7 +3866,9 @@ EVPKeyPointer EVPKeyPointer::NewRSA(RSAPointer&& rsa) {
   }
   return key;
 }
-#endif  // NCRYPTO_USE_OPENSSL3_PROVIDER
+#else
+#error "Unsupported crypto backend"
+#endif  // NCRYPTO_USE_OPENSSL_PROVIDER
 
 EVPKeyPointer::EVPKeyPointer(EVP_PKEY* pkey) : pkey_(pkey) {}
 
@@ -3102,41 +3893,250 @@ EVP_PKEY* EVPKeyPointer::release() {
   return pkey_.release();
 }
 
-int EVPKeyPointer::id(const EVP_PKEY* key) {
-  if (key == nullptr) return 0;
-  int type = EVP_PKEY_id(key);
-#if OPENSSL_WITH_OPENSSL_PQC
-  // EVP_PKEY_id returns -1 when EVP_PKEY_* is only implemented in a provider
-  // which is the case for all post-quantum NIST algorithms
-  // one suggested way would be to use a chain of `EVP_PKEY_is_a`
-  // https://github.com/openssl/openssl/issues/27738#issuecomment-3013215870
-  // or, this way there are less calls to the OpenSSL provider, just
-  // getting the name once
-  if (type == -1) {
-    const char* type_name = EVP_PKEY_get0_type_name(key);
-    if (type_name == nullptr) return -1;
+bool EVPKeyPointer::isA(const EVP_PKEY* key, const char* name) {
+  if (key == nullptr || name == nullptr) return false;
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  // EVP_PKEY_is_a() can match an untyped key to an unknown legacy name.
+  return EVP_PKEY_get0_type_name(key) != nullptr &&
+         EVP_PKEY_is_a(key, name) == 1;
+#elif NCRYPTO_USE_BORINGSSL
+  const int id = GetBoringSSLKeyId(name);
+  return id != NID_undef && EVP_PKEY_id(key) == id;
+#else
+#error "Unsupported crypto backend"
+#endif
+}
 
-    for (const auto& mapping : pqc_mappings) {
-      if (strcmp(type_name, mapping.name) == 0) {
-        return mapping.nid;
-      }
+// Returns true unless the key is known not to be SM2, so that a key whose curve
+// cannot be determined opts out of the prehashed fallback rather than into it.
+bool EVPKeyPointer::mayBeSM2() const {
+#if defined(OPENSSL_NO_SM2)
+  return false;
+#else
+  if (isA(KeyAlgorithm::SM2)) return true;
+  if (!isA(KeyAlgorithm::EC)) return false;
+
+  // An ECKeyPointer would also need the public point, which a provider-backed
+  // key need not expose.
+  char group_name[64];
+  size_t group_name_len = 0;
+  if (EVP_PKEY_get_utf8_string_param(get(),
+                                     OSSL_PKEY_PARAM_GROUP_NAME,
+                                     group_name,
+                                     sizeof(group_name),
+                                     &group_name_len) != 1) {
+    return true;
+  }
+  return OBJ_sn2nid(group_name) == NID_sm2 ||
+         EC_curve_nist2nid(group_name) == NID_sm2;
+#endif
+}
+
+bool EVPKeyPointer::isA(const char* name) const {
+  return isA(get(), name);
+}
+
+bool EVPKeyPointer::isA(const EVP_PKEY* key, const KeyAlgorithm& algorithm) {
+  return isA(key, algorithm.name());
+}
+
+bool EVPKeyPointer::isA(const KeyAlgorithm& algorithm) const {
+  return isA(get(), algorithm);
+}
+
+const KeyAlgorithm* EVPKeyPointer::getAlgorithm() const {
+  if (!pkey_) return nullptr;
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  // Provider primary names identify algorithms. Legacy ASN.1 methods can
+  // share names (for example, SM2 uses EC), so resolve those through isA().
+  // The fallback also handles providers with a noncanonical primary alias.
+  if (EVP_PKEY_get0_provider(get()) != nullptr) {
+    if (const auto* algorithm =
+            KeyAlgorithm::FromName(EVP_PKEY_get0_type_name(get()))) {
+      return algorithm;
     }
   }
+  for (const auto* algorithm : kKeyAlgorithms) {
+    if (isA(*algorithm)) return algorithm;
+  }
+#elif NCRYPTO_USE_BORINGSSL
+  const int id = EVP_PKEY_id(get());
+  for (const auto& algorithm : kBoringSSLKeyAlgorithms) {
+    if (id == algorithm.id) return KeyAlgorithm::FromName(algorithm.name);
+  }
+#else
+#error "Unsupported crypto backend"
 #endif
-  return type;
+  return nullptr;
 }
 
-int EVPKeyPointer::base_id(const EVP_PKEY* key) {
-  if (key == nullptr) return 0;
-  return EVP_PKEY_base_id(key);
+const char* EVPKeyPointer::getKeyTypeName() const {
+  const auto* algorithm = getAlgorithm();
+  return algorithm == nullptr ? nullptr : algorithm->keyTypeName();
 }
 
-int EVPKeyPointer::id() const {
-  return id(get());
+bool EVPKeyPointer::supportsRawPublic() const {
+  const auto* algorithm = getAlgorithm();
+  return algorithm != nullptr && algorithm->supportsRawPublic();
 }
 
-int EVPKeyPointer::base_id() const {
-  return base_id(get());
+bool EVPKeyPointer::supportsRawPrivate() const {
+  const auto* algorithm = getAlgorithm();
+  return algorithm != nullptr && algorithm->supportsRawPrivate();
+}
+
+bool EVPKeyPointer::supportsContextString() const {
+  const auto* algorithm = getAlgorithm();
+  if (algorithm == nullptr || !algorithm->isOneShot()) return false;
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  DeleteFnPtr<EVP_SIGNATURE, EVP_SIGNATURE_free> signature(
+      EVP_SIGNATURE_fetch(nullptr, EVP_PKEY_get0_type_name(get()), nullptr));
+  if (!signature) return false;
+  const OSSL_PARAM* params = EVP_SIGNATURE_settable_ctx_params(signature.get());
+  return params != nullptr &&
+         OSSL_PARAM_locate_const(params, kSignatureContextString) != nullptr &&
+         (algorithm != &KeyAlgorithm::ED25519 ||
+          OSSL_PARAM_locate_const(params, kSignatureInstance) != nullptr);
+#elif NCRYPTO_USE_BORINGSSL
+  return algorithm->isPqc();
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
+namespace {
+constexpr size_t kEd25519PointSize = 32;
+constexpr size_t kEd448PointSize = 57;
+
+// Ed25519 has cofactor 8, so the first eight entries are the full
+// canonical small-order subgroup: identity, one point of order 2,
+// two points of order 4, and four points of order 8.
+constexpr unsigned char kEd25519SmallOrderPoints[][kEd25519PointSize] = {
+    // Identity.
+    {0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+    // Order 2.
+    {0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f},
+    // Order 4.
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80},
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+    // Order 8.
+    {0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b,
+     0x76, 0x0d, 0x10, 0x67, 0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39,
+     0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac, 0x03, 0x7a},
+    {0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b,
+     0x76, 0x0d, 0x10, 0x67, 0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39,
+     0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac, 0x03, 0xfa},
+    {0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4,
+     0x89, 0xf2, 0xef, 0x98, 0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6,
+     0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53, 0xfc, 0x05},
+    {0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4,
+     0x89, 0xf2, 0xef, 0x98, 0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6,
+     0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53, 0xfc, 0x85},
+    // Non-canonical encodings of the same small-order points.
+    {0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80},
+    {0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+    {0xee, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f},
+    {0xee, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+    {0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+    {0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f},
+};
+
+// Ed448 has cofactor 4, so these four entries are the full canonical
+// small-order subgroup: identity, one point of order 2, and two points
+// of order 4.
+constexpr unsigned char kEd448SmallOrderPoints[][kEd448PointSize] = {
+    // Identity.
+    {0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+    // Order 2.
+    {0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00},
+    // Order 4.
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80},
+};
+
+template <size_t PointSize, size_t Count>
+bool ContainsPoint(const unsigned char* candidate,
+                   const unsigned char (&points)[Count][PointSize]) {
+  for (const auto& point : points) {
+    if (memcmp(candidate, point, PointSize) == 0) return true;
+  }
+  return false;
+}
+
+bool IsSmallOrderEdDsaPoint(const EVPKeyPointer& key,
+                            const unsigned char* candidate,
+                            size_t size) {
+  if (key.isA(KeyAlgorithm::ED25519)) {
+    return size == kEd25519PointSize &&
+           ContainsPoint(candidate, kEd25519SmallOrderPoints);
+  }
+  if (key.isA(KeyAlgorithm::ED448)) {
+    return size == kEd448PointSize &&
+           ContainsPoint(candidate, kEd448SmallOrderPoints);
+  }
+  return false;
+}
+
+}  // namespace
+
+bool EVPKeyPointer::hasSmallOrderEdDsaPoint(
+    const Buffer<const unsigned char>& signature) const {
+  const size_t point_size = isA(KeyAlgorithm::ED25519) ? kEd25519PointSize
+                            : isA(KeyAlgorithm::ED448) ? kEd448PointSize
+                                                       : 0;
+  if (point_size == 0) return false;
+
+  if (signature.len != point_size * 2) return false;
+
+  if (IsSmallOrderEdDsaPoint(*this, signature.data, point_size)) {
+    return true;
+  }
+
+  unsigned char raw_public_key[kEd448PointSize];
+  size_t raw_public_key_size = point_size;
+  if (EVP_PKEY_get_raw_public_key(
+          get(), raw_public_key, &raw_public_key_size) != 1) {
+    return false;
+  }
+
+  return IsSmallOrderEdDsaPoint(*this, raw_public_key, raw_public_key_size);
 }
 
 int EVPKeyPointer::bits() const {
@@ -3179,20 +4179,75 @@ DataPointer EVPKeyPointer::rawPublicKey() const {
   return {};
 }
 
-#if OPENSSL_WITH_PQC
-DataPointer EVPKeyPointer::rawSeed() const {
-  if (!pkey_) return {};
-
-  const size_t seed_len = GetPqcSeedSize(id());
-
-  if (auto data = DataPointer::Alloc(seed_len)) {
-    const Buffer<unsigned char> buf = data;
-    if (!GetPqcSeed(get(), id(), buf)) return {};
-    return data;
-  }
-  return {};
-}
+namespace {
+DataPointer GetRawSeed(EVP_PKEY* key, size_t seed_len) {
+  auto data = DataPointer::Alloc(seed_len);
+  if (!data) return {};
+  const Buffer<unsigned char> buf = data;
+  size_t len = data.size();
+#if NCRYPTO_USE_BORINGSSL
+  if (EVP_PKEY_get_private_seed(key, buf.data, &len) != 1) return {};
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  if (EVP_PKEY_get_octet_string_param(key, "seed", buf.data, buf.len, &len) !=
+      1)
+    return {};
+#else
+#error "Unsupported crypto backend"
 #endif
+  return data;
+}
+
+}  // namespace
+
+Result<DataPointer, EVPKeyPointer::RawExportError> EVPKeyPointer::rawSeed()
+    const {
+  const auto* algorithm = getAlgorithm();
+  if (algorithm == nullptr || algorithm->seedSize() == 0) {
+    return RawExportError::UNSUPPORTED_KEY_TYPE;
+  }
+  auto data = GetRawSeed(get(), algorithm->seedSize());
+  if (!data) return RawExportError::MISSING_SEED;
+  return data;
+}
+
+Result<EVPKeyPointer::RawJwkData, EVPKeyPointer::RawExportError>
+EVPKeyPointer::exportRawJwk(bool include_private) const {
+  const auto* algorithm = getAlgorithm();
+  if (algorithm == nullptr || (!algorithm->isOkp() && !algorithm->isPqc())) {
+    return RawExportError::UNSUPPORTED_KEY_TYPE;
+  }
+  RawJwkData data{algorithm, {}, {}};
+  if (include_private) {
+    const size_t seed_len = algorithm->seedSize();
+    data.private_key =
+        seed_len != 0 ? GetRawSeed(get(), seed_len) : rawPrivateKey();
+    if (!data.private_key) {
+      return seed_len != 0 ? RawExportError::MISSING_SEED
+                           : RawExportError::FAILED;
+    }
+  }
+  data.public_key = rawPublicKey();
+  if (!data.public_key) return RawExportError::FAILED;
+  return data;
+}
+
+EVPKeyPointer EVPKeyPointer::NewRawJwk(
+    const KeyAlgorithm& algorithm,
+    const Buffer<const unsigned char>& public_key,
+    const std::optional<Buffer<const unsigned char>>& private_key) {
+  if (!algorithm.isOkp() && !algorithm.isPqc()) return {};
+  if (!private_key) return NewRawPublic(algorithm, public_key);
+  auto key = algorithm.seedSize() != 0 ? NewRawSeed(algorithm, *private_key)
+                                       : NewRawPrivate(algorithm, *private_key);
+  if (!key) return {};
+  const auto derived_public = key.rawPublicKey();
+  if (!derived_public || derived_public.size() != public_key.len ||
+      CRYPTO_memcmp(derived_public.get(), public_key.data, public_key.len) !=
+          0) {
+    return {};
+  }
+  return key;
+}
 
 DataPointer EVPKeyPointer::rawPrivateKey() const {
   if (!pkey_) return {};
@@ -3215,16 +4270,18 @@ BIOPointer EVPKeyPointer::derPublicKey() const {
 
 bool EVPKeyPointer::assign(const ECKeyPointer& eckey) {
   if (!pkey_ || !eckey) return {};
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return set(eckey);
-#else
+#elif NCRYPTO_USE_BORINGSSL
   return EVP_PKEY_assign_EC_KEY(pkey_.get(), eckey.get());
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 bool EVPKeyPointer::set(const ECKeyPointer& eckey) {
   if (!pkey_ || !eckey) return false;
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   const int nid = EC_GROUP_get_curve_name(eckey.group_.get());
   const char* group_name = OBJ_nid2sn(nid);
   if (group_name == nullptr) return false;
@@ -3277,23 +4334,68 @@ bool EVPKeyPointer::set(const ECKeyPointer& eckey) {
 
   OSSLParamPointer params(OSSL_PARAM_BLD_to_param(bld.get()));
   if (!params) return false;
-  auto pkey = NewPKeyFromData(EVP_PKEY_EC, selection, params.get());
+  auto pkey = NewPKeyFromData(KeyAlgorithm::EC, selection, params.get());
   if (!pkey) return false;
   reset(pkey.release());
   return true;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   return EVP_PKEY_set1_EC_KEY(pkey_.get(), eckey);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
-#if NCRYPTO_USE_LEGACY_KEY_TYPES
+#if NCRYPTO_USE_BORINGSSL
 EVPKeyPointer::operator const EC_KEY*() const {
   if (!pkey_) return nullptr;
   return EVP_PKEY_get0_EC_KEY(pkey_.get());
 }
-#endif  // NCRYPTO_USE_LEGACY_KEY_TYPES
+#endif  // NCRYPTO_USE_BORINGSSL
 
 namespace {
+
+EVP_PKEY* DecodeRsaPublicKey(const unsigned char** data, size_t length) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  // Borrow the EVP_PKEY constructor and its data from a context that stays
+  // alive until after the restricted decoder context is destroyed.
+  EVP_PKEY* raw = nullptr;
+  DeleteFnPtr<OSSL_DECODER_CTX, OSSL_DECODER_CTX_free> construct_ctx(
+      OSSL_DECODER_CTX_new_for_pkey(&raw,
+                                    "DER",
+                                    "type-specific",
+                                    KeyAlgorithm::RSA.name(),
+                                    EVP_PKEY_PUBLIC_KEY,
+                                    nullptr,
+                                    nullptr));
+  if (!construct_ctx) return nullptr;
+  auto* construct = OSSL_DECODER_CTX_get_construct(construct_ctx.get());
+  void* construct_data =
+      OSSL_DECODER_CTX_get_construct_data(construct_ctx.get());
+  if (construct == nullptr || construct_data == nullptr) return nullptr;
+
+  // Add only the type-specific RSA decoder: new_for_pkey() can also build
+  // chains that accept SPKI. The owning context retains the cleanup callback.
+  DeleteFnPtr<OSSL_DECODER, OSSL_DECODER_free> decoder(OSSL_DECODER_fetch(
+      nullptr, KeyAlgorithm::RSA.name(), "input=der,structure=type-specific"));
+  DeleteFnPtr<OSSL_DECODER_CTX, OSSL_DECODER_CTX_free> ctx(
+      OSSL_DECODER_CTX_new());
+  if (!decoder || !ctx ||
+      OSSL_DECODER_CTX_add_decoder(ctx.get(), decoder.get()) != 1 ||
+      OSSL_DECODER_CTX_set_input_type(ctx.get(), "DER") != 1 ||
+      OSSL_DECODER_CTX_set_selection(ctx.get(), EVP_PKEY_PUBLIC_KEY) != 1 ||
+      OSSL_DECODER_CTX_set_construct(ctx.get(), construct) != 1 ||
+      OSSL_DECODER_CTX_set_construct_data(ctx.get(), construct_data) != 1) {
+    return nullptr;
+  }
+  const int result = OSSL_DECODER_from_data(ctx.get(), data, &length);
+  EVPKeyPointer key(raw);
+  return result == 1 ? key.release() : nullptr;
+#elif NCRYPTO_USE_BORINGSSL
+  return d2i_PublicKey(NID_rsaEncryption, nullptr, data, length);
+#else
+#error "Unsupported crypto backend"
+#endif
+}
 
 EVPKeyPointer::ParseKeyResult TryParsePublicKeyInner(const BIOPointer& bp,
                                                      const char* name,
@@ -3307,9 +4409,13 @@ EVPKeyPointer::ParseKeyResult TryParsePublicKeyInner(const BIOPointer& bp,
   // This skips surrounding data and decodes PEM to DER.
   {
     MarkPopErrorOnReturn mark_pop_error_on_return;
-    if (PEM_bytes_read_bio(
-            &der_data, &der_len, nullptr, name, bp.get(), nullptr, nullptr) !=
-        1)
+    if (PEM_bytes_read_bio(&der_data,
+                           &der_len,
+                           nullptr,
+                           name,
+                           bp.get(),
+                           PasswordCallback,
+                           nullptr) != 1)
       return EVPKeyPointer::ParseKeyResult(
           EVPKeyPointer::PKParseError::NOT_RECOGNIZED);
   }
@@ -3343,34 +4449,6 @@ constexpr bool IsASN1Sequence(const unsigned char* data,
     *data_size = std::min<size_t>(size - 2, data[1]);
   }
 
-  return true;
-}
-
-constexpr bool ReadASN1Element(const unsigned char* data,
-                               size_t size,
-                               unsigned char tag,
-                               size_t* header_size,
-                               size_t* content_size,
-                               size_t* total_size) {
-  if (size < 2 || data[0] != tag) return false;
-
-  size_t offset;
-  size_t length;
-  if (data[1] & 0x80) {
-    size_t n_bytes = data[1] & ~0x80;
-    if (n_bytes + 2 > size || n_bytes > sizeof(size_t)) return false;
-    length = 0;
-    for (size_t i = 0; i < n_bytes; i++) length = (length << 8) | data[i + 2];
-    offset = 2 + n_bytes;
-  } else {
-    offset = 2;
-    length = data[1];
-  }
-
-  if (offset > size || length > size - offset) return false;
-  *header_size = offset;
-  *content_size = length;
-  *total_size = offset + length;
   return true;
 }
 
@@ -3422,7 +4500,7 @@ EVPKeyPointer::ParseKeyResult EVPKeyPointer::TryParsePublicKeyPEM(
           bp,
           "RSA PUBLIC KEY",
           [](const unsigned char** p, long l) {  // NOLINT(runtime/int)
-            return d2i_PublicKey(EVP_PKEY_RSA, nullptr, p, l);
+            return DecodeRsaPublicKey(p, l);
           })) {
     return ret;
   }
@@ -3457,7 +4535,7 @@ EVPKeyPointer::ParseKeyResult EVPKeyPointer::TryParsePublicKey(
   EVP_PKEY* key = nullptr;
 
   if (config.type == PKEncodingType::PKCS1 &&
-      (key = d2i_PublicKey(EVP_PKEY_RSA, nullptr, &start, buffer.len))) {
+      (key = DecodeRsaPublicKey(&start, buffer.len))) {
     return EVPKeyPointer::ParseKeyResult(EVPKeyPointer(key));
   }
 
@@ -3492,7 +4570,7 @@ Buffer<char> GetPassphrase(
   return pass;
 }
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
 using OSSLEncoderCtxPointer =
     DeleteFnPtr<OSSL_ENCODER_CTX, OSSL_ENCODER_CTX_free>;
 
@@ -3545,6 +4623,9 @@ int WriteDERView(const void* x, unsigned char** out) {
 
 bool WriteEncryptedTraditionalPEM(BIO* bio,
                                   const EVP_PKEY* pkey,
+                                  int selection,
+                                  const char* structure,
+                                  const char* label,
                                   const EVP_CIPHER* cipher,
                                   Buffer<char> passphrase) {
   if (passphrase.len > static_cast<size_t>(INT_MAX)) return false;
@@ -3552,7 +4633,7 @@ bool WriteEncryptedTraditionalPEM(BIO* bio,
   unsigned char* der = nullptr;
   size_t der_len = 0;
   OSSLEncoderCtxPointer ctx(OSSL_ENCODER_CTX_new_for_pkey(
-      pkey, OSSL_KEYMGMT_SELECT_KEYPAIR, "DER", "pkcs1", nullptr));
+      pkey, selection, "DER", structure, nullptr));
   if (!ctx) return false;
 
   const int result = OSSL_ENCODER_to_data(ctx.get(), &der, &der_len);
@@ -3562,7 +4643,7 @@ bool WriteEncryptedTraditionalPEM(BIO* bio,
   DERView der_view{der_storage.get<const unsigned char>(), der_len};
   return PEM_ASN1_write_bio(
              WriteDERView,
-             PEM_STRING_RSA,
+             label,
              bio,
              &der_view,
              cipher,
@@ -3573,7 +4654,7 @@ bool WriteEncryptedTraditionalPEM(BIO* bio,
 }
 
 bool ECKeyHasMissingOid(const EVPKeyPointer& key) {
-  if (key.id() != EVP_PKEY_EC) return false;
+  if (!key.isA(KeyAlgorithm::EC)) return false;
 
   const Ec ec(key.get());
   const EC_GROUP* group = ec.getGroup();
@@ -3594,6 +4675,10 @@ bool ECKeyHasMissingOid(const EVPKeyPointer& key) {
 EVPKeyPointer::ParseKeyResult EVPKeyPointer::TryParsePrivateKey(
     const PrivateKeyEncodingConfig& config,
     const Buffer<const unsigned char>& buffer) {
+  ERR_clear_error();
+  if (config.hasFailedPassphrase()) {
+    return ParseKeyResult(PKParseError::FAILED);
+  }
   static constexpr auto keyOrError = [](EVPKeyPointer pkey,
                                         bool had_passphrase = false) {
     if (unsigned long err = ERR_peek_error()) {  // NOLINT(runtime/int)
@@ -3658,9 +4743,9 @@ EVPKeyPointer::ParseKeyResult EVPKeyPointer::TryParsePrivateKey(
 
 EVPKeyPointer::ParseKeyResult EVPKeyPointer::TryLoadPrivateKeyFromStore(
     const StorePrivateKeyConfig& config) {
-#if !NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_BORINGSSL
   return ParseKeyResult(PKParseError::FAILED);
-#else
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
   // The error queue is left populated on failure so the caller can surface a
   // `code` and an `opensslErrorStack`, matching TryParsePrivateKey(), and is
   // cleared on success because decoders leave entries behind either way.
@@ -3746,12 +4831,14 @@ EVPKeyPointer::ParseKeyResult EVPKeyPointer::TryLoadPrivateKeyFromStore(
     return failed(passphrase_data.missing_passphrase);
   }
   return ParseKeyResult(PKParseError::NOT_RECOGNIZED);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 Result<BIOPointer, bool> EVPKeyPointer::writePrivateKey(
     const PrivateKeyEncodingConfig& config) const {
-  if (config.format == PKFormatType::JWK) {
+  if (config.format == PKFormatType::JWK || config.hasFailedPassphrase()) {
     return Result<BIOPointer, bool>(false);
   }
 
@@ -3767,14 +4854,19 @@ Result<BIOPointer, bool> EVPKeyPointer::writePrivateKey(
   switch (config.type) {
     case PKEncodingType::PKCS1: {
       // PKCS1 is only permitted for RSA keys.
-      if (id() != EVP_PKEY_RSA) return Result<BIOPointer, bool>(false);
+      if (!isA(KeyAlgorithm::RSA)) return Result<BIOPointer, bool>(false);
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
       const EVP_CIPHER* cipher =
-          config.format == PKFormatType::PEM ? config.cipher : nullptr;
+          config.format == PKFormatType::PEM ? config.cipher.get() : nullptr;
       if (cipher != nullptr && passphrase.len == 0) {
-        err =
-            !WriteEncryptedTraditionalPEM(bio.get(), get(), cipher, passphrase);
+        err = !WriteEncryptedTraditionalPEM(bio.get(),
+                                            get(),
+                                            OSSL_KEYMGMT_SELECT_KEYPAIR,
+                                            "pkcs1",
+                                            PEM_STRING_RSA,
+                                            cipher,
+                                            passphrase);
       } else {
         err = !WriteEncodedPKey(bio.get(),
                                 get(),
@@ -3784,12 +4876,8 @@ Result<BIOPointer, bool> EVPKeyPointer::writePrivateKey(
                                 cipher,
                                 passphrase);
       }
-#else
-#if OPENSSL_VERSION_MAJOR >= 3
-      const RSA* rsa = EVP_PKEY_get0_RSA(get());
-#else
+#elif NCRYPTO_USE_BORINGSSL
       RSA* rsa = EVP_PKEY_get0_RSA(get());
-#endif
       if (rsa == nullptr) return Result<BIOPointer, bool>(false);
 
       switch (config.format) {
@@ -3814,15 +4902,32 @@ Result<BIOPointer, bool> EVPKeyPointer::writePrivateKey(
           return Result<BIOPointer, bool>(false);
         }
       }
+#else
+#error "Unsupported crypto backend"
 #endif
       break;
     }
     case PKEncodingType::PKCS8: {
+      EVP_PKEY* export_key = get();
+#if !NCRYPTO_USE_BORINGSSL
+      // OpenSSL's provider EC PKCS8 encoders temporarily change encoding flags.
+      // Use an independent key so concurrent exports do not change the source.
+      EVPKeyPointer key_copy;
+      if ((isA(KeyAlgorithm::EC) || isA(KeyAlgorithm::SM2)) &&
+          EVP_PKEY_get0_provider(get()) != nullptr) {
+        key_copy.reset(EVP_PKEY_dup(get()));
+        if (!key_copy) {
+          return Result<BIOPointer, bool>(false,
+                                          mark_pop_error_on_return.peekError());
+        }
+        export_key = key_copy.get();
+      }
+#endif
       switch (config.format) {
         case PKFormatType::PEM: {
           // Encode PKCS#8 as PEM.
           err = PEM_write_bio_PKCS8PrivateKey(bio.get(),
-                                              get(),
+                                              export_key,
                                               config.cipher,
                                               passphrase.data,
                                               passphrase.len,
@@ -3832,7 +4937,7 @@ Result<BIOPointer, bool> EVPKeyPointer::writePrivateKey(
         }
         case PKFormatType::DER: {
           err = i2d_PKCS8PrivateKey_bio(bio.get(),
-                                        get(),
+                                        export_key,
                                         config.cipher,
                                         passphrase.data,
                                         passphrase.len,
@@ -3849,24 +4954,30 @@ Result<BIOPointer, bool> EVPKeyPointer::writePrivateKey(
     }
     case PKEncodingType::SEC1: {
       // SEC1 is only permitted for EC keys
-      if (id() != EVP_PKEY_EC) return Result<BIOPointer, bool>(false);
+      if (!isA(KeyAlgorithm::EC)) return Result<BIOPointer, bool>(false);
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
       const EVP_CIPHER* cipher =
-          config.format == PKFormatType::PEM ? config.cipher : nullptr;
-      err = !WriteEncodedPKey(bio.get(),
-                              get(),
-                              OSSL_KEYMGMT_SELECT_ALL,
-                              config.format,
-                              "type-specific",
-                              cipher,
-                              passphrase);
-#else
-#if OPENSSL_VERSION_MAJOR >= 3
-      const EC_KEY* ec = EVP_PKEY_get0_EC_KEY(get());
-#else
+          config.format == PKFormatType::PEM ? config.cipher.get() : nullptr;
+      if (cipher != nullptr && passphrase.len == 0) {
+        err = !WriteEncryptedTraditionalPEM(bio.get(),
+                                            get(),
+                                            OSSL_KEYMGMT_SELECT_ALL,
+                                            "type-specific",
+                                            PEM_STRING_ECPRIVATEKEY,
+                                            cipher,
+                                            passphrase);
+      } else {
+        err = !WriteEncodedPKey(bio.get(),
+                                get(),
+                                OSSL_KEYMGMT_SELECT_ALL,
+                                config.format,
+                                "type-specific",
+                                cipher,
+                                passphrase);
+      }
+#elif NCRYPTO_USE_BORINGSSL
       EC_KEY* ec = EVP_PKEY_get0_EC_KEY(get());
-#endif
       if (ec == nullptr) return Result<BIOPointer, bool>(false);
 
       switch (config.format) {
@@ -3891,6 +5002,8 @@ Result<BIOPointer, bool> EVPKeyPointer::writePrivateKey(
           return Result<BIOPointer, bool>(false);
         }
       }
+#else
+#error "Unsupported crypto backend"
 #endif
       break;
     }
@@ -3918,8 +5031,8 @@ Result<BIOPointer, bool> EVPKeyPointer::writePublicKey(
 
   if (config.type == ncrypto::EVPKeyPointer::PKEncodingType::PKCS1) {
     // PKCS#1 is only valid for RSA keys.
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
-    if (id() != EVP_PKEY_RSA) return Result<BIOPointer, bool>(false);
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+    if (!isA(KeyAlgorithm::RSA)) return Result<BIOPointer, bool>(false);
     if (!WriteEncodedPKey(bio.get(),
                           get(),
                           OSSL_KEYMGMT_SELECT_PUBLIC_KEY,
@@ -3929,12 +5042,8 @@ Result<BIOPointer, bool> EVPKeyPointer::writePublicKey(
                                       mark_pop_error_on_return.peekError());
     }
     return bio;
-#else
-#if OPENSSL_VERSION_MAJOR >= 3
-    const RSA* rsa = EVP_PKEY_get0_RSA(get());
-#else
+#elif NCRYPTO_USE_BORINGSSL
     RSA* rsa = EVP_PKEY_get0_RSA(get());
-#endif
     if (rsa == nullptr) return Result<BIOPointer, bool>(false);
 
     if (config.format == ncrypto::EVPKeyPointer::PKFormatType::PEM) {
@@ -3952,10 +5061,12 @@ Result<BIOPointer, bool> EVPKeyPointer::writePublicKey(
                                       mark_pop_error_on_return.peekError());
     }
     return bio;
+#else
+#error "Unsupported crypto backend"
 #endif
   }
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
   if (ECKeyHasMissingOid(*this)) {
     ERR_raise(ERR_LIB_EC, EC_R_MISSING_OID);
     return Result<BIOPointer, bool>(false,
@@ -3965,7 +5076,7 @@ Result<BIOPointer, bool> EVPKeyPointer::writePublicKey(
 
   if (config.format == ncrypto::EVPKeyPointer::PKFormatType::PEM) {
     // Encode SPKI as PEM.
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
     // Build the SubjectPublicKeyInfo wrapper explicitly before PEM encoding.
     // Provider-backed keys can fail the direct PEM_write_bio_PUBKEY() path even
     // when OpenSSL can materialize the public wrapper with X509_PUBKEY_set().
@@ -3980,12 +5091,14 @@ Result<BIOPointer, bool> EVPKeyPointer::writePublicKey(
       return Result<BIOPointer, bool>(false,
                                       mark_pop_error_on_return.peekError());
     }
-#else
-    // Non-OpenSSL >= 3 builds do not all declare PEM_write_bio_X509_PUBKEY().
+#elif NCRYPTO_USE_BORINGSSL
+    // BoringSSL does not declare PEM_write_bio_X509_PUBKEY().
     if (PEM_write_bio_PUBKEY(bio.get(), get()) != 1) {
       return Result<BIOPointer, bool>(false,
                                       mark_pop_error_on_return.peekError());
     }
+#else
+#error "Unsupported crypto backend"
 #endif
     return bio;
   }
@@ -3998,64 +5111,32 @@ Result<BIOPointer, bool> EVPKeyPointer::writePublicKey(
   return bio;
 }
 
-bool EVPKeyPointer::isRsaVariant() const {
-  if (!pkey_) return false;
-  int type = id();
-  return type == EVP_PKEY_RSA || type == EVP_PKEY_RSA2 ||
-         type == EVP_PKEY_RSA_PSS;
+bool EVPKeyPointer::isRsaVariant(const EVP_PKEY* key) {
+  return isA(key, KeyAlgorithm::RSA) || isA(key, KeyAlgorithm::RSA_PSS);
 }
 
-bool EVPKeyPointer::isOneShotVariant() const {
-  if (!pkey_) return false;
-  int type = id();
-  switch (type) {
-    case EVP_PKEY_ED25519:
-    case EVP_PKEY_ED448:
-#if OPENSSL_WITH_PQC
-    case EVP_PKEY_ML_DSA_44:
-    case EVP_PKEY_ML_DSA_65:
-    case EVP_PKEY_ML_DSA_87:
-#if OPENSSL_WITH_PQC_SLH_DSA
-    case EVP_PKEY_SLH_DSA_SHA2_128F:
-    case EVP_PKEY_SLH_DSA_SHA2_128S:
-    case EVP_PKEY_SLH_DSA_SHA2_192F:
-    case EVP_PKEY_SLH_DSA_SHA2_192S:
-    case EVP_PKEY_SLH_DSA_SHA2_256F:
-    case EVP_PKEY_SLH_DSA_SHA2_256S:
-    case EVP_PKEY_SLH_DSA_SHAKE_128F:
-    case EVP_PKEY_SLH_DSA_SHAKE_128S:
-    case EVP_PKEY_SLH_DSA_SHAKE_192F:
-    case EVP_PKEY_SLH_DSA_SHAKE_192S:
-    case EVP_PKEY_SLH_DSA_SHAKE_256F:
-    case EVP_PKEY_SLH_DSA_SHAKE_256S:
-#endif
-#endif
-      return true;
-    default:
-      return false;
-  }
+bool EVPKeyPointer::isRsaVariant() const {
+  return isRsaVariant(get());
 }
 
 bool EVPKeyPointer::isSigVariant() const {
-  if (!pkey_) return false;
-  int type = id();
-  return type == EVP_PKEY_EC || type == EVP_PKEY_DSA;
+  return isA(KeyAlgorithm::EC) || isA(KeyAlgorithm::DSA);
 }
 
 int EVPKeyPointer::getDefaultSignPadding() const {
-  return id() == EVP_PKEY_RSA_PSS ? RSA_PKCS1_PSS_PADDING : RSA_PKCS1_PADDING;
+  return isA(KeyAlgorithm::RSA_PSS) ? RSA_PKCS1_PSS_PADDING : RSA_PKCS1_PADDING;
 }
 
 std::optional<uint32_t> EVPKeyPointer::getBytesOfRS() const {
   if (!pkey_) return std::nullopt;
-  int bits, id = base_id();
+  int bits;
 
-  if (id == EVP_PKEY_DSA) {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+  if (isA(KeyAlgorithm::DSA)) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
     DeleteFnPtr<BIGNUM, BN_free> q;
     if (!GetPKeyBnParam(get(), OSSL_PKEY_PARAM_FFC_Q, &q)) return std::nullopt;
     bits = BignumPointer::GetBitCount(q.get());
-#else
+#elif NCRYPTO_USE_BORINGSSL
     const DSA* dsa_key = EVP_PKEY_get0_DSA(get());
     bool has_bits = false;
     // Both r and s are computed mod q, so their width is limited by that of q.
@@ -4067,20 +5148,20 @@ std::optional<uint32_t> EVPKeyPointer::getBytesOfRS() const {
       }
     }
     if (!has_bits) return std::nullopt;
-#endif
-  } else if (id == EVP_PKEY_EC) {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
-    Ec ec(get());
-    if (!ec) return std::nullopt;
-    const EC_GROUP* group = ec.getGroup();
-    if (group == nullptr) return std::nullopt;
-    bits = EC_GROUP_order_bits(group);
 #else
+#error "Unsupported crypto backend"
+#endif
+  } else if (isA(KeyAlgorithm::EC)) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+    bits = EVP_PKEY_bits(get());
+#elif NCRYPTO_USE_BORINGSSL
     const EC_KEY* ec_key = EVP_PKEY_get0_EC_KEY(get());
     if (ec_key == nullptr) return std::nullopt;
     const EC_GROUP* group = ECKeyPointer::GetGroup(ec_key);
     if (group == nullptr) return std::nullopt;
     bits = EC_GROUP_order_bits(group);
+#else
+#error "Unsupported crypto backend"
 #endif
   } else {
     return std::nullopt;
@@ -4092,47 +5173,45 @@ std::optional<uint32_t> EVPKeyPointer::getBytesOfRS() const {
 }
 
 EVPKeyPointer::operator Rsa() const {
-  int type = id();
-  if (type != EVP_PKEY_RSA && type != EVP_PKEY_RSA_PSS) return {};
+  if (!isA(KeyAlgorithm::RSA) && !isA(KeyAlgorithm::RSA_PSS)) return {};
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return Rsa(get());
-#else
-  // TODO(tniessen): Remove the "else" branch once we drop support for OpenSSL
-  // versions older than 1.1.1e via FIPS / dynamic linking.
-  OSSL3_CONST RSA* rsa;
-  if (OPENSSL_VERSION_NUMBER >= 0x1010105fL) {
-    rsa = EVP_PKEY_get0_RSA(get());
-  } else {
-    rsa = static_cast<OSSL3_CONST RSA*>(EVP_PKEY_get0(get()));
-  }
+#elif NCRYPTO_USE_BORINGSSL
+  OSSL3_CONST RSA* rsa = EVP_PKEY_get0_RSA(get());
   if (rsa == nullptr) return {};
   return Rsa(rsa);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 EVPKeyPointer::operator Dsa() const {
-  int type = id();
-  if (type != EVP_PKEY_DSA) return {};
+  if (!isA(KeyAlgorithm::DSA)) return {};
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return Dsa(get());
-#else
+#elif NCRYPTO_USE_BORINGSSL
   OSSL3_CONST DSA* dsa = EVP_PKEY_get0_DSA(get());
   if (dsa == nullptr) return {};
   return Dsa(dsa);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 bool EVPKeyPointer::validateDsaParameters() const {
   if (!pkey_) return false;
-#if OPENSSL_VERSION_MAJOR >= 3
-  if (EVP_default_properties_is_fips_enabled(nullptr) && EVP_PKEY_DSA == id()) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  if (EVP_default_properties_is_fips_enabled(nullptr) &&
+      isA(KeyAlgorithm::DSA)) {
+#elif defined(OPENSSL_IS_BORINGSSL)
+  if (FIPS_mode() && isA(KeyAlgorithm::DSA)) {
 #else
-  if (FIPS_mode() && EVP_PKEY_DSA == id()) {
+#error "Unsupported crypto backend"
 #endif
     // Validate DSA2 parameters from FIPS 186-4.
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
     DeleteFnPtr<BIGNUM, BN_free> p;
     DeleteFnPtr<BIGNUM, BN_free> q;
     if (!GetPKeyBnParam(pkey_.get(), OSSL_PKEY_PARAM_FFC_P, &p) ||
@@ -4141,7 +5220,7 @@ bool EVPKeyPointer::validateDsaParameters() const {
     }
     const BIGNUM* p_value = p.get();
     const BIGNUM* q_value = q.get();
-#else
+#elif NCRYPTO_USE_BORINGSSL
     const DSA* dsa = EVP_PKEY_get0_DSA(pkey_.get());
     if (dsa == nullptr) return false;
     const BIGNUM* p;
@@ -4150,6 +5229,8 @@ bool EVPKeyPointer::validateDsaParameters() const {
     if (p == nullptr || q == nullptr) return false;
     const BIGNUM* p_value = p;
     const BIGNUM* q_value = q;
+#else
+#error "Unsupported crypto backend"
 #endif
     int L = BignumPointer::GetBitCount(p_value);
     int N = BignumPointer::GetBitCount(q_value);
@@ -4192,7 +5273,7 @@ SSLPointer SSLPointer::New(const SSLCtxPointer& ctx) {
 
 void SSLPointer::getCiphers(std::function<void(const char*)> cb) const {
   if (!ssl_) return;
-  STACK_OF(SSL_CIPHER)* ciphers = SSL_get_ciphers(get());
+  const STACK_OF(SSL_CIPHER)* ciphers = SSL_get_ciphers(get());
 
   // TLSv1.3 ciphers aren't listed by EVP. There are only 5, we could just
   // document them, but since there are only 5, easier to just add them manually
@@ -4250,11 +5331,15 @@ std::optional<uint32_t> SSLPointer::verifyPeerCertificate() const {
   const SSL_CIPHER* curr_cipher = SSL_get_current_cipher(get());
   const SSL_SESSION* sess = SSL_get_session(get());
   // Allow no-cert for PSK authentication in TLS1.2 and lower.
-  // In TLS1.3 check that session was reused because TLS1.3 PSK
+  // In (D)TLS1.3 check that session was reused because (D)TLS1.3 PSK
   // looks like session resumption.
+  const int version = SSL_SESSION_get_protocol_version(sess);
+  bool is_13 = version == TLS1_3_VERSION;
+#ifdef DTLS1_3_VERSION
+  is_13 = is_13 || version == DTLS1_3_VERSION;
+#endif
   if (SSL_CIPHER_get_auth_nid(curr_cipher) == NID_auth_psk ||
-      (SSL_SESSION_get_protocol_version(sess) == TLS1_3_VERSION &&
-       SSL_session_reused(get()))) {
+      (is_13 && SSL_session_reused(get()))) {
     return X509_V_OK;
   }
 
@@ -4292,18 +5377,19 @@ bool SSLPointer::isServer() const {
 EVPKeyPointer SSLPointer::getPeerTempKey() const {
   if (!ssl_) return {};
   EVP_PKEY* raw_key = nullptr;
-#ifndef OPENSSL_IS_BORINGSSL
   if (!SSL_get_peer_tmp_key(get(), &raw_key)) return {};
-#else
-  if (!SSL_get_server_tmp_key(get(), &raw_key)) return {};
-#endif
   return EVPKeyPointer(raw_key);
 }
 
 std::optional<std::string_view> SSLPointer::getNegotiatedGroup() const {
-#if OPENSSL_VERSION_PREREQ(3, 5)
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (!ssl_) return std::nullopt;
-  const char* group = SSL_get0_group_name(get());
+  const char* group = []<typename T>(T* ssl) -> const char* {
+    if constexpr (requires { SSL_get0_group_name(ssl); }) {
+      return SSL_get0_group_name(ssl);
+    }
+    return nullptr;
+  }(get());
   if (group == nullptr) return std::nullopt;
   return group;
 #elif defined(OPENSSL_IS_BORINGSSL)
@@ -4314,7 +5400,7 @@ std::optional<std::string_view> SSLPointer::getNegotiatedGroup() const {
   if (group == nullptr) return std::nullopt;
   return group;
 #else
-  return std::nullopt;
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -4342,11 +5428,13 @@ std::optional<int> SSLPointer::getSecurityLevel() {
 
 #ifdef OPENSSL_IS_BORINGSSL
   return SSL_CTX_get_security_level(ctx.get());
-#else
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
   auto ssl = SSLPointer::New(ctx);
   if (!ssl) return std::nullopt;
 
   return SSL_get_security_level(ssl);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -4394,25 +5482,300 @@ bool SSLCtxPointer::setGroups(const char* groups) {
 }
 
 bool SSLCtxPointer::setCipherSuites(const char* ciphers) {
-#ifndef OPENSSL_IS_BORINGSSL
   if (!ctx_) return false;
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return SSL_CTX_set_ciphersuites(ctx_.get(), ciphers);
+#elif defined(OPENSSL_IS_BORINGSSL)
+  constexpr std::array<uint16_t, 3> supported = {
+      SSL_CIPHER_AES_128_GCM_SHA256,
+      SSL_CIPHER_AES_256_GCM_SHA384,
+      SSL_CIPHER_CHACHA20_POLY1305_SHA256,
+  };
+  std::vector<uint16_t> cipher_ids;
+  std::string_view remaining(ciphers);
+  while (!remaining.empty()) {
+    const size_t end = remaining.find(':');
+    std::string_view name = remaining.substr(0, end);
+    const size_t first = name.find_first_not_of(" \t\n\r\f\v");
+    if (first != std::string_view::npos) {
+      name = name.substr(first);
+      name = name.substr(0, name.find_last_not_of(" \t\n\r\f\v") + 1);
+      for (const auto id : supported) {
+        const SSL_CIPHER* cipher = SSL_get_cipher_by_value(id);
+        if (name == SSL_CIPHER_standard_name(cipher)) {
+          // OpenSSL ignores unknown names and accepts duplicates, while
+          // BoringSSL requires unique protocol IDs.
+          if (std::find(cipher_ids.begin(), cipher_ids.end(), id) ==
+              cipher_ids.end()) {
+            cipher_ids.push_back(id);
+          }
+          break;
+        }
+      }
+    }
+    if (end == std::string_view::npos) break;
+    remaining.remove_prefix(end + 1);
+  }
+  if (*ciphers != '\0' && cipher_ids.empty()) {
+    OPENSSL_PUT_ERROR(SSL, SSL_R_NO_CIPHER_MATCH);
+    return false;
+  }
+  std::vector<uint32_t> flags(cipher_ids.size());
+  if (!flags.empty() &&
+      (SSL_CTX_get_options(get()) & SSL_OP_CIPHER_SERVER_PREFERENCE) == 0) {
+    // TLS 1.3 otherwise always uses server preference in BoringSSL. An
+    // equal-preference group lets the client choose from the configured list.
+    std::fill(flags.begin(),
+              flags.end() - 1,
+              SSL_CIPHER_FLAG_EQUAL_PREFERENCE_WITH_NEXT);
+  }
+  // An empty input resets BoringSSL's built-in preference order. The public
+  // TLS API expands empty cipher strings to Node's defaults before this call.
+  return SSL_CTX_set1_tls13_ciphers(
+             get(), cipher_ids.data(), flags.data(), cipher_ids.size()) == 1;
 #else
-  // BoringSSL does not allow API config of TLS 1.3 cipher suites.
-  // We treat this as a non-op.
-  return true;
+#error "Unsupported crypto backend"
 #endif
 }
 
 // ============================================================================
 
-#if OPENSSL_WITH_AES_SIV || OPENSSL_WITH_AES_GCM_SIV
+namespace {
+constexpr char AsciiToLower(char c) {
+  return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+#if !NCRYPTO_USE_BORINGSSL
+constexpr auto kUnsupportedCipherFlags =
+    EVP_CIPH_FLAG_CIPHER_WITH_MAC | EVP_CIPH_FLAG_TLS1_1_MULTIBLOCK;
+
+bool HasUnsupportedCipherFlags(const EVP_CIPHER* cipher) {
+  return (EVP_CIPHER_get_flags(cipher) & kUnsupportedCipherFlags) != 0;
+}
+
+bool IsSupportedLegacyCipher(const EVP_CIPHER* cipher) {
+  return cipher != nullptr && cipher != EVP_enc_null() &&
+         !HasUnsupportedCipherFlags(cipher);
+}
+
+bool IsSupportedFetchedCipher(const EVP_CIPHER* cipher) {
+  if (cipher == nullptr || EVP_CIPHER_is_a(cipher, "NULL") ||
+      HasUnsupportedCipherFlags(cipher)) {
+    return false;
+  }
+
+#ifdef OSSL_CIPHER_PARAM_ENCRYPT_THEN_MAC
+  int encrypt_then_mac = 0;
+  OSSL_PARAM params[] = {
+      OSSL_PARAM_construct_int(OSSL_CIPHER_PARAM_ENCRYPT_THEN_MAC,
+                               &encrypt_then_mac),
+      OSSL_PARAM_construct_end(),
+  };
+  if (EVP_CIPHER_get_params(const_cast<EVP_CIPHER*>(cipher), params) == 1 &&
+      encrypt_then_mac != 0) {
+    return false;
+  }
+#endif
+
+  return true;
+}
+
+void PushAlgorithmAlias(const char* name, void* arg) {
+  if (name == nullptr) return;
+  static_cast<std::vector<std::string>*>(arg)->emplace_back(name);
+}
+#endif
+}  // namespace
+
+#if !NCRYPTO_USE_BORINGSSL
 Cipher::Cipher(DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free> cipher)
     : cipher_(cipher.get()), fetched_cipher_(std::move(cipher)) {}
 #endif
 
+size_t CaseInsensitiveNameHash::operator()(
+    std::string_view name) const noexcept {
+  size_t hash = 5381;
+  for (char c : name) hash = ((hash << 5) + hash) ^ AsciiToLower(c);
+  return hash;
+}
+
+bool CaseInsensitiveNameEqual::operator()(std::string_view lhs,
+                                          std::string_view rhs) const noexcept {
+  if (lhs.size() != rhs.size()) return false;
+  for (size_t n = 0; n < lhs.size(); n++) {
+    if (AsciiToLower(lhs[n]) != AsciiToLower(rhs[n])) return false;
+  }
+  return true;
+}
+
+DigestCache::Result DigestCache::lookup(const char* name,
+                                        uint64_t generation) const {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  if (generation_ != generation) return {};
+  const auto it = aliases_.find(name);
+  if (it == aliases_.end()) return {};
+  return lookup(it->second, generation);
+#elif NCRYPTO_USE_BORINGSSL
+  static_cast<void>(name);
+  static_cast<void>(generation);
+  return {};
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
+DigestCache::Result DigestCache::insert(const char* name,
+                                        const EVP_MD* digest,
+                                        uint64_t generation) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  if (generation_ != generation || name == nullptr || digest == nullptr) {
+    return {};
+  }
+
+  const char* canonical_name = EVP_MD_get0_name(digest);
+  const OSSL_PROVIDER* provider = EVP_MD_get0_provider(digest);
+  if (canonical_name == nullptr || provider == nullptr) return {};
+
+  for (size_t index = 0; index < digests_.size(); index++) {
+    const EVP_MD* cached = digests_[index].get();
+    if (cached == nullptr) continue;
+    const char* cached_name = EVP_MD_get0_name(cached);
+    if (EVP_MD_get0_provider(cached) == provider && cached_name != nullptr &&
+        CaseInsensitiveNameEqual()(cached_name, canonical_name)) {
+      const int32_t id = static_cast<int32_t>(first_id_ + index);
+      aliases_.insert_or_assign(name, id);
+      return {cached, id};
+    }
+  }
+
+  if (next_id_ == UINT32_MAX ||
+      EVP_MD_up_ref(const_cast<EVP_MD*>(digest)) != 1) {
+    return {};
+  }
+
+  digests_.emplace_back(const_cast<EVP_MD*>(digest));
+  const int32_t id = static_cast<int32_t>(next_id_++);
+  const size_t index = digests_.size() - 1;
+
+  std::vector<std::string> aliases;
+  EVP_MD_names_do_all(digests_[index].get(), PushAlgorithmAlias, &aliases);
+  for (const std::string& alias : aliases) aliases_.emplace(alias, id);
+  aliases_.insert_or_assign(name, id);
+
+  return {digests_[index].get(), id};
+#elif NCRYPTO_USE_BORINGSSL
+  static_cast<void>(name);
+  static_cast<void>(digest);
+  static_cast<void>(generation);
+  return {};
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
+DigestCache::~DigestCache() = default;
+
+void DigestCache::reset(uint64_t generation) {
+#if !NCRYPTO_USE_BORINGSSL
+  if (generation_ == generation) return;
+  aliases_.clear();
+  hmac_templates_.clear();
+  digests_.clear();
+  first_id_ = next_id_;
+#endif
+  generation_ = generation;
+}
+
+#if !NCRYPTO_USE_BORINGSSL
+const HMACCtxPointer* DigestCache::getHmacTemplate(const EVP_MD* digest,
+                                                   uint64_t generation) {
+  if (generation_ != generation || digest == nullptr) return nullptr;
+  for (size_t index = 0; index < digests_.size(); index++) {
+    if (digests_[index].get() != digest) continue;
+    if (hmac_templates_.size() <= index) {
+      hmac_templates_.resize(digests_.size());
+    }
+    if (!hmac_templates_[index]) {
+      auto ctx = HMACCtxPointer::New(Digest::Ref(digest));
+      if (!ctx) return nullptr;
+      hmac_templates_[index] = std::make_unique<HMACCtxPointer>(std::move(ctx));
+    }
+    return hmac_templates_[index].get();
+  }
+  return nullptr;
+}
+#endif
+
+const DigestCache::AliasMap& DigestCache::aliases() const {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  return aliases_;
+#elif NCRYPTO_USE_BORINGSSL
+  static const AliasMap empty;
+  return empty;
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
+const EVP_CIPHER* CipherCache::lookup(const char* name, uint64_t generation) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  if (generation_ != generation) {
+    aliases_.clear();
+    ciphers_.clear();
+    generation_ = generation;
+  }
+
+  const auto it = aliases_.find(name);
+  if (it == aliases_.end()) return nullptr;
+  if (it->second >= ciphers_.size()) return nullptr;
+  return ciphers_[it->second].get();
+#elif NCRYPTO_USE_BORINGSSL
+  static_cast<void>(name);
+  static_cast<void>(generation);
+  return nullptr;
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
+#if !NCRYPTO_USE_BORINGSSL
+const EVP_CIPHER* CipherCache::insert(
+    const char* name,
+    DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free>&& cipher,
+    uint64_t generation) {
+  if (generation_ != generation || cipher == nullptr) return nullptr;
+
+  const char* canonical_name = EVP_CIPHER_get0_name(cipher.get());
+  const OSSL_PROVIDER* provider = EVP_CIPHER_get0_provider(cipher.get());
+  if (canonical_name != nullptr && provider != nullptr) {
+    for (size_t id = 0; id < ciphers_.size(); id++) {
+      const EVP_CIPHER* cached = ciphers_[id].get();
+      const char* cached_name = EVP_CIPHER_get0_name(cached);
+      if (EVP_CIPHER_get0_provider(cached) == provider &&
+          cached_name != nullptr &&
+          CaseInsensitiveNameEqual()(cached_name, canonical_name)) {
+        aliases_.insert_or_assign(name, id);
+        return cached;
+      }
+    }
+  }
+
+  ciphers_.emplace_back(std::move(cipher));
+  const size_t id = ciphers_.size() - 1;
+
+  std::vector<std::string> aliases;
+  EVP_CIPHER_names_do_all(ciphers_[id].get(), PushAlgorithmAlias, &aliases);
+  for (const std::string& alias : aliases) {
+    aliases_.emplace(alias, id);
+  }
+  aliases_.insert_or_assign(name, id);
+
+  return ciphers_[id].get();
+}
+#endif
+
 Cipher::Cipher(const Cipher& other) : cipher_(other.cipher_) {
-#if OPENSSL_WITH_AES_SIV || OPENSSL_WITH_AES_GCM_SIV
+#if !NCRYPTO_USE_BORINGSSL
   if (other.fetched_cipher_ != nullptr) {
     if (EVP_CIPHER_up_ref(other.fetched_cipher_.get()) == 1) {
       fetched_cipher_.reset(other.fetched_cipher_.get());
@@ -4425,7 +5788,7 @@ Cipher::Cipher(const Cipher& other) : cipher_(other.cipher_) {
 
 Cipher& Cipher::operator=(const Cipher& other) {
   if (this == &other) return *this;
-#if OPENSSL_WITH_AES_SIV || OPENSSL_WITH_AES_GCM_SIV
+#if !NCRYPTO_USE_BORINGSSL
   if (other.fetched_cipher_ != nullptr) {
     if (EVP_CIPHER_up_ref(other.fetched_cipher_.get()) == 1) {
       fetched_cipher_.reset(other.fetched_cipher_.get());
@@ -4442,40 +5805,76 @@ Cipher& Cipher::operator=(const Cipher& other) {
   return *this;
 }
 
-const Cipher Cipher::FromName(const char* name) {
+const Cipher Cipher::FromName(const char* name, CipherCache* cache) {
   const EVP_CIPHER* cipher = EVP_get_cipherbyname(name);
-  if (cipher != nullptr) return Cipher(cipher);
+  if (cipher != nullptr) {
+#if !NCRYPTO_USE_BORINGSSL
+    if (!IsSupportedLegacyCipher(cipher)) return Cipher();
+#endif
+    return Cipher(cipher);
+  }
 
-#if OPENSSL_WITH_AES_SIV || OPENSSL_WITH_AES_GCM_SIV
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  // A resolution that overlaps a FIPS transition may use either property
+  // state. The cache retains the generation observed here, so the first
+  // resolution begun after the transition clears any stale entries.
+  const uint64_t generation = getFipsStateGeneration();
+  if (cache != nullptr) {
+    if (const EVP_CIPHER* cached = cache->lookup(name, generation)) {
+      return Cipher(cached);
+    }
+  }
+
   MarkPopErrorOnReturn mark_pop_error_on_return;
   DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free> fetched(
       EVP_CIPHER_fetch(nullptr, name, nullptr));
-  if (fetched == nullptr) return Cipher();
+  if (!IsSupportedFetchedCipher(fetched.get())) return Cipher();
 
-  const int mode = EVP_CIPHER_mode(fetched.get());
-  const bool is_siv_mode =
-#if OPENSSL_WITH_AES_SIV
-      mode == EVP_CIPH_SIV_MODE ||
-#endif
-#if OPENSSL_WITH_AES_GCM_SIV
-      mode == EVP_CIPH_GCM_SIV_MODE ||
-#endif
-      false;
-  if (is_siv_mode) return Cipher(std::move(fetched));
+  if (cache != nullptr && generation == getFipsStateGeneration()) {
+    if (const EVP_CIPHER* cached =
+            cache->insert(name, std::move(fetched), generation)) {
+      return Cipher(cached);
+    }
+  }
 
+  return Cipher(std::move(fetched));
+#elif NCRYPTO_USE_BORINGSSL
+  static_cast<void>(cache);
   return Cipher();
 #else
-  return Cipher();
+#error "Unsupported crypto backend"
 #endif
 }
 
-const Cipher Cipher::FromNid(int nid) {
-  const EVP_CIPHER* cipher = EVP_get_cipherbynid(nid);
-  if (cipher != nullptr) return Cipher(cipher);
+const Cipher Cipher::FromNameForKeyEncoding(const char* name) {
+  // Key serializers have their own cipher restrictions. Preserve their policy
+  // instead of applying the filters used by the general cipher operations.
+#if !NCRYPTO_USE_BORINGSSL
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free> fetched(
+      EVP_CIPHER_fetch(nullptr, name, nullptr));
+  if (fetched) return Cipher(std::move(fetched));
+#endif
+  // Preserve serializer errors for known ciphers that cannot be fetched.
+  return Cipher(EVP_get_cipherbyname(name));
+}
 
-#if OPENSSL_WITH_AES_SIV || OPENSSL_WITH_AES_GCM_SIV
+const Cipher Cipher::FromNid(int nid, CipherCache* cache) {
+  const EVP_CIPHER* cipher = EVP_get_cipherbynid(nid);
+  if (cipher != nullptr) {
+#if !NCRYPTO_USE_BORINGSSL
+    if (!IsSupportedLegacyCipher(cipher)) return Cipher();
+#endif
+    return Cipher(cipher);
+  }
+
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   const char* name = OBJ_nid2sn(nid);
-  if (name != nullptr) return FromName(name);
+  if (name != nullptr) return FromName(name, cache);
+#elif NCRYPTO_USE_BORINGSSL
+  static_cast<void>(cache);
+#else
+#error "Unsupported crypto backend"
 #endif
 
   return Cipher();
@@ -4485,27 +5884,79 @@ const Cipher Cipher::FromCtx(const CipherCtxPointer& ctx) {
   return Cipher(GetCipherCtxCipher(ctx.get()));
 }
 
-const Cipher Cipher::EMPTY = Cipher();
-const Cipher Cipher::AES_128_CBC = Cipher::FromNid(NID_aes_128_cbc);
-const Cipher Cipher::AES_192_CBC = Cipher::FromNid(NID_aes_192_cbc);
-const Cipher Cipher::AES_256_CBC = Cipher::FromNid(NID_aes_256_cbc);
-const Cipher Cipher::AES_128_CTR = Cipher::FromNid(NID_aes_128_ctr);
-const Cipher Cipher::AES_192_CTR = Cipher::FromNid(NID_aes_192_ctr);
-const Cipher Cipher::AES_256_CTR = Cipher::FromNid(NID_aes_256_ctr);
-const Cipher Cipher::AES_128_GCM = Cipher::FromNid(NID_aes_128_gcm);
-const Cipher Cipher::AES_192_GCM = Cipher::FromNid(NID_aes_192_gcm);
-const Cipher Cipher::AES_256_GCM = Cipher::FromNid(NID_aes_256_gcm);
-const Cipher Cipher::AES_128_KW = Cipher::FromNid(NID_id_aes128_wrap);
-const Cipher Cipher::AES_192_KW = Cipher::FromNid(NID_id_aes192_wrap);
-const Cipher Cipher::AES_256_KW = Cipher::FromNid(NID_id_aes256_wrap);
+namespace {
+template <int nid>
+const Cipher& GetPredefinedCipher() {
+  static const Cipher cipher = Cipher::FromNid(nid);
+  return cipher;
+}
+}  // namespace
+
+const Cipher& Cipher::AES_128_CBC() {
+  return GetPredefinedCipher<NID_aes_128_cbc>();
+}
+
+const Cipher& Cipher::AES_192_CBC() {
+  return GetPredefinedCipher<NID_aes_192_cbc>();
+}
+
+const Cipher& Cipher::AES_256_CBC() {
+  return GetPredefinedCipher<NID_aes_256_cbc>();
+}
+
+const Cipher& Cipher::AES_128_CTR() {
+  return GetPredefinedCipher<NID_aes_128_ctr>();
+}
+
+const Cipher& Cipher::AES_192_CTR() {
+  return GetPredefinedCipher<NID_aes_192_ctr>();
+}
+
+const Cipher& Cipher::AES_256_CTR() {
+  return GetPredefinedCipher<NID_aes_256_ctr>();
+}
+
+const Cipher& Cipher::AES_128_GCM() {
+  return GetPredefinedCipher<NID_aes_128_gcm>();
+}
+
+const Cipher& Cipher::AES_192_GCM() {
+  return GetPredefinedCipher<NID_aes_192_gcm>();
+}
+
+const Cipher& Cipher::AES_256_GCM() {
+  return GetPredefinedCipher<NID_aes_256_gcm>();
+}
+
+const Cipher& Cipher::AES_128_KW() {
+  return GetPredefinedCipher<NID_id_aes128_wrap>();
+}
+
+const Cipher& Cipher::AES_192_KW() {
+  return GetPredefinedCipher<NID_id_aes192_wrap>();
+}
+
+const Cipher& Cipher::AES_256_KW() {
+  return GetPredefinedCipher<NID_id_aes256_wrap>();
+}
 
 #ifndef OPENSSL_IS_BORINGSSL
-const Cipher Cipher::AES_128_OCB = Cipher::FromNid(NID_aes_128_ocb);
-const Cipher Cipher::AES_192_OCB = Cipher::FromNid(NID_aes_192_ocb);
-const Cipher Cipher::AES_256_OCB = Cipher::FromNid(NID_aes_256_ocb);
+const Cipher& Cipher::AES_128_OCB() {
+  return GetPredefinedCipher<NID_aes_128_ocb>();
+}
+
+const Cipher& Cipher::AES_192_OCB() {
+  return GetPredefinedCipher<NID_aes_192_ocb>();
+}
+
+const Cipher& Cipher::AES_256_OCB() {
+  return GetPredefinedCipher<NID_aes_256_ocb>();
+}
 #endif
 
-const Cipher Cipher::CHACHA20_POLY1305 = Cipher::FromNid(NID_chacha20_poly1305);
+const Cipher& Cipher::CHACHA20_POLY1305() {
+  return GetPredefinedCipher<NID_chacha20_poly1305>();
+}
 
 bool Cipher::isGcmMode() const {
   if (!cipher_) return false;
@@ -4527,6 +5978,17 @@ bool Cipher::isCcmMode() const {
   return getMode() == EVP_CIPH_CCM_MODE;
 }
 
+bool Cipher::isCtsMode() const {
+  if (!cipher_) return false;
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  return (EVP_CIPHER_get_flags(cipher_) & EVP_CIPH_FLAG_CTS) != 0;
+#elif NCRYPTO_USE_BORINGSSL
+  return false;
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
 bool Cipher::isOcbMode() const {
   if (!cipher_) return false;
   return getMode() == EVP_CIPH_OCB_MODE;
@@ -4534,16 +5996,18 @@ bool Cipher::isOcbMode() const {
 
 bool Cipher::isSivMode() const {
   if (!cipher_) return false;
-#if OPENSSL_WITH_AES_SIV
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return getMode() == EVP_CIPH_SIV_MODE;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   return false;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 bool Cipher::isGcmSivMode() const {
   if (!cipher_) return false;
-#if OPENSSL_WITH_AES_GCM_SIV
+#ifdef EVP_CIPH_GCM_SIV_MODE
   return getMode() == EVP_CIPH_GCM_SIV_MODE;
 #else
   return false;
@@ -4604,11 +6068,11 @@ std::string_view Cipher::getModeLabel() const {
       return "ocb";
     case EVP_CIPH_OFB_MODE:
       return "ofb";
-#if OPENSSL_WITH_AES_SIV
+#if !NCRYPTO_USE_BORINGSSL
     case EVP_CIPH_SIV_MODE:
       return "siv";
 #endif
-#if OPENSSL_WITH_AES_GCM_SIV
+#ifdef EVP_CIPH_GCM_SIV_MODE
     case EVP_CIPH_GCM_SIV_MODE:
       return "gcm-siv";
 #endif
@@ -4631,10 +6095,12 @@ const char* Cipher::getName() const {
     const char* name = OBJ_nid2sn(nid);
     if (name != nullptr) return name;
   }
-#if OPENSSL_WITH_AES_SIV || OPENSSL_WITH_AES_GCM_SIV
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return EVP_CIPHER_get0_name(cipher_);
-#else
+#elif NCRYPTO_USE_BORINGSSL
   return {};
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -4642,13 +6108,11 @@ bool Cipher::isSupportedAuthenticatedMode() const {
   switch (getMode()) {
     case EVP_CIPH_CCM_MODE:
     case EVP_CIPH_GCM_MODE:
-#ifndef OPENSSL_NO_OCB
     case EVP_CIPH_OCB_MODE:
-#endif
-#if OPENSSL_WITH_AES_SIV
+#if !NCRYPTO_USE_BORINGSSL
     case EVP_CIPH_SIV_MODE:
 #endif
-#if OPENSSL_WITH_AES_GCM_SIV
+#ifdef EVP_CIPH_GCM_SIV_MODE
     case EVP_CIPH_GCM_SIV_MODE:
 #endif
       return true;
@@ -4664,7 +6128,7 @@ int Cipher::bytesToKey(const Digest& digest,
                        unsigned char* key,
                        unsigned char* iv) const {
   return EVP_BytesToKey(
-      *this, Digest::MD5, nullptr, input.data, input.len, 1, key, iv);
+      *this, digest, nullptr, input.data, input.len, 1, key, iv);
 }
 
 // ============================================================================
@@ -4728,9 +6192,59 @@ bool CipherCtxPointer::setAeadTagLength(size_t length) {
       ctx_.get(), EVP_CTRL_AEAD_SET_TAG, length, nullptr);
 }
 
+#if !NCRYPTO_USE_BORINGSSL
+namespace {
+// OSSL_CIPHER_PARAM_XTS_STANDARD is not defined by OpenSSL 3.0. Use its
+// parameter name directly so custom providers can advertise it too.
+constexpr char kCipherParamXtsStandard[] = "xts_standard";
+
+bool SetCipherCtxStringParam(EVP_CIPHER_CTX* ctx,
+                             const char* key,
+                             const char* value) {
+  if (ctx == nullptr || value == nullptr) return false;
+
+  const OSSL_PARAM* settable = EVP_CIPHER_CTX_settable_params(ctx);
+  const OSSL_PARAM* descriptor =
+      settable == nullptr ? nullptr : OSSL_PARAM_locate_const(settable, key);
+  if (descriptor == nullptr ||
+      descriptor->data_type != OSSL_PARAM_UTF8_STRING) {
+    return false;
+  }
+
+  OSSL_PARAM params[] = {
+      OSSL_PARAM_construct_utf8_string(key, const_cast<char*>(value), 0),
+      OSSL_PARAM_END,
+  };
+  return EVP_CIPHER_CTX_set_params(ctx, params) == 1;
+}
+}  // namespace
+#endif
+
+bool CipherCtxPointer::setCtsMode(const char* mode) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  return SetCipherCtxStringParam(ctx_.get(), OSSL_CIPHER_PARAM_CTS_MODE, mode);
+#elif NCRYPTO_USE_BORINGSSL
+  static_cast<void>(mode);
+  return false;
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
 bool CipherCtxPointer::setPadding(bool padding) {
   if (!ctx_) return false;
   return EVP_CIPHER_CTX_set_padding(ctx_.get(), padding);
+}
+
+bool CipherCtxPointer::setXtsStandard(const char* standard) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  return SetCipherCtxStringParam(ctx_.get(), kCipherParamXtsStandard, standard);
+#elif NCRYPTO_USE_BORINGSSL
+  static_cast<void>(standard);
+  return false;
+#else
+#error "Unsupported crypto backend"
+#endif
 }
 
 int CipherCtxPointer::getBlockSize() const {
@@ -4758,6 +6272,16 @@ bool CipherCtxPointer::isCcmMode() const {
   return getMode() == EVP_CIPH_CCM_MODE;
 }
 
+bool CipherCtxPointer::isCtsMode() const {
+  if (!ctx_) return false;
+  return Cipher::FromCtx(*this).isCtsMode();
+}
+
+bool CipherCtxPointer::isXtsMode() const {
+  if (!ctx_) return false;
+  return getMode() == EVP_CIPH_XTS_MODE;
+}
+
 bool CipherCtxPointer::isWrapMode() const {
   if (!ctx_) return false;
   return getMode() == EVP_CIPH_WRAP_MODE;
@@ -4765,20 +6289,18 @@ bool CipherCtxPointer::isWrapMode() const {
 
 bool CipherCtxPointer::isSivMode() const {
   if (!ctx_) return false;
-#if OPENSSL_WITH_AES_SIV
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return getMode() == EVP_CIPH_SIV_MODE;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   return false;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 bool CipherCtxPointer::isGcmSivMode() const {
   if (!ctx_) return false;
-#if OPENSSL_WITH_AES_GCM_SIV
-  return getMode() == EVP_CIPH_GCM_SIV_MODE;
-#else
-  return false;
-#endif
+  return Cipher::FromCtx(*this).isGcmSivMode();
 }
 
 bool CipherCtxPointer::isChaCha20Poly1305() const {
@@ -4818,40 +6340,18 @@ bool CipherCtxPointer::getAeadTag(size_t len, unsigned char* out) {
 
 // ============================================================================
 
-ECDSASigPointer::ECDSASigPointer() : sig_(nullptr) {}
-ECDSASigPointer::ECDSASigPointer(ECDSA_SIG* sig) : sig_(sig) {
-  if (sig_) {
-    ECDSA_SIG_get0(sig_.get(), &pr_, &ps_);
-  }
-}
-ECDSASigPointer::ECDSASigPointer(ECDSASigPointer&& other) noexcept
-    : sig_(other.release()) {
-  if (sig_) {
-    ECDSA_SIG_get0(sig_.get(), &pr_, &ps_);
-  }
-}
-
-ECDSASigPointer& ECDSASigPointer::operator=(ECDSASigPointer&& other) noexcept {
-  sig_.reset(other.release());
-  if (sig_) {
-    ECDSA_SIG_get0(sig_.get(), &pr_, &ps_);
-  }
-  return *this;
-}
-
-ECDSASigPointer::~ECDSASigPointer() {
-  reset();
-}
+ECDSASigPointer::ECDSASigPointer() = default;
+ECDSASigPointer::ECDSASigPointer(ECDSA_SIG* sig) : sig_(sig) {}
+ECDSASigPointer::ECDSASigPointer(ECDSASigPointer&& other) noexcept = default;
+ECDSASigPointer& ECDSASigPointer::operator=(ECDSASigPointer&& other) noexcept =
+    default;
+ECDSASigPointer::~ECDSASigPointer() = default;
 
 void ECDSASigPointer::reset(ECDSA_SIG* sig) {
-  sig_.reset();
-  pr_ = nullptr;
-  ps_ = nullptr;
+  sig_.reset(sig);
 }
 
 ECDSA_SIG* ECDSASigPointer::release() {
-  pr_ = nullptr;
-  ps_ = nullptr;
   return sig_.release();
 }
 
@@ -4865,19 +6365,22 @@ ECDSASigPointer ECDSASigPointer::Parse(const Buffer<const unsigned char>& sig) {
 }
 
 bool ECDSASigPointer::setParams(BignumPointer&& r, BignumPointer&& s) {
-  if (!sig_) return false;
-  return ECDSA_SIG_set0(sig_.get(), r.release(), s.release());
+  if (!sig_ || &r == &s) return false;
+  if (ECDSA_SIG_set0(sig_.get(), r.get(), s.get()) != 1) return false;
+  r.release();
+  s.release();
+  return true;
 }
 
 Buffer<unsigned char> ECDSASigPointer::encode() const {
-  if (!sig_)
-    return {
-        .data = nullptr,
-        .len = 0,
-    };
-  Buffer<unsigned char> buf;
-  buf.len = i2d_ECDSA_SIG(sig_.get(), &buf.data);
-  return buf;
+  if (!sig_) return {};
+  unsigned char* data = nullptr;
+  const int len = i2d_ECDSA_SIG(sig_.get(), &data);
+  if (len <= 0) {
+    OPENSSL_free(data);
+    return {};
+  }
+  return {.data = data, .len = static_cast<size_t>(len)};
 }
 
 // ============================================================================
@@ -4899,7 +6402,7 @@ ECGroupPointer::~ECGroupPointer() {
 }
 
 void ECGroupPointer::reset(EC_GROUP* group) {
-  group_.reset();
+  group_.reset(group);
 }
 
 EC_GROUP* ECGroupPointer::release() {
@@ -4954,11 +6457,29 @@ bool ECPointPointer::mul(const EC_GROUP* group, const BIGNUM* priv_key) {
 
 // ============================================================================
 
-#if NCRYPTO_USE_LEGACY_KEY_TYPES
+bool ECKeyPointer::checkPrivateKey() const {
+  const auto group = getGroup();
+  const auto priv = getPrivateKey();
+  const auto pub = getPublicKey();
+  if (group == nullptr || priv == nullptr || pub == nullptr) return false;
+
+  auto order = BignumPointer::New();
+  if (!order || !EC_GROUP_get_order(group, order.get(), nullptr) ||
+      BN_is_zero(priv) || BN_is_negative(priv) ||
+      BN_cmp(priv, order.get()) >= 0) {
+    return false;
+  }
+
+  auto expected = ECPointPointer::New(group);
+  return expected && expected.mul(group, priv) &&
+         EC_POINT_cmp(group, expected.get(), pub, nullptr) == 0;
+}
+
+#if NCRYPTO_USE_BORINGSSL
 ECKeyPointer::ECKeyPointer() : key_(nullptr) {}
 
 ECKeyPointer::ECKeyPointer(const EVPKeyPointer& key) : key_(nullptr) {
-  if (key.id() != EVP_PKEY_EC) return;
+  if (!key.isA(KeyAlgorithm::EC)) return;
   const EC_KEY* ec = key;
   if (ec != nullptr) key_.reset(EC_KEY_dup(ec));
 }
@@ -5028,8 +6549,10 @@ bool ECKeyPointer::setPublicKeyRaw(const BignumPointer& x,
   if (!buf) return false;
   unsigned char* ptr = static_cast<unsigned char*>(buf.get());
   ptr[0] = POINT_CONVERSION_UNCOMPRESSED;
-  x.encodePaddedInto(ptr + 1, field_len);
-  y.encodePaddedInto(ptr + 1 + field_len, field_len);
+  if (x.encodePaddedInto(ptr + 1, field_len) != field_len ||
+      y.encodePaddedInto(ptr + 1 + field_len, field_len) != field_len) {
+    return false;
+  }
 
   auto point = ECPointPointer::New(group);
   if (!point) return false;
@@ -5091,7 +6614,7 @@ DataPointer ECKeyPointer::computeSecret(const ECPointPointer& peer) const {
   auto out = DataPointer::Alloc(out_len);
   if (!out) return {};
   if (ECDH_compute_key(
-          out.get(), out.size(), peer.get(), key_.get(), nullptr) == 0) {
+          out.get(), out.size(), peer.get(), key_.get(), nullptr) <= 0) {
     return {};
   }
   return out;
@@ -5107,11 +6630,11 @@ ECKeyPointer ECKeyPointer::New(const EC_GROUP* group) {
   if (!EC_KEY_set_group(ptr.get(), group)) return {};
   return ptr;
 }
-#else
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
 ECKeyPointer::ECKeyPointer() : group_(nullptr), pub_(nullptr), priv_(nullptr) {}
 
 ECKeyPointer::ECKeyPointer(const EVPKeyPointer& key) : ECKeyPointer() {
-  if (key.id() != EVP_PKEY_EC) return;
+  if (!key.isA(KeyAlgorithm::EC)) return;
   char group_name[80];
   size_t group_name_len = 0;
   if (EVP_PKEY_get_utf8_string_param(key.get(),
@@ -5197,7 +6720,7 @@ ECKeyPointer ECKeyPointer::clone() const {
 bool ECKeyPointer::generate() {
   if (!group_) return false;
   const int nid = EC_GROUP_get_curve_name(group_.get());
-  auto ctx = EVPKeyCtxPointer::NewFromID(EVP_PKEY_EC);
+  auto ctx = EVPKeyCtxPointer::NewFromAlgorithm(KeyAlgorithm::EC);
   if (!ctx || !ctx.initForKeygen() ||
       !ctx.setEcParameters(nid, OPENSSL_EC_NAMED_CURVE)) {
     return false;
@@ -5257,8 +6780,10 @@ bool ECKeyPointer::setPublicKeyRaw(const BignumPointer& x,
   if (!buf) return false;
   unsigned char* ptr = static_cast<unsigned char*>(buf.get());
   ptr[0] = POINT_CONVERSION_UNCOMPRESSED;
-  x.encodePaddedInto(ptr + 1, field_len);
-  y.encodePaddedInto(ptr + 1 + field_len, field_len);
+  if (x.encodePaddedInto(ptr + 1, field_len) != field_len ||
+      y.encodePaddedInto(ptr + 1 + field_len, field_len) != field_len) {
+    return false;
+  }
 
   auto point = ECPointPointer::New(group_.get());
   if (!point || !point.setFromBuffer({ptr, uncompressed_len}, group_.get())) {
@@ -5362,7 +6887,9 @@ ECKeyPointer ECKeyPointer::New(const EC_GROUP* group) {
   }
   return ret;
 }
-#endif  // NCRYPTO_USE_LEGACY_KEY_TYPES
+#else
+#error "Unsupported crypto backend"
+#endif  // NCRYPTO_USE_BORINGSSL
 
 // ============================================================================
 
@@ -5396,12 +6923,24 @@ EVPKeyCtxPointer EVPKeyCtxPointer::New(const EVPKeyPointer& key) {
   return EVPKeyCtxPointer(EVP_PKEY_CTX_new(key.get(), nullptr));
 }
 
-EVPKeyCtxPointer EVPKeyCtxPointer::NewFromID(int id) {
-#ifdef OPENSSL_IS_BORINGSSL
-  // DSA keys are not supported with BoringSSL
+EVPKeyCtxPointer EVPKeyCtxPointer::NewFromName(const char* name) {
+  if (name == nullptr) return {};
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  return EVPKeyCtxPointer(EVP_PKEY_CTX_new_from_name(nullptr, name, nullptr));
+#elif NCRYPTO_USE_BORINGSSL
+  const int id = GetBoringSSLKeyId(name);
+  if (id == NID_undef) return {};
+  // DSA keys are not supported with BoringSSL.
   if (id == EVP_PKEY_DSA) return {};
-#endif
   return EVPKeyCtxPointer(EVP_PKEY_CTX_new_id(id, nullptr));
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
+EVPKeyCtxPointer EVPKeyCtxPointer::NewFromAlgorithm(
+    const KeyAlgorithm& algorithm) {
+  return NewFromName(algorithm.name());
 }
 
 bool EVPKeyCtxPointer::initForDerive(const EVPKeyPointer& peer) {
@@ -5431,14 +6970,16 @@ int EVPKeyCtxPointer::initForSign() {
 }
 
 bool EVPKeyCtxPointer::setDhParameters(int prime_size, uint32_t generator) {
-#ifndef OPENSSL_IS_BORINGSSL
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (!ctx_) return false;
   return EVP_PKEY_CTX_set_dh_paramgen_prime_len(ctx_.get(), prime_size) == 1 &&
          EVP_PKEY_CTX_set_dh_paramgen_generator(ctx_.get(), generator) == 1;
-#else
+#elif defined(OPENSSL_IS_BORINGSSL)
   // TODO(jasnell): Boringssl appears not to support this operation.
   // Is there an alternative approach that Boringssl does support?
   return false;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -5456,10 +6997,15 @@ bool EVPKeyCtxPointer::setDsaParameters(uint32_t bits,
 }
 
 bool EVPKeyCtxPointer::setEcParameters(int curve, int encoding) {
-  if (!ctx_) return false;
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
-  const char* group_name = OBJ_nid2sn(curve);
-  if (group_name == nullptr) return false;
+  return setEcParameters(OBJ_nid2sn(curve), encoding);
+}
+
+bool EVPKeyCtxPointer::setEcParameters(const char* group_name, int encoding) {
+  if (!ctx_ || group_name == nullptr) return false;
+  const int curve = Ec::GetCurveIdFromName(group_name);
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  // Keep the historical aliases while allowing names known only to providers.
+  if (curve != NID_undef) group_name = OBJ_nid2sn(curve);
 
   const char* encoding_name = nullptr;
   switch (encoding) {
@@ -5480,9 +7026,12 @@ bool EVPKeyCtxPointer::setEcParameters(int curve, int encoding) {
       OSSL_PARAM_END,
   };
   return EVP_PKEY_CTX_set_params(ctx_.get(), params) == 1;
-#else
-  return EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx_.get(), curve) == 1 &&
+#elif NCRYPTO_USE_BORINGSSL
+  return curve != NID_undef &&
+         EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx_.get(), curve) == 1 &&
          EVP_PKEY_CTX_set_ec_param_enc(ctx_.get(), encoding) == 1;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -5522,29 +7071,28 @@ bool EVPKeyCtxPointer::setRsaKeygenBits(int bits) {
 
 bool EVPKeyCtxPointer::setRsaKeygenPubExp(BignumPointer&& e) {
   if (!ctx_) return false;
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return EVP_PKEY_CTX_set1_rsa_keygen_pubexp(ctx_.get(), e.get()) == 1;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   if (EVP_PKEY_CTX_set_rsa_keygen_pubexp(ctx_.get(), e.get()) == 1) {
     // The ctx_ takes ownership of e on success.
     e.release();
     return true;
   }
   return false;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 bool EVPKeyCtxPointer::setRsaPssKeygenMd(const Digest& md) {
   if (!md || !ctx_) return false;
-  // OpenSSL < 3 accepts a void* for the md parameter.
-  const EVP_MD* md_ptr = md;
-  return EVP_PKEY_CTX_set_rsa_pss_keygen_md(ctx_.get(), md_ptr) > 0;
+  return EVP_PKEY_CTX_set_rsa_pss_keygen_md(ctx_.get(), md) > 0;
 }
 
 bool EVPKeyCtxPointer::setRsaPssKeygenMgf1Md(const Digest& md) {
   if (!md || !ctx_) return false;
-  const EVP_MD* md_ptr = md;
-  return EVP_PKEY_CTX_set_rsa_pss_keygen_mgf1_md(ctx_.get(), md_ptr) > 0;
+  return EVP_PKEY_CTX_set_rsa_pss_keygen_mgf1_md(ctx_.get(), md) > 0;
 }
 
 bool EVPKeyCtxPointer::setRsaPssSaltlen(int salt_len) {
@@ -5552,22 +7100,22 @@ bool EVPKeyCtxPointer::setRsaPssSaltlen(int salt_len) {
   return EVP_PKEY_CTX_set_rsa_pss_keygen_saltlen(ctx_.get(), salt_len) > 0;
 }
 
-bool EVPKeyCtxPointer::setRsaImplicitRejection() {
-#ifndef OPENSSL_IS_BORINGSSL
+bool EVPKeyCtxPointer::supportsRsaImplicitRejection() const {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (!ctx_) return false;
-  return EVP_PKEY_CTX_ctrl_str(
-             ctx_.get(), "rsa_pkcs1_implicit_rejection", "1") > 0;
-  // From the doc -2 means that the option is not supported.
-  // The default for the option is enabled and if it has been
-  // specifically disabled we want to respect that so we will
-  // not throw an error if the option is supported regardless
-  // of how it is set. The call to set the value
-  // will not affect what is used since a different context is
-  // used in the call if the option is supported
-#else
+  const OSSL_PARAM* settable = EVP_PKEY_CTX_settable_params(ctx_.get());
+  // OSSL_ASYM_CIPHER_PARAM_IMPLICIT_REJECTION is not defined by OpenSSL 3.0.
+  const OSSL_PARAM* param =
+      settable == nullptr
+          ? nullptr
+          : OSSL_PARAM_locate_const(settable, "implicit-rejection");
+  return param != nullptr && param->data_type == OSSL_PARAM_UNSIGNED_INTEGER;
+#elif defined(OPENSSL_IS_BORINGSSL)
   // TODO(jasnell): Boringssl appears not to support this operation.
   // Is there an alternative approach that Boringssl does support?
   return true;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -5609,6 +7157,7 @@ DataPointer EVPKeyCtxPointer::derive() const {
           ctx_.get(), static_cast<unsigned char*>(data.get()), &len) != 1) {
     return {};
   }
+  data.truncate(len);
   return data;
 }
 
@@ -5621,29 +7170,29 @@ EVPKeyPointer EVPKeyCtxPointer::paramgen() const {
 
 bool EVPKeyCtxPointer::publicCheck() const {
   if (!ctx_) return false;
-#ifndef OPENSSL_IS_BORINGSSL
-#if OPENSSL_VERSION_MAJOR >= 3
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return EVP_PKEY_public_check_quick(ctx_.get()) == 1;
-#else
-  return EVP_PKEY_public_check(ctx_.get()) == 1;
-#endif
-#else  // OPENSSL_IS_BORINGSSL
+#elif defined(OPENSSL_IS_BORINGSSL)
   // Boringssl appears not to support this operation.
   // TODO(jasnell): Is there an alternative approach that Boringssl does
   // support?
   return true;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 bool EVPKeyCtxPointer::privateCheck() const {
   if (!ctx_) return false;
-#ifndef OPENSSL_IS_BORINGSSL
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return EVP_PKEY_check(ctx_.get()) == 1;
-#else
+#elif defined(OPENSSL_IS_BORINGSSL)
   // Boringssl appears not to support this operation.
   // TODO(jasnell): Is there an alternative approach that Boringssl does
   // support?
   return true;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -5704,8 +7253,8 @@ DataPointer RSA_Cipher(const EVPKeyPointer& key,
   const Digest& mgf1_digest =
       params.mgf1_digest != nullptr ? params.mgf1_digest : params.digest;
   if (!ctx || init(ctx.get()) <= 0 || !ctx.setRsaPadding(params.padding) ||
-      (params.digest != nullptr &&
-       (!ctx.setRsaOaepMd(params.digest) || !ctx.setRsaMgf1Md(mgf1_digest)))) {
+      (params.digest != nullptr && !ctx.setRsaOaepMd(params.digest)) ||
+      (mgf1_digest != nullptr && !ctx.setRsaMgf1Md(mgf1_digest))) {
     return {};
   }
 
@@ -5779,223 +7328,77 @@ DataPointer CipherImpl(const EVPKeyPointer& key,
 }
 }  // namespace
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+Rsa::OtherPrimeInfoPointer::OtherPrimeInfoPointer(BignumPointer&& r,
+                                                  BignumPointer&& d,
+                                                  BignumPointer&& t)
+    : r(r.release()), d(d.release()), t(t.release()) {}
+
+#if NCRYPTO_USE_OPENSSL_PROVIDER
 namespace {
-int DigestAlgorithmIdentifierToNid(const unsigned char* data, size_t size) {
-  size_t sequence_header;
-  size_t sequence_len;
-  size_t sequence_total;
-  if (!ReadASN1Element(
-          data, size, 0x30, &sequence_header, &sequence_len, &sequence_total)) {
-    return NID_undef;
-  }
-
-  size_t oid_header;
-  size_t oid_len;
-  size_t oid_total;
-  const unsigned char* oid = data + sequence_header;
-  if (!ReadASN1Element(
-          oid, sequence_len, 0x06, &oid_header, &oid_len, &oid_total)) {
-    return NID_undef;
-  }
-
-  const unsigned char* oid_data = oid;
-  DeleteFnPtr<ASN1_OBJECT, ASN1_OBJECT_free> obj(
-      d2i_ASN1_OBJECT(nullptr, &oid_data, oid_total));
-  if (!obj) return NID_undef;
-  return OBJ_obj2nid(obj.get());
+// Normalizes a provider digest name such as "SHA2-256" to the long name the
+// rest of the key details use ("sha256"). The returned storage has static
+// lifetime, which the string_view fields of PssParams require.
+const char* RsaPssDigestLongName(const char* name) {
+  const EVP_MD* md = EVP_get_digestbyname(name);
+  if (md == nullptr) return nullptr;
+  const int nid = EVP_MD_get_type(md);
+  return nid != NID_undef ? OBJ_nid2ln(nid) : nullptr;
 }
 
 bool ReadRsaPssParams(const EVP_PKEY* pkey, Rsa::PssParams* params) {
-  const int der_len = i2d_PUBKEY(pkey, nullptr);
-  if (der_len <= 0) return false;
-
-  auto der = DataPointer::Alloc(der_len);
-  if (!der) return false;
-
-  auto serialized = static_cast<unsigned char*>(der.get());
-  if (i2d_PUBKEY(pkey, &serialized) != der_len) return false;
-
-  size_t outer_header;
-  size_t outer_len;
-  size_t outer_total;
-  const auto* data = static_cast<const unsigned char*>(der.get());
-  if (!ReadASN1Element(
-          data, der.size(), 0x30, &outer_header, &outer_len, &outer_total)) {
+  // The RSASSA-PSS-params sequence is exposed as a unit. The salt length is
+  // readable whenever the sequence is present, including when it is empty
+  // because every field carried its default, and unreadable when the algorithm
+  // identifier has no parameters at all. That is the distinction between a
+  // restricted key and an unrestricted one.
+  int salt_length = 0;
+  // TODO(panva): In a semver-major, reject malformed RSA-PSS parameters
+  // at key import instead of omitting asymmetricKeyDetails fields.
+  if (EVP_PKEY_get_int_param(
+          pkey, OSSL_PKEY_PARAM_RSA_PSS_SALTLEN, &salt_length) != 1 ||
+      salt_length < 0) {
     return false;
   }
+  params->salt_length = salt_length;
 
-  size_t alg_header;
-  size_t alg_len;
-  size_t alg_total;
-  const unsigned char* alg = data + outer_header;
-  if (!ReadASN1Element(
-          alg, outer_len, 0x30, &alg_header, &alg_len, &alg_total)) {
-    return false;
-  }
-
-  size_t oid_header;
-  size_t oid_len;
-  size_t oid_total;
-  const unsigned char* oid = alg + alg_header;
-  if (!ReadASN1Element(oid, alg_len, 0x06, &oid_header, &oid_len, &oid_total) ||
-      oid_total == alg_len) {
-    return false;
-  }
-
-  size_t pss_header;
-  size_t pss_len;
-  size_t pss_total;
-  const unsigned char* pss = oid + oid_total;
-  if (!ReadASN1Element(
-          pss, alg_len - oid_total, 0x30, &pss_header, &pss_len, &pss_total)) {
-    return false;
-  }
-
-  const unsigned char* cursor = pss + pss_header;
-  size_t remaining = pss_len;
-  while (remaining > 0) {
-    const unsigned char tag = cursor[0];
-    size_t item_header;
-    size_t item_len;
-    size_t item_total;
-    if (!ReadASN1Element(
-            cursor, remaining, tag, &item_header, &item_len, &item_total)) {
-      return false;
-    }
-
-    const unsigned char* item = cursor + item_header;
-    switch (tag) {
-      case 0xa0: {
-        const int nid = DigestAlgorithmIdentifierToNid(item, item_len);
-        if (nid != NID_undef) params->digest = OBJ_nid2ln(nid);
-        break;
-      }
-      case 0xa1: {
-        size_t mgf_header;
-        size_t mgf_len;
-        size_t mgf_total;
-        if (!ReadASN1Element(
-                item, item_len, 0x30, &mgf_header, &mgf_len, &mgf_total)) {
-          return false;
-        }
-        const unsigned char* mgf = item + mgf_header;
-        size_t mgf_oid_header;
-        size_t mgf_oid_len;
-        size_t mgf_oid_total;
-        if (!ReadASN1Element(mgf,
-                             mgf_len,
-                             0x06,
-                             &mgf_oid_header,
-                             &mgf_oid_len,
-                             &mgf_oid_total) ||
-            mgf_oid_total == mgf_len) {
-          return false;
-        }
-        const int nid = DigestAlgorithmIdentifierToNid(mgf + mgf_oid_total,
-                                                       mgf_len - mgf_oid_total);
-        if (nid != NID_undef) params->mgf1_digest = OBJ_nid2ln(nid);
-        break;
-      }
-      case 0xa2: {
-        size_t int_header;
-        size_t int_len;
-        size_t int_total;
-        if (!ReadASN1Element(
-                item, item_len, 0x02, &int_header, &int_len, &int_total)) {
-          return false;
-        }
-        // TODO(panva): In a semver-major, reject malformed RSA-PSS parameters
-        // at key import instead of omitting asymmetricKeyDetails fields.
-        if (int_len == 0 || int_len > sizeof(uint64_t) ||
-            (item[int_header] & 0x80) != 0) {
-          return false;
-        }
-        uint64_t salt_length = 0;
-        for (size_t n = 0; n < int_len; n++) {
-          salt_length = (salt_length << 8) | item[int_header + n];
-        }
-        params->salt_length = static_cast<int64_t>(salt_length);
-        break;
-      }
-    }
-
-    cursor += item_total;
-    remaining -= item_total;
-  }
-
-  return true;
-}
-
-bool SetRsaPssHashAlgorithm(X509_ALGOR** out, const Digest& digest) {
-  if (EVP_MD_is_a(digest.get(), "SHA1")) return true;
-
-  X509AlgorPointer algorithm(X509_ALGOR_new());
-  if (!algorithm) return false;
-  X509_ALGOR_set_md(algorithm.get(), digest.get());
-  *out = algorithm.release();
-  return true;
-}
-
-bool SetRsaPssMaskGenAlgorithm(X509_ALGOR** out, const Digest& digest) {
-  if (EVP_MD_is_a(digest.get(), "SHA1")) return true;
-
-  X509AlgorPointer hash_algorithm(X509_ALGOR_new());
-  if (!hash_algorithm) return false;
-  X509_ALGOR_set_md(hash_algorithm.get(), digest.get());
-
-  ASN1StringPointer hash_algorithm_der(ASN1_item_pack(
-      hash_algorithm.get(), ASN1_ITEM_rptr(X509_ALGOR), nullptr));
-  if (!hash_algorithm_der) return false;
-
-  X509AlgorPointer algorithm(X509_ALGOR_new());
-  if (!algorithm || X509_ALGOR_set0(algorithm.get(),
-                                    OBJ_nid2obj(NID_mgf1),
-                                    V_ASN1_SEQUENCE,
-                                    hash_algorithm_der.get()) != 1) {
-    return false;
-  }
-  hash_algorithm_der.release();
-  *out = algorithm.release();
-  return true;
-}
-
-ASN1StringPointer EncodeRsaPssParams(const Rsa::PssParams& params) {
-  const Digest digest = Digest::FromName(params.digest.data());
-  if (!digest) return {};
-
-  const Digest mgf1_digest = params.mgf1_digest
-                                 ? Digest::FromName(params.mgf1_digest->data())
-                                 : digest;
-  if (!mgf1_digest) return {};
-
-  RsaPssParamsPointer pss(RSA_PSS_PARAMS_new());
-  if (!pss || !SetRsaPssHashAlgorithm(&pss->hashAlgorithm, digest) ||
-      !SetRsaPssMaskGenAlgorithm(&pss->maskGenAlgorithm, mgf1_digest)) {
-    return {};
-  }
-
-  if (params.salt_length != 20) {
-    pss->saltLength = ASN1_INTEGER_new();
-    if (pss->saltLength == nullptr ||
-        ASN1_INTEGER_set_int64(pss->saltLength, params.salt_length) != 1) {
-      return {};
+  // The provider may omit default SHA-1 digest parameters. Keep the initialized
+  // defaults when a digest name is absent or cannot be resolved.
+  char name[80];
+  if (EVP_PKEY_get_utf8_string_param(
+          pkey, OSSL_PKEY_PARAM_RSA_DIGEST, name, sizeof(name), nullptr) == 1) {
+    if (const char* long_name = RsaPssDigestLongName(name)) {
+      params->digest = long_name;
     }
   }
 
-  return ASN1StringPointer(
-      ASN1_item_pack(pss.get(), ASN1_ITEM_rptr(RSA_PSS_PARAMS), nullptr));
+  if (EVP_PKEY_get_utf8_string_param(
+          pkey, OSSL_PKEY_PARAM_RSA_MGF1_DIGEST, name, sizeof(name), nullptr) ==
+      1) {
+    if (const char* long_name = RsaPssDigestLongName(name)) {
+      params->mgf1_digest = long_name;
+    }
+  }
+
+  return true;
 }
 }  // namespace
 
 Rsa::Rsa() : rsa_(false) {}
 
-Rsa::Rsa(const EVP_PKEY* pkey) : Rsa() {
-  const int type = EVPKeyPointer::id(pkey);
-  if (type != EVP_PKEY_RSA && type != EVP_PKEY_RSA_PSS) return;
-  rsa_pss_ = type == EVP_PKEY_RSA_PSS;
+Rsa::Rsa(const EVP_PKEY* pkey, Selection selection) : Rsa() {
+  const bool rsa_pss = EVPKeyPointer::isA(pkey, KeyAlgorithm::RSA_PSS);
+  if (!EVPKeyPointer::isA(pkey, KeyAlgorithm::RSA) && !rsa_pss) return;
   if (!GetPKeyBnParam(pkey, OSSL_PKEY_PARAM_RSA_N, &n_) ||
       !GetPKeyBnParam(pkey, OSSL_PKEY_PARAM_RSA_E, &e_)) {
+    return;
+  }
+  if (rsa_pss) {
+    MarkPopErrorOnReturn pop_errors;
+    PssParams params;
+    if (ReadRsaPssParams(pkey, &params)) pss_params_ = params;
+  }
+  if (selection == Selection::Public) {
+    rsa_ = true;
     return;
   }
   if (!GetOptionalPKeyBnParam(pkey, OSSL_PKEY_PARAM_RSA_D, &d_) ||
@@ -6007,48 +7410,102 @@ Rsa::Rsa(const EVP_PKEY* pkey) : Rsa() {
     return;
   }
 
-  if (type == EVP_PKEY_RSA_PSS) {
-    MarkPopErrorOnReturn pop_errors;
-    PssParams params;
-    if (ReadRsaPssParams(pkey, &params)) pss_params_ = params;
+  for (const auto& names : kRsaOtherPrimeParamNames) {
+    OtherPrimeInfoPointer info;
+    if (!GetOptionalPKeyBnParam(pkey, names.factor, &info.r) ||
+        !GetOptionalPKeyBnParam(pkey, names.exponent, &info.d) ||
+        !GetOptionalPKeyBnParam(pkey, names.coefficient, &info.t)) {
+      return;
+    }
+
+    if (!info.r && !info.d && !info.t) break;
+    if (!info.r || !info.d || !info.t) return;
+    other_prime_infos_.push_back(std::move(info));
   }
 
   rsa_ = true;
 }
-#else
+#elif NCRYPTO_USE_BORINGSSL
 Rsa::Rsa() : rsa_(nullptr) {}
 Rsa::Rsa(OSSL3_CONST RSA* ptr) : rsa_(ptr) {}
+#else
+#error "Unsupported crypto backend"
 #endif
 
+Rsa Rsa::PublicOnly(const EVPKeyPointer& key) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  return Rsa(key.get(), Selection::Public);
+#elif NCRYPTO_USE_BORINGSSL
+  return key;
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
 const Rsa::PublicKey Rsa::getPublicKey() const {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (!rsa_) return {};
   return PublicKey{n_.get(), e_.get(), d_.get()};
-#else
+#elif NCRYPTO_USE_BORINGSSL
   if (rsa_ == nullptr) return {};
   PublicKey key;
   RSA_get0_key(rsa_, &key.n, &key.e, &key.d);
   return key;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 const Rsa::PrivateKey Rsa::getPrivateKey() const {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (!rsa_) return {};
   return PrivateKey{p_.get(), q_.get(), dp_.get(), dq_.get(), qi_.get()};
-#else
+#elif NCRYPTO_USE_BORINGSSL
   if (rsa_ == nullptr) return {};
   PrivateKey key;
   RSA_get0_factors(rsa_, &key.p, &key.q);
   RSA_get0_crt_params(rsa_, &key.dp, &key.dq, &key.qi);
   return key;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
+const Rsa::OtherPrimeInfos Rsa::getOtherPrimeInfos() const {
+  OtherPrimeInfos infos;
+#if !NCRYPTO_USE_BORINGSSL
+  infos.reserve(other_prime_infos_.size());
+  for (const auto& info : other_prime_infos_) {
+    infos.push_back({info.r.get(), info.d.get(), info.t.get()});
+  }
+#endif
+  return infos;
+}
+
+bool Rsa::checkPrimeProduct() const {
+  const auto pub = getPublicKey();
+  const auto priv = getPrivateKey();
+  if (pub.n == nullptr || priv.p == nullptr || priv.q == nullptr) return false;
+  auto product = BignumPointer::New();
+  BignumCtxPointer ctx(BN_CTX_new());
+  if (!product || !ctx ||
+      BN_mul(product.get(), priv.p, priv.q, ctx.get()) != 1) {
+    return false;
+  }
+  for (const auto& info : getOtherPrimeInfos()) {
+    auto next = BignumPointer::New();
+    if (!next || BN_mul(next.get(), product.get(), info.r, ctx.get()) != 1) {
+      return false;
+    }
+    product = std::move(next);
+  }
+  return BN_cmp(product.get(), pub.n) == 0;
+}
+
 const std::optional<Rsa::PssParams> Rsa::getPssParams() const {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return pss_params_;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   if (rsa_ == nullptr) return std::nullopt;
   const RSA_PSS_PARAMS* params = RSA_get0_pss_params(rsa_);
   if (params == nullptr) return std::nullopt;
@@ -6081,63 +7538,27 @@ const std::optional<Rsa::PssParams> Rsa::getPssParams() const {
     }
   }
   return ret;
-#endif
-}
-
-BIOPointer Rsa::derPublicKey() const {
-  auto bio = BIOPointer::NewMem();
-  if (!bio) return {};
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
-  auto pkey = EVPKeyPointer::NewRSA(*this);
-  if (!pkey) return {};
-  if (!rsa_pss_) {
-    if (i2d_PUBKEY_bio(bio.get(), pkey.get()) != 1) return {};
-    return bio;
-  }
-
-  X509_PUBKEY* raw_pubkey = nullptr;
-  const int result = X509_PUBKEY_set(&raw_pubkey, pkey.get());
-  X509PubkeyPointer pubkey(raw_pubkey);
-  if (result != 1) return {};
-
-  int parameter_type = V_ASN1_UNDEF;
-  ASN1StringPointer parameters;
-  if (pss_params_) {
-    parameters = EncodeRsaPssParams(*pss_params_);
-    if (!parameters) return {};
-    parameter_type = V_ASN1_SEQUENCE;
-  }
-
-  if (X509_PUBKEY_set0_param(pubkey.get(),
-                             OBJ_nid2obj(NID_rsaEncryption),
-                             parameter_type,
-                             parameters.get(),
-                             nullptr,
-                             0) != 1) {
-    return {};
-  }
-  parameters.release();
-  if (i2d_X509_PUBKEY_bio(bio.get(), pubkey.get()) != 1) return {};
 #else
-  if (rsa_ == nullptr || i2d_RSA_PUBKEY_bio(bio.get(), rsa_) != 1) return {};
+#error "Unsupported crypto backend"
 #endif
-  return bio;
 }
 
 bool Rsa::setPublicKey(BignumPointer&& n, BignumPointer&& e) {
   if (!n || !e) return false;
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   n_.reset(n.release());
   e_.reset(e.release());
   rsa_ = true;
   return true;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   if (RSA_set0_key(const_cast<RSA*>(rsa_), n.get(), e.get(), nullptr) == 1) {
     n.release();
     e.release();
     return true;
   }
   return false;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -6146,18 +7567,23 @@ bool Rsa::setPrivateKey(BignumPointer&& d,
                         BignumPointer&& p,
                         BignumPointer&& dp,
                         BignumPointer&& dq,
-                        BignumPointer&& qi) {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+                        BignumPointer&& qi,
+                        OtherPrimeInfoPointers&& other_prime_infos) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (!d || !q || !p || !dp || !dq || !qi) return false;
+  for (const auto& info : other_prime_infos) {
+    if (!info.r || !info.d || !info.t) return false;
+  }
   d_.reset(d.release());
   q_.reset(q.release());
   p_.reset(p.release());
   dp_.reset(dp.release());
   dq_.reset(dq.release());
   qi_.reset(qi.release());
+  other_prime_infos_ = std::move(other_prime_infos);
   rsa_ = n_ != nullptr && e_ != nullptr;
   return rsa_;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   if (!RSA_set0_key(const_cast<RSA*>(rsa_), nullptr, nullptr, d.get())) {
     return false;
   }
@@ -6176,7 +7602,11 @@ bool Rsa::setPrivateKey(BignumPointer&& d,
   dp.release();
   dq.release();
   qi.release();
+
+  if (!other_prime_infos.empty()) return false;
   return true;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
@@ -6229,23 +7659,7 @@ struct CipherCallbackContext {
   void operator()(const char* name) { cb(name); }
 };
 
-#if OPENSSL_WITH_AES_SIV
-constexpr const char* kProviderOnlyAesSivCiphers[] = {
-    "aes-128-siv",
-    "aes-192-siv",
-    "aes-256-siv",
-};
-#endif
-
-#if OPENSSL_WITH_AES_GCM_SIV
-constexpr const char* kProviderOnlyAesGcmSivCiphers[] = {
-    "aes-128-gcm-siv",
-    "aes-192-gcm-siv",
-    "aes-256-gcm-siv",
-};
-#endif
-
-#if OPENSSL_VERSION_MAJOR >= 3
+#if NCRYPTO_USE_OPENSSL_PROVIDER
 template <class TypeName,
           TypeName* fetch_type(OSSL_LIB_CTX*, const char*, const char*),
           void free_type(TypeName*),
@@ -6269,14 +7683,50 @@ void array_push_back(const TypeName* evp_ref,
   // instance if the algorithm is supported by the public OpenSSL APIs (some
   // algorithms are used internally by OpenSSL and are also passed to this
   // callback).
-  TypeName* fetched = fetch_type(nullptr, real_name, nullptr);
-  if (fetched == nullptr) return;
+  DeleteFnPtr<TypeName, free_type> fetched(
+      fetch_type(nullptr, real_name, nullptr));
+  if (!IsSupportedFetchedCipher(fetched.get())) return;
 
-  free_type(fetched);
   auto& cb = *(static_cast<CipherCallbackContext*>(arg));
   cb(from);
 }
-#else
+
+void array_push_back_provider_name(const char* name, void* arg) {
+  if (name == nullptr) return;
+
+  const std::string_view name_view(name);
+  const bool is_dotted_decimal =
+      name_view.find('.') != std::string_view::npos &&
+      std::all_of(name_view.begin(), name_view.end(), [](unsigned char c) {
+        return (c >= '0' && c <= '9') || c == '.';
+      });
+  if (is_dotted_decimal) return;
+
+  std::string normalized_name(name_view);
+  std::transform(normalized_name.begin(),
+                 normalized_name.end(),
+                 normalized_name.begin(),
+                 [](unsigned char c) {
+                   if (c >= 'A' && c <= 'Z') {
+                     return static_cast<char>(c + ('a' - 'A'));
+                   }
+                   return static_cast<char>(c);
+                 });
+  auto& cb = *(static_cast<CipherCallbackContext*>(arg));
+  cb(normalized_name.c_str());
+}
+
+void array_push_back_provider(EVP_CIPHER* cipher, void* arg) {
+  const char* name = EVP_CIPHER_get0_name(cipher);
+  if (name == nullptr) return;
+
+  DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free> fetched(
+      EVP_CIPHER_fetch(nullptr, name, nullptr));
+  if (!IsSupportedFetchedCipher(fetched.get())) return;
+
+  EVP_CIPHER_names_do_all(fetched.get(), array_push_back_provider_name, arg);
+}
+#elif NCRYPTO_USE_BORINGSSL
 template <class TypeName>
 void array_push_back(const TypeName* evp_ref,
                      const char* from,
@@ -6286,6 +7736,8 @@ void array_push_back(const TypeName* evp_ref,
   auto& cb = *(static_cast<CipherCallbackContext*>(arg));
   cb(from);
 }
+#else
+#error "Unsupported crypto backend"
 #endif
 }  // namespace
 
@@ -6301,44 +7753,31 @@ void Cipher::ForEach(Cipher::CipherNameCallback callback) {
   }
 #else
   EVP_CIPHER_do_all_sorted(
-#if OPENSSL_VERSION_MAJOR >= 3
+#if NCRYPTO_USE_OPENSSL_PROVIDER
       array_push_back<EVP_CIPHER,
                       EVP_CIPHER_fetch,
                       EVP_CIPHER_free,
                       EVP_get_cipherbyname,
                       EVP_CIPHER_get0_name>,
-#else
+#elif NCRYPTO_USE_BORINGSSL
       array_push_back<EVP_CIPHER>,
+#else
+#error "Unsupported crypto backend"
 #endif
       &context);
-#if OPENSSL_WITH_AES_SIV || OPENSSL_WITH_AES_GCM_SIV
-  auto maybe_push_provider_only_cipher = [&](const char* name) {
-    EVP_CIPHER* cipher = EVP_CIPHER_fetch(nullptr, name, nullptr);
-    if (cipher == nullptr) return;
-    EVP_CIPHER_free(cipher);
-    context.cb(name);
-  };
-#endif
-#if OPENSSL_WITH_AES_SIV
-  for (const char* name : kProviderOnlyAesSivCiphers) {
-    maybe_push_provider_only_cipher(name);
-  }
-#endif
-#if OPENSSL_WITH_AES_GCM_SIV
-  for (const char* name : kProviderOnlyAesGcmSivCiphers) {
-    maybe_push_provider_only_cipher(name);
-  }
+#if !NCRYPTO_USE_BORINGSSL
+  EVP_CIPHER_do_all_provided(nullptr, array_push_back_provider, &context);
 #endif
 #endif
 }
 
 // ============================================================================
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
 Ec::Ec() : ec_(nullptr), pub_(nullptr) {}
 
 Ec::Ec(const EVP_PKEY* pkey) : Ec() {
-  if (EVPKeyPointer::id(pkey) != EVP_PKEY_EC) return;
+  if (!EVPKeyPointer::isA(pkey, KeyAlgorithm::EC)) return;
   char group_name[80];
   size_t group_name_len = 0;
   if (EVP_PKEY_get_utf8_string_param(pkey,
@@ -6400,37 +7839,245 @@ Ec::Ec(const EVP_PKEY* pkey) : Ec() {
   }
   pub_.reset(point.release());
 }
-#else
+#elif NCRYPTO_USE_BORINGSSL
 Ec::Ec() : ec_(nullptr) {}
 Ec::Ec(OSSL3_CONST EC_KEY* key) : ec_(key) {}
+#else
+#error "Unsupported crypto backend"
 #endif
 
 const EC_GROUP* Ec::getGroup() const {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return ec_.get();
-#else
+#elif NCRYPTO_USE_BORINGSSL
   return ECKeyPointer::GetGroup(ec_);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 const EC_POINT* Ec::getPublicKey() const {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return pub_.get();
-#else
+#elif NCRYPTO_USE_BORINGSSL
   return ECKeyPointer::GetPublicKey(ec_);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 point_conversion_form_t Ec::getPointConversionForm() const {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   return form_;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   return EC_KEY_get_conv_form(ec_);
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 int Ec::getCurve() const {
   return EC_GROUP_get_curve_name(getGroup());
+}
+
+BIOPointer Ec::ExportPrivatePkcs8(const EVPKeyPointer& key) {
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  if (!key || !key.isA(KeyAlgorithm::EC)) return {};
+  auto ec = ECKeyPointer(key).clone();
+  if (!ec) return {};
+#if NCRYPTO_USE_BORINGSSL
+  // Decoding an ECPrivateKey without publicKey reconstructs the public point
+  // but retains a flag that omits it from subsequent encodings.
+  EC_KEY_set_enc_flags(ec.get(),
+                       EC_KEY_get_enc_flags(ec.get()) & ~EC_PKEY_NO_PUBKEY);
+#endif
+  auto export_key = EVPKeyPointer::New();
+  if (!export_key || !export_key.set(ec)) return {};
+  auto encoded = export_key.writePrivateKey({});
+  if (!encoded) return {};
+  return std::move(encoded.value);
+}
+
+DataPointer Ec::TryExportPublic(const EVPKeyPointer& key,
+                                point_conversion_form_t form) {
+  if (!key || form != POINT_CONVERSION_UNCOMPRESSED) return {};
+#if !NCRYPTO_USE_BORINGSSL
+  {
+    MarkPopErrorOnReturn pop_errors;
+    size_t length = 0;
+    if (EVP_PKEY_get_octet_string_param(
+            key.get(), OSSL_PKEY_PARAM_PUB_KEY, nullptr, 0, &length) == 1) {
+      auto bytes = DataPointer::Alloc(length);
+      if (bytes && length != 0 &&
+          EVP_PKEY_get_octet_string_param(key.get(),
+                                          OSSL_PKEY_PARAM_PUB_KEY,
+                                          bytes.get<unsigned char>(),
+                                          length,
+                                          &length) == 1 &&
+          (bytes.get<unsigned char>()[0] & ~1) == form) {
+        return bytes.resize(length);
+      }
+    }
+  }
+#endif
+  return {};
+}
+
+DataPointer Ec::ExportPrivate(const EVPKeyPointer& key) {
+  if (!key) return {};
+#if !NCRYPTO_USE_BORINGSSL
+  {
+    MarkPopErrorOnReturn pop_errors;
+    BignumPointer priv;
+    BignumPointer order;
+    if (GetPKeyBnParam(key.get(), OSSL_PKEY_PARAM_PRIV_KEY, &priv) &&
+        GetPKeyBnParam(key.get(), OSSL_PKEY_PARAM_EC_ORDER, &order)) {
+      return priv.encodePadded(order.byteLength());
+    }
+  }
+#endif
+  ECKeyPointer ec(key);
+  if (!ec || ec.getPrivateKey() == nullptr) return {};
+  auto order = BignumPointer::New();
+  if (!order || !EC_GROUP_get_order(ec.getGroup(), order.get(), nullptr))
+    return {};
+  return BignumPointer::EncodePadded(ec.getPrivateKey(), order.byteLength());
+}
+
+bool Ec::GetKeyComponents(const EVPKeyPointer& key,
+                          BignumPointer* x,
+                          BignumPointer* y,
+                          BignumPointer* priv,
+                          int* degree) {
+  if (!key) return false;
+#if !NCRYPTO_USE_BORINGSSL
+  const int nid = GetCurveId(key);
+  switch (nid) {
+    case NID_X9_62_prime256v1:
+    case NID_secp256k1:
+      *degree = 256;
+      break;
+    case NID_secp384r1:
+      *degree = 384;
+      break;
+    case NID_secp521r1:
+      *degree = 521;
+      break;
+    default:
+      *degree = 0;
+  }
+  if (*degree != 0) {
+    MarkPopErrorOnReturn pop_errors;
+    unsigned char x_bytes[66]{};
+    unsigned char y_bytes[66]{};
+    const size_t width = (*degree + 7) / 8;
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_construct_BN(OSSL_PKEY_PARAM_EC_PUB_X, x_bytes, width),
+        OSSL_PARAM_construct_BN(OSSL_PKEY_PARAM_EC_PUB_Y, y_bytes, width),
+        OSSL_PARAM_construct_end(),
+    };
+    if (EVP_PKEY_get_params(key.get(), params) == 1 &&
+        OSSL_PARAM_modified(&params[0]) && OSSL_PARAM_modified(&params[1])) {
+      x->reset(BN_native2bn(x_bytes, width, nullptr));
+      y->reset(BN_native2bn(y_bytes, width, nullptr));
+      return *x && *y &&
+             (priv == nullptr ||
+              GetPKeyBnParam(key.get(), OSSL_PKEY_PARAM_PRIV_KEY, priv));
+    }
+  }
+#endif
+  ECKeyPointer ec(key);
+  if (!ec || ec.getPublicKey() == nullptr) return false;
+  *degree = EC_GROUP_get_degree(ec.getGroup());
+  x->reset(BN_new());
+  y->reset(BN_new());
+  if (!*x || !*y ||
+      EC_POINT_get_affine_coordinates(
+          ec.getGroup(), ec.getPublicKey(), x->get(), y->get(), nullptr) != 1) {
+    return false;
+  }
+  if (priv != nullptr) {
+    if (ec.getPrivateKey() == nullptr) return false;
+    priv->reset(BN_dup(ec.getPrivateKey()));
+    if (!*priv) return false;
+  }
+  return true;
+}
+
+int Ec::GetCurveId(const EVPKeyPointer& key) {
+  if (!key) return NID_undef;
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  char name[80];
+  size_t length = 0;
+  if (EVP_PKEY_get_utf8_string_param(
+          key.get(), OSSL_PKEY_PARAM_GROUP_NAME, name, sizeof(name), &length) !=
+      1) {
+    return NID_undef;
+  }
+  return GetCurveIdFromName(name);
+#elif NCRYPTO_USE_BORINGSSL
+  const EC_KEY* ec = key;
+  if (ec == nullptr) return NID_undef;
+  const EC_GROUP* group = EC_KEY_get0_group(ec);
+  return group == nullptr ? NID_undef : EC_GROUP_get_curve_name(group);
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
+std::optional<std::string> Ec::GetCurveName(const EVPKeyPointer& key) {
+  if (!key) return std::nullopt;
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  size_t length = 0;
+  if (EVP_PKEY_get_utf8_string_param(
+          key.get(), OSSL_PKEY_PARAM_GROUP_NAME, nullptr, 0, &length) != 1) {
+    return std::nullopt;
+  }
+  std::string name(length, '\0');
+  if (EVP_PKEY_get_utf8_string_param(key.get(),
+                                     OSSL_PKEY_PARAM_GROUP_NAME,
+                                     name.data(),
+                                     name.size() + 1,
+                                     &length) != 1) {
+    return std::nullopt;
+  }
+  name.resize(length);
+  // Preserve the public short names for the curves OpenSSL already knows.
+  const int nid = GetCurveIdFromName(name.c_str());
+  return nid == NID_undef ? name : std::string(OBJ_nid2sn(nid));
+#elif NCRYPTO_USE_BORINGSSL
+  const int nid = GetCurveId(key);
+  if (nid == NID_undef) return std::nullopt;
+  return std::string(OBJ_nid2sn(nid));
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
+#if !NCRYPTO_USE_BORINGSSL
+namespace {
+bool IsAvailableEcGroup(const char* name) {
+  MarkPopErrorOnReturn mark;
+  auto ctx = EVPKeyCtxPointer::NewFromAlgorithm(KeyAlgorithm::EC);
+  return ctx.initForParamgen() &&
+         ctx.setEcParameters(name, OPENSSL_EC_NAMED_CURVE) && ctx.paramgen();
+}
+}  // namespace
+#endif
+
+bool Ec::CheckCurveName(const char* name) {
+  if (name == nullptr) return false;
+  if (GetCurveIdFromName(name) != NID_undef) return true;
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  // Keep invalid names a synchronous argument error. Generation contexts can
+  // defer rejecting a group until parameter generation. Use the same parameter
+  // generation path as key generation without requiring parameter import.
+  return IsAvailableEcGroup(name);
+#elif NCRYPTO_USE_BORINGSSL
+  return false;
+#else
+#error "Unsupported crypto backend"
+#endif
 }
 
 int Ec::GetCurveIdFromName(const char* name) {
@@ -6441,14 +8088,26 @@ int Ec::GetCurveIdFromName(const char* name) {
   return nid;
 }
 
+const KeyAlgorithm* Ec::GetNamedKeyAlgorithm(const char* name) {
+  // Preserve the aliases accepted by the historical namedCurve option.
+  const int nid = GetCurveIdFromName(name);
+  if (nid == NID_undef) return nullptr;
+  const auto* algorithm = KeyAlgorithm::FromName(OBJ_nid2sn(nid));
+  return algorithm != nullptr && algorithm->isOkp() ? algorithm : nullptr;
+}
+
 bool Ec::GetCurves(Ec::GetCurveCallback callback) {
   const size_t count = EC_get_builtin_curves(nullptr, 0);
   std::vector<EC_builtin_curve> curves(count);
   if (EC_get_builtin_curves(curves.data(), count) != count) {
     return false;
   }
-  for (auto curve : curves) {
-    if (!callback(OBJ_nid2sn(curve.nid))) return false;
+  for (const auto& curve : curves) {
+    const char* name = OBJ_nid2sn(curve.nid);
+#if !NCRYPTO_USE_BORINGSSL
+    if (!IsAvailableEcGroup(name)) continue;
+#endif
+    if (!callback(name)) return false;
   }
   return true;
 }
@@ -6479,10 +8138,18 @@ EVP_MD_CTX* EVPMDCtxPointer::release() {
   return ctx_.release();
 }
 
-bool EVPMDCtxPointer::digestInit(const Digest& digest) {
+bool EVPMDCtxPointer::digestInit(const EVP_MD* digest) {
   if (!ctx_) return false;
   return EVP_DigestInit_ex(ctx_.get(), digest, nullptr) > 0;
 }
+
+#if !NCRYPTO_USE_BORINGSSL
+bool EVPMDCtxPointer::digestInit(const EVP_MD* digest,
+                                 const OSSL_PARAM* params) {
+  if (!ctx_) return false;
+  return EVP_DigestInit_ex2(ctx_.get(), digest, params) > 0;
+}
+#endif
 
 bool EVPMDCtxPointer::digestUpdate(const Buffer<const void>& in) {
   if (!ctx_) return false;
@@ -6534,8 +8201,7 @@ const EVP_MD* EVPMDCtxPointer::getDigest() const {
 }
 
 bool EVPMDCtxPointer::hasXofFlag() const {
-  if (!ctx_) return false;
-  return (EVP_MD_flags(getDigest()) & EVP_MD_FLAG_XOF) == EVP_MD_FLAG_XOF;
+  return Digest(getDigest()).isXof();
 }
 
 bool EVPMDCtxPointer::copyTo(const EVPMDCtxPointer& other) const {
@@ -6544,132 +8210,74 @@ bool EVPMDCtxPointer::copyTo(const EVPMDCtxPointer& other) const {
   return true;
 }
 
-std::optional<EVP_PKEY_CTX*> EVPMDCtxPointer::signInit(const EVPKeyPointer& key,
-                                                       const Digest& digest) {
+namespace {
+enum class SignatureOperation { Sign, Verify };
+
+template <SignatureOperation operation>
+std::optional<EVP_PKEY_CTX*> InitializeSignature(
+    EVP_MD_CTX* mdctx,
+    const EVPKeyPointer& key,
+    const Digest& digest,
+    const Buffer<const unsigned char>* context_string) {
+  constexpr auto init = operation == SignatureOperation::Sign
+                            ? EVP_DigestSignInit
+                            : EVP_DigestVerifyInit;
   EVP_PKEY_CTX* ctx = nullptr;
-  if (!EVP_DigestSignInit(ctx_.get(), &ctx, digest, nullptr, key.get())) {
+  if (context_string == nullptr) {
+    if (!init(mdctx, &ctx, digest, nullptr, key.get())) return std::nullopt;
+    return ctx;
+  }
+
+#if NCRYPTO_USE_BORINGSSL
+  if (!init(mdctx, &ctx, digest, nullptr, key.get()) ||
+      EVP_PKEY_CTX_set1_signature_context_string(
+          ctx, context_string->data, context_string->len) <= 0) {
     return std::nullopt;
   }
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  std::array<OSSL_PARAM, 3> params;
+  size_t count = 0;
+  // Ed25519 requires the instance parameter to switch into Ed25519ctx mode.
+  // Without it, OpenSSL silently ignores the context string.
+  if (key.isA(KeyAlgorithm::ED25519)) {
+    params[count++] = OSSL_PARAM_construct_utf8_string(
+        kSignatureInstance, const_cast<char*>("Ed25519ctx"), 0);
+  }
+  params[count++] = OSSL_PARAM_construct_octet_string(
+      kSignatureContextString,
+      const_cast<unsigned char*>(context_string->data),
+      context_string->len);
+  params[count] = OSSL_PARAM_END;
+
+  constexpr auto init_ex = operation == SignatureOperation::Sign
+                               ? EVP_DigestSignInit_ex
+                               : EVP_DigestVerifyInit_ex;
+  // Preserve the context-taking provider path's implicit digest selection.
+  if (!init_ex(
+          mdctx, &ctx, nullptr, nullptr, nullptr, key.get(), params.data())) {
+    return std::nullopt;
+  }
+#else
+#error "Unsupported crypto backend"
+#endif
   return ctx;
+}
+}  // namespace
+
+std::optional<EVP_PKEY_CTX*> EVPMDCtxPointer::signInit(
+    const EVPKeyPointer& key,
+    const Digest& digest,
+    const Buffer<const unsigned char>* context_string) {
+  return InitializeSignature<SignatureOperation::Sign>(
+      ctx_.get(), key, digest, context_string);
 }
 
 std::optional<EVP_PKEY_CTX*> EVPMDCtxPointer::verifyInit(
-    const EVPKeyPointer& key, const Digest& digest) {
-  EVP_PKEY_CTX* ctx = nullptr;
-  if (!EVP_DigestVerifyInit(ctx_.get(), &ctx, digest, nullptr, key.get())) {
-    return std::nullopt;
-  }
-  return ctx;
-}
-
-std::optional<EVP_PKEY_CTX*> EVPMDCtxPointer::signInitWithContext(
     const EVPKeyPointer& key,
     const Digest& digest,
-    const Buffer<const unsigned char>& context_string) {
-#ifdef OPENSSL_IS_BORINGSSL
-  EVP_PKEY_CTX* ctx = nullptr;
-  if (!EVP_DigestSignInit(ctx_.get(), &ctx, digest, nullptr, key.get())) {
-    return std::nullopt;
-  }
-  if (EVP_PKEY_CTX_set1_signature_context_string(
-          ctx, context_string.data, context_string.len) <= 0) {
-    return std::nullopt;
-  }
-  return ctx;
-#elif defined(OSSL_SIGNATURE_PARAM_CONTEXT_STRING)
-  EVP_PKEY_CTX* ctx = nullptr;
-
-#ifdef OSSL_SIGNATURE_PARAM_INSTANCE
-  // Ed25519 requires the INSTANCE param to switch into Ed25519ctx mode.
-  // Without it, OpenSSL silently ignores the context string.
-  if (key.id() == EVP_PKEY_ED25519) {
-    const OSSL_PARAM params[] = {
-        OSSL_PARAM_construct_utf8_string(
-            OSSL_SIGNATURE_PARAM_INSTANCE, const_cast<char*>("Ed25519ctx"), 0),
-        OSSL_PARAM_construct_octet_string(
-            OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
-            const_cast<unsigned char*>(context_string.data),
-            context_string.len),
-        OSSL_PARAM_END};
-
-    if (!EVP_DigestSignInit_ex(
-            ctx_.get(), &ctx, nullptr, nullptr, nullptr, key.get(), params)) {
-      return std::nullopt;
-    }
-    return ctx;
-  }
-#endif  // OSSL_SIGNATURE_PARAM_INSTANCE
-
-  const OSSL_PARAM params[] = {
-      OSSL_PARAM_construct_octet_string(
-          OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
-          const_cast<unsigned char*>(context_string.data),
-          context_string.len),
-      OSSL_PARAM_END};
-
-  if (!EVP_DigestSignInit_ex(
-          ctx_.get(), &ctx, nullptr, nullptr, nullptr, key.get(), params)) {
-    return std::nullopt;
-  }
-  return ctx;
-#else
-  return std::nullopt;
-#endif
-}
-
-std::optional<EVP_PKEY_CTX*> EVPMDCtxPointer::verifyInitWithContext(
-    const EVPKeyPointer& key,
-    const Digest& digest,
-    const Buffer<const unsigned char>& context_string) {
-#ifdef OPENSSL_IS_BORINGSSL
-  EVP_PKEY_CTX* ctx = nullptr;
-  if (!EVP_DigestVerifyInit(ctx_.get(), &ctx, digest, nullptr, key.get())) {
-    return std::nullopt;
-  }
-  if (EVP_PKEY_CTX_set1_signature_context_string(
-          ctx, context_string.data, context_string.len) <= 0) {
-    return std::nullopt;
-  }
-  return ctx;
-#elif defined(OSSL_SIGNATURE_PARAM_CONTEXT_STRING)
-  EVP_PKEY_CTX* ctx = nullptr;
-
-#ifdef OSSL_SIGNATURE_PARAM_INSTANCE
-  // Ed25519 requires the INSTANCE param to switch into Ed25519ctx mode.
-  // Without it, OpenSSL silently ignores the context string.
-  if (key.id() == EVP_PKEY_ED25519) {
-    const OSSL_PARAM params[] = {
-        OSSL_PARAM_construct_utf8_string(
-            OSSL_SIGNATURE_PARAM_INSTANCE, const_cast<char*>("Ed25519ctx"), 0),
-        OSSL_PARAM_construct_octet_string(
-            OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
-            const_cast<unsigned char*>(context_string.data),
-            context_string.len),
-        OSSL_PARAM_END};
-
-    if (!EVP_DigestVerifyInit_ex(
-            ctx_.get(), &ctx, nullptr, nullptr, nullptr, key.get(), params)) {
-      return std::nullopt;
-    }
-    return ctx;
-  }
-#endif  // OSSL_SIGNATURE_PARAM_INSTANCE
-
-  const OSSL_PARAM params[] = {
-      OSSL_PARAM_construct_octet_string(
-          OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
-          const_cast<unsigned char*>(context_string.data),
-          context_string.len),
-      OSSL_PARAM_END};
-
-  if (!EVP_DigestVerifyInit_ex(
-          ctx_.get(), &ctx, nullptr, nullptr, nullptr, key.get(), params)) {
-    return std::nullopt;
-  }
-  return ctx;
-#else
-  return std::nullopt;
-#endif
+    const Buffer<const unsigned char>* context_string) {
+  return InitializeSignature<SignatureOperation::Verify>(
+      ctx_.get(), key, digest, context_string);
 }
 
 DataPointer EVPMDCtxPointer::signOneShot(
@@ -6690,6 +8298,7 @@ DataPointer EVPMDCtxPointer::signOneShot(
                       buf.len)) {
     return {};
   }
+  data.truncate(len);
   return data;
 }
 
@@ -6742,7 +8351,7 @@ bool extractP1363(const Buffer<const unsigned char>& buf,
 
 // ============================================================================
 
-#if !OPENSSL_WITH_EVP_MAC
+#if NCRYPTO_USE_BORINGSSL
 HMACCtxPointer::HMACCtxPointer() : ctx_(nullptr) {}
 
 HMACCtxPointer::HMACCtxPointer(HMAC_CTX* ctx) : ctx_(ctx) {}
@@ -6789,9 +8398,12 @@ DataPointer HMACCtxPointer::digest() {
 }
 
 bool HMACCtxPointer::digestInto(Buffer<void>* buf) {
-  if (!ctx_) return false;
+  if (!ctx_ || HMAC_CTX_get_md(ctx_.get()) == nullptr ||
+      buf->len < HMAC_size(ctx_.get())) {
+    return false;
+  }
 
-  unsigned int len = buf->len;
+  unsigned int len = 0;
   if (!HMAC_Final(ctx_.get(), static_cast<unsigned char*>(buf->data), &len)) {
     return false;
   }
@@ -6802,9 +8414,9 @@ bool HMACCtxPointer::digestInto(Buffer<void>* buf) {
 HMACCtxPointer HMACCtxPointer::New() {
   return HMACCtxPointer(HMAC_CTX_new());
 }
-#endif  // !OPENSSL_WITH_EVP_MAC
+#endif  // NCRYPTO_USE_BORINGSSL
 
-#if OPENSSL_WITH_EVP_MAC
+#if !NCRYPTO_USE_BORINGSSL
 EVPMacPointer::EVPMacPointer(EVP_MAC* mac) : mac_(mac) {}
 
 EVPMacPointer::EVPMacPointer(EVPMacPointer&& other) noexcept
@@ -6830,6 +8442,79 @@ EVP_MAC* EVPMacPointer::release() {
 
 EVPMacPointer EVPMacPointer::Fetch(const char* algorithm) {
   return EVPMacPointer(EVP_MAC_fetch(nullptr, algorithm, nullptr));
+}
+
+MacKind MacCache::GetKind(EVP_MAC* mac) {
+  if (EVP_MAC_is_a(mac, OSSL_MAC_NAME_HMAC)) return MacKind::kHmac;
+  if (EVP_MAC_is_a(mac, OSSL_MAC_NAME_CMAC)) return MacKind::kCmac;
+  if (EVP_MAC_is_a(mac, OSSL_MAC_NAME_GMAC)) return MacKind::kGmac;
+  return MacKind::kOther;
+}
+
+MacCache::Result MacCache::lookup(const char* name, uint64_t generation) const {
+  if (generation_ != generation || name == nullptr) return {};
+  const auto it = aliases_.find(name);
+  if (it == aliases_.end()) return {};
+  return lookup(it->second, generation);
+}
+
+MacCache::Result MacCache::insert(const char* name,
+                                  EVPMacPointer&& mac,
+                                  uint64_t generation) {
+  if (generation_ != generation || generation != getFipsStateGeneration() ||
+      name == nullptr || mac == nullptr) {
+    return {};
+  }
+
+  const char* canonical_name = EVP_MAC_get0_name(mac.get());
+  const OSSL_PROVIDER* provider = EVP_MAC_get0_provider(mac.get());
+  if (canonical_name == nullptr || provider == nullptr) return {};
+
+  for (size_t index = 0; index < macs_.size(); index++) {
+    EVP_MAC* cached = macs_[index].mac.get();
+    if (cached == nullptr) continue;
+    const char* cached_name = EVP_MAC_get0_name(cached);
+    if (EVP_MAC_get0_provider(cached) == provider && cached_name != nullptr &&
+        CaseInsensitiveNameEqual()(cached_name, canonical_name)) {
+      if (generation != getFipsStateGeneration()) return {};
+      const int32_t id = static_cast<int32_t>(first_id_ + index);
+      aliases_.insert_or_assign(name, id);
+      return {cached, id, macs_[index].kind};
+    }
+  }
+
+  if (next_id_ == UINT32_MAX) return {};
+
+  std::vector<std::string> aliases;
+  {
+    MarkPopErrorOnReturn mark_pop_error_on_return;
+    if (EVP_MAC_names_do_all(mac.get(), PushAlgorithmAlias, &aliases) != 1) {
+      return {};
+    }
+  }
+  if (generation != getFipsStateGeneration()) return {};
+
+  const MacKind kind = GetKind(mac.get());
+  macs_.push_back({std::move(mac), kind});
+  const int32_t id = static_cast<int32_t>(next_id_++);
+  const size_t index = macs_.size() - 1;
+
+  for (const std::string& alias : aliases) aliases_.emplace(alias, id);
+  aliases_.insert_or_assign(name, id);
+
+  return {macs_[index].mac.get(), id, kind};
+}
+
+void MacCache::reset(uint64_t generation) {
+  if (generation_ == generation) return;
+  aliases_.clear();
+  macs_.clear();
+  first_id_ = next_id_;
+  generation_ = generation;
+}
+
+const MacCache::AliasMap& MacCache::aliases() const {
+  return aliases_;
 }
 
 EVPMacCtxPointer::EVPMacCtxPointer(EVP_MAC_CTX* ctx) : ctx_(ctx) {}
@@ -6859,22 +8544,42 @@ EVP_MAC_CTX* EVPMacCtxPointer::release() {
 bool EVPMacCtxPointer::init(const Buffer<const void>& key,
                             const OSSL_PARAM* params) {
   if (!ctx_) return false;
-  return EVP_MAC_init(ctx_.get(),
-                      static_cast<const unsigned char*>(key.data),
-                      key.len,
-                      params) == 1;
+
+  static constexpr unsigned char kEmptyKey = 0;
+  const unsigned char* key_data = static_cast<const unsigned char*>(key.data);
+  if (key_data == nullptr) {
+    if (key.len != 0) return false;
+    key_data = &kEmptyKey;
+  }
+
+  return EVP_MAC_init(ctx_.get(), key_data, key.len, params) == 1;
 }
 
 bool EVPMacCtxPointer::update(const Buffer<const void>& data) {
   if (!ctx_) return false;
+  if (data.len == 0) return true;
+  if (data.data == nullptr) return false;
   return EVP_MAC_update(ctx_.get(),
                         static_cast<const unsigned char*>(data.data),
                         data.len) == 1;
 }
 
+size_t EVPMacCtxPointer::getSize() const {
+  return ctx_ ? EVP_MAC_CTX_get_mac_size(ctx_.get()) : 0;
+}
+
+const OSSL_PARAM* EVPMacCtxPointer::getSettableParams() const {
+  return ctx_ ? EVP_MAC_CTX_settable_params(ctx_.get()) : nullptr;
+}
+
 DataPointer EVPMacCtxPointer::final(size_t length) {
   if (!ctx_) return {};
-  auto buf = DataPointer::Alloc(length);
+
+  // DataPointer uses a null allocation to represent failure. Retain a
+  // one-byte allocation for a successful zero-length result while passing the
+  // requested zero capacity to OpenSSL. A non-null output pointer is required
+  // to actually finalize; nullptr only queries the output length.
+  auto buf = DataPointer::Alloc(length == 0 ? 1 : length);
   if (!buf) return {};
 
   size_t result_len = length;
@@ -6884,8 +8589,9 @@ DataPointer EVPMacCtxPointer::final(size_t length) {
                     length) != 1) {
     return {};
   }
+  if (result_len > length) return {};
 
-  return buf;
+  return buf.resize(result_len);
 }
 
 EVPMacCtxPointer EVPMacCtxPointer::New(EVP_MAC* mac) {
@@ -6901,7 +8607,9 @@ HMACCtxPointer::HMACCtxPointer(EVPMacPointer&& mac, EVPMacCtxPointer&& ctx)
 HMACCtxPointer::HMACCtxPointer(HMACCtxPointer&& other) noexcept
     : mac_(std::move(other.mac_)),
       ctx_(std::move(other.ctx_)),
+      md_(other.md_),
       md_size_(other.md_size_) {
+  other.md_ = nullptr;
   other.md_size_ = 0;
 }
 
@@ -6909,7 +8617,9 @@ HMACCtxPointer& HMACCtxPointer::operator=(HMACCtxPointer&& other) noexcept {
   if (this == &other) return *this;
   mac_ = std::move(other.mac_);
   ctx_ = std::move(other.ctx_);
+  md_ = other.md_;
   md_size_ = other.md_size_;
+  other.md_ = nullptr;
   other.md_size_ = 0;
   return *this;
 }
@@ -6921,11 +8631,13 @@ HMACCtxPointer::~HMACCtxPointer() {
 void HMACCtxPointer::reset() {
   ctx_.reset();
   mac_.reset();
+  md_ = nullptr;
   md_size_ = 0;
 }
 
 bool HMACCtxPointer::init(const Buffer<const void>& buf, const Digest& md) {
   if (!ctx_ || !md) return false;
+  if (md.get() == md_) return ctx_.init(buf);
 
   const char* md_name = EVP_MD_get0_name(md);
   if (md_name == nullptr) return false;
@@ -6937,6 +8649,7 @@ bool HMACCtxPointer::init(const Buffer<const void>& buf, const Digest& md) {
   };
 
   if (!ctx_.init(buf, params)) return false;
+  md_ = md.get();
   md_size_ = md.size();
   return true;
 }
@@ -6968,6 +8681,16 @@ bool HMACCtxPointer::digestInto(Buffer<void>* buf) {
   return true;
 }
 
+HMACCtxPointer HMACCtxPointer::clone() const {
+  if (!ctx_) return {};
+  EVPMacCtxPointer ctx(EVP_MAC_CTX_dup(ctx_.get()));
+  if (!ctx) return {};
+  HMACCtxPointer result(EVPMacPointer(), std::move(ctx));
+  result.md_ = md_;
+  result.md_size_ = md_size_;
+  return result;
+}
+
 HMACCtxPointer HMACCtxPointer::New() {
   auto mac = EVPMacPointer::Fetch(OSSL_MAC_NAME_HMAC);
   if (!mac) return {};
@@ -6977,7 +8700,26 @@ HMACCtxPointer HMACCtxPointer::New() {
 
   return HMACCtxPointer(std::move(mac), std::move(ctx));
 }
-#endif  // OPENSSL_WITH_EVP_MAC
+
+HMACCtxPointer HMACCtxPointer::New(const Digest& md) {
+  if (!md) return {};
+  const char* md_name = EVP_MD_get0_name(md);
+  if (md_name == nullptr) return {};
+
+  auto result = New();
+  if (!result) return {};
+
+  OSSL_PARAM params[] = {
+      OSSL_PARAM_construct_utf8_string(
+          OSSL_MAC_PARAM_DIGEST, const_cast<char*>(md_name), 0),
+      OSSL_PARAM_construct_end(),
+  };
+  if (EVP_MAC_CTX_set_params(result.ctx_.get(), params) != 1) return {};
+  result.md_ = md.get();
+  result.md_size_ = md.size();
+  return result;
+}
+#endif  // !NCRYPTO_USE_BORINGSSL
 
 DataPointer hashDigest(const Buffer<const unsigned char>& buf,
                        const EVP_MD* md) {
@@ -7009,7 +8751,10 @@ DataPointer xofHashDigest(const Buffer<const unsigned char>& buf,
   if (ctx.digestInit(md) != 1) {
     return {};
   }
-  if (ctx.digestUpdate(reinterpret_cast<const Buffer<const void>&>(buf)) != 1) {
+  if (ctx.digestUpdate(Buffer<const void>{
+          .data = buf.data,
+          .len = buf.len,
+      }) != 1) {
     return {};
   }
   return ctx.digestFinal(output_length);
@@ -7020,7 +8765,7 @@ DataPointer xofHashDigest(const Buffer<const unsigned char>& buf,
 X509Name::X509Name() : name_(nullptr), total_(0) {}
 
 X509Name::X509Name(const X509_NAME* name)
-    : name_(name), total_(X509_NAME_entry_count(name)) {}
+    : name_(name), total_(name == nullptr ? 0 : X509_NAME_entry_count(name)) {}
 
 X509Name::Iterator::Iterator(const X509Name& name, int pos)
     : name_(name), loc_(pos) {}
@@ -7042,98 +8787,135 @@ bool X509Name::Iterator::operator!=(const Iterator& other) const {
   return loc_ != other.loc_;
 }
 
-std::pair<std::string, std::string> X509Name::Iterator::operator*() const {
-  if (loc_ == name_.total_) return {{}, {}};
+std::optional<X509Name::Entry> X509Name::Iterator::operator*() const {
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  if (loc_ == name_.total_) return std::nullopt;
 
   const X509_NAME_ENTRY* entry = X509_NAME_get_entry(name_, loc_);
   if (entry == nullptr) [[unlikely]]
-    return {{}, {}};
+    return std::nullopt;
 
   const ASN1_OBJECT* name = X509_NAME_ENTRY_get_object(entry);
   const ASN1_STRING* value = X509_NAME_ENTRY_get_data(entry);
 
   if (name == nullptr || value == nullptr) [[unlikely]] {
-    return {{}, {}};
+    return std::nullopt;
   }
 
   int nid = OBJ_obj2nid(name);
   std::string name_str;
   if (nid != NID_undef) {
-    name_str = std::string(OBJ_nid2sn(nid));
+    const char* short_name = OBJ_nid2sn(nid);
+    if (short_name == nullptr) return std::nullopt;
+    name_str = short_name;
   } else {
-    char buf[80];
-    OBJ_obj2txt(buf, sizeof(buf), name, 0);
-    name_str = std::string(buf);
+    auto name_text = ObjectToText(name, false);
+    if (!name_text.has_value()) [[unlikely]] {
+      return std::nullopt;
+    }
+    name_str = std::move(name_text.value());
   }
 
-  unsigned char* value_str;
+  switch (ASN1_STRING_type(value)) {
+    case V_ASN1_UTF8STRING:
+    case V_ASN1_NUMERICSTRING:
+    case V_ASN1_PRINTABLESTRING:
+    case V_ASN1_T61STRING:
+    case V_ASN1_IA5STRING:
+    case V_ASN1_UTCTIME:
+    case V_ASN1_GENERALIZEDTIME:
+    case V_ASN1_ISO64STRING:
+    case V_ASN1_UNIVERSALSTRING:
+    case V_ASN1_BMPSTRING:
+      break;
+    default:
+      return Entry{std::move(name_str), std::nullopt};
+  }
+
+  unsigned char* value_str = nullptr;
   int value_str_size = ASN1_STRING_to_UTF8(&value_str, value);
+  DataPointer value_data(
+      value_str, value_str_size > 0 ? static_cast<size_t>(value_str_size) : 0);
   if (value_str_size < 0) [[unlikely]] {
-    return {{}, {}};
+    return std::nullopt;
   }
 
-  std::string out(reinterpret_cast<const char*>(value_str), value_str_size);
-  OPENSSL_free(value_str);  // free after copy
+  std::string out;
+  if (value_str_size > 0) {
+    if (!value_data) return std::nullopt;
+    out.assign(reinterpret_cast<const char*>(value_data.get()),
+               static_cast<size_t>(value_str_size));
+  }
 
-  return {std::move(name_str), std::move(out)};
+  return Entry{std::move(name_str), std::move(out)};
 }
 
 // ============================================================================
 
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
 Dsa::Dsa() : dsa_(false) {}
 
 Dsa::Dsa(const EVP_PKEY* pkey) : Dsa() {
-  if (EVPKeyPointer::id(pkey) != EVP_PKEY_DSA) return;
+  if (!EVPKeyPointer::isA(pkey, KeyAlgorithm::DSA)) return;
   if (!GetPKeyBnParam(pkey, OSSL_PKEY_PARAM_FFC_P, &p_) ||
       !GetPKeyBnParam(pkey, OSSL_PKEY_PARAM_FFC_Q, &q_)) {
     return;
   }
   dsa_ = true;
 }
-#else
+#elif NCRYPTO_USE_BORINGSSL
 Dsa::Dsa() : dsa_(nullptr) {}
 Dsa::Dsa(OSSL3_CONST DSA* dsa) : dsa_(dsa) {}
+#else
+#error "Unsupported crypto backend"
 #endif
 
 const BIGNUM* Dsa::getP() const {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (!dsa_) return nullptr;
   return p_.get();
-#else
+#elif NCRYPTO_USE_BORINGSSL
   if (dsa_ == nullptr) return nullptr;
   const BIGNUM* p;
   DSA_get0_pqg(dsa_, &p, nullptr, nullptr);
   return p;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 const BIGNUM* Dsa::getQ() const {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (!dsa_) return nullptr;
   return q_.get();
-#else
+#elif NCRYPTO_USE_BORINGSSL
   if (dsa_ == nullptr) return nullptr;
   const BIGNUM* q;
   DSA_get0_pqg(dsa_, nullptr, &q, nullptr);
   return q;
+#else
+#error "Unsupported crypto backend"
 #endif
 }
 
 size_t Dsa::getModulusLength() const {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (!dsa_) return 0;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   if (dsa_ == nullptr) return 0;
+#else
+#error "Unsupported crypto backend"
 #endif
   return BignumPointer::GetBitCount(getP());
 }
 
 size_t Dsa::getDivisorLength() const {
-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+#if NCRYPTO_USE_OPENSSL_PROVIDER
   if (!dsa_) return 0;
-#else
+#elif NCRYPTO_USE_BORINGSSL
   if (dsa_ == nullptr) return 0;
+#else
+#error "Unsupported crypto backend"
 #endif
   return BignumPointer::GetBitCount(getQ());
 }
@@ -7145,50 +8927,131 @@ size_t Digest::size() const {
   return EVP_MD_size(md_);
 }
 
+bool Digest::isXof() const {
+  if (md_ == nullptr) return false;
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  return (EVP_MD_flags(md_) & EVP_MD_FLAG_XOF) != 0;
+#elif defined(OPENSSL_IS_BORINGSSL)
+  // BoringSSL does not set EVP_MD_FLAG_XOF on its SHAKE256 descriptor.
+  return md_ == EVP_shake256();
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
+#if !NCRYPTO_USE_BORINGSSL
+Digest::Digest(DeleteFnPtr<EVP_MD, EVP_MD_free> md)
+    : md_(md.get()), fetched_md_(std::move(md)) {}
+#endif
+
+Digest::Digest(const Digest& other) : md_(other.md_) {
+#if !NCRYPTO_USE_BORINGSSL
+  if (other.fetched_md_ != nullptr) {
+    if (EVP_MD_up_ref(other.fetched_md_.get()) == 1) {
+      fetched_md_.reset(other.fetched_md_.get());
+    } else {
+      md_ = nullptr;
+    }
+  }
+#endif
+}
+
+Digest& Digest::operator=(const Digest& other) {
+  if (this == &other) return *this;
+#if !NCRYPTO_USE_BORINGSSL
+  if (other.fetched_md_ != nullptr) {
+    if (EVP_MD_up_ref(other.fetched_md_.get()) == 1) {
+      fetched_md_.reset(other.fetched_md_.get());
+    } else {
+      fetched_md_.reset();
+      md_ = nullptr;
+      return *this;
+    }
+  } else {
+    fetched_md_.reset();
+  }
+#endif
+  md_ = other.md_;
+  return *this;
+}
+
 const Digest Digest::MD5 = Digest(EVP_md5());
 const Digest Digest::SHA1 = Digest(EVP_sha1());
 const Digest Digest::SHA256 = Digest(EVP_sha256());
 const Digest Digest::SHA384 = Digest(EVP_sha384());
 const Digest Digest::SHA512 = Digest(EVP_sha512());
 
+#if !NCRYPTO_USE_BORINGSSL
+namespace {
+bool IsSupportedDigest(const EVP_MD* md) {
+  if (md == nullptr || EVP_MD_is_a(md, "NULL")) return false;
+
+  // OpenSSL currently crashes when ML-DSA-MU finalizes an empty input. Keep it
+  // unavailable until the provider implementation is fixed.
+  // https://github.com/openssl/openssl/issues/32445
+  if (EVP_MD_is_a(md, "ML-DSA-MU")) return false;
+
+  return true;
+}
+}  // namespace
+#endif
+
 const Digest Digest::FromName(const char* name) {
-  return ncrypto::getDigestByName(name);
+  const EVP_MD* md = ncrypto::getDigestByName(name);
+  if (md != nullptr) {
+#if !NCRYPTO_USE_BORINGSSL
+    if (md == EVP_md_null()) return Digest();
+#endif
+    return Digest(md);
+  }
+
+  return Fetch(name);
+}
+
+const Digest Digest::Fetch(const char* name) {
+#if !NCRYPTO_USE_BORINGSSL
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  DeleteFnPtr<EVP_MD, EVP_MD_free> fetched(
+      EVP_MD_fetch(nullptr, name, nullptr));
+  if (IsSupportedDigest(fetched.get())) {
+    return Digest(std::move(fetched));
+  }
+#endif
+
+  return Digest();
+}
+
+const Digest Digest::Ref(const EVP_MD* md) {
+#if !NCRYPTO_USE_BORINGSSL
+  if (md != nullptr && EVP_MD_get0_provider(md) != nullptr) {
+    if (EVP_MD_up_ref(const_cast<EVP_MD*>(md)) != 1) return Digest();
+    return Digest(DeleteFnPtr<EVP_MD, EVP_MD_free>(const_cast<EVP_MD*>(md)));
+  }
+#endif
+  return Digest(md);
 }
 
 // ============================================================================
 // KEM Implementation
-#if OPENSSL_WITH_KEM
-#if OPENSSL_WITH_KEM_OPERATION_PARAM
+#if !NCRYPTO_USE_BORINGSSL
 bool KEM::SetOperationParameter(EVP_PKEY_CTX* ctx, const EVPKeyPointer& key) {
+  const OSSL_PARAM* settable = EVP_PKEY_CTX_settable_params(ctx);
+  if (settable == nullptr ||
+      OSSL_PARAM_locate_const(settable, "operation") == nullptr)
+    return true;
+
   const char* operation = nullptr;
-
-  switch (EVP_PKEY_id(key.get())) {
-    case EVP_PKEY_RSA:
-      operation = OSSL_KEM_PARAM_OPERATION_RSASVE;
-      break;
-#if OPENSSL_WITH_OPENSSL_DHKEM
-    case EVP_PKEY_EC:
-    case EVP_PKEY_X25519:
-    case EVP_PKEY_X448:
-      operation = OSSL_KEM_PARAM_OPERATION_DHKEM;
-      break;
-#endif
-    default:
-      unreachable();
+  if (key.isA(KeyAlgorithm::RSA)) {
+    operation = "RSASVE";
+  } else if (key.isA(KeyAlgorithm::EC) || key.isA(KeyAlgorithm::X25519) ||
+             key.isA(KeyAlgorithm::X448)) {
+    operation = "DHKEM";
   }
-
-  if (operation != nullptr) {
-    OSSL_PARAM params[] = {
-        OSSL_PARAM_utf8_string(
-            OSSL_KEM_PARAM_OPERATION, const_cast<char*>(operation), 0),
-        OSSL_PARAM_END};
-
-    if (EVP_PKEY_CTX_set_params(ctx, params) <= 0) {
-      return false;
-    }
-  }
-
-  return true;
+  if (operation == nullptr) return true;
+  OSSL_PARAM params[] = {
+      OSSL_PARAM_utf8_string("operation", const_cast<char*>(operation), 0),
+      OSSL_PARAM_END};
+  return EVP_PKEY_CTX_set_params(ctx, params) > 0;
 }
 #endif
 
@@ -7203,7 +9066,7 @@ std::optional<KEM::EncapsulateResult> KEM::Encapsulate(
     return std::nullopt;
   }
 
-#if OPENSSL_WITH_KEM_OPERATION_PARAM
+#if !NCRYPTO_USE_BORINGSSL
   if (!SetOperationParameter(ctx.get(), public_key)) {
     return std::nullopt;
   }
@@ -7244,7 +9107,7 @@ DataPointer KEM::Decapsulate(const EVPKeyPointer& private_key,
     return {};
   }
 
-#if OPENSSL_WITH_KEM_OPERATION_PARAM
+#if !NCRYPTO_USE_BORINGSSL
   if (!SetOperationParameter(ctx.get(), private_key)) {
     return {};
   }
@@ -7273,7 +9136,5 @@ DataPointer KEM::Decapsulate(const EVPKeyPointer& private_key,
 
   return shared_key;
 }
-
-#endif  // OPENSSL_WITH_KEM
 
 }  // namespace ncrypto

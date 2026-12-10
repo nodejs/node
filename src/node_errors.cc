@@ -190,7 +190,12 @@ static std::string GetErrorSource(Isolate* isolate,
 }
 
 static std::atomic<bool> is_in_oom{false};
+// NOLINTNEXTLINE(runtime/thread_local)
 static thread_local std::atomic<bool> is_retrieving_js_stacktrace{false};
+// This is thread-local because it only guards re-entrancy within the current
+// thread's uncaught-exception path; no cross-thread synchronization is needed.
+// NOLINTNEXTLINE(runtime/thread_local)
+static thread_local bool is_in_uncaught_exception = false;
 MaybeLocal<StackTrace> GetCurrentStackTrace(Isolate* isolate, int frame_count) {
   if (isolate == nullptr) {
     return MaybeLocal<StackTrace>();
@@ -222,20 +227,56 @@ MaybeLocal<StackTrace> GetCurrentStackTrace(Isolate* isolate, int frame_count) {
   return scope.Escape(stack);
 }
 
+bool ShouldHideInternalStackFrames(Isolate* isolate) {
+  Environment* env = Environment::GetCurrent(isolate);
+  return env != nullptr && env->options()->hide_internal_stack_frames;
+}
+
+bool IsInternalStackFrame(Isolate* isolate, Local<StackFrame> frame) {
+  Utf8Value script_name(isolate, frame->GetScriptName());
+  const std::string_view name = script_name.ToStringView();
+  // Also match the `[eval]-wrapper`, `[stdin]-wrapper` and
+  // `[worker eval]-wrapper` scripts generated in
+  // lib/internal/process/execution.js.
+  return name.starts_with("node:internal/") ||
+         (name.starts_with('[') && name.ends_with("]-wrapper"));
+}
+
+std::string FormatHiddenStackFrames(int count) {
+  return SPrintF(
+      "<node:internal> (%d %s hidden)", count, count == 1 ? "frame" : "frames");
+}
+
 static std::string FormatStackTrace(
     Isolate* isolate,
     Local<StackTrace> stack,
     StackTracePrefix prefix = StackTracePrefix::kAt) {
   std::string result;
+  const bool hide_internal = ShouldHideInternalStackFrames(isolate);
+  int lines = 0;
+  int hidden = 0;
+  auto next_prefix = [&]() {
+    lines++;
+    return prefix == StackTracePrefix::kAt ? std::string("    at ")
+                                           : std::to_string(lines) + ": ";
+  };
+  auto flush_hidden = [&]() {
+    if (hidden == 0) return;
+    result += next_prefix() + FormatHiddenStackFrames(hidden) + "\n";
+    hidden = 0;
+  };
   for (int i = 0; i < stack->GetFrameCount(); i++) {
     Local<StackFrame> stack_frame = stack->GetFrame(isolate, i);
+    if (hide_internal && IsInternalStackFrame(isolate, stack_frame)) {
+      hidden++;
+      continue;
+    }
+    flush_hidden();
     node::Utf8Value fn_name_s(isolate, stack_frame->GetFunctionName());
     node::Utf8Value script_name(isolate, stack_frame->GetScriptName());
     const int line_number = stack_frame->GetLineNumber();
     const int column = stack_frame->GetColumn();
-    std::string prefix_str = prefix == StackTracePrefix::kAt
-                                 ? "    at "
-                                 : std::to_string(i + 1) + ": ";
+    std::string prefix_str = next_prefix();
     if (stack_frame->IsEval()) {
       if (stack_frame->GetScriptId() == Message::kNoScriptIdInfo) {
         result += SPrintF("%s[eval]:%i:%i\n", prefix_str, line_number, column);
@@ -276,6 +317,7 @@ static std::string FormatStackTrace(
       result += std::string(buf.data());
     }
   }
+  flush_hidden();
   return result;
 }
 
@@ -1302,6 +1344,26 @@ void TriggerUncaughtException(Isolate* isolate,
   CHECK(isolate->InContext());
   Local<Context> context = isolate->GetCurrentContext();
   Environment* env = Environment::GetCurrent(context);
+  // Re-entrancy guard: prevent infinite recursion when the JS-level
+  // exception handler (process._fatalException) itself triggers another
+  // exception through the inspector protocol, causing V8's pending message
+  // reporting to call TriggerUncaughtException reentrantly.
+  if (is_in_uncaught_exception) {
+    PrintToStderrAndFlush(
+        "FATAL ERROR: Re-entrant uncaught exception detected.\n"
+        "The exception handler threw an error while processing a\n"
+        "previous uncaught exception, likely due to an inspector\n"
+        "protocol issue. Aborting to prevent infinite recursion.\n" +
+        FormatCaughtException(isolate, context, error, message));
+    ABORT();
+  }
+  // RAII guard to ensure the flag is cleared when TriggerUncaughtException
+  // returns normally. Note: ABORT() and env->Exit() do not run this
+  // destructor, which is intentional — the process is terminating.
+  struct UncaughtExceptionGuard {
+    UncaughtExceptionGuard() { is_in_uncaught_exception = true; }
+    ~UncaughtExceptionGuard() { is_in_uncaught_exception = false; }
+  } uncaught_exception_guard;
   if (env == nullptr) {
     // This means that the exception happens before Environment is assigned
     // to the context e.g. when there is a SyntaxError in a per-context

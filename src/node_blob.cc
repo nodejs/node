@@ -19,6 +19,7 @@ namespace node {
 
 using v8::Array;
 using v8::ArrayBuffer;
+using v8::ArrayBufferBase;
 using v8::ArrayBufferView;
 using v8::BackingStore;
 using v8::BackingStoreInitializationMode;
@@ -33,6 +34,7 @@ using v8::Int32;
 using v8::Isolate;
 using v8::Local;
 using v8::NewStringType;
+using v8::Number;
 using v8::Object;
 using v8::ObjectTemplate;
 using v8::SnapshotCreator;
@@ -76,7 +78,7 @@ void Concat(const FunctionCallbackInfo<Value>& args) {
     } else {
       CHECK(val->IsArrayBufferView());
       auto view = val.As<ArrayBufferView>();
-      views.push_back(View{view->Buffer()->GetBackingStore(),
+      views.push_back(View{view->GetBuffer()->GetBackingStore(),
                            view->ByteLength(),
                            view->ByteOffset()});
       total += view->ByteLength();
@@ -110,9 +112,12 @@ void BlobFromFilePath(const FunctionCallbackInfo<Value>& args) {
   ToNamespacedPath(env, &path);
   THROW_IF_INSUFFICIENT_PERMISSIONS(
       env, permission::PermissionScope::kFileSystemRead, path.ToStringView());
-  auto entry = DataQueue::CreateFdEntry(env, args[0]);
+  int status = 0;
+  auto entry = DataQueue::CreateFdEntry(env, args[0], &status);
   if (entry == nullptr) {
-    return THROW_ERR_INVALID_ARG_VALUE(env, "Unable to open file as blob");
+    // The file could not be stat'd. Report the libuv error so callers can tell
+    // ENOENT apart from any other reason the path could not be used.
+    return env->ThrowUVException(status, "stat", nullptr, *path);
   }
 
   std::vector<std::unique_ptr<DataQueue::Entry>> entries;
@@ -122,7 +127,7 @@ void BlobFromFilePath(const FunctionCallbackInfo<Value>& args) {
           Blob::Create(env, DataQueue::CreateIdempotent(std::move(entries)))) {
     Local<Value> vals[2]{
         blob->object(),
-        Uint32::NewFromUnsigned(env->isolate(), blob->length()),
+        Number::New(env->isolate(), static_cast<double>(blob->length())),
     };
     args.GetReturnValue().Set(
         Array::New(env->isolate(), &vals[0], arraysize(vals)));
@@ -202,13 +207,16 @@ void Blob::New(const FunctionCallbackInfo<Value>& args) {
     Local<Value> entry = sources[i].Get(isolate);
 
     auto entryFromArrayBuffer =
-        [isolate](Local<ArrayBuffer> buf,
+        [isolate](Local<ArrayBufferBase> buf,
                   size_t byte_length,
                   size_t byte_offset =
                       0) mutable -> std::unique_ptr<DataQueue::Entry> {
       if (buf->IsDetachable()) {
         std::shared_ptr<BackingStore> store = buf->GetBackingStore();
-        if (buf->Detach(Local<Value>()).IsNothing()) {
+        // A SharedArrayBuffer is never detachable, assuming this is an
+        // ArrayBuffer is safe.
+        DCHECK(buf->IsArrayBuffer());
+        if (buf.As<ArrayBuffer>()->Detach(Local<Value>()).IsNothing()) {
           return nullptr;
         }
         return DataQueue::CreateInMemoryEntryFromBackingStore(
@@ -241,7 +249,7 @@ void Blob::New(const FunctionCallbackInfo<Value>& args) {
     } else if (entry->IsArrayBufferView()) {
       Local<ArrayBufferView> view = entry.As<ArrayBufferView>();
       auto ret = entryFromArrayBuffer(
-          view->Buffer(), view->ByteLength(), view->ByteOffset());
+          view->GetBuffer(), view->ByteLength(), view->ByteOffset());
       if (!ret) return;
       entries[i] = std::move(ret);
     } else if (Blob::HasInstance(env, entry)) {
@@ -271,10 +279,10 @@ void Blob::ToSlice(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
   Blob* blob;
   ASSIGN_OR_RETURN_UNWRAP(&blob, args.This());
-  CHECK(args[0]->IsUint32());
-  CHECK(args[1]->IsUint32());
-  size_t start = args[0].As<Uint32>()->Value();
-  size_t end = args[1].As<Uint32>()->Value();
+  CHECK(args[0]->IsNumber());
+  CHECK(args[1]->IsNumber());
+  uint64_t start = static_cast<uint64_t>(args[0].As<Number>()->Value());
+  uint64_t end = static_cast<uint64_t>(args[1].As<Number>()->Value());
   BaseObjectPtr<Blob> slice = blob->Slice(env, start, end);
   if (slice) args.GetReturnValue().Set(slice->object());
 }
@@ -283,9 +291,10 @@ void Blob::MemoryInfo(MemoryTracker* tracker) const {
   tracker->TrackField("data_queue_", data_queue_, "std::shared_ptr<DataQueue>");
 }
 
-BaseObjectPtr<Blob> Blob::Slice(Environment* env, size_t start, size_t end) {
-  return Create(env,
-                this->data_queue_->slice(start, static_cast<uint64_t>(end)));
+BaseObjectPtr<Blob> Blob::Slice(Environment* env,
+                                uint64_t start,
+                                uint64_t end) {
+  return Create(env, this->data_queue_->slice(start, end));
 }
 
 Blob::Blob(Environment* env,
@@ -420,20 +429,16 @@ void Blob::Reader::SetWakeup(const FunctionCallbackInfo<Value>& args) {
   reader->wakeup_.Reset(args.GetIsolate(), args[0].As<Function>());
 }
 
-void Blob::Reader::NotifyPull(bool fin) {
+void Blob::Reader::NotifyPull() {
   if (wakeup_.IsEmpty() || !env()->can_call_into_js()) return;
-  // FIN notifications always fire — they must not be suppressed by
-  // pull_pending_ because there will be no further notifications to
-  // wake the iterator. Regular data notifications respect pull_pending_
-  // to coalesce multiple deliveries within a single packet.
-  if (!fin && pull_pending_) return;
+  // Coalesce notifications: if a wakeup is already pending and the reader
+  // has not yet pulled, skip re-notifying to avoid redundant wakeups
+  // within a single packet.
+  if (pull_pending_) return;
   pull_pending_ = true;
   HandleScope handle_scope(env()->isolate());
   Local<Function> fn = wakeup_.Get(env()->isolate());
-  // Pass fin as the first argument so the JS iterator knows EOS is
-  // imminent and should pull again without waiting for another wakeup.
-  Local<Value> argv[] = {v8::Boolean::New(env()->isolate(), fin)};
-  MakeCallback(fn, 1, argv);
+  MakeCallback(fn, 0, nullptr);
 }
 
 BaseObjectPtr<BaseObject> Blob::BlobTransferData::Deserialize(
@@ -460,7 +465,7 @@ void Blob::StoreDataObject(const FunctionCallbackInfo<Value>& args) {
 
   CHECK(args[0]->IsString());                       // ID key
   CHECK(Blob::HasInstance(realm->env(), args[1]));  // Blob
-  CHECK(args[2]->IsUint32());                       // Length
+  CHECK(args[2]->IsNumber());                       // Length
   CHECK(args[3]->IsString());                       // Type
 
   BlobBindingData* binding_data = realm->GetBindingData<BlobBindingData>();
@@ -470,7 +475,7 @@ void Blob::StoreDataObject(const FunctionCallbackInfo<Value>& args) {
   Blob* blob;
   ASSIGN_OR_RETURN_UNWRAP(&blob, args[1]);
 
-  size_t length = args[2].As<Uint32>()->Value();
+  uint64_t length = static_cast<uint64_t>(args[2].As<Number>()->Value());
   Utf8Value type(isolate, args[3]);
 
   binding_data->store_data_object(
@@ -527,9 +532,10 @@ void Blob::GetDataObject(const FunctionCallbackInfo<Value>& args) {
       return;
     }
 
-    Local<Value> values[] = {stored.blob->object(),
-                             Uint32::NewFromUnsigned(isolate, stored.length),
-                             type};
+    Local<Value> values[] = {
+        stored.blob->object(),
+        Number::New(isolate, static_cast<double>(stored.length)),
+        type};
 
     args.GetReturnValue().Set(Array::New(isolate, values, arraysize(values)));
   }
@@ -541,7 +547,9 @@ void BlobBindingData::StoredDataObject::MemoryInfo(
 }
 
 BlobBindingData::StoredDataObject::StoredDataObject(
-    const BaseObjectPtr<Blob>& blob_, size_t length_, const std::string& type_)
+    const BaseObjectPtr<Blob>& blob_,
+    uint64_t length_,
+    const std::string& type_)
     : blob(blob_), length(length_), type(type_) {}
 
 BlobBindingData::BlobBindingData(Realm* realm, Local<Object> wrap)
@@ -580,10 +588,7 @@ void BlobBindingData::Deserialize(Local<Context> context,
                                   int index,
                                   InternalFieldInfoBase* info) {
   DCHECK_IS_SNAPSHOT_SLOT(index);
-  HandleScope scope(Isolate::GetCurrent());
-  Realm* realm = Realm::GetCurrent(context);
-  BlobBindingData* binding = realm->AddBindingData<BlobBindingData>(holder);
-  CHECK_NOT_NULL(binding);
+  Realm::DeserializeBindingData<BlobBindingData>(context, holder);
 }
 
 bool BlobBindingData::PrepareForSerialization(Local<Context> context,
@@ -596,9 +601,7 @@ bool BlobBindingData::PrepareForSerialization(Local<Context> context,
 
 InternalFieldInfoBase* BlobBindingData::Serialize(int index) {
   DCHECK_IS_SNAPSHOT_SLOT(index);
-  InternalFieldInfo* info =
-      InternalFieldInfoBase::New<InternalFieldInfo>(type());
-  return info;
+  return InternalFieldInfoBase::New<InternalFieldInfo>(type());
 }
 
 void Blob::RegisterExternalReferences(ExternalReferenceRegistry* registry) {

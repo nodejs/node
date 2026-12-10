@@ -31,6 +31,20 @@
 /lib/stream.js @nodejs/streams
 /lib/stream/* @nodejs/streams
 
+# fs
+
+/doc/api/fs.md @nodejs/fs
+/lib/fs.js @nodejs/fs
+/lib/fs/* @nodejs/fs
+/lib/internal/fs/ @nodejs/fs
+/src/fs_event_wrap.cc @nodejs/fs
+/src/node_dir.* @nodejs/fs
+/src/node_file* @nodejs/fs
+/src/node_stat_watcher.* @nodejs/fs
+/test/*/test-file-* @nodejs/fs
+/test/*/test-filehandle-* @nodejs/fs
+/test/*/test-fs-* @nodejs/fs
+
 # net
 
 /deps/cares @nodejs/net
@@ -73,6 +87,7 @@
 /lib/https.js @nodejs/crypto @nodejs/net @nodejs/http
 /src/node_http_common* @nodejs/http @nodejs/http2 @nodejs/net
 /src/node_http_parser.cc @nodejs/http @nodejs/net
+/lib/internal/http/* @nodejs/http @nodejs/net
 
 # http2
 
@@ -189,6 +204,7 @@
 # Web Standards
 /lib/internal/bootstrap/web/* @nodejs/web-standards
 /lib/internal/navigator.js @nodejs/web-standards
+/lib/internal/webidl.js @nodejs/web-standards
 /test/fixtures/wpt/ @nodejs/web-standards
 /test/wpt/ @nodejs/web-standards
 

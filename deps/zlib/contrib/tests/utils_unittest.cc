@@ -19,7 +19,16 @@
 #include "third_party/zlib/contrib/minizip/zip.h"
 #endif
 
+#include "compare256.h"
 #include "zlib.h"
+
+// Some tests are for little endian optimizations and should be skipped if
+// running on big endian.
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define ZLIB_TEST_LITTLE_ENDIAN 1
+#else
+#define ZLIB_TEST_LITTLE_ENDIAN 0
+#endif
 
 void TestPayloads(size_t input_size, zlib_internal::WrapperType type,
                   const int compression_level = Z_DEFAULT_COMPRESSION) {
@@ -1239,6 +1248,198 @@ TEST(ZlibTest, InflateCopySIGILLReproduction) {
   }
 }
 
+TEST(ZlibTest, InflateChunkRefillDistanceBitBudget) {
+  // Tests the edge case where one fast-loop iteration uses 10 + 10 + 15 + 5 +
+  // 15 = 55 of the 56 bits a refill. There should be sufficient bits for the
+  // next iteration.
+  static const uint8_t kCompressed[] = {
+      0xcd, 0xef, 0x01, 0x82, 0x24, 0x49, 0x92, 0x24, 0x49, 0x22, 0xb1, 0xa8,
+      0x79, 0xf5, 0xec, 0x2f, 0x33, 0xf3, 0x17, 0xf7, 0x7a, 0xf8, 0xc6, 0x1d,
+      0x20, 0xb1, 0xa8, 0x79, 0x64, 0xf5, 0xec, 0xfd, 0xf3, 0xef, 0xff, 0x1f,
+      0xfc, 0xff, 0xfe, 0xfd, 0xe7, 0xdf, 0xff, 0x3f, 0xf8, 0xff, 0xfd, 0xfb,
+      0xcf, 0xbf, 0xff, 0x7f, 0xf0, 0xff, 0xfb, 0x17};
+  std::vector<uint8_t> output(402 + 512);
+  z_stream stream = {};
+  stream.next_in = const_cast<uint8_t*>(kCompressed);
+  stream.avail_in = sizeof(kCompressed);
+  stream.next_out = output.data();
+  stream.avail_out = output.size();
+
+  ASSERT_EQ(Z_OK, inflateInit2(&stream, -MAX_WBITS));
+  EXPECT_EQ(Z_STREAM_END, inflate(&stream, Z_FINISH));
+  EXPECT_EQ(402u, stream.total_out);
+  EXPECT_EQ(Z_OK, inflateEnd(&stream));
+  EXPECT_EQ('b', output[133]);  // Decodes as 'a' if the refill is not reached.
+}
+
+TEST(ZlibTest, InflateChunkRefillLiteralBitBudget) {
+  // Test an edge case where an iteration ends at a literal. and returns to the
+  // top of the inflate loop.
+  static const uint8_t kCompressed[] = {
+      0x05, 0xe0, 0x81, 0x81, 0x04, 0x49, 0x92, 0x24, 0x49, 0xb2, 0xa8, 0x79,
+      0x64, 0xcf, 0x1e, 0x96, 0x55, 0x05, 0xc5, 0x3f, 0xf4, 0x44, 0xff, 0xfe,
+      0xf7, 0xcf, 0x3f, 0xff, 0xbf, 0x7f, 0xff, 0xfb, 0xe7, 0x9f, 0xff, 0xdf,
+      0xbf, 0xff, 0xfd, 0xf3, 0xcf, 0xff, 0xef, 0xdf, 0xff, 0xfe, 0xf9, 0xe7,
+      0xff, 0xf7, 0xef, 0x7f, 0xff, 0xfc, 0xf3, 0xff, 0xfb, 0xf7, 0xbf, 0x7f,
+      0xfe, 0xf9, 0xff, 0x01};
+  std::vector<uint8_t> output(30 + 512);
+  z_stream stream = {};
+  stream.next_in = const_cast<uint8_t*>(kCompressed);
+  stream.avail_in = sizeof(kCompressed);
+  stream.next_out = output.data();
+  stream.avail_out = output.size();
+
+  ASSERT_EQ(Z_OK, inflateInit2(&stream, -MAX_WBITS));
+  EXPECT_EQ(Z_STREAM_END, inflate(&stream, Z_FINISH));
+  EXPECT_EQ(30u, stream.total_out);
+  EXPECT_EQ(Z_OK, inflateEnd(&stream));
+  // Decodes as 'a' if the accumulator runs short before the next lookup.
+  EXPECT_EQ('b', output[5]);
+}
+
+static voidpf debug_alloc(voidpf opaque, uInt items, uInt size) {
+  size_t n = items * size;
+  void *p = malloc(n);
+  if (!p)
+    return p;
+  memset(p, 255, n);
+  return p;
+}
+
+TEST(ZlibTest, InflateWindowZeroInit) {
+  // $ echo "0hello123hello" | gzip | xxd -i
+  static const uint8_t kCompressed[] = {
+  0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x33, 0xc8,
+  0x48, 0xcd, 0xc9, 0xc9, 0x37, 0x34, 0x32, 0x06, 0xd3, 0x5c, 0x00, 0x32,
+  0x8e, 0x87, 0x00, 0x0f, 0x00, 0x00, 0x00
+  };
+
+  unsigned char out[256] = {0};
+  z_stream stream = {};
+  // Use an allocator that initializes memory with 255-bytes.
+  stream.zalloc = debug_alloc;
+  stream.next_in = const_cast<uint8_t*>(kCompressed);
+  stream.avail_in = sizeof(kCompressed);
+
+  // Initialize inflation (+32 for gzip header).
+  ASSERT_EQ(Z_OK, inflateInit2(&stream, 15 + 32));
+
+  // Extract the first part, forcing zlib to save it in the window for later.
+  stream.next_out = out;
+  stream.avail_out = 6;
+  ASSERT_EQ(Z_OK, inflate(&stream, Z_SYNC_FLUSH));
+
+  // Extract the rest, performing a wide copy (for the backref) from the window.
+  stream.avail_out = sizeof(out) - stream.total_out;
+  ASSERT_EQ(Z_STREAM_END, inflate(&stream, Z_FINISH));
+  EXPECT_EQ(std::string(out, out + stream.total_out), "0hello123hello\n");
+  for (unsigned char c : out) {
+    EXPECT_NE(255, c); // No debug bytes from the window in out.
+  }
+
+  ASSERT_EQ(Z_OK, inflateEnd(&stream));
+}
+
+TEST(ZlibTest, InflateCopyWindowInit) {
+  // A window-sized (32768) byte sequence ending with "hello", followed by
+  // another "hello":
+  // $ printf "%32768shello" hello | gzip | xxd -i
+  static const uint8_t kCompressed[] = {
+  0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xed, 0xc4,
+  0x31, 0x09, 0x00, 0x00, 0x08, 0x00, 0xb0, 0x2a, 0x96, 0x13, 0x3c, 0x04,
+  0xfb, 0x7f, 0x82, 0x35, 0xdc, 0x8e, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0xc0, 0x6b, 0x95, 0xdd, 0x73, 0x2d, 0x6f, 0xc6, 0x49, 0x63,
+  0x05, 0x80, 0x00, 0x00
+  };
+
+  unsigned char out[65536] = {0};
+  z_stream stream = {};
+  // Use an allocator that initializes memory with 255-bytes.
+  stream.zalloc = debug_alloc;
+  stream.next_in = const_cast<uint8_t*>(kCompressed);
+  stream.avail_in = sizeof(kCompressed);
+
+  // Initialize inflation (+32 for gzip header).
+  ASSERT_EQ(Z_OK, inflateInit2(&stream, 15 + 32));
+
+  // Extract the first part, forcing zlib to save it in the window for later.
+  stream.next_out = out;
+  stream.avail_out = 32768;
+  ASSERT_EQ(Z_OK, inflate(&stream, Z_SYNC_FLUSH));
+
+  // The stream copy should have a fully initialized window.
+  z_stream stream_cpy = {};
+  ASSERT_EQ(Z_OK, inflateCopy(&stream_cpy, &stream));
+  ASSERT_EQ(Z_OK, inflateEnd(&stream));
+
+  // Extract the rest, performing a wide copy (for the backref) from the end of
+  // the window.
+  stream_cpy.avail_out = sizeof(out) - stream_cpy.total_out;
+  ASSERT_EQ(Z_STREAM_END, inflate(&stream_cpy, Z_FINISH));
+  EXPECT_EQ(std::string(out + 32768 - 5, out + stream_cpy.total_out),
+            "hellohello");
+  for (unsigned char c : out) {
+    EXPECT_NE(255, c); // No debug bytes from the window in out.
+  }
+  ASSERT_EQ(Z_OK, inflateEnd(&stream_cpy));
+}
+
+TEST(ZlibTest, InflateResetWindowInit) {
+  // A long (larger than a window) sequence of x's:
+  // $ perl -e 'print "x" x 50000' | gzip | xxd -i
+  static const uint8_t kCompressed1[] = {
+  0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xed, 0xc1,
+  0x01, 0x0d, 0x00, 0x00, 0x00, 0xc2, 0xa0, 0xda, 0x8f, 0x6f, 0x0f, 0x07,
+  0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x4f, 0x06, 0xda, 0x1f, 0xee, 0xb5, 0x50, 0xc3, 0x00, 0x00
+  };
+
+  // $ echo "0hello123hello" | gzip | xxd -i
+  static const uint8_t kCompressed2[] = {
+  0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x33, 0xc8,
+  0x48, 0xcd, 0xc9, 0xc9, 0x37, 0x34, 0x32, 0x06, 0xd3, 0x5c, 0x00, 0x32,
+  0x8e, 0x87, 0x00, 0x0f, 0x00, 0x00, 0x00
+  };
+
+  unsigned char out[65536] = {0};
+  z_stream stream = {};
+
+  // Fill the window with x's.
+  stream.next_in = const_cast<uint8_t*>(kCompressed1);
+  stream.avail_in = sizeof(kCompressed1);
+  ASSERT_EQ(Z_OK, inflateInit2(&stream, 15 + 32));
+  stream.next_out = out;
+  stream.avail_out = 32768;
+  ASSERT_EQ(Z_OK, inflate(&stream, Z_SYNC_FLUSH));
+
+  // Resetting should clear the window.
+  ASSERT_EQ(Z_OK, inflateReset(&stream));
+  memset(out, 0, sizeof(out));
+
+  // Extract the first part of kCompressed2, forcing zlib to save it in the
+  // window for later.
+  stream.next_in = const_cast<uint8_t*>(kCompressed2);
+  stream.avail_in = sizeof(kCompressed2);
+  stream.next_out = out;
+  stream.avail_out = 6;
+  ASSERT_EQ(Z_OK, inflate(&stream, Z_SYNC_FLUSH));
+
+  // Extract the rest, performing a wide copy (for the backref) from the window.
+  stream.avail_out = sizeof(out) - stream.total_out;
+  ASSERT_EQ(Z_STREAM_END, inflate(&stream, Z_FINISH));
+  EXPECT_EQ(std::string(out, out + stream.total_out), "0hello123hello\n");
+  for (unsigned char c : out) {
+    EXPECT_NE('x', c); // No x's from the first inflation window in out.
+  }
+
+  ASSERT_EQ(Z_OK, inflateEnd(&stream));
+}
+
 // TODO(gustavoa): make these tests run standalone.
 #ifndef CMAKE_STANDALONE_UNITTESTS
 
@@ -1376,11 +1577,23 @@ static base::FilePath TestDataDir() {
 TEST(ZlibTest, ZipUnicodePathExtraSizeFilenameOverflow) {
   // This is based on components/test/data/unzip_service/bug953599.zip (added
   // in https://crrev.com/1004132), with the Unicode Path Extra Field's
-  // dataSize hex edited to four.
+  // dataSize hex edited to four. The 15 bytes left after that field form a
+  // record of their own (its dataSize at offset 0x75 hex edited to 11),
+  // because minizip rejects an extra field whose records overrun it. That
+  // record starts with 0xc8, the last byte of the name CRC, so a parser that
+  // ignores the short dataSize would find a matching CRC.
   base::FilePath zip_file = TestDataDir().AppendASCII("unicode_path_extra_overflow.zip");
   unzFile uzf = unzOpen(zip_file.AsUTF8Unsafe().c_str());
   ASSERT_NE(uzf, nullptr);
-  EXPECT_EQ(unzGoToFirstFile(uzf), UNZ_ERRNO);
+
+  char name[100];
+  unz_file_info file_info;
+  ASSERT_EQ(unzGoToFirstFile(uzf), UNZ_OK);
+  // The bad Unicode Path Extra Field should be ignored, and we get the regular
+  // filename.
+  ASSERT_EQ(unzGetCurrentFileInfo(uzf, &file_info, name, sizeof(name), nullptr,
+                                  0, nullptr, 0), UNZ_OK);
+  ASSERT_EQ(std::string(name), "\xc8\xfe \xc8\xfe\xc8\xfe.txt");
   EXPECT_EQ(unzClose(uzf), UNZ_OK);
 }
 
@@ -1420,6 +1633,34 @@ TEST(ZlibTest, ZipUnicodePathExtra) {
   ASSERT_EQ(file_info.size_filename, 11);
   ASSERT_EQ(file_info.size_utf8_filename, 14);
   ASSERT_EQ(std::string(file_info.utf8_filename), "\xec\x83\x88 \xeb\xac\xb8\xec\x84\x9c.txt");
+
+  EXPECT_EQ(unzClose(uzf), UNZ_OK);
+}
+
+TEST(ZlibTest, ShortZipUnicodePathExtra) {
+  base::FilePath zip_file = TestDataDir().AppendASCII("short_unicode_path_extra.zip");
+  unzFile uzf = unzOpen(zip_file.AsUTF8Unsafe().c_str());
+  ASSERT_NE(uzf, nullptr);
+
+  char name[100];
+  unz_file_info file_info;
+
+  ASSERT_EQ(unzGoToFirstFile(uzf), UNZ_OK);
+  ASSERT_EQ(unzGetCurrentFileInfo(uzf, &file_info, name, sizeof(name), nullptr,
+                                  0, nullptr, 0), UNZ_OK);
+  ASSERT_EQ(std::string(name), "receipt.txt");
+
+  // The "decoy.dat" entry has an invalid (too short) Unicode Path Extra Field.
+  // Ignore the extra field rather than erroring out.
+  ASSERT_EQ(unzGoToNextFile(uzf), UNZ_OK);
+  ASSERT_EQ(unzGetCurrentFileInfo(uzf, &file_info, name, sizeof(name), nullptr,
+                                  0, nullptr, 0), UNZ_OK);
+  ASSERT_EQ(std::string(name), "decoy.dat");
+
+  ASSERT_EQ(unzGoToNextFile(uzf), UNZ_OK);
+  ASSERT_EQ(unzGetCurrentFileInfo(uzf, &file_info, name, sizeof(name), nullptr,
+                                  0, nullptr, 0), UNZ_OK);
+  ASSERT_EQ(std::string(name), "malware.exe");
 
   EXPECT_EQ(unzClose(uzf), UNZ_OK);
 }
@@ -1475,4 +1716,33 @@ TEST(ZlibTest, Crbug500521311) {
   EXPECT_EQ(unzClose(uzf), UNZ_OK);
 }
 
+// compare256() returns the number of equal leading bytes. The buffers are
+// exactly the 256 bytes it may read, so ASan traps any over-read.
+TEST(ZlibTest, Compare256) {
+  if (!ZLIB_TEST_LITTLE_ENDIAN) {
+    GTEST_SKIP() << "compare256() is little-endian only";
+  }
+  for (int equal = 0; equal <= 256; ++equal) {
+    std::vector<unsigned char> a(256, 'a'), b(256, 'a');
+    if (equal < 256)
+      b[equal] = 'b';
+    EXPECT_EQ(compare256(a.data(), b.data()), equal);
+  }
+}
+
+// longest_match() computes 2 + compare256(scan + 2, match + 2), the first two
+// bytes being known equal, so a match must still reach MAX_MATCH (258).
+TEST(ZlibTest, Compare256ReachesMaxMatch) {
+  if (!ZLIB_TEST_LITTLE_ENDIAN) {
+    GTEST_SKIP() << "compare256() is little-endian only";
+  }
+  for (int match_len = 250; match_len <= 258; ++match_len) {
+    std::vector<unsigned char> a(258, 'a'), b(258, 'a');
+    if (match_len < 258)
+      b[match_len] = 'b';
+    EXPECT_EQ(2 + compare256(a.data() + 2, b.data() + 2), match_len);
+  }
+}
+
 #endif
+

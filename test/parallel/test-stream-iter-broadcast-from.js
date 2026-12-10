@@ -3,7 +3,8 @@
 
 const common = require('../common');
 const assert = require('assert');
-const { broadcast, Broadcast, from, text } = require('stream/iter');
+const { Broadcast, broadcast, dump, from, text } = require('stream/iter');
+const { setImmediate } = require('timers/promises');
 
 // =============================================================================
 // Broadcast.from
@@ -93,7 +94,6 @@ async function testAbortSignal() {
   ac.abort();
 
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of consumer) {
       assert.fail('Should not reach here');
     }
@@ -105,7 +105,6 @@ async function testAlreadyAbortedSignal() {
   const consumer = bc.push();
 
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of consumer) {
       assert.fail('Should not reach here');
     }
@@ -117,34 +116,106 @@ async function testAlreadyAbortedSignal() {
 // =============================================================================
 
 async function testBroadcastFromCancelWhileBlocked() {
-  // Create a slow async source that blocks between yields
-  let sourceFinished = false;
-  async function* slowSource() {
-    const enc = new TextEncoder();
-    yield [enc.encode('chunk1')];
-    // Simulate a long delay - the cancel should unblock this
-    await new Promise((resolve) => setTimeout(resolve, 10000));
-    yield [enc.encode('chunk2')];
-    sourceFinished = true;
+  let resolveNext;
+  let sourceReturned = false;
+  const source = {
+    [Symbol.asyncIterator]() {
+      return {
+        next() {
+          const { promise, resolve } = Promise.withResolvers();
+          resolveNext = resolve;
+          return promise;
+        },
+        return() {
+          sourceReturned = true;
+          return Promise.resolve({ __proto__: null, done: true });
+        },
+      };
+    },
+  };
+
+  const { writer, broadcast: bc } = Broadcast.from(source);
+  const iter = bc.push()[Symbol.asyncIterator]();
+  const pendingRead = iter.next();
+  await setImmediate();
+
+  let writesAfterCancel = 0;
+  writer.writevSync = () => { writesAfterCancel++; return true; };
+  bc.cancel();
+  assert.deepStrictEqual({ ...await pendingRead }, {
+    done: true,
+    value: undefined,
+  });
+
+  resolveNext({
+    __proto__: null,
+    done: false,
+    value: [new TextEncoder().encode('late')],
+  });
+  await setImmediate();
+  assert.strictEqual(writesAfterCancel, 0);
+  assert.strictEqual(sourceReturned, true);
+}
+
+// A sync source is written as the broadcast has room, including values
+// normalized asynchronously, and its error reaches the consumers after the
+// data before it. Cancelling the broadcast while the pump waits for room
+// closes the source.
+async function testBroadcastFromSyncSource() {
+  const reason = new Error('sync source boom');
+  function* source() {
+    yield [Uint8Array.of(1)];
+    yield Promise.resolve(Uint8Array.of(2));
+    yield 'c';
+    yield [Uint8Array.of(4)];
+    throw reason;
+  }
+  const { broadcast: bc } = Broadcast.from(source());
+  const read = async (consumer) => {
+    const values = [];
+    try {
+      for await (const batch of consumer) values.push(...batch.map((c) => c[0]));
+    } catch (error) {
+      values.push(error);
+    }
+    return values;
+  };
+  const results = await Promise.all([read(bc.push()), read(bc.push())]);
+  for (const values of results) {
+    assert.deepStrictEqual(values, [1, 2, 99, 4, reason]);
   }
 
-  const { broadcast: bc } = Broadcast.from(slowSource());
-  const consumer = bc.push();
+  let closed = false;
+  function* endless() {
+    try {
+      for (;;) yield [new Uint8Array(1024)];
+    } finally {
+      closed = true;
+    }
+  }
+  const { broadcast: blocked } = Broadcast.from(endless(), { budget: 4096 });
+  const consumer = blocked.push()[Symbol.asyncIterator]();
+  await consumer.next();
+  await setImmediate();
+  assert.strictEqual(closed, false);
+  blocked.cancel();
+  await setImmediate();
+  assert.strictEqual(closed, true);
+  assert.strictEqual((await consumer.next()).done, true);
+}
 
-  // Read the first chunk
-  const iter = consumer[Symbol.asyncIterator]();
-  const first = await iter.next();
-  assert.strictEqual(first.done, false);
-
-  // Cancel while the source is blocked waiting to yield the next chunk
-  bc.cancel();
-
-  // The iteration should complete (not hang)
-  const next = await iter.next();
-  assert.strictEqual(next.done, true);
-
-  // Source should NOT have finished (we cancelled before chunk2)
-  assert.strictEqual(sourceFinished, false);
+// With a 'drop-newest' policy, a sync source is still read one batch at a
+// time while consumers read.
+async function testBroadcastFromSyncSourceDropNewest() {
+  function* source() {
+    for (let i = 0; i < 8; i++) yield [Uint8Array.of(i)];
+  }
+  const { broadcast: bc } = Broadcast.from(source(), {
+    budget: 2, backpressure: 'drop-newest',
+  });
+  const values = [];
+  for await (const batch of bc.push()) values.push(...batch.map((c) => c[0]));
+  assert.deepStrictEqual(values, [0, 1, 2, 3, 4, 5, 6, 7]);
 }
 
 // =============================================================================
@@ -159,14 +230,22 @@ async function testBroadcastFromSourceError() {
   const { broadcast: bc } = Broadcast.from(failingSource());
   const consumer = bc.push();
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
-    for await (const _ of consumer) { /* consume */ }
+    await dump(consumer);
   }, { message: 'broadcast source boom' });
 }
 
 // =============================================================================
 // Protocol validation
 // =============================================================================
+
+function testBroadcastProtocolReturnsBroadcast() {
+  const { broadcast: expected } = broadcast();
+  const obj = {
+    [Symbol.for('Stream.broadcastProtocol')]() { return expected; },
+  };
+  assert.strictEqual(Broadcast.from(obj), expected);
+  expected.cancel();
+}
 
 function testBroadcastProtocolReturnsNull() {
   const obj = {
@@ -209,7 +288,10 @@ Promise.all([
   testAbortSignal(),
   testAlreadyAbortedSignal(),
   testBroadcastFromCancelWhileBlocked(),
+  testBroadcastFromSyncSource(),
+  testBroadcastFromSyncSourceDropNewest(),
   testBroadcastFromSourceError(),
+  testBroadcastProtocolReturnsBroadcast(),
   testBroadcastProtocolReturnsNull(),
   testBroadcastProtocolReturnsString(),
   testBroadcastProtocolReturnsUndefined(),

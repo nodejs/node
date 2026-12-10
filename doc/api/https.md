@@ -142,12 +142,20 @@ added: v0.3.4
 
 See [`http.Server`][] for more information.
 
-### `server.close([callback])`
+### `server.close([options][, callback])`
 
 <!-- YAML
 added: v0.1.90
+changes:
+  - version: v27.0.0-alpha.0.3.0
+    pr-url: https://github.com/nodejs/node/pull/67851
+    description: Added the `options` argument with the `timeout` option.
 -->
 
+* `options` {Object}
+  * `timeout` {integer} The number of milliseconds to wait for the remaining
+    connections to end before destroying them. Must be greater than `0`.
+    **Default:** no timeout.
 * `callback` {Function}
 * Returns: {https.Server}
 
@@ -199,7 +207,7 @@ This method is identical to [`server.listen()`][] from [`net.Server`][].
 
 ### `server.maxHeadersCount`
 
-* Type: {number} **Default:** `2000`
+* Type: {number} **Default:** `1000`
 
 See [`server.maxHeadersCount`][] in the `node:http` module.
 
@@ -427,9 +435,10 @@ a `timeout` of 5 seconds.
 <!-- YAML
 added: v0.3.6
 changes:
-  - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/63966
-    description: The `clientCertEngine` option is runtime deprecated.
+  - version: v27.0.0-alpha.0.0.0
+    pr-url: https://github.com/nodejs/node/pull/64777
+    description: Using the `clientCertEngine` option now throws
+                 `ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED`.
   - version:
     - v22.4.0
     - v20.16.0
@@ -471,10 +480,10 @@ changes:
 Makes a request to a secure web server.
 
 The following additional `options` from [`tls.connect()`][] are also accepted:
-`ca`, `cert`, `ciphers`, `clientCertEngine` (deprecated), `crl`, `dhparam`, `ecdhCurve`,
-`honorCipherOrder`, `key`, `passphrase`, `pfx`, `rejectUnauthorized`,
-`secureOptions`, `secureProtocol`, `servername`, `sessionIdContext`,
-`highWaterMark`.
+`ca`, `cert`, `ciphers`, `crl`, `dhparam`, `ecdhCurve`, `honorCipherOrder`,
+`key`, `passphrase`, `pfx`, `rejectUnauthorized`, `secureOptions`,
+`secureProtocol`, `servername`, `sessionIdContext`, `highWaterMark`,
+`allowRenegotiation`.
 
 `options` can be an object, a string, or a [`URL`][] object. If `options` is a
 string, it is automatically parsed with [`new URL()`][]. If it is a [`URL`][]
@@ -764,7 +773,7 @@ statusCode: 200
 [`import()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/import
 [`net.Server`]: net.md#class-netserver
 [`new URL()`]: url.md#new-urlinput-base
-[`server.close()`]: http.md#serverclosecallback
+[`server.close()`]: http.md#servercloseoptions-callback
 [`server.closeAllConnections()`]: http.md#servercloseallconnections
 [`server.closeIdleConnections()`]: http.md#servercloseidleconnections
 [`server.headersTimeout`]: http.md#serverheaderstimeout
@@ -777,5 +786,5 @@ statusCode: 200
 [`tls.connect()`]: tls.md#tlsconnectoptions-callback
 [`tls.createSecureContext()`]: tls.md#tlscreatesecurecontextoptions
 [`tls.createServer()`]: tls.md#tlscreateserveroptions-secureconnectionlistener
-[httpsServerClose]: #serverclosecallback
+[httpsServerClose]: #servercloseoptions-callback
 [sni wiki]: https://en.wikipedia.org/wiki/Server_Name_Indication

@@ -2,6 +2,7 @@
 
 #include "base_object-inl.h"
 #include "env-inl.h"
+#include "node_debug.h"
 #include "node_errors.h"
 #include "node_external_reference.h"
 #include "node_internals.h"
@@ -129,7 +130,7 @@ static void OnLockCallbackFulfilled(const FunctionCallbackInfo<Value>& info) {
   Environment* env = Environment::GetCurrent(info);
 
   BaseObjectPtr<LockHolder> lock_holder{
-      BaseObject::FromJSObject<LockHolder>(info.Data())};
+      BaseObject::FromJSObject<LockHolder>(info.DataV2().As<Value>())};
   std::shared_ptr<Lock> lock = lock_holder->lock();
 
   // Release the lock and continue processing the queue.
@@ -143,7 +144,7 @@ static void OnLockCallbackRejected(const FunctionCallbackInfo<Value>& info) {
   Environment* env = Environment::GetCurrent(info);
 
   BaseObjectPtr<LockHolder> lock_holder{
-      BaseObject::FromJSObject<LockHolder>(info.Data())};
+      BaseObject::FromJSObject<LockHolder>(info.DataV2().As<Value>())};
   std::shared_ptr<Lock> lock = lock_holder->lock();
 
   LockManager::GetCurrent()->ReleaseLockAndProcessQueue(
@@ -153,13 +154,13 @@ static void OnLockCallbackRejected(const FunctionCallbackInfo<Value>& info) {
 // Called when the promise returned from the user's callback resolves
 static void OnIfAvailableFulfill(const FunctionCallbackInfo<Value>& info) {
   HandleScope handle_scope(info.GetIsolate());
-  USE(info.Data().As<Promise::Resolver>()->Resolve(
+  USE(info.DataV2().As<Value>().As<Promise::Resolver>()->Resolve(
       info.GetIsolate()->GetCurrentContext(), info[0]));
 }
 
 // Called when the promise returned from the user's callback rejects
 static void OnIfAvailableReject(const FunctionCallbackInfo<Value>& info) {
-  USE(info.Data().As<Promise::Resolver>()->Reject(
+  USE(info.DataV2().As<Value>().As<Promise::Resolver>()->Reject(
       info.GetIsolate()->GetCurrentContext(), info[0]));
 }
 
@@ -227,9 +228,22 @@ void LockManager::ProcessQueue(Environment* env) {
   // Remove locks that were stolen from this Environment first
   CleanupStolenLocks(env);
 
+  // The caller must hold mutex_ when recording a granted lock.
+  auto grant_lock = [this, env](LockRequest& request) {
+    auto lock = std::make_shared<Lock>(env,
+                                       request.name(),
+                                       request.mode(),
+                                       request.client_id(),
+                                       request.waiting_promise(),
+                                       request.released_promise());
+    held_locks_[request.name()].push_back(lock);
+    return lock;
+  };
+
   while (true) {
     std::unique_ptr<LockRequest> grantable_request;
     std::unique_ptr<LockRequest> if_available_request;
+    std::shared_ptr<Lock> granted_lock;
     std::unordered_set<Environment*> other_envs_to_wake;
 
     /**
@@ -237,8 +251,8 @@ void LockManager::ProcessQueue(Environment* env) {
      * 1- Build first_seen_for_resource: the oldest pending request
      *   for every resource name we encounter
      * 2- Decide what to do with each entry:
-     *     – If it belongs to another Environment, remember that env so we
-     *       can wake it later
+     *     – If it belongs to another Environment, remember that env only if
+     *       the request can make progress
      *     – For our Environment, pick one of:
      *         * grantable_request  – can be granted now
      *         * if_available_request – user asked for ifAvailable and the
@@ -254,11 +268,6 @@ void LockManager::ProcessQueue(Environment* env) {
            queue_iter != pending_queue_.end();
            ++queue_iter) {
         LockRequest* request = queue_iter->get();
-
-        // Collect unique environments to wake up later
-        if (request->env() != env) {
-          other_envs_to_wake.insert(request->env());
-        }
 
         // During a single pass, the first time we see a resource name is the
         // earliest pending request
@@ -283,12 +292,21 @@ void LockManager::ProcessQueue(Environment* env) {
           // If both are shared, they're compatible and can proceed
         }
 
-        // Only process requests from the current environment
+        bool is_grantable =
+            !should_wait_for_earlier_requests && IsGrantable(request);
+
+        // Requests must be processed on their Environment's event loop. Wake
+        // another Environment only when it has a request that can make
+        // progress; otherwise blocked Environments would continuously wake
+        // each other.
         if (request->env() != env) {
+          if (is_grantable || request->if_available()) {
+            other_envs_to_wake.insert(request->env());
+          }
           continue;
         }
 
-        if (should_wait_for_earlier_requests || !IsGrantable(request)) {
+        if (!is_grantable) {
           if (request->if_available()) {
             // ifAvailable request when resource not available: grant with null
             if_available_request = std::move(*queue_iter);
@@ -301,13 +319,17 @@ void LockManager::ProcessQueue(Environment* env) {
         // Found a request that can be granted normally
         grantable_request = std::move(*queue_iter);
         pending_queue_.erase(queue_iter);
+        if (!grantable_request->steal()) {
+          // Reserve the lock before another Environment can process the queue.
+          granted_lock = grant_lock(*grantable_request);
+        }
         break;
       }
-    }
 
-    // Wake each environment only once
-    for (Environment* target_env : other_envs_to_wake) {
-      WakeEnvironment(target_env);
+      // Keep target Environments alive until their wakeups are queued.
+      for (Environment* target_env : other_envs_to_wake) {
+        WakeEnvironment(target_env);
+      }
     }
 
     /**
@@ -436,30 +458,47 @@ void LockManager::ProcessQueue(Environment* env) {
             held_locks_.erase(held_locks_iter);
           }
         }
-      }
+        granted_lock = grant_lock(*grantable_request);
 
-      // Wake other environments
-      for (Environment* target_env : envs_to_notify) {
-        if (target_env != env) {
-          WakeEnvironment(target_env);
+        // Keep target Environments alive until their wakeups are queued.
+        for (Environment* target_env : envs_to_notify) {
+          if (target_env != env) {
+            WakeEnvironment(target_env);
+          }
         }
       }
     }
 
-    // Create and store the new granted lock
-    auto granted_lock =
-        std::make_shared<Lock>(env,
-                               grantable_request->name(),
-                               grantable_request->mode(),
-                               grantable_request->client_id(),
-                               grantable_request->waiting_promise(),
-                               grantable_request->released_promise());
-    {
-      Mutex::ScopedLock scoped_lock(mutex_);
-      held_locks_[grantable_request->name()].push_back(granted_lock);
-    }
+    // Until settlement takes over, an early return must undo the grant.
+    bool release_on_failure = true;
+    auto rollback_grant = OnScopeLeave([&] {
+      if (!release_on_failure) return;
 
-    // Create and store the new granted lock
+      {
+        Mutex::ScopedLock scoped_lock(mutex_);
+        ReleaseLock(granted_lock.get());
+        if (pending_queue_.empty()) return;
+
+        std::unordered_set<Environment*> envs_to_wake;
+        for (const auto& request : pending_queue_) {
+          Environment* target_env = request->env();
+          if (target_env != env && request->name() == granted_lock->name() &&
+              envs_to_wake.insert(target_env).second) {
+            WakeEnvironment(target_env);
+          }
+        }
+      }
+
+      // An early return can also leave requests for other names unprocessed.
+      // Keep this Environment alive for one more queue pass.
+      if (env->can_call_into_js()) {
+        env->SetImmediate([this](Environment* env) {
+          if (env->can_call_into_js()) ProcessQueue(env);
+        });
+      }
+    });
+
+    // Create the lock info object.
     Local<Object> lock_info;
     if (!CreateLockInfoObject(env, *grantable_request).ToLocal(&lock_info)) {
       return;
@@ -533,6 +572,7 @@ void LockManager::ProcessQueue(Environment* env) {
       // Lock granted: waiting_promise resolves now with the promise returned
       // by the callback; on_fulfilled/on_rejected will release the lock when
       // that promise settles.
+      release_on_failure = false;
       if (grantable_request->waiting_promise()
               ->Resolve(context, callback_result)
               .IsNothing()) {
@@ -553,6 +593,7 @@ void LockManager::ProcessQueue(Environment* env) {
         // callback
         return;
       }
+      release_on_failure = false;
     }
   }
 }
@@ -754,6 +795,8 @@ void LockManager::ReleaseLock(Lock* lock) {
 void LockManager::WakeEnvironment(Environment* target_env) {
   if (target_env == nullptr || target_env->is_stopping()) return;
 
+  COUNT_GENERIC_USAGE("LockManager.WakeEnvironment");
+
   // Schedule ProcessQueue in the target Environment on its event loop.
   target_env->SetImmediateThreadsafe([](Environment* env_to_wake) {
     if (env_to_wake != nullptr && !env_to_wake->is_stopping()) {
@@ -787,17 +830,24 @@ void LockManager::CleanupEnvironment(Environment* env_to_cleanup) {
   }
 
   // Remove every pending request submitted by this Environment.
+  std::unordered_set<Environment*> envs_to_wake;
   for (auto request_iter = pending_queue_.begin();
        request_iter != pending_queue_.end();) {
     if ((*request_iter)->env() == env_to_cleanup) {
       request_iter = pending_queue_.erase(request_iter);
     } else {
+      envs_to_wake.insert((*request_iter)->env());
       ++request_iter;
     }
   }
 
   // Finally, remove it from registered_envs_
   registered_envs_.erase(env_to_cleanup);
+
+  // Queue wakeups under mutex_ so target Environments cannot be destroyed.
+  for (Environment* env : envs_to_wake) {
+    WakeEnvironment(env);
+  }
 }
 
 // Cleanup hook wrapper

@@ -354,7 +354,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
                       JumpMode jump_mode = JumpMode::kJump);
 
   // Convenience functions to call/jmp to the code of a JSFunction object.
-  void CallJSFunction(Register function_object, uint16_t argument_count);
+  void CallJSFunction(Register function_object,
+                      uint16_t expected_parameter_count);
   void JumpJSFunction(Register function_object,
                       JumpMode jump_mode = JumpMode::kJump);
   void CallJSDispatchEntry(JSDispatchHandle dispatch_handle,
@@ -584,6 +585,12 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void LoadTaggedRoot(Register destination, RootIndex index) {
     LoadRoot(destination, index);
   }
+  void StoreTaggedRoot(const MemOperand& destination, RootIndex index) {
+    UseScratchRegisterScope temps(this);
+    Register scratch = temps.Acquire();
+    LoadRoot(scratch, index);
+    StoreTaggedField(scratch, destination);
+  }
   void LoadRoot(Register destination, RootIndex index) final {
     LoadRoot(destination, index, al);
   }
@@ -600,6 +607,10 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void LoadFeedbackVector(Register dst, Register closure, Register scratch,
                           Label* fbv_undef);
+
+  void LoadFeedbackCell(Register dst, Register closure);
+  void LoadFeedbackVectorFromCell(Register dst, Register feedback_cell,
+                                  Register scratch, Label* fbv_undef);
 
   void LoadInterpreterDataInterpreterTrampoline(Register destination,
                                                 Register interpreter_data);
@@ -959,6 +970,11 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   // ---------------------------------------------------------------------------
   // Stack limit utilities
   void LoadStackLimit(Register destination, StackLimitKind kind);
+  // Checks whether at least {stack_space} bytes are available between {sp} and
+  // the real stack limit without 32-bit wraparound at either end of the address
+  // space. Leaves the carry flag set ({cs}) iff enough stack space is
+  // available.
+  void CompareRealStackLimit(uint32_t stack_space);
   void StackOverflowCheck(Register num_args, Register scratch,
                           Label* stack_overflow);
 

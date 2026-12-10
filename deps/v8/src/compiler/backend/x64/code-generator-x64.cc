@@ -7,8 +7,9 @@
 
 #include "src/base/logging.h"
 #include "src/base/overflowing-math.h"
-#include "src/builtins/builtins.h"
+#include "src/builtins/builtins-inl.h"
 #include "src/codegen/assembler.h"
+#include "src/codegen/atomic-memory-order.h"
 #include "src/codegen/cpu-features.h"
 #include "src/codegen/external-reference.h"
 #include "src/codegen/interface-descriptors-inl.h"
@@ -27,9 +28,13 @@
 #include "src/execution/frame-constants.h"
 #include "src/heap/heap-write-barrier.h"
 #include "src/heap/mutable-page.h"
-#include "src/objects/code-kind.h"
+#include "src/objects/code-inl.h"
+#include "src/objects/js-function-inl.h"
+#include "src/objects/shared-function-info-inl.h"
 #include "src/objects/smi.h"
 #include "src/roots/roots-inl.h"
+#include "src/sandbox/js-dispatch-table-inl.h"
+#include "src/sandbox/trusted-pointer-tag.h"
 
 #if V8_ENABLE_WEBASSEMBLY
 #include "src/wasm/wasm-linkage.h"
@@ -83,6 +88,7 @@ bool IsMacroFused(FirstMacroFusionInstKind first_kind,
     case FirstMacroFusionInstKind::kInvalid:
       return false;
   }
+  UNREACHABLE();
 }
 
 SecondMacroFusionInstKind GetSecondMacroFusionInstKind(
@@ -189,8 +195,7 @@ class X64OperandConverter : public InstructionOperandConverter {
     return static_cast<ScaleFactor>(scale);
   }
 
-  Operand MemoryOperand(size_t* offset) {
-    AddressingMode mode = AddressingModeField::decode(instr_->opcode());
+  Operand MemoryOperand(AddressingMode mode, size_t* offset) {
     switch (mode) {
       case kMode_MR: {
         Register base = InputRegister(NextOffset(offset));
@@ -268,6 +273,10 @@ class X64OperandConverter : public InstructionOperandConverter {
         UNREACHABLE();
     }
     UNREACHABLE();
+  }
+
+  Operand MemoryOperand(size_t* offset) {
+    return MemoryOperand(AddressingModeField::decode(instr_->opcode()), offset);
   }
 
   Operand MemoryOperand(size_t first_input = 0) {
@@ -377,7 +386,7 @@ class OutOfLineRecordWrite final : public OutOfLineCode {
       CodeGenerator* gen, Register object, Operand operand, Register value,
       Register scratch0, Register scratch1, RecordWriteMode mode,
       StubCallMode stub_mode,
-      IndirectPointerTag indirect_pointer_tag = kIndirectPointerNullTag)
+      TrustedPointerTag trusted_pointer_tag = kTrustedPointerNullTag)
       : OutOfLineCode(gen),
         object_(object),
         operand_(operand),
@@ -389,7 +398,7 @@ class OutOfLineRecordWrite final : public OutOfLineCode {
         stub_mode_(stub_mode),
 #endif  // V8_ENABLE_WEBASSEMBLY
         zone_(gen->zone()),
-        indirect_pointer_tag_(indirect_pointer_tag) {
+        trusted_pointer_tag_(trusted_pointer_tag) {
     DCHECK(!AreAliased(object, scratch0, scratch1));
     DCHECK(!AreAliased(value, scratch0, scratch1));
   }
@@ -402,13 +411,13 @@ class OutOfLineRecordWrite final : public OutOfLineCode {
     // When storing an indirect pointer, the value will always be a
     // full/decompressed pointer.
     if (COMPRESS_POINTERS_BOOL &&
-        mode_ != RecordWriteMode::kValueIsIndirectPointer) {
+        mode_ != RecordWriteMode::kValueIsTrustedPointer) {
       __ DecompressTagged(value_, value_);
     }
 
     // No need to check value page flags with the indirect pointer write barrier
     // because the value is always an ExposedTrustedObject.
-    if (mode_ != RecordWriteMode::kValueIsIndirectPointer) {
+    if (mode_ != RecordWriteMode::kValueIsTrustedPointer) {
 #if V8_ENABLE_STICKY_MARK_BITS_BOOL
       // TODO(333906585): Optimize this path.
       Label stub_call_with_decompressed_value;
@@ -424,7 +433,7 @@ class OutOfLineRecordWrite final : public OutOfLineCode {
 
       __ bind(&stub_call_);
       if (COMPRESS_POINTERS_BOOL &&
-          mode_ != RecordWriteMode::kValueIsIndirectPointer) {
+          mode_ != RecordWriteMode::kValueIsTrustedPointer) {
         __ DecompressTagged(value_, value_);
       }
 
@@ -444,12 +453,12 @@ class OutOfLineRecordWrite final : public OutOfLineCode {
 
     if (mode_ == RecordWriteMode::kValueIsEphemeronKey) {
       __ CallEphemeronKeyBarrier(object_, scratch1_, save_fp_mode);
-    } else if (mode_ == RecordWriteMode::kValueIsIndirectPointer) {
-      // We must have a valid indirect pointer tag here. Otherwise, we risk not
+    } else if (mode_ == RecordWriteMode::kValueIsTrustedPointer) {
+      // We must have a valid trusted pointer tag here. Otherwise, we risk not
       // invoking the correct write barrier, which may lead to subtle issues.
-      CHECK(IsValidIndirectPointerTag(indirect_pointer_tag_));
-      __ CallIndirectPointerBarrier(object_, scratch1_, save_fp_mode,
-                                    indirect_pointer_tag_);
+      CHECK(IsValidTrustedPointerTag(trusted_pointer_tag_));
+      __ CallTrustedPointerBarrier(object_, scratch1_, save_fp_mode,
+                                   trusted_pointer_tag_);
 #if V8_ENABLE_WEBASSEMBLY
     } else if (stub_mode_ == StubCallMode::kCallWasmRuntimeStub) {
       // A direct call to a wasm runtime stub defined in this module.
@@ -474,7 +483,7 @@ class OutOfLineRecordWrite final : public OutOfLineCode {
   StubCallMode const stub_mode_;
 #endif  // V8_ENABLE_WEBASSEMBLY
   Zone* zone_;
-  IndirectPointerTag indirect_pointer_tag_;
+  TrustedPointerTag trusted_pointer_tag_;
 #if V8_ENABLE_STICKY_MARK_BITS_BOOL
   Label stub_call_;
 #endif  // V8_ENABLE_STICKY_MARK_BITS_BOOL
@@ -512,10 +521,10 @@ class OutOfLineVerifySkippedWriteBarrier final : public OutOfLineCode {
   Zone* zone_;
 };
 
-class OutOfLineVerifySkippedIndirectWriteBarrier final : public OutOfLineCode {
+class OutOfLineVerifySkippedTrustedWriteBarrier final : public OutOfLineCode {
  public:
-  OutOfLineVerifySkippedIndirectWriteBarrier(CodeGenerator* gen,
-                                             Register object, Register value)
+  OutOfLineVerifySkippedTrustedWriteBarrier(CodeGenerator* gen, Register object,
+                                            Register value)
       : OutOfLineCode(gen),
         object_(object),
         value_(value),
@@ -526,8 +535,8 @@ class OutOfLineVerifySkippedIndirectWriteBarrier final : public OutOfLineCode {
                                             ? SaveFPRegsMode::kSave
                                             : SaveFPRegsMode::kIgnore;
 
-    __ CallVerifySkippedIndirectWriteBarrierStubSaveRegisters(object_, value_,
-                                                              save_fp_mode);
+    __ CallVerifySkippedTrustedWriteBarrierStubSaveRegisters(object_, value_,
+                                                             save_fp_mode);
   }
 
  private:
@@ -540,7 +549,8 @@ template <std::memory_order order>
 int EmitStore(MacroAssembler* masm, Operand operand, Register value,
               MachineRepresentation rep) {
   int store_instr_offset;
-  if (order == std::memory_order_relaxed) {
+  if (order == std::memory_order_relaxed ||
+      order == std::memory_order_release) {
     store_instr_offset = masm->pc_offset();
     switch (rep) {
       case MachineRepresentation::kWord8:
@@ -561,8 +571,8 @@ int EmitStore(MacroAssembler* masm, Operand operand, Register value,
       case MachineRepresentation::kSandboxedPointer:
         masm->StoreSandboxedPointerField(operand, value);
         break;
-      case MachineRepresentation::kIndirectPointer:
-        masm->StoreIndirectPointerField(operand, value);
+      case MachineRepresentation::kTrustedPointer:
+        masm->StoreTrustedPointerField(operand, value);
         break;
       default:
         UNREACHABLE();
@@ -665,8 +675,7 @@ class WasmOutOfLineTrap : public OutOfLineCode {
     // Just encode the stub index. This will be patched when the code
     // is added to the native module and copied into wasm code space.
     __ near_call(static_cast<Address>(trap_id), RelocInfo::WASM_STUB_CALL);
-    ReferenceMap* reference_map = gen_->zone()->New<ReferenceMap>(gen_->zone());
-    gen_->RecordSafepoint(reference_map);
+    gen_->RecordSafepointWithoutTaggedSlots();
     __ AssertUnreachable(AbortReason::kUnexpectedReturnFromWasmTrap);
   }
 
@@ -677,9 +686,8 @@ void RecordTrapInfoIfNeeded(Zone* zone, CodeGenerator* codegen,
                             InstructionCode opcode, Instruction* instr,
                             int pc) {
   const MemoryAccessMode access_mode = instr->memory_access_mode();
-  if (access_mode == kMemoryAccessProtectedMemOutOfBounds ||
-      access_mode == kMemoryAccessProtectedNullDereference) {
-    codegen->RecordProtectedInstruction(pc);
+  if (access_mode == kMemoryAccessTrapping) {
+    codegen->RecordTrappingInstruction(pc);
   }
 }
 
@@ -805,13 +813,12 @@ Register GetTSANValueRegister(MacroAssembler* masm, Register value,
     masm->movq(value_reg, value);
     masm->EncodeSandboxedPointer(value_reg);
     return value_reg;
-  } else if (rep == MachineRepresentation::kIndirectPointer) {
+  } else if (rep == MachineRepresentation::kTrustedPointer) {
     // Indirect pointer fields contain an index to a pointer table entry, which
     // is obtained from the referenced object.
     Register value_reg = i.TempRegister(1);
-    masm->movl(
-        value_reg,
-        FieldOperand(value, ExposedTrustedObject::kSelfIndirectPointerOffset));
+    masm->movl(value_reg, FieldOperand(value, offsetof(ExposedTrustedObject,
+                                                       self_trusted_pointer_)));
     return value_reg;
   }
   return value;
@@ -831,12 +838,12 @@ Register GetTSANValueRegister<std::memory_order_relaxed>(
   if (rep == MachineRepresentation::kSandboxedPointer) {
     // SandboxedPointers need to be encoded.
     masm->EncodeSandboxedPointer(value_reg);
-  } else if (rep == MachineRepresentation::kIndirectPointer) {
+  } else if (rep == MachineRepresentation::kTrustedPointer) {
     // Indirect pointer fields contain an index to a pointer table entry, which
     // is obtained from the referenced object.
     masm->movl(value_reg,
-               FieldOperand(value_reg,
-                            ExposedTrustedObject::kSelfIndirectPointerOffset));
+               FieldOperand(value_reg, offsetof(ExposedTrustedObject,
+                                                self_trusted_pointer_)));
   }
   return value_reg;
 }
@@ -871,13 +878,41 @@ void EmitTSANAwareStore(Zone* zone, CodeGenerator* codegen,
   }
 }
 
+void EmitTSANAwareStore(Zone* zone, CodeGenerator* codegen,
+                        MacroAssembler* masm, Operand operand, Register value,
+                        X64OperandConverter& i, StubCallMode stub_call_mode,
+                        MachineRepresentation rep, Instruction* instr,
+                        std::optional<AtomicMemoryOrder> order = std::nullopt) {
+  if (!order.has_value()) {
+    EmitTSANAwareStore<std::memory_order_relaxed>(
+        zone, codegen, masm, operand, value, i, stub_call_mode, rep, instr);
+    return;
+  }
+
+  switch (order.value()) {
+    case AtomicMemoryOrder::kAcqRel:
+      EmitTSANAwareStore<std::memory_order_release>(
+          zone, codegen, masm, operand, value, i, stub_call_mode, rep, instr);
+      break;
+    case AtomicMemoryOrder::kSeqCst:
+      EmitTSANAwareStore<std::memory_order_seq_cst>(
+          zone, codegen, masm, operand, value, i, stub_call_mode, rep, instr);
+      break;
+    default:
+      UNREACHABLE();
+  }
+}
+
 class OutOfLineTSANRelaxedLoad final : public OutOfLineCode {
  public:
   OutOfLineTSANRelaxedLoad(CodeGenerator* gen, Operand operand,
-                           Register scratch0, StubCallMode stub_mode, int size)
+                           Register scratch0,
+                           std::optional<SharedBaseTsanArgument> shared_base,
+                           StubCallMode stub_mode, int size)
       : OutOfLineCode(gen),
         operand_(operand),
         scratch0_(scratch0),
+        shared_base_(shared_base),
 #if V8_ENABLE_WEBASSEMBLY
         stub_mode_(stub_mode),
 #endif  // V8_ENABLE_WEBASSEMBLY
@@ -896,19 +931,20 @@ class OutOfLineTSANRelaxedLoad final : public OutOfLineCode {
       // A direct call to a wasm runtime stub defined in this module.
       // Just encode the stub index. This will be patched when the code
       // is added to the native module and copied into wasm code space.
-      __ CallTSANRelaxedLoadStub(scratch0_, save_fp_mode, size_,
+      __ CallTSANRelaxedLoadStub(scratch0_, shared_base_, save_fp_mode, size_,
                                  StubCallMode::kCallWasmRuntimeStub);
       return;
     }
 #endif  // V8_ENABLE_WEBASSEMBLY
 
-    __ CallTSANRelaxedLoadStub(scratch0_, save_fp_mode, size_,
+    __ CallTSANRelaxedLoadStub(scratch0_, shared_base_, save_fp_mode, size_,
                                StubCallMode::kCallBuiltinPointer);
   }
 
  private:
   Operand const operand_;
   Register const scratch0_;
+  std::optional<SharedBaseTsanArgument> const shared_base_;
 #if V8_ENABLE_WEBASSEMBLY
   StubCallMode const stub_mode_;
 #endif  // V8_ENABLE_WEBASSEMBLY
@@ -916,10 +952,10 @@ class OutOfLineTSANRelaxedLoad final : public OutOfLineCode {
   Zone* zone_;
 };
 
-void EmitTSANRelaxedLoadOOLIfNeeded(Zone* zone, CodeGenerator* codegen,
-                                    MacroAssembler* masm, Operand operand,
-                                    X64OperandConverter& i, StubCallMode mode,
-                                    int size) {
+void EmitTSANRelaxedLoadOOLIfNeeded(
+    Zone* zone, CodeGenerator* codegen, MacroAssembler* masm, Operand operand,
+    std::optional<SharedBaseTsanArgument> shared_base, X64OperandConverter& i,
+    StubCallMode mode, int size) {
   // The FOR_TESTING code doesn't initialize the root register. We can't call
   // the TSAN builtin since we need to load the external reference through the
   // root register.
@@ -928,8 +964,8 @@ void EmitTSANRelaxedLoadOOLIfNeeded(Zone* zone, CodeGenerator* codegen,
   if (codegen->code_kind() == CodeKind::FOR_TESTING) return;
 
   Register scratch0 = i.TempRegister(0);
-  auto tsan_ool = zone->New<OutOfLineTSANRelaxedLoad>(codegen, operand,
-                                                      scratch0, mode, size);
+  auto tsan_ool = zone->New<OutOfLineTSANRelaxedLoad>(
+      codegen, operand, scratch0, shared_base, mode, size);
   masm->jmp(tsan_ool->entry());
   masm->bind(tsan_ool->exit());
 }
@@ -941,7 +977,8 @@ void EmitTSANAwareStore(Zone* zone, CodeGenerator* codegen,
                         X64OperandConverter& i, StubCallMode stub_call_mode,
                         MachineRepresentation rep, Instruction* instr) {
   DCHECK(order == std::memory_order_relaxed ||
-         order == std::memory_order_seq_cst);
+         order == std::memory_order_seq_cst ||
+         order == std::memory_order_release);
   int store_instr_off = EmitStore<order>(masm, operand, value, rep);
   if (instr->HasMemoryAccessMode()) {
     RecordTrapInfoIfNeeded(zone, codegen, instr->opcode(), instr,
@@ -949,10 +986,35 @@ void EmitTSANAwareStore(Zone* zone, CodeGenerator* codegen,
   }
 }
 
-void EmitTSANRelaxedLoadOOLIfNeeded(Zone* zone, CodeGenerator* codegen,
-                                    MacroAssembler* masm, Operand operand,
-                                    X64OperandConverter& i, StubCallMode mode,
-                                    int size) {}
+void EmitTSANAwareStore(Zone* zone, CodeGenerator* codegen,
+                        MacroAssembler* masm, Operand operand, Register value,
+                        X64OperandConverter& i, StubCallMode stub_call_mode,
+                        MachineRepresentation rep, Instruction* instr,
+                        std::optional<AtomicMemoryOrder> order = std::nullopt) {
+  if (!order.has_value()) {
+    EmitTSANAwareStore<std::memory_order_relaxed>(
+        zone, codegen, masm, operand, value, i, stub_call_mode, rep, instr);
+    return;
+  }
+
+  switch (order.value()) {
+    case AtomicMemoryOrder::kAcqRel:
+      EmitTSANAwareStore<std::memory_order_release>(
+          zone, codegen, masm, operand, value, i, stub_call_mode, rep, instr);
+      break;
+    case AtomicMemoryOrder::kSeqCst:
+      EmitTSANAwareStore<std::memory_order_seq_cst>(
+          zone, codegen, masm, operand, value, i, stub_call_mode, rep, instr);
+      break;
+    default:
+      UNREACHABLE();
+  }
+}
+
+void EmitTSANRelaxedLoadOOLIfNeeded(
+    Zone* zone, CodeGenerator* codegen, MacroAssembler* masm, Operand operand,
+    std::optional<SharedBaseTsanArgument> shared_base, X64OperandConverter& i,
+    StubCallMode mode, int size) {}
 #endif  // V8_IS_TSAN
 
 }  // namespace
@@ -987,6 +1049,50 @@ void EmitTSANRelaxedLoadOOLIfNeeded(Zone* zone, CodeGenerator* codegen,
         }                                                        \
       }                                                          \
     }                                                            \
+  } while (false)
+
+#define ASSEMBLE_RHS(asm_instr, dst, index)       \
+  if (HasImmediateInput(instr, index)) {          \
+    __ asm_instr(dst, i.InputImmediate(index++)); \
+  } else if (HasRegisterInput(instr, index)) {    \
+    __ asm_instr(dst, i.InputRegister(index++));  \
+  } else {                                        \
+    __ asm_instr(dst, i.InputOperand(index++));   \
+  }
+
+#define ASSEMBLE_BINOP_WIDE(asm_instr_low, asm_instr_high)               \
+  do {                                                                   \
+    Register low_out = i.OutputRegister(0);                              \
+    Register high_out = i.OutputRegister(1);                             \
+    DCHECK_EQ(low_out, i.InputRegister(0));                              \
+    size_t index = 1;                                                    \
+    if (HasAddressingMode(instr)) {                                      \
+      Operand b_low = i.MemoryOperand(&index);                           \
+      __ asm_instr_low(low_out, b_low);                                  \
+    } else {                                                             \
+      ASSEMBLE_RHS(asm_instr_low, low_out, index);                       \
+    }                                                                    \
+    DCHECK(HasRegisterInput(instr, index));                              \
+    Register a_high = i.InputRegister(index++);                          \
+    CHECK_NE(a_high, low_out);                                           \
+    AddressingMode b_high_mode =                                         \
+        static_cast<AddressingMode>(MiscField::decode(instr->opcode())); \
+    if (b_high_mode != kMode_None) {                                     \
+      Operand b_high = i.MemoryOperand(b_high_mode, &index);             \
+      __ asm_instr_high(high_out, b_high);                               \
+    } else {                                                             \
+      CHECK(!HasRegisterInput(instr, index) ||                           \
+            i.InputRegister(index) != low_out);                          \
+      if (HasRegisterInput(instr, index) &&                              \
+          i.InputRegister(index) == high_out) {                          \
+        __ asm_instr_high(high_out, a_high);                             \
+        index++;                                                         \
+      } else {                                                           \
+        __ Move(high_out, a_high);                                       \
+        ASSEMBLE_RHS(asm_instr_high, high_out, index);                   \
+      }                                                                  \
+    }                                                                    \
+    DCHECK_EQ(index, instr->InputCount());                               \
   } while (false)
 
 #define ASSEMBLE_COMPARE(cmp_instr, test_instr)                    \
@@ -1211,7 +1317,8 @@ void EmitTSANRelaxedLoadOOLIfNeeded(Zone* zone, CodeGenerator* codegen,
     __ vcvtph2ps(tmp1, i.InputSimd128Register(0));       \
     __ vcvtph2ps(tmp2, i.InputSimd128Register(1));       \
     __ instr(tmp2, tmp1, tmp2);                          \
-    __ vpackssdw(i.OutputSimd128Register(), tmp2, tmp2); \
+    __ vextractf128(tmp1, tmp2, 1);                      \
+    __ vpackssdw(i.OutputSimd128Register(), tmp2, tmp1); \
   } while (false)
 
 #define ASSEMBLE_SIMD256_BINOP(opcode, cpu_feature)                    \
@@ -1272,14 +1379,21 @@ void EmitTSANRelaxedLoadOOLIfNeeded(Zone* zone, CodeGenerator* codegen,
     }                                                         \
   } while (false)
 
-#define ASSEMBLE_SIMD_ALL_TRUE(opcode)                       \
-  do {                                                       \
-    Register dst = i.OutputRegister();                       \
-    __ xorq(dst, dst);                                       \
-    __ Pxor(kScratchDoubleReg, kScratchDoubleReg);           \
-    __ opcode(kScratchDoubleReg, i.InputSimd128Register(0)); \
-    __ Ptest(kScratchDoubleReg, kScratchDoubleReg);          \
-    __ setcc(equal, dst);                                    \
+#define ASSEMBLE_SIMD_ALL_TRUE(opcode)                         \
+  do {                                                         \
+    Register dst = i.OutputRegister();                         \
+    if (UseApxSetzucc()) {                                     \
+      __ Pxor(kScratchDoubleReg, kScratchDoubleReg);           \
+      __ opcode(kScratchDoubleReg, i.InputSimd128Register(0)); \
+      __ Ptest(kScratchDoubleReg, kScratchDoubleReg);          \
+      __ setzucc(equal, dst);                                  \
+    } else {                                                   \
+      __ xorq(dst, dst);                                       \
+      __ Pxor(kScratchDoubleReg, kScratchDoubleReg);           \
+      __ opcode(kScratchDoubleReg, i.InputSimd128Register(0)); \
+      __ Ptest(kScratchDoubleReg, kScratchDoubleReg);          \
+      __ setcc(equal, dst);                                    \
+    }                                                          \
   } while (false)
 
 // This macro will directly emit the opcode if the shift is an immediate - the
@@ -1347,13 +1461,13 @@ void EmitTSANRelaxedLoadOOLIfNeeded(Zone* zone, CodeGenerator* codegen,
     RecordTrapInfoIfNeeded(zone(), this, opcode, instr, load_offset);    \
   } while (false)
 
-#define ASSEMBLE_SEQ_CST_STORE(rep)                                            \
+#define ASSEMBLE_ATOMIC_STORE(rep)                                             \
   do {                                                                         \
     Register value = i.InputRegister(0);                                       \
     Operand operand = i.MemoryOperand(1);                                      \
-    EmitTSANAwareStore<std::memory_order_seq_cst>(                             \
-        zone(), this, masm(), operand, value, i, DetermineStubCallMode(), rep, \
-        instr);                                                                \
+    AtomicMemoryOrder order = AtomicMemoryOrderField::decode(instr->opcode()); \
+    EmitTSANAwareStore(zone(), this, masm(), operand, value, i,                \
+                       DetermineStubCallMode(), rep, instr, order);            \
   } while (false)
 
 void CodeGenerator::AssembleDeconstructFrame() {
@@ -1526,8 +1640,9 @@ bool ShouldClearOutputRegisterBeforeInstruction(CodeGenerator* g,
       Register reg = i.OutputRegister(instr->OutputCount() - 1);
       // Do not clear output register when it is also input register.
       for (size_t index = 0; index < instr->InputCount(); ++index) {
-        if (HasRegisterInput(instr, index) && reg == i.InputRegister(index))
+        if (HasRegisterInput(instr, index) && reg == i.InputRegister(index)) {
           return false;
+        }
       }
       return true;
     }
@@ -1542,17 +1657,33 @@ void CodeGenerator::AssemblePlaceHolderForLazyDeopt(Instruction* instr) {
   }
 }
 
+namespace {
+std::optional<SharedBaseTsanArgument> MakeSharedBaseTsanArgument(
+    Instruction* instr, X64OperandConverter& i) {
+  if (!instr->shared_base()) return {};
+  // For those two modes, the cage base is used as a base for the load, and the
+  // first register argument (the object) is used as the index. For that reason,
+  // the object is kept compressed, so we must uncompress it before passing it
+  // to the builtin.
+  bool must_decompress_pointer = instr->addressing_mode() == kMode_MCR ||
+                                 instr->addressing_mode() == kMode_MCRI;
+  return {{i.InputRegister(0), must_decompress_pointer}};
+}
+}  // namespace
+
 // Assembles an instruction after register allocation, producing machine code.
 CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     Instruction* instr) {
   X64OperandConverter i(this, instr);
   InstructionCode opcode = instr->opcode();
   ArchOpcode arch_opcode = ArchOpcodeField::decode(opcode);
-  if (ShouldClearOutputRegisterBeforeInstruction(this, instr)) {
-    // Transform setcc + movzxbl into xorl + setcc to avoid register stall and
-    // encode one byte shorter.
-    Register reg = i.OutputRegister(instr->OutputCount() - 1);
-    __ xorl(reg, reg);
+  if (!UseApxSetzucc()) {
+    if (ShouldClearOutputRegisterBeforeInstruction(this, instr)) {
+      // Transform setcc + movzxbl into xorl + setcc to avoid register stall and
+      // encode one byte shorter.
+      Register reg = i.OutputRegister(instr->OutputCount() - 1);
+      __ xorl(reg, reg);
+    }
   }
   switch (arch_opcode) {
     case kX64TraceInstruction: {
@@ -1687,8 +1818,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kArchCallJSFunction: {
       static_assert(kJavaScriptCallCodeStartRegister == rcx, "ABI mismatch");
-      uint32_t num_arguments =
-          i.InputUint32(instr->JSCallArgumentCountInputIndex());
+      uint32_t expected_parameter_count =
+          i.InputUint32(instr->JSCallExpectedParameterCountInputIndex());
       if (HasImmediateInput(instr, 0)) {
         Handle<HeapObject> constant =
             i.ToConstant(instr->InputAt(0)).ToHeapObject();
@@ -1698,7 +1829,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             Builtin builtin = function->shared()->builtin_id();
             // Defer signature mismatch abort to run-time as optimized
             // unreachable calls can have mismatched signatures.
-            if (Builtins::IsCompatibleJSBuiltin(builtin, num_arguments)) {
+            if (Builtins::IsCompatibleJSBuiltin(builtin,
+                                                expected_parameter_count)) {
               __ CallBuiltin(builtin);
             } else {
               __ Abort(AbortReason::kJSSignatureMismatch);
@@ -1710,7 +1842,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
                     dispatch_handle);
             // Defer signature mismatch abort to run-time as optimized
             // unreachable calls can have mismatched signatures.
-            if (num_arguments >= expected) {
+            if (expected_parameter_count == expected) {
               __ RecordJSDispatchHandle(dispatch_handle, expected);
               __ CallJSDispatchEntry(dispatch_handle, expected);
             } else {
@@ -1718,16 +1850,18 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
           }
         } else {
-          __ CallJSFunction(kJavaScriptCallTargetRegister, num_arguments);
+          __ CallJSFunction(kJavaScriptCallTargetRegister,
+                            expected_parameter_count);
         }
       } else {
         Register func = i.InputRegister(0);
         if (v8_flags.debug_code) {
           // Check the function's context matches the context argument.
-          __ cmp_tagged(rsi, FieldOperand(func, JSFunction::kContextOffset));
+          __ cmp_tagged(rsi,
+                        FieldOperand(func, offsetof(JSFunction, context_)));
           __ Assert(equal, AbortReason::kWrongFunctionContext);
         }
-        __ CallJSFunction(func, num_arguments);
+        __ CallJSFunction(func, expected_parameter_count);
       }
       frame_access_state()->ClearSPDelta();
       RecordCallPosition(instr);
@@ -1890,6 +2024,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       __ jmp(exit->label());
       break;
     }
+#if V8_ENABLE_WEBASSEMBLY
+    case kArchTrap: {
+      __ jmp(zone()->New<WasmOutOfLineTrap>(this, instr)->entry());
+      break;
+    }
+#endif  // V8_ENABLE_WEBASSEMBLY
     case kArchRet:
       AssembleReturn(instr->InputAt(0));
       break;
@@ -1963,7 +2103,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       // here.
       RecordWriteMode mode = RecordWriteModeField::decode(instr->opcode());
       // Indirect pointer writes must use a different opcode.
-      DCHECK_NE(mode, RecordWriteMode::kValueIsIndirectPointer);
+      DCHECK_NE(mode, RecordWriteMode::kValueIsTrustedPointer);
       Register object = i.InputRegister(0);
       size_t index = 0;
       Operand operand = i.MemoryOperand(&index);
@@ -1982,14 +2122,16 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
                                                    scratch0, scratch1, mode,
                                                    DetermineStubCallMode());
       if (arch_opcode == kArchStoreWithWriteBarrier) {
-        EmitTSANAwareStore<std::memory_order_relaxed>(
-            zone(), this, masm(), operand, value, i, DetermineStubCallMode(),
-            MachineRepresentation::kTagged, instr);
+        EmitTSANAwareStore(zone(), this, masm(), operand, value, i,
+                           DetermineStubCallMode(),
+                           MachineRepresentation::kTagged, instr);
       } else {
         DCHECK_EQ(arch_opcode, kArchAtomicStoreWithWriteBarrier);
-        EmitTSANAwareStore<std::memory_order_seq_cst>(
-            zone(), this, masm(), operand, value, i, DetermineStubCallMode(),
-            MachineRepresentation::kTagged, instr);
+        AtomicMemoryOrder order =
+            AtomicMemoryOrderField::decode(instr->opcode());
+        EmitTSANAwareStore(zone(), this, masm(), operand, value, i,
+                           DetermineStubCallMode(),
+                           MachineRepresentation::kTagged, instr, order);
       }
       if (mode > RecordWriteMode::kValueIsPointer) {
         __ JumpIfSmi(value, ool->exit());
@@ -2024,27 +2166,29 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       __ bind(ool->exit());
 
       if (arch_opcode == kArchStoreSkippedWriteBarrier) {
-        EmitTSANAwareStore<std::memory_order_relaxed>(
-            zone(), this, masm(), operand, value, i, DetermineStubCallMode(),
-            MachineRepresentation::kTagged, instr);
+        EmitTSANAwareStore(zone(), this, masm(), operand, value, i,
+                           DetermineStubCallMode(),
+                           MachineRepresentation::kTagged, instr);
       } else {
         DCHECK_EQ(arch_opcode, kArchAtomicStoreSkippedWriteBarrier);
-        EmitTSANAwareStore<std::memory_order_seq_cst>(
-            zone(), this, masm(), operand, value, i, DetermineStubCallMode(),
-            MachineRepresentation::kTagged, instr);
+        AtomicMemoryOrder order =
+            AtomicMemoryOrderField::decode(instr->opcode());
+        EmitTSANAwareStore(zone(), this, masm(), operand, value, i,
+                           DetermineStubCallMode(),
+                           MachineRepresentation::kTagged, instr, order);
       }
       break;
     }
-    case kArchStoreIndirectWithWriteBarrier: {
+    case kArchStoreTrustedWithWriteBarrier: {
       RecordWriteMode mode = RecordWriteModeField::decode(instr->opcode());
-      DCHECK_EQ(mode, RecordWriteMode::kValueIsIndirectPointer);
+      DCHECK_EQ(mode, RecordWriteMode::kValueIsTrustedPointer);
       Register object = i.InputRegister(0);
       size_t index = 0;
       Operand operand = i.MemoryOperand(&index);
       Register value = i.InputRegister(index++);
-      IndirectPointerTag tag =
-          static_cast<IndirectPointerTag>(i.InputInt64(index));
-      DCHECK(IsValidIndirectPointerTag(tag));
+      TrustedPointerTag tag =
+          static_cast<TrustedPointerTag>(i.InputInt64(index));
+      DCHECK(IsValidTrustedPointerTag(tag));
       Register scratch0 = i.TempRegister(0);
       Register scratch1 = i.TempRegister(1);
 
@@ -2053,31 +2197,31 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           DetermineStubCallMode(), tag);
       EmitTSANAwareStore<std::memory_order_relaxed>(
           zone(), this, masm(), operand, value, i, DetermineStubCallMode(),
-          MachineRepresentation::kIndirectPointer, instr);
+          MachineRepresentation::kTrustedPointer, instr);
       __ JumpIfMarking(ool->entry());
       __ bind(ool->exit());
       break;
     }
-    case kArchStoreIndirectSkippedWriteBarrier: {
+    case kArchStoreTrustedSkippedWriteBarrier: {
       Register object = i.InputRegister(0);
       size_t index = 0;
       Operand operand = i.MemoryOperand(&index);
       Register value = i.InputRegister(index++);
 #if DEBUG
-      IndirectPointerTag tag =
-          static_cast<IndirectPointerTag>(i.InputInt64(index));
-      DCHECK(IsValidIndirectPointerTag(tag));
+      TrustedPointerTag tag =
+          static_cast<TrustedPointerTag>(i.InputInt64(index));
+      DCHECK(IsValidTrustedPointerTag(tag));
 #endif  // DEBUG
 
       DCHECK(v8_flags.verify_write_barriers);
-      auto ool = zone()->New<OutOfLineVerifySkippedIndirectWriteBarrier>(
+      auto ool = zone()->New<OutOfLineVerifySkippedTrustedWriteBarrier>(
           this, object, value);
       __ jmp(ool->entry());
       __ bind(ool->exit());
 
       EmitTSANAwareStore<std::memory_order_relaxed>(
           zone(), this, masm(), operand, value, i, DetermineStubCallMode(),
-          MachineRepresentation::kIndirectPointer, instr);
+          MachineRepresentation::kTrustedPointer, instr);
       break;
     }
     case kX64MFence:
@@ -2168,6 +2312,46 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64Sub:
       ASSEMBLE_BINOP(subq);
       break;
+    case kX64Add128:
+      ASSEMBLE_BINOP_WIDE(addq, adcq);
+      break;
+    case kX64Sub128:
+      ASSEMBLE_BINOP_WIDE(subq, sbbq);
+      break;
+    case kX64Add64_3: {
+      DCHECK_EQ(i.InputRegister(0), i.OutputRegister(0));
+      size_t last_input_index = instr->InputCount() - 1;
+      DCHECK(HasRegisterInput(instr, last_input_index));
+      Register carry_in = i.InputRegister(last_input_index);
+      Register out_low = i.OutputRegister(0);
+      Register out_high = no_reg;
+      bool use_out_high = instr->OutputCount() > 1;
+      if (use_out_high) {
+        out_high = i.OutputRegister(1);
+        DCHECK_NE(out_high, out_low);
+        for (size_t j = 0; j < instr->InputCount(); ++j) {
+          if (HasRegisterInput(instr, j)) {
+            DCHECK_NE(i.InputRegister(j), out_high);
+          }
+        }
+        // GCC style: just addc, no setcc.
+        __ xorq(out_high, out_high);
+      }
+
+      size_t index = 1;
+      if (HasAddressingMode(instr)) {
+        Operand b = i.MemoryOperand(&index);
+        __ addq(out_low, b);
+      } else {
+        ASSEMBLE_RHS(addq, out_low, index);
+      }
+      DCHECK_EQ(index, last_input_index);
+      if (use_out_high) __ adcq(out_high, Immediate(0));
+      __ addq(out_low, carry_in);
+      if (use_out_high) __ adcq(out_high, Immediate(0));
+      break;
+    }
+
     case kX64And32:
       ASSEMBLE_BINOP(andl);
       break;
@@ -2250,15 +2434,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ mull(i.InputOperand(1));
       }
       break;
-    case kX64ImulHigh64:
-      if (HasRegisterInput(instr, 1)) {
+    case kX64ImulWide:
+      if (HasAddressingMode(instr)) {
+        __ imulq(i.MemoryOperand(1));
+      } else if (HasRegisterInput(instr, 1)) {
         __ imulq(i.InputRegister(1));
       } else {
         __ imulq(i.InputOperand(1));
       }
       break;
-    case kX64UmulHigh64:
-      if (HasRegisterInput(instr, 1)) {
+    case kX64UmulWide:
+      if (HasAddressingMode(instr)) {
+        __ mulq(i.MemoryOperand(1));
+      } else if (HasRegisterInput(instr, 1)) {
         __ mulq(i.InputRegister(1));
       } else {
         __ mulq(i.InputOperand(1));
@@ -2400,9 +2588,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kSSEFloat32Div:
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       ASSEMBLE_SSE_BINOP(divss);
-      // Don't delete this mov. It may improve performance on some CPUs,
-      // when there is a (v)mulss depending on the result.
-      __ movaps(i.OutputDoubleRegister(), i.OutputDoubleRegister());
       break;
     case kSSEFloat32Sqrt:
       ASSEMBLE_SSE_UNOP(sqrtss);
@@ -2450,9 +2635,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kSSEFloat64Div:
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       ASSEMBLE_SSE_BINOP(divsd);
-      // Don't delete this mov. It may improve performance on some CPUs,
-      // when there is a (v)mulsd depending on the result.
-      __ Movapd(i.OutputDoubleRegister(), i.OutputDoubleRegister());
       break;
     case kSSEFloat64Mod: {
       __ AllocateStackSpace(kDoubleSize);
@@ -2967,9 +3149,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kAVXFloat32Div:
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       ASSEMBLE_AVX_BINOP(vdivss);
-      // Don't delete this mov. It may improve performance on some CPUs,
-      // when there is a (v)mulss depending on the result.
-      __ Movaps(i.OutputDoubleRegister(), i.OutputDoubleRegister());
       break;
     case kAVXFloat64Cmp: {
       CpuFeatureScope avx_scope(masm(), AVX);
@@ -2995,9 +3174,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kAVXFloat64Div:
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       ASSEMBLE_AVX_BINOP(vdivsd);
-      // Don't delete this mov. It may improve performance on some CPUs,
-      // when there is a (v)mulsd depending on the result.
-      __ Movapd(i.OutputDoubleRegister(), i.OutputDoubleRegister());
       break;
     case kX64Float32Abs: {
       __ Absps(i.OutputDoubleRegister(), i.InputDoubleRegister(0),
@@ -3012,22 +3188,22 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FAbs: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16: {
+          case LaneSize::kL16: {
             // F16x8Abs
             CpuFeatureScope avx_scope(masm(), AVX);
             __ Absph(i.OutputSimd128Register(), i.InputSimd128Register(0),
                      kScratchRegister);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4Abs
             __ Absps(i.OutputSimd128Register(), i.InputSimd128Register(0),
                      kScratchRegister);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x2Abs
             __ Abspd(i.OutputDoubleRegister(), i.InputDoubleRegister(0),
                      kScratchRegister);
@@ -3036,9 +3212,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x8Abs
             YMMRegister dst = i.OutputSimd256Register();
             YMMRegister src = i.InputSimd256Register(0);
@@ -3055,7 +3231,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x4Abs
             YMMRegister dst = i.OutputSimd256Register();
             YMMRegister src = i.InputSimd256Register(0);
@@ -3088,22 +3264,22 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FNeg: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16: {
+          case LaneSize::kL16: {
             // F16x8Neg
             CpuFeatureScope avx_scope(masm(), AVX);
             __ Negph(i.OutputSimd128Register(), i.InputSimd128Register(0),
                      kScratchRegister);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4Neg
             __ Negps(i.OutputSimd128Register(), i.InputSimd128Register(0),
                      kScratchRegister);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x2Neg
             __ Negpd(i.OutputDoubleRegister(), i.InputDoubleRegister(0),
                      kScratchRegister);
@@ -3112,15 +3288,15 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x8Neg
             __ Negps(i.OutputSimd256Register(), i.InputSimd256Register(0),
                      kScratchSimd256Reg);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x4Neg
             __ Negpd(i.OutputSimd256Register(), i.InputSimd256Register(0),
                      kScratchSimd256Reg);
@@ -3140,8 +3316,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     }
     case kSSEFloat64SilenceNaN:
-      __ Xorpd(kScratchDoubleReg, kScratchDoubleReg);
-      __ Subsd(i.InputDoubleRegister(0), kScratchDoubleReg);
+      __ CanonicalizeNaN(i.OutputDoubleRegister(), i.InputDoubleRegister(0));
       break;
     case kX64Movsxbl:
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
@@ -3219,8 +3394,10 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         if (HasAddressingMode(instr)) {
           Operand address(i.MemoryOperand());
           __ movl(i.OutputRegister(), address);
-          EmitTSANRelaxedLoadOOLIfNeeded(zone(), this, masm(), address, i,
-                                         DetermineStubCallMode(), kInt32Size);
+          EmitTSANRelaxedLoadOOLIfNeeded(zone(), this, masm(), address,
+                                         MakeSharedBaseTsanArgument(instr, i),
+                                         i, DetermineStubCallMode(),
+                                         kInt32Size);
         } else {
           if (HasRegisterInput(instr, 0)) {
             __ movl(i.OutputRegister(), i.InputRegister(0));
@@ -3249,22 +3426,74 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       ASSEMBLE_MOVX(movsxlq);
       break;
+#if V8_ENABLE_SANDBOX
+    case kArchLoadTrustedPointer: {
+      CHECK(instr->HasOutput());
+      Register base = i.InputRegister(0);
+      int32_t offset = i.InputInt32(1);
+      Register table = i.InputRegister(2);
+      TrustedPointerTag first = static_cast<TrustedPointerTag>(i.InputInt32(3));
+      TrustedPointerTag last = static_cast<TrustedPointerTag>(i.InputInt32(4));
+      TrustedPointerTagRange tag_range(first, last);
+
+      Register destination = i.OutputRegister();
+      Register handle = i.TempRegister(0);
+
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ movl(handle, Operand(base, offset));
+      __ shrl(handle, Immediate(kTrustedPointerHandleShift));
+      static_assert(kTrustedPointerTableEntrySizeLog2 == times_8);
+      __ movq(destination, Operand{table, handle, times_8, 0});
+
+      if (IsFastTrustedPointerTagRange(tag_range)) {
+        uint64_t mask = ComputeUntaggingMaskForFastTrustedPointerTag(tag_range);
+        __ movq(kScratchRegister, Immediate64(mask));
+        __ andq(destination, kScratchRegister);
+      } else {
+        Register tag = handle;  // Reuse handle for tag
+        __ movq(tag, destination);
+        __ shrq(tag, Immediate(kTrustedPointerTableTagShift));
+
+        __ movq(kScratchRegister, Immediate64(0));
+        if (tag_range.Size() == 1) {
+          __ cmpl(tag, Immediate(tag_range.first));
+          __ cmovq(not_equal, destination, kScratchRegister);
+        } else {
+          __ subl(tag, Immediate(tag_range.first));
+          __ cmpl(tag, Immediate(tag_range.last - tag_range.first));
+          __ cmovq(above, destination, kScratchRegister);
+        }
+
+        __ movq(kScratchRegister, Immediate64(kTrustedPointerTablePayloadMask));
+        __ andq(destination, kScratchRegister);
+      }
+      break;
+    }
+#endif  // V8_ENABLE_SANDBOX
     case kX64MovqDecompressTaggedSigned: {
       CHECK(instr->HasOutput());
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       Operand address(i.MemoryOperand());
       __ DecompressTaggedSigned(i.OutputRegister(), address);
-      EmitTSANRelaxedLoadOOLIfNeeded(zone(), this, masm(), address, i,
+      EmitTSANRelaxedLoadOOLIfNeeded(zone(), this, masm(), address,
+                                     MakeSharedBaseTsanArgument(instr, i), i,
                                      DetermineStubCallMode(), kTaggedSize);
       break;
     }
     case kX64MovqDecompressTagged: {
       CHECK(instr->HasOutput());
-      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-      Operand address(i.MemoryOperand());
-      __ DecompressTagged(i.OutputRegister(), address);
-      EmitTSANRelaxedLoadOOLIfNeeded(zone(), this, masm(), address, i,
-                                     DetermineStubCallMode(), kTaggedSize);
+      if (HasAddressingMode(instr)) {
+        RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+        Operand address(i.MemoryOperand());
+        __ DecompressTagged(i.OutputRegister(), address);
+        EmitTSANRelaxedLoadOOLIfNeeded(zone(), this, masm(), address,
+                                       MakeSharedBaseTsanArgument(instr, i), i,
+                                       DetermineStubCallMode(), kTaggedSize);
+      } else if (instr->InputAt(0)->IsRegister()) {
+        __ DecompressTagged(i.OutputRegister(), i.InputRegister(0));
+      } else {
+        __ DecompressTagged(i.OutputRegister(), i.InputOperand(0));
+      }
       break;
     }
     case kX64MovqCompressTagged: {
@@ -3290,11 +3519,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       CHECK(instr->HasOutput());
       Operand address(i.MemoryOperand());
       __ DecompressProtected(i.OutputRegister(), address);
-      EmitTSANRelaxedLoadOOLIfNeeded(zone(), this, masm(), address, i,
+      DCHECK(!instr->shared_base());
+      EmitTSANRelaxedLoadOOLIfNeeded(zone(), this, masm(), address, {}, i,
                                      DetermineStubCallMode(), kTaggedSize);
       break;
     }
-    case kX64MovqStoreIndirectPointer: {
+    case kX64MovqStoreTrustedPointer: {
       CHECK(!instr->HasOutput());
       size_t index = 0;
       Operand operand = i.MemoryOperand(&index);
@@ -3302,7 +3532,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       Register value(i.InputRegister(index));
       EmitTSANAwareStore<std::memory_order_relaxed>(
           zone(), this, masm(), operand, value, i, DetermineStubCallMode(),
-          MachineRepresentation::kIndirectPointer, instr);
+          MachineRepresentation::kTrustedPointer, instr);
       break;
     }
     case kX64MovqDecodeSandboxedPointer: {
@@ -3311,7 +3541,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       Register dst = i.OutputRegister();
       __ movq(dst, address);
       __ DecodeSandboxedPointer(dst);
-      EmitTSANRelaxedLoadOOLIfNeeded(zone(), this, masm(), address, i,
+      DCHECK(!instr->shared_base());
+      EmitTSANRelaxedLoadOOLIfNeeded(zone(), this, masm(), address, {}, i,
                                      DetermineStubCallMode(),
                                      kSystemPointerSize);
       break;
@@ -3332,7 +3563,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
         Operand address(i.MemoryOperand());
         __ movq(i.OutputRegister(), address);
-        EmitTSANRelaxedLoadOOLIfNeeded(zone(), this, masm(), address, i,
+        EmitTSANRelaxedLoadOOLIfNeeded(zone(), this, masm(), address,
+                                       MakeSharedBaseTsanArgument(instr, i), i,
                                        DetermineStubCallMode(), kInt64Size);
       } else {
         size_t index = 0;
@@ -3351,17 +3583,26 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       }
       break;
     case kX64Movsh:
-      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       if (instr->HasOutput()) {
         CpuFeatureScope f16c_scope(masm(), F16C);
-        CpuFeatureScope avx2_scope(masm(), AVX2);
-        __ vpbroadcastw(i.OutputDoubleRegister(), i.MemoryOperand());
-        __ vcvtph2ps(i.OutputDoubleRegister(), i.OutputDoubleRegister());
+        XMMRegister dst = i.OutputDoubleRegister();
+        if (CpuFeatures::IsSupported(AVX2)) {
+          CpuFeatureScope avx2_scope(masm(), AVX2);
+          RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+          __ vpbroadcastw(dst, i.MemoryOperand());
+        } else {
+          CpuFeatureScope avx_scope(masm(), AVX);
+          __ vxorps(dst, dst, dst);
+          RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+          __ vpinsrw(dst, dst, i.MemoryOperand(), 0);
+        }
+        __ vcvtph2ps(dst, dst);
       } else {
         CpuFeatureScope f16c_scope(masm(), F16C);
         size_t index = 0;
         Operand operand = i.MemoryOperand(&index);
         __ vcvtps2ph(kScratchDoubleReg, i.InputDoubleRegister(index), 0);
+        RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
         __ Pextrw(operand, kScratchDoubleReg, static_cast<uint8_t>(0));
       }
       break;
@@ -3538,7 +3779,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           __ AllocateStackSpace(stack_decrement - kSystemPointerSize);
           __ pushq(i.InputOperand(1));
         } else {
-          DCHECK(input->IsSimd128StackSlot());
+          // Simd256 stack slots can be used as Simd128 since the lower
+          // 128 bits are at the base address, analogous to register aliasing.
+          DCHECK(input->CanBeSimd128StackSlot());
           DCHECK_GE(stack_decrement, kSimd128Size);
           // TODO(bbudge) Use Movaps when slots are aligned.
           __ Movups(kScratchDoubleReg, i.InputOperand(1));
@@ -3592,23 +3835,18 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FSplat: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16: {
-            CpuFeatureScope f16c_scope(masm(), F16C);
-            CpuFeatureScope avx2_scope(masm(), AVX2);
-            __ vcvtps2ph(i.OutputDoubleRegister(0), i.InputDoubleRegister(0),
-                         0);
-            __ vpbroadcastw(i.OutputSimd128Register(),
-                            i.OutputDoubleRegister(0));
+          case LaneSize::kL16: {
+            __ F16x8Splat(i.OutputSimd128Register(), i.InputDoubleRegister(0));
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4Splat
             __ F32x4Splat(i.OutputSimd128Register(), i.InputDoubleRegister(0));
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64X2Splat
             XMMRegister dst = i.OutputSimd128Register();
             if (instr->InputAt(0)->IsFPRegister()) {
@@ -3622,14 +3860,24 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             UNREACHABLE();
         }
 
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL32: {
+          case LaneSize::kL16: {
+            // F16x16Splat
+            CpuFeatureScope f16c_scope(masm(), F16C);
+            CpuFeatureScope avx2_scope(masm(), AVX2);
+            __ vcvtps2ph(i.OutputDoubleRegister(0), i.InputDoubleRegister(0),
+                         0);
+            __ vpbroadcastw(i.OutputSimd256Register(),
+                            i.OutputDoubleRegister(0));
+            break;
+          }
+          case LaneSize::kL32: {
             // F32x8Splat
             __ F32x8Splat(i.OutputSimd256Register(), i.InputFloatRegister(0));
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64X4Splat
             __ F64x4Splat(i.OutputSimd256Register(), i.InputDoubleRegister(0));
             break;
@@ -3645,9 +3893,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FExtractLane: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16: {
+          case LaneSize::kL16: {
             // F16x8ExtractLane
             CpuFeatureScope f16c_scope(masm(), F16C);
             CpuFeatureScope avx_scope(masm(), AVX);
@@ -3657,13 +3905,13 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             __ vcvtph2ps(i.OutputFloatRegister(), i.OutputFloatRegister());
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4ExtractLane
             __ F32x4ExtractLane(i.OutputFloatRegister(),
                                 i.InputSimd128Register(0), i.InputUint8(1));
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64X2ExtractLane
             __ F64x2ExtractLane(i.OutputDoubleRegister(),
                                 i.InputDoubleRegister(0), i.InputUint8(1));
@@ -3681,9 +3929,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FReplaceLane: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16: {
+          case LaneSize::kL16: {
             // F16x8ReplaceLane
             CpuFeatureScope f16c_scope(masm(), F16C);
             CpuFeatureScope avx_scope(masm(), AVX);
@@ -3693,7 +3941,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
                        kScratchRegister, i.InputInt8(1));
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4ReplaceLane
             // The insertps instruction uses imm8[5:4] to indicate the lane
             // that needs to be replaced.
@@ -3706,7 +3954,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64X2ReplaceLane
             __ F64x2ReplaceLane(i.OutputSimd128Register(),
                                 i.InputSimd128Register(0),
@@ -3725,11 +3973,11 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FSqrt: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         XMMRegister dst = i.OutputSimd128Register();
         XMMRegister src = i.InputSimd128Register(0);
         switch (lane_size) {
-          case kL16: {
+          case LaneSize::kL16: {
             // F16x8Sqrt
             CpuFeatureScope f16c_scope(masm(), F16C);
             CpuFeatureScope avx_scope(masm(), AVX);
@@ -3739,12 +3987,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             __ vcvtps2ph(dst, kScratchSimd256Reg, 0);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4Sqrt
             __ Sqrtps(dst, src);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x2Sqrt
             __ Sqrtpd(dst, src);
             break;
@@ -3752,17 +4000,17 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         YMMRegister dst = i.OutputSimd256Register();
         YMMRegister src = i.InputSimd256Register(0);
         CpuFeatureScope avx_scope(masm(), AVX);
         switch (lane_size) {
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x8Sqrt
             __ vsqrtps(dst, src);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x4Sqrt
             __ vsqrtpd(dst, src);
             break;
@@ -3778,18 +4026,24 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FAdd: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16:
+          case LaneSize::kL16:
             // F16x8Add
-            ASSEMBLE_SIMD_F16x8_BINOP(vaddps);
+            if (UseAvx10_1()) {
+              CpuFeatureScope avx10_1_scope(masm(), AVX10_1);
+              __ vaddph(i.OutputSimd128Register(), i.InputSimd128Register(0),
+                        i.InputSimd128Register(1));
+            } else {
+              ASSEMBLE_SIMD_F16x8_BINOP(vaddps);
+            }
             break;
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4Add
             ASSEMBLE_SIMD_BINOP(addps);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x2Add
             ASSEMBLE_SIMD_BINOP(addpd);
             break;
@@ -3797,14 +4051,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x8Add
             ASSEMBLE_SIMD256_BINOP(addps, AVX);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x4Add
             ASSEMBLE_SIMD256_BINOP(addpd, AVX);
             break;
@@ -3820,18 +4074,24 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FSub: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16:
+          case LaneSize::kL16:
             // F16x8Sub
-            ASSEMBLE_SIMD_F16x8_BINOP(vsubps);
+            if (UseAvx10_1()) {
+              CpuFeatureScope avx10_1_scope(masm(), AVX10_1);
+              __ vsubph(i.OutputSimd128Register(), i.InputSimd128Register(0),
+                        i.InputSimd128Register(1));
+            } else {
+              ASSEMBLE_SIMD_F16x8_BINOP(vsubps);
+            }
             break;
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4Sub
             ASSEMBLE_SIMD_BINOP(subps);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x2Sub
             ASSEMBLE_SIMD_BINOP(subpd);
             break;
@@ -3839,14 +4099,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x8Sub
             ASSEMBLE_SIMD256_BINOP(subps, AVX);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x4Sub
             ASSEMBLE_SIMD256_BINOP(subpd, AVX);
             break;
@@ -3862,18 +4122,18 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FMul: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16:
+          case LaneSize::kL16:
             // F16x8Mul
             ASSEMBLE_SIMD_F16x8_BINOP(vmulps);
             break;
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4Mul
             ASSEMBLE_SIMD_BINOP(mulps);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x2Mul
             ASSEMBLE_SIMD_BINOP(mulpd);
             break;
@@ -3881,14 +4141,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x4Mul
             ASSEMBLE_SIMD256_BINOP(mulpd, AVX);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x8Mul
             ASSEMBLE_SIMD256_BINOP(mulps, AVX);
             break;
@@ -3905,18 +4165,18 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FDiv: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16:
+          case LaneSize::kL16:
             // F16x8Div
             ASSEMBLE_SIMD_F16x8_BINOP(vdivps);
             break;
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4Div
             ASSEMBLE_SIMD_BINOP(divps);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x2Div
             ASSEMBLE_SIMD_BINOP(divpd);
             break;
@@ -3924,14 +4184,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x8Div
             ASSEMBLE_SIMD256_BINOP(divps, AVX);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x4Div
             ASSEMBLE_SIMD256_BINOP(divpd, AVX);
             break;
@@ -3947,9 +4207,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FMin: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16: {
+          case LaneSize::kL16: {
             // F16x8Min
             // F16x8Min packs result in XMM register, but uses it as temporary
             // YMM register during computation. Cast dst to YMM here.
@@ -3960,13 +4220,13 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
                         i.TempSimd256Register(1));
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4Min
             __ F32x4Min(i.OutputSimd128Register(), i.InputSimd128Register(0),
                         i.InputSimd128Register(1), kScratchDoubleReg);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x2Min
             // Avoids a move in no-AVX case if dst = src0.
             DCHECK_EQ(i.OutputSimd128Register(), i.InputSimd128Register(0));
@@ -3977,15 +4237,15 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x8Min
             __ F32x8Min(i.OutputSimd256Register(), i.InputSimd256Register(0),
                         i.InputSimd256Register(1), kScratchSimd256Reg);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x4Min
             DCHECK_EQ(i.OutputSimd256Register(), i.InputSimd256Register(0));
             __ F64x4Min(i.OutputSimd256Register(), i.InputSimd256Register(0),
@@ -4003,9 +4263,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FMax: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16: {
+          case LaneSize::kL16: {
             // F16x8Max
             // F16x8Max packs result in XMM dst register, but uses it as temp
             // YMM register during computation. Cast dst to YMM here.
@@ -4016,13 +4276,13 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
                         i.TempSimd256Register(1));
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4Max
             __ F32x4Max(i.OutputSimd128Register(), i.InputSimd128Register(0),
                         i.InputSimd128Register(1), kScratchDoubleReg);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x2Max
             // Avoids a move in no-AVX case if dst = src0.
             DCHECK_EQ(i.OutputSimd128Register(), i.InputSimd128Register(0));
@@ -4033,15 +4293,15 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x8Max
             __ F32x8Max(i.OutputSimd256Register(), i.InputSimd256Register(0),
                         i.InputSimd256Register(1), kScratchSimd256Reg);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x4Max
             DCHECK_EQ(i.OutputSimd256Register(), i.InputSimd256Register(0));
             __ F64x4Max(i.OutputSimd256Register(), i.InputSimd256Register(0),
@@ -4059,19 +4319,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FEq: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16: {
+          case LaneSize::kL16: {
             // F16x8Eq
             ASSEMBLE_SIMD_F16x8_RELOP(vcmpeqps);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4Eq
             ASSEMBLE_SIMD_BINOP(cmpeqps);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x2Eq
             ASSEMBLE_SIMD_BINOP(cmpeqpd);
             break;
@@ -4079,14 +4339,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x8Eq
             ASSEMBLE_SIMD256_BINOP(cmpeqps, AVX);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x4Eq
             ASSEMBLE_SIMD256_BINOP(cmpeqpd, AVX);
             break;
@@ -4102,19 +4362,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FNe: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16: {
+          case LaneSize::kL16: {
             // F16x8Ne
             ASSEMBLE_SIMD_F16x8_RELOP(vcmpneqps);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4Ne
             ASSEMBLE_SIMD_BINOP(cmpneqps);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x2Ne
             ASSEMBLE_SIMD_BINOP(cmpneqpd);
             break;
@@ -4122,14 +4382,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x8Ne
             ASSEMBLE_SIMD256_BINOP(cmpneqps, AVX);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x4Ne
             ASSEMBLE_SIMD256_BINOP(cmpneqpd, AVX);
             break;
@@ -4145,19 +4405,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FLt: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16: {
+          case LaneSize::kL16: {
             // F16x8Lt
             ASSEMBLE_SIMD_F16x8_RELOP(vcmpltps);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4Lt
             ASSEMBLE_SIMD_BINOP(cmpltps);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x2Lt
             ASSEMBLE_SIMD_BINOP(cmpltpd);
             break;
@@ -4165,14 +4425,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x8Lt
             ASSEMBLE_SIMD256_BINOP(cmpltps, AVX);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x8Lt
             ASSEMBLE_SIMD256_BINOP(cmpltpd, AVX);
             break;
@@ -4188,19 +4448,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64FLe: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16: {
+          case LaneSize::kL16: {
             // F16x8Le
             ASSEMBLE_SIMD_F16x8_RELOP(vcmpleps);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x4Le
             ASSEMBLE_SIMD_BINOP(cmpleps);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x2Le
             ASSEMBLE_SIMD_BINOP(cmplepd);
             break;
@@ -4208,14 +4468,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL32: {
+          case LaneSize::kL32: {
             // F32x8Le
             ASSEMBLE_SIMD256_BINOP(cmpleps, AVX);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // F64x4Le
             ASSEMBLE_SIMD256_BINOP(cmplepd, AVX);
             break;
@@ -4306,10 +4566,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     }
     case kX64I16x8SConvertF16x8: {
-      CpuFeatureScope avx_scope(masm(), AVX);
-      CpuFeatureScope f16c_scope(masm(), F16C);
-      CpuFeatureScope avx2_scope(masm(), AVX2);
-
       YMMRegister ydst =
           YMMRegister::from_code(i.OutputSimd128Register().code());
       __ I16x8SConvertF16x8(ydst, i.InputSimd128Register(0), kScratchSimd256Reg,
@@ -4317,31 +4573,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     }
     case kX64I16x8UConvertF16x8: {
-      CpuFeatureScope avx_scope(masm(), AVX);
-      CpuFeatureScope f16c_scope(masm(), F16C);
-      CpuFeatureScope avx2_scope(masm(), AVX2);
-
       YMMRegister ydst =
           YMMRegister::from_code(i.OutputSimd128Register().code());
       __ I16x8TruncF16x8U(ydst, i.InputSimd128Register(0), kScratchSimd256Reg);
       break;
     }
     case kX64F16x8SConvertI16x8: {
-      CpuFeatureScope f16c_scope(masm(), F16C);
-      CpuFeatureScope avx_scope(masm(), AVX);
-      CpuFeatureScope avx2_scope(masm(), AVX2);
-      __ vpmovsxwd(kScratchSimd256Reg, i.InputSimd128Register(0));
-      __ vcvtdq2ps(kScratchSimd256Reg, kScratchSimd256Reg);
-      __ vcvtps2ph(i.OutputSimd128Register(), kScratchSimd256Reg, 0);
+      __ F16x8SConvertI16x8(i.OutputSimd128Register(),
+                            i.InputSimd128Register(0), kScratchSimd256Reg);
       break;
     }
     case kX64F16x8UConvertI16x8: {
-      CpuFeatureScope f16c_scope(masm(), F16C);
-      CpuFeatureScope avx_scope(masm(), AVX);
-      CpuFeatureScope avx2_scope(masm(), AVX2);
-      __ vpmovzxwd(kScratchSimd256Reg, i.InputSimd128Register(0));
-      __ vcvtdq2ps(kScratchSimd256Reg, kScratchSimd256Reg);
-      __ vcvtps2ph(i.OutputSimd128Register(), kScratchSimd256Reg, 0);
+      __ F16x8UConvertI16x8(i.OutputSimd128Register(),
+                            i.InputSimd128Register(0), kScratchSimd256Reg);
       break;
     }
     case kX64F16x8DemoteF32x4Zero: {
@@ -4433,6 +4677,18 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     }
     case kX64F16x8Qfma: {
+      if (UseAvx10_1()) {
+        CpuFeatureScope avx10_scope(masm(), AVX10_1);
+        DCHECK_EQ(i.OutputSimd128Register(), i.InputSimd128Register(0));
+        if (instr->InputAt(2)->IsSimd128Register()) {
+          __ vfmadd213ph(i.OutputSimd128Register(), i.InputSimd128Register(1),
+                         i.InputSimd128Register(2));
+        } else {
+          __ vfmadd213ph(i.OutputSimd128Register(), i.InputSimd128Register(1),
+                         i.InputOperand(2));
+        }
+        break;
+      }
       YMMRegister ydst =
           YMMRegister::from_code(i.OutputSimd128Register().code());
       __ F16x8Qfma(ydst, i.InputSimd128Register(0), i.InputSimd128Register(1),
@@ -4441,6 +4697,18 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     }
     case kX64F16x8Qfms: {
+      if (UseAvx10_1()) {
+        CpuFeatureScope avx10_scope(masm(), AVX10_1);
+        DCHECK_EQ(i.OutputSimd128Register(), i.InputSimd128Register(0));
+        if (instr->InputAt(2)->IsSimd128Register()) {
+          __ vfnmadd213ph(i.OutputSimd128Register(), i.InputSimd128Register(1),
+                          i.InputSimd128Register(2));
+        } else {
+          __ vfnmadd213ph(i.OutputSimd128Register(), i.InputSimd128Register(1),
+                          i.InputOperand(2));
+        }
+        break;
+      }
       YMMRegister ydst =
           YMMRegister::from_code(i.OutputSimd128Register().code());
       __ F16x8Qfms(ydst, i.InputSimd128Register(0), i.InputSimd128Register(1),
@@ -4450,9 +4718,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64Minps: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         ASSEMBLE_SIMD_BINOP(minps);
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         ASSEMBLE_SIMD256_BINOP(minps, AVX);
       } else {
         UNREACHABLE();
@@ -4461,9 +4729,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64Maxps: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         ASSEMBLE_SIMD_BINOP(maxps);
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         ASSEMBLE_SIMD256_BINOP(maxps, AVX);
       } else {
         UNREACHABLE();
@@ -4471,12 +4739,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     }
     case kX64Minph: {
-      DCHECK_EQ(VectorLengthField::decode(opcode), kV128);
+      DCHECK_EQ(VectorLengthField::decode(opcode), VectorLength::kV128);
       ASSEMBLE_SIMD_F16x8_BINOP(vminps);
       break;
     }
     case kX64Maxph: {
-      DCHECK_EQ(VectorLengthField::decode(opcode), kV128);
+      DCHECK_EQ(VectorLengthField::decode(opcode), VectorLength::kV128);
       ASSEMBLE_SIMD_F16x8_BINOP(vmaxps);
       break;
     }
@@ -4535,9 +4803,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64Minpd: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         ASSEMBLE_SIMD_BINOP(minpd);
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         ASSEMBLE_SIMD256_BINOP(minpd, AVX);
       } else {
         UNREACHABLE();
@@ -4546,9 +4814,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64Maxpd: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         ASSEMBLE_SIMD_BINOP(maxpd);
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         ASSEMBLE_SIMD256_BINOP(maxpd, AVX);
       } else {
         UNREACHABLE();
@@ -4558,9 +4826,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64ISplat: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16Splat
             XMMRegister dst = i.OutputSimd128Register();
             if (HasRegisterInput(instr, 0)) {
@@ -4570,7 +4838,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8Splat
             XMMRegister dst = i.OutputSimd128Register();
             if (HasRegisterInput(instr, 0)) {
@@ -4580,7 +4848,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4Splat
             XMMRegister dst = i.OutputSimd128Register();
             if (HasRegisterInput(instr, 0)) {
@@ -4593,7 +4861,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             __ Pshufd(dst, dst, uint8_t{0x0});
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64X2Splat
             XMMRegister dst = i.OutputSimd128Register();
             if (HasRegisterInput(instr, 0)) {
@@ -4608,9 +4876,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             UNREACHABLE();
         }
 
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32Splat
             YMMRegister dst = i.OutputSimd256Register();
             if (HasRegisterInput(instr, 0)) {
@@ -4620,7 +4888,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16Splat
             YMMRegister dst = i.OutputSimd256Register();
             if (HasRegisterInput(instr, 0)) {
@@ -4630,7 +4898,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8Splat
             YMMRegister dst = i.OutputSimd256Register();
             if (HasRegisterInput(instr, 0)) {
@@ -4640,7 +4908,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64X4Splat
             YMMRegister dst = i.OutputSimd256Register();
             if (HasRegisterInput(instr, 0)) {
@@ -4661,15 +4929,15 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IExtractLane: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4ExtractLane
             __ Pextrd(i.OutputRegister(), i.InputSimd128Register(0),
                       i.InputInt8(1));
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64X2ExtractLane
             __ Pextrq(i.OutputRegister(), i.InputSimd128Register(0),
                       i.InputInt8(1));
@@ -4687,26 +4955,26 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IAbs: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         XMMRegister dst = i.OutputSimd128Register();
         XMMRegister src = i.InputSimd128Register(0);
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16Abs
             __ Pabsb(dst, src);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8Abs
             __ Pabsw(dst, src);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4Abs
             __ Pabsd(dst, src);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2Abs
             __ I64x2Abs(dst, src, kScratchDoubleReg);
             break;
@@ -4714,27 +4982,27 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         YMMRegister dst = i.OutputSimd256Register();
         YMMRegister src = i.InputSimd256Register(0);
         CpuFeatureScope avx_scope(masm(), AVX2);
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32Abs
             __ vpabsb(dst, src);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16Abs
             __ vpabsw(dst, src);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8Abs
             __ vpabsd(dst, src);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x4Abs
             UNIMPLEMENTED();
           }
@@ -4750,11 +5018,11 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64INeg: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         XMMRegister dst = i.OutputSimd128Register();
         XMMRegister src = i.InputSimd128Register(0);
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16Neg
             if (dst == src) {
               __ Pcmpeqd(kScratchDoubleReg, kScratchDoubleReg);
@@ -4765,7 +5033,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8Neg
             if (dst == src) {
               __ Pcmpeqd(kScratchDoubleReg, kScratchDoubleReg);
@@ -4776,7 +5044,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4Neg
             if (dst == src) {
               __ Pcmpeqd(kScratchDoubleReg, kScratchDoubleReg);
@@ -4787,7 +5055,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2Neg
             __ I64x2Neg(dst, src, kScratchDoubleReg);
             break;
@@ -4795,12 +5063,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         YMMRegister dst = i.OutputSimd256Register();
         YMMRegister src = i.InputSimd256Register(0);
         CpuFeatureScope avx_scope(masm(), AVX2);
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32Neg
             if (dst == src) {
               __ vpcmpeqd(kScratchSimd256Reg, kScratchSimd256Reg,
@@ -4812,7 +5080,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8Neg
             if (dst == src) {
               __ vpcmpeqd(kScratchSimd256Reg, kScratchSimd256Reg,
@@ -4824,7 +5092,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4Neg
             if (dst == src) {
               __ vpcmpeqd(kScratchSimd256Reg, kScratchSimd256Reg,
@@ -4836,7 +5104,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2Neg
             UNIMPLEMENTED();
           }
@@ -4851,14 +5119,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IBitMask: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16BitMask
             __ Pmovmskb(i.OutputRegister(), i.InputSimd128Register(0));
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8BitMask
             Register dst = i.OutputRegister();
             __ Packsswb(kScratchDoubleReg, i.InputSimd128Register(0));
@@ -4866,12 +5134,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             __ shrq(dst, Immediate(8));
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I632x4BitMask
             __ Movmskps(i.OutputRegister(), i.InputSimd128Register(0));
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2BitMask
             __ Movmskpd(i.OutputRegister(), i.InputSimd128Register(0));
             break;
@@ -4887,9 +5155,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IShl: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16Shl
             XMMRegister dst = i.OutputSimd128Register();
             XMMRegister src = i.InputSimd128Register(0);
@@ -4903,19 +5171,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8Shl
             // Take shift value modulo 2^4.
             ASSEMBLE_SIMD_SHIFT(psllw, 4);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4Shl
             // Take shift value modulo 2^5.
             ASSEMBLE_SIMD_SHIFT(pslld, 5);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2Shl
             // Take shift value modulo 2^6.
             ASSEMBLE_SIMD_SHIFT(psllq, 6);
@@ -4924,25 +5192,25 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32Shl
             UNIMPLEMENTED();
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16Shl
             // Take shift value modulo 2^4.
             ASSEMBLE_SIMD256_SHIFT(psllw, 4);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8Shl
             // Take shift value modulo 2^5.
             ASSEMBLE_SIMD256_SHIFT(pslld, 5);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x4Shl
             // Take shift value modulo 2^6.
             ASSEMBLE_SIMD256_SHIFT(psllq, 6);
@@ -4959,9 +5227,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IShrS: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16ShrS
             XMMRegister dst = i.OutputSimd128Register();
             XMMRegister src = i.InputSimd128Register(0);
@@ -4974,53 +5242,54 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8ShrS
             // Take shift value modulo 2^4.
             ASSEMBLE_SIMD_SHIFT(psraw, 4);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4ShrS
             // Take shift value modulo 2^5.
             ASSEMBLE_SIMD_SHIFT(psrad, 5);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2ShrS
-            // TODO(zhin): there is vpsraq but requires AVX512
             XMMRegister dst = i.OutputSimd128Register();
             XMMRegister src = i.InputSimd128Register(0);
             if (HasImmediateInput(instr, 1)) {
               __ I64x2ShrS(dst, src, i.InputInt6(1), kScratchDoubleReg);
             } else {
-              __ I64x2ShrS(dst, src, i.InputRegister(1), kScratchDoubleReg,
-                           i.TempSimd128Register(0), kScratchRegister);
+              XMMRegister temp = UseAvx10_1() ? XMMRegister::no_reg()
+                                              : i.TempSimd128Register(0);
+              __ I64x2ShrS(dst, src, i.InputRegister(1), temp,
+                           kScratchDoubleReg, kScratchRegister);
             }
             break;
           }
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32ShrS
             UNIMPLEMENTED();
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8ShrS
             // Take shift value modulo 2^4.
             ASSEMBLE_SIMD256_SHIFT(psraw, 4);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4ShrS
             // Take shift value modulo 2^5.
             ASSEMBLE_SIMD256_SHIFT(psrad, 5);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2ShrS
             UNIMPLEMENTED();
           }
@@ -5035,24 +5304,24 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IAdd: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16Add
             ASSEMBLE_SIMD_BINOP(paddb);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8Add
             ASSEMBLE_SIMD_BINOP(paddw);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4Add
             ASSEMBLE_SIMD_BINOP(paddd);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2Add
             ASSEMBLE_SIMD_BINOP(paddq);
             break;
@@ -5060,24 +5329,24 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x4Add
             ASSEMBLE_SIMD256_BINOP(paddq, AVX2);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8Add
             ASSEMBLE_SIMD256_BINOP(paddd, AVX2);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16Add
             ASSEMBLE_SIMD256_BINOP(paddw, AVX2);
             break;
           }
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32Add
             ASSEMBLE_SIMD256_BINOP(paddb, AVX2);
             break;
@@ -5093,24 +5362,24 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64ISub: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16Sub
             ASSEMBLE_SIMD_BINOP(psubb);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8Sub
             ASSEMBLE_SIMD_BINOP(psubw);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4Sub
             ASSEMBLE_SIMD_BINOP(psubd);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2Sub
             ASSEMBLE_SIMD_BINOP(psubq);
             break;
@@ -5118,24 +5387,24 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x4Sub
             ASSEMBLE_SIMD256_BINOP(psubq, AVX2);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8Sub
             ASSEMBLE_SIMD256_BINOP(psubd, AVX2);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16Sub
             ASSEMBLE_SIMD256_BINOP(psubw, AVX2);
             break;
           }
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32Sub
             ASSEMBLE_SIMD256_BINOP(psubb, AVX2);
             break;
@@ -5151,46 +5420,48 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IMul: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8Mul
             ASSEMBLE_SIMD_BINOP(pmullw);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4Mul
             CpuFeatureScope scope(masm(), SSE4_1);
             ASSEMBLE_SIMD_BINOP(pmulld);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2Mul
+            XMMRegister temp =
+                UseAvx10_1() ? XMMRegister::no_reg() : i.TempSimd128Register(0);
             __ I64x2Mul(i.OutputSimd128Register(), i.InputSimd128Register(0),
-                        i.InputSimd128Register(1), i.TempSimd128Register(0),
-                        kScratchDoubleReg);
+                        i.InputSimd128Register(1), temp, kScratchDoubleReg);
             break;
           }
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16Mul
             ASSEMBLE_SIMD256_BINOP(pmullw, AVX2);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8Mul
             ASSEMBLE_SIMD256_BINOP(pmulld, AVX2);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x4Mul
+            YMMRegister temp =
+                UseAvx10_1() ? YMMRegister::no_reg() : i.TempSimd256Register(0);
             __ I64x4Mul(i.OutputSimd256Register(), i.InputSimd256Register(0),
-                        i.InputSimd256Register(1), i.TempSimd256Register(0),
-                        kScratchSimd256Reg);
+                        i.InputSimd256Register(1), temp, kScratchSimd256Reg);
             break;
           }
           default:
@@ -5204,24 +5475,24 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IEq: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16Eq
             ASSEMBLE_SIMD_BINOP(pcmpeqb);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8Eq
             ASSEMBLE_SIMD_BINOP(pcmpeqw);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4Eq
             ASSEMBLE_SIMD_BINOP(pcmpeqd);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2Eq
             CpuFeatureScope sse_scope(masm(), SSE4_1);
             ASSEMBLE_SIMD_BINOP(pcmpeqq);
@@ -5230,24 +5501,24 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32Eq
             ASSEMBLE_SIMD256_BINOP(pcmpeqb, AVX2);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16Eq
             ASSEMBLE_SIMD256_BINOP(pcmpeqw, AVX2);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8Eq
             ASSEMBLE_SIMD256_BINOP(pcmpeqd, AVX2);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x4Eq
             ASSEMBLE_SIMD256_BINOP(pcmpeqq, AVX2);
             break;
@@ -5263,16 +5534,16 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64INe: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             XMMRegister dst = i.OutputSimd128Register();
             __ Pcmpeqb(dst, i.InputSimd128Register(1));
             __ Pcmpeqb(kScratchDoubleReg, kScratchDoubleReg);
             __ Pxor(dst, kScratchDoubleReg);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8Ne
             XMMRegister dst = i.OutputSimd128Register();
             __ Pcmpeqw(dst, i.InputSimd128Register(1));
@@ -5280,14 +5551,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             __ Pxor(dst, kScratchDoubleReg);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4Ne
             __ Pcmpeqd(i.OutputSimd128Register(), i.InputSimd128Register(1));
             __ Pcmpeqd(kScratchDoubleReg, kScratchDoubleReg);
             __ Pxor(i.OutputSimd128Register(), kScratchDoubleReg);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2Ne
             DCHECK_EQ(i.OutputSimd128Register(), i.InputSimd128Register(0));
             __ Pcmpeqq(i.OutputSimd128Register(), i.InputSimd128Register(1));
@@ -5298,12 +5569,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         DCHECK_EQ(i.OutputSimd256Register(), i.InputSimd256Register(0));
         YMMRegister dst = i.OutputSimd256Register();
         CpuFeatureScope avx2_scope(masm(), AVX2);
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32Ne
             __ vpcmpeqb(dst, dst, i.InputSimd256Register(1));
             __ vpcmpeqb(kScratchSimd256Reg, kScratchSimd256Reg,
@@ -5311,7 +5582,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             __ vpxor(dst, dst, kScratchSimd256Reg);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16Ne
             __ vpcmpeqw(dst, dst, i.InputSimd256Register(1));
             __ vpcmpeqw(kScratchSimd256Reg, kScratchSimd256Reg,
@@ -5319,7 +5590,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             __ vpxor(dst, dst, kScratchSimd256Reg);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8Ne
             __ vpcmpeqd(dst, dst, i.InputSimd256Register(1));
             __ vpcmpeqd(kScratchSimd256Reg, kScratchSimd256Reg,
@@ -5327,7 +5598,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             __ vpxor(dst, dst, kScratchSimd256Reg);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x4Ne
             __ vpcmpeqq(dst, dst, i.InputSimd256Register(1));
             __ vpcmpeqq(kScratchSimd256Reg, kScratchSimd256Reg,
@@ -5346,24 +5617,24 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IGtS: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16GtS
             ASSEMBLE_SIMD_BINOP(pcmpgtb);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8GtS
             ASSEMBLE_SIMD_BINOP(pcmpgtw);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4GtS
             ASSEMBLE_SIMD_BINOP(pcmpgtd);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2GtS
             __ I64x2GtS(i.OutputSimd128Register(), i.InputSimd128Register(0),
                         i.InputSimd128Register(1), kScratchDoubleReg);
@@ -5372,24 +5643,24 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32GtS
             ASSEMBLE_SIMD256_BINOP(pcmpgtb, AVX2);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16GtS
             ASSEMBLE_SIMD256_BINOP(pcmpgtw, AVX2);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8GtS
             ASSEMBLE_SIMD256_BINOP(pcmpgtd, AVX2);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x4GtS
             ASSEMBLE_SIMD256_BINOP(pcmpgtq, AVX2);
             break;
@@ -5405,9 +5676,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IGeS: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16GeS
             XMMRegister dst = i.OutputSimd128Register();
             XMMRegister src = i.InputSimd128Register(1);
@@ -5415,7 +5686,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             __ Pcmpeqb(dst, src);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8GeS
             XMMRegister dst = i.OutputSimd128Register();
             XMMRegister src = i.InputSimd128Register(1);
@@ -5423,7 +5694,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             __ Pcmpeqw(dst, src);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4GeS
             XMMRegister dst = i.OutputSimd128Register();
             XMMRegister src = i.InputSimd128Register(1);
@@ -5431,7 +5702,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             __ Pcmpeqd(dst, src);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2GeS
             __ I64x2GeS(i.OutputSimd128Register(), i.InputSimd128Register(0),
                         i.InputSimd128Register(1), kScratchDoubleReg);
@@ -5440,33 +5711,33 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         YMMRegister dst = i.OutputSimd256Register();
         YMMRegister src = i.InputSimd256Register(1);
         CpuFeatureScope avx2_scope(masm(), AVX2);
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32GeS
             DCHECK_EQ(i.OutputSimd256Register(), i.InputSimd256Register(0));
             __ vpminsb(dst, dst, src);
             __ vpcmpeqb(dst, dst, src);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16GeS
             DCHECK_EQ(i.OutputSimd256Register(), i.InputSimd256Register(0));
             __ vpminsw(dst, dst, src);
             __ vpcmpeqw(dst, dst, src);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8GeS
             DCHECK_EQ(i.OutputSimd256Register(), i.InputSimd256Register(0));
             __ vpminsd(dst, dst, src);
             __ vpcmpeqd(dst, dst, src);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x4GeS
             __ vpcmpgtq(dst, i.InputSimd256Register(1),
                         i.InputSimd256Register(0));
@@ -5486,9 +5757,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IShrU: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16ShrU
             XMMRegister dst = i.OutputSimd128Register();
             XMMRegister src = i.InputSimd128Register(0);
@@ -5502,19 +5773,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8ShrU
             // Take shift value modulo 2^4.
             ASSEMBLE_SIMD_SHIFT(psrlw, 4);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4ShrU
             // Take shift value modulo 2^5.
             ASSEMBLE_SIMD_SHIFT(psrld, 5);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2ShrU
             // Take shift value modulo 2^6.
             ASSEMBLE_SIMD_SHIFT(psrlq, 6);
@@ -5523,25 +5794,25 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32ShrU
             UNIMPLEMENTED();
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8ShrU
             // Take shift value modulo 2^4.
             ASSEMBLE_SIMD256_SHIFT(psrlw, 4);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4ShrU
             // Take shift value modulo 2^5.
             ASSEMBLE_SIMD256_SHIFT(psrld, 5);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2ShrU
             // Take shift value modulo 2^6.
             ASSEMBLE_SIMD256_SHIFT(psrlq, 6);
@@ -5638,20 +5909,20 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IMinS: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16MinS
             CpuFeatureScope scope(masm(), SSE4_1);
             ASSEMBLE_SIMD_BINOP(pminsb);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8MinS
             ASSEMBLE_SIMD_BINOP(pminsw);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4MinS
             CpuFeatureScope scope(masm(), SSE4_1);
             ASSEMBLE_SIMD_BINOP(pminsd);
@@ -5660,19 +5931,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32MinS
             ASSEMBLE_SIMD256_BINOP(pminsb, AVX2);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16MinS
             ASSEMBLE_SIMD256_BINOP(pminsw, AVX2);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8MinS
             ASSEMBLE_SIMD256_BINOP(pminsd, AVX2);
             break;
@@ -5688,20 +5959,20 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IMaxS: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16MaxS
             CpuFeatureScope scope(masm(), SSE4_1);
             ASSEMBLE_SIMD_BINOP(pmaxsb);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8MaxS
             ASSEMBLE_SIMD_BINOP(pmaxsw);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4MaxS
             CpuFeatureScope scope(masm(), SSE4_1);
             ASSEMBLE_SIMD_BINOP(pmaxsd);
@@ -5710,19 +5981,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32MaxS
             ASSEMBLE_SIMD256_BINOP(pmaxsb, AVX2);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16MaxS
             ASSEMBLE_SIMD256_BINOP(pmaxsw, AVX2);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8MaxS
             ASSEMBLE_SIMD256_BINOP(pmaxsd, AVX2);
             break;
@@ -5790,20 +6061,20 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IMinU: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16MinU
             ASSEMBLE_SIMD_BINOP(pminub);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8MinU
             CpuFeatureScope scope(masm(), SSE4_1);
             ASSEMBLE_SIMD_BINOP(pminuw);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4MinU
             CpuFeatureScope scope(masm(), SSE4_1);
             ASSEMBLE_SIMD_BINOP(pminud);
@@ -5812,19 +6083,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32MinU
             ASSEMBLE_SIMD256_BINOP(pminub, AVX2);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16MinU
             ASSEMBLE_SIMD256_BINOP(pminuw, AVX2);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8MinU
             ASSEMBLE_SIMD256_BINOP(pminud, AVX2);
             break;
@@ -5840,20 +6111,20 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IMaxU: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16MaxU
             ASSEMBLE_SIMD_BINOP(pmaxub);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8MaxU
             CpuFeatureScope scope(masm(), SSE4_1);
             ASSEMBLE_SIMD_BINOP(pmaxuw);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4MaxU
             CpuFeatureScope scope(masm(), SSE4_1);
             ASSEMBLE_SIMD_BINOP(pmaxud);
@@ -5862,19 +6133,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32MaxU
             ASSEMBLE_SIMD256_BINOP(pmaxub, AVX2);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16MaxU
             ASSEMBLE_SIMD256_BINOP(pmaxuw, AVX2);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8MaxU
             ASSEMBLE_SIMD256_BINOP(pmaxud, AVX2);
             break;
@@ -5890,18 +6161,18 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IGtU: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         XMMRegister dst = i.OutputSimd128Register();
         XMMRegister src = i.InputSimd128Register(1);
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             __ Pmaxub(dst, src);
             __ Pcmpeqb(dst, src);
             __ Pcmpeqb(kScratchDoubleReg, kScratchDoubleReg);
             __ Pxor(dst, kScratchDoubleReg);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8GtU
             __ Pmaxuw(dst, src);
             __ Pcmpeqw(dst, src);
@@ -5909,7 +6180,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             __ Pxor(dst, kScratchDoubleReg);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4GtU
             __ Pmaxud(dst, src);
             __ Pcmpeqd(dst, src);
@@ -5920,13 +6191,13 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         DCHECK_EQ(i.OutputSimd256Register(), i.InputSimd256Register(0));
         YMMRegister dst = i.OutputSimd256Register();
         YMMRegister src = i.InputSimd256Register(1);
         CpuFeatureScope avx2_scope(masm(), AVX2);
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32GtU
             __ vpmaxub(dst, dst, src);
             __ vpcmpeqb(dst, dst, src);
@@ -5935,7 +6206,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             __ vpxor(dst, dst, kScratchSimd256Reg);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16GtU
             __ vpmaxuw(dst, dst, src);
             __ vpcmpeqw(dst, dst, src);
@@ -5944,7 +6215,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             __ vpxor(dst, dst, kScratchSimd256Reg);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8GtU
             __ vpmaxud(dst, dst, src);
             __ vpcmpeqd(dst, dst, src);
@@ -5964,23 +6235,23 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IGeU: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         XMMRegister dst = i.OutputSimd128Register();
         XMMRegister src = i.InputSimd128Register(1);
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16GeU
             __ Pminub(dst, src);
             __ Pcmpeqb(dst, src);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8GeU
             __ Pminuw(dst, src);
             __ Pcmpeqw(dst, src);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4GeU
             __ Pminud(dst, src);
             __ Pcmpeqd(dst, src);
@@ -5989,25 +6260,25 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         DCHECK_EQ(i.OutputSimd256Register(), i.InputSimd256Register(0));
         YMMRegister dst = i.OutputSimd256Register();
         YMMRegister src = i.InputSimd256Register(1);
         CpuFeatureScope avx2_scope(masm(), AVX2);
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32GeU
             __ vpminub(dst, dst, src);
             __ vpcmpeqb(dst, dst, src);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16GeU
             __ vpminuw(dst, dst, src);
             __ vpcmpeqw(dst, dst, src);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x8GeU
             __ vpminud(dst, dst, src);
             __ vpcmpeqd(dst, dst, src);
@@ -6102,10 +6373,10 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64SZero: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {  // S128Zero
+      if (vec_len == VectorLength::kV128) {  // S128Zero
         XMMRegister dst = i.OutputSimd128Register();
         __ Pxor(dst, dst);
-      } else if (vec_len == kV256) {  // S256Zero
+      } else if (vec_len == VectorLength::kV256) {  // S256Zero
         YMMRegister dst = i.OutputSimd256Register();
         CpuFeatureScope avx2_scope(masm(), AVX2);
         __ vpxor(dst, dst, dst);
@@ -6116,10 +6387,10 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64SAllOnes: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {  // S128AllOnes
+      if (vec_len == VectorLength::kV128) {  // S128AllOnes
         XMMRegister dst = i.OutputSimd128Register();
         __ Pcmpeqd(dst, dst);
-      } else if (vec_len == kV256) {  // S256AllOnes
+      } else if (vec_len == VectorLength::kV256) {  // S256AllOnes
         YMMRegister dst = i.OutputSimd256Register();
         CpuFeatureScope avx2_scope(masm(), AVX2);
         __ vpcmpeqd(dst, dst, dst);
@@ -6132,16 +6403,16 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IExtractLaneS: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16ExtractLaneS
             Register dst = i.OutputRegister();
             __ Pextrb(dst, i.InputSimd128Register(0), i.InputUint8(1));
             __ movsxbl(dst, dst);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8ExtractLaneS
             Register dst = i.OutputRegister();
             __ Pextrw(dst, i.InputSimd128Register(0), i.InputUint8(1));
@@ -6178,14 +6449,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IAddSatS: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16AddSatS
             ASSEMBLE_SIMD_BINOP(paddsb);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8AddSatS
             ASSEMBLE_SIMD_BINOP(paddsw);
             break;
@@ -6193,14 +6464,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32AddSatS
             ASSEMBLE_SIMD256_BINOP(paddsb, AVX2);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16AddSatS
             ASSEMBLE_SIMD256_BINOP(paddsw, AVX2);
             break;
@@ -6216,14 +6487,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64ISubSatS: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16SubSatS
             ASSEMBLE_SIMD_BINOP(psubsb);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8SubSatS
             ASSEMBLE_SIMD_BINOP(psubsw);
             break;
@@ -6231,14 +6502,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32SubSatS
             ASSEMBLE_SIMD256_BINOP(psubsb, AVX2);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16SubSatS
             ASSEMBLE_SIMD256_BINOP(psubsw, AVX2);
             break;
@@ -6273,14 +6544,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IAddSatU: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16AddSatU
             ASSEMBLE_SIMD_BINOP(paddusb);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8AddSatU
             ASSEMBLE_SIMD_BINOP(paddusw);
             break;
@@ -6288,14 +6559,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32AddSatU
             ASSEMBLE_SIMD256_BINOP(paddusb, AVX2);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16AddSatU
             ASSEMBLE_SIMD256_BINOP(paddusw, AVX2);
             break;
@@ -6311,14 +6582,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64ISubSatU: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16SubSatU
             ASSEMBLE_SIMD_BINOP(psubusb);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8SubSatU
             ASSEMBLE_SIMD_BINOP(psubusw);
             break;
@@ -6326,14 +6597,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32SubSatU
             ASSEMBLE_SIMD256_BINOP(psubusb, AVX2);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16SubSatU
             ASSEMBLE_SIMD256_BINOP(psubusw, AVX2);
             break;
@@ -6349,14 +6620,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IRoundingAverageU: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16RoundingAverageU
             ASSEMBLE_SIMD_BINOP(pavgb);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8RoundingAverageU
             ASSEMBLE_SIMD_BINOP(pavgw);
             break;
@@ -6364,14 +6635,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           default:
             UNREACHABLE();
         }
-      } else if (vec_len == kV256) {
+      } else if (vec_len == VectorLength::kV256) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x32RoundingAverageU
             ASSEMBLE_SIMD256_BINOP(pavgb, AVX2);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x16RoundingAverageU
             ASSEMBLE_SIMD256_BINOP(pavgw, AVX2);
             break;
@@ -6531,9 +6802,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64SAnd: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {  // S128And
+      if (vec_len == VectorLength::kV128) {  // S128And
         ASSEMBLE_SIMD_BINOP(pand);
-      } else if (vec_len == kV256) {  // S256And
+      } else if (vec_len == VectorLength::kV256) {  // S256And
         ASSEMBLE_SIMD256_BINOP(pand, AVX2);
       } else {
         UNREACHABLE();
@@ -6542,9 +6813,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64SOr: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {  // S128Or
+      if (vec_len == VectorLength::kV128) {  // S128Or
         ASSEMBLE_SIMD_BINOP(por);
-      } else if (vec_len == kV256) {  // S256Or
+      } else if (vec_len == VectorLength::kV256) {  // S256Or
         ASSEMBLE_SIMD256_BINOP(por, AVX2);
       } else {
         UNREACHABLE();
@@ -6553,9 +6824,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64SXor: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {  // S128Xor
+      if (vec_len == VectorLength::kV128) {  // S128Xor
         ASSEMBLE_SIMD_BINOP(pxor);
-      } else if (vec_len == kV256) {  // S256Xor
+      } else if (vec_len == VectorLength::kV256) {  // S256Xor
         ASSEMBLE_SIMD256_BINOP(pxor, AVX2);
       } else {
         UNREACHABLE();
@@ -6564,10 +6835,10 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64SNot: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {  // S128Not
+      if (vec_len == VectorLength::kV128) {  // S128Not
         __ S128Not(i.OutputSimd128Register(), i.InputSimd128Register(0),
                    kScratchDoubleReg);
-      } else if (vec_len == kV256) {  // S256Not
+      } else if (vec_len == VectorLength::kV256) {  // S256Not
         __ S256Not(i.OutputSimd256Register(), i.InputSimd256Register(0),
                    kScratchSimd256Reg);
       } else {
@@ -6577,11 +6848,11 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64SSelect: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {  // S128Select
+      if (vec_len == VectorLength::kV128) {  // S128Select
         __ S128Select(i.OutputSimd128Register(), i.InputSimd128Register(0),
                       i.InputSimd128Register(1), i.InputSimd128Register(2),
                       kScratchDoubleReg);
-      } else if (vec_len == kV256) {  // S256Select
+      } else if (vec_len == VectorLength::kV256) {  // S256Select
         __ S256Select(i.OutputSimd256Register(), i.InputSimd256Register(0),
                       i.InputSimd256Register(1), i.InputSimd256Register(2),
                       kScratchSimd256Reg);
@@ -6592,11 +6863,11 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64SAndNot: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {  // S128AndNot
+      if (vec_len == VectorLength::kV128) {  // S128AndNot
         // The inputs have been inverted by instruction selector, so we can call
         // andnps here without any modifications.
         ASSEMBLE_SIMD_BINOP(andnps);
-      } else if (vec_len == kV256) {  // S256AndNot
+      } else if (vec_len == VectorLength::kV256) {  // S256AndNot
         // The inputs have been inverted by instruction selector, so we can call
         // andnps here without any modifications.
         ASSEMBLE_SIMD256_BINOP(andnps, AVX);
@@ -6651,7 +6922,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         SetupSimdImmediateInRegister(masm(), mask1, tmp_simd);
         __ Pshufb(kScratchDoubleReg, tmp_simd);
         uint32_t mask2[4] = {};
-        if (instr->InputAt(1)->IsSimd128Register()) {
+        if (instr->InputAt(1)->CanBeSimd128Register()) {
           XMMRegister src1 = i.InputSimd128Register(1);
           if (src1 != dst) __ Movdqa(dst, src1);
         } else {
@@ -6671,9 +6942,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     }
     case kX64I8x16Popcnt: {
-      __ I8x16Popcnt(i.OutputSimd128Register(), i.InputSimd128Register(0),
-                     i.TempSimd128Register(0), kScratchDoubleReg,
-                     kScratchRegister);
+      if (UseAvx10_1()) {
+        __ I8x16Popcnt(i.OutputSimd128Register(), i.InputSimd128Register(0),
+                       kScratchRegister);
+      } else {
+        __ I8x16Popcnt(i.OutputSimd128Register(), i.InputSimd128Register(0),
+                       kScratchRegister, i.TempSimd128Register(0),
+                       kScratchDoubleReg);
+      }
       break;
     }
     case kX64S128Load8Splat: {
@@ -6992,9 +7268,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       Register dst = i.OutputRegister();
       XMMRegister src = i.InputSimd128Register(0);
 
-      __ xorq(dst, dst);
-      __ Ptest(src, src);
-      __ setcc(not_equal, dst);
+      if (UseApxSetzucc()) {
+        __ Ptest(src, src);
+        __ setzucc(not_equal, dst);
+      } else {
+        __ xorq(dst, dst);
+        __ Ptest(src, src);
+        __ setcc(not_equal, dst);
+      }
       break;
     }
     // Need to split up all the different lane structures because the
@@ -7004,24 +7285,24 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kX64IAllTrue: {
       LaneSize lane_size = LaneSizeField::decode(opcode);
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         switch (lane_size) {
-          case kL8: {
+          case LaneSize::kL8: {
             // I8x16AllTrue
             ASSEMBLE_SIMD_ALL_TRUE(Pcmpeqb);
             break;
           }
-          case kL16: {
+          case LaneSize::kL16: {
             // I16x8AllTrue
             ASSEMBLE_SIMD_ALL_TRUE(Pcmpeqw);
             break;
           }
-          case kL32: {
+          case LaneSize::kL32: {
             // I32x4AllTrue
             ASSEMBLE_SIMD_ALL_TRUE(Pcmpeqd);
             break;
           }
-          case kL64: {
+          case LaneSize::kL64: {
             // I64x2AllTrue
             ASSEMBLE_SIMD_ALL_TRUE(Pcmpeqq);
             break;
@@ -7036,11 +7317,11 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64Blendvpd: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         __ Blendvpd(i.OutputSimd128Register(), i.InputSimd128Register(0),
                     i.InputSimd128Register(1), i.InputSimd128Register(2));
       } else {
-        DCHECK_EQ(vec_len, kV256);
+        DCHECK_EQ(vec_len, VectorLength::kV256);
         CpuFeatureScope avx_scope(masm(), AVX);
         __ vblendvpd(i.OutputSimd256Register(), i.InputSimd256Register(0),
                      i.InputSimd256Register(1), i.InputSimd256Register(2));
@@ -7049,11 +7330,11 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64Blendvps: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         __ Blendvps(i.OutputSimd128Register(), i.InputSimd128Register(0),
                     i.InputSimd128Register(1), i.InputSimd128Register(2));
       } else {
-        DCHECK_EQ(vec_len, kV256);
+        DCHECK_EQ(vec_len, VectorLength::kV256);
         CpuFeatureScope avx_scope(masm(), AVX);
         __ vblendvps(i.OutputSimd256Register(), i.InputSimd256Register(0),
                      i.InputSimd256Register(1), i.InputSimd256Register(2));
@@ -7062,11 +7343,11 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64Pblendvb: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         __ Pblendvb(i.OutputSimd128Register(), i.InputSimd128Register(0),
                     i.InputSimd128Register(1), i.InputSimd128Register(2));
       } else {
-        DCHECK_EQ(vec_len, kV256);
+        DCHECK_EQ(vec_len, VectorLength::kV256);
         CpuFeatureScope avx_scope(masm(), AVX2);
         __ vpblendvb(i.OutputSimd256Register(), i.InputSimd256Register(0),
                      i.InputSimd256Register(1), i.InputSimd256Register(2));
@@ -7091,10 +7372,10 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kX64Cvttps2dq: {
       VectorLength vec_len = VectorLengthField::decode(opcode);
-      if (vec_len == kV128) {
+      if (vec_len == VectorLength::kV128) {
         __ Cvttps2dq(i.OutputSimd128Register(), i.InputSimd128Register(0));
       } else {
-        DCHECK_EQ(vec_len, kV256);
+        DCHECK_EQ(vec_len, VectorLength::kV256);
         CpuFeatureScope avx_scope(masm(), AVX);
         __ vcvttps2dq(i.OutputSimd256Register(), i.InputSimd256Register(0));
       }
@@ -7105,19 +7386,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     }
     case kAtomicStoreWord8: {
-      ASSEMBLE_SEQ_CST_STORE(MachineRepresentation::kWord8);
+      ASSEMBLE_ATOMIC_STORE(MachineRepresentation::kWord8);
       break;
     }
     case kAtomicStoreWord16: {
-      ASSEMBLE_SEQ_CST_STORE(MachineRepresentation::kWord16);
+      ASSEMBLE_ATOMIC_STORE(MachineRepresentation::kWord16);
       break;
     }
     case kAtomicStoreWord32: {
-      ASSEMBLE_SEQ_CST_STORE(MachineRepresentation::kWord32);
+      ASSEMBLE_ATOMIC_STORE(MachineRepresentation::kWord32);
       break;
     }
     case kX64Word64AtomicStoreWord64: {
-      ASSEMBLE_SEQ_CST_STORE(MachineRepresentation::kWord64);
+      ASSEMBLE_ATOMIC_STORE(MachineRepresentation::kWord64);
       break;
     }
     case kAtomicExchangeInt8: {
@@ -7186,7 +7467,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       // Decompress pointer.
       if constexpr (COMPRESS_POINTERS_BOOL) {
         DCHECK_EQ(i.InputRegister(0), i.OutputRegister(0));
-        __ addq(i.InputRegister(0), kPtrComprCageBaseRegister);
+        __ orq(i.InputRegister(0), kPtrComprCageBaseRegister);
       }
       if (v8_flags.disable_write_barriers) break;
       // Emit write barrier.
@@ -7276,9 +7557,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
         __ lock();
         __ cmpxchgl(i.MemoryOperand(2), i.InputRegister(1));
-        // Decompress pointer if not yet decompressed. (It is already
-        // decompressed if the compared value matches the memory location.)
-        __ orq(i.OutputRegister(0), kPtrComprCageBaseRegister);
       } else {
         __ movq(written_value, i.InputRegister(1));
         RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
@@ -7286,23 +7564,31 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ cmpxchgq(i.MemoryOperand(2), i.InputRegister(1));
       }
 
-      if (v8_flags.disable_write_barriers) break;
       // Emit write barrier.
-      auto ool = zone()->New<OutOfLineRecordWrite>(
-          this, object, i.MemoryOperand(2), written_value, scratch0, scratch1,
-          RecordWriteMode::kValueIsAny, DetermineStubCallMode());
-      __ JumpIfSmi(written_value, ool->exit());
+      if (!v8_flags.disable_write_barriers) {
+        auto ool = zone()->New<OutOfLineRecordWrite>(
+            this, object, i.MemoryOperand(2), written_value, scratch0, scratch1,
+            RecordWriteMode::kValueIsAny, DetermineStubCallMode());
+        __ j(not_equal, ool->exit());
+        __ JumpIfSmi(written_value, ool->exit());
 #if V8_ENABLE_STICKY_MARK_BITS_BOOL
-      __ CheckPageFlag(object, scratch0, MemoryChunk::kIncrementalMarking,
-                       not_zero, ool->stub_call());
-      __ CheckMarkBit(object, scratch0, scratch1, carry, ool->entry());
+        __ CheckPageFlag(object, scratch0, MemoryChunk::kIncrementalMarking,
+                         not_zero, ool->stub_call());
+        __ CheckMarkBit(object, scratch0, scratch1, carry, ool->entry());
 #else   // !V8_ENABLE_STICKY_MARK_BITS_BOOL
-      static_assert(WriteBarrier::kUninterestingPagesCanBeSkipped);
-      __ CheckPageFlag(object, scratch0,
-                       MemoryChunk::kPointersFromHereAreInterestingMask,
-                       not_zero, ool->entry());
+        static_assert(WriteBarrier::kUninterestingPagesCanBeSkipped);
+        __ CheckPageFlag(object, scratch0,
+                         MemoryChunk::kPointersFromHereAreInterestingMask,
+                         not_zero, ool->entry());
 #endif  // !V8_ENABLE_STICKY_MARK_BITS_BOOL
-      __ bind(ool->exit());
+        __ bind(ool->exit());
+      }
+
+      if constexpr (COMPRESS_POINTERS_BOOL) {
+        // Decompress pointer if not yet decompressed. (It is already
+        // decompressed if the compared value matches the memory location.)
+        __ orq(i.OutputRegister(0), kPtrComprCageBaseRegister);
+      }
       break;
     }
     case kX64Word64AtomicExchangeUint64: {
@@ -7577,7 +7863,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
 #undef ASSEMBLE_SIMD_IMM_SHUFFLE
 #undef ASSEMBLE_SIMD_ALL_TRUE
 #undef ASSEMBLE_SIMD_SHIFT
-#undef ASSEMBLE_SEQ_CST_STORE
+#undef ASSEMBLE_ATOMIC_STORE
 
 namespace {
 
@@ -7618,6 +7904,28 @@ constexpr Condition FlagsConditionToCondition(FlagsCondition condition) {
   }
   UNREACHABLE();
 }
+
+#ifdef V8_ENABLE_APX_F
+// Map FlagsCondition to one implementation of EVEX-CCMP dfv.
+OszcFlags EncodeDefaultFlagsValue(FlagsCondition condition) {
+  switch (condition) {
+    case kUnorderedEqual:
+    case kEqual:
+    case kSignedLessThanOrEqual:
+    case kUnsignedLessThanOrEqual:
+      return OszcFlags({OszcBit::kZF});
+    case kSignedLessThan:
+      return OszcFlags({OszcBit::kSF});
+    case kUnsignedLessThan:
+      return OszcFlags({OszcBit::kCF});
+    case kOverflow:
+      return OszcFlags({OszcBit::kOF});
+    default:
+      return OszcFlags();
+  }
+  UNREACHABLE();
+}
+#endif  // V8_ENABLE_APX_F
 
 }  // namespace
 
@@ -7743,23 +8051,176 @@ void CodeGenerator::AssembleArchBoolean(Instruction* instr,
     __ jmp(&done, Label::kNear);
   }
   __ bind(&check);
-  __ setcc(FlagsConditionToCondition(condition), reg);
-  if (!ShouldClearOutputRegisterBeforeInstruction(this, instr)) {
-    __ movzxbl(reg, reg);
+  if (UseApxSetzucc()) {
+    __ setzucc(FlagsConditionToCondition(condition), reg);
+  } else {
+    __ setcc(FlagsConditionToCondition(condition), reg);
+    if (!ShouldClearOutputRegisterBeforeInstruction(this, instr)) {
+      __ movzxbl(reg, reg);
+    }
   }
   __ bind(&done);
 }
 
+#ifdef V8_ENABLE_APX_F
+namespace {
+void AssembleConditionalCompareChain(Instruction* instr, int64_t num_ccmps,
+                                     size_t ccmp_base_index,
+                                     CodeGenerator* gen) {
+  X64OperandConverter i(gen, instr);
+
+  for (int n = 0; n < num_ccmps; ++n) {
+    size_t opcode_index = ccmp_base_index + kCcmpOffsetOfOpcode;
+    size_t compare_lhs_index = ccmp_base_index + kCcmpOffsetOfLhs;
+    size_t compare_rhs_index = ccmp_base_index + kCcmpOffsetOfRhs;
+    size_t default_condition_index =
+        ccmp_base_index + kCcmpOffsetOfDefaultFlags;
+    size_t compare_condition_index =
+        ccmp_base_index + kCcmpOffsetOfCompareCondition;
+    ccmp_base_index += kNumCcmpOperands;
+    DCHECK_LT(ccmp_base_index, instr->InputCount() - 1);
+
+    InstructionCode code = static_cast<InstructionCode>(
+        i.ToConstant(instr->InputAt(opcode_index)).ToInt64());
+
+    FlagsCondition default_condition = static_cast<FlagsCondition>(
+        i.ToConstant(instr->InputAt(default_condition_index)).ToInt64());
+    OszcFlags dfv = EncodeDefaultFlagsValue(default_condition);
+    FlagsCondition compare_condition = static_cast<FlagsCondition>(
+        i.ToConstant(instr->InputAt(compare_condition_index)).ToInt64());
+    Condition cc = FlagsConditionToCondition(compare_condition);
+
+    const bool lhs_is_reg = HasRegisterInput(instr, compare_lhs_index);
+    const bool rhs_is_imm = HasImmediateInput(instr, compare_rhs_index);
+    const bool rhs_is_reg = HasRegisterInput(instr, compare_rhs_index);
+
+    int kSize;
+    bool is_test = false;
+    switch (ArchOpcodeField::decode(code)) {
+      case kX64Cmp8:
+        kSize = kInt8Size;
+        break;
+      case kX64Cmp16:
+        kSize = kInt16Size;
+        break;
+      case kX64Cmp32:
+        kSize = kInt32Size;
+        break;
+      case kX64Cmp:
+        kSize = kInt64Size;
+        break;
+      case kX64Test8:
+        kSize = kInt8Size;
+        is_test = true;
+        break;
+      case kX64Test16:
+        kSize = kInt16Size;
+        is_test = true;
+        break;
+      case kX64Test32:
+        kSize = kInt32Size;
+        is_test = true;
+        break;
+      case kX64Test:
+        kSize = kInt64Size;
+        is_test = true;
+        break;
+      default:
+        UNREACHABLE();
+    }
+
+    if (lhs_is_reg) {
+      Register lhs = i.InputRegister(compare_lhs_index);
+      if (rhs_is_imm) {
+        Immediate rhs = i.InputImmediate(compare_rhs_index);
+        if (is_test) {
+          gen->masm()->Ctest(lhs, rhs, dfv, cc, kSize);
+        } else {
+          gen->masm()->Ccmp(lhs, rhs, dfv, cc, kSize);
+        }
+      } else if (rhs_is_reg) {
+        Register rhs = i.InputRegister(compare_rhs_index);
+        if (is_test) {
+          gen->masm()->Ctest(lhs, rhs, dfv, cc, kSize);
+        } else {
+          gen->masm()->Ccmp(lhs, rhs, dfv, cc, kSize);
+        }
+      } else {
+        Operand rhs = i.InputOperand(compare_rhs_index);
+        if (is_test) {
+          // CTEST has no (Register, Operand) encoding; swap since TEST is
+          // symmetric: A AND B sets the same flags as B AND A.
+          gen->masm()->Ctest(rhs, lhs, dfv, cc, kSize);
+        } else {
+          gen->masm()->Ccmp(lhs, rhs, dfv, cc, kSize);
+        }
+      }
+    } else {
+      Operand lhs = i.InputOperand(compare_lhs_index);
+      if (rhs_is_imm) {
+        Immediate rhs = i.InputImmediate(compare_rhs_index);
+        if (is_test) {
+          gen->masm()->Ctest(lhs, rhs, dfv, cc, kSize);
+        } else {
+          gen->masm()->Ccmp(lhs, rhs, dfv, cc, kSize);
+        }
+      } else if (rhs_is_reg) {
+        Register rhs = i.InputRegister(compare_rhs_index);
+        if (is_test) {
+          gen->masm()->Ctest(lhs, rhs, dfv, cc, kSize);
+        } else {
+          gen->masm()->Ccmp(lhs, rhs, dfv, cc, kSize);
+        }
+      } else {
+        UNREACHABLE();
+      }
+    }
+  }
+}
+}  // namespace
+#endif  // V8_ENABLE_APX_F
+
 #ifdef V8_ENABLE_WEBASSEMBLY
 void CodeGenerator::AssembleArchConditionalTrap(Instruction* instr,
                                                 FlagsCondition condition) {
+#ifdef V8_ENABLE_APX_F
+  DCHECK_GE(instr->InputCount(), 6);
+  X64OperandConverter i(this, instr);
+  size_t num_ccmps_index =
+      instr->InputCount() - kConditionalTrapEndOffsetOfNumCcmps;
+  int64_t num_ccmps = i.ToConstant(instr->InputAt(num_ccmps_index)).ToInt64();
+  size_t ccmp_base_index = instr->InputCount() -
+                           kConditionalTrapEndOffsetOfCondition -
+                           kNumCcmpOperands * num_ccmps;
+  AssembleConditionalCompareChain(instr, num_ccmps, ccmp_base_index, this);
+  Condition cc = FlagsConditionToCondition(condition);
+  auto ool = zone()->New<WasmOutOfLineTrap>(this, instr);
+  Label* tlabel = ool->entry();
+  __ j(cc, tlabel);
+#else
   UNREACHABLE();
+#endif  // V8_ENABLE_APX_F
 }
 #endif  // V8_ENABLE_WEBASSEMBLY
 
 void CodeGenerator::AssembleArchConditionalBranch(Instruction* instr,
                                                   BranchInfo* branch) {
+#ifdef V8_ENABLE_APX_F
+  DCHECK_GE(instr->InputCount(), 6);
+  X64OperandConverter i(this, instr);
+  size_t num_ccmps_index =
+      instr->InputCount() - kConditionalBranchEndOffsetOfNumCcmps;
+  int64_t num_ccmps = i.ToConstant(instr->InputAt(num_ccmps_index)).ToInt64();
+  size_t ccmp_base_index = instr->InputCount() -
+                           kConditionalBranchEndOffsetOfCondition -
+                           kNumCcmpOperands * num_ccmps;
+  AssembleConditionalCompareChain(instr, num_ccmps, ccmp_base_index, this);
+  Condition cc = FlagsConditionToCondition(branch->condition);
+  __ j(cc, branch->true_label);
+  if (!branch->fallthru) __ jmp(branch->false_label);
+#else
   UNREACHABLE();
+#endif  // V8_ENABLE_APX_F
 }
 
 void CodeGenerator::AssembleArchBinarySearchSwitchRange(
@@ -7841,7 +8302,11 @@ void CodeGenerator::AssembleArchSelect(Instruction* instr,
   MachineRepresentation rep =
       LocationOperand::cast(instr->OutputAt(0))->representation();
   Condition cc = FlagsConditionToCondition(condition);
-  DCHECK_EQ(i.OutputRegister(), i.InputRegister(instr->InputCount() - 2));
+  bool use_apx_cmovcc = UseApxCmovcc();
+  if (!use_apx_cmovcc) {
+    DCHECK_EQ(i.OutputRegister(), i.InputRegister(instr->InputCount() - 2));
+  }
+  size_t false_value_index = instr->InputCount() - 2;
   size_t last_input = instr->InputCount() - 1;
   // kUnorderedNotEqual can be implemented more efficiently than
   // kUnorderedEqual. As the OR of two flags, it can be done with just two
@@ -7850,27 +8315,67 @@ void CodeGenerator::AssembleArchSelect(Instruction* instr,
   DCHECK_NE(condition, kUnorderedEqual);
   if (rep == MachineRepresentation::kWord32) {
     if (HasRegisterInput(instr, last_input)) {
-      __ cmovl(cc, i.OutputRegister(), i.InputRegister(last_input));
-      if (condition == kUnorderedNotEqual) {
-        __ cmovl(parity_even, i.OutputRegister(), i.InputRegister(last_input));
+      if (use_apx_cmovcc) {
+        __ cfcmovl(cc, i.OutputRegister(), i.InputRegister(false_value_index),
+                   i.InputRegister(last_input));
+        if (condition == kUnorderedNotEqual) {
+          __ cfcmovl(parity_even, i.OutputRegister(), i.OutputRegister(),
+                     i.InputRegister(last_input));
+        }
+      } else {
+        __ cmovl(cc, i.OutputRegister(), i.InputRegister(last_input));
+        if (condition == kUnorderedNotEqual) {
+          __ cmovl(parity_even, i.OutputRegister(),
+                   i.InputRegister(last_input));
+        }
       }
     } else {
-      __ cmovl(cc, i.OutputRegister(), i.InputOperand(last_input));
-      if (condition == kUnorderedNotEqual) {
-        __ cmovl(parity_even, i.OutputRegister(), i.InputOperand(last_input));
+      if (use_apx_cmovcc) {
+        __ cfcmovl(cc, i.OutputRegister(), i.InputRegister(false_value_index),
+                   i.InputOperand(last_input));
+        if (condition == kUnorderedNotEqual) {
+          __ cfcmovl(parity_even, i.OutputRegister(), i.OutputRegister(),
+                     i.InputOperand(last_input));
+        }
+      } else {
+        __ cmovl(cc, i.OutputRegister(), i.InputOperand(last_input));
+        if (condition == kUnorderedNotEqual) {
+          __ cmovl(parity_even, i.OutputRegister(), i.InputOperand(last_input));
+        }
       }
     }
   } else {
     DCHECK_EQ(rep, MachineRepresentation::kWord64);
     if (HasRegisterInput(instr, last_input)) {
-      __ cmovq(cc, i.OutputRegister(), i.InputRegister(last_input));
-      if (condition == kUnorderedNotEqual) {
-        __ cmovq(parity_even, i.OutputRegister(), i.InputRegister(last_input));
+      if (use_apx_cmovcc) {
+        __ cfcmovq(cc, i.OutputRegister(), i.InputRegister(false_value_index),
+                   i.InputRegister(last_input));
+        if (condition == kUnorderedNotEqual) {
+          __ cfcmovq(parity_even, i.OutputRegister(),
+                     i.InputRegister(false_value_index),
+                     i.InputRegister(last_input));
+        }
+      } else {
+        __ cmovq(cc, i.OutputRegister(), i.InputRegister(last_input));
+        if (condition == kUnorderedNotEqual) {
+          __ cmovq(parity_even, i.OutputRegister(),
+                   i.InputRegister(last_input));
+        }
       }
     } else {
-      __ cmovq(cc, i.OutputRegister(), i.InputOperand(last_input));
-      if (condition == kUnorderedNotEqual) {
-        __ cmovq(parity_even, i.OutputRegister(), i.InputOperand(last_input));
+      if (use_apx_cmovcc) {
+        __ cfcmovq(cc, i.OutputRegister(), i.InputRegister(false_value_index),
+                   i.InputOperand(last_input));
+        if (condition == kUnorderedNotEqual) {
+          __ cfcmovq(parity_even, i.OutputRegister(),
+                     i.InputRegister(false_value_index),
+                     i.InputOperand(last_input));
+        }
+      } else {
+        __ cmovq(cc, i.OutputRegister(), i.InputOperand(last_input));
+        if (condition == kUnorderedNotEqual) {
+          __ cmovq(parity_even, i.OutputRegister(), i.InputOperand(last_input));
+        }
       }
     }
   }
@@ -7896,46 +8401,55 @@ void CodeGenerator::FinishFrame(Frame* frame) {
   if (!saves.is_empty()) {  // Save callee-saved registers.
     frame->AllocateSavedCalleeRegisterSlots(saves.Count());
   }
+  if (V8_X64_16BYTE_STACK_ALIGNMENT_BOOL) {
+    frame->AlignFrame(2 * kSystemPointerSize);
+  }
 }
 
 void CodeGenerator::AssembleConstructFrame() {
+  DCHECK(frame_access_state()->has_frame());
   auto call_descriptor = linkage()->GetIncomingDescriptor();
-  if (frame_access_state()->has_frame()) {
-    int pc_base = __ pc_offset();
 
-    if (call_descriptor->IsCFunctionCall()) {
-      __ pushq(rbp);
-      __ movq(rbp, rsp);
-#if V8_ENABLE_WEBASSEMBLY
-      if (info()->GetOutputStackFrameType() == StackFrame::C_WASM_ENTRY) {
-        __ Push(Immediate(StackFrame::TypeToMarker(StackFrame::C_WASM_ENTRY)));
-        // Reserve stack space for saving the c_entry_fp later.
-        __ AllocateStackSpace(kSystemPointerSize);
-      }
-#endif  // V8_ENABLE_WEBASSEMBLY
-    } else if (call_descriptor->IsJSFunctionCall()) {
-      __ Prologue();
-    } else {
-      __ StubPrologue(info()->GetOutputStackFrameType());
-#if V8_ENABLE_WEBASSEMBLY
-      if (call_descriptor->IsAnyWasmFunctionCall() ||
-          call_descriptor->IsWasmImportWrapper() ||
-          call_descriptor->IsWasmCapiFunction()) {
-        // For import wrappers and C-API functions, this stack slot is only used
-        // for printing stack traces in V8. Also, it holds a WasmImportData
-        // instead of the trusted instance data, which is taken care of in the
-        // frames accessors.
-        __ pushq(kWasmImplicitArgRegister);
-      }
-      if (call_descriptor->IsWasmCapiFunction()) {
-        // Reserve space for saving the PC later.
-        __ AllocateStackSpace(kSystemPointerSize);
-      }
-#endif  // V8_ENABLE_WEBASSEMBLY
-    }
-
-    unwinding_info_writer_.MarkFrameConstructed(pc_base);
+  if (V8_X64_16BYTE_STACK_ALIGNMENT_BOOL) {
+    // The frame has been previously padded in CodeGenerator::FinishFrame().
+    DCHECK_EQ(frame()->GetTotalFrameSlotCount() % 2, 0);
+    DCHECK_EQ(frame()->GetReturnSlotCount() % 2, 0);
   }
+
+  int pc_base = __ pc_offset();
+
+  if (call_descriptor->IsCFunctionCall()) {
+    __ pushq(rbp);
+    __ movq(rbp, rsp);
+#if V8_ENABLE_WEBASSEMBLY
+    if (info()->GetOutputStackFrameType() == StackFrame::C_WASM_ENTRY) {
+      __ Push(Immediate(StackFrame::TypeToMarker(StackFrame::C_WASM_ENTRY)));
+      // Reserve stack space for saving the c_entry_fp later.
+      __ AllocateStackSpace(kSystemPointerSize);
+    }
+#endif  // V8_ENABLE_WEBASSEMBLY
+  } else if (call_descriptor->IsJSFunctionCall()) {
+    __ Prologue();
+  } else {
+    __ StubPrologue(info()->GetOutputStackFrameType());
+#if V8_ENABLE_WEBASSEMBLY
+    if (call_descriptor->IsAnyWasmFunctionCall() ||
+        call_descriptor->IsWasmImportWrapper() ||
+        call_descriptor->IsWasmCapiFunction()) {
+      // For import wrappers and C-API functions, this stack slot is only used
+      // for printing stack traces in V8. Also, it holds a WasmImportData
+      // instead of the trusted instance data, which is taken care of in the
+      // frames accessors.
+      __ pushq(kWasmImplicitArgRegister);
+    }
+    if (call_descriptor->IsWasmCapiFunction()) {
+      // Reserve space for saving the PC later.
+      __ AllocateStackSpace(kSystemPointerSize);
+    }
+#endif  // V8_ENABLE_WEBASSEMBLY
+  }
+
+  unwinding_info_writer_.MarkFrameConstructed(pc_base);
   int required_slots =
       frame()->GetTotalFrameSlotCount() - frame()->GetFixedSlotCount();
 
@@ -7965,77 +8479,95 @@ void CodeGenerator::AssembleConstructFrame() {
   const RegList saves = call_descriptor->CalleeSavedRegisters();
   const DoubleRegList saves_fp = call_descriptor->CalleeSavedFPRegisters();
 
-  if (required_slots > 0) {
-    DCHECK(frame_access_state()->has_frame());
 #if V8_ENABLE_WEBASSEMBLY
-    if (info()->IsWasm() && required_slots * kSystemPointerSize > 4 * KB) {
-      // For WebAssembly functions with big frames we have to do the stack
-      // overflow check before we construct the frame. Otherwise we may not
-      // have enough space on the stack to call the runtime for the stack
-      // overflow.
-      Label done;
+  const bool is_js_to_wasm = code_kind() == CodeKind::JS_TO_WASM_FUNCTION;
+  DCHECK_GE(required_slots, 0);
+  size_t stack_space =
+      static_cast<size_t>(required_slots) * kSystemPointerSize +
+      GetStackCheckOffset();
+  if (is_js_to_wasm || (info()->IsWasm() && stack_space > 4 * KB)) {
+    // For WebAssembly functions with big frames we have to do the stack
+    // overflow check before we allocate the frame slots. Otherwise we may not
+    // have enough space on the stack to call the runtime for the stack
+    // overflow.
+    // For compiled JS-to-Wasm wrappers, we unconditionally emit a stack check
+    // here because they are entered directly from JavaScript without an
+    // Ignition bytecode stack check, and may be invoked near stack exhaustion.
+    Label done;
 
-      // If the frame is bigger than the stack, we throw the stack overflow
-      // exception unconditionally. Thereby we can avoid the integer overflow
-      // check in the condition code.
-      if (required_slots * kSystemPointerSize < v8_flags.stack_size * KB) {
+    // If the frame is bigger than the stack, we throw the stack overflow
+    // exception unconditionally. Thereby we can avoid the integer overflow
+    // check in the condition code.
+    if (stack_space < static_cast<size_t>(v8_flags.stack_size) * KB) {
+      if (stack_space == 0) {
+        __ cmpq(rsp, __ StackLimitAsOperand(StackLimitKind::kRealStackLimit));
+      } else {
         __ movq(kScratchRegister,
                 __ StackLimitAsOperand(StackLimitKind::kRealStackLimit));
-        __ addq(kScratchRegister,
-                Immediate(required_slots * kSystemPointerSize));
+        __ addq(kScratchRegister, Immediate(static_cast<int32_t>(stack_space)));
         __ cmpq(rsp, kScratchRegister);
-        __ j(above_equal, &done, Label::kNear);
       }
-
-      if (v8_flags.experimental_wasm_growable_stacks) {
-        RegList regs_to_save;
-        regs_to_save.set(WasmHandleStackOverflowDescriptor::GapRegister());
-        regs_to_save.set(
-            WasmHandleStackOverflowDescriptor::FrameBaseRegister());
-        for (auto reg : wasm::kGpParamRegisters) regs_to_save.set(reg);
-        __ PushAll(regs_to_save);
-        DoubleRegList fp_regs_to_save;
-        for (auto reg : wasm::kFpParamRegisters) fp_regs_to_save.set(reg);
-        __ PushAll(fp_regs_to_save);
-        __ movq(WasmHandleStackOverflowDescriptor::GapRegister(),
-                Immediate(required_slots * kSystemPointerSize));
-        __ movq(WasmHandleStackOverflowDescriptor::FrameBaseRegister(), rbp);
-        __ addq(WasmHandleStackOverflowDescriptor::FrameBaseRegister(),
-                Immediate(static_cast<int32_t>(
-                    call_descriptor->ParameterSlotCount() * kSystemPointerSize +
-                    CommonFrameConstants::kFixedFrameSizeAboveFp)));
-        __ near_call(static_cast<Address>(Builtin::kWasmHandleStackOverflow),
-                     RelocInfo::WASM_STUB_CALL);
-        // If the call successfully grew the stack, we don't expect it to have
-        // allocated any heap objects or otherwise triggered any GC.
-        // If it was not able to grow the stack, it may have triggered a GC when
-        // allocating the stack overflow exception object, but the call did not
-        // return in this case.
-        // So either way, we can just record an empty safepoint here.
-        ReferenceMap* reference_map = zone()->New<ReferenceMap>(zone());
-        RecordSafepoint(reference_map);
-        __ PopAll(fp_regs_to_save);
-        __ PopAll(regs_to_save);
-      } else {
-        __ near_call(static_cast<intptr_t>(Builtin::kWasmStackOverflow),
-                     RelocInfo::WASM_STUB_CALL);
-        // The call does not return, hence we can ignore any references and just
-        // define an empty safepoint.
-        ReferenceMap* reference_map = zone()->New<ReferenceMap>(zone());
-        RecordSafepoint(reference_map);
-        __ AssertUnreachable(AbortReason::kUnexpectedReturnFromWasmTrap);
-      }
-      __ bind(&done);
+      __ j(above_equal, &done, Label::kNear);
     }
+
+    if (is_js_to_wasm) {
+      __ CallRuntime(Runtime::kThrowStackOverflow);
+      // RecordSafepointWithoutTaggedSlots is safe here because no tagged spill
+      // slots or parameters have been allocated on the stack frame yet.
+      RecordSafepointWithoutTaggedSlots();
+      __ AssertUnreachable(AbortReason::kUnexpectedReturnFromThrow);
+    } else if (v8_flags.wasm_growable_stacks) {
+      RegList regs_to_save;
+      regs_to_save.set(WasmHandleStackOverflowDescriptor::GapRegister());
+      regs_to_save.set(WasmHandleStackOverflowDescriptor::FrameBaseRegister());
+      regs_to_save.set(
+          WasmHandleStackOverflowDescriptor::ParameterSlotsSizeRegister());
+      for (auto reg : wasm::kGpParamRegisters) regs_to_save.set(reg);
+      __ PushAll(regs_to_save);
+      DoubleRegList fp_regs_to_save;
+      for (auto reg : wasm::kFpParamRegisters) fp_regs_to_save.set(reg);
+      __ PushAll(fp_regs_to_save);
+      __ movq(WasmHandleStackOverflowDescriptor::GapRegister(),
+              Immediate(static_cast<int32_t>(stack_space)));
+      __ movq(WasmHandleStackOverflowDescriptor::FrameBaseRegister(), rbp);
+      __ addq(WasmHandleStackOverflowDescriptor::FrameBaseRegister(),
+              Immediate(static_cast<int32_t>(
+                  (call_descriptor->ParameterSlotCount() +
+                   call_descriptor->ReturnSlotCount()) *
+                      kSystemPointerSize +
+                  CommonFrameConstants::kFixedFrameSizeAboveFp)));
+      __ movq(WasmHandleStackOverflowDescriptor::ParameterSlotsSizeRegister(),
+              Immediate(static_cast<int32_t>(
+                  call_descriptor->ParameterSlotCount() * kSystemPointerSize)));
+      __ near_call(static_cast<Address>(Builtin::kWasmHandleStackOverflow),
+                   RelocInfo::WASM_STUB_CALL);
+      // If the call successfully grew the stack, we don't expect it to have
+      // allocated any heap objects or otherwise triggered any GC.
+      // If it was not able to grow the stack, it may have triggered a GC when
+      // allocating the stack overflow exception object, but the call did not
+      // return in this case.
+      // So either way, we can just record an empty safepoint here.
+      RecordSafepointWithoutTaggedSlots();
+      __ PopAll(fp_regs_to_save);
+      __ PopAll(regs_to_save);
+    } else {
+      __ near_call(static_cast<intptr_t>(Builtin::kWasmStackOverflow),
+                   RelocInfo::WASM_STUB_CALL);
+      // The call does not return, hence we can ignore any references and just
+      // define an empty safepoint.
+      RecordSafepointWithoutTaggedSlots();
+      __ AssertUnreachable(AbortReason::kUnexpectedReturnFromWasmTrap);
+    }
+    __ bind(&done);
+  }
 #endif  // V8_ENABLE_WEBASSEMBLY
 
-    // Skip callee-saved and return slots, which are created below.
-    required_slots -= saves.Count();
-    required_slots -= saves_fp.Count() * (kQuadWordSize / kSystemPointerSize);
-    required_slots -= frame()->GetReturnSlotCount();
-    if (required_slots > 0) {
-      __ AllocateStackSpace(required_slots * kSystemPointerSize);
-    }
+  // Skip callee-saved and return slots, which are created below.
+  required_slots -= saves.Count();
+  required_slots -= saves_fp.Count() * (kQuadWordSize / kSystemPointerSize);
+  required_slots -= frame()->GetReturnSlotCount();
+  if (required_slots > 0) {
+    __ AllocateStackSpace(required_slots * kSystemPointerSize);
   }
 
   if (!saves_fp.is_empty()) {  // Save callee-saved XMM registers.
@@ -8113,31 +8645,6 @@ void CodeGenerator::AssembleReturn(InstructionOperand* additional_pop_count) {
     }
   }
 
-#if V8_ENABLE_WEBASSEMBLY
-  if (call_descriptor->IsAnyWasmFunctionCall() &&
-      v8_flags.experimental_wasm_growable_stacks) {
-    __ cmpq(
-        MemOperand(rbp, TypedFrameConstants::kFrameTypeOffset),
-        Immediate(StackFrame::TypeToMarker(StackFrame::WASM_SEGMENT_START)));
-    Label done;
-    __ j(not_equal, &done);
-    RegList regs_to_save;
-    for (auto reg : wasm::kGpReturnRegisters) regs_to_save.set(reg);
-    __ PushAll(regs_to_save);
-    DoubleRegList fp_regs_to_save;
-    for (auto reg : wasm::kFpReturnRegisters) fp_regs_to_save.set(reg);
-    __ PushAll(fp_regs_to_save);
-    __ PrepareCallCFunction(1);
-    __ LoadAddress(kCArgRegs[0], ExternalReference::isolate_address());
-    __ CallCFunction(ExternalReference::wasm_shrink_stack(), 1);
-    // Restore old FP. We don't need to restore old SP explicitly, because
-    // it will be restored from FP inside of AssembleDeconstructFrame.
-    __ movq(rbp, kReturnRegister0);
-    __ PopAll(fp_regs_to_save);
-    __ PopAll(regs_to_save);
-    __ bind(&done);
-  }
-#endif  // V8_ENABLE_WEBASSEMBLY
 
   Register argc_reg = rcx;
   // Functions with JS linkage have at least one parameter (the receiver).
@@ -8244,10 +8751,7 @@ AllocatedOperand CodeGenerator::Push(InstructionOperand* source) {
   auto rep = LocationOperand::cast(source)->representation();
   int new_slots = ElementSizeInPointers(rep);
   X64OperandConverter g(this, nullptr);
-  int last_frame_slot_id =
-      frame_access_state_->frame()->GetTotalFrameSlotCount() - 1;
-  int sp_delta = frame_access_state_->sp_delta();
-  int slot_id = last_frame_slot_id + sp_delta + new_slots;
+  int slot_id = frame_access_state()->GetSPSlotCount() - 1 + new_slots;
   AllocatedOperand stack_slot(LocationOperand::STACK_SLOT, rep, slot_id);
   if (source->IsRegister()) {
     __ pushq(g.ToRegister(source));
@@ -8273,21 +8777,20 @@ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
   if (dest->IsRegister()) {
     frame_access_state()->IncreaseSPDelta(-dropped_slots);
     __ popq(g.ToRegister(dest));
-  } else if (dest->IsStackSlot() || dest->IsFloatStackSlot() ||
-             dest->IsDoubleStackSlot()) {
+  } else if ((dest->IsStackSlot() || dest->IsFloatStackSlot() ||
+              dest->IsDoubleStackSlot()) &&
+             dropped_slots == 1) {
     frame_access_state()->IncreaseSPDelta(-dropped_slots);
     __ popq(g.ToOperand(dest));
   } else {
-    int last_frame_slot_id =
-        frame_access_state_->frame()->GetTotalFrameSlotCount() - 1;
-    int sp_delta = frame_access_state_->sp_delta();
-    int slot_id = last_frame_slot_id + sp_delta;
+    int slot_id = frame_access_state()->GetSPSlotCount() - 1;
     AllocatedOperand stack_slot(LocationOperand::STACK_SLOT, rep, slot_id);
     AssembleMove(&stack_slot, dest);
     frame_access_state()->IncreaseSPDelta(-dropped_slots);
     __ addq(rsp, Immediate(dropped_slots * kSystemPointerSize));
   }
   temp_slots_ -= dropped_slots;
+  DCHECK_GE(temp_slots_, 0);
 }
 
 void CodeGenerator::PopTempStackSlots() {
@@ -8352,14 +8855,6 @@ void CodeGenerator::SetPendingMove(MoveOperands* move) {
 }
 
 namespace {
-
-bool Is32BitOperand(InstructionOperand* operand) {
-  DCHECK(operand->IsStackSlot() || operand->IsRegister());
-  MachineRepresentation mr = LocationOperand::cast(operand)->representation();
-  return mr == MachineRepresentation::kWord32 ||
-         mr == MachineRepresentation::kCompressed ||
-         mr == MachineRepresentation::kCompressedPointer;
-}
 
 // When we need only 32 bits, move only 32 bits. Benefits:
 // - Save a byte here and there (depending on the destination
@@ -8491,19 +8986,18 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
       } else {
         DCHECK(source->IsFPRegister());
         XMMRegister src = g.ToDoubleRegister(source);
-        MachineRepresentation rep =
+        MachineRepresentation src_rep =
             LocationOperand::cast(source)->representation();
+        MachineRepresentation dst_rep =
+            LocationOperand::cast(destination)->representation();
+        MachineRepresentation rep =
+            ElementSizeInBytes(dst_rep) < ElementSizeInBytes(src_rep) ? dst_rep
+                                                                      : src_rep;
         if (rep == MachineRepresentation::kSimd128) {
           __ Movups(dst, src);
         } else if (rep == MachineRepresentation::kSimd256) {
           CpuFeatureScope avx_scope(masm(), AVX);
-          // Whether the ymm source should be used as a xmm.
-          if (source->IsSimd256Register() &&
-              destination->IsSimd128StackSlot()) {
-            __ vmovups(dst, g.ToSimd128Register(source));
-          } else {
-            __ vmovups(dst, g.ToSimd256Register(source));
-          }
+          __ vmovups(dst, g.ToSimd256Register(source));
         } else {
           __ Movsd(dst, src);
         }
@@ -8554,21 +9048,20 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
         // 32-bit on the stack.
         __ movq(dst, kScratchRegister);
       } else {
-        MachineRepresentation rep =
+        MachineRepresentation src_rep =
             LocationOperand::cast(source)->representation();
+        MachineRepresentation dst_rep =
+            LocationOperand::cast(destination)->representation();
+        MachineRepresentation rep =
+            ElementSizeInBytes(dst_rep) < ElementSizeInBytes(src_rep) ? dst_rep
+                                                                      : src_rep;
         if (rep == MachineRepresentation::kSimd128) {
           __ Movups(kScratchDoubleReg, src);
           __ Movups(dst, kScratchDoubleReg);
         } else if (rep == MachineRepresentation::kSimd256) {
           CpuFeatureScope avx_scope(masm(), AVX);
-          if (source->IsSimd256StackSlot() &&
-              destination->IsSimd128StackSlot()) {
-            __ vmovups(kScratchDoubleReg, src);
-            __ vmovups(dst, kScratchDoubleReg);
-          } else {
-            __ vmovups(kScratchSimd256Reg, src);
-            __ vmovups(dst, kScratchSimd256Reg);
-          }
+          __ vmovups(kScratchSimd256Reg, src);
+          __ vmovups(dst, kScratchSimd256Reg);
         } else {
           __ Movsd(kScratchDoubleReg, src);
           __ Movsd(dst, kScratchDoubleReg);
@@ -8720,6 +9213,7 @@ void CodeGenerator::AssembleSwap(InstructionOperand* source,
         // Use the XOR trick to swap without a temporary. The xorps may read
         // from unaligned address, causing a slowdown, but swaps
         // between slots should be rare.
+        CpuFeatureScope avx_scope(masm(), AVX);
         __ vmovups(kScratchSimd256Reg, src);
         __ vxorps(kScratchSimd256Reg, kScratchSimd256Reg,
                   dst);  // scratch contains src ^ dst.

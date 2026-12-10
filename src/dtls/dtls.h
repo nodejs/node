@@ -33,6 +33,18 @@ void RecordTimestampStat(Stats* stats) {
 
 #define DTLS_STAT_FIELD(_, name) uint64_t name;
 
+// How long a server handshake may wait to complete the cookie exchange
+// before it is dropped. A real client answers a HelloVerifyRequest or
+// HelloRetryRequest within a round trip and retransmits its first
+// ClientHello on a 1s timer if the answer is lost, so this allows several
+// retransmits while keeping the state a forged source can pin short-lived.
+constexpr uint64_t kValidationTimeoutMs = 10000;
+
+// Most server handshakes that may be awaiting the cookie exchange at once.
+// Each holds an SSL with a possibly fragmented ClientHello buffered in it;
+// the oldest is dropped to make room for a new one.
+constexpr size_t kMaxPendingHandshakes = 1024;
+
 // ============================================================================
 // Stats X-macros: V(ENUM_NAME, field_name)
 
@@ -45,7 +57,9 @@ void RecordTimestampStat(Stats* stats) {
   V(PACKETS_SENT, packets_sent)                                                \
   V(SERVER_SESSIONS, server_sessions)                                          \
   V(CLIENT_SESSIONS, client_sessions)                                          \
-  V(SERVER_BUSY_COUNT, server_busy_count)
+  V(SERVER_BUSY_COUNT, server_busy_count)                                      \
+  V(SERVER_REJECTED_COUNT, server_rejected_count)                              \
+  V(SERVER_REFUSED_COUNT, server_refused_count)
 
 #define DTLS_SESSION_STATS(V)                                                  \
   V(CREATED_AT, created_at)                                                    \
@@ -78,6 +92,7 @@ enum DTLSSessionStateIndex {
   IDX_SESSION_STATE_CLOSING,
   IDX_SESSION_STATE_DESTROYED,
   IDX_SESSION_STATE_HAS_MESSAGE_LISTENER,
+  IDX_SESSION_STATE_HAS_KEYLOG_LISTENER,
   IDX_SESSION_STATE_COUNT
 };
 

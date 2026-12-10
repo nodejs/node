@@ -120,6 +120,7 @@ function testRenegotiationUnsupported() {
       port: server.address().port,
       rejectUnauthorized: false,
       maxVersion: 'TLSv1.2',
+      allowRenegotiation: true,
     }, common.mustCall(() => {
       const ok = client.renegotiate({}, common.mustCall((err) => {
         assert.throws(() => { throw err; }, {
@@ -162,33 +163,6 @@ function testEphemeralKeyInfo() {
         name: 'prime256v1',
         size: undefined,
       });
-      server.close();
-    }));
-  }));
-}
-
-/**
- * The protocol matrix tests cover OpenSSL behavior for legacy TLS protocols.
- * For BoringSSL we only need to exhibit that a TLSv1-only client cannot connect
- * to a server whose minimum protocol is TLS 1.2; the client receives the
- * protocol-version alert instead of the OpenSSL version-specific matrix.
- */
-function testLegacyProtocolUnsupported() {
-  const server = tls.createServer({
-    key: fixtures.readKey('agent2-key.pem'),
-    cert: fixtures.readKey('agent2-cert.pem'),
-    minVersion: 'TLSv1.2',
-  }, common.mustNotCall());
-
-  server.on('tlsClientError', common.mustCall());
-  server.listen(0, common.mustCall(() => {
-    const client = tls.connect({
-      port: server.address().port,
-      rejectUnauthorized: false,
-      secureProtocol: 'TLSv1_method',
-    }, common.mustNotCall());
-    client.on('error', common.mustCall((err) => {
-      assert.strictEqual(err.code, 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION');
       server.close();
     }));
   }));
@@ -335,7 +309,6 @@ module.exports = {
   assertNoCipherMatch,
   assertOpenSSLSecurityLevelsUnsupported,
   testEphemeralKeyInfo,
-  testLegacyProtocolUnsupported,
   testMultiPfxSelectionDifference,
   testPskTls13Unsupported,
   testRenegotiationUnsupported,

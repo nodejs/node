@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "src/builtins/builtins-inl.h"
 #include "src/codegen/assembler-inl.h"
 #include "src/codegen/callable.h"
 #include "src/codegen/interface-descriptors-inl.h"
@@ -15,6 +16,10 @@
 #include "src/compiler/node-matchers.h"
 #include "src/compiler/osr.h"
 #include "src/heap/mutable-page.h"
+#include "src/objects/code-inl.h"
+#include "src/objects/js-function-inl.h"
+#include "src/objects/shared-function-info-inl.h"
+#include "src/sandbox/js-dispatch-table-inl.h"
 
 namespace v8 {
 namespace internal {
@@ -147,7 +152,7 @@ class OutOfLineRecordWrite final : public OutOfLineCode {
   OutOfLineRecordWrite(
       CodeGenerator* gen, Register object, Operand offset, Register value,
       RecordWriteMode mode, StubCallMode stub_mode,
-      IndirectPointerTag indirect_pointer_tag = kIndirectPointerNullTag)
+      TrustedPointerTag trusted_pointer_tag = kTrustedPointerNullTag)
       : OutOfLineCode(gen),
         object_(object),
         offset_(offset),
@@ -158,20 +163,20 @@ class OutOfLineRecordWrite final : public OutOfLineCode {
 #endif  // V8_ENABLE_WEBASSEMBLY
         must_save_ra_(!gen->frame_access_state()->has_frame()),
         zone_(gen->zone()),
-        indirect_pointer_tag_(indirect_pointer_tag) {
+        trusted_pointer_tag_(trusted_pointer_tag) {
   }
 
   void Generate() final {
     // When storing an indirect pointer, the value will always be a
     // full/decompressed pointer.
     if (COMPRESS_POINTERS_BOOL &&
-        mode_ != RecordWriteMode::kValueIsIndirectPointer) {
+        mode_ != RecordWriteMode::kValueIsTrustedPointer) {
       __ DecompressTagged(value_, value_);
     }
 
     // No need to check value page flags with the indirect pointer write barrier
     // because the value is always an ExposedTrustedObject.
-    if (mode_ != RecordWriteMode::kValueIsIndirectPointer) {
+    if (mode_ != RecordWriteMode::kValueIsTrustedPointer) {
       __ CheckPageFlag(value_, MemoryChunk::kPointersToHereAreInterestingMask,
                        eq, exit());
     }
@@ -185,10 +190,10 @@ class OutOfLineRecordWrite final : public OutOfLineCode {
     }
     if (mode_ == RecordWriteMode::kValueIsEphemeronKey) {
       __ CallEphemeronKeyBarrier(object_, offset_, save_fp_mode);
-    } else if (mode_ == RecordWriteMode::kValueIsIndirectPointer) {
-      DCHECK(IsValidIndirectPointerTag(indirect_pointer_tag_));
-      __ CallIndirectPointerBarrier(object_, offset_, save_fp_mode,
-                                    indirect_pointer_tag_);
+    } else if (mode_ == RecordWriteMode::kValueIsTrustedPointer) {
+      DCHECK(IsValidTrustedPointerTag(trusted_pointer_tag_));
+      __ CallTrustedPointerBarrier(object_, offset_, save_fp_mode,
+                                   trusted_pointer_tag_);
 #if V8_ENABLE_WEBASSEMBLY
     } else if (stub_mode_ == StubCallMode::kCallWasmRuntimeStub) {
       // A direct call to a wasm runtime stub defined in this module.
@@ -215,7 +220,7 @@ class OutOfLineRecordWrite final : public OutOfLineCode {
 #endif  // V8_ENABLE_WEBASSEMBLY
   bool must_save_ra_;
   Zone* zone_;
-  IndirectPointerTag indirect_pointer_tag_;
+  TrustedPointerTag trusted_pointer_tag_;
 };
 
 #define CREATE_OOL_CLASS(ool_name, masm_ool_name, T)                 \
@@ -263,8 +268,7 @@ class WasmOutOfLineTrap : public OutOfLineCode {
     // Just encode the stub index. This will be patched when the code
     // is added to the native module and copied into wasm code space.
     __ Call(static_cast<Address>(trap_id), RelocInfo::WASM_STUB_CALL);
-    ReferenceMap* reference_map = gen_->zone()->New<ReferenceMap>(gen_->zone());
-    gen_->RecordSafepoint(reference_map);
+    gen_->RecordSafepointWithoutTaggedSlots();
     __ AssertUnreachable(AbortReason::kUnexpectedReturnFromWasmTrap);
   }
 
@@ -275,16 +279,8 @@ void RecordTrapInfoIfNeeded(Zone* zone, CodeGenerator* codegen,
                             InstructionCode opcode, Instruction* instr,
                             int pc) {
   const MemoryAccessMode access_mode = AccessModeField::decode(opcode);
-  if ((access_mode == kMemoryAccessProtectedMemOutOfBounds) ||
-      (access_mode == kMemoryAccessProtectedNullDereference)) {
-    ReferenceMap* reference_map =
-        codegen->zone()->New<ReferenceMap>(codegen->zone());
-    // The safepoint has to be recorded at the return address of a call. Address
-    // we use as the fake return address in the case of the trap handler is the
-    // fault address (here `pc`) + 1. Therefore the safepoint here has to be
-    // recorded at pc + 1;
-    codegen->RecordSafepoint(reference_map, pc + 1);
-    codegen->RecordProtectedInstruction(pc);
+  if (access_mode == kMemoryAccessTrapping) {
+    codegen->RecordTrappingInstruction(pc);
   }
 }
 #else
@@ -338,10 +334,10 @@ class OutOfLineVerifySkippedWriteBarrier final : public OutOfLineCode {
   Zone* zone_;
 };
 
-class OutOfLineVerifySkippedIndirectWriteBarrier final : public OutOfLineCode {
+class OutOfLineVerifySkippedTrustedWriteBarrier final : public OutOfLineCode {
  public:
-  OutOfLineVerifySkippedIndirectWriteBarrier(CodeGenerator* gen,
-                                             Register object, Register value)
+  OutOfLineVerifySkippedTrustedWriteBarrier(CodeGenerator* gen, Register object,
+                                            Register value)
       : OutOfLineCode(gen),
         object_(object),
         value_(value),
@@ -358,8 +354,8 @@ class OutOfLineVerifySkippedIndirectWriteBarrier final : public OutOfLineCode {
                                             ? SaveFPRegsMode::kSave
                                             : SaveFPRegsMode::kIgnore;
 
-    __ CallVerifySkippedIndirectWriteBarrierStubSaveRegisters(object_, value_,
-                                                              save_fp_mode);
+    __ CallVerifySkippedTrustedWriteBarrierStubSaveRegisters(object_, value_,
+                                                             save_fp_mode);
     if (must_save_ra_) {
       __ Pop(ra);
     }
@@ -479,6 +475,19 @@ FPUCondition FlagsConditionToConditionCmpFPU(bool* predicate,
   UNREACHABLE();
 }
 
+LSXSize LaneSizeToLSXSize(LaneSize size) {
+  switch (size) {
+    case LaneSize::kL8:
+      return LSX_B;
+    case LaneSize::kL16:
+      return LSX_H;
+    case LaneSize::kL32:
+      return LSX_W;
+    case LaneSize::kL64:
+      return LSX_D;
+  }
+}
+
 }  // namespace
 
 #define ASSEMBLE_ATOMIC_LOAD_INTEGER(asm_instr)                    \
@@ -575,22 +584,19 @@ FPUCondition FlagsConditionToConditionCmpFPU(bool* predicate,
   } while (0)
 
 // TODO(LOONG_dev): remove second dbar?
-#define ASSEMBLE_ATOMIC_COMPARE_EXCHANGE_INTEGER(load_linked,                  \
-                                                 store_conditional)            \
+#define ASSEMBLE_ATOMIC_COMPARE_EXCHANGE_INTEGER(                              \
+    load_linked, store_conditional, expect_value, new_value, result_value)     \
   do {                                                                         \
     Label compareExchange;                                                     \
     Label exit;                                                                \
-    __ add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));       \
     __ dbar(0);                                                                \
     __ bind(&compareExchange);                                                 \
-    __ load_linked(i.OutputRegister(0), MemOperand(i.TempRegister(0), 0),      \
-                   &trap_pc);                                                  \
+    __ load_linked(result_value, MemOperand(i.TempRegister(0), 0), &trap_pc);  \
     RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);              \
-    __ BranchShort(&exit, ne, i.InputRegister(2),                              \
-                   Operand(i.OutputRegister(0)));                              \
-    __ mov(i.TempRegister(2), i.InputRegister(3));                             \
-    __ store_conditional(i.TempRegister(2), MemOperand(i.TempRegister(0), 0)); \
-    __ BranchShort(&compareExchange, eq, i.TempRegister(2),                    \
+    __ BranchShort(&exit, ne, expect_value, Operand(result_value));            \
+    __ mov(i.TempRegister(1), new_value);                                      \
+    __ store_conditional(i.TempRegister(1), MemOperand(i.TempRegister(0), 0)); \
+    __ BranchShort(&compareExchange, eq, i.TempRegister(1),                    \
                    Operand(zero_reg));                                         \
     __ bind(&exit);                                                            \
     __ dbar(0);                                                                \
@@ -752,12 +758,16 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
   int trap_pc;
   switch (arch_opcode) {
     case kArchCallCodeObject: {
+      CodeEntrypointTag tag =
+          i.InputCodeEntrypointTag(instr->CodeEnrypointTagInputIndex());
       if (instr->InputAt(0)->IsImmediate()) {
-        __ Call(i.InputCode(0), RelocInfo::CODE_TARGET);
+        Handle<Code> code = i.InputCode(0);
+        // TODO(ishell, http://crbug.com/435630464): move this check to
+        // MacroAssembler::Call().
+        SBXCHECK_EQ(code->entrypoint_tag(), tag);
+        __ Call(code, RelocInfo::CODE_TARGET);
       } else {
         Register reg = i.InputRegister(0);
-        CodeEntrypointTag tag =
-            i.InputCodeEntrypointTag(instr->CodeEnrypointTagInputIndex());
         DCHECK_IMPLIES(
             instr->HasCallDescriptorFlag(CallDescriptor::kFixedTargetRegister),
             reg == kJavaScriptCallCodeStartRegister);
@@ -819,12 +829,16 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
 #endif  // V8_ENABLE_WEBASSEMBLY
     case kArchTailCallCodeObject: {
+      CodeEntrypointTag tag =
+          i.InputCodeEntrypointTag(instr->CodeEnrypointTagInputIndex());
       if (instr->InputAt(0)->IsImmediate()) {
-        __ Jump(i.InputCode(0), RelocInfo::CODE_TARGET);
+        Handle<Code> code = i.InputCode(0);
+        // TODO(ishell, http://crbug.com/435630464): move this check to
+        // MacroAssembler::Jump().
+        SBXCHECK_EQ(code->entrypoint_tag(), tag);
+        __ Jump(code, RelocInfo::CODE_TARGET);
       } else {
         Register reg = i.InputRegister(0);
-        CodeEntrypointTag tag =
-            i.InputCodeEntrypointTag(instr->CodeEnrypointTagInputIndex());
         DCHECK_IMPLIES(
             instr->HasCallDescriptorFlag(CallDescriptor::kFixedTargetRegister),
             reg == kJavaScriptCallCodeStartRegister);
@@ -846,8 +860,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     }
     case kArchCallJSFunction: {
-      uint32_t num_arguments =
-          i.InputUint32(instr->JSCallArgumentCountInputIndex());
+      uint32_t expected_parameter_count =
+          i.InputUint32(instr->JSCallExpectedParameterCountInputIndex());
       if (HasImmediateInput(instr, 0)) {
         Handle<HeapObject> constant =
             i.ToConstant(instr->InputAt(0)).ToHeapObject();
@@ -857,7 +871,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             Builtin builtin = function->shared()->builtin_id();
             // Defer signature mismatch abort to run-time as optimized
             // unreachable calls can have mismatched signatures.
-            if (Builtins::IsCompatibleJSBuiltin(builtin, num_arguments)) {
+            if (Builtins::IsCompatibleJSBuiltin(builtin,
+                                                expected_parameter_count)) {
               __ CallBuiltin(builtin);
             } else {
               __ Abort(AbortReason::kJSSignatureMismatch);
@@ -868,7 +883,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
                 dispatch_handle);
             // Defer signature mismatch abort to run-time as optimized
             // unreachable calls can have mismatched signatures.
-            if (num_arguments >= expected) {
+            if (expected_parameter_count == expected) {
               __ RecordJSDispatchHandle(dispatch_handle, expected);
               __ CallJSDispatchEntry(dispatch_handle, expected);
             } else {
@@ -876,7 +891,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
             }
           }
         } else {
-          __ CallJSFunction(kJavaScriptCallTargetRegister, num_arguments);
+          __ CallJSFunction(kJavaScriptCallTargetRegister,
+                            expected_parameter_count);
         }
       } else {
         Register func = i.InputRegister(0);
@@ -884,12 +900,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           UseScratchRegisterScope temps(masm());
           Register scratch = temps.Acquire();
           // Check the function's context matches the context argument.
-          __ LoadTaggedField(scratch,
-                             FieldMemOperand(func, JSFunction::kContextOffset));
+          __ LoadTaggedField(
+              scratch, FieldMemOperand(func, offsetof(JSFunction, context_)));
           __ Assert(eq, AbortReason::kWrongFunctionContext, cp,
                     Operand(scratch));
         }
-        __ CallJSFunction(func, num_arguments);
+        __ CallJSFunction(func, expected_parameter_count);
       }
       RecordCallPosition(instr);
       frame_access_state()->ClearSPDelta();
@@ -898,8 +914,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kArchPrepareCallCFunction: {
       UseScratchRegisterScope temps(masm());
       Register scratch = temps.Acquire();
-      int const num_gp_parameters = ParamField::decode(instr->opcode());
-      int const num_fp_parameters = FPParamField::decode(instr->opcode());
+      uint32_t param_counts = i.InputUint32(0);
+      int const num_gp_parameters = ParamField::decode(param_counts);
+      int const num_fp_parameters = FPParamField::decode(param_counts);
       __ PrepareCallCFunction(num_gp_parameters, num_fp_parameters, scratch);
       // Frame alignment requires using FP-relative frame addressing.
       frame_access_state()->SetFrameAccessToFP();
@@ -1033,6 +1050,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       AssembleReturn(instr->InputAt(0));
       break;
 #if V8_ENABLE_WEBASSEMBLY
+    case kArchTrap:
+      __ Branch(zone()->New<WasmOutOfLineTrap>(this, instr)->entry());
+      break;
     case kArchStackPointer:
       // The register allocator expects an allocatable register for the output,
       // we cannot use sp directly.
@@ -1070,7 +1090,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kArchStoreWithWriteBarrier: {
       RecordWriteMode mode = RecordWriteModeField::decode(instr->opcode());
       // Indirect pointer writes must use a different opcode.
-      DCHECK_NE(mode, RecordWriteMode::kValueIsIndirectPointer);
+      DCHECK_NE(mode, RecordWriteMode::kValueIsTrustedPointer);
       AddressingMode addressing_mode =
           AddressingModeField::decode(instr->opcode());
       Register object = i.InputRegister(0);
@@ -1098,7 +1118,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ StoreTaggedField(value, MemOperand(object, i.InputRegister(1)),
                             &trap_pc);
         RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
-        if (mode > RecordWriteMode::kValueIsIndirectPointer) {
+        if (mode > RecordWriteMode::kValueIsTrustedPointer) {
           __ JumpIfSmi(value, ool->exit());
         }
         __ CheckPageFlag(object,
@@ -1147,7 +1167,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       MacroAssembler::BlockTrampolinePoolScope block_trampoline_pool(masm());
       RecordWriteMode mode = RecordWriteModeField::decode(instr->opcode());
       // Indirect pointer writes must use a different opcode.
-      DCHECK_NE(mode, RecordWriteMode::kValueIsIndirectPointer);
+      DCHECK_NE(mode, RecordWriteMode::kValueIsTrustedPointer);
       Register object = i.InputRegister(0);
       Register offset = i.InputRegister(1);
       Register value = i.InputRegister(2);
@@ -1166,7 +1186,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       // valid if the value isn't an indirect pointer. Otherwise the value will
       // be a pointer table index, which will always look like a Smi (but
       // actually reference a pointer in the pointer table).
-      if (mode > RecordWriteMode::kValueIsIndirectPointer) {
+      if (mode > RecordWriteMode::kValueIsTrustedPointer) {
         __ JumpIfSmi(value, ool->exit());
       }
       __ CheckPageFlag(object, MemoryChunk::kPointersFromHereAreInterestingMask,
@@ -1200,13 +1220,13 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
       break;
     }
-    case kArchStoreIndirectWithWriteBarrier: {
+    case kArchStoreTrustedWithWriteBarrier: {
       RecordWriteMode mode = RecordWriteModeField::decode(instr->opcode());
-      DCHECK_EQ(mode, RecordWriteMode::kValueIsIndirectPointer);
+      DCHECK_EQ(mode, RecordWriteMode::kValueIsTrustedPointer);
       AddressingMode addressing_mode =
           AddressingModeField::decode(instr->opcode());
-      IndirectPointerTag tag = static_cast<IndirectPointerTag>(i.InputInt64(3));
-      DCHECK(IsValidIndirectPointerTag(tag));
+      TrustedPointerTag tag = static_cast<TrustedPointerTag>(i.InputInt64(3));
+      DCHECK(IsValidTrustedPointerTag(tag));
       Register object = i.InputRegister(0);
       Register value = i.InputRegister(2);
 
@@ -1214,8 +1234,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         auto ool = zone()->New<OutOfLineRecordWrite>(
             this, object, Operand(i.InputInt32(1)), value, mode,
             DetermineStubCallMode(), tag);
-        __ StoreIndirectPointerField(value, MemOperand(object, i.InputInt32(1)),
-                                     &trap_pc);
+        __ StoreTrustedPointerField(value, MemOperand(object, i.InputInt32(1)),
+                                    &trap_pc);
         RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
         __ JumpIfMarking(ool->entry());
         __ bind(ool->exit());
@@ -1224,7 +1244,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         auto ool = zone()->New<OutOfLineRecordWrite>(
             this, object, Operand(i.InputRegister(1)), value, mode,
             DetermineStubCallMode(), tag);
-        __ StoreIndirectPointerField(
+        __ StoreTrustedPointerField(
             value, MemOperand(object, i.InputRegister(1)), &trap_pc);
         RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
         __ CheckPageFlag(object,
@@ -1234,19 +1254,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       }
       break;
     }
-    case kArchStoreIndirectSkippedWriteBarrier: {
+    case kArchStoreTrustedSkippedWriteBarrier: {
       AddressingMode addressing_mode =
           AddressingModeField::decode(instr->opcode());
       Register object = i.InputRegister(0);
       Register value = i.InputRegister(2);
 
 #if DEBUG
-      IndirectPointerTag tag = static_cast<IndirectPointerTag>(i.InputInt64(3));
-      DCHECK(IsValidIndirectPointerTag(tag));
+      TrustedPointerTag tag = static_cast<TrustedPointerTag>(i.InputInt64(3));
+      DCHECK(IsValidTrustedPointerTag(tag));
 #endif  // DEBUG
 
       DCHECK(v8_flags.verify_write_barriers);
-      auto ool = zone()->New<OutOfLineVerifySkippedIndirectWriteBarrier>(
+      auto ool = zone()->New<OutOfLineVerifySkippedTrustedWriteBarrier>(
           this, object, value);
       __ jmp(ool->entry());
       __ bind(ool->exit());
@@ -1255,11 +1275,11 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           masm());
       Operand offset(0);
       if (addressing_mode == kMode_MRI) {
-        __ StoreIndirectPointerField(value, MemOperand(object, i.InputInt32(1)),
-                                     &trap_pc);
+        __ StoreTrustedPointerField(value, MemOperand(object, i.InputInt32(1)),
+                                    &trap_pc);
       } else {
         DCHECK_EQ(addressing_mode, kMode_MRR);
-        __ StoreIndirectPointerField(
+        __ StoreTrustedPointerField(
             value, MemOperand(object, i.InputRegister(1)), &trap_pc);
       }
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
@@ -1349,12 +1369,51 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kLoong64Add_d:
       __ Add_d(i.OutputRegister(), i.InputRegister(0), i.InputOperand(1));
       break;
+    case kLoong64AddOvf_w: {
+      if (instr->InputAt(1)->IsImmediate()) {
+        __ Add_w(i.OutputRegister(), i.InputRegister(0), i.InputOperand(1));
+      } else {
+        __ Add_d(i.OutputRegister(), i.InputRegister(0), i.InputOperand(1));
+      }
+      break;
+    }
     case kLoong64AddOvf_d: {
       UseScratchRegisterScope temps(masm());
       DCHECK(temps.hasAvailable());
       temps.Exclude(t8);
+      Register scratch = t8;
+      if (instr->flags_mode() == kFlags_set) {
+        scratch = i.OutputRegister(instr->OutputCount() - 1);
+      }
       __ AddOverflow_d(i.OutputRegister(), i.InputRegister(0),
-                       i.InputOperand(1), t8);
+                       i.InputOperand(1), scratch);
+      break;
+    }
+    case kLoong64Add64_3: {
+      Register low = i.OutputRegister(0);
+      UseScratchRegisterScope temps(masm());
+      Register scratch = temps.Acquire();
+      __ Add_d(scratch, i.InputRegister(0), i.InputOperand(1));
+      if (instr->OutputCount() > 1) {
+        Register high = i.OutputRegister(1);
+        __ Sltu(high, scratch, i.InputRegister(0));
+        __ Add_d(low, scratch, i.InputOperand(2));
+        __ Sltu(scratch, low, scratch);
+        __ Add_d(high, high, scratch);
+      } else {
+        __ Add_d(low, scratch, i.InputOperand(2));
+      }
+      break;
+    }
+    case kLoong64Add128: {
+      UseScratchRegisterScope temps(masm());
+      Register scratch = temps.Acquire();
+      DCHECK(!AreAliased(i.OutputRegister(0), i.OutputRegister(1),
+                         i.InputRegister(0)));
+      __ Add_d(i.OutputRegister(0), i.InputRegister(0), i.InputOperand(1));
+      __ Add_d(i.OutputRegister(1), i.InputRegister(2), i.InputRegister(3));
+      __ Sltu(scratch, i.OutputRegister(0), i.InputRegister(0));
+      __ Add_d(i.OutputRegister(1), i.OutputRegister(1), scratch);
       break;
     }
     case kLoong64Sub_w:
@@ -1363,12 +1422,33 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kLoong64Sub_d:
       __ Sub_d(i.OutputRegister(), i.InputRegister(0), i.InputOperand(1));
       break;
+    case kLoong64SubOvf_w: {
+      if (instr->InputAt(1)->IsImmediate()) {
+        __ Sub_w(i.OutputRegister(), i.InputRegister(0), i.InputOperand(1));
+      } else {
+        __ Sub_d(i.OutputRegister(), i.InputRegister(0), i.InputOperand(1));
+      }
+      break;
+    }
     case kLoong64SubOvf_d: {
       UseScratchRegisterScope temps(masm());
       DCHECK(temps.hasAvailable());
       temps.Exclude(t8);
+      Register scratch = t8;
+      if (instr->flags_mode() == kFlags_set) {
+        scratch = i.OutputRegister(instr->OutputCount() - 1);
+      }
       __ SubOverflow_d(i.OutputRegister(), i.InputRegister(0),
-                       i.InputOperand(1), t8);
+                       i.InputOperand(1), scratch);
+      break;
+    }
+    case kLoong64Sub128: {
+      UseScratchRegisterScope temps(masm());
+      Register scratch = temps.Acquire();
+      __ Sltu(scratch, i.InputRegister(0), i.InputOperand(1));
+      __ Sub_d(i.OutputRegister(0), i.InputRegister(0), i.InputOperand(1));
+      __ Sub_d(i.OutputRegister(1), i.InputRegister(2), i.InputRegister(3));
+      __ Sub_d(i.OutputRegister(1), i.OutputRegister(1), scratch);
       break;
     }
     case kLoong64Mul_w:
@@ -1378,16 +1458,24 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       UseScratchRegisterScope temps(masm());
       DCHECK(temps.hasAvailable());
       temps.Exclude(t8);
+      Register scratch = t8;
+      if (instr->flags_mode() == kFlags_set) {
+        scratch = i.OutputRegister(instr->OutputCount() - 1);
+      }
       __ MulOverflow_w(i.OutputRegister(), i.InputRegister(0),
-                       i.InputOperand(1), t8);
+                       i.InputOperand(1), scratch);
       break;
     }
     case kLoong64MulOvf_d: {
       UseScratchRegisterScope temps(masm());
       DCHECK(temps.hasAvailable());
       temps.Exclude(t8);
+      Register scratch = t8;
+      if (instr->flags_mode() == kFlags_set) {
+        scratch = i.OutputRegister(instr->OutputCount() - 1);
+      }
       __ MulOverflow_d(i.OutputRegister(), i.InputRegister(0),
-                       i.InputOperand(1), t8);
+                       i.InputOperand(1), scratch);
       break;
     }
     case kLoong64Mulh_w:
@@ -1504,10 +1592,10 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kLoong64Bstrins_w:
       if (instr->InputAt(1)->IsImmediate() && i.InputInt8(1) == 0) {
         __ bstrins_w(i.OutputRegister(), zero_reg,
-                     i.InputInt8(1) + i.InputInt8(2) - 1, i.InputInt8(1));
+                     i.InputInt8(2) + i.InputInt8(3) - 1, i.InputInt8(2));
       } else {
-        __ bstrins_w(i.OutputRegister(), i.InputRegister(0),
-                     i.InputInt8(1) + i.InputInt8(2) - 1, i.InputInt8(1));
+        __ bstrins_w(i.OutputRegister(), i.InputRegister(1),
+                     i.InputInt8(2) + i.InputInt8(3) - 1, i.InputInt8(2));
       }
       break;
     case kLoong64Bstrpick_d: {
@@ -1518,10 +1606,10 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kLoong64Bstrins_d:
       if (instr->InputAt(1)->IsImmediate() && i.InputInt8(1) == 0) {
         __ bstrins_d(i.OutputRegister(), zero_reg,
-                     i.InputInt8(1) + i.InputInt8(2) - 1, i.InputInt8(1));
+                     i.InputInt8(2) + i.InputInt8(3) - 1, i.InputInt8(2));
       } else {
-        __ bstrins_d(i.OutputRegister(), i.InputRegister(0),
-                     i.InputInt8(1) + i.InputInt8(2) - 1, i.InputInt8(1));
+        __ bstrins_d(i.OutputRegister(), i.InputRegister(1),
+                     i.InputInt8(2) + i.InputInt8(3) - 1, i.InputInt8(2));
       }
       break;
     case kLoong64Sll_d:
@@ -1556,18 +1644,25 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kLoong64Rotr_d:
       __ Rotr_d(i.OutputRegister(), i.InputRegister(0), i.InputOperand(1));
       break;
-    case kLoong64Tst: {
-      UseScratchRegisterScope temps(masm());
-      DCHECK(temps.hasAvailable());
-      temps.Exclude(t8);
-      __ And(t8, i.InputRegister(0), i.InputOperand(1));
+    case kLoong64Tst:
       // Pseudo-instruction used for cmp/branch. No opcode emitted here.
       break;
-    }
     case kLoong64Cmp32:
+    case kLoong64Cmp32Eq:
     case kLoong64Cmp64:
       // Pseudo-instruction used for cmp/branch. No opcode emitted here.
       break;
+    case kLoong64CheckWord32SignExtend: {
+      Register scratch = i.OutputRegister();
+      __ slli_w(scratch, i.InputRegister(0), 0);
+      __ Check(eq, AbortReason::kUnexpectedValue, scratch, i.InputRegister(0));
+      if (instr->InputCount() > 1) {
+        __ slli_w(scratch, i.InputRegister(1), 0);
+        __ Check(eq, AbortReason::kUnexpectedValue, scratch,
+                 i.InputRegister(1));
+      }
+      break;
+    }
     case kLoong64Mov:
       // TODO(LOONG_dev): Should we combine mov/li, or use separate instr?
       //    - Also see x64 ASSEMBLE_BINOP & RegisterOrOperandType
@@ -1584,12 +1679,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       bool predicate;
       FPUCondition cc =
           FlagsConditionToConditionCmpFPU(&predicate, instr->flags_condition());
-
-      if ((left == kDoubleRegZero || right == kDoubleRegZero) &&
-          !__ IsDoubleZeroRegSet()) {
-        __ Move(kDoubleRegZero, 0.0);
-      }
-
       __ CompareF32(left, right, cc);
     } break;
     case kLoong64Float32Add:
@@ -1642,11 +1731,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       bool predicate;
       FPUCondition cc =
           FlagsConditionToConditionCmpFPU(&predicate, instr->flags_condition());
-      if ((left == kDoubleRegZero || right == kDoubleRegZero) &&
-          !__ IsDoubleZeroRegSet()) {
-        __ Move(kDoubleRegZero, 0.0);
-      }
-
       __ CompareF64(left, right, cc);
     } break;
     case kLoong64Float64Add:
@@ -1668,12 +1752,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
                 i.InputDoubleRegister(1));
       break;
     case kLoong64Float64Mod: {
-      // TODO(turbofan): implement directly.
-      FrameScope scope(masm(), StackFrame::MANUAL);
-      UseScratchRegisterScope temps(masm());
-      Register scratch = temps.Acquire();
-      __ PrepareCallCFunction(0, 2, scratch);
-      __ CallCFunction(ExternalReference::mod_two_doubles_operation(), 0, 2);
+      __ Float64Mod(i.OutputDoubleRegister(), i.InputDoubleRegister(0),
+                    i.InputDoubleRegister(1));
       break;
     }
     case kLoong64Float64Abs:
@@ -1899,10 +1979,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     }
     case kLoong64Float64ToUint64: {
-      FPURegister scratch = kScratchDoubleReg;
+      UseScratchRegisterScope temps(masm());
+      Register scratch = temps.Acquire();
+      FPURegister scratch_d = temps.AcquireFp();
+      bool set_overflow_to_min_u64 = MiscField::decode(instr->opcode());
       Register result = instr->OutputCount() > 1 ? i.OutputRegister(1) : no_reg;
-      __ Ftintrz_ul_d(i.OutputRegister(0), i.InputDoubleRegister(0), scratch,
+      __ Ftintrz_ul_d(i.OutputRegister(0), i.InputDoubleRegister(0), scratch_d,
                       result);
+      if (set_overflow_to_min_u64) {
+        // Avoid UINT64_MAX as an overflow indicator and use 0 instead,
+        // because 0 allows easier out-of-bounds detection.
+        __ addi_d(scratch, i.OutputRegister(0), 1);
+        __ maskeqz(i.OutputRegister(0), i.OutputRegister(0), scratch);
+      }
       break;
     }
     case kLoong64BitcastDL:
@@ -1916,10 +2005,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     case kLoong64Float64ExtractHighWord32:
       __ movfrh2gr_s(i.OutputRegister(), i.InputDoubleRegister(0));
-      break;
-    case kLoong64Float64FromWord32Pair:
-      __ movgr2fr_w(i.OutputDoubleRegister(), i.InputRegister(1));
-      __ movgr2frh_w(i.OutputDoubleRegister(), i.InputRegister(0));
       break;
     case kLoong64Float64InsertLowWord32:
       __ FmoveLow(i.OutputDoubleRegister(), i.InputRegister(1));
@@ -2004,6 +2089,47 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       __ DecompressProtected(i.OutputRegister(), i.MemoryOperand(), &trap_pc);
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
       break;
+#if V8_ENABLE_SANDBOX
+    case kArchLoadTrustedPointer: {
+      CHECK(instr->HasOutput());
+      Register base = i.InputRegister(0);
+      int32_t offset = i.InputInt32(1);
+      Register table = i.InputRegister(2);
+      TrustedPointerTag first = static_cast<TrustedPointerTag>(i.InputInt32(3));
+      TrustedPointerTag last = static_cast<TrustedPointerTag>(i.InputInt32(4));
+      TrustedPointerTagRange tag_range(first, last);
+
+      Register destination = i.OutputRegister();
+      Register handle = i.TempRegister(0);
+
+      __ Ld_wu(handle, MemOperand(base, offset), &trap_pc);
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
+      __ srli_d(handle, handle, kTrustedPointerHandleShift);
+      __ Alsl_d(handle, handle, table, kTrustedPointerTableEntrySizeLog2);
+      __ Ld_d(destination, MemOperand(handle, 0));
+
+      if (IsFastTrustedPointerTagRange(tag_range)) {
+        uint64_t mask = ComputeUntaggingMaskForFastTrustedPointerTag(tag_range);
+        __ And(destination, destination, Operand(mask));
+      } else {
+        Register tag = handle;  // Reuse handle for tag
+        __ srli_d(tag, destination, kTrustedPointerTableTagShift);
+        if (tag_range.Size() == 1) {
+          __ Sub_w(tag, tag, static_cast<int32_t>(tag_range.first));
+          __ masknez(destination, destination, tag);
+        } else {
+          __ Sub_w(tag, tag, static_cast<int32_t>(tag_range.first));
+          __ Sleu(tag, tag,
+                  static_cast<int32_t>(tag_range.last - tag_range.first));
+          __ maskeqz(destination, destination, tag);
+        }
+
+        __ And(destination, destination,
+               Operand(kTrustedPointerTablePayloadMask));
+      }
+      break;
+    }
+#endif
     case kLoong64StoreCompressTagged: {
       size_t index = 0;
       MemOperand mem = i.MemoryOperand(&index);
@@ -2020,10 +2146,10 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       __ StoreSandboxedPointerField(i.InputOrZeroRegister(index), mem);
       break;
     }
-    case kLoong64StoreIndirectPointer: {
+    case kLoong64StoreTrustedPointer: {
       size_t index = 0;
       MemOperand mem = i.MemoryOperand(&index);
-      __ StoreIndirectPointerField(i.InputOrZeroRegister(index), mem);
+      __ StoreTrustedPointerField(i.InputOrZeroRegister(index), mem);
       break;
     }
     case kLoong64AtomicLoadDecompressTaggedSigned:
@@ -2050,9 +2176,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       size_t index = 0;
       MemOperand operand = i.MemoryOperand(&index);
       FPURegister ft = i.InputOrZeroSingleRegister(index);
-      if (ft == kDoubleRegZero && !__ IsDoubleZeroRegSet()) {
-        __ Move(kDoubleRegZero, 0.0);
-      }
       __ Fst_s(ft, operand, &trap_pc);
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
       break;
@@ -2065,9 +2188,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       size_t index = 0;
       MemOperand operand = i.MemoryOperand(&index);
       FPURegister ft = i.InputOrZeroDoubleRegister(index);
-      if (ft == kDoubleRegZero && !__ IsDoubleZeroRegSet()) {
-        __ Move(kDoubleRegZero, 0.0);
-      }
       __ Fst_d(ft, operand, &trap_pc);
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
       break;
@@ -2221,8 +2341,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ amswap_db_w(i.OutputRegister(), i.InputRegister(2),
                        i.TempRegister(0));
         __ Bstrpick_d(i.OutputRegister(), i.OutputRegister(), 31, 0);
-        __ add_d(i.OutputRegister(), i.OutputRegister(),
-                 kPtrComprCageBaseRegister);
+        __ Or(i.OutputRegister(), i.OutputRegister(),
+              kPtrComprCageBaseRegister);
       } else {
         __ amswap_db_d(i.OutputRegister(), i.InputRegister(2),
                        i.TempRegister(0));
@@ -2276,8 +2396,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kAtomicCompareExchangeWord32:
       switch (AtomicWidthField::decode(opcode)) {
         case AtomicWidth::kWord32:
-          __ slli_w(i.InputRegister(2), i.InputRegister(2), 0);
-          ASSEMBLE_ATOMIC_COMPARE_EXCHANGE_INTEGER(Ll_w, Sc_w);
+          // ASSEMBLE_ATOMIC_COMPARE_EXCHANGE_INTEGER use temp0, temp1.
+          __ add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
+          __ slli_w(i.TempRegister(2), i.InputRegister(2), 0);
+          ASSEMBLE_ATOMIC_COMPARE_EXCHANGE_INTEGER(
+              Ll_w, Sc_w, i.TempRegister(2), i.InputRegister(3),
+              i.OutputRegister(0));
           break;
         case AtomicWidth::kWord64:
           ASSEMBLE_ATOMIC_COMPARE_EXCHANGE_INTEGER_EXT(Ll_d, Sc_d, false, 32,
@@ -2286,33 +2410,61 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       }
       break;
     case kLoong64Word64AtomicCompareExchangeUint64:
-      ASSEMBLE_ATOMIC_COMPARE_EXCHANGE_INTEGER(Ll_d, Sc_d);
+      // ASSEMBLE_ATOMIC_COMPARE_EXCHANGE_INTEGER use temp0, temp1.
+      __ add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
+      ASSEMBLE_ATOMIC_COMPARE_EXCHANGE_INTEGER(Ll_d, Sc_d, i.InputRegister(2),
+                                               i.InputRegister(3),
+                                               i.OutputRegister(0));
       break;
     case kAtomicCompareExchangeWithWriteBarrier: {
-      if constexpr (COMPRESS_POINTERS_BOOL) {
-        __ slli_w(i.InputRegister(2), i.InputRegister(2), 0);
-        ASSEMBLE_ATOMIC_COMPARE_EXCHANGE_INTEGER(Ll_w, Sc_w);
-        // Contrary to x64, the instruction sequence we emit on loong64 always
-        // writes an uncompressed value into the output register, so we can
-        // unconditionally decompress it.
-        __ Bstrpick_d(i.OutputRegister(), i.OutputRegister(), 31, 0);
-        __ add_d(i.OutputRegister(), i.OutputRegister(),
-                 kPtrComprCageBaseRegister);
-      } else {
-        ASSEMBLE_ATOMIC_COMPARE_EXCHANGE_INTEGER(Ll_d, Sc_d);
-      }
-      if (v8_flags.disable_write_barriers) break;
-      // Emit the write barrier.
-      Register object = i.InputRegister(0);
-      Register offset = i.InputRegister(1);
+      Register expect_value = i.InputRegister(2);
       Register new_value = i.InputRegister(3);
-      auto ool = zone()->New<OutOfLineRecordWrite>(
-          this, object, Operand(offset), new_value,
-          RecordWriteMode::kValueIsAny, DetermineStubCallMode());
-      __ JumpIfSmi(new_value, ool->exit());
-      __ CheckPageFlag(object, MemoryChunk::kPointersFromHereAreInterestingMask,
-                       ne, ool->entry());
-      __ bind(ool->exit());
+      Register out_value = i.OutputRegister(0);
+      Label exit;
+      __ add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
+      if constexpr (COMPRESS_POINTERS_BOOL) {
+        Label compare_exchange;
+        expect_value = i.TempRegister(2);
+        __ slli_w(expect_value, i.InputRegister(2), 0);
+        __ bind(&compare_exchange);
+        __ Ll_w(out_value, MemOperand(i.TempRegister(0), 0), &trap_pc);
+        RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
+        __ BranchShort(&exit, ne, expect_value, Operand(out_value));
+        __ mov(i.TempRegister(1), new_value);
+        __ Sc_w(i.TempRegister(1), MemOperand(i.TempRegister(0), 0));
+        __ BranchShort(&compare_exchange, eq, i.TempRegister(1),
+                       Operand(zero_reg));
+      } else {
+        Label compare_exchange;
+        __ bind(&compare_exchange);
+        __ Ll_d(out_value, MemOperand(i.TempRegister(0), 0), &trap_pc);
+        RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
+        __ BranchShort(&exit, ne, expect_value, Operand(out_value));
+        __ mov(i.TempRegister(1), new_value);
+        __ Sc_d(i.TempRegister(1), MemOperand(i.TempRegister(0), 0));
+        __ BranchShort(&compare_exchange, eq, i.TempRegister(1),
+                       Operand(zero_reg));
+      }
+      if (!v8_flags.disable_write_barriers) {
+        // Emit the write barrier.
+        Register object = i.InputRegister(0);
+        Register offset = i.InputRegister(1);
+        auto ool = zone()->New<OutOfLineRecordWrite>(
+            this, object, Operand(offset), new_value,
+            RecordWriteMode::kValueIsAny, DetermineStubCallMode());
+        __ JumpIfSmi(new_value, ool->exit());
+        __ CheckPageFlag(object,
+                         MemoryChunk::kPointersFromHereAreInterestingMask, ne,
+                         ool->entry());
+        __ bind(ool->exit());
+      }
+      __ bind(&exit);
+      __ dbar(0x14);
+
+      if constexpr (COMPRESS_POINTERS_BOOL) {
+        __ Bstrpick_d(out_value, out_value, 31, 0);
+        __ Or(out_value, out_value, kPtrComprCageBaseRegister);
+      }
       break;
     }
 #undef ATOMIC_BINOP_CASE
@@ -2387,7 +2539,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kLoong64S128LoadSplat: {
       CpuFeatureScope lsx_scope(masm(), LSX);
-      auto sz = static_cast<LSXSize>(LaneSizeField::decode(instr->opcode()));
+      LSXSize sz = LaneSizeToLSXSize(LaneSizeField::decode(instr->opcode()));
       __ LoadSplat(sz, i.OutputSimd128Register(), i.MemoryOperand(), &trap_pc);
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
       break;
@@ -2490,7 +2642,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       CpuFeatureScope lsx_scope(masm(), LSX);
       Simd128Register dst = i.OutputSimd128Register();
       DCHECK_EQ(dst, i.InputSimd128Register(0));
-      auto sz = static_cast<LSXSize>(LaneSizeField::decode(instr->opcode()));
+      LSXSize sz = LaneSizeToLSXSize(LaneSizeField::decode(instr->opcode()));
       __ LoadLane(sz, dst, i.InputUint8(1), i.MemoryOperand(2), &trap_pc);
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
       break;
@@ -2498,7 +2650,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kLoong64S128StoreLane: {
       CpuFeatureScope lsx_scope(masm(), LSX);
       Simd128Register src = i.InputSimd128Register(0);
-      auto sz = static_cast<LSXSize>(LaneSizeField::decode(instr->opcode()));
+      LSXSize sz = LaneSizeToLSXSize(LaneSizeField::decode(instr->opcode()));
       __ StoreLane(sz, src, i.InputUint8(1), i.MemoryOperand(2), &trap_pc);
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
       break;
@@ -2693,7 +2845,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     /* SIMDS8x16 */
     case kLoong64S8x16Concat: {
       CpuFeatureScope lsx_scope(masm(), LSX);
-      Simd128Register dst = i.OutputSimd128Register(), tmp = kSimd128RegZero;
+      Simd128Register dst = i.OutputSimd128Register();
+      Simd128Register tmp = kSimd128ScratchReg;
       DCHECK(dst == i.InputSimd128Register(0));
       __ vbsll_v(tmp, dst, 16 - i.InputInt4(2));
       __ vbsrl_v(dst, i.InputSimd128Register(1), i.InputInt4(2));
@@ -2806,8 +2959,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       Simd128Register dst = i.OutputSimd128Register();
       Simd128Register src0 = i.InputSimd128Register(0);
       Simd128Register src1 = i.InputSimd128Register(1);
-      Simd128Register scratch0 = kSimd128RegZero;
-      Simd128Register scratch1 = kSimd128ScratchReg;
+      Simd128Register scratch0 = kSimd128ScratchReg;
+      Simd128Register scratch1 = kSimd128ScratchReg1;
 
       // If inputs are -0.0. and +0.0, then write -0.0 to scratch1.
       // scratch1 = (src0 == src1) ?  (src0 | src1) : (src1 | src1).
@@ -2829,8 +2982,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       Simd128Register dst = i.OutputSimd128Register();
       Simd128Register src0 = i.InputSimd128Register(0);
       Simd128Register src1 = i.InputSimd128Register(1);
-      Simd128Register scratch0 = kSimd128RegZero;
-      Simd128Register scratch1 = kSimd128ScratchReg;
+      Simd128Register scratch0 = kSimd128ScratchReg;
+      Simd128Register scratch1 = kSimd128ScratchReg1;
 
       // If inputs are -0.0. and +0.0, then write +0.0 to scratch1.
       // scratch1 = (src0 == src1) ?  (src0 & src1) : (src1 & src1).
@@ -2873,30 +3026,23 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kLoong64F64x2Splat: {
       CpuFeatureScope lsx_scope(masm(), LSX);
-      UseScratchRegisterScope temps(masm());
-      Register TmpReg = temps.Acquire();
-      __ Move(TmpReg, i.InputDoubleRegister(0));
-      __ vreplgr2vr_d(i.OutputSimd128Register(), TmpReg);
+      FPURegister input0 = i.InputDoubleRegister(0);
+      __ vreplve_d(i.OutputSimd128Register(), input0.toV(), zero_reg);
       break;
     }
     case kLoong64F64x2ExtractLane: {
       CpuFeatureScope lsx_scope(masm(), LSX);
-      UseScratchRegisterScope temps(masm());
-      Register TmpReg = temps.Acquire();
-      __ vpickve2gr_d(TmpReg, i.InputSimd128Register(0), i.InputInt8(1));
-      __ Move(i.OutputDoubleRegister(), TmpReg);
+      FPURegister output = i.OutputDoubleRegister();
+      __ vreplvei_d(output.toV(), i.InputSimd128Register(0), i.InputInt8(1));
       break;
     }
     case kLoong64F64x2ReplaceLane: {
       CpuFeatureScope lsx_scope(masm(), LSX);
       UseScratchRegisterScope temps(masm());
       Register TmpReg = temps.Acquire();
-      Simd128Register src = i.InputSimd128Register(0);
       Simd128Register dst = i.OutputSimd128Register();
+      DCHECK_EQ(dst, i.InputSimd128Register(0));
       __ Move(TmpReg, i.InputDoubleRegister(2));
-      if (dst != src) {
-        __ vaddi_du(dst, src, 0);
-      }
       __ vinsgr2vr_d(dst, TmpReg, i.InputInt8(1));
       break;
     }
@@ -3006,8 +3152,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       Simd128Register dst = i.OutputSimd128Register();
       Simd128Register src0 = i.InputSimd128Register(0);
       Simd128Register src1 = i.InputSimd128Register(1);
-      Simd128Register scratch0 = kSimd128RegZero;
-      Simd128Register scratch1 = kSimd128ScratchReg;
+      Simd128Register scratch0 = kSimd128ScratchReg;
+      Simd128Register scratch1 = kSimd128ScratchReg1;
       // If inputs are -0.0. and +0.0, then write +0.0 to scratch1.
       // scratch1 = (src0 == src1) ?  (src0 & src1) : (src1 & src1).
       __ vfcmp_cond_s(CEQ, scratch0, src0, src1);
@@ -3028,8 +3174,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       Simd128Register dst = i.OutputSimd128Register();
       Simd128Register src0 = i.InputSimd128Register(0);
       Simd128Register src1 = i.InputSimd128Register(1);
-      Simd128Register scratch0 = kSimd128RegZero;
-      Simd128Register scratch1 = kSimd128ScratchReg;
+      Simd128Register scratch0 = kSimd128ScratchReg;
+      Simd128Register scratch1 = kSimd128ScratchReg1;
 
       // If inputs are -0.0. and +0.0, then write -0.0 to scratch1.
       // scratch1 = (src0 == src1) ?  (src0 | src1) : (src1 | src1).
@@ -3102,30 +3248,23 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kLoong64F32x4Splat: {
       CpuFeatureScope lsx_scope(masm(), LSX);
-      UseScratchRegisterScope temps(masm());
-      Register TmpReg = temps.Acquire();
-      __ FmoveLow(TmpReg, i.InputSingleRegister(0));
-      __ vreplgr2vr_w(i.OutputSimd128Register(), TmpReg);
+      FPURegister input0 = i.InputSingleRegister(0);
+      __ vreplve_w(i.OutputSimd128Register(), input0.toV(), zero_reg);
       break;
     }
     case kLoong64F32x4ExtractLane: {
       CpuFeatureScope lsx_scope(masm(), LSX);
-      UseScratchRegisterScope temps(masm());
-      Register TmpReg = temps.Acquire();
-      __ vpickve2gr_wu(TmpReg, i.InputSimd128Register(0), i.InputInt8(1));
-      __ FmoveLow(i.OutputSingleRegister(), TmpReg);
+      FPURegister output = i.OutputSingleRegister();
+      __ vreplvei_w(output.toV(), i.InputSimd128Register(0), i.InputInt8(1));
       break;
     }
     case kLoong64F32x4ReplaceLane: {
       CpuFeatureScope lsx_scope(masm(), LSX);
+      Simd128Register dst = i.OutputSimd128Register();
       UseScratchRegisterScope temps(masm());
       Register TmpReg = temps.Acquire();
-      Simd128Register src = i.InputSimd128Register(0);
-      Simd128Register dst = i.OutputSimd128Register();
-      __ FmoveLow(TmpReg, i.InputSingleRegister(2));
-      if (dst != src) {
-        __ vaddi_wu(dst, src, 0);
-      }
+      DCHECK_EQ(dst, i.InputSimd128Register(0));
+      __ movfr2gr_s(TmpReg, i.InputSingleRegister(2));
       __ vinsgr2vr_w(dst, TmpReg, i.InputInt8(1));
       break;
     }
@@ -3248,11 +3387,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kLoong64I64x2ReplaceLane: {
       CpuFeatureScope lsx_scope(masm(), LSX);
-      Simd128Register src = i.InputSimd128Register(0);
       Simd128Register dst = i.OutputSimd128Register();
-      if (src != dst) {
-        __ vaddi_du(dst, src, 0);
-      }
+      DCHECK_EQ(dst, i.InputSimd128Register(0));
       __ vinsgr2vr_d(dst, i.InputRegister(2), i.InputInt8(1));
       break;
     }
@@ -3314,8 +3450,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       CpuFeatureScope lsx_scope(masm(), LSX);
       Register dst = i.OutputRegister();
       Simd128Register src = i.InputSimd128Register(0);
-      Simd128Register scratch0 = kSimd128RegZero;
-      Simd128Register scratch1 = kSimd128ScratchReg;
+      Simd128Register scratch0 = kSimd128ScratchReg;
+      Simd128Register scratch1 = kSimd128ScratchReg1;
       __ vsrli_d(scratch0, src, 63);
       __ vshuf4i_w(scratch1, scratch0, 0x02);
       __ vslli_d(scratch1, scratch1, 1);
@@ -3421,11 +3557,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kLoong64I32x4ReplaceLane: {
       CpuFeatureScope lsx_scope(masm(), LSX);
-      Simd128Register src = i.InputSimd128Register(0);
       Simd128Register dst = i.OutputSimd128Register();
-      if (src != dst) {
-        __ vaddi_wu(dst, src, 0);
-      }
+      DCHECK_EQ(dst, i.InputSimd128Register(0));
       __ vinsgr2vr_w(dst, i.InputRegister(2), i.InputInt8(1));
       break;
     }
@@ -3487,8 +3620,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       CpuFeatureScope lsx_scope(masm(), LSX);
       Register dst = i.OutputRegister();
       Simd128Register src = i.InputSimd128Register(0);
-      Simd128Register scratch0 = kSimd128RegZero;
-      Simd128Register scratch1 = kSimd128ScratchReg;
+      Simd128Register scratch0 = kSimd128ScratchReg;
+      Simd128Register scratch1 = kSimd128ScratchReg1;
       __ vsrli_w(scratch0, src, 31);
       __ vsrli_d(scratch1, scratch0, 31);
       __ vor_v(scratch0, scratch0, scratch1);
@@ -3666,11 +3799,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kLoong64I16x8ReplaceLane: {
       CpuFeatureScope lsx_scope(masm(), LSX);
-      Simd128Register src = i.InputSimd128Register(0);
       Simd128Register dst = i.OutputSimd128Register();
-      if (src != dst) {
-        __ vaddi_hu(dst, src, 0);
-      }
+      DCHECK_EQ(dst, i.InputSimd128Register(0));
       __ vinsgr2vr_h(dst, i.InputRegister(2), i.InputInt8(1));
       break;
     }
@@ -3732,8 +3862,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       CpuFeatureScope lsx_scope(masm(), LSX);
       Register dst = i.OutputRegister();
       Simd128Register src = i.InputSimd128Register(0);
-      Simd128Register scratch0 = kSimd128RegZero;
-      Simd128Register scratch1 = kSimd128ScratchReg;
+      Simd128Register scratch0 = kSimd128ScratchReg;
+      Simd128Register scratch1 = kSimd128ScratchReg1;
       __ vsrli_h(scratch0, src, 15);
       __ vsrli_w(scratch1, scratch0, 15);
       __ vor_v(scratch0, scratch0, scratch1);
@@ -3897,11 +4027,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kLoong64I8x16ReplaceLane: {
       CpuFeatureScope lsx_scope(masm(), LSX);
-      Simd128Register src = i.InputSimd128Register(0);
       Simd128Register dst = i.OutputSimd128Register();
-      if (src != dst) {
-        __ vaddi_bu(dst, src, 0);
-      }
+      DCHECK_EQ(dst, i.InputSimd128Register(0));
       __ vinsgr2vr_b(dst, i.InputRegister(2), i.InputInt8(1));
       break;
     }
@@ -4001,8 +4128,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       CpuFeatureScope lsx_scope(masm(), LSX);
       Register dst = i.OutputRegister();
       Simd128Register src = i.InputSimd128Register(0);
-      Simd128Register scratch0 = kSimd128RegZero;
-      Simd128Register scratch1 = kSimd128ScratchReg;
+      Simd128Register scratch0 = kSimd128ScratchReg;
+      Simd128Register scratch1 = kSimd128ScratchReg1;
       __ vsrli_b(scratch0, src, 7);
       __ vsrli_h(scratch1, scratch0, 7);
       __ vor_v(scratch0, scratch0, scratch1);
@@ -4021,9 +4148,11 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       Simd128Register dst = i.OutputSimd128Register();
       Simd128Register src0 = i.InputSimd128Register(0);
       Simd128Register src1 = i.InputSimd128Register(1);
-      __ vsat_h(kSimd128ScratchReg, src0, 7);
-      __ vsat_h(kSimd128RegZero, src1, 7);
-      __ vpickev_b(dst, kSimd128RegZero, kSimd128ScratchReg);
+      Simd128Register scratch0 = kSimd128ScratchReg;
+      Simd128Register scratch1 = kSimd128ScratchReg1;
+      __ vsat_h(scratch0, src0, 7);
+      __ vsat_h(scratch1, src1, 7);
+      __ vpickev_b(dst, scratch1, scratch0);
       break;
     }
     case kLoong64I8x16UConvertI16x8: {
@@ -4045,8 +4174,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       Simd128Register src0 = i.InputSimd128Register(0);
       Simd128Register src1 = i.InputSimd128Register(1);
       __ vsat_w(kSimd128ScratchReg, src0, 15);
-      __ vsat_w(kSimd128RegZero, src1, 15);
-      __ vpickev_h(dst, kSimd128RegZero, kSimd128ScratchReg);
+      __ vsat_w(kSimd128ScratchReg1, src1, 15);
+      __ vpickev_h(dst, kSimd128ScratchReg1, kSimd128ScratchReg);
       break;
     }
     case kLoong64I16x8UConvertI32x4: {
@@ -4287,17 +4416,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kLoong64F64x2ConvertLowI32x4S: {
       CpuFeatureScope lsx_scope(masm(), LSX);
       __ vxor_v(kSimd128RegZero, kSimd128RegZero, kSimd128RegZero);
-      __ vilvl_w(kSimd128RegZero, kSimd128RegZero, i.InputSimd128Register(0));
-      __ vslli_d(kSimd128RegZero, kSimd128RegZero, 32);
-      __ vsrai_d(kSimd128RegZero, kSimd128RegZero, 32);
-      __ vffint_d_l(i.OutputSimd128Register(), kSimd128RegZero);
+      __ vilvl_w(kSimd128ScratchReg, kSimd128RegZero,
+                 i.InputSimd128Register(0));
+      __ vslli_d(kSimd128ScratchReg, kSimd128ScratchReg, 32);
+      __ vsrai_d(kSimd128ScratchReg, kSimd128ScratchReg, 32);
+      __ vffint_d_l(i.OutputSimd128Register(), kSimd128ScratchReg);
       break;
     }
     case kLoong64F64x2ConvertLowI32x4U: {
       CpuFeatureScope lsx_scope(masm(), LSX);
       __ vxor_v(kSimd128RegZero, kSimd128RegZero, kSimd128RegZero);
-      __ vilvl_w(kSimd128RegZero, kSimd128RegZero, i.InputSimd128Register(0));
-      __ vffint_d_lu(i.OutputSimd128Register(), kSimd128RegZero);
+      __ vilvl_w(kSimd128ScratchReg, kSimd128RegZero,
+                 i.InputSimd128Register(0));
+      __ vffint_d_lu(i.OutputSimd128Register(), kSimd128ScratchReg);
       break;
     }
     case kLoong64Word64AtomicAndUint64:
@@ -4345,36 +4476,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
                  << "\"";                                                      \
   UNIMPLEMENTED();
 
-void SignExtend(MacroAssembler* masm, Instruction* instr, Register* left,
-                Operand* right, Register* temp0, Register* temp1) {
-  bool need_signed = false;
-  MachineRepresentation rep_left =
-      LocationOperand::cast(instr->InputAt(0))->representation();
-  need_signed = IsAnyTagged(rep_left) || IsAnyCompressed(rep_left) ||
-                rep_left == MachineRepresentation::kWord64;
-  if (need_signed) {
-    masm->slli_w(*temp0, *left, 0);
-    *left = *temp0;
-  }
-
-  if (instr->InputAt(1)->IsAnyLocationOperand()) {
-    MachineRepresentation rep_right =
-        LocationOperand::cast(instr->InputAt(1))->representation();
-    need_signed = IsAnyTagged(rep_right) || IsAnyCompressed(rep_right) ||
-                  rep_right == MachineRepresentation::kWord64;
-    if (need_signed && right->is_reg()) {
-      DCHECK(*temp1 != no_reg);
-      masm->slli_w(*temp1, right->rm(), 0);
-      *right = Operand(*temp1);
-    }
-  }
-}
-
 void AssembleBranchToLabels(CodeGenerator* gen, MacroAssembler* masm,
                             Instruction* instr, FlagsCondition condition,
                             Label* tlabel, Label* flabel, bool fallthru) {
 #undef __
 #define __ masm->
+  MacroAssemblerBase::BlockTrampolinePoolScope block_trampoline_pool(masm);
   Loong64OperandConverter i(gen, instr);
 
   // LOONG64 does not have condition code flags, so compare and branch are
@@ -4386,27 +4493,53 @@ void AssembleBranchToLabels(CodeGenerator* gen, MacroAssembler* masm,
 
   if (instr->arch_opcode() == kLoong64Tst) {
     Condition cc = FlagsConditionToConditionTst(condition);
-    __ Branch(tlabel, cc, t8, Operand(zero_reg));
-    UseScratchRegisterScope temps(masm);
-    temps.Include(t8);
-  } else if (instr->arch_opcode() == kLoong64Add_d ||
-             instr->arch_opcode() == kLoong64Sub_d) {
     UseScratchRegisterScope temps(masm);
     Register scratch = temps.Acquire();
-    Register scratch2 = temps.Acquire();
-    Condition cc = FlagsConditionToConditionOvf(condition);
-    __ srai_d(scratch, i.OutputRegister(), 32);
-    __ srai_w(scratch2, i.OutputRegister(), 31);
-    __ Branch(tlabel, cc, scratch2, Operand(scratch));
+
+    __ Tst(scratch, i.InputRegister(0), i.InputOperand(1));
+    __ Branch(tlabel, cc, scratch, Operand(zero_reg));
+  } else if (instr->arch_opcode() == kLoong64AddOvf_w ||
+             instr->arch_opcode() == kLoong64SubOvf_w) {
+    if (!instr->InputAt(1)->IsImmediate()) {
+      UseScratchRegisterScope temps(masm);
+      Register scratch = temps.Acquire();
+      Condition cc = FlagsConditionToConditionOvf(condition);
+      __ slli_w(scratch, i.OutputRegister(), 0);
+      __ Branch(tlabel, cc, i.OutputRegister(), Operand(scratch));
+    } else {
+      DCHECK(!AreAliased(i.OutputRegister(), i.InputRegister(0)));
+      bool is_add = (instr->arch_opcode() == kLoong64AddOvf_w);
+      int64_t imm = i.ToConstant(instr->InputAt(1)).ToInt64();
+      // Define mapping from {is_add, imm < 0, is_overflow} to branch condition.
+      static const Condition cond_map[2][2][2] = {
+          {
+              /* Add_w */
+              {lt, ge},  // imm>=0: [kOverflow, !kOverflow]
+              {gt, le}   // imm<0:  [kOverflow, !kOverflow]
+          },
+          {
+              /* Sub_w */
+              {gt, le},  // imm>=0: [kOverflow, !kOverflow]
+              {lt, ge}   // imm<0:  [kOverflow, !kOverflow]
+          }};
+      bool is_overflow = (condition == kOverflow);
+      if (imm != 0) {
+        Condition cc = cond_map[is_add][imm < 0][is_overflow];
+        __ Branch(tlabel, cc, i.OutputRegister(), Operand(i.InputRegister(0)));
+      } else if (!is_overflow) {
+        __ Branch(tlabel);
+      }
+    }
   } else if (instr->arch_opcode() == kLoong64AddOvf_d ||
              instr->arch_opcode() == kLoong64SubOvf_d) {
+    DCHECK_LE(instr->OutputCount(), 1);
     switch (condition) {
-      // Overflow occurs if overflow register is negative
+      // Overflow occurs if overflow register is 1.
       case kOverflow:
-        __ Branch(tlabel, lt, t8, Operand(zero_reg));
+        __ Branch(tlabel, ne, t8, Operand(zero_reg));
         break;
       case kNotOverflow:
-        __ Branch(tlabel, ge, t8, Operand(zero_reg));
+        __ Branch(tlabel, eq, t8, Operand(zero_reg));
         break;
       default:
         UNSUPPORTED_COND(instr->arch_opcode(), condition);
@@ -4415,6 +4548,7 @@ void AssembleBranchToLabels(CodeGenerator* gen, MacroAssembler* masm,
     temps.Include(t8);
   } else if (instr->arch_opcode() == kLoong64MulOvf_w ||
              instr->arch_opcode() == kLoong64MulOvf_d) {
+    DCHECK_LE(instr->OutputCount(), 1);
     // Overflow occurs if overflow register is not zero
     switch (condition) {
       case kOverflow:
@@ -4433,13 +4567,15 @@ void AssembleBranchToLabels(CodeGenerator* gen, MacroAssembler* masm,
     Condition cc = FlagsConditionToConditionCmp(condition);
     Register left = i.InputRegister(0);
     Operand right = i.InputOperand(1);
-    // Word32Compare has two temp registers.
-    if (COMPRESS_POINTERS_BOOL && (instr->arch_opcode() == kLoong64Cmp32)) {
-      Register temp0 = i.TempRegister(0);
-      Register temp1 = right.is_reg() ? i.TempRegister(1) : no_reg;
-      SignExtend(masm, instr, &left, &right, &temp0, &temp1);
-    }
     __ Branch(tlabel, cc, left, right);
+  } else if (instr->arch_opcode() == kLoong64Cmp32Eq) {
+    Condition cc = FlagsConditionToConditionCmp(condition);
+    Register left = i.InputRegister(0);
+    Operand right = i.InputOperand(1);
+    UseScratchRegisterScope temps(masm);
+    Register scratch = temps.Acquire();
+    __ Sub_w(scratch, left, right);
+    __ Branch(tlabel, cc, scratch, Operand(zero_reg));
   } else if (instr->arch_opcode() == kArchStackPointerGreaterThan) {
     Condition cc = FlagsConditionToConditionCmp(condition);
     DCHECK((cc == ls) || (cc == hi));
@@ -4519,36 +4655,64 @@ void CodeGenerator::AssembleArchBoolean(Instruction* instr,
 
   if (instr->arch_opcode() == kLoong64Tst) {
     Condition cc = FlagsConditionToConditionTst(condition);
-    if (cc == eq) {
-      __ Sltu(result, t8, 1);
-    } else {
-      __ Sltu(result, zero_reg, t8);
-    }
-    UseScratchRegisterScope temps(masm());
-    temps.Include(t8);
-    return;
-  } else if (instr->arch_opcode() == kLoong64Add_d ||
-             instr->arch_opcode() == kLoong64Sub_d) {
     UseScratchRegisterScope temps(masm());
     Register scratch = temps.Acquire();
-    Condition cc = FlagsConditionToConditionOvf(condition);
-    // Check for overflow creates 1 or 0 for result.
-    __ srli_d(scratch, i.OutputRegister(), 63);
-    __ srli_w(result, i.OutputRegister(), 31);
-    __ xor_(result, scratch, result);
-    if (cc == eq)  // Toggle result for not overflow.
-      __ xori(result, result, 1);
+    __ Tst(scratch, i.InputRegister(0), i.InputOperand(1));
+    if (cc == eq) {
+      __ Sltu(result, scratch, 1);
+    } else {
+      __ Sltu(result, zero_reg, scratch);
+    }
+    return;
+  } else if (instr->arch_opcode() == kLoong64AddOvf_w ||
+             instr->arch_opcode() == kLoong64SubOvf_w) {
+    if (!instr->InputAt(1)->IsImmediate()) {
+      UseScratchRegisterScope temps(masm());
+      Register scratch = temps.Acquire();
+      // Check for overflow creates 1 or 0 for result.
+      __ slli_w(scratch, i.OutputRegister(), 0);
+      __ xor_(scratch, scratch, i.OutputRegister());
+      if (condition == kNotOverflow) {
+        __ sltui(result, scratch, 1);
+      } else {
+        DCHECK(condition == kOverflow);
+        __ sltu(result, zero_reg, scratch);
+      }
+      return;
+    }
+    DCHECK(!AreAliased(i.OutputRegister(), i.InputRegister(0)));
+    bool is_add = (instr->arch_opcode() == kLoong64AddOvf_w);
+    int64_t imm = i.ToConstant(instr->InputAt(1)).ToInt64();
+    if (imm == 0) {
+      __ li(result, condition == kNotOverflow);
+      return;
+    }
+    // Define mapping from {is_add, imm < 0, is_overflow} to branch condition.
+    static const Condition cond_map[2][2][2] = {
+        {
+            /* Add_w */
+            {lt, gt},  // imm > 0: [kOverflow, !kOverflow]
+            {gt, lt}   // imm < 0:  [kOverflow, !kOverflow]
+        },
+        {
+            /* Sub_w */
+            {gt, lt},  // imm > 0: [kOverflow, !kOverflow]
+            {lt, gt}   // imm < 0:  [kOverflow, !kOverflow]
+        }};
+    bool is_overflow = (condition == kOverflow);
+    Condition cc = cond_map[is_add][imm < 0][is_overflow];
+    if (cc == lt) {
+      __ slt(result, i.OutputRegister(), i.InputRegister(0));
+    } else {
+      __ Sgt(result, i.OutputRegister(), i.InputRegister(0));
+    }
     return;
   } else if (instr->arch_opcode() == kLoong64AddOvf_d ||
              instr->arch_opcode() == kLoong64SubOvf_d) {
-    // Overflow occurs if overflow register is negative
-    __ slt(result, t8, zero_reg);
     UseScratchRegisterScope temps(masm());
     temps.Include(t8);
   } else if (instr->arch_opcode() == kLoong64MulOvf_w ||
              instr->arch_opcode() == kLoong64MulOvf_d) {
-    // Overflow occurs if overflow register is not zero
-    __ Sgtu(result, t8, zero_reg);
     UseScratchRegisterScope temps(masm());
     temps.Include(t8);
   } else if (instr->arch_opcode() == kLoong64Cmp32 ||
@@ -4556,21 +4720,20 @@ void CodeGenerator::AssembleArchBoolean(Instruction* instr,
     Condition cc = FlagsConditionToConditionCmp(condition);
     Register left = i.InputRegister(0);
     Operand right = i.InputOperand(1);
-    if (COMPRESS_POINTERS_BOOL && (instr->arch_opcode() == kLoong64Cmp32)) {
-      Register temp0 = i.TempRegister(0);
-      Register temp1 = right.is_reg() ? i.TempRegister(1) : no_reg;
-      SignExtend(masm(), instr, &left, &right, &temp0, &temp1);
-    }
     __ CompareWord(cc, result, left, right);
+    return;
+  } else if (instr->arch_opcode() == kLoong64Cmp32Eq) {
+    Register left = i.InputRegister(0);
+    Operand right = i.InputOperand(1);
+    __ Sub_w(result, left, right);
+    if (condition == kEqual) {
+      __ sltui(result, result, 1);
+    } else {
+      __ sltu(result, zero_reg, result);
+    }
     return;
   } else if (instr->arch_opcode() == kLoong64Float64Cmp ||
              instr->arch_opcode() == kLoong64Float32Cmp) {
-    FPURegister left = i.InputOrZeroDoubleRegister(0);
-    FPURegister right = i.InputOrZeroDoubleRegister(1);
-    if ((left == kDoubleRegZero || right == kDoubleRegZero) &&
-        !__ IsDoubleZeroRegSet()) {
-      __ Move(kDoubleRegZero, 0.0);
-    }
     bool predicate;
     FlagsConditionToConditionCmpFPU(&predicate, condition);
     {
@@ -4663,14 +4826,15 @@ void CodeGenerator::AssembleArchSelect(Instruction* instr,
   if (instr->arch_opcode() == kLoong64Tst) {
     DCHECK_GE(instr->InputCount(), 4);
     Condition cc = FlagsConditionToConditionTst(condition);
+    UseScratchRegisterScope temps(masm());
+    Register scratch = temps.Acquire();
     if (cc == eq) {
       Register temp = v_true;
       v_true = v_false;
       v_false = temp;
     }
-    __ SelectWord(result, t8, v_true, v_false);
-    UseScratchRegisterScope temps(masm());
-    temps.Include(t8);
+    __ Tst(scratch, i.InputRegister(0), i.InputOperand(1));
+    __ SelectWord(result, scratch, v_true, v_false);
     return;
   } else if (instr->arch_opcode() == kLoong64Cmp64 ||
              instr->arch_opcode() == kLoong64Cmp32 ||
@@ -4722,91 +4886,96 @@ void CodeGenerator::AssembleArchSelect(Instruction* instr,
       __ bind(&done);
     }
     return;
-  } else if (instr->arch_opcode() == kLoong64Add_d ||
-             instr->arch_opcode() == kLoong64Sub_d) {
-    DCHECK_GE(instr->InputCount(), 4);
-    Condition cc = FlagsConditionToConditionOvf(condition);
+  } else if (instr->arch_opcode() == kLoong64Cmp32Eq) {
+    Condition cc = FlagsConditionToConditionCmp(condition);
+    Register left = i.InputRegister(0);
+    Operand right = i.InputOperand(1);
+    UseScratchRegisterScope temps(masm());
+    Register scratch1 = temps.Acquire();
     if (cc == eq) {
       Register temp = v_true;
       v_true = v_false;
       v_false = temp;
     }
-    UseScratchRegisterScope temps(masm());
-    Register scratch1 = temps.Acquire();
-    Register scratch2 = temps.Acquire();
-    __ srai_d(scratch1, i.OutputRegister(), 32);
-    __ srai_w(scratch2, i.OutputRegister(), 31);
-    if (v_false == zero_reg) {
-      __ xor_(scratch1, scratch1, scratch2);
-      __ maskeqz(result, v_true, scratch1);
-    } else if (v_true == zero_reg) {
-      __ xor_(scratch1, scratch1, scratch2);
-      __ masknez(result, v_false, scratch1);
-    } else if (result == v_true || result == v_false) {
-      if (result == v_false) {
-        v_false = v_true;
-        cc = NegateCondition(cc);
+    __ Sub_w(scratch1, left, right);
+    __ SelectWord(result, scratch1, v_true, v_false);
+  } else if (instr->arch_opcode() == kLoong64AddOvf_w ||
+             instr->arch_opcode() == kLoong64SubOvf_w) {
+    DCHECK_GE(instr->InputCount(), 4);
+    if (!instr->InputAt(1)->IsImmediate()) {
+      Condition cc = FlagsConditionToConditionOvf(condition);
+      if (cc == eq) {
+        Register temp = v_true;
+        v_true = v_false;
+        v_false = temp;
+        cc = ne;
       }
-      Label done;
-      __ Branch(&done, cc, scratch2, Operand(scratch1));
-      __ Move(result, v_false);
-      __ bind(&done);
-    } else {
-      Label true_label, done;
-      __ Branch(&true_label, cc, scratch2, Operand(scratch1));
-      __ Move(result, v_false);
-      __ Branch(&done);
-      __ bind(&true_label);
-      __ Move(result, v_true);
-      __ bind(&done);
+      UseScratchRegisterScope temps(masm());
+      Register scratch1 = temps.Acquire();
+      __ slli_w(scratch1, i.OutputRegister(), 0);
+      __ xor_(scratch1, scratch1, i.OutputRegister());
+      __ SelectWord(result, scratch1, v_true, v_false);
+      return;
     }
-    return;
+    DCHECK(!AreAliased(i.OutputRegister(), i.InputRegister(0)));
+    bool is_add = (instr->arch_opcode() == kLoong64AddOvf_w);
+    int64_t imm = i.ToConstant(instr->InputAt(1)).ToInt64();
+    if (imm == 0) {
+      if (condition == kOverflow) {
+        __ mov(result, v_false);
+      } else {
+        __ mov(result, v_true);
+      }
+      return;
+    }
+    UseScratchRegisterScope temps(masm());
+    Register scratch = temps.Acquire();
+    // Define mapping from {is_add, imm < 0, is_overflow} to branch condition.
+    static const Condition cond_map[2][2][2] = {
+        {
+            /* Add_w */
+            {lt, gt},  // imm > 0: [kOverflow, !kOverflow]
+            {gt, lt}   // imm < 0:  [kOverflow, !kOverflow]
+        },
+        {
+            /* Sub_w */
+            {gt, lt},  // imm > 0: [kOverflow, !kOverflow]
+            {lt, gt}   // imm < 0:  [kOverflow, !kOverflow]
+        }};
+    bool is_overflow = (condition == kOverflow);
+    Condition cc = cond_map[is_add][imm < 0][is_overflow];
+    if (cc == lt) {
+      __ slt(scratch, i.OutputRegister(), i.InputRegister(0));
+    } else {
+      __ Sgt(scratch, i.OutputRegister(), i.InputRegister(0));
+    }
+    __ SelectWord(result, scratch, v_true, v_false);
   } else if (instr->arch_opcode() == kLoong64AddOvf_d ||
              instr->arch_opcode() == kLoong64SubOvf_d) {
     DCHECK_GE(instr->InputCount(), 4);
-    // Overflow occurs if overflow register is negative
-    Condition cc = lt;
-    if (condition == kNotOverflow) {
+    Register ovf_reg = t8;
+    Condition cc = FlagsConditionToConditionOvf(condition);
+    if (cc == eq) {
       Register temp = v_true;
       v_true = v_false;
       v_false = temp;
+      cc = ne;
     }
-    if (v_false == zero_reg) {
-      __ slt(t8, t8, zero_reg);
-      __ maskeqz(result, v_true, t8);
-    } else if (v_true == zero_reg) {
-      __ slt(t8, t8, zero_reg);
-      __ masknez(result, v_false, t8);
-    } else if (result == v_true || result == v_false) {
-      if (result == v_false) {
-        v_false = v_true;
-        cc = NegateCondition(cc);
-      }
-      Label done;
-      __ Branch(&done, cc, t8, Operand(zero_reg));
-      __ Move(result, v_false);
-      __ bind(&done);
-    } else {
-      Label true_label, done;
-      __ Branch(&true_label, cc, t8, Operand(zero_reg));
-      __ Move(result, v_false);
-      __ Branch(&done);
-      __ bind(&true_label);
-      __ Move(result, v_true);
-      __ bind(&done);
-    }
+    // Overflow occurs if overflow register is 1.
+    __ SelectWord(result, ovf_reg, v_true, v_false);
     UseScratchRegisterScope temps(masm());
     temps.Include(t8);
   } else if (instr->arch_opcode() == kLoong64MulOvf_w ||
              instr->arch_opcode() == kLoong64MulOvf_d) {
     DCHECK_GE(instr->InputCount(), 4);
     Condition cc = FlagsConditionToConditionOvf(condition);
+    Register ovf_reg = t8;
     if (cc == eq) {
       Register temp = v_true;
       v_true = v_false;
       v_false = temp;
     }
-    __ SelectWord(result, t8, v_true, v_false);
+    __ SelectWord(result, ovf_reg, v_true, v_false);
     UseScratchRegisterScope temps(masm());
     temps.Include(t8);
     return;
@@ -4839,7 +5008,9 @@ void CodeGenerator::FinishFrame(Frame* frame) {
   const DoubleRegList saves_fpu = call_descriptor->CalleeSavedFPRegisters();
   if (!saves_fpu.is_empty()) {
     int count = saves_fpu.Count();
-    DCHECK_EQ(kNumCalleeSavedFPU, count);
+    DCHECK_EQ(saves_fpu.bits(), kCalleeSavedFPU.bits());
+    DCHECK(kCalleeSavedVR.is_empty());
+
     frame->AllocateSavedCalleeRegisterSlots(count *
                                             (kDoubleSize / kSystemPointerSize));
   }
@@ -4852,43 +5023,42 @@ void CodeGenerator::FinishFrame(Frame* frame) {
 }
 
 void CodeGenerator::AssembleConstructFrame() {
+  DCHECK(frame_access_state()->has_frame());
   auto call_descriptor = linkage()->GetIncomingDescriptor();
 
-  if (frame_access_state()->has_frame()) {
-    if (call_descriptor->IsCFunctionCall()) {
+  if (call_descriptor->IsCFunctionCall()) {
 #if V8_ENABLE_WEBASSEMBLY
-      if (info()->GetOutputStackFrameType() == StackFrame::C_WASM_ENTRY) {
-        __ StubPrologue(StackFrame::C_WASM_ENTRY);
-        // Reserve stack space for saving the c_entry_fp later.
-        __ Sub_d(sp, sp, Operand(kSystemPointerSize));
+    if (info()->GetOutputStackFrameType() == StackFrame::C_WASM_ENTRY) {
+      __ StubPrologue(StackFrame::C_WASM_ENTRY);
+      // Reserve stack space for saving the c_entry_fp later.
+      __ Sub_d(sp, sp, Operand(kSystemPointerSize));
 #else
-      // For balance.
-      if (false) {
+    // For balance.
+    if (false) {
 #endif  // V8_ENABLE_WEBASSEMBLY
-      } else {
-        __ Push(ra, fp);
-        __ mov(fp, sp);
-      }
-    } else if (call_descriptor->IsJSFunctionCall()) {
-      __ Prologue();
     } else {
-      __ StubPrologue(info()->GetOutputStackFrameType());
-#if V8_ENABLE_WEBASSEMBLY
-      if (call_descriptor->IsAnyWasmFunctionCall() ||
-          call_descriptor->IsWasmImportWrapper() ||
-          call_descriptor->IsWasmCapiFunction()) {
-        // For import wrappers and C-API functions, this stack slot is only used
-        // for printing stack traces in V8. Also, it holds a WasmImportData
-        // instead of the trusted instance data, which is taken care of in the
-        // frames accessors.
-        __ Push(kWasmImplicitArgRegister);
-      }
-      if (call_descriptor->IsWasmCapiFunction()) {
-        // Reserve space for saving the PC later.
-        __ Sub_d(sp, sp, Operand(kSystemPointerSize));
-      }
-#endif  // V8_ENABLE_WEBASSEMBLY
+      __ Push(ra, fp);
+      __ mov(fp, sp);
     }
+  } else if (call_descriptor->IsJSFunctionCall()) {
+    __ Prologue();
+  } else {
+    __ StubPrologue(info()->GetOutputStackFrameType());
+#if V8_ENABLE_WEBASSEMBLY
+    if (call_descriptor->IsAnyWasmFunctionCall() ||
+        call_descriptor->IsWasmImportWrapper() ||
+        call_descriptor->IsWasmCapiFunction()) {
+      // For import wrappers and C-API functions, this stack slot is only used
+      // for printing stack traces in V8. Also, it holds a WasmImportData
+      // instead of the trusted instance data, which is taken care of in the
+      // frames accessors.
+      __ Push(kWasmImplicitArgRegister);
+    }
+    if (call_descriptor->IsWasmCapiFunction()) {
+      // Reserve space for saving the PC later.
+      __ Sub_d(sp, sp, Operand(kSystemPointerSize));
+    }
+#endif  // V8_ENABLE_WEBASSEMBLY
   }
 
   int required_slots =
@@ -4904,80 +5074,104 @@ void CodeGenerator::AssembleConstructFrame() {
     // remaining stack slots.
     __ RecordComment("-- OSR entrypoint --");
     osr_pc_offset_ = __ pc_offset();
+#ifdef V8_ENABLE_SANDBOX_BOOL
+    UseScratchRegisterScope temps(masm());
+    uint32_t expected_frame_size =
+        static_cast<uint32_t>(osr_helper()->UnoptimizedFrameSlots()) *
+            kSystemPointerSize +
+        StandardFrameConstants::kFixedFrameSizeFromFp;
+    Register scratch = temps.Acquire();
+    __ Add_d(scratch, sp, expected_frame_size);
+    __ SbxCheck(eq, AbortReason::kOsrUnexpectedStackSize, scratch, Operand(fp));
+#endif  // V8_ENABLE_SANDBOX_BOOL
     required_slots -= osr_helper()->UnoptimizedFrameSlots();
   }
 
   const RegList saves = call_descriptor->CalleeSavedRegisters();
   const DoubleRegList saves_fpu = call_descriptor->CalleeSavedFPRegisters();
 
-  if (required_slots > 0) {
-    DCHECK(frame_access_state()->has_frame());
 #if V8_ENABLE_WEBASSEMBLY
-    if (info()->IsWasm() && required_slots * kSystemPointerSize > 4 * KB) {
-      // For WebAssembly functions with big frames we have to do the stack
-      // overflow check before we construct the frame. Otherwise we may not
-      // have enough space on the stack to call the runtime for the stack
-      // overflow.
-      Label done;
+  const bool is_js_to_wasm = code_kind() == CodeKind::JS_TO_WASM_FUNCTION;
+  DCHECK_GE(required_slots, 0);
+  size_t stack_space =
+      static_cast<size_t>(required_slots) * kSystemPointerSize +
+      GetStackCheckOffset();
+  if (is_js_to_wasm || (info()->IsWasm() && stack_space > 4 * KB)) {
+    // For WebAssembly functions with big frames we have to do the stack
+    // overflow check before we allocate the frame slots. Otherwise we may not
+    // have enough space on the stack to call the runtime for the stack
+    // overflow.
+    // For compiled JS-to-Wasm wrappers, we unconditionally emit a stack check
+    // here because they are entered directly from JavaScript without an
+    // Ignition bytecode stack check, and may be invoked near stack exhaustion.
+    Label done;
 
-      // If the frame is bigger than the stack, we throw the stack overflow
-      // exception unconditionally. Thereby we can avoid the integer overflow
-      // check in the condition code.
-      if (required_slots * kSystemPointerSize < v8_flags.stack_size * KB) {
-        UseScratchRegisterScope temps(masm());
-        Register stack_limit = temps.Acquire();
-        __ LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
-        __ Add_d(stack_limit, stack_limit,
-                 Operand(required_slots * kSystemPointerSize));
-        __ Branch(&done, uge, sp, Operand(stack_limit));
+    // If the frame is bigger than the stack, we throw the stack overflow
+    // exception unconditionally. Thereby we can avoid the integer overflow
+    // check in the condition code.
+    if (stack_space < static_cast<size_t>(v8_flags.stack_size) * KB) {
+      UseScratchRegisterScope temps(masm());
+      Register stack_limit = temps.Acquire();
+      __ LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
+      if (stack_space > 0) {
+        __ Add_d(stack_limit, stack_limit, Operand(stack_space));
       }
-
-      if (v8_flags.experimental_wasm_growable_stacks) {
-        RegList regs_to_save;
-        regs_to_save.set(WasmHandleStackOverflowDescriptor::GapRegister());
-        regs_to_save.set(
-            WasmHandleStackOverflowDescriptor::FrameBaseRegister());
-
-        for (auto reg : wasm::kGpParamRegisters) regs_to_save.set(reg);
-        __ MultiPush(regs_to_save);
-        DoubleRegList fp_regs_to_save;
-        for (auto reg : wasm::kFpParamRegisters) fp_regs_to_save.set(reg);
-        __ MultiPushFPU(fp_regs_to_save);
-        __ li(WasmHandleStackOverflowDescriptor::GapRegister(),
-              required_slots * kSystemPointerSize);
-        __ Add_d(
-            WasmHandleStackOverflowDescriptor::FrameBaseRegister(), fp,
-            Operand(call_descriptor->ParameterSlotCount() * kSystemPointerSize +
-                    CommonFrameConstants::kFixedFrameSizeAboveFp));
-        __ Call(static_cast<Address>(Builtin::kWasmHandleStackOverflow),
-                RelocInfo::WASM_STUB_CALL);
-        // If the call successfully grew the stack, we don't expect it to have
-        // allocated any heap objects or otherwise triggered any GC.
-        // If it was not able to grow the stack, it may have triggered a GC when
-        // allocating the stack overflow exception object, but the call did not
-        // return in this case.
-        // So either way, we can just ignore any references and record an empty
-        // safepoint here.
-        ReferenceMap* reference_map = zone()->New<ReferenceMap>(zone());
-        RecordSafepoint(reference_map);
-        __ MultiPopFPU(fp_regs_to_save);
-        __ MultiPop(regs_to_save);
-      } else {
-        __ Call(static_cast<intptr_t>(Builtin::kWasmStackOverflow),
-                RelocInfo::WASM_STUB_CALL);
-        // The call does not return, hence we can ignore any references and just
-        // define an empty safepoint.
-        ReferenceMap* reference_map = zone()->New<ReferenceMap>(zone());
-        RecordSafepoint(reference_map);
-        if (v8_flags.debug_code) {
-          __ stop();
-        }
-      }
-
-      __ bind(&done);
+      __ Branch(&done, uge, sp, Operand(stack_limit));
     }
-#endif  // V8_ENABLE_WEBASSEMBLY
+
+    if (is_js_to_wasm) {
+      __ CallRuntime(Runtime::kThrowStackOverflow);
+      // RecordSafepointWithoutTaggedSlots is safe here because no tagged spill
+      // slots or parameters have been allocated on the stack frame yet.
+      RecordSafepointWithoutTaggedSlots();
+      __ AssertUnreachable(AbortReason::kUnexpectedReturnFromThrow);
+    } else if (v8_flags.wasm_growable_stacks) {
+      RegList regs_to_save;
+      regs_to_save.set(WasmHandleStackOverflowDescriptor::GapRegister());
+      regs_to_save.set(
+          WasmHandleStackOverflowDescriptor::FrameBaseRegister());
+      regs_to_save.set(
+          WasmHandleStackOverflowDescriptor::ParameterSlotsSizeRegister());
+
+      for (auto reg : wasm::kGpParamRegisters) regs_to_save.set(reg);
+      __ MultiPush(regs_to_save);
+      DoubleRegList fp_regs_to_save;
+      for (auto reg : wasm::kFpParamRegisters) fp_regs_to_save.set(reg);
+      __ MultiPushFPUOrLSX(fp_regs_to_save);
+      __ li(WasmHandleStackOverflowDescriptor::GapRegister(), stack_space);
+      __ Add_d(WasmHandleStackOverflowDescriptor::FrameBaseRegister(), fp,
+               Operand((call_descriptor->ParameterSlotCount() +
+                        call_descriptor->ReturnSlotCount()) *
+                           kSystemPointerSize +
+                       CommonFrameConstants::kFixedFrameSizeAboveFp));
+      __ li(WasmHandleStackOverflowDescriptor::ParameterSlotsSizeRegister(),
+            call_descriptor->ParameterSlotCount() * kSystemPointerSize);
+      __ Call(static_cast<Address>(Builtin::kWasmHandleStackOverflow),
+              RelocInfo::WASM_STUB_CALL);
+      // If the call successfully grew the stack, we don't expect it to have
+      // allocated any heap objects or otherwise triggered any GC.
+      // If it was not able to grow the stack, it may have triggered a GC when
+      // allocating the stack overflow exception object, but the call did not
+      // return in this case.
+      // So either way, we can just ignore any references and record an empty
+      // safepoint here.
+      RecordSafepointWithoutTaggedSlots();
+      __ MultiPopFPUOrLSX(fp_regs_to_save);
+      __ MultiPop(regs_to_save);
+    } else {
+      __ Call(static_cast<intptr_t>(Builtin::kWasmStackOverflow),
+              RelocInfo::WASM_STUB_CALL);
+      // The call does not return, hence we can ignore any references and just
+      // define an empty safepoint.
+      RecordSafepointWithoutTaggedSlots();
+      if (v8_flags.debug_code) {
+        __ stop();
+      }
+    }
+
+    __ bind(&done);
   }
+#endif  // V8_ENABLE_WEBASSEMBLY
 
   const int returns = frame()->GetReturnSlotCount();
 
@@ -4993,6 +5187,7 @@ void CodeGenerator::AssembleConstructFrame() {
     // Save callee-saved FPU registers.
     __ MultiPushFPU(saves_fpu);
     DCHECK_EQ(kNumCalleeSavedFPU, saves_fpu.Count());
+    DCHECK(kCalleeSavedVR.is_empty());
   }
 
   if (!saves.is_empty()) {
@@ -5049,34 +5244,6 @@ void CodeGenerator::AssembleReturn(InstructionOperand* additional_pop_count) {
     }
   }
 
-#if V8_ENABLE_WEBASSEMBLY
-  if (call_descriptor->IsAnyWasmFunctionCall() &&
-      v8_flags.experimental_wasm_growable_stacks) {
-    Label done;
-    {
-      UseScratchRegisterScope temps{masm()};
-      Register scratch = temps.Acquire();
-      __ Ld_d(scratch, MemOperand(fp, TypedFrameConstants::kFrameTypeOffset));
-      __ BranchShort(
-          &done, ne, scratch,
-          Operand(StackFrame::TypeToMarker(StackFrame::WASM_SEGMENT_START)));
-    }
-    RegList regs_to_save;
-    for (auto reg : wasm::kGpReturnRegisters) regs_to_save.set(reg);
-    __ MultiPush(regs_to_save);
-    __ li(kCArgRegs[0], ExternalReference::isolate_address());
-    {
-      UseScratchRegisterScope temps{masm()};
-      Register scratch = temps.Acquire();
-      __ PrepareCallCFunction(1, scratch);
-    }
-    __ CallCFunction(ExternalReference::wasm_shrink_stack(), 1);
-    __ mov(fp, kReturnRegister0);
-    __ MultiPop(regs_to_save);
-    __ bind(&done);
-  }
-#endif  // V8_ENABLE_WEBASSEMBLY
-
   // Functions with JS linkage have at least one parameter (the receiver).
   // If {parameter_slots} == 0, it means it is a builtin with
   // kDontAdaptArgumentsSentinel, which takes care of JS arguments popping
@@ -5128,16 +5295,47 @@ void CodeGenerator::AssembleReturn(InstructionOperand* additional_pop_count) {
 void CodeGenerator::FinishCode() {}
 
 void CodeGenerator::PrepareForDeoptimizationExits(
-    ZoneDeque<DeoptimizationExit*>* exits) {}
+    ZoneDeque<DeoptimizationExit*>* exits) {
+  // Make sure to avoid getting the trampoline pool emitted in the middle
+  // of the deoptimization exits, because it destroys our ability to compute
+  // the deoptimization index based on the 'pc' and the offset of the start
+  // of the exits section.
+  int total_size = 0;
+  for (DeoptimizationExit* exit : deoptimization_exits_) {
+    if (exit->emitted()) continue;  // May have been emitted inline.
+    total_size += (exit->kind() == DeoptimizeKind::kLazy)
+                      ? Deoptimizer::kLazyDeoptExitSize
+                      : Deoptimizer::kEagerDeoptExitSize;
+  }
+
+  // Reserve space for deoptimization entries, each entry requires two
+  // instructions.
+  __ BlockTrampolinePoolFor(total_size + kDeoptimizeKindCount * 2);
+
+  // Check which deopt kinds exist in this InstructionStream object, to avoid
+  // emitting jumps to unused entries.
+  bool saw_deopt_kind[kDeoptimizeKindCount] = {false};
+  for (auto exit : *exits) {
+    saw_deopt_kind[static_cast<int>(exit->kind())] = true;
+  }
+  // Emit the jumps to deoptimization entries.
+  static_assert(static_cast<int>(kFirstDeoptimizeKind) == 0);
+  for (int i = 0; i < kDeoptimizeKindCount; i++) {
+    if (!saw_deopt_kind[i]) continue;
+    DeoptimizeKind kind = static_cast<DeoptimizeKind>(i);
+    UseScratchRegisterScope temps(masm());
+    Register scratch = temps.Acquire();
+    __ bind(&jump_deoptimization_entry_labels_[i]);
+    __ LoadEntryFromBuiltin(Deoptimizer::GetDeoptimizationEntry(kind), scratch);
+    __ Jump(scratch);
+  }
+}
 
 AllocatedOperand CodeGenerator::Push(InstructionOperand* source) {
   auto rep = LocationOperand::cast(source)->representation();
   int new_slots = ElementSizeInPointers(rep);
   Loong64OperandConverter g(this, nullptr);
-  int last_frame_slot_id =
-      frame_access_state_->frame()->GetTotalFrameSlotCount() - 1;
-  int sp_delta = frame_access_state_->sp_delta();
-  int slot_id = last_frame_slot_id + sp_delta + new_slots;
+  int slot_id = frame_access_state()->GetSPSlotCount() - 1 + new_slots;
   AllocatedOperand stack_slot(LocationOperand::STACK_SLOT, rep, slot_id);
   if (source->IsRegister()) {
     __ Push(g.ToRegister(source));
@@ -5172,16 +5370,14 @@ void CodeGenerator::Pop(InstructionOperand* dest, MachineRepresentation rep) {
     __ Pop(scratch);
     __ St_d(scratch, g.ToMemOperand(dest));
   } else {
-    int last_frame_slot_id =
-        frame_access_state_->frame()->GetTotalFrameSlotCount() - 1;
-    int sp_delta = frame_access_state_->sp_delta();
-    int slot_id = last_frame_slot_id + sp_delta;
+    int slot_id = frame_access_state()->GetSPSlotCount() - 1;
     AllocatedOperand stack_slot(LocationOperand::STACK_SLOT, rep, slot_id);
     AssembleMove(&stack_slot, dest);
     frame_access_state()->IncreaseSPDelta(-dropped_slots);
     __ Add_d(sp, sp, Operand(dropped_slots * kSystemPointerSize));
   }
   temp_slots_ -= dropped_slots;
+  DCHECK_GE(temp_slots_, 0);
 }
 
 void CodeGenerator::PopTempStackSlots() {
@@ -5325,14 +5521,6 @@ void CodeGenerator::SetPendingMove(MoveOperands* move) {
 }
 
 namespace {
-
-bool Is32BitOperand(InstructionOperand* operand) {
-  DCHECK(operand->IsStackSlot() || operand->IsRegister());
-  MachineRepresentation mr = LocationOperand::cast(operand)->representation();
-  return mr == MachineRepresentation::kWord32 ||
-         mr == MachineRepresentation::kCompressed ||
-         mr == MachineRepresentation::kCompressedPointer;
-}
 
 // When we need only 32 bits, move only 32 bits, otherwise the destination
 // register' upper 32 bits may contain dirty data.

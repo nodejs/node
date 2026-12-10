@@ -225,6 +225,7 @@ Node* RepresentationChanger::GetRepresentationFor(
       // be fixed for all other type checks.
       (output_rep != MachineRepresentation::kWord32 &&
        (use_info.type_check() != TypeCheckKind::kAdditiveSafeInteger &&
+        use_info.type_check() != TypeCheckKind::kUnsigned64 &&
         !TypeCheckIsBigInt(use_info.type_check())))) {
     if (use_info.representation() == output_rep) {
       // Representations are the same. That's a no-op.
@@ -281,6 +282,7 @@ Node* RepresentationChanger::GetRepresentationFor(
     case MachineRepresentation::kWord64:
       DCHECK(use_info.type_check() == TypeCheckKind::kNone ||
              use_info.type_check() == TypeCheckKind::kSigned64 ||
+             use_info.type_check() == TypeCheckKind::kUnsigned64 ||
              use_info.type_check() == TypeCheckKind::kAdditiveSafeInteger ||
              TypeCheckIsBigInt(use_info.type_check()) ||
              use_info.type_check() == TypeCheckKind::kArrayIndex);
@@ -295,7 +297,7 @@ Node* RepresentationChanger::GetRepresentationFor(
     case MachineRepresentation::kCompressedPointer:
     case MachineRepresentation::kSandboxedPointer:
     case MachineRepresentation::kProtectedPointer:
-    case MachineRepresentation::kIndirectPointer:
+    case MachineRepresentation::kTrustedPointer:
     case MachineRepresentation::kMapWord:
       UNREACHABLE();
   }
@@ -508,6 +510,8 @@ Node* RepresentationChanger::GetTaggedPointerRepresentationFor(
       op = simplified()->ChangeFloat64ToTaggedPointer();
     } else if (output_type.Is(Type::SignedBigInt64()) &&
                use_info.type_check() == TypeCheckKind::kBigInt) {
+      // Non-kBigInt uses of kWord64 BigInts are already rematerialized in
+      // GetRepresentationFor.
       op = simplified()->ChangeInt64ToBigInt();
     } else if (output_type.Is(Type::UnsignedBigInt64()) &&
                use_info.type_check() == TypeCheckKind::kBigInt) {
@@ -529,6 +533,13 @@ Node* RepresentationChanger::GetTaggedPointerRepresentationFor(
     if (output_type.Is(Type::Number())) {
       // float64 -> tagged
       op = simplified()->ChangeFloat64ToTaggedPointer();
+    } else if (output_type.Is(Type::NumberOrUndefined())) {
+      // ChangeFloat64OrUndefinedToTagged always produces a HeapNumber or
+      // Undefined, never a Smi.
+      op = simplified()->ChangeFloat64OrUndefinedToTagged(
+          output_type.Maybe(Type::MinusZero())
+              ? CheckForMinusZeroMode::kCheckForMinusZero
+              : CheckForMinusZeroMode::kDontCheckForMinusZero);
     } else {
       return TypeError(node, output_rep, output_type,
                        MachineRepresentation::kTaggedPointer);
@@ -554,8 +565,13 @@ Node* RepresentationChanger::GetTaggedPointerRepresentationFor(
                !output_type.Maybe(Type::SignedSmall())) {
       DCHECK_NE(output_rep, MachineRepresentation::kTaggedSigned);
       return node;
-    } else {
+    } else if (use_info.type_check() != TypeCheckKind::kNone) {
+      DCHECK_EQ(use_info.type_check(), TypeCheckKind::kHeapObject);
       op = simplified()->CheckedTaggedToTaggedPointer(use_info.feedback());
+    } else {
+      // Known-Smi inputs are folded to HeapNumber allocation by
+      // SimplifiedOptimizationReducer::ReduceConvert.
+      op = simplified()->ChangeTaggedToTaggedPointer();
     }
   } else {
     return TypeError(node, output_rep, output_type,
@@ -807,6 +823,7 @@ Node* RepresentationChanger::GetFloat64RepresentationFor(
       case TypeCheckKind::kHeapObject:
       case TypeCheckKind::kSigned32:
       case TypeCheckKind::kSigned64:
+      case TypeCheckKind::kUnsigned64:
       case TypeCheckKind::kSignedSmall:
       case TypeCheckKind::kArrayIndex:
       case TypeCheckKind::kAdditiveSafeInteger:
@@ -909,6 +926,9 @@ Node* RepresentationChanger::GetFloat64RepresentationFor(
     } else if (use_info.type_check() == TypeCheckKind::kNumberOrOddball) {
       op = simplified()->CheckedTaggedToFloat64(
           CheckTaggedInputMode::kNumberOrOddball, use_info.feedback());
+    } else if (output_type.Is(Type::Union(Type::SignedSmall(), Type::Hole(),
+                                          jsgraph()->zone()))) {
+      op = simplified()->ChangeSmiOrHoleToFloat64();
     } else if (output_type.Is(Type::NumberOrHole())) {
       op = simplified()->ChangeNumberOrHoleToFloat64();
     }
@@ -1008,7 +1028,7 @@ Node* RepresentationChanger::GetWord32RepresentationFor(
       op = machine()->ChangeFloat64ToUint32();
     } else if (use_info.truncation().IsUsedAsWord32()) {
       if (use_info.type_check() == TypeCheckKind::kAdditiveSafeInteger) {
-        if (output_type.Is(cache_->kAdditiveSafeInteger)) {
+        if (output_type.Is(cache_->kAdditiveSafeIntegerFeedback)) {
           op = machine()->TruncateFloat64ToWord32();
         } else {
           op = simplified()->CheckedFloat64ToAdditiveSafeInteger(
@@ -1042,7 +1062,7 @@ Node* RepresentationChanger::GetWord32RepresentationFor(
       op = machine()->ChangeFloat64ToUint32();
     } else if (use_info.truncation().IsUsedAsWord32()) {
       if (use_info.type_check() == TypeCheckKind::kAdditiveSafeInteger) {
-        if (output_type.Is(cache_->kAdditiveSafeInteger)) {
+        if (output_type.Is(cache_->kAdditiveSafeIntegerFeedback)) {
           op = machine()->TruncateFloat64ToWord32();
         } else {
           op = simplified()->CheckedFloat64ToAdditiveSafeInteger(
@@ -1083,12 +1103,15 @@ Node* RepresentationChanger::GetWord32RepresentationFor(
           CheckTaggedInputMode::kAdditiveSafeInteger, use_info.feedback());
     } else if (use_info.truncation().IsUsedAsWord32()) {
       if (use_info.type_check() == TypeCheckKind::kAdditiveSafeInteger) {
-        if (output_type.Is(cache_->kAdditiveSafeInteger)) {
+        if (output_type.Is(cache_->kAdditiveSafeIntegerFeedback)) {
           op = simplified()->TruncateNumberOrOddballToWord32();
         } else {
           op = simplified()->CheckedTruncateTaggedToWord32(
               CheckTaggedInputMode::kAdditiveSafeInteger, use_info.feedback());
         }
+      } else if (output_type.Is(Type::Union(Type::SignedSmall(), Type::Hole(),
+                                            jsgraph()->zone()))) {
+        op = simplified()->TruncateSmiOrHoleToWord32();
       } else if (output_type.Is(Type::NumberOrOddball())) {
         op = simplified()->TruncateNumberOrOddballToWord32();
       } else if (output_type.Is(Type::NumberOrOddballOrHole())) {
@@ -1271,12 +1294,28 @@ Node* RepresentationChanger::GetWord64RepresentationFor(
     case IrOpcode::kNumberConstant: {
       if (!TypeCheckIsBigInt(use_info.type_check())) {
         double const fv = OpParameter<double>(node->op());
+        if (use_info.type_check() == TypeCheckKind::kUnsigned64) {
+          if (base::IsValueInRangeForNumericType<uint64_t>(fv)) {
+            uint64_t const uv = static_cast<uint64_t>(fv);
+            if (static_cast<double>(uv) == fv) {
+              if (uv == 0 && std::signbit(fv) &&
+                  use_info.minus_zero_check() ==
+                      CheckForMinusZeroMode::kCheckForMinusZero) {
+                break;
+              }
+              return InsertTypeOverrideForVerifier(
+                  NodeProperties::GetType(node), jsgraph()->Uint64Constant(uv));
+            }
+          }
+          break;
+        }
+
         if (base::IsValueInRangeForNumericType<int64_t>(fv)) {
           int64_t const iv = static_cast<int64_t>(fv);
           if (static_cast<double>(iv) == fv) {
             if (use_info.type_check() == TypeCheckKind::kAdditiveSafeInteger) {
-              if (iv < kMinAdditiveSafeInteger ||
-                  kMaxAdditiveSafeInteger < iv ||
+              if (iv < kMinAdditiveSafeIntegerFeedback ||
+                  kMaxAdditiveSafeIntegerFeedback < iv ||
                   (iv == 0 && std::signbit(fv))) {
                 Node* unreachable = InsertUnconditionalDeopt(
                     use_node, DeoptimizeReason::kNotAdditiveSafeInteger,
@@ -1346,10 +1385,13 @@ Node* RepresentationChanger::GetWord64RepresentationFor(
                     use_info.truncation().IdentifiesZeroAndMinusZero());
       op = machine()->ChangeUint32ToUint64();
     } else if (output_type.Is(Type::Signed32OrMinusZero())) {
-      // int32 -> int64
       CHECK_IMPLIES(output_type.Maybe(Type::MinusZero()),
                     use_info.truncation().IdentifiesZeroAndMinusZero());
-      op = machine()->ChangeInt32ToInt64();
+      if (use_info.type_check() == TypeCheckKind::kUnsigned64) {
+        op = simplified()->CheckedInt32ToUint64(use_info.feedback());
+      } else {
+        op = machine()->ChangeInt32ToInt64();
+      }
     } else if (use_info.type_check() == TypeCheckKind::kAdditiveSafeInteger) {
       // If it is a word representation, but not word32 type, then it is not an
       // integer.
@@ -1363,10 +1405,9 @@ Node* RepresentationChanger::GetWord64RepresentationFor(
                        MachineRepresentation::kWord64);
     }
   } else if (output_rep == MachineRepresentation::kFloat32) {
+    node = InsertChangeFloat32ToFloat64(node);
     if (use_info.type_check() == TypeCheckKind::kAdditiveSafeInteger) {
-      // float32 -> float64 -> int64
-      node = InsertChangeFloat32ToFloat64(node);
-      if (output_type.Is(cache_->kAdditiveSafeInteger)) {
+      if (output_type.Is(cache_->kAdditiveSafeIntegerFeedback)) {
         op = machine()->ChangeFloat64ToInt64();
       } else {
         op = simplified()->CheckedFloat64ToAdditiveSafeInteger(
@@ -1375,32 +1416,46 @@ Node* RepresentationChanger::GetWord64RepresentationFor(
                 : CheckForMinusZeroMode::kDontCheckForMinusZero,
             use_info.feedback());
       }
-    } else if (output_type.Is(cache_->kDoubleRepresentableInt64) ||
-               (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
-                use_info.truncation().IdentifiesZeroAndMinusZero())) {
-      // float32 -> float64 -> int64
-      node = InsertChangeFloat32ToFloat64(node);
-      op = machine()->ChangeFloat64ToInt64();
-    } else if (output_type.Is(cache_->kDoubleRepresentableUint64)) {
-      // float32 -> float64 -> uint64
-      node = InsertChangeFloat32ToFloat64(node);
-      op = machine()->ChangeFloat64ToUint64();
     } else if (use_info.type_check() == TypeCheckKind::kSigned64 ||
                use_info.type_check() == TypeCheckKind::kArrayIndex) {
-      // float32 -> float64 -> int64
-      node = InsertChangeFloat32ToFloat64(node);
-      op = simplified()->CheckedFloat64ToInt64(
-          output_type.Maybe(Type::MinusZero())
-              ? use_info.minus_zero_check()
-              : CheckForMinusZeroMode::kDontCheckForMinusZero,
-          use_info.feedback());
+      if (output_type.Is(cache_->kDoubleRepresentableInt64)) {
+        op = machine()->ChangeFloat64ToInt64();
+      } else if (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
+                 use_info.truncation().IdentifiesZeroAndMinusZero()) {
+        op = machine()->TruncateFloat64ToInt64(
+            TruncateKind::kArchitectureDefault);
+      } else {
+        op = simplified()->CheckedFloat64ToInt64(
+            output_type.Maybe(Type::MinusZero())
+                ? use_info.minus_zero_check()
+                : CheckForMinusZeroMode::kDontCheckForMinusZero,
+            use_info.feedback());
+      }
+    } else if (use_info.type_check() == TypeCheckKind::kUnsigned64) {
+      if (output_type.Is(cache_->kDoubleRepresentableUint64)) {
+        op = machine()->ChangeFloat64ToUint64();
+      } else {
+        op = simplified()->CheckedFloat64ToUint64(
+            output_type.Maybe(Type::MinusZero())
+                ? use_info.minus_zero_check()
+                : CheckForMinusZeroMode::kDontCheckForMinusZero,
+            use_info.feedback());
+      }
+    } else if (output_type.Is(cache_->kDoubleRepresentableInt64)) {
+      op = machine()->ChangeFloat64ToInt64();
+    } else if (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
+               use_info.truncation().IdentifiesZeroAndMinusZero()) {
+      op =
+          machine()->TruncateFloat64ToInt64(TruncateKind::kArchitectureDefault);
+    } else if (output_type.Is(cache_->kDoubleRepresentableUint64)) {
+      op = machine()->ChangeFloat64ToUint64();
     } else {
       return TypeError(node, output_rep, output_type,
                        MachineRepresentation::kWord64);
     }
   } else if (output_rep == MachineRepresentation::kFloat64) {
     if (use_info.type_check() == TypeCheckKind::kAdditiveSafeInteger) {
-      if (output_type.Is(cache_->kAdditiveSafeInteger)) {
+      if (output_type.Is(cache_->kAdditiveSafeIntegerFeedback)) {
         op = machine()->ChangeFloat64ToInt64();
       } else {
         op = simplified()->CheckedFloat64ToAdditiveSafeInteger(
@@ -1409,19 +1464,39 @@ Node* RepresentationChanger::GetWord64RepresentationFor(
                 : CheckForMinusZeroMode::kDontCheckForMinusZero,
             use_info.feedback());
       }
-    } else if (output_type.Is(cache_->kDoubleRepresentableInt64) ||
-               (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
-                use_info.truncation().IdentifiesZeroAndMinusZero())) {
-      op = machine()->ChangeFloat64ToInt64();
-    } else if (output_type.Is(cache_->kDoubleRepresentableUint64)) {
-      op = machine()->ChangeFloat64ToUint64();
     } else if (use_info.type_check() == TypeCheckKind::kSigned64 ||
                use_info.type_check() == TypeCheckKind::kArrayIndex) {
-      op = simplified()->CheckedFloat64ToInt64(
-          output_type.Maybe(Type::MinusZero())
-              ? use_info.minus_zero_check()
-              : CheckForMinusZeroMode::kDontCheckForMinusZero,
-          use_info.feedback());
+      if (output_type.Is(cache_->kDoubleRepresentableInt64)) {
+        op = machine()->ChangeFloat64ToInt64();
+      } else if (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
+                 use_info.truncation().IdentifiesZeroAndMinusZero()) {
+        op = machine()->TruncateFloat64ToInt64(
+            TruncateKind::kArchitectureDefault);
+      } else {
+        op = simplified()->CheckedFloat64ToInt64(
+            output_type.Maybe(Type::MinusZero())
+                ? use_info.minus_zero_check()
+                : CheckForMinusZeroMode::kDontCheckForMinusZero,
+            use_info.feedback());
+      }
+    } else if (use_info.type_check() == TypeCheckKind::kUnsigned64) {
+      if (output_type.Is(cache_->kDoubleRepresentableUint64)) {
+        op = machine()->ChangeFloat64ToUint64();
+      } else {
+        op = simplified()->CheckedFloat64ToUint64(
+            output_type.Maybe(Type::MinusZero())
+                ? use_info.minus_zero_check()
+                : CheckForMinusZeroMode::kDontCheckForMinusZero,
+            use_info.feedback());
+      }
+    } else if (output_type.Is(cache_->kDoubleRepresentableInt64)) {
+      op = machine()->ChangeFloat64ToInt64();
+    } else if (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
+               use_info.truncation().IdentifiesZeroAndMinusZero()) {
+      op =
+          machine()->TruncateFloat64ToInt64(TruncateKind::kArchitectureDefault);
+    } else if (output_type.Is(cache_->kDoubleRepresentableUint64)) {
+      op = machine()->ChangeFloat64ToUint64();
     } else {
       return TypeError(node, output_rep, output_type,
                        MachineRepresentation::kWord64);
@@ -1431,6 +1506,9 @@ Node* RepresentationChanger::GetWord64RepresentationFor(
       if (output_type.IsRange() && output_type.AsRange()->Min() >= 0) {
         node = InsertChangeTaggedSignedToInt32(node);
         op = machine()->ChangeUint32ToUint64();
+      } else if (use_info.type_check() == TypeCheckKind::kUnsigned64) {
+        node = InsertChangeTaggedSignedToInt32(node);
+        op = simplified()->CheckedInt32ToUint64(use_info.feedback());
       } else {
         op = simplified()->ChangeTaggedSignedToInt64();
       }
@@ -1448,7 +1526,7 @@ Node* RepresentationChanger::GetWord64RepresentationFor(
     op = simplified()->TruncateBigIntToWord64();
   } else if (CanBeTaggedPointer(output_rep)) {
     if (use_info.type_check() == TypeCheckKind::kAdditiveSafeInteger) {
-      if (output_type.Is(cache_->kAdditiveSafeInteger)) {
+      if (output_type.Is(cache_->kAdditiveSafeIntegerFeedback)) {
         op = simplified()->ChangeTaggedToInt64();
       } else {
         op = simplified()->CheckedTaggedToAdditiveSafeInteger(
@@ -1457,30 +1535,50 @@ Node* RepresentationChanger::GetWord64RepresentationFor(
                 : CheckForMinusZeroMode::kDontCheckForMinusZero,
             use_info.feedback());
       }
-    } else if (output_type.Is(cache_->kDoubleRepresentableInt64) ||
-               (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
-                use_info.truncation().IdentifiesZeroAndMinusZero())) {
-      op = simplified()->ChangeTaggedToInt64();
     } else if (use_info.type_check() == TypeCheckKind::kSigned64) {
-      op = simplified()->CheckedTaggedToInt64(
+      if (output_type.Is(cache_->kDoubleRepresentableInt64)) {
+        op = simplified()->ChangeTaggedToInt64();
+      } else if (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
+                 use_info.truncation().IdentifiesZeroAndMinusZero()) {
+        node = InsertChangeTaggedToFloat64(node);
+        op = machine()->TruncateFloat64ToInt64(
+            TruncateKind::kArchitectureDefault);
+      } else {
+        op = simplified()->CheckedTaggedToInt64(
+            output_type.Maybe(Type::MinusZero())
+                ? use_info.minus_zero_check()
+                : CheckForMinusZeroMode::kDontCheckForMinusZero,
+            use_info.feedback());
+      }
+    } else if (use_info.type_check() == TypeCheckKind::kUnsigned64) {
+      op = simplified()->CheckedTaggedToUint64(
           output_type.Maybe(Type::MinusZero())
               ? use_info.minus_zero_check()
               : CheckForMinusZeroMode::kDontCheckForMinusZero,
           use_info.feedback());
     } else if (use_info.type_check() == TypeCheckKind::kArrayIndex) {
       op = simplified()->CheckedTaggedToArrayIndex(use_info.feedback());
+    } else if (output_type.Is(cache_->kDoubleRepresentableInt64)) {
+      op = simplified()->ChangeTaggedToInt64();
+    } else if (output_type.Is(cache_->kDoubleRepresentableInt64OrMinusZero) &&
+               use_info.truncation().IdentifiesZeroAndMinusZero()) {
+      node = InsertChangeTaggedToFloat64(node);
+      op =
+          machine()->TruncateFloat64ToInt64(TruncateKind::kArchitectureDefault);
     } else {
       return TypeError(node, output_rep, output_type,
                        MachineRepresentation::kWord64);
     }
   } else if (output_rep == MachineRepresentation::kWord64) {
     if (use_info.type_check() == TypeCheckKind::kAdditiveSafeInteger) {
-      if (output_type.Is(cache_->kAdditiveSafeInteger)) {
+      if (output_type.Is(cache_->kAdditiveSafeIntegerFeedback)) {
         return node;
       } else {
         op = simplified()->CheckedInt64ToAdditiveSafeInteger(
             use_info.feedback());
       }
+    } else if (use_info.type_check() == TypeCheckKind::kUnsigned64) {
+      op = simplified()->CheckedInt64ToUint64(use_info.feedback());
     } else if (TypeCheckIsBigInt(use_info.type_check())) {
       if (output_type.Is(Type::UnsignedBigInt64()) &&
           use_info.type_check() == TypeCheckKind::kBigInt64) {

@@ -20,7 +20,7 @@ const serverEndpoint = await listen(mustCall(async (serverSession) => {
 const clientSession = await connect(serverEndpoint.address);
 await clientSession.opened;
 
-const stream = await clientSession.createBidirectionalStream();
+const stream = clientSession.createBidirectionalStream();
 
 // Destroy the stream, then try operations on it.
 stream.destroy();
@@ -45,8 +45,8 @@ assert.strictEqual(clientSession.ephemeralKeyInfo, undefined);
 clientSession.destroy();
 
 // sendDatagram on destroyed session throws ERR_INVALID_STATE.
-await assert.rejects(
-  clientSession.sendDatagram(new Uint8Array([1])),
+assert.throws(
+  () => clientSession.sendDatagram(new Uint8Array([1])),
   { code: 'ERR_INVALID_STATE' },
 );
 

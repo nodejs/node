@@ -6,6 +6,7 @@
 
 import { hasQuic, skip, mustCall } from '../common/index.mjs';
 import * as assert from 'node:assert';
+import { dump } from 'node:stream/iter';
 
 if (!hasQuic) {
   skip('QUIC is not enabled');
@@ -16,7 +17,7 @@ const { bytes } = await import('stream/iter');
 
 const encoder = new TextEncoder();
 
-const totalStreams = 5;
+const totalStreams = 6;
 const serverResults = [];
 const allDone = Promise.withResolvers();
 
@@ -39,18 +40,18 @@ await clientSession.opened;
 
 // write() async
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   const w = stream.writer;
   await w.write(encoder.encode('async write'));
   const n = w.endSync();
   assert.strictEqual(n, 11);
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  await dump(stream);
   await stream.closed;
 }
 
 // writevSync() vectored write
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   const w = stream.writer;
   const result = w.writevSync([
     encoder.encode('hello '),
@@ -59,13 +60,13 @@ await clientSession.opened;
   assert.strictEqual(result, true);
   const n = w.endSync();
   assert.strictEqual(n, 12);
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  await dump(stream);
   await stream.closed;
 }
 
 // writev() async vectored write
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   const w = stream.writer;
   await w.writev([
     encoder.encode('async '),
@@ -73,23 +74,47 @@ await clientSession.opened;
   ]);
   const n = w.endSync();
   assert.strictEqual(n, 12);
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  await dump(stream);
   await stream.closed;
 }
 
 // end() async close
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   const w = stream.writer;
   w.writeSync(encoder.encode('end async'));
   const n = await w.end();
   assert.strictEqual(n, 9);
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  await dump(stream);
+  await stream.closed;
+}
+
+// Web IDL Writer argument conversion
+{
+  const stream = clientSession.createBidirectionalStream();
+  const w = stream.writer;
+  await w.write(42, null);
+  await w.writev(new Set([true, { toString: () => 'object' }]));
+  assert.throws(
+    () => w.write(Symbol('invalid')),
+    { code: 'ERR_INVALID_ARG_TYPE' },
+  );
+  assert.throws(
+    () => w.write('invalid options', 1),
+    { code: 'ERR_INVALID_ARG_TYPE' },
+  );
+  assert.strictEqual(w.endSync(), 12);
+  // Writes after the writer is closed reject with a TypeError.
+  await assert.rejects(w.write('closed'),
+                       { code: 'ERR_INVALID_STATE', name: 'TypeError' });
+  await assert.rejects(w.writev(['closed']),
+                       { code: 'ERR_INVALID_STATE', name: 'TypeError' });
+  for await (const _ of stream) { /* drain */ }
   await stream.closed;
 }
 
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   const w = stream.writer;
   // canWrite should be a boolean (false initially before flow
   // control window opens, or true if the window is already open).
@@ -103,16 +128,16 @@ await clientSession.opened;
   assert.ok(drain === null || drain instanceof Promise);
   w.writeSync(encoder.encode('capacity'));
   w.endSync();
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  await dump(stream);
   await stream.closed;
 }
 
 // Return null when errored.
 {
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
   const w = stream.writer;
-  const testError = new Error('writer fail test');
-  w.fail(testError);
+  const reason = null;
+  w.fail(reason);
   // After fail, canWrite is null.
   assert.strictEqual(w.canWrite, null);
   // drainableProtocol returns null when errored.
@@ -122,8 +147,12 @@ await clientSession.opened;
   assert.strictEqual(w.endSync(), -1);
   // WriteSync after fail returns false.
   assert.strictEqual(w.writeSync(encoder.encode('x')), false);
-  // Write after fail throws with the original error.
-  await assert.rejects(w.write(encoder.encode('x')), testError);
+  // Stored failure takes precedence over per-operation cancellation.
+  const signal = AbortSignal.abort('operation cancelled');
+  await assert.rejects(
+    w.write(encoder.encode('x'), { signal }),
+    (error) => error === reason);
+  await assert.rejects(w.end({ signal }), (error) => error === reason);
   // Don't await stream.closed here — the reset stream may not trigger
   // server onstream (no data was sent before fail), so the server
   // won't count it. The stream is cleaned up when the session closes.
@@ -139,4 +168,5 @@ assert.strictEqual(decoder.decode(serverResults[0]), 'async write');
 assert.strictEqual(decoder.decode(serverResults[1]), 'hello writev');
 assert.strictEqual(decoder.decode(serverResults[2]), 'async writev');
 assert.strictEqual(decoder.decode(serverResults[3]), 'end async');
-assert.strictEqual(decoder.decode(serverResults[4]), 'capacity');
+assert.strictEqual(decoder.decode(serverResults[4]), '42trueobject');
+assert.strictEqual(decoder.decode(serverResults[5]), 'capacity');

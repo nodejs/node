@@ -132,7 +132,6 @@ const { setInterval } = timerPromises;
   async function tryBreak() {
     const iterator = setInterval(10, undefined, { signal });
     let i = 0;
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of iterator) {
       if (i === 0) {
         assert.strictEqual(listenerCount(signal, 'abort'), 1);
@@ -248,7 +247,7 @@ const { setInterval } = timerPromises;
   await assert.rejects(async () => {
     const iterable = timerPromises.setInterval(2, undefined, { signal });
 
-    // eslint-disable-next-line no-unused-vars, no-empty
+    // eslint-disable-next-line no-empty
     for await (const _ of iterable) { }
   }, { cause: 'boom' }, 'should have failed');
 })().then(common.mustCall());

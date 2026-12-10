@@ -6,6 +6,7 @@
 #define V8_COMPILER_TURBOSHAFT_MACHINE_OPTIMIZATION_REDUCER_H_
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -23,7 +24,6 @@
 #include "src/base/small-vector.h"
 #include "src/base/template-utils.h"
 #include "src/base/vector.h"
-#include "src/builtins/builtins.h"
 #include "src/codegen/machine-type.h"
 #include "src/compiler/backend/instruction.h"
 #include "src/compiler/compilation-dependencies.h"
@@ -41,7 +41,7 @@
 #include "src/numbers/ieee754.h"
 
 #if V8_ENABLE_WEBASSEMBLY
-#include "src/wasm/simd-shuffle.h"
+#include "src/compiler/backend/simd-shuffle.h"
 #endif
 
 namespace v8::internal::compiler::turboshaft {
@@ -409,8 +409,8 @@ class MachineOptimizationReducer : public Next {
         CONSTANT_F32_CASE(kSqrt, std::sqrt(f32_k))
         CONSTANT_F32_CASE(kExp, base::ieee754::exp(f32_k))
         CONSTANT_F32_CASE(kExpm1, base::ieee754::expm1(f32_k))
-        CONSTANT_F32_CASE(kSin, SIN_IMPL(f32_k))
-        CONSTANT_F32_CASE(kCos, COS_IMPL(f32_k))
+        CONSTANT_F32_CASE(kSin, base::ieee754::sin(f32_k))
+        CONSTANT_F32_CASE(kCos, base::ieee754::cos(f32_k))
         CONSTANT_F32_CASE(kSinh, base::ieee754::sinh(f32_k))
         CONSTANT_F32_CASE(kCosh, base::ieee754::cosh(f32_k))
         CONSTANT_F32_CASE(kAcos, base::ieee754::acos(f32_k))
@@ -451,8 +451,8 @@ class MachineOptimizationReducer : public Next {
         CONSTANT_F64_CASE(kSqrt, std::sqrt(f64_k))
         CONSTANT_F64_CASE(kExp, base::ieee754::exp(f64_k))
         CONSTANT_F64_CASE(kExpm1, base::ieee754::expm1(f64_k))
-        CONSTANT_F64_CASE(kSin, SIN_IMPL(f64_k))
-        CONSTANT_F64_CASE(kCos, COS_IMPL(f64_k))
+        CONSTANT_F64_CASE(kSin, base::ieee754::sin(f64_k))
+        CONSTANT_F64_CASE(kCos, base::ieee754::cos(f64_k))
         CONSTANT_F64_CASE(kSinh, base::ieee754::sinh(f64_k))
         CONSTANT_F64_CASE(kCosh, base::ieee754::cosh(f64_k))
         CONSTANT_F64_CASE(kAcos, base::ieee754::acos(f64_k))
@@ -665,7 +665,10 @@ class MachineOptimizationReducer : public Next {
               matcher_.MatchFloat32Constant(rhs, &k) && std::isnormal(k) &&
               k != 0 && std::isfinite(k) &&
               base::bits::IsPowerOfTwo(base::Double(k).Significand())) {
-            return __ FloatMul(lhs, __ FloatConstant(1.0 / k, rep), rep);
+            const float recip = 1.0f / k;
+            if (std::isnormal(recip)) {
+              return __ FloatMul(lhs, __ FloatConstant(recip, rep), rep);
+            }
           }
         } else {
           DCHECK_EQ(rep, FloatRepresentation::Float64());
@@ -673,7 +676,10 @@ class MachineOptimizationReducer : public Next {
               matcher_.MatchFloat64Constant(rhs, &k) && std::isnormal(k) &&
               k != 0 && std::isfinite(k) &&
               base::bits::IsPowerOfTwo(base::Double(k).Significand())) {
-            return __ FloatMul(lhs, __ FloatConstant(1.0 / k, rep), rep);
+            const double recip = 1.0 / k;
+            if (std::isnormal(recip)) {
+              return __ FloatMul(lhs, __ FloatConstant(recip, rep), rep);
+            }
           }
         }
       }
@@ -861,7 +867,7 @@ class MachineOptimizationReducer : public Next {
         // increase register pressure because it extends the lifetime of `a`.
         // Therefore we do the optimization only when `left = (a <op k1)` has no
         // other uses.
-        if (matcher_.Get(left).saturated_use_count.IsZero()) {
+        if (matcher_.Get(left).saturated_use_count.Is(0)) {
           return ReduceWordBinop(a, ReduceWordBinop(k1, k2, kind, rep), kind,
                                  rep);
         }
@@ -891,7 +897,7 @@ class MachineOptimizationReducer : public Next {
             V<Word> x, y;
             int64_t k;
             if (right_value_signed == -1 &&
-                matcher_.MatchBitwiseAnd(left, &x, &y, rep) &&
+                matcher_.MatchBitwiseXor(left, &x, &y, rep) &&
                 matcher_.MatchIntegralWordConstant(y, rep, &k) && k == -1) {
               return x;
             }
@@ -1119,6 +1125,20 @@ class MachineOptimizationReducer : public Next {
         x = left;
         return __ WordSub(x, y, rep);
       }
+#ifdef V8_TARGET_ARCH_ARM64
+#ifdef V8_ENABLE_WEBASSEMBLY
+      if (rep == RegisterRepresentation::Word32() && __ data()->is_wasm()) {
+        const std::optional<OpIndex> reduce_input =
+            TryMatchAddReduce(left, right);
+        if (reduce_input.has_value()) {
+          V<Simd128> reduce_op = __ Simd128Reduce(
+              reduce_input.value(), Simd128ReduceOp::Kind::kI32x4AddReduce);
+          return V<Word>::Cast(__ Simd128ExtractLane(
+              reduce_op, Simd128ExtractLaneOp::Kind::kI32x4, 0));
+        }
+      }
+#endif  // V8_ENABLE_WEBASSEMBLY
+#endif  // V8_TARGET_ARCH_ARM64
     }
 
     // 0 / right  =>  0
@@ -1186,6 +1206,194 @@ class MachineOptimizationReducer : public Next {
     return false;
   }
 
+#ifdef V8_TARGET_ARCH_ARM64
+#ifdef V8_ENABLE_WEBASSEMBLY
+  std::optional<OpIndex> TryMatchAddReduce(OpIndex left, OpIndex right) {
+    // AddReduce I32x4:
+    // Iteratively check children, to make sure it's a valid tree that we
+    // can use for this optimisation. Save results as we go, so we can
+    // construct the return value right away.
+    OpIndex reduce_input = OpIndex::Invalid();
+    bool summed_lanes[4] = {false, false, false, false};
+    int num_lanes_filled = 0;
+    bool multiple_input_registers = false;
+    bool unknown_op_in_tree = false;
+    base::SmallVector<OpIndex, 4> children;
+    children.push_back(left);
+    children.push_back(right);
+    while (!children.empty()) {
+      const OpIndex child = children.back();
+      children.pop_back();
+      if (const WordBinopOp* child_binop =
+              matcher_.template TryCast<WordBinopOp>(child);
+          child_binop && child_binop->kind == WordBinopOp::Kind::kAdd) {
+        // explore add's children too
+        children.push_back(child_binop->left());
+        children.push_back(child_binop->right());
+        continue;
+      } else if (const Simd128ExtractLaneOp* child_extract =
+                     matcher_.template TryCast<Simd128ExtractLaneOp>(child);
+                 child_extract &&
+                 child_extract->kind == Simd128ExtractLaneOp::Kind::kI32x4) {
+        // check extract, and record to check future ones against
+        uint8_t lane = static_cast<int>(child_extract->lane);
+        if (!reduce_input.valid()) {
+          // no input register found yet: remember it and the lane
+          reduce_input = child_extract->input();
+          summed_lanes[lane] = true;
+          num_lanes_filled += 1;
+          continue;
+        } else if (reduce_input == child_extract->input() &&
+                   !summed_lanes[lane]) {
+          // input is from the same register as others, and lane not already
+          // in the sum
+          summed_lanes[lane] = true;
+          num_lanes_filled += 1;
+          continue;
+        } else if (reduce_input == child_extract->input()) {
+          // Same input, but a duplicate lane.
+          // Naive solution: Cancel the optimisation by incrementing
+          // num_lanes_filled.
+          num_lanes_filled += 1;
+          // Better solution: Add this with the result of addv if it meets
+          // conditions.
+        } else {
+          // An add from a different input.
+          // Naive solution: Cancel the optimisation
+          multiple_input_registers = true;
+        }
+      } else {
+        // Unknown op: Cancel the optimisation
+        unknown_op_in_tree = true;
+      }
+      break;
+    }
+    bool all_lanes_filled = summed_lanes[0] && summed_lanes[1] &&
+                            summed_lanes[2] && summed_lanes[3];
+    if (reduce_input.valid() && num_lanes_filled == 4 && all_lanes_filled &&
+        !multiple_input_registers && !unknown_op_in_tree) {
+      return reduce_input;
+    } else {
+      return std::nullopt;
+    }
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
+#endif  // V8_TARGET_ARCH_ARM64
+
+  std::optional<V<Word>> TryReduceRorInTree(V<Word> left, V<Word> right,
+                                            WordBinopOp::Kind kind,
+                                            WordRepresentation rep) {
+    // Traces tree of XOR or OR operations to find pairs of shifts that form
+    // a rotation, and reduces them.
+    //
+    // Examples for 32-bit with another operand 'z':
+    //   ((x << y) ^ z) ^ (x >>> (32 - y))  =>  (x ror (32 - y)) ^ z
+    //   ((x << y) | z) | (x >>> (32 - y))  =>  (x ror (32 - y)) | z
+
+    DCHECK(kind == WordBinopOp::Kind::kBitwiseXor ||
+           kind == WordBinopOp::Kind::kBitwiseOr);
+
+    constexpr size_t kMaxOperands = 8;
+    base::SmallVector<OpIndex, kMaxOperands> operands;
+    base::SmallVector<OpIndex, kMaxOperands> worklist;
+
+    worklist.push_back(left);
+    worklist.push_back(right);
+
+    bool has_shl = false;
+    bool has_shr = false;
+
+    // Searching for a tree of XORs (or ORs).
+    while (!worklist.empty() && operands.size() < kMaxOperands) {
+      OpIndex current_op = worklist.back();
+      worklist.pop_back();
+
+      const auto* binop = matcher_.TryCast<WordBinopOp>(current_op);
+      if (binop != nullptr && binop->kind == kind) {
+        worklist.push_back(binop->right());
+        worklist.push_back(binop->left());
+      } else {
+        operands.push_back(current_op);
+
+        if (const auto* shift = matcher_.TryCast<ShiftOp>(current_op)) {
+          if (shift->kind == ShiftOp::Kind::kShiftLeft) has_shl = true;
+          if (shift->kind == ShiftOp::Kind::kShiftRightLogical) has_shr = true;
+        }
+      }
+    }
+
+    if (!has_shl || !has_shr) {
+      return {};
+    }
+
+    if (operands.size() <= 2) {
+      return {};
+    }
+
+    // Find a rotation pair and combine it with the remaining operands. We
+    // reduce at most one pair at a time, as the rest will be caught when
+    // reducing the combined result.
+    for (size_t i = 0; i < operands.size(); ++i) {
+      OpIndex op1 = operands[i];
+      const auto* s1 = matcher_.TryCast<ShiftOp>(op1);
+      if (s1 == nullptr) {
+        continue;
+      }
+
+      for (size_t j = i + 1; j < operands.size(); ++j) {
+        OpIndex op2 = operands[j];
+        const auto* s2 = matcher_.TryCast<ShiftOp>(op2);
+        if (s2 == nullptr) {
+          continue;
+        }
+
+        const ShiftOp* shl_node = nullptr;
+        const ShiftOp* shr_node = nullptr;
+        if (s1->kind == ShiftOp::Kind::kShiftLeft &&
+            s2->kind == ShiftOp::Kind::kShiftRightLogical) {
+          shl_node = s1;
+          shr_node = s2;
+        } else if (s1->kind == ShiftOp::Kind::kShiftRightLogical &&
+                   s2->kind == ShiftOp::Kind::kShiftLeft) {
+          shl_node = s2;
+          shr_node = s1;
+        } else {
+          continue;
+        }
+
+        if (shl_node->left() != shr_node->left()) {
+          continue;
+        }
+
+        uint32_t l, r;
+        if (matcher_.MatchIntegralWord32Constant(shl_node->right(), &l) &&
+            matcher_.MatchIntegralWord32Constant(shr_node->right(), &r)) {
+          // Rotation requires that the effective shift amounts (masked by
+          // bit_width - 1) sum to the bit_width. This ensures that they are
+          // complementary and non-zero.
+          uint32_t mask = rep.bit_width() - 1;
+          if ((l & mask) + (r & mask) == rep.bit_width()) {
+            V<Word> ror =
+                __ RotateRight(shl_node->left(), shr_node->right(), rep);
+            V<Word> result = ror;
+            for (size_t k = 0; k < operands.size(); ++k) {
+              if (k == i || k == j) continue;
+              result = __ WordBinop(result, operands[k], kind, rep);
+            }
+
+            // Combine remaining worklist items to preserve expression.
+            while (!worklist.empty()) {
+              result = __ WordBinop(result, worklist.back(), kind, rep);
+              worklist.pop_back();
+            }
+            return result;
+          }
+        }
+      }
+    }
+    return {};
+  }
+
   std::optional<V<Word>> TryReduceToRor(V<Word> left, V<Word> right,
                                         WordBinopOp::Kind kind,
                                         WordRepresentation rep) {
@@ -1199,11 +1407,16 @@ class MachineOptimizationReducer : public Next {
     // Note the side condition for XOR: the optimization doesn't hold for
     // an effective rotation amount of 0.
 
-    if (!(kind == any_of(WordBinopOp::Kind::kBitwiseOr,
-                         WordBinopOp::Kind::kBitwiseXor))) {
+    if (kind !=
+        any_of(WordBinopOp::Kind::kBitwiseOr, WordBinopOp::Kind::kBitwiseXor)) {
       return {};
     }
+    // Try chain optimization if we detect a potential chain.
+    if (auto ror = TryReduceRorInTree(left, right, kind, rep)) {
+      return ror;
+    }
 
+    // Direct pair reduction otherwise.
     const ShiftOp* high = matcher_.TryCast<ShiftOp>(left);
     if (!high) return {};
     const ShiftOp* low = matcher_.TryCast<ShiftOp>(right);
@@ -1390,6 +1603,58 @@ class MachineOptimizationReducer : public Next {
     return Next::ReduceOverflowCheckedBinop(left, right, kind, rep);
   }
 
+  // Checks if {al, ah} is the result of an add128(x, 0, y, 0) and {bh} is
+  // another constant 0 high half, and returns the nested add128 if so.
+  // Returns nullptr if it fails to match the pattern.
+  const Word64AddSub128BinopOp* TryMatchAdd3(V<Word64> al, V<Word64> ah,
+                                             V<Word64> bh) {
+    const ProjectionOp* p0 = matcher_.TryCast<ProjectionOp>(al);
+    if (!p0 || p0->index != 0) return nullptr;
+    const ProjectionOp* p1 = matcher_.TryCast<ProjectionOp>(ah);
+    if (!p1 || p1->index != 1) return nullptr;
+    if (p0->input() != p1->input()) return nullptr;
+    if (!matcher_.Get(al).saturated_use_count.Is(0) ||
+        !matcher_.Get(ah).saturated_use_count.Is(0)) {
+      return nullptr;
+    }
+    const Word64AddSub128BinopOp* nested =
+        matcher_.TryCast<Word64AddSub128BinopOp>(p0->input());
+    if (!nested) return nullptr;
+    if (nested->kind != Word64AddSub128BinopOp::Kind::kAdd) return nullptr;
+    if (!matcher_.MatchZero(nested->left_high()) ||
+        !matcher_.MatchZero(nested->right_high()) || !matcher_.MatchZero(bh)) {
+      return nullptr;
+    }
+    return nested;
+  }
+
+  V<Word64Pair> REDUCE(Word64AddSub128Binop)(
+      V<Word64> al, V<Word64> ah, V<Word64> bl, V<Word64> bh,
+      Word64AddSub128BinopOp::Kind kind) {
+    if (ShouldSkipOptimizationStep()) {
+      return Next::ReduceWord64AddSub128Binop(al, ah, bl, bh, kind);
+    }
+
+#if defined(V8_TARGET_ARCH_X64) || defined(V8_TARGET_ARCH_ARM64) || \
+    defined(V8_TARGET_ARCH_LOONG64) || defined(V8_TARGET_ARCH_MIPS64)
+    if (kind == Word64AddSub128BinopOp::Kind::kAdd) {
+      // add128(add128(x, 0, y, 0), z, 0) -> add3(x, y, z)
+      if (const Word64AddSub128BinopOp* nested = TryMatchAdd3(al, ah, bh)) {
+        return __ Word64Add3(nested->left_low(), nested->right_low(), bl);
+      }
+
+      // add128(x, 0, add128(y, 0, z, 0)) -> add3(x, y, z)
+      if (const Word64AddSub128BinopOp* nested = TryMatchAdd3(bl, bh, ah)) {
+        return __ Word64Add3(al, nested->left_low(), nested->right_low());
+      }
+    }
+    // TODO(ryandiaz): sub128(sub128(x, 0, y, 0), z, 0) -> sub2(x, y, z)
+    // TODO(ryandiaz): sub128(x, 0, add128(y, 0, z, 0)) -> sub2(x, y, z)
+#endif  // defined(V8_TARGET_ARCH_X64) || defined(V8_TARGET_ARCH_ARM64) ||
+        // defined(V8_TARGET_ARCH_LOONG64) || defined(V8_TARGET_ARCH_MIPS64)
+    return Next::ReduceWord64AddSub128Binop(al, ah, bl, bh, kind);
+  }
+
   V<Word32> REDUCE(Comparison)(V<Any> left, V<Any> right,
                                ComparisonOp::Kind kind,
                                RegisterRepresentation rep) {
@@ -1407,8 +1672,9 @@ class MachineOptimizationReducer : public Next {
     if (left == right &&
         !(rep == any_of(RegisterRepresentation::Float32(),
                         RegisterRepresentation::Float64())) &&
-        kind == any_of(Kind::kSignedLessThanOrEqual,
-                       Kind::kUnsignedLessThanOrEqual)) {
+        kind == any_of(Kind::kUnsignedLessThanOrEqual,
+                       Kind::kSignedLessThanOrEqual, Kind::kUnsignedLessThan,
+                       Kind::kSignedLessThan)) {
       switch (kind) {
         case Kind::kEqual:
           UNREACHABLE();
@@ -1559,7 +1825,7 @@ class MachineOptimizationReducer : public Next {
                 left, &x, rep_w, &k1) &&
             matcher_.MatchIntegralWordConstant(right, rep_w, &k2) &&
             CountLeadingSignBits(k2, rep_w) > k1) {
-          if (matcher_.Get(left).saturated_use_count.IsZero()) {
+          if (matcher_.Get(left).saturated_use_count.Is(0)) {
             return __ Comparison(
                 x, __ WordConstant(base::bits::Unsigned(k2) << k1, rep_w), kind,
                 rep_w);
@@ -1586,7 +1852,7 @@ class MachineOptimizationReducer : public Next {
                 right, &x, rep_w, &k1) &&
             matcher_.MatchIntegralWordConstant(left, rep_w, &k2) &&
             CountLeadingSignBits(k2, rep_w) > k1) {
-          if (matcher_.Get(right).saturated_use_count.IsZero()) {
+          if (matcher_.Get(right).saturated_use_count.Is(0)) {
             return __ Comparison(
                 __ WordConstant(base::bits::Unsigned(k2) << k1, rep_w), x, kind,
                 rep_w);
@@ -1629,6 +1895,7 @@ class MachineOptimizationReducer : public Next {
                 case Kind::kEqual:
                   UNREACHABLE();
               }
+              UNREACHABLE();
             };
             return __ Comparison(
                 UndoWord32ToWord64Conversion(V<Word64>::Cast(left)),
@@ -1769,23 +2036,68 @@ class MachineOptimizationReducer : public Next {
           }
         }
       }
-      if (rep == WordRepresentation::Word32() &&
-          SupportedOperations::word32_shift_is_safe()) {
-        // Remove the explicit 'and' with 0x1F if the shift provided by the
-        // machine instruction matcher_.Matches that required by JavaScript.
-        if (V<Word32> a, b; matcher_.MatchBitwiseAnd(
-                right, &a, &b, WordRepresentation::Word32())) {
-#if defined(__clang__)
-          static_assert(0x1f == WordRepresentation::Word32().bit_width() - 1);
-#endif
-          if (uint32_t b_value;
-              matcher_.MatchIntegralWord32Constant(b, &b_value) &&
-              b_value == 0x1f) {
-            return __ Shift(left, a, kind, rep);
+      // Fold consecutive right shifts of the same kind:
+      //   (x >> a) >> b  =>  x >> (a + b)  if a + b < rep.bit_width()
+      // For arithmetic shifts we also handle the
+      // `kShiftRightArithmeticShiftOutZeros` variant: this kind requires that
+      // the shifted-out bits are zero, which we cannot in general prove for a
+      // composed shift. So if either input is plain `kShiftRightArithmetic`
+      // we demote the result to plain `kShiftRightArithmetic`; only when both
+      // inputs are `kShiftRightArithmeticShiftOutZeros` do we keep that kind.
+      // Mixing logical and arithmetic shifts is unsafe (different sign
+      // behaviour for the bits between `a` and `a+b`), so we only fold
+      // logical+logical and arithmetic+arithmetic.
+      if (kind == any_of(Kind::kShiftRightArithmetic,
+                         Kind::kShiftRightArithmeticShiftOutZeros,
+                         Kind::kShiftRightLogical)) {
+        V<Word> x;
+        ShiftOp::Kind inner_kind;
+        WordRepresentation inner_rep;
+        int inner_amount;
+        if (matcher_.MatchConstantShift(left, &x, &inner_kind, &inner_rep,
+                                        &inner_amount) &&
+            inner_rep == rep && inner_amount + amount < rep.bit_width()) {
+          bool inner_is_arith =
+              inner_kind == Kind::kShiftRightArithmetic ||
+              inner_kind == Kind::kShiftRightArithmeticShiftOutZeros;
+          bool outer_is_arith =
+              kind == Kind::kShiftRightArithmetic ||
+              kind == Kind::kShiftRightArithmeticShiftOutZeros;
+          if (inner_is_arith && outer_is_arith) {
+            Kind combined_kind =
+                (inner_kind == Kind::kShiftRightArithmeticShiftOutZeros &&
+                 kind == Kind::kShiftRightArithmeticShiftOutZeros)
+                    ? Kind::kShiftRightArithmeticShiftOutZeros
+                    : Kind::kShiftRightArithmetic;
+            return __ Shift(x, inner_amount + amount, combined_kind, rep);
           }
+          if (inner_kind == Kind::kShiftRightLogical &&
+              kind == Kind::kShiftRightLogical) {
+            return __ Shift(x, inner_amount + amount, Kind::kShiftRightLogical,
+                            rep);
+          }
+          // Mixed logical/arithmetic: skip for safety.
         }
       }
     }
+    // Drop an explicit mask of the shift amount when the machine instruction
+    // masks it the same way anyway:  x << (y & 31)  =>  x << y.  Any mask that
+    // keeps the low five bits works, not just 0x1f exactly: the extra bits it
+    // leaves set are discarded by the machine's own masking.
+    if (rep == WordRepresentation::Word32() &&
+        SupportedOperations::word32_shift_is_safe()) {
+      constexpr uint64_t kShiftMask =
+          WordRepresentation::Word32().bit_width() - 1;
+      static_assert(kShiftMask == 0x1f);
+      V<Word32> amount;
+      uint64_t mask;
+      if (matcher_.MatchBitwiseAndWithConstant(right, &amount, &mask,
+                                               WordRepresentation::Word32()) &&
+          (mask & kShiftMask) == kShiftMask) {
+        return __ Shift(left, amount, kind, rep);
+      }
+    }
+
     return Next::ReduceShift(left, right, kind, rep);
   }
 
@@ -1818,8 +2130,8 @@ class MachineOptimizationReducer : public Next {
     goto no_change;
   }
 
-  V<None> REDUCE(DeoptimizeIf)(V<Word32> condition, V<FrameState> frame_state,
-                               bool negated,
+  V<None> REDUCE(DeoptimizeIf)(V<Word32> condition,
+                               V<EagerFrameState> frame_state, bool negated,
                                const DeoptimizeParameters* parameters) {
     if (ShouldSkipOptimizationStep()) {
       return Next::ReduceDeoptimizeIf(condition, frame_state, negated,
@@ -1843,16 +2155,16 @@ class MachineOptimizationReducer : public Next {
   }
 
 #if V8_ENABLE_WEBASSEMBLY
-  V<None> REDUCE(TrapIf)(V<Word32> condition, OptionalV<FrameState> frame_state,
-                         bool negated, TrapId trap_id) {
+  V<None> REDUCE(TrapIf)(V<Word32> condition,
+                         OptionalV<EagerFrameState> frame_state, bool negated,
+                         TrapId trap_id) {
     LABEL_BLOCK(no_change) {
       return Next::ReduceTrapIf(condition, frame_state, negated, trap_id);
     }
     if (ShouldSkipOptimizationStep()) goto no_change;
     if (std::optional<bool> decision = MatchBoolConstant(condition)) {
       if (*decision != negated) {
-        Next::ReduceTrapIf(condition, frame_state, negated, trap_id);
-        __ Unreachable();
+        __ WasmTrap(frame_state, trap_id);
       }
       // `TrapIf` doesn't produce a value.
       return V<None>::Invalid();
@@ -1920,15 +2232,16 @@ class MachineOptimizationReducer : public Next {
 
   V<None> REDUCE(Store)(OpIndex base_idx, OptionalOpIndex index, OpIndex value,
                         StoreOp::Kind kind, MemoryRepresentation stored_rep,
-                        WriteBarrierKind write_barrier, int32_t offset,
-                        uint8_t element_scale,
+                        WriteBarrierKind write_barrier,
+                        std::optional<AtomicMemoryOrder> memory_order,
+                        int32_t offset, uint8_t element_scale,
                         bool maybe_initializing_or_transitioning,
-                        IndirectPointerTag maybe_indirect_pointer_tag) {
+                        TrustedPointerTag maybe_trusted_pointer_tag) {
     LABEL_BLOCK(no_change) {
-      return Next::ReduceStore(base_idx, index, value, kind, stored_rep,
-                               write_barrier, offset, element_scale,
-                               maybe_initializing_or_transitioning,
-                               maybe_indirect_pointer_tag);
+      return Next::ReduceStore(
+          base_idx, index, value, kind, stored_rep, write_barrier, memory_order,
+          offset, element_scale, maybe_initializing_or_transitioning,
+          maybe_trusted_pointer_tag);
     }
     if (ShouldSkipOptimizationStep()) goto no_change;
 #if V8_TARGET_ARCH_32_BIT
@@ -1942,8 +2255,8 @@ class MachineOptimizationReducer : public Next {
     if (stored_rep.SizeInBytes() <= 4) {
       value = TryRemoveWord32ToWord64Conversion(value);
     }
-    index = ReduceMemoryIndex(index.value_or_invalid(), &offset, &element_scale,
-                              kind.tagged_base);
+    index =
+        ReduceMemoryIndex(index.value_or_invalid(), &offset, &element_scale);
     switch (stored_rep) {
       case MemoryRepresentation::Uint8():
       case MemoryRepresentation::Int8():
@@ -1975,16 +2288,17 @@ class MachineOptimizationReducer : public Next {
       index = base.right();
       // We go through the Store stack again, which might merge {index} into
       // {offset}, or just do other optimizations on this Store.
-      __ Store(base_idx, index, value, kind, stored_rep, write_barrier, offset,
-               element_scale, maybe_initializing_or_transitioning,
-               maybe_indirect_pointer_tag);
+      __ Store(base_idx, index, value, kind, stored_rep, write_barrier,
+               memory_order, offset, element_scale,
+               maybe_initializing_or_transitioning, maybe_trusted_pointer_tag);
+
       return V<None>::Invalid();
     }
 
     return Next::ReduceStore(base_idx, index, value, kind, stored_rep,
-                             write_barrier, offset, element_scale,
+                             write_barrier, memory_order, offset, element_scale,
                              maybe_initializing_or_transitioning,
-                             maybe_indirect_pointer_tag);
+                             maybe_trusted_pointer_tag);
   }
 
   OpIndex REDUCE(Load)(OpIndex base_idx, OptionalOpIndex index,
@@ -2006,14 +2320,13 @@ class MachineOptimizationReducer : public Next {
 #endif
 
     while (true) {
-      index = ReduceMemoryIndex(index.value_or_invalid(), &offset,
-                                &element_scale, kind.tagged_base);
+      index =
+          ReduceMemoryIndex(index.value_or_invalid(), &offset, &element_scale);
       if (!kind.tagged_base && !index.valid()) {
         if (V<WordPtr> left, right;
             matcher_.MatchWordAdd(base_idx, &left, &right,
                                   WordRepresentation::WordPtr()) &&
-            TryAdjustOffset(&offset, matcher_.Get(right), element_scale,
-                            kind.tagged_base)) {
+            TryAdjustOffset(&offset, matcher_.Get(right), element_scale)) {
           base_idx = left;
           continue;
         }
@@ -2021,11 +2334,15 @@ class MachineOptimizationReducer : public Next {
       break;
     }
 
-    if (!index.valid() && matcher_.Is<ConstantOp>(base_idx)) {
-      const ConstantOp& base = matcher_.Cast<ConstantOp>(base_idx);
-      if (base.kind == any_of(ConstantOp::Kind::kHeapObject,
-                              ConstantOp::Kind::kCompressedHeapObject)) {
-        if (offset == HeapObject::kMapOffset) {
+    if (kind.tagged_base && !kind.is_atomic && !index.valid()) {
+      if (const ConstantOp* base = matcher_.TryCast<ConstantOp>(base_idx);
+          base != nullptr &&
+          base->kind == any_of(ConstantOp::Kind::kHeapObject,
+                               ConstantOp::Kind::kCompressedHeapObject)) {
+        if (offset == offsetof(HeapObject, map_) &&
+            loaded_rep == any_of(MemoryRepresentation::TaggedPointer(),
+                                 MemoryRepresentation::AnyTagged())) {
+          DCHECK_EQ(result_rep, RegisterRepresentation::Tagged());
           // Only few loads should be loading the map from a ConstantOp
           // HeapObject, so unparking the JSHeapBroker here rather than before
           // the optimization pass itself it probably more efficient.
@@ -2038,7 +2355,7 @@ class MachineOptimizationReducer : public Next {
           if (broker != nullptr) {
             UnparkedScopeIfNeeded scope(broker);
             AllowHandleDereference allow_handle_dereference;
-            OptionalMapRef map = TryMakeRef(broker, base.handle()->map());
+            OptionalMapRef map = TryMakeRef(broker, base->handle()->map());
             if (MapLoadCanBeConstantFolded(map)) {
               return __ HeapConstant(map->object());
             }
@@ -2046,7 +2363,7 @@ class MachineOptimizationReducer : public Next {
         }
         // TODO(dmercadier): consider constant-folding other accesses, in
         // particular for constant objects (ie, if
-        // base.handle()->InReadOnlySpace() is true). We have to be a bit
+        // base->handle()->InReadOnlySpace() is true). We have to be a bit
         // careful though, because loading could be invalid (since we could
         // be in unreachable code). (all objects have a map, so loading the map
         // should always be safe, regardless of whether we are generating
@@ -2072,87 +2389,25 @@ class MachineOptimizationReducer : public Next {
   }
 
 #if V8_ENABLE_WEBASSEMBLY
-  V<Any> REDUCE(Simd128Binop)(V<Simd128> left, V<Simd128> right,
-                              Simd128BinopOp::Kind kind) {
-    LABEL_BLOCK(no_change) {
-      return Next::ReduceSimd128Binop(left, right, kind);
-    }
-    if (ShouldSkipOptimizationStep()) goto no_change;
-
-    if (kind != Simd128BinopOp::Kind::kI32x4DotI16x8S) goto no_change;
-
-    // Check to see whether we're really performing the operation on
-    // i8x8 inputs.
-    auto GetExtMul =
-        [this](OpIndex input) -> std::optional<Simd128BinopOp::Kind> {
-      using unop_extmul_pair =
-          std::pair<Simd128UnaryOp::Kind, Simd128BinopOp::Kind>;
-      std::array extend_muls = to_array<unop_extmul_pair>({
-          {Simd128UnaryOp::Kind::kI16x8SConvertI8x16Low,
-           Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16S},
-          {Simd128UnaryOp::Kind::kI16x8SConvertI8x16High,
-           Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16S},
-          {Simd128UnaryOp::Kind::kI16x8UConvertI8x16Low,
-           Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16U},
-          {Simd128UnaryOp::Kind::kI16x8UConvertI8x16High,
-           Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16U},
-      });
-
-      if (const Simd128UnaryOp* unop =
-              matcher_.TryCast<Simd128UnaryOp>(input)) {
-        for (const auto [unop_kind, extmul_kind] : extend_muls) {
-          if (unop->kind == unop_kind) {
-            return extmul_kind;
-          }
-        }
-      }
-      return {};
-    };
-
-    if (std::optional<Simd128BinopOp::Kind> left_extmul = GetExtMul(left)) {
-      if (std::optional<Simd128BinopOp::Kind> right_extmul = GetExtMul(right)) {
-        OpIndex left_conv = matcher_.Get(left).input(0);
-        OpIndex right_conv = matcher_.Get(right).input(0);
-        if (left_extmul.value() == right_extmul.value()) {
-          // If both inputs are being extended in the same way, we can just use
-          // one extmul and one extadd_pairwise, instead.
-          Simd128BinopOp::Kind extmul_kind = left_extmul.value();
-          Simd128UnaryOp::Kind extadd_kind =
-              extmul_kind == Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16S ||
-                      extmul_kind ==
-                          Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16S
-                  ? Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8S
-                  : Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8U;
-          return __ Simd128Unary(
-              __ Simd128Binop(left_conv, right_conv, extmul_kind), extadd_kind);
-#ifdef V8_TARGET_ARCH_ARM64
-        } else {
-          // Otherwise, just break the dot into its constituent parts.
-          OpIndex mul_low = __ Simd128Binop(
-              left, right, Simd128BinopOp::Kind::kI32x4ExtMulLowI16x8S);
-          OpIndex mul_high = __ Simd128Binop(
-              left, right, Simd128BinopOp::Kind::kI32x4ExtMulHighI16x8S);
-          return __ Simd128Binop(mul_low, mul_high,
-                                 Simd128BinopOp::Kind::kI32x4AddPairwise);
-#endif  // V8_TARGET_ARCH_ARM64
-        }
-      }
-    }
-
-    goto no_change;
-  }
 #ifdef V8_TARGET_ARCH_ARM64
   V<Simd128> REDUCE(Simd128ReplaceLane)(V<Simd128> into, V<Any> new_lane,
                                         Simd128ReplaceLaneOp::Kind kind,
                                         uint8_t lane) {
+    LABEL_BLOCK(no_change) {
+      return Next::ReduceSimd128ReplaceLane(into, new_lane, kind, lane);
+    }
     if (kind == Simd128ReplaceLaneOp::Kind::kF16x8) {
       // Not supported yet.
-      return Next::ReduceSimd128ReplaceLane(into, new_lane, kind, lane);
+      goto no_change;
     }
 
     if (const Simd128ExtractLaneOp* extract =
             matcher_.TryCast<Simd128ExtractLaneOp>(new_lane)) {
       Simd128ExtractLaneOp::Kind extract_kind = extract->kind;
+      if (extract_kind == Simd128ExtractLaneOp::Kind::kF16x8) {
+        // Not supported yet.
+        goto no_change;
+      }
       int extract_bytes =
           ElementSizeInBytes(Simd128ExtractLaneOp::element_rep(extract_kind));
       int replace_bytes =
@@ -2188,7 +2443,7 @@ class MachineOptimizationReducer : public Next {
                                   from_lane);
       }
     }
-    return Next::ReduceSimd128ReplaceLane(into, new_lane, kind, lane);
+    goto no_change;
   }
 
   V<Any> REDUCE(Simd128ExtractLane)(V<Simd128> input,
@@ -2300,12 +2555,12 @@ class MachineOptimizationReducer : public Next {
         goto no_change;
       case MachineRepresentation::kWord8: {
         if (shuffles.size() == 4) {
-          const uint8_t* shuffle1 = shuffles[0]->shuffle;
-          const uint8_t* shuffle2 = shuffles[1]->shuffle;
-          const uint8_t* shuffle3 = shuffles[2]->shuffle;
-          const uint8_t* shuffle4 = shuffles[3]->shuffle;
-          if (wasm::SimdShuffle::TryMatch8x16UpperToLowerReduce(
-                  shuffle1, shuffle2, shuffle3, shuffle4)) {
+          const uint8_t* shuffle1 = shuffles[0]->shuffle.data();
+          const uint8_t* shuffle2 = shuffles[1]->shuffle.data();
+          const uint8_t* shuffle3 = shuffles[2]->shuffle.data();
+          const uint8_t* shuffle4 = shuffles[3]->shuffle.data();
+          if (SimdShuffle::TryMatch8x16UpperToLowerReduce(shuffle1, shuffle2,
+                                                          shuffle3, shuffle4)) {
             V<Simd128> reduce = __ Simd128Reduce(
                 reduce_input, Simd128ReduceOp::Kind::kI8x16AddReduce);
             return __ Simd128ExtractLane(reduce, kind, 0);
@@ -2315,11 +2570,11 @@ class MachineOptimizationReducer : public Next {
       }
       case MachineRepresentation::kWord16: {
         if (shuffles.size() == 3) {
-          const uint8_t* shuffle1 = shuffles[0]->shuffle;
-          const uint8_t* shuffle2 = shuffles[1]->shuffle;
-          const uint8_t* shuffle3 = shuffles[2]->shuffle;
-          if (wasm::SimdShuffle::TryMatch16x8UpperToLowerReduce(
-                  shuffle1, shuffle2, shuffle3)) {
+          const uint8_t* shuffle1 = shuffles[0]->shuffle.data();
+          const uint8_t* shuffle2 = shuffles[1]->shuffle.data();
+          const uint8_t* shuffle3 = shuffles[2]->shuffle.data();
+          if (SimdShuffle::TryMatch16x8UpperToLowerReduce(shuffle1, shuffle2,
+                                                          shuffle3)) {
             V<Simd128> reduce = __ Simd128Reduce(
                 reduce_input, Simd128ReduceOp::Kind::kI16x8AddReduce);
             return __ Simd128ExtractLane(reduce, kind, 0);
@@ -2329,10 +2584,9 @@ class MachineOptimizationReducer : public Next {
       }
       case MachineRepresentation::kWord32: {
         if (shuffles.size() == 2) {
-          const uint8_t* shuffle1 = shuffles[0]->shuffle;
-          const uint8_t* shuffle2 = shuffles[1]->shuffle;
-          if (wasm::SimdShuffle::TryMatch32x4UpperToLowerReduce(shuffle1,
-                                                                shuffle2)) {
+          const uint8_t* shuffle1 = shuffles[0]->shuffle.data();
+          const uint8_t* shuffle2 = shuffles[1]->shuffle.data();
+          if (SimdShuffle::TryMatch32x4UpperToLowerReduce(shuffle1, shuffle2)) {
             V<Simd128> reduce = __ Simd128Reduce(
                 reduce_input, Simd128ReduceOp::Kind::kI32x4AddReduce);
             return __ Simd128ExtractLane(reduce, kind, 0);
@@ -2342,10 +2596,9 @@ class MachineOptimizationReducer : public Next {
       }
       case MachineRepresentation::kFloat32: {
         if (shuffles.size() == 2) {
-          const uint8_t* shuffle1 = shuffles[0]->shuffle;
-          const uint8_t* shuffle2 = shuffles[1]->shuffle;
-          if (wasm::SimdShuffle::TryMatch32x4PairwiseReduce(shuffle1,
-                                                            shuffle2)) {
+          const uint8_t* shuffle1 = shuffles[0]->shuffle.data();
+          const uint8_t* shuffle2 = shuffles[1]->shuffle.data();
+          if (SimdShuffle::TryMatch32x4PairwiseReduce(shuffle1, shuffle2)) {
             V<Simd128> reduce = __ Simd128Reduce(
                 reduce_input, Simd128ReduceOp::Kind::kF32x4AddReduce);
             return __ Simd128ExtractLane(reduce, kind, 0);
@@ -2357,9 +2610,9 @@ class MachineOptimizationReducer : public Next {
       case MachineRepresentation::kFloat64: {
         if (shuffles.size() == 1) {
           uint8_t shuffle64x2[2];
-          if (wasm::SimdShuffle::TryMatch64x2Shuffle(shuffles[0]->shuffle,
-                                                     shuffle64x2) &&
-              wasm::SimdShuffle::TryMatch64x2Reduce(shuffle64x2)) {
+          if (SimdShuffle::TryMatch64x2Shuffle(shuffles[0]->shuffle.data(),
+                                               shuffle64x2) &&
+              SimdShuffle::TryMatch64x2Reduce(shuffle64x2)) {
             V<Simd128> reduce =
                 rep == MachineRepresentation::kWord64
                     ? __ Simd128Reduce(reduce_input,
@@ -2390,7 +2643,7 @@ class MachineOptimizationReducer : public Next {
 
     switch (lane) {
       case 0:
-        return __ Simd128Constant(constant_input->value);
+        return __ Simd128Constant(constant_input->value.data());
       case 1:
         return __ Simd128Constant(&constant_input->value[kSimd256Size / 2]);
       default:
@@ -2520,7 +2773,7 @@ class MachineOptimizationReducer : public Next {
                   left, &x, rep_w, &k1) &&
               matcher_.MatchIntegralWordConstant(right, rep_w, &k2) &&
               CountLeadingSignBits(k2, rep_w) > k1 &&
-              matcher_.Get(left).saturated_use_count.IsZero()) {
+              matcher_.Get(left).saturated_use_count.Is(0)) {
             return __ Equal(
                 x, __ WordConstant(base::bits::Unsigned(k2) << k1, rep_w),
                 rep_w);
@@ -2548,7 +2801,7 @@ class MachineOptimizationReducer : public Next {
   // Try to match a constant and add it to `offset`. Return `true` if
   // successful.
   bool TryAdjustOffset(int32_t* offset, const Operation& maybe_constant,
-                       uint8_t element_scale, bool tagged_base) {
+                       uint8_t element_scale) {
     if (!maybe_constant.Is<ConstantOp>()) return false;
     const ConstantOp& constant = maybe_constant.Cast<ConstantOp>();
     if (constant.rep != WordRepresentation::WordPtr() ||
@@ -2566,8 +2819,7 @@ class MachineOptimizationReducer : public Next {
         !base::bits::SignedAddOverflow32(
             *offset,
             static_cast<int32_t>(base::bits::Unsigned(diff) << element_scale),
-            &new_offset) &&
-        LoadOp::OffsetIsValid(new_offset, tagged_base)) {
+            &new_offset)) {
       *offset = new_offset;
       return true;
     }
@@ -2615,10 +2867,10 @@ class MachineOptimizationReducer : public Next {
   // `element_scale` and returning the updated `index`.
   // Return `OpIndex::Invalid()` if the resulting index is zero.
   OpIndex ReduceMemoryIndex(OpIndex index, int32_t* offset,
-                            uint8_t* element_scale, bool tagged_base) {
+                            uint8_t* element_scale) {
     while (index.valid()) {
       const Operation& index_op = matcher_.Get(index);
-      if (TryAdjustOffset(offset, index_op, *element_scale, tagged_base)) {
+      if (TryAdjustOffset(offset, index_op, *element_scale)) {
         index = OpIndex::Invalid();
         *element_scale = 0;
       } else if (TryAdjustIndex(*offset, &index, index_op, *element_scale)) {
@@ -2642,7 +2894,7 @@ class MachineOptimizationReducer : public Next {
         // instruction selector to support xchg with index *and* offset.
         if (binary_op->kind == WordBinopOp::Kind::kAdd &&
             TryAdjustOffset(offset, matcher_.Get(binary_op->right()),
-                            *element_scale, tagged_base)) {
+                            *element_scale)) {
           index = binary_op->left();
           continue;
         }
@@ -3045,13 +3297,17 @@ class MachineOptimizationReducer : public Next {
 
   JSHeapBroker* broker = __ data() -> broker();
   const OperationMatcher& matcher_ = __ matcher();
+  // TODO(victorgomes): This also applies to JS. The bit patterns for `the_hole`
+  // and `undefined` are signalling NaNs. Optimizing away an arithmetic
+  // operation skips NaN quieting, allowing these sentinel bit patterns to
+  // survive and be misinterpreted when stored in a FixedDoubleArray. This
+  // could be re-enabled if we prove that the node does not flow into a
+  // FixedDoubleArray store, or if we emit a silencing instead.
+  static constexpr bool signalling_nan_possible = true;
 #if V8_ENABLE_WEBASSEMBLY
-  // Note: `signalling_nan_possible` and `ensure_deterministic_nan` are always
-  // the same value; we introduce both to better express intent at use sites.
-  const bool signalling_nan_possible = __ data() -> is_wasm();
-  const bool ensure_deterministic_nan = signalling_nan_possible;
+  // Only wasm needs NaNs to be deterministic.
+  const bool ensure_deterministic_nan = __ data() -> is_wasm();
 #else
-  static constexpr bool signalling_nan_possible = false;
   static constexpr bool ensure_deterministic_nan = false;
 #endif  // V8_ENABLE_WEBASSEMBLY
 };

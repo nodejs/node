@@ -61,7 +61,7 @@ address known issues, allowing you to familiarize yourself with the collaboratio
 process first. When you have to submit a large pull request after gaining some experience,
 make sure to follow the [large pull request guidelines](./large-pull-requests.md).
 
-**Refrain from opening new Pull Requests before the first one has been approved**.
+**Do not open new Pull Requests before the first one has landed**.
 This gives others the first impression that you are flooding the project.
 It's OK to not get everything right on the first try, but if you open PRs faster
 than they are reviewed, you are wasting an opportunity to improve, and can overwhelm
@@ -146,8 +146,10 @@ for the technical how-tos. After a rebase, you will need a new approval from the
 Node.js uses two CI systems: [Jenkins](https://ci.nodejs.org/) and GitHub Actions. Jenkins is the primary
 CI system for testing pull requests, while GitHub Actions is used for quick checks and additional
 verifications. Pull requests that only touch documentation need to pass only the GitHub Actions
-checks. Pull requests that touch more than just documentation will be labeled `needs-ci` and will need
-to run the Jenkins CI before they can be merged.
+checks. Pull requests that affect the `node` binary also need to pass Jenkins CI before they can be
+merged. The automation determines this requirement from the changed files and may add the `needs-ci`
+label. The label describes the kind of CI required; it does not indicate that CI is still pending and
+remains applicable after a successful run. Removing it does not waive the CI requirement.
 
 ### Q: How do I trigger the CI runs?
 
@@ -194,9 +196,12 @@ for more details on how to get started.
 ### Q: My pull request has enough approvals and passed CI, but it still hasn't been merged. What should I do?
 
 Pull requests need to be merged by collaborators or triagers (normally by applying the `commit-queue`
-label). The [commit queue automation](../../.github/workflows/commit-queue.yml)
-will verify that the pull request meets all the requirements before merging it, but the
-triggering of the commit queue still requires human judgement and depends on volunteers.
+label). Once a pull request is author ready and its current CI has passed, a collaborator can add it
+to the queue without waiting for a second approval. The
+[commit queue automation](../../.github/workflows/commit-queue.yml) verifies the requirements and
+waits until the pull request has either two approvals and has been open for 48 hours, or one approval
+and has been open for seven days. Triggering the commit queue still requires human judgement and
+depends on volunteers.
 You can ask for help either in the pull request or in the Slack channel similar
 to how you ask for help to get reviews and trigger CI runs.
 
@@ -222,9 +227,10 @@ The "Current" and "LTS" releases follow schedules that are tracked in the
 If the change is labeled `dont-land-*`, it will be held back from releases in the specified branch until
 the label is removed.
 
-If the change is labeled `semver-major`, it will not be included in the next "Current" release.
-Instead, it will need to wait until the next major release cut from the `main` branch to be included in a
-release. This may take up to months, depending on when the pull request is merged.
+If the change is labeled `semver-major`, it will not be included until the next Alpha release.
+Alpha releases happen between October and April, so in the worst case, a `semver-major` change may wait
+about 6 months before being included in a release (or up to 12 months if it's
+cumulated with a `dont-land-*` label).
 
 Commits on `main` are backported to the release staging branches using `git cherry-pick` before they can be released.
 See [the backporting guide](./backporting-to-release-lines.md). This process is typically performed by

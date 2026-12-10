@@ -598,6 +598,32 @@ A few of the warning types that are most common include:
   that will be ignored rather than treated as an error. One example is use of
   the HTTP response status message when using the HTTP/2 compatibility API.
 
+#### Heap size and pointer compression
+
+<!-- YAML
+added: v27.0.0-alpha.0.2.0
+-->
+
+When Node.js is built with V8 pointer compression enabled, the V8 heap of each
+thread (the main thread and every [`Worker`][]) is limited to 4 GiB, regardless
+of `--max-old-space-size`. Pointer compression reduces heap usage, typically by
+about 40% and never by more than half, so a heap that is larger than 4 GiB
+without pointer compression may or may not fit under that limit.
+
+In builds without pointer compression, Node.js emits a warning with the code
+`'HEAP_EXCEEDS_POINTER_COMPRESSION_LIMIT'` when the heap of a thread that
+survives a full garbage collection reaches:
+
+* 6.5 GiB: the heap is likely to exceed the limit with pointer compression.
+* 8 GiB: the heap will exceed the limit with pointer compression.
+
+The warning is emitted at most once per thread, with the wording that matches
+the heap size at the time. Memory outside the V8 heap, such as the contents of
+{ArrayBuffer}s and {Buffer}s, does not count toward the limit.
+
+The warning can be silenced with
+`--disable-warning=HEAP_EXCEEDS_POINTER_COMPRESSION_LIMIT`.
+
 ### Event: `'worker'`
 
 <!-- YAML
@@ -669,7 +695,8 @@ process.on('SIGTERM', handle);
 * `'SIGTERM'` and `'SIGINT'` have default handlers on non-Windows platforms that
   reset the terminal mode before exiting with code `128 + signal number`. If one
   of these signals has a listener installed, its default behavior will be
-  removed (Node.js will no longer exit).
+  removed. Signal events are emitted asynchronously, so Node.js may exit before
+  the listener is called if the event loop is otherwise empty.
 * `'SIGPIPE'` is ignored by default. It can have a listener installed.
 * `'SIGHUP'` is generated on Windows when the console window is closed, and on
   other platforms under various similar conditions. See signal(7). It can have a
@@ -2061,15 +2088,28 @@ Since it's not possible to build Node.js without libuv, this value is always `tr
 
 <!-- YAML
 added: v22.5.0
+changes:
+  - version:
+     - v27.0.0-alpha.0.0.0
+     - v26.14.0
+     - v24.23.0
+    pr-url: https://github.com/nodejs/node/pull/66482
+    description: Returns a function that removes the registration.
+  - version:
+     - v26.12.0
+     - v24.23.0
+    pr-url: https://github.com/nodejs/node/pull/66436
+    description: Marked as release candidate.
 -->
 
-> Stability: 1.1 - Active Development
+> Stability: 1.2 - Release candidate
 
 * `ref` {Object | Function} The reference to the resource that is being tracked.
 * `callback` {Function} The callback function to be called when the resource
   is finalized.
   * `ref` {Object | Function} The reference to the resource that is being tracked.
   * `event` {string} The event that triggered the finalization. Defaults to 'exit'.
+* Returns: {Function} A function that removes this registration when called.
 
 This function registers a callback to be called when the process emits the `exit`
 event if the `ref` object was not garbage collected. If the object `ref` was garbage collected
@@ -2166,13 +2206,36 @@ but if it is not, `dispose` will be called when `process.exit` is called.
 Be careful and avoid relying on this feature for the disposal of critical resources,
 as it is not guaranteed that the callback will be called under all circumstances.
 
+The returned function removes only this registration, leaving other
+registrations for the same `ref` in place. Calling it more than once has no
+effect. It does not hold a strong reference to `ref`.
+
+```js
+const unregister = finalization.register(myDisposableObject, onFinalize);
+
+// Later, once the resource has been released manually:
+unregister();
+```
+
 ## `process.finalization.registerBeforeExit(ref, callback)`
 
 <!-- YAML
 added: v22.5.0
+changes:
+  - version:
+     - v27.0.0-alpha.0.0.0
+     - v26.14.0
+     - v24.23.0
+    pr-url: https://github.com/nodejs/node/pull/66482
+    description: Returns a function that removes the registration.
+  - version:
+     - v26.12.0
+     - v24.23.0
+    pr-url: https://github.com/nodejs/node/pull/66436
+    description: Marked as release candidate.
 -->
 
-> Stability: 1.1 - Active Development
+> Stability: 1.2 - Release candidate
 
 * `ref` {Object | Function} The reference
   to the resource that is being tracked.
@@ -2180,6 +2243,7 @@ added: v22.5.0
   is finalized.
   * `ref` {Object | Function} The reference to the resource that is being tracked.
   * `event` {string} The event that triggered the finalization. Defaults to 'beforeExit'.
+* Returns: {Function} A function that removes this registration when called.
 
 This function behaves exactly like the `register`, except that the callback will be called
 when the process emits the `beforeExit` event if `ref` object was not garbage collected.
@@ -2191,9 +2255,15 @@ this means that there is a possibility that the callback will not be called unde
 
 <!-- YAML
 added: v22.5.0
+changes:
+  - version:
+     - v26.12.0
+     - v24.23.0
+    pr-url: https://github.com/nodejs/node/pull/66436
+    description: Marked as release candidate.
 -->
 
-> Stability: 1.1 - Active Development
+> Stability: 1.2 - Release candidate
 
 * `ref` {Object | Function} The reference
   to the resource that was registered previously.
@@ -2724,6 +2794,8 @@ changes:
 
 Loads the `.env` file into `process.env`. Usage of `NODE_OPTIONS`
 in the `.env` file will not have any effect on Node.js.
+If a variable is already set in `process.env`, its existing value takes
+precedence and is not overwritten by the value from the `.env` file.
 
 ```cjs
 const { loadEnvFile } = require('node:process');
@@ -3139,10 +3211,14 @@ for the current process. Additional documentation is available in the
 
 <!-- YAML
 added: v20.0.0
+changes:
+  - version: v26.12.0
+    pr-url: https://github.com/nodejs/node/pull/65492
+    description: The `reference` argument can be a `URL` or a `Uint8Array`.
 -->
 
 * `scope` {string}
-* `reference` {string}
+* `reference` {string|URL|Uint8Array}
 * Returns: {boolean}
 
 Verifies that the process is able to access the given scope and reference.
@@ -3156,14 +3232,23 @@ permission status, but denied operations will not throw `ERR_ACCESS_DENIED`.
 The reference has a meaning based on the provided scope. For example,
 the reference when the scope is File System means files and folders.
 
+For File System scopes, a `URL` reference must use the `file:` protocol and is
+converted to a path, while a `Uint8Array` reference is treated as the raw bytes
+of a path. Other scopes ignore the reference.
+
 The available scopes are:
 
 * `fs` - All File System
 * `fs.read` - File System read operations
 * `fs.write` - File System write operations
 * `child` - Child process spawning operations
+* `env` - Environment variables
 * `openssl.store` - Loading keys through OpenSSL STORE loaders
 * `worker` - Worker thread spawning operation
+* `net` - Network operations
+* `inspector` - Inspector operations
+* `wasi` - WASI operations
+* `addon` - Native addon operations
 * `ffi` - Foreign function interface operations
 
 ```js
@@ -3176,13 +3261,19 @@ process.permission.has('fs.read');
 ### `process.permission.drop(scope[, reference])`
 
 <!-- YAML
-added: v26.3.0
+added:
+ - v26.3.0
+ - v24.20.0
+changes:
+  - version: v26.12.0
+    pr-url: https://github.com/nodejs/node/pull/65492
+    description: The `reference` argument can be a `URL` or a `Uint8Array`.
 -->
 
 > Stability: 1.1 - Active Development
 
 * `scope` {string}
-* `reference` {string}
+* `reference` {string|URL|Uint8Array}
 
 Drops the specified permission from the current process. This operation is
 **irreversible** — once a permission is dropped, it cannot be restored through
@@ -3199,7 +3290,8 @@ permissions.
 When a reference is provided, only the permission for that specific resource
 is dropped. For example, `process.permission.drop('fs.read', '/etc/myapp')`
 will revoke read access to that directory while keeping other read
-permissions intact.
+permissions intact. The `reference` must not be an empty string or an empty
+`Uint8Array`; otherwise an `ERR_INVALID_ARG_VALUE` error is thrown.
 
 **Important:** You can only drop the exact resource that was explicitly
 granted. The reference passed to `drop()` must match the original grant:
@@ -3217,12 +3309,15 @@ The available scopes are the same as [`process.permission.has()`][]:
 * `fs.read` - File System read operations
 * `fs.write` - File System write operations
 * `child` - Child process spawning operations
+* `env` - Environment variables. Dropping a variable removes it from the
+  environment. A reference ending with `*` is not accepted
 * `openssl.store` - Loading keys through OpenSSL STORE loaders
 * `worker` - Worker thread spawning operation
 * `net` - Network operations
 * `inspector` - Inspector operations
 * `wasi` - WASI operations
 * `addon` - Native addon operations
+* `ffi` - Foreign function interface operations
 
 ```js
 const fs = require('node:fs');
@@ -3328,9 +3423,13 @@ console.log(`The parent process is pid ${ppid}`);
 added:
   - v23.6.0
   - v22.14.0
+changes:
+  - version:
+     - v26.11.0
+     - v24.23.0
+    pr-url: https://github.com/nodejs/node/pull/66213
+    description: This API is no longer experimental.
 -->
-
-> Stability: 1 - Experimental
 
 * `maybeRefable` {any} An object that may be "refable".
 
@@ -4432,9 +4531,13 @@ In [`Worker`][] threads, `process.umask(mask)` will throw an exception.
 added:
   - v23.6.0
   - v22.14.0
+changes:
+  - version:
+     - v26.11.0
+     - v24.23.0
+    pr-url: https://github.com/nodejs/node/pull/66213
+    description: This API is no longer experimental.
 -->
-
-> Stability: 1 - Experimental
 
 * `maybeRefable` {any} An object that may be "unref'd".
 
@@ -4532,6 +4635,7 @@ Will generate an object similar to:
   merve: '1.0.0',
   cldr: '48.0',
   icu: '78.2',
+  igname: '0.1.0',
   llhttp: '9.3.0',
   modules: '144',
   napi: '10',
@@ -4598,6 +4702,8 @@ cases:
 * `14` **Snapshot Failure**: Node.js was started to build a V8 startup
   snapshot and it failed because certain requirements of the state of
   the application were not met.
+* `124` **Process Timeout**: The process was still running when the duration
+  set with [`--process-timeout`][] elapsed.
 * `>128` **Signal Exits**: If Node.js receives a fatal signal such as
   `SIGKILL` or `SIGHUP`, then its exit code will be `128` plus the
   value of the signal code. This is a standard POSIX practice, since
@@ -4626,6 +4732,7 @@ cases:
 [`--no-deprecation`]: cli.md#--no-deprecation
 [`--permission-audit`]: cli.md#--permission-audit
 [`--permission`]: cli.md#--permission
+[`--process-timeout`]: cli.md#--process-timeoutduration
 [`--unhandled-rejections`]: cli.md#--unhandled-rejectionsmode
 [`Buffer`]: buffer.md
 [`ChildProcess.disconnect()`]: child_process.md#subprocessdisconnect

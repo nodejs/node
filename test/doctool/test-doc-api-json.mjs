@@ -12,112 +12,202 @@ if (common.isWindows) {
   common.skip('`make doc` does not run on Windows');
 }
 
-function validateModule(module) {
-  assert.strictEqual(typeof module, 'object');
-  assert.strictEqual(module.type, 'module');
-  assert.ok(module.name);
-  assert.ok(module.textRaw);
+const entryKeys = [
+  'title',
+  'stability',
+  'added',
+  'deprecated',
+  'removed',
+  'napiVersion',
+  'changes',
+  'description',
+  'summary',
+  'examples',
+];
+
+const documentKeys = new Set([
+  '$schema',
+  'id',
+  'path',
+  'type',
+  'module',
+  'introducedIn',
+  'sourceLink',
+  'children',
+  ...entryKeys,
+]);
+
+const documentTypes = new Set(['module', 'misc', 'global']);
+
+const nodeKeys = ['kind', 'id', 'name', 'scope', 'overloadOf', 'children', ...entryKeys];
+
+// The further keys of a heading, by `kind`.
+const kindKeys = {
+  __proto__: null,
+  section: [],
+  class: ['extends'],
+  constructor: ['signature'],
+  method: ['signature'],
+  staticMethod: ['signature'],
+  property: ['type', 'default'],
+  event: ['parameters'],
+};
+
+const isStringOrNull = (value) => value === null || typeof value === 'string';
+
+function validateVersions(versions) {
+  assert.ok(Array.isArray(versions));
+  for (const version of versions) assert.strictEqual(typeof version, 'string');
 }
 
-function validateMisc(misc) {
-  assert.strictEqual(typeof misc, 'object');
-  assert.strictEqual(misc.type, 'misc');
-  assert.ok(misc.name);
-  assert.strictEqual(typeof misc.name, 'string');
-  assert.ok(misc.textRaw);
-  assert.strictEqual(typeof misc.textRaw, 'string');
+function validateType(type) {
+  if (type === null) return;
+  assert.strictEqual(typeof type.text, 'string');
+  assert.ok(Array.isArray(type.links));
+  for (const link of type.links) {
+    assert.strictEqual(typeof link.name, 'string');
+    assert.strictEqual(typeof link.href, 'string');
+    assert.strictEqual(type.text.slice(link.start, link.end), link.name);
+  }
 }
 
+function validateParameter(parameter) {
+  assert.strictEqual(typeof parameter.name, 'string');
+  validateType(parameter.type);
+  assert.strictEqual(typeof parameter.description, 'string');
+  assert.ok(isStringOrNull(parameter.default));
+  assert.strictEqual(typeof parameter.optional, 'boolean');
+  assert.strictEqual(typeof parameter.rest, 'boolean');
+  assert.ok(Array.isArray(parameter.properties));
+  parameter.properties.forEach(validateParameter);
+}
+
+function validateSignature(signature) {
+  assert.ok(Array.isArray(signature.parameters));
+  signature.parameters.forEach(validateParameter);
+  if (signature.returns !== null) {
+    validateType(signature.returns.type);
+    assert.strictEqual(typeof signature.returns.description, 'string');
+  }
+}
+
+// Counts of `deprecated` and `removed` metadata found in the current file's
+// JSON output. Reset for each file and compared against the Markdown source.
 let numberOfDeprecatedSections = 0;
 let numberOfRemovedAPIs = 0;
+let totalDeprecatedSections = 0;
+let totalRemovedAPIs = 0;
 
-const metaExpectedKeys = new Set([
-  'added',
-  'changes',
-  'deprecated',
-  'napiVersion',
-  'removed',
-]);
+function validateEntry(entry) {
+  assert.strictEqual(typeof entry.title, 'string');
+  assert.ok(entry.title);
 
-function validateMeta(meta) {
-  assert.partialDeepStrictEqual(metaExpectedKeys, new Set(Object.keys(meta)));
-  assert.ok(!Object.hasOwn(meta, 'added') || Array.isArray(meta.added) || typeof meta.added === 'string');
-  if (meta.deprecated) {
-    numberOfDeprecatedSections++;
-    assert.ok(Array.isArray(meta.deprecated) || typeof meta.deprecated === 'string');
-  }
-  if (meta.removed) {
-    numberOfRemovedAPIs++;
-    assert.ok(Array.isArray(meta.removed) || typeof meta.removed === 'string');
+  if (entry.stability !== null) {
+    assert.match(entry.stability.index, /^[0-5](\.[0-9])?$/);
+    assert.strictEqual(typeof entry.stability.description, 'string');
   }
 
-  assert.ok(!Object.hasOwn(meta, 'napiVersion') || Number(meta.napiVersion));
-  assert.ok(Array.isArray(meta.changes));
+  validateVersions(entry.added);
+  validateVersions(entry.deprecated);
+  validateVersions(entry.removed);
+  if (entry.deprecated.length) numberOfDeprecatedSections++;
+  if (entry.removed.length) numberOfRemovedAPIs++;
+
+  assert.ok(Array.isArray(entry.napiVersion));
+  for (const napiVersion of entry.napiVersion) assert.ok(Number(napiVersion));
+
+  assert.ok(Array.isArray(entry.changes));
+  for (const change of entry.changes) {
+    validateVersions(change.versions);
+    assert.ok(isStringOrNull(change.prUrl));
+    assert.ok(isStringOrNull(change.commit));
+    assert.strictEqual(typeof change.description, 'string');
+  }
+
+  assert.strictEqual(typeof entry.description, 'string');
+  assert.strictEqual(typeof entry.summary, 'string');
+
+  assert.ok(Array.isArray(entry.examples));
+  for (const example of entry.examples) {
+    assert.ok(isStringOrNull(example.language));
+    assert.ok(isStringOrNull(example.displayName));
+    assert.strictEqual(typeof example.code, 'string');
+  }
 }
 
-function findAllKeys(obj, allKeys = new Set()) {
-  for (const [key, value] of Object.entries(obj)) {
-    if (Number.isNaN(Number(key))) allKeys.add(key);
-    if (typeof value === 'object') findAllKeys(value, allKeys);
+function validateNode(node, ids) {
+  assert.ok(Object.hasOwn(kindKeys, node.kind), `Unknown kind: ${node.kind}`);
+  assert.deepStrictEqual(
+    new Set(Object.keys(node)),
+    new Set([...nodeKeys, ...kindKeys[node.kind]]),
+    `Unexpected keys in the ${node.kind} ${node.id}`,
+  );
 
-    if (key === 'miscs') {
-      assert.ok(Array.isArray(value));
-      assert.ok(value.length);
-      value.forEach(validateMisc);
-    } else if (key === 'modules') {
-      assert.ok(Array.isArray(value));
-      assert.ok(value.length);
-      value.forEach(validateModule);
-    } else if (key === 'meta') {
-      validateMeta(value);
-    }
+  assert.strictEqual(typeof node.id, 'string');
+  assert.ok(!ids.has(node.id), `Duplicate id: ${node.id}`);
+  ids.add(node.id);
+  assert.strictEqual(typeof node.name, 'string');
+  assert.ok(['module', 'global'].includes(node.scope));
+  assert.ok(isStringOrNull(node.overloadOf));
+
+  validateEntry(node);
+
+  switch (node.kind) {
+    case 'class':
+      validateType(node.extends);
+      break;
+    case 'constructor':
+    case 'method':
+    case 'staticMethod':
+      validateSignature(node.signature);
+      break;
+    case 'property':
+      validateType(node.type);
+      assert.ok(isStringOrNull(node.default));
+      break;
+    case 'event':
+      assert.ok(Array.isArray(node.parameters));
+      node.parameters.forEach(validateParameter);
+      break;
   }
-  return allKeys;
+
+  validateChildren(node, ids);
 }
 
-const allExpectedKeys = new Set([
-  'added',
-  'changes',
-  'classes',
-  'classMethods',
-  'commit',
-  'ctors',
-  'default',
-  'deprecated',
-  'desc',
-  'description',
-  'displayName',
-  'events',
-  'examples',
-  'globals',
-  'introduced_in',
-  'meta',
-  'methods',
-  'miscs',
-  'modules',
-  'name',
-  'napiVersion',
-  'optional',
-  'options',
-  'params',
-  'pr-url',
-  'properties',
-  'removed',
-  'return',
-  'shortDesc',
-  'signatures',
-  'source',
-  'stability',
-  'stabilityText',
-  'textRaw',
-  'type',
-  'version',
-]);
+function validateChildren(parent, ids) {
+  assert.ok(Array.isArray(parent.children));
+  for (const child of parent.children) validateNode(child, ids);
+}
 
-for await (const dirent of await fs.opendir(new URL('../../out/doc/api/', import.meta.url))) {
+// Collects every node of a document, to resolve `overloadOf` against.
+function* allNodes(parent) {
+  for (const child of parent.children) {
+    yield child;
+    yield* allNodes(child);
+  }
+}
+
+// Counts the YAML metadata blocks in a Markdown source file that declare
+// `deprecated` or `removed`, so the JSON output can be checked against them.
+const yamlBlockRe = /<!--\s*YAML\r?\n([\s\S]*?)-->/g;
+function countSourceMeta(markdown) {
+  let deprecated = 0;
+  let removed = 0;
+  for (const { 1: body } of markdown.matchAll(yamlBlockRe)) {
+    if (/^\s*deprecated:/m.test(body)) deprecated++;
+    if (/^\s*removed:/m.test(body)) removed++;
+  }
+  return { deprecated, removed };
+}
+
+const outDir = new URL('../../out/doc/api/', import.meta.url);
+const documents = new Map();
+
+for await (const dirent of await fs.opendir(outDir)) {
   if (!dirent.name.endsWith('.md')) continue;
 
-  const jsonPath = path.join(dirent.parentPath, dirent.name.slice(0, -2) + 'json');
+  const name = dirent.name.slice(0, -3);
+  const jsonPath = path.join(dirent.parentPath, `${name}.json`);
   const expectedSource = `doc/api/${dirent.name}`;
   if (dirent.name === 'quic.md') {
     assert.ok(!existsSync(jsonPath)); // QUIC documentation is not public yet
@@ -132,31 +222,52 @@ for await (const dirent of await fs.opendir(new URL('../../out/doc/api/', import
   assert.strictEqual(fileContent.split('\n', 3).length, 3);
 
   const json = JSON.parse(fileContent);
+  documents.set(name, json);
 
-  assert.strictEqual(json.type, 'module');
-  assert.strictEqual(json.source, expectedSource);
-  if (dirent.name !== 'index.md') {
-    assert.ok(json.introduced_in || Object.values(json).at(-1)?.[0].introduced_in);
+  assert.deepStrictEqual(new Set(Object.keys(json)), documentKeys);
+  assert.match(json.$schema, /\/api-doc\/\d+\.\d+\.\d+\.json$/);
+  assert.strictEqual(json.id, name);
+  assert.strictEqual(json.path, `/${name}`);
+  assert.ok(documentTypes.has(json.type), `Unknown type: ${json.type}`);
+  assert.ok(isStringOrNull(json.module));
+  assert.strictEqual(typeof json.introducedIn, 'string');
+  if (json.sourceLink !== null) {
+    assert.ok(existsSync(new URL(`../../${json.sourceLink.path}`, import.meta.url)),
+              `${json.sourceLink.path} does not exist`);
   }
-  assert.deepStrictEqual(Object.keys(json), ['type', 'source', ...({
-    'addons.md': ['introduced_in', 'miscs'],
-    'cli.md': ['introduced_in', 'miscs'],
-    'debugger.md': ['introduced_in', 'stability', 'stabilityText', 'miscs'],
-    'deprecations.md': ['introduced_in', 'miscs'],
-    'documentation.md': ['introduced_in', 'miscs'],
-    'errors.md': ['introduced_in', 'classes', 'miscs'],
-    'esm.md': ['introduced_in', 'meta', 'stability', 'stabilityText', 'properties', 'miscs'],
-    'globals.md': ['introduced_in', 'stability', 'stabilityText', 'classes', 'methods', 'miscs'],
-    'index.md': [],
-    'intl.md': ['introduced_in', 'miscs'],
-    'n-api.md': ['introduced_in', 'stability', 'stabilityText', 'miscs'],
-    'packages.md': ['introduced_in', 'meta', 'miscs'],
-    'process.md': ['globals'],
-    'report.md': ['introduced_in', 'meta', 'stability', 'stabilityText', 'miscs'],
-  }[dirent.name] ?? ['modules'])]);
 
-  assert.partialDeepStrictEqual(allExpectedKeys, findAllKeys(json));
+  numberOfDeprecatedSections = 0;
+  numberOfRemovedAPIs = 0;
+  validateEntry(json);
+  const ids = new Set();
+  validateChildren(json, ids);
+  for (const node of allNodes(json)) {
+    assert.ok(node.overloadOf === null || ids.has(node.overloadOf),
+              `${node.id} is an overload of a missing ${node.overloadOf}`);
+  }
+
+  const markdown = await fs.readFile(
+    new URL(`../../${expectedSource}`, import.meta.url), 'utf8');
+  assert.deepStrictEqual(
+    { deprecated: numberOfDeprecatedSections, removed: numberOfRemovedAPIs },
+    countSourceMeta(markdown),
+    `deprecated/removed metadata in ${jsonPath} does not match ${expectedSource}`,
+  );
+  totalDeprecatedSections += numberOfDeprecatedSections;
+  totalRemovedAPIs += numberOfRemovedAPIs;
 }
 
-assert.strictEqual(numberOfDeprecatedSections, 45); // Increase this number every time a new API is deprecated.
-assert.strictEqual(numberOfRemovedAPIs, 46); // Increase this number every time a section is marked as removed.
+// Guard against the source scan and the JSON output both silently finding
+// nothing (e.g. if the YAML metadata format changes).
+assert.ok(documents.size > 0);
+assert.ok(totalDeprecatedSections > 0);
+assert.ok(totalRemovedAPIs > 0);
+
+// `all.json` bundles every document.
+const all = JSON.parse(await fs.readFile(new URL('all.json', outDir), 'utf8'));
+assert.deepStrictEqual(Object.keys(all).sort(), ['$schema', 'documents']);
+assert.match(all.$schema, /\/api-doc-all\/\d+\.\d+\.\d+\.json$/);
+assert.strictEqual(all.documents.length, documents.size);
+for (const document of all.documents) {
+  assert.deepStrictEqual(document, documents.get(document.id));
+}

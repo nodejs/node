@@ -21,6 +21,7 @@
 
 namespace node::dtls {
 
+class DTLSContext;
 class DTLSEndpoint;
 
 // Shared C++ <-> JS state for a DTLS session.
@@ -30,6 +31,9 @@ struct DTLSSessionStateData {
   uint8_t closing = 0;
   uint8_t destroyed = 0;
   uint8_t has_message_listener = 0;
+  // Gates SSLKeylogCallback. Secrets are only turned into JS strings when the
+  // application has actually asked for them.
+  uint8_t has_keylog_listener = 0;
 };
 
 // Stats collected for a DTLS session, backed by a BigUint64Array.
@@ -59,20 +63,27 @@ class DTLSSession final : public AsyncWrap {
   //                  nullptr disables identity checking.
   // |verify_is_ip| - true if |verify_host| is an IP literal (verified
   //                  against iPAddress SANs) rather than a DNS name.
-  static BaseObjectPtr<DTLSSession> Create(Environment* env,
-                                           DTLSEndpoint* endpoint,
-                                           SSL_CTX* ssl_ctx,
-                                           const SocketAddress& remote,
-                                           bool is_server,
-                                           const char* servername = nullptr,
-                                           const char* verify_host = nullptr,
-                                           bool verify_is_ip = false);
+  // |resume|       - DER-encoded SSL_SESSION to resume (client only), or an
+  //                  empty span for a full handshake. Like servername this
+  //                  has to be applied before the ClientHello is emitted, so
+  //                  it is a creation parameter rather than a setter.
+  static BaseObjectPtr<DTLSSession> Create(
+      Environment* env,
+      DTLSEndpoint* endpoint,
+      DTLSContext* context,
+      const SocketAddress& remote,
+      bool is_server,
+      const char* servername = nullptr,
+      const char* verify_host = nullptr,
+      bool verify_is_ip = false,
+      const ncrypto::Buffer<const unsigned char>& resume = {});
 
   // Create a session from an already-initialized SSL object.
   // Used by the server after DTLSv1_listen() returns 1 — the SSL
   // has already verified the cookie and is ready to continue.
   static BaseObjectPtr<DTLSSession> CreateFromSSL(Environment* env,
                                                   DTLSEndpoint* endpoint,
+                                                  DTLSContext* context,
                                                   ncrypto::SSLPointer ssl,
                                                   BIO* enc_in,
                                                   BIO* enc_out,
@@ -96,6 +107,21 @@ class DTLSSession final : public AsyncWrap {
   bool is_server() const { return is_server_; }
   bool is_handshake_complete() const { return handshake_complete_; }
   bool is_closed() const { return closed_; }
+
+  // A server session promoted from a pending handshake starts out neither
+  // validated nor announced: the endpoint hands it the ClientHello that
+  // should carry the cookie back, and only once OpenSSL has verified that
+  // cookie is the session announced to JavaScript. Until then nothing is
+  // emitted, a failure tears it down silently, and the JavaScript SNI and PSK
+  // callbacks are not run for it. Every other session is both from the start.
+  void AwaitAddressValidation();
+  void OnAddressValidated() { address_validated_ = true; }
+  bool address_validated() const { return address_validated_; }
+  bool announced() const { return announced_; }
+
+  // A new resumable session is available; reported once Cycle() is done,
+  // since OpenSSL calls this from inside SSL_read() or SSL_do_handshake().
+  void OnNewSessionTicket() { ticket_pending_ = true; }
 
   void MemoryInfo(MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(DTLSSession)
@@ -123,11 +149,17 @@ class DTLSSession final : public AsyncWrap {
   static void GetCipher(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetPeerCertificate(
       const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void GetPeerX509Certificate(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetALPNProtocol(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void ExportKeyingMaterial(
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetSRTPProfile(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetServername(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void GetSession(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void WasReused(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void GetVerifyError(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void DoStart(const v8::FunctionCallbackInfo<v8::Value>& args);
 
  public:
   // The core state machine pump. Processes pending OpenSSL I/O:
@@ -136,6 +168,14 @@ class DTLSSession final : public AsyncWrap {
   //   3. EncOut()   - read enc_out_ BIO -> send via endpoint UDP
   //   4. UpdateTimer() - schedule retransmit timer if needed
   void Cycle();
+
+  // Run the first flight. Separate from creation because nothing a session
+  // reports has anywhere to go until its JavaScript wrapper is in place: the
+  // callback dispatch reaches the wrapper through the handle, and a session
+  // still being constructed has no wrapper attached. The server emits its new
+  // session and then starts it; the client's wrapper calls this once it is
+  // built. Repeat calls do nothing.
+  void Start();
 
  private:
   // Read decrypted application data from OpenSSL and emit to JS.
@@ -147,13 +187,74 @@ class DTLSSession final : public AsyncWrap {
   // Update the DTLS retransmission timer based on OpenSSL's timeout.
   void UpdateTimer();
 
-  // OpenSSL keylog callback.
+ public:
+  // OpenSSL keylog callback. Registered once per SSL_CTX by DTLSContext; it
+  // resolves the session from the SSL and does nothing unless that session has
+  // a keylog listener.
   static void SSLKeylogCallback(const SSL* ssl, const char* line);
+
+  // Hold an exception thrown by a callback that ran inside the handshake, to
+  // be emitted once SSL_do_handshake() has returned. Emitting it there and
+  // then would mean running JavaScript -- and draining the tick queue -- in
+  // the middle of OpenSSL's state machine, which is what calling the
+  // callback with Call() rather than MakeCallback() set out to avoid.
+  void SetPendingError(v8::Local<v8::Value> error);
+
+  // Retain a context chosen by the SNI callback. Entries in an sni map are
+  // owned by the context holding the map, but one returned from a callback
+  // has no other owner: SSL_set_SSL_CTX() references the SSL_CTX and not the
+  // DTLSContext wrapping it, and callbacks reached later in the handshake
+  // find their configuration through that wrapper.
+  void SetSNIContext(DTLSContext* context);
+
+ private:
+  bool HandshakeDeadlineExpired() const;
+  void EmitHandshakeTimeout();
+
+  // The peer's chain verification result, with "no certificate, and none was
+  // needed" (PSK) told apart from "a certificate that verified". Shared by
+  // session.authorizationError and the gate below so the two agree.
+  long PeerVerifyResult() const;  // NOLINT(runtime/int)
+
+  // Refuse a completed handshake whose peer was never verified, emitting the
+  // error. True to carry on. Exists for resumption, which skips verification
+  // and restores the result from the session being resumed, so the verify
+  // mode has nothing to act on.
+  bool PeerVerificationPassed();
 
   // Emit a callback to JS via the endpoint's callback dispatch.
   v8::MaybeLocal<v8::Value> EmitCallback(int cb_index,
                                          int argc,
                                          v8::Local<v8::Value>* argv);
+
+  // As EmitCallback, but a plain Call() rather than MakeCallback(): for
+  // callbacks OpenSSL invokes from inside its own state machine, where
+  // draining the microtask and tick queues would run user code in the middle
+  // of a transition.
+  v8::MaybeLocal<v8::Value> CallCallback(int cb_index,
+                                         int argc,
+                                         v8::Local<v8::Value>* argv);
+
+  // Everything Cycle() does between taking and releasing the reentrancy
+  // guard. Split out so the guard and the pending-error drain happen on every
+  // path out, rather than at each return.
+  void CycleInner();
+
+  // Emit an exception captured from a callback that ran inside OpenSSL.
+  void EmitPendingError();
+
+  // Emit a failure to put a record on the wire.
+  void EmitSendError();
+
+  // Emit a new resumable session reported by OnNewSessionTicket().
+  void EmitSessionTicket();
+
+  // Hand a newly validated session to the endpoint, which emits it to
+  // JavaScript, then deliver the keylog lines derived before that.
+  void Announce();
+  void FlushEarlyKeylog();
+  void DiscardEarlyKeylog();
+  bool ValidationDeadlineExpired() const;
 
   BaseObjectWeakPtr<DTLSEndpoint> endpoint_;
   ncrypto::SSLPointer ssl_;
@@ -168,10 +269,54 @@ class DTLSSession final : public AsyncWrap {
 
   SocketAddress remote_address_;
   bool is_server_;
+  bool started_ = false;
   bool handshake_complete_ = false;
   bool closed_ = false;
   bool destroyed_ = false;
   int cycle_depth_ = 0;
+  bool address_validated_ = true;
+  bool announced_ = true;
+  bool ticket_pending_ = false;
+
+  // Absolute time by which an unannounced session must validate its peer, or
+  // 0 once it has. Short and separate from the handshake deadline: a session
+  // here has been handed a ClientHello but not shown to hold the address.
+  uint64_t validation_deadline_ = 0;
+
+  // Keylog lines produced before the session was announced. Under DTLS 1.3
+  // the handshake secrets are derived while the cookie-bearing ClientHello is
+  // processed, before JavaScript has had a chance to attach a listener.
+  // Delivered after the announcement if one was attached, and cleansed
+  // either way.
+  std::vector<std::string> early_keylog_;
+
+  v8::Global<v8::Value> pending_error_;
+
+  // First libuv error from sending a record, or 0. Reported once Cycle() is
+  // done rather than from inside the send loop, which runs while the SSL is
+  // mid-flight.
+  int send_error_ = 0;
+
+  // Absolute time by which the handshake must finish, or 0 for no limit.
+  //
+  // OpenSSL already gives up on its own, but only after DTLS1_TMO_ALERT_COUNT
+  // retransmits on a doubling backoff capped at 60s -- measured at roughly
+  // eight minutes, which is a long time to hold a slot against maxSessions.
+  // This bounds it without touching the retransmission schedule, which has to
+  // stay as it is: compressing it to force earlier failure would cause
+  // spurious retransmits on exactly the lossy links DTLS is for. Whichever
+  // limit trips first ends the handshake.
+  uint64_t handshake_deadline_ = 0;
+
+  // The context this session was created from, kept alive for as long as the
+  // session is. SSL_new() takes a reference to the SSL_CTX but not to the
+  // DTLSContext wrapping it, and callbacks reached from the handshake find
+  // their configuration through that wrapper. An endpoint holds its server
+  // context, but nothing held a client's: it became garbage the moment
+  // connect() returned, and the first client-side callback to look for it
+  // read freed memory.
+  BaseObjectPtr<DTLSContext> context_;
+  BaseObjectPtr<DTLSContext> sni_context_;
 
   AliasedStruct<DTLSSessionStateData> state_;
   AliasedStruct<DTLSSessionStats> stats_;

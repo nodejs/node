@@ -71,7 +71,9 @@ static void ThrowNodeApiVersionError(node::Environment* node_env,
 node_napi_env__::node_napi_env__(v8::Local<v8::Context> context,
                                  const std::string& module_filename,
                                  int32_t module_api_version)
-    : napi_env__(context, module_api_version), filename(module_filename) {
+    : napi_env__(context, module_api_version),
+      filename(module_filename),
+      node_env_(node::Environment::GetCurrent(context)) {
   CHECK_NOT_NULL(node_env());
 }
 
@@ -319,15 +321,22 @@ class ThreadSafeFunction {
     }
   }
 
+  // Runs on JS thread.
   void MaybeDelete() {
+    CHECK_EQ(state, kClosing);
+    // Release the resources like napi_env reference and maybe call into
+    // user code. `state` must be `kClosing` when calling into user code here
+    // to avoid the `delete` below racing with re-entrant finalization.
+    ReleaseResources();
+
     {
       node::Mutex::ScopedLock lock(this->mutex);
+      // Mark the TSFN as ready to be deleted.
+      state = kClosed;
       if (thread_count > 0) {
         // At this point this TSFN is effectively done, but we need to keep
         // it alive for other threads that still have pointers to it until
         // they release them.
-        // But we already release all the resources that we can at this point
-        ReleaseResources();
         return;
       }
     }
@@ -383,9 +392,10 @@ class ThreadSafeFunction {
   inline void* Context() { return context; }
 
  protected:
+  // This calls into user code via `env->Unref()`, which may trigger finalizers,
+  // and calls back into `napi_release_threadsafe_function`.
   void ReleaseResources() {
     if (state != kClosed) {
-      state = kClosed;
       ref.Reset();
       node::RemoveEnvironmentCleanupHook(env->isolate, Cleanup, this);
       env->Unref();
@@ -451,6 +461,7 @@ class ThreadSafeFunction {
 
     if (popped_value) {
       v8::HandleScope scope(env->isolate);
+      v8::Context::Scope context_scope(env->context());
       AsyncResource::CallbackScope cb_scope(&*async_resource);
       napi_value js_callback = nullptr;
       if (!ref.IsEmpty()) {
@@ -469,6 +480,7 @@ class ThreadSafeFunction {
     v8::HandleScope scope(env->isolate);
     EmptyQueue();
     if (finalize_cb) {
+      v8::Context::Scope context_scope(env->context());
       AsyncResource::CallbackScope cb_scope(&*async_resource);
       env->CallFinalizer<false>(finalize_cb, finalize_data, context);
     }
@@ -768,11 +780,17 @@ void napi_module_register_by_symbol(v8::Local<v8::Object> exports,
   // Create a new napi_env for this specific module.
   napi_env env =
       node_napi_env__::New(context, module_filename, module_api_version);
+  // `module_api_version` is not supported.
+  if (env == nullptr) return;
 
   napi_value _exports = nullptr;
   env->CallIntoModule([&](napi_env env) {
     _exports = init(env, v8impl::JsValueFromV8LocalValue(exports));
   });
+
+  // Setting module.exports below would clear an exception thrown by the
+  // module's init function, so return and let it reach the caller.
+  if (env->isolate->HasPendingException()) return;
 
   // If register function returned a non-null exports object different from
   // the exports object we passed it, set that as the "exports" property of
@@ -1022,13 +1040,15 @@ napi_status NAPI_CDECL napi_make_callback(napi_env env,
   v8::MaybeLocal<v8::Value> callback_result;
 
   if (async_context == nullptr) {
-    callback_result = node::MakeCallback(
-        env->isolate,
+    // The Environment of the napi_env, not looked up from the callback again.
+    callback_result = node::MakeCallbackInEnvironment(
+        reinterpret_cast<node_napi_env>(env)->node_env(),
         v8recv,
         v8func,
         argc,
         reinterpret_cast<v8::Local<v8::Value>*>(const_cast<napi_value*>(argv)),
-        {0, 0});
+        {0, 0},
+        v8::Undefined(env->isolate));
   } else {
     v8impl::AsyncContext* node_async_context =
         reinterpret_cast<v8impl::AsyncContext*>(async_context);
@@ -1207,7 +1227,7 @@ class Work : public node::AsyncResource, public node::ThreadPoolWork {
             env->isolate,
             async_resource,
             node::Utf8Value(env->isolate, async_resource_name).ToStringView()),
-        ThreadPoolWork(env->node_env(), "node_api"),
+        ThreadPoolWork(env->node_env(), node::ThreadPoolWorkType::kNodeApi),
         _env(env),
         _data(data),
         _execute(execute),
@@ -1236,6 +1256,7 @@ class Work : public node::AsyncResource, public node::ThreadPoolWork {
     // Establish a handle scope here so that every callback doesn't have to.
     // Also it is needed for the exception-handling below.
     v8::HandleScope scope(_env->isolate);
+    v8::Context::Scope context_scope(_env->context());
 
     CallbackScope callback_scope(this);
 

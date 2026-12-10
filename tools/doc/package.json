@@ -2,6 +2,8 @@
   "name": "doc",
   "private": true,
   "dependencies": {
-    "@node-core/doc-kit": "1.4.1"
+    "@doc-kit/cli": "1.1.2",
+    "@doc-kit/generator-react": "0.6.0",
+    "@node-core/doc-kit": "2.1.0"
   }
 }

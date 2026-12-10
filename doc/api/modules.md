@@ -396,8 +396,7 @@ LOAD_AS_DIRECTORY(X)
    c. let M = X + (json main field)
    d. LOAD_AS_FILE(M)
    e. LOAD_INDEX(M)
-   f. LOAD_INDEX(X) DEPRECATED
-   g. THROW "not found"
+   f. THROW "not found"
 2. LOAD_INDEX(X)
 
 LOAD_NODE_MODULES(X, START)
@@ -549,6 +548,8 @@ When being loaded by `require()`, some built-in modules must be requested with t
 modules from having a conflict with user land packages that already have
 taken the name. Currently the built-in modules that requires the `node:` prefix are:
 
+* [`node:bench`][]
+* [`node:bench/reporters`][]
 * [`node:ffi`][]
 * [`node:sea`][]
 * [`node:sqlite`][]
@@ -674,13 +675,17 @@ If this was in a folder at `./some-library`, then
 `./some-library/lib/some-library.js`.
 
 If there is no [`package.json`][] file present in the directory, or if the
-[`"main"`][] entry is missing or cannot be resolved, then Node.js
-will attempt to load an `index.js` or `index.node` file out of that
-directory. For example, if there was no [`package.json`][] file in the previous
-example, then `require('./some-library')` would attempt to load:
+[`"main"`][] entry is missing, then Node.js will attempt to load an `index.js`
+or `index.node` file out of that directory. For example, if there was no
+[`package.json`][] file in the previous example, then
+`require('./some-library')` would attempt to load:
 
 * `./some-library/index.js`
 * `./some-library/index.node`
+
+If the [`"main"`][] entry is present but cannot be resolved, Node.js does not
+fall back to `index.js` or `index.node` and instead throws a
+`MODULE_NOT_FOUND` error.
 
 If these attempts fail, then Node.js will report the entire module as missing
 with the default error:
@@ -946,10 +951,9 @@ Process files with the extension `.sjs` as `.js`:
 require.extensions['.sjs'] = require.extensions['.js'];
 ```
 
-**Deprecated.** In the past, this list has been used to load non-JavaScript
-modules into Node.js by compiling them on-demand. However, in practice, there
-are much better ways to do this, such as loading modules via some other Node.js
-program, or compiling them to JavaScript ahead of time.
+**Deprecated.** Use [`module.registerHooks()`][] to customize module loading
+instead. Its [synchronous customization hooks][] support both `require()` and
+`import`. Alternatively, compile non-JavaScript modules to JavaScript ahead of time.
 
 Avoid using `require.extensions`. Use could cause subtle bugs and resolving the
 extensions gets slower with each registered extension.
@@ -1299,8 +1303,11 @@ This section was moved to
 [`module.builtinModules`]: module.md#modulebuiltinmodules
 [`module.children`]: #modulechildren
 [`module.id`]: #moduleid
+[`module.registerHooks()`]: module.md#moduleregisterhooksoptions
 [`module` core module]: module.md
 [`module` object]: #the-module-object
+[`node:bench/reporters`]: bench.md#benchmark-reporters
+[`node:bench`]: bench.md
 [`node:ffi`]: ffi.md
 [`node:sea`]: single-executable-applications.md#single-executable-application-api
 [`node:sqlite`]: sqlite.md
@@ -1316,3 +1323,4 @@ This section was moved to
 [native addons]: addons.md
 [subpath exports]: packages.md#subpath-exports
 [subpath imports]: packages.md#subpath-imports
+[synchronous customization hooks]: module.md#synchronous-customization-hooks

@@ -15,7 +15,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     const stream = run({ files: [] });
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustNotCall());
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -23,7 +22,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     const stream = run({ files: ['a-random-file-that-does-not-exist.js'] });
     stream.on('test:fail', common.mustCall(1));
     stream.on('test:pass', common.mustNotCall());
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -31,7 +29,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     const stream = run({ files: [join(testFixtures, 'default-behavior/test/random.cjs')] });
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall(1));
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -46,12 +43,37 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     stream.on('test:diagnostic', (event) => {
       diagnosticEvents.push(event);
     });
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
     assert(diagnosticEvents.length > 0, 'No diagnostic events were emitted');
     const infoEvent = diagnosticEvents.find((e) => e.level === 'info');
     assert(infoEvent, 'No diagnostic events with level "info" were emitted');
   });
+
+  for (const isolation of ['process', 'none']) {
+    it(`should only mark run level totals as summary diagnostics (${isolation})`, async () => {
+      const stream = run({
+        files: [join(testFixtures, 'diagnostic-summary-like.js')],
+        isolation,
+      });
+      const diagnostics = [];
+
+      stream.on('test:diagnostic', (event) => {
+        diagnostics.push(event);
+      });
+      for await (const _ of stream);
+
+      // Messages reported by the user are never filtered, even if they look like the run level totals.
+      assert.deepStrictEqual(
+        diagnostics.filter((e) => e.kind === undefined).map((e) => e.message),
+        ['pass 42', 'duration_ms 0'],
+      );
+
+      assert.deepStrictEqual(
+        diagnostics.filter((e) => e.kind === 'summary').map((e) => e.message.split(' ')[0]),
+        ['tests', 'suites', 'pass', 'fail', 'cancelled', 'skipped', 'todo', 'duration_ms'],
+      );
+    });
+  }
 
   const argPrintingFile = join(testFixtures, 'print-arguments.js');
   it('should allow custom arguments via execArgv', async () => {
@@ -63,7 +85,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     const stream = run({ files: [argPrintingFile], argv: ['--a-custom-argument'] });
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall());
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -76,7 +97,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     });
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall(2));
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -84,19 +104,17 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     const stream = run({ files: [testFixtures] });
     stream.on('test:fail', common.mustCall(1));
     stream.on('test:pass', common.mustNotCall());
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
   it('should support timeout', async () => {
     const stream = run({ timeout: 50, files: [
-      fixtures.path('test-runner', 'plan', 'timeout-basic.mjs'),
+      fixtures.path('test-runner', 'run-timeout.mjs'),
     ] });
     stream.on('test:fail', common.mustCall((data) => {
       assert.strictEqual(data.details.error.failureType, 'testTimeoutFailure');
     }, 2));
     stream.on('test:pass', common.mustNotCall());
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -117,7 +135,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
         }
       });
 
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
 
       assert.deepStrictEqual(cancelledFailures, [
@@ -262,7 +279,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       }
     }, 3));
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -274,7 +290,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       ] });
       stream.on('test:fail', common.mustCall(2));
       stream.on('test:pass', common.mustNotCall());
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
     });
 
@@ -402,7 +417,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
         executedTestFiles.push(basename(passedTest.file));
       }
     });
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream) ;
 
     return executedTestFiles;
@@ -422,7 +436,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
         executionOrder.push(passedTest.name.slice('internal '.length));
       }
     });
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream) ;
 
     return executionOrder;
@@ -525,7 +538,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       stream.on('test:pass', (passedTest) => {
         executedTestFiles.push(passedTest.file);
       });
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream) ;
 
       assert.deepStrictEqual(executedTestFiles, [
@@ -555,7 +567,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       }
 
       await Promise.all(testStreams.map(async (stream) => {
-        // eslint-disable-next-line no-unused-vars
         for await (const _ of stream) ;
       }));
 
@@ -583,7 +594,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       }
 
       await Promise.all(testStreams.map(async (stream) => {
-        // eslint-disable-next-line no-unused-vars
         for await (const _ of stream) ;
       }));
 
@@ -648,7 +658,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       stream.on('test:diagnostic', ({ message }) => {
         diagnostics.push(message);
       });
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream) ;
 
       assert(
@@ -744,7 +753,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       });
       stream.on('test:fail', common.mustNotCall());
       stream.on('test:pass', common.mustCall());
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
     });
   });
@@ -756,7 +764,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     stream.on('test:pass', common.mustCall(1));
     stream.on('test:stderr', (c) => { stderr += c.message; });
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
     assert.match(stderr, /Warning: node:test run\(\) is being called recursively/);
   });
@@ -768,7 +775,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall(1));
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -784,7 +790,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       diagnostics.push(message);
     });
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
     for (const entry of [
       'tests 0',
@@ -812,7 +817,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       diagnostics.push(message);
     });
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
     for (const entry of [
       'tests 0',
@@ -839,7 +843,6 @@ describe('env', () => {
     const stream = run({ files: [join(testFixtures, 'process-env.js')], env });
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall(1));
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
     delete process.env.ABC;
   });

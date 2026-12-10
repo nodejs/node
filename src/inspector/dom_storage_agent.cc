@@ -5,6 +5,9 @@
 #include "util.h"
 #include "v8-exception.h"
 #include "v8-isolate.h"
+#if HAVE_SQLITE
+#include "node_webstorage.h"
+#endif  // HAVE_SQLITE
 
 namespace node {
 namespace inspector {
@@ -16,11 +19,6 @@ using v8::Isolate;
 using v8::Local;
 using v8::Object;
 using v8::Value;
-
-static void ThrowEventError(v8::Isolate* isolate, const std::string& message) {
-  isolate->ThrowException(v8::Exception::TypeError(
-      v8::String::NewFromUtf8(isolate, message.c_str()).ToLocalChecked()));
-}
 
 std::unique_ptr<protocol::DOMStorage::StorageId> createStorageIdFromObject(
     Local<Context> context, Local<Object> storage_id_obj) {
@@ -98,14 +96,54 @@ protocol::DispatchResponse DOMStorageAgent::getDOMStorageItems(
   bool is_local_storage = storageId->getIsLocalStorage();
   const StorageMap* storage_map =
       is_local_storage ? &local_storage_map_ : &session_storage_map_;
+#if HAVE_SQLITE
   std::optional<StorageMap> storage_map_fallback;
   if (storage_map->empty()) {
     auto web_storage_obj = getWebStorage(is_local_storage);
-    if (web_storage_obj) {
-      storage_map_fallback = web_storage_obj.value()->GetAll();
-      storage_map = &storage_map_fallback.value();
+    // Each way of failing below says something different about the store, so
+    // each reports a different reason. A frontend that cannot read a store
+    // otherwise has no way to tell a missing one from a corrupt one.
+    if (!web_storage_obj) {
+      return protocol::DispatchResponse::ServerError(
+          "Could not read DOM storage items: storage is unavailable");
     }
+    // A message from a remote frontend is dispatched without a HandleScope
+    // on the stack, and opening the backing file can throw, so give the
+    // exception a scope to be allocated in and somewhere to land.
+    v8::HandleScope handle_scope(env_->isolate());
+    v8::TryCatch try_catch(env_->isolate());
+    storage_map_fallback = web_storage_obj.value()->GetAll();
+    if (try_catch.HasCaught()) {
+      // Pass the reason along; "the file was written by a newer Node.js" and
+      // "the file is locked" are not the same problem to the user. Read it
+      // off the Message, which was built when the exception was thrown.
+      // Converting the exception itself would call a user-patchable
+      // Error.prototype.toString, and there is no JavaScript frame here to
+      // run it from.
+      Local<v8::Message> message = try_catch.Message();
+      if (!message.IsEmpty()) {
+        Utf8Value reason(env_->isolate(), message->Get());
+        return protocol::DispatchResponse::ServerError(
+            std::string("Could not read DOM storage items: ") + reason.out());
+      }
+      // V8 builds that Message on a best-effort basis, so the throw is all we
+      // can report when it is missing.
+      return protocol::DispatchResponse::ServerError(
+          "Could not read DOM storage items: the backing store could not be "
+          "opened");
+    }
+    if (!storage_map_fallback.has_value()) {
+      return protocol::DispatchResponse::ServerError(
+          "Could not read DOM storage items: the backing file is malformed");
+    }
+    storage_map = &storage_map_fallback.value();
   }
+#else
+  if (storage_map->empty()) {
+    return protocol::DispatchResponse::ServerError(
+        "Could not read DOM storage items: storage is unavailable");
+  }
+#endif  // HAVE_SQLITE
 
   auto result =
       std::make_unique<protocol::Array<protocol::Array<protocol::String>>>();
@@ -143,10 +181,8 @@ protocol::DispatchResponse DOMStorageAgent::clear(
 
 void DOMStorageAgent::domStorageItemAdded(Local<Context> context,
                                           Local<Object> params) {
-  Isolate* isolate = env_->isolate();
   Local<Object> storage_id_obj;
-  if (!ObjectGetObject(context, params, "storageId").ToLocal(&storage_id_obj)) {
-    ThrowEventError(isolate, "Missing storageId in event");
+  if (!ObjectGetRequired(context, params, "storageId", &storage_id_obj)) {
     return;
   }
 
@@ -157,13 +193,9 @@ void DOMStorageAgent::domStorageItemAdded(Local<Context> context,
   }
 
   protocol::String key;
-  if (!ObjectGetProtocolString(context, params, "key").To(&key)) {
-    ThrowEventError(isolate, "Missing key in event");
-    return;
-  }
   protocol::String new_value;
-  if (!ObjectGetProtocolString(context, params, "newValue").To(&new_value)) {
-    ThrowEventError(isolate, "Missing newValue in event");
+  if (!ObjectGetRequired(context, params, "key", &key) ||
+      !ObjectGetRequired(context, params, "newValue", &new_value)) {
     return;
   }
   frontend_->domStorageItemAdded(std::move(storage_id), key, new_value);
@@ -171,10 +203,8 @@ void DOMStorageAgent::domStorageItemAdded(Local<Context> context,
 
 void DOMStorageAgent::domStorageItemRemoved(Local<Context> context,
                                             Local<Object> params) {
-  Isolate* isolate = env_->isolate();
   Local<Object> storage_id_obj;
-  if (!ObjectGetObject(context, params, "storageId").ToLocal(&storage_id_obj)) {
-    ThrowEventError(isolate, "Missing storageId in event");
+  if (!ObjectGetRequired(context, params, "storageId", &storage_id_obj)) {
     return;
   }
   std::unique_ptr<protocol::DOMStorage::StorageId> storage_id =
@@ -185,8 +215,7 @@ void DOMStorageAgent::domStorageItemRemoved(Local<Context> context,
   }
 
   protocol::String key;
-  if (!ObjectGetProtocolString(context, params, "key").To(&key)) {
-    ThrowEventError(isolate, "Missing key in event");
+  if (!ObjectGetRequired(context, params, "key", &key)) {
     return;
   }
   frontend_->domStorageItemRemoved(std::move(storage_id), key);
@@ -194,10 +223,8 @@ void DOMStorageAgent::domStorageItemRemoved(Local<Context> context,
 
 void DOMStorageAgent::domStorageItemUpdated(Local<Context> context,
                                             Local<Object> params) {
-  Isolate* isolate = env_->isolate();
   Local<Object> storage_id_obj;
-  if (!ObjectGetObject(context, params, "storageId").ToLocal(&storage_id_obj)) {
-    ThrowEventError(isolate, "Missing storageId in event");
+  if (!ObjectGetRequired(context, params, "storageId", &storage_id_obj)) {
     return;
   }
 
@@ -209,18 +236,11 @@ void DOMStorageAgent::domStorageItemUpdated(Local<Context> context,
   }
 
   protocol::String key;
-  if (!ObjectGetProtocolString(context, params, "key").To(&key)) {
-    ThrowEventError(isolate, "Missing key in event");
-    return;
-  }
   protocol::String old_value;
-  if (!ObjectGetProtocolString(context, params, "oldValue").To(&old_value)) {
-    ThrowEventError(isolate, "Missing oldValue in event");
-    return;
-  }
   protocol::String new_value;
-  if (!ObjectGetProtocolString(context, params, "newValue").To(&new_value)) {
-    ThrowEventError(isolate, "Missing newValue in event");
+  if (!ObjectGetRequired(context, params, "key", &key) ||
+      !ObjectGetRequired(context, params, "oldValue", &old_value) ||
+      !ObjectGetRequired(context, params, "newValue", &new_value)) {
     return;
   }
   frontend_->domStorageItemUpdated(
@@ -229,10 +249,8 @@ void DOMStorageAgent::domStorageItemUpdated(Local<Context> context,
 
 void DOMStorageAgent::domStorageItemsCleared(Local<Context> context,
                                              Local<Object> params) {
-  Isolate* isolate = env_->isolate();
   Local<Object> storage_id_obj;
-  if (!ObjectGetObject(context, params, "storageId").ToLocal(&storage_id_obj)) {
-    ThrowEventError(isolate, "Missing storageId in event");
+  if (!ObjectGetRequired(context, params, "storageId", &storage_id_obj)) {
     return;
   }
   std::unique_ptr<protocol::DOMStorage::StorageId> storage_id =
@@ -249,14 +267,10 @@ void DOMStorageAgent::registerStorage(Local<Context> context,
   Isolate* isolate = env_->isolate();
   HandleScope handle_scope(isolate);
   bool is_local_storage;
-  if (!ObjectGetBool(context, params, "isLocalStorage").To(&is_local_storage)) {
-    ThrowEventError(isolate, "Missing isLocalStorage in event");
-    return;
-  }
   Local<Object> storage_map_obj;
-  if (!ObjectGetObject(context, params, "storageMap")
-           .ToLocal(&storage_map_obj)) {
-    ThrowEventError(isolate, "Missing storageMap in event");
+  if (!ObjectGetRequired(
+          context, params, "isLocalStorage", &is_local_storage) ||
+      !ObjectGetRequired(context, params, "storageMap", &storage_map_obj)) {
     return;
   }
   StorageMap& storage_map =
@@ -284,6 +298,7 @@ void DOMStorageAgent::registerStorage(Local<Context> context,
   }
 }
 
+#if HAVE_SQLITE
 std::optional<node::webstorage::Storage*> DOMStorageAgent::getWebStorage(
     bool is_local_storage) {
   v8::Isolate* isolate = env_->isolate();
@@ -306,6 +321,7 @@ std::optional<node::webstorage::Storage*> DOMStorageAgent::getWebStorage(
     return storage;
   }
 }
+#endif  // HAVE_SQLITE
 
 bool DOMStorageAgent::canEmit(const std::string& domain) {
   return domain == "DOMStorage";

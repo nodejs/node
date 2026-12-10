@@ -322,6 +322,10 @@ inline void Environment::set_env_vars(std::shared_ptr<KVStore> env_vars) {
   env_vars_ = env_vars;
 }
 
+inline int Environment::ipc_channel_fd() const {
+  return ipc_channel_fd_;
+}
+
 inline bool Environment::printed_error() const {
   return printed_error_;
 }
@@ -697,6 +701,10 @@ inline bool Environment::no_browser_globals() const {
 #endif
 }
 
+inline bool Environment::no_addon_permission_for_linked_bindings() const {
+  return flags_ & EnvironmentFlags::kNoAddonPermissionForLinkedBindings;
+}
+
 void Environment::set_source_maps_enabled(bool on) {
   source_maps_enabled_ = on;
 }
@@ -866,6 +874,24 @@ void Environment::set_process_exit_handler(
 #undef V
 #undef VM
 
+  inline v8::Local<v8::Symbol> IsolateData::ffi_fast_arguments_symbol() const {
+    return ffi_fast_arguments_symbol_.Get(isolate_);
+  }
+  inline void IsolateData::set_ffi_fast_arguments_symbol(
+      v8::Local<v8::Symbol> value) {
+    CHECK(ffi_fast_arguments_symbol_.IsEmpty());
+    ffi_fast_arguments_symbol_.Set(isolate_, value);
+  }
+  inline v8::Local<v8::Symbol> IsolateData::ffi_fast_buffer_invoke_symbol()
+      const {
+    return ffi_fast_buffer_invoke_symbol_.Get(isolate_);
+  }
+  inline void IsolateData::set_ffi_fast_buffer_invoke_symbol(
+      v8::Local<v8::Symbol> value) {
+    CHECK(ffi_fast_buffer_invoke_symbol_.IsEmpty());
+    ffi_fast_buffer_invoke_symbol_.Set(isolate_, value);
+  }
+
 #define VP(PropertyName, StringValue) V(v8::Private, PropertyName)
 #define VY(PropertyName, StringValue) V(v8::Symbol, PropertyName)
 #define VS(PropertyName, StringValue) V(v8::String, PropertyName)
@@ -880,6 +906,22 @@ void Environment::set_process_exit_handler(
 #undef VS
 #undef VY
 #undef VP
+
+  inline v8::Local<v8::Symbol> Environment::ffi_fast_arguments_symbol() const {
+    return isolate_data()->ffi_fast_arguments_symbol();
+  }
+  inline void Environment::set_ffi_fast_arguments_symbol(
+      v8::Local<v8::Symbol> value) {
+    isolate_data()->set_ffi_fast_arguments_symbol(value);
+  }
+  inline v8::Local<v8::Symbol> Environment::ffi_fast_buffer_invoke_symbol()
+      const {
+    return isolate_data()->ffi_fast_buffer_invoke_symbol();
+  }
+  inline void Environment::set_ffi_fast_buffer_invoke_symbol(
+      v8::Local<v8::Symbol> value) {
+    isolate_data()->set_ffi_fast_buffer_invoke_symbol(value);
+  }
 
 #define V(Name, label, _, __)                                                  \
   inline v8::Local<v8::String> Environment::Name##_permission_string() const { \
@@ -923,8 +965,16 @@ inline void Environment::set_heap_snapshot_near_heap_limit(uint32_t limit) {
   heap_snapshot_near_heap_limit_ = limit;
 }
 
+inline void Environment::set_heap_profile_near_heap_limit(uint32_t limit) {
+  heap_profile_near_heap_limit_ = limit;
+}
+
 inline bool Environment::is_in_heapsnapshot_heap_limit_callback() const {
   return is_in_heapsnapshot_heap_limit_callback_;
+}
+
+inline bool Environment::is_in_heap_profile_near_heap_limit_callback() const {
+  return is_in_heap_profile_near_heap_limit_callback_;
 }
 
 inline bool Environment::report_exclude_env() const {
@@ -933,16 +983,48 @@ inline bool Environment::report_exclude_env() const {
 
 inline void Environment::AddHeapSnapshotNearHeapLimitCallback() {
   DCHECK(!heapsnapshot_near_heap_limit_callback_added_);
+  const bool was_registered = heap_profile_near_heap_limit_callback_added_;
   heapsnapshot_near_heap_limit_callback_added_ = true;
-  isolate_->AddNearHeapLimitCallback(Environment::NearHeapLimitCallback, this);
+  if (!was_registered) {
+    isolate_->AddNearHeapLimitCallback(Environment::NearHeapLimitCallback,
+                                       this);
+  }
 }
 
 inline void Environment::RemoveHeapSnapshotNearHeapLimitCallback(
     size_t heap_limit) {
   DCHECK(heapsnapshot_near_heap_limit_callback_added_);
   heapsnapshot_near_heap_limit_callback_added_ = false;
-  isolate_->RemoveNearHeapLimitCallback(Environment::NearHeapLimitCallback,
-                                        heap_limit);
+  if (!heap_profile_near_heap_limit_callback_added_) {
+    isolate_->RemoveNearHeapLimitCallback(Environment::NearHeapLimitCallback,
+                                          heap_limit);
+  }
+}
+
+inline void Environment::AddHeapProfileNearHeapLimitCallback() {
+  DCHECK(!heap_profile_near_heap_limit_callback_added_);
+  const bool was_registered = heapsnapshot_near_heap_limit_callback_added_;
+  heap_profile_near_heap_limit_callback_added_ = true;
+  if (!was_registered) {
+    isolate_->AddNearHeapLimitCallback(Environment::NearHeapLimitCallback,
+                                       this);
+  }
+}
+
+inline void Environment::RemoveHeapProfileNearHeapLimitCallback(
+    size_t heap_limit) {
+  DCHECK(heap_profile_near_heap_limit_callback_added_);
+  heap_profile_near_heap_limit_callback_added_ = false;
+  if (!heapsnapshot_near_heap_limit_callback_added_) {
+    isolate_->RemoveNearHeapLimitCallback(Environment::NearHeapLimitCallback,
+                                          heap_limit);
+  }
+}
+
+inline void Environment::set_pointer_compression_heap_warning_thresholds(
+    uint64_t likely_bytes, uint64_t certain_bytes) {
+  pointer_compression_heap_likely_threshold_ = likely_bytes;
+  pointer_compression_heap_certain_threshold_ = certain_bytes;
 }
 
 }  // namespace node

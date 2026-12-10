@@ -2,6 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <format>
+#include <string_view>
+
 #include "include/v8-context.h"
 #include "include/v8-function.h"
 #include "include/v8-isolate.h"
@@ -9,7 +12,16 @@
 #include "include/v8-platform.h"
 #include "include/v8-primitive.h"
 #include "include/v8-script.h"
+#include "src/api/api-inl.h"
+#include "src/base/platform/semaphore.h"
 #include "src/codegen/compilation-cache.h"
+#include "src/common/synchronization-point-support.h"
+#include "src/heap/heap-inl.h"
+#include "src/heap/heap-verifier.h"
+#include "src/objects/scope-info-inl.h"
+#include "src/objects/script-inl.h"
+#include "src/objects/string-inl.h"
+#include "test/common/flag-utils.h"
 #include "test/unittests/heap/heap-utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -194,6 +206,210 @@ TEST_F(DeserializeTest, OffThreadDeserialize) {
     CHECK(!source.GetCachedData()->rejected);
     CHECK(!script->Run(context()).IsEmpty());
     CHECK_EQ(RunGlobalFunc("foo"), v8::Integer::New(isolate(), 42));
+  }
+}
+
+namespace {
+
+std::string LongMagicCommentValue() {
+  return std::format("data:application/json;base64,{:A>2000}", "");
+}
+
+std::string SourceWithLongMagicComments(
+    std::string_view body = "function foo() { return 42; }") {
+  return std::format(
+      "{0}\n//# sourceURL={1}\n//# sourceMappingURL={1}\n//# debugId={1}\n",
+      body, LongMagicCommentValue());
+}
+
+// Compiled scripts have the source map URL magic comment value as a slice of
+// the source (the source URL and debug ID are sequential copies). The code
+// cache contains it as a sequential string, since the slice could not be
+// deserialized off-thread, where the source is not available.
+void CheckLongMagicCommentValues(Isolate* isolate, Local<Script> script,
+                                 bool expect_slices) {
+  i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate);
+  i::DirectHandle<i::Script> i_script(
+      i::Cast<i::Script>(
+          Utils::OpenDirectHandle(*script->GetUnboundScript())->script()),
+      i_isolate);
+  std::string value = LongMagicCommentValue();
+  // The source URL and debug ID are always sequential strings.
+  i::Tagged<i::Object> copied_fields[] = {i_script->source_url(),
+                                          i_script->debug_id()};
+  for (i::Tagged<i::Object> field : copied_fields) {
+    CHECK(i::IsSeqString(field));
+    CHECK(i::Cast<i::String>(field)->IsEqualTo(
+        base::OneByteVector(value.data(), value.size())));
+  }
+  i::Tagged<i::Object> source_mapping_url = i_script->source_mapping_url();
+  CHECK_EQ(expect_slices, i::IsSlicedString(source_mapping_url));
+  if (expect_slices) {
+    CHECK_EQ(i::Cast<i::SlicedString>(source_mapping_url)->parent(),
+             i_script->source());
+  }
+  CHECK(i::Cast<i::String>(source_mapping_url)
+            ->IsEqualTo(base::OneByteVector(value.data(), value.size())));
+}
+
+}  // namespace
+
+TEST_F(DeserializeTest, DeserializeLongMagicComments) {
+  std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data;
+  std::string source_text = SourceWithLongMagicComments();
+
+  {
+    IsolateAndContextScope scope(this);
+    Local<Script> script =
+        Script::Compile(context(), NewString(source_text.c_str()))
+            .ToLocalChecked();
+    CheckLongMagicCommentValues(isolate(), script, true);
+    cached_data.reset(
+        ScriptCompiler::CreateCodeCache(script->GetUnboundScript()));
+  }
+
+  {
+    IsolateAndContextScope scope(this);
+    ScriptCompiler::Source source(NewString(source_text.c_str()),
+                                  cached_data.release());
+    Local<Script> script =
+        ScriptCompiler::Compile(context(), &source,
+                                ScriptCompiler::kConsumeCodeCache)
+            .ToLocalChecked();
+    CHECK(!source.GetCachedData()->rejected);
+    CheckLongMagicCommentValues(isolate(), script, false);
+    CHECK(!script->Run(context()).IsEmpty());
+    CHECK_EQ(RunGlobalFunc("foo"), Integer::New(isolate(), 42));
+  }
+}
+
+TEST_F(DeserializeTest, OffThreadDeserializeLongMagicComments) {
+  std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data;
+  std::string source_text = SourceWithLongMagicComments();
+
+  {
+    IsolateAndContextScope scope(this);
+    Local<Script> script =
+        Script::Compile(context(), NewString(source_text.c_str()))
+            .ToLocalChecked();
+    CheckLongMagicCommentValues(isolate(), script, true);
+    cached_data.reset(
+        ScriptCompiler::CreateCodeCache(script->GetUnboundScript()));
+  }
+
+  {
+    IsolateAndContextScope scope(this);
+    DeserializeThread deserialize_thread(
+        ScriptCompiler::StartConsumingCodeCache(
+            isolate(), std::make_unique<ScriptCompiler::CachedData>(
+                           cached_data->data, cached_data->length,
+                           ScriptCompiler::CachedData::BufferNotOwned)));
+    CHECK(deserialize_thread.Start());
+    deserialize_thread.Join();
+
+    ScriptCompiler::Source source(NewString(source_text.c_str()),
+                                  cached_data.release(),
+                                  deserialize_thread.TakeTask().release());
+    Local<Script> script =
+        ScriptCompiler::Compile(context(), &source,
+                                ScriptCompiler::kConsumeCodeCache)
+            .ToLocalChecked();
+    CHECK(!source.GetCachedData()->rejected);
+    CheckLongMagicCommentValues(isolate(), script, false);
+    CHECK(!script->Run(context()).IsEmpty());
+    CHECK_EQ(RunGlobalFunc("foo"), Integer::New(isolate(), 42));
+  }
+}
+
+TEST_F(DeserializeTest, DeserializeLongMagicCommentsFromTwoByteSource) {
+  // The source is two-byte, but the magic comment values are one-byte. The
+  // values are two-byte slices of the source, but should be cached (and
+  // deserialized) as one-byte strings.
+  std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data;
+  std::string source_text = SourceWithLongMagicComments(
+      "var s = '\xD7\x90';\nfunction foo() { return 42; }");
+
+  {
+    IsolateAndContextScope scope(this);
+    Local<Script> script =
+        Script::Compile(context(), NewString(source_text.c_str()))
+            .ToLocalChecked();
+    CheckLongMagicCommentValues(isolate(), script, true);
+    i::DirectHandle<i::Script> i_script(
+        i::Cast<i::Script>(
+            Utils::OpenDirectHandle(*script->GetUnboundScript())->script()),
+        reinterpret_cast<i::Isolate*>(isolate()));
+    CHECK(i::Cast<i::String>(i_script->source())->IsTwoByteRepresentation());
+    cached_data.reset(
+        ScriptCompiler::CreateCodeCache(script->GetUnboundScript()));
+  }
+
+  for (bool off_thread : {false, true}) {
+    IsolateAndContextScope scope(this);
+    auto data = std::make_unique<ScriptCompiler::CachedData>(
+        cached_data->data, cached_data->length,
+        ScriptCompiler::CachedData::BufferNotOwned);
+    std::unique_ptr<ScriptCompiler::ConsumeCodeCacheTask> task;
+    if (off_thread) {
+      DeserializeThread deserialize_thread(
+          ScriptCompiler::StartConsumingCodeCache(
+              isolate(), std::make_unique<ScriptCompiler::CachedData>(
+                             cached_data->data, cached_data->length,
+                             ScriptCompiler::CachedData::BufferNotOwned)));
+      CHECK(deserialize_thread.Start());
+      deserialize_thread.Join();
+      task = deserialize_thread.TakeTask();
+    }
+    ScriptCompiler::Source source(NewString(source_text.c_str()),
+                                  data.release(), task.release());
+    Local<Script> script =
+        ScriptCompiler::Compile(context(), &source,
+                                ScriptCompiler::kConsumeCodeCache)
+            .ToLocalChecked();
+    CHECK(!source.GetCachedData()->rejected);
+    CheckLongMagicCommentValues(isolate(), script, false);
+    i::DirectHandle<i::Script> i_script(
+        i::Cast<i::Script>(
+            Utils::OpenDirectHandle(*script->GetUnboundScript())->script()),
+        reinterpret_cast<i::Isolate*>(isolate()));
+    i::Tagged<i::Object> fields[] = {i_script->source_url(),
+                                     i_script->source_mapping_url(),
+                                     i_script->debug_id()};
+    for (i::Tagged<i::Object> field : fields) {
+      CHECK(i::IsSeqOneByteString(field));
+    }
+  }
+}
+
+TEST_F(DeserializeTest, DeserializeKeepsApiSourceMapURL) {
+  std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data;
+  std::string source_text = SourceWithLongMagicComments();
+  auto compile = [&](ScriptCompiler::CachedData* data) {
+    ScriptOrigin origin(NewString("origin.js"), 0, 0, false, -1,
+                        NewString("api.js.map"));
+    ScriptCompiler::Source source(NewString(source_text.c_str()), origin, data);
+    Local<Script> script =
+        ScriptCompiler::Compile(context(), &source,
+                                data ? ScriptCompiler::kConsumeCodeCache
+                                     : ScriptCompiler::kNoCompileOptions)
+            .ToLocalChecked();
+    CHECK(!data || !source.GetCachedData()->rejected);
+    String::Utf8Value url(isolate(),
+                          script->GetUnboundScript()->GetSourceMappingURL());
+    CHECK_EQ(0, strcmp("api.js.map", *url));
+    return script;
+  };
+
+  {
+    IsolateAndContextScope scope(this);
+    Local<Script> script = compile(nullptr);
+    cached_data.reset(
+        ScriptCompiler::CreateCodeCache(script->GetUnboundScript()));
+  }
+
+  {
+    IsolateAndContextScope scope(this);
+    compile(cached_data.release());
   }
 }
 
@@ -408,20 +624,16 @@ class MergeDeserializedCodeTest : public DeserializeTest {
     return i_function->shared();
   }
 
-  static i::Tagged<i::MaybeObject> WeakOrSmi(i::Tagged<i::Object> obj) {
-    return IsSmi(obj) ? i::Cast<i::Smi>(obj) : i::MakeWeak(obj);
-  }
-
   static i::Tagged<i::Object> ExtractSharedFunctionInfoData(
       i::Tagged<i::SharedFunctionInfo> sfi, i::Isolate* i_isolate) {
-    i::Tagged<i::Object> data = sfi->GetTrustedData(i_isolate);
+    auto data = sfi->GetTrustedData(i_isolate);
     // BytecodeArrays live in trusted space and so cannot be referenced through
     // tagged/compressed pointers from e.g. a FixedArray. Instead, we need to
     // use their in-sandbox wrapper object for that purpose.
     if (i::Tagged<i::BytecodeArray> bytes; TryCast(data, &bytes)) {
-      data = bytes->wrapper();
+      return bytes->wrapper();
     }
-    return data;
+    return i::Cast<i::Object>(data);
   }
 
   void ValidateStandaloneGraphAndPopulateArray(
@@ -431,36 +643,38 @@ class MergeDeserializedCodeTest : public DeserializeTest {
       bool eager_should_be_compiled = true) {
     i::DisallowGarbageCollection no_gc;
     CHECK(toplevel_sfi->is_compiled());
-    array->set(kToplevelSfi, WeakOrSmi(toplevel_sfi));
-    array->set(kToplevelFunctionData, WeakOrSmi(ExtractSharedFunctionInfoData(
-                                          toplevel_sfi, i_isolate)));
+    array->set(kToplevelSfi, MakeWeak(toplevel_sfi));
+    array->set(
+        kToplevelFunctionData,
+        MakeWeakOrSmi(ExtractSharedFunctionInfoData(toplevel_sfi, i_isolate)));
     array->set(kToplevelFeedbackMetadata,
-               WeakOrSmi(toplevel_sfi->feedback_metadata()));
+               MakeWeak(toplevel_sfi->feedback_metadata()));
     i::Tagged<i::Script> script = i::Cast<i::Script>(toplevel_sfi->script());
-    array->set(kScript, WeakOrSmi(script));
+    array->set(kScript, MakeWeak(script));
     i::Tagged<i::WeakFixedArray> sfis = script->infos();
-    CHECK_EQ(sfis->length(), 4);
-    CHECK_EQ(sfis->get(0), WeakOrSmi(toplevel_sfi));
+    CHECK_EQ(sfis->length().value(), 4);
+    CHECK_EQ(sfis->get(0), MakeWeak(toplevel_sfi));
     i::Tagged<i::SharedFunctionInfo> eager =
         i::Cast<i::SharedFunctionInfo>(sfis->get(1).GetHeapObjectAssumeWeak());
     CHECK_EQ(eager->is_compiled(), eager_should_be_compiled);
-    array->set(kEagerSfi, WeakOrSmi(eager));
+    array->set(kEagerSfi, MakeWeak(eager));
     if (eager_should_be_compiled) {
-      array->set(kEagerFunctionData,
-                 WeakOrSmi(ExtractSharedFunctionInfoData(eager, i_isolate)));
-      array->set(kEagerFeedbackMetadata, WeakOrSmi(eager->feedback_metadata()));
+      array->set(
+          kEagerFunctionData,
+          MakeWeakOrSmi(ExtractSharedFunctionInfoData(eager, i_isolate)));
+      array->set(kEagerFeedbackMetadata, MakeWeak(eager->feedback_metadata()));
       i::Tagged<i::SharedFunctionInfo> iife = i::Cast<i::SharedFunctionInfo>(
           sfis->get(2).GetHeapObjectAssumeWeak());
       CHECK(iife->is_compiled());
-      array->set(kIifeSfi, WeakOrSmi(iife));
+      array->set(kIifeSfi, MakeWeak(iife));
       array->set(kIifeFunctionData,
-                 WeakOrSmi(ExtractSharedFunctionInfoData(iife, i_isolate)));
-      array->set(kIifeFeedbackMetadata, WeakOrSmi(iife->feedback_metadata()));
+                 MakeWeakOrSmi(ExtractSharedFunctionInfoData(iife, i_isolate)));
+      array->set(kIifeFeedbackMetadata, MakeWeak(iife->feedback_metadata()));
     }
     i::Tagged<i::SharedFunctionInfo> lazy =
         i::Cast<i::SharedFunctionInfo>(sfis->get(3).GetHeapObjectAssumeWeak());
     CHECK_EQ(lazy->is_compiled(), lazy_should_be_compiled);
-    array->set(kLazySfi, WeakOrSmi(lazy));
+    array->set(kLazySfi, MakeWeak(lazy));
   }
 
   void AgeBytecodeAndGC(ScriptObjectFlag sfis_to_age,
@@ -955,6 +1169,291 @@ TEST_F(MergeDeserializedCodeTest, MergeThatCompilesLazyFunction) {
   CHECK(expected->StrictEquals(actual));
 }
 
+TEST_F(MergeDeserializedCodeTest,
+       MergeThatCompilesLazyFunctionWithOuterScopeInfo) {
+  i::v8_flags.merge_background_deserialized_script_with_compilation_cache =
+      true;
+  i::v8_flags.verify_code_merge = true;
+  std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data;
+  IsolateAndContextScope scope(this);
+  i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate());
+  PersistentScriptOrigin default_origin(isolate(), NewString(""));
+
+  constexpr char kSourceCode[] =
+      "var outer = function () {\n"
+      "  var x = 1;\n"
+      "  var g = function () { return x; };\n"
+      "  var f = function () { return 42; };\n"
+      "  return f;\n"
+      "};\n"
+      "var f = outer();";
+
+  // Compile the script for the first time to produce code cache data.
+  {
+    v8::HandleScope handle_scope(isolate());
+    ScriptOrigin origin = default_origin.AsScriptOrigin();
+    Local<Script> script =
+        Script::Compile(context(), NewString(kSourceCode), &origin)
+            .ToLocalChecked();
+    CHECK(!script->Run(context()).IsEmpty());
+
+    // Cause the inner function to become compiled before creating the code
+    // cache.
+    Local<Value> actual = RunGlobalFunc("f");
+    CHECK_EQ(42, actual->Int32Value(context()).FromJust());
+
+    cached_data.reset(
+        ScriptCompiler::CreateCodeCache(script->GetUnboundScript()));
+  }
+
+  i_isolate->compilation_cache()->Clear();
+
+  // Compile the script for the second time, but don't run the function 'f'.
+  {
+    v8::HandleScope handle_scope(isolate());
+    ScriptOrigin origin = default_origin.AsScriptOrigin();
+    Local<Script> script =
+        Script::Compile(context(), NewString(kSourceCode), &origin)
+            .ToLocalChecked();
+    CHECK(!script->Run(context()).IsEmpty());
+
+    // Age the top-level bytecode so that the Isolate compilation cache will
+    // contain only the Script.
+    i::SharedFunctionInfo::EnsureOldForTesting(GetSharedFunctionInfo(script));
+  }
+
+  {
+    // We need to invoke GC without stack, otherwise some objects may survive.
+    i::DisableConservativeStackScanningScopeForTesting no_css_scope(
+        i_isolate->heap());
+    InvokeMajorGC(i_isolate);
+    InvokeMajorGC(i_isolate);
+  }
+
+  DeserializeThread deserialize_thread(ScriptCompiler::StartConsumingCodeCache(
+      isolate(), std::make_unique<ScriptCompiler::CachedData>(
+                     cached_data->data, cached_data->length,
+                     ScriptCompiler::CachedData::BufferNotOwned)));
+  CHECK(deserialize_thread.Start());
+  deserialize_thread.Join();
+
+  std::unique_ptr<ScriptCompiler::ConsumeCodeCacheTask> task =
+      deserialize_thread.TakeTask();
+
+  task->SourceTextAvailable(isolate(), NewString(kSourceCode),
+                            default_origin.AsScriptOrigin());
+
+  CHECK(task->ShouldMergeWithExistingScript());
+
+  // Request block at sync point before background thread reads outer scope
+  // info.
+  i::SynchronizationPointSupport::Get()->RequestBlockAt(
+      "BeforeGetOuterScopeInfo", base::TimeDelta::FromSeconds(10));
+
+  MergeThread merge_thread(task.get());
+  CHECK(merge_thread.Start());
+
+  // Wait until background merge is paused at the sync point.
+  CHECK(i::SynchronizationPointSupport::Get()->WaitUntilBlocked(
+      "BeforeGetOuterScopeInfo", base::TimeDelta::FromSeconds(10)));
+
+  // While background merge is paused before reading outer scope info, trigger
+  // real lazy compilation of 'f' on the main thread.
+  {
+    Local<Value> actual = RunGlobalFunc("f");
+    CHECK_EQ(42, actual->Int32Value(context()).FromJust());
+  }
+
+  // Resume the background merge thread.
+  CHECK(
+      i::SynchronizationPointSupport::Get()->Resume("BeforeGetOuterScopeInfo"));
+  merge_thread.Join();
+
+  // Complete compilation on the main thread.
+  ScriptCompiler::Source source(NewString(kSourceCode),
+                                default_origin.AsScriptOrigin(),
+                                cached_data.release(), task.release());
+  Local<Script> script =
+      ScriptCompiler::Compile(context(), &source,
+                              ScriptCompiler::kConsumeCodeCache)
+          .ToLocalChecked();
+  CHECK(!script->Run(context()).IsEmpty());
+
+  Local<Value> actual = RunGlobalFunc("f");
+  CHECK_EQ(42, actual->Int32Value(context()).FromJust());
+}
+
+// POC: Relaxed-store publication of fresh SharedFunctionInfo into
+// Script::infos() read concurrently by BackgroundMergeTask without acquire.
+//
+// Writer (main thread): calling an uncompiled outer closure triggers lazy
+// compilation, which for every nested function literal calls
+// Compiler::GetSharedFunctionInfo -> NewSharedFunctionInfoForLiteral ->
+// SharedFunctionInfo::SetScript. SetScript publishes the freshly-allocated
+// SFI into the live cached Script's infos() WeakFixedArray with a relaxed
+// store (fixed-array-inl.h TaggedArrayBase::set -> Relaxed_Store).
+//
+// Reader (background thread): BackgroundMergeTask::BeginMergeInBackground
+// iterates the same infos() array and relaxed-loads each slot
+// (compiler.cc:2447), then immediately dereferences the loaded object
+// (HasBytecodeArray / scope_info / RecordScopeInfos at 2466-2504).
+//
+// There is no release fence between SFI field initialisation and the infos()
+// pointer store, and no acquire on the infos() load. TSAN reports this as a
+// data race; on ARM/ARM64 the background thread may observe the new pointer
+// before the SFI's field stores are visible.
+TEST_F(MergeDeserializedCodeTest,
+       DISABLED_ConcurrentLazyCompileDuringBackgroundMerge) {
+  i::v8_flags.merge_background_deserialized_script_with_compilation_cache =
+      true;
+  i::v8_flags.lazy_compile_dispatcher = false;
+
+  // Source layout (literal-id order):
+  //   [0]                toplevel
+  //   [1..kPadLiterals]  many padding closures, each with many nested
+  //                      literals -> the deserialised cache contains an SFI
+  //                      for every one of these slots, so the background
+  //                      merge does non-trivial work per slot and takes
+  //                      milliseconds to walk the array.
+  //   [tail..]           kNumQuick small closures with one nested literal
+  //                      each. Calling these on the main thread is fast and
+  //                      allocates fresh SFIs into the *high-index* infos()
+  //                      slots while the merge loop is still walking towards
+  //                      them.
+  constexpr int kNumPad = 60;
+  constexpr int kPadInner = 400;
+  constexpr int kNumQuick = 200;
+  std::string src = "var pad = [];\n";
+  for (int o = 0; o < kNumPad; ++o) {
+    src += "pad[" + std::to_string(o) + "] = function(){\n";
+    for (int j = 0; j < kPadInner; ++j) {
+      src += "  var g" + std::to_string(j) + " = function(){return " +
+             std::to_string(j) + ";};\n";
+    }
+    src += "};\n";
+  }
+  src += "var quick = [];\n";
+  for (int q = 0; q < kNumQuick; ++q) {
+    src += "quick[" + std::to_string(q) +
+           "] = function(){ let c=1; var i=function(){return c;}; };\n";
+  }
+
+  std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data;
+  IsolateAndContextScope scope(this);
+  i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate());
+  PersistentScriptOrigin default_origin(isolate(), NewString(""));
+
+  // 1) Compile, run the toplevel (creates JSFunctions for outers), call every
+  // outer so that *all* nested SFIs exist and get serialised into the code
+  // cache. A fully-populated cache makes the background merge do non-trivial
+  // work for every slot, lengthening the race window.
+  {
+    v8::HandleScope handle_scope(isolate());
+    ScriptOrigin origin = default_origin.AsScriptOrigin();
+    Local<Script> script =
+        Script::Compile(context(), NewString(src.c_str()), &origin)
+            .ToLocalChecked();
+    CHECK(!script->Run(context()).IsEmpty());
+    // Compile all padding + quick closures so the code cache is fully
+    // populated; this makes the deserialised new_script have an SFI in every
+    // slot, so the background merge does work for every iteration.
+    CHECK(!Script::Compile(
+               context(),
+               NewString("for (var p of pad) p(); for (var q of quick) q();"))
+               .ToLocalChecked()
+               ->Run(context())
+               .IsEmpty());
+    cached_data.reset(
+        ScriptCompiler::CreateCodeCache(script->GetUnboundScript()));
+
+    // Age every compiled SFI in the live cached Script's infos()
+    i::Tagged<i::Script> i_script =
+        i::Cast<i::Script>(GetSharedFunctionInfo(script)->script());
+    i::IndirectHandle<i::WeakFixedArray> old_infos(i_script->infos(),
+                                                   i_isolate);
+    // Age every compiled SFI so its bytecode is flushed on the next GC. This
+    // drops the only strong references to the nested SFIs (the outer constant
+    // pools), so after GC the nested infos() slots become cleared and
+    // subsequent lazy compilation will allocate *fresh* SFIs there.
+    for (uint32_t k = 0; k < old_infos->ulength().value(); ++k) {
+      i::Tagged<i::MaybeObject> mo = old_infos->get(k);
+      i::Tagged<i::HeapObject> ho;
+      if (mo.GetHeapObjectIfWeak(&ho) && i::Is<i::SharedFunctionInfo>(ho)) {
+        i::Tagged<i::SharedFunctionInfo> sfi =
+            i::Cast<i::SharedFunctionInfo>(ho);
+        if (sfi->is_compiled()) {
+          i::SharedFunctionInfo::EnsureOldForTesting(sfi);
+        }
+      }
+    }
+  }
+
+  {
+    i::DisableConservativeStackScanningScopeForTesting no_css(
+        i_isolate->heap());
+    InvokeMajorGC(i_isolate);
+    InvokeMajorGC(i_isolate);
+  }
+
+  // Pre-fetch the surviving quick JSFunctions so the lazy-compile loop below
+  // has minimal overhead between merge_thread.Start() and the first SetScript.
+  std::vector<v8::Global<v8::Function>> quick_funcs(kNumQuick);
+  {
+    v8::HandleScope handle_scope(isolate());
+    Local<Object> arr = context()
+                            ->Global()
+                            ->Get(context(), NewString("quick"))
+                            .ToLocalChecked()
+                            .As<Object>();
+    for (int q = 0; q < kNumQuick; ++q) {
+      Local<Value> f = arr->Get(context(), q).ToLocalChecked();
+      CHECK(f->IsFunction());
+      quick_funcs[q].Reset(isolate(), f.As<Function>());
+    }
+  }
+
+  // 2) Deserialise the (fully-populated) cache off-thread.
+  DeserializeThread deserialize_thread(ScriptCompiler::StartConsumingCodeCache(
+      isolate(), std::make_unique<ScriptCompiler::CachedData>(
+                     cached_data->data, cached_data->length,
+                     ScriptCompiler::CachedData::BufferNotOwned)));
+  CHECK(deserialize_thread.Start());
+  deserialize_thread.Join();
+  std::unique_ptr<ScriptCompiler::ConsumeCodeCacheTask> task =
+      deserialize_thread.TakeTask();
+  task->SourceTextAvailable(isolate(), NewString(src.c_str()),
+                            default_origin.AsScriptOrigin());
+  CHECK(task->ShouldMergeWithExistingScript());
+
+  // 3) RACE: start the background merge, then on the main thread immediately
+  // lazy-compile the small `quick` closures.
+  //
+  // Background: BeginMergeInBackground iterates all ~24k infos() slots,
+  // relaxed-loading each one (compiler.cc:2447) and dereferencing every weak
+  // entry (HasBytecodeArray / scope_info / SetScopeInfo / RecordScopeInfos at
+  // compiler.cc:2466-2504) without any acquire fence or lock.
+  //
+  // Main thread: each quick[q]() call lazy-compiles the closure body,
+  // creating a fresh nested SharedFunctionInfo (published into the live
+  // Script's infos() via SetScript -> WeakFixedArray::set -> Relaxed_Store)
+  // and installing a fresh ScopeInfo on the existing quick[q] SFI -- both
+  // mutate state reachable from old_script->infos() while the background
+  // merge is reading and writing the same fields with plain non-atomic
+  // accessors (e.g. TaggedField::load at tagged-field-inl.h:234).
+  MergeThread merge_thread(task.get());
+  CHECK(merge_thread.Start());
+  {
+    v8::HandleScope handle_scope(isolate());
+    for (int q = 0; q < kNumQuick; ++q) {
+      quick_funcs[q]
+          .Get(isolate())
+          ->Call(context(), Undefined(isolate()), 0, nullptr)
+          .ToLocalChecked();
+    }
+  }
+  merge_thread.Join();
+}
+
 TEST_F(MergeDeserializedCodeTest, MergeThatStartsButDoesNotFinish) {
   i::v8_flags.merge_background_deserialized_script_with_compilation_cache =
       true;
@@ -1046,6 +1545,437 @@ TEST_F(MergeDeserializedCodeTest, MergeThatStartsButDoesNotFinish) {
       CHECK_EQ(*first_script_sfi, GetSharedFunctionInfo(script));
     }
     CHECK(!script->Run(context()).IsEmpty());
+  }
+}
+
+TEST_F(MergeDeserializedCodeTest, ModuleCacheClassicScriptMismatch) {
+  i::v8_flags.merge_background_deserialized_script_with_compilation_cache =
+      true;
+  std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data;
+  IsolateAndContextScope scope(this);
+  i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate());
+  PersistentScriptOrigin default_origin(
+      isolate(), NewString("http://example.com/test.js"));
+
+  constexpr char kPolyglotSource[] =
+      "let L0 = 1;\n"
+      "var z, o;\n"
+      "function g() { throw 1; }\n"
+      "function K(a, b) { var t = globalThis.top; (t.__keep = t.__keep || "
+      "[]).push(a, b); }\n"
+      "z = await /1; function lazyOuter() { function inner() {} } { try { g() "
+      "} catch /* 1, o = { a: function () {}, 'NAMENAMENAMENAME' //*/\n"
+      "(e) { K(() => e, function later() { return e }) } }\n";
+
+  // Setup: define `await` and `top` in global scope for classic script parse.
+  {
+    v8::HandleScope handle_scope(isolate());
+    Local<Script> setup =
+        Script::Compile(
+            context(), NewString("var await = 6; globalThis.top = globalThis;"))
+            .ToLocalChecked();
+    CHECK(!setup->Run(context()).IsEmpty());
+  }
+
+  // Step 1: Compile and run as a classic script, populating the Isolate
+  // compilation cache and retaining catch-block closures in globalThis.__keep.
+  // Also compile as a module with the same resource name and create a module
+  // code cache, then age and flush the classic script's top-level bytecode.
+  {
+    v8::HandleScope handle_scope(isolate());
+    ScriptOrigin classic_origin = default_origin.AsScriptOrigin();
+    Local<Script> script =
+        Script::Compile(context(), NewString(kPolyglotSource), &classic_origin)
+            .ToLocalChecked();
+    CHECK(!script->Run(context()).IsEmpty());
+
+    ScriptOrigin module_origin(NewString("http://example.com/test.js"), 0, 0,
+                               false, -1, Local<Value>(), false, false,
+                               /*is_module=*/true);
+    ScriptCompiler::Source module_source(NewString(kPolyglotSource),
+                                         module_origin);
+    Local<Module> module =
+        ScriptCompiler::CompileModule(isolate(), &module_source)
+            .ToLocalChecked();
+    cached_data.reset(
+        ScriptCompiler::CreateCodeCache(module->GetUnboundModuleScript()));
+
+    i::SharedFunctionInfo::EnsureOldForTesting(GetSharedFunctionInfo(script));
+  }
+
+  // Step 2: Flush the classic script's top-level bytecode via major GC.
+  {
+    i::DisableConservativeStackScanningScopeForTesting no_css_scope(
+        i_isolate->heap());
+    InvokeMajorGC(i_isolate);
+    InvokeMajorGC(i_isolate);
+  }
+
+  // Step 3a: Start off-thread consumption of the MODULE code cache, then notify
+  // SourceTextAvailable with the CLASSIC ScriptOrigin after Run() completes.
+  {
+    auto task_cached_data = std::make_unique<ScriptCompiler::CachedData>(
+        cached_data->data, cached_data->length,
+        ScriptCompiler::CachedData::BufferNotOwned);
+    DeserializeThread deserialize_thread(
+        ScriptCompiler::StartConsumingCodeCache(
+            isolate(), std::make_unique<ScriptCompiler::CachedData>(
+                           cached_data->data, cached_data->length,
+                           ScriptCompiler::CachedData::BufferNotOwned)));
+    CHECK(deserialize_thread.Start());
+    deserialize_thread.Join();
+
+    std::unique_ptr<ScriptCompiler::ConsumeCodeCacheTask> task =
+        deserialize_thread.TakeTask();
+    task->SourceTextAvailable(isolate(), NewString(kPolyglotSource),
+                              default_origin.AsScriptOrigin());
+    CHECK(!task->ShouldMergeWithExistingScript());
+
+    v8::HandleScope handle_scope(isolate());
+    ScriptCompiler::Source source(NewString(kPolyglotSource),
+                                  default_origin.AsScriptOrigin(),
+                                  task_cached_data.release(), task.release());
+    Local<Script> script =
+        ScriptCompiler::Compile(context(), &source,
+                                ScriptCompiler::kConsumeCodeCache)
+            .ToLocalChecked();
+    CHECK(!script.IsEmpty());
+    CHECK(source.GetCachedData()->rejected);
+
+    // Age and flush the recompiled classic script's top-level bytecode again so
+    // Step 3b also sees a flushed Script in the Isolate compilation cache.
+    i::SharedFunctionInfo::EnsureOldForTesting(GetSharedFunctionInfo(script));
+  }
+  {
+    i::DisableConservativeStackScanningScopeForTesting no_css_scope(
+        i_isolate->heap());
+    InvokeMajorGC(i_isolate);
+    InvokeMajorGC(i_isolate);
+  }
+
+  // Step 3b: Also test calling SourceTextAvailable on the main thread BEFORE
+  // Run() executes on the background thread.
+  {
+    auto task_cached_data = std::make_unique<ScriptCompiler::CachedData>(
+        cached_data->data, cached_data->length,
+        ScriptCompiler::CachedData::BufferNotOwned);
+    std::unique_ptr<ScriptCompiler::ConsumeCodeCacheTask> task(
+        ScriptCompiler::StartConsumingCodeCache(
+            isolate(), std::make_unique<ScriptCompiler::CachedData>(
+                           cached_data->data, cached_data->length,
+                           ScriptCompiler::CachedData::BufferNotOwned)));
+    task->SourceTextAvailable(isolate(), NewString(kPolyglotSource),
+                              default_origin.AsScriptOrigin());
+
+    DeserializeThread deserialize_thread(task.release());
+    CHECK(deserialize_thread.Start());
+    deserialize_thread.Join();
+    task = deserialize_thread.TakeTask();
+    CHECK(!task->ShouldMergeWithExistingScript());
+
+    v8::HandleScope handle_scope(isolate());
+    ScriptCompiler::Source source(NewString(kPolyglotSource),
+                                  default_origin.AsScriptOrigin(),
+                                  task_cached_data.release(), task.release());
+    Local<Script> script =
+        ScriptCompiler::Compile(context(), &source,
+                                ScriptCompiler::kConsumeCodeCache)
+            .ToLocalChecked();
+    CHECK(!script.IsEmpty());
+    CHECK(source.GetCachedData()->rejected);
+
+    Local<Script> run_kept =
+        Script::Compile(context(),
+                        NewString("for (const f of globalThis.__keep) f();"))
+            .ToLocalChecked();
+    CHECK(!run_kept->Run(context()).IsEmpty());
+  }
+}
+
+// Regression test for crbug.com/589815794:
+// Serializer::ObjectSerializer::VisitPointers must not coalesce ReadOnlySpace
+// slots into OutputRawData runs, because BackgroundMergeTask can concurrently
+// overwrite ScopeInfo::inferred_function_name with a mutable heap string
+// between VisitPointers and OutputRawData's PutRaw, leaving a raw dangling
+// compressed heap pointer in the serialized code cache.
+TEST_F(MergeDeserializedCodeTest,
+       ConcurrentScopeInfoMutationDuringCodeCacheSerialization) {
+  i::FlagScope<bool> merge_scope(
+      &i::v8_flags.merge_background_deserialized_script_with_compilation_cache,
+      true);
+  i::FlagScope<bool> lazy_scope(&i::v8_flags.lazy, true);
+  i::FlagScope<bool> flush_scope(&i::v8_flags.flush_bytecode, true);
+  constexpr char kSource[] =
+      "var G;\n"
+      "(function setG(fn) { G = fn; })(\n"
+      "  (function G() {\n"
+      "    return {\n"
+      "      copyWithin: function() {\n"
+      "        eval('');\n"
+      "        return new Error().stack;\n"
+      "      }\n"
+      "    }.copyWithin;\n"
+      "  })\n"
+      ");\n";
+
+  std::unique_ptr<v8::ScriptCompiler::CachedData> raced_cache;
+
+  {
+    IsolateAndContextScope scope(this);
+    i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate());
+    PersistentScriptOrigin default_origin(
+        isolate(), NewString("http://example.com/race.js"));
+
+    std::unique_ptr<v8::ScriptCompiler::CachedData> heap_name_cache;
+    // 1. Flush G's eagerly-compiled bytecode and recompile G lazily so
+    // Parser::DoParseFunction pushes "G" as enclosing name, giving copyWithin a
+    // mutable heap-allocated inferred name ("G.copyWithin") in the code cache.
+    {
+      v8::HandleScope handle_scope(isolate());
+      ScriptOrigin origin = default_origin.AsScriptOrigin();
+      Local<Script> script =
+          Script::Compile(context(), NewString(kSource), &origin)
+              .ToLocalChecked();
+      CHECK(!script->Run(context()).IsEmpty());
+
+      Local<Value> g_val =
+          context()->Global()->Get(context(), NewString("G")).ToLocalChecked();
+      CHECK(g_val->IsFunction());
+      i::SharedFunctionInfo::EnsureOldForTesting(
+          GetSharedFunctionInfo(g_val.As<Function>()));
+
+      {
+        i::DisableConservativeStackScanningScopeForTesting no_css(
+            i_isolate->heap());
+        InvokeMajorGC(i_isolate);
+        InvokeMajorGC(i_isolate);
+      }
+
+      Local<Value> inner_val = RunGlobalFunc("G");
+      CHECK(inner_val->IsFunction());
+      Local<Function> inner_fn = inner_val.As<Function>();
+      CHECK(!inner_fn->Call(context(), Undefined(isolate()), 0, nullptr)
+                 .IsEmpty());
+
+      i::Tagged<i::SharedFunctionInfo> inner_sfi =
+          GetSharedFunctionInfo(inner_fn);
+      CHECK(inner_sfi->HasScopeInfo());
+      CHECK(inner_sfi->scope_info()->HasInferredFunctionName());
+      i::Tagged<i::Object> inferred =
+          inner_sfi->scope_info()->inferred_function_name();
+      CHECK(i::IsString(inferred));
+      CHECK(!i::HeapLayout::InReadOnlySpace(i::Cast<i::HeapObject>(inferred)));
+
+      heap_name_cache.reset(
+          ScriptCompiler::CreateCodeCache(script->GetUnboundScript()));
+    }
+
+    i_isolate->compilation_cache()->Clear();
+
+    // 2. Compile the same script fresh so G is eagerly parsed without pushing
+    // "G" as enclosing name, leaving copyWithin's
+    // ScopeInfo::inferred_function_name as the non-root ReadOnlySpace string
+    // "copyWithin".
+    v8::Global<v8::Function> kept_inner_fn;
+    {
+      v8::HandleScope handle_scope(isolate());
+      ScriptOrigin origin = default_origin.AsScriptOrigin();
+      Local<Script> script =
+          Script::Compile(context(), NewString(kSource), &origin)
+              .ToLocalChecked();
+      CHECK(!script->Run(context()).IsEmpty());
+      Local<Value> inner_val = RunGlobalFunc("G");
+      CHECK(inner_val->IsFunction());
+      Local<Function> inner_fn = inner_val.As<Function>();
+      CHECK(!inner_fn->Call(context(), Undefined(isolate()), 0, nullptr)
+                 .IsEmpty());
+      kept_inner_fn.Reset(isolate(), inner_fn);
+
+      i::Tagged<i::SharedFunctionInfo> inner_sfi =
+          GetSharedFunctionInfo(inner_fn);
+      CHECK(inner_sfi->HasScopeInfo());
+      CHECK(inner_sfi->scope_info()->HasInferredFunctionName());
+      i::Tagged<i::Object> inferred =
+          inner_sfi->scope_info()->inferred_function_name();
+      CHECK(i::IsString(inferred));
+#if V8_STATIC_ROOTS_BOOL
+      CHECK(i::HeapLayout::InReadOnlySpace(i::Cast<i::HeapObject>(inferred)));
+#endif
+
+      // Age all compiled SFIs so top-level and o.copyWithin flush bytecode
+      // while o.copyWithin retains its ScopeInfo (and old_script stays in the
+      // compilation cache).
+      i::Tagged<i::Script> old_script =
+          i::Cast<i::Script>(GetSharedFunctionInfo(script)->script());
+      for (uint32_t k = 0; k < old_script->infos()->ulength().value(); ++k) {
+        i::Tagged<i::HeapObject> ho;
+        if (old_script->infos()->get(k).GetHeapObjectIfWeak(&ho) &&
+            i::Is<i::SharedFunctionInfo>(ho)) {
+          i::Tagged<i::SharedFunctionInfo> sfi =
+              i::Cast<i::SharedFunctionInfo>(ho);
+          if (sfi->is_compiled()) {
+            i::SharedFunctionInfo::EnsureOldForTesting(sfi);
+          }
+        }
+      }
+    }
+
+    {
+      i::DisableConservativeStackScanningScopeForTesting no_css(
+          i_isolate->heap());
+      InvokeMajorGC(i_isolate);
+      InvokeMajorGC(i_isolate);
+    }
+
+    // 3. Start background code-cache deserialization and set up the merge task
+    // against old_script (whose top-level SFI is flushed).
+    DeserializeThread deserialize_thread(
+        ScriptCompiler::StartConsumingCodeCache(
+            isolate(), std::make_unique<ScriptCompiler::CachedData>(
+                           heap_name_cache->data, heap_name_cache->length,
+                           ScriptCompiler::CachedData::BufferNotOwned)));
+    CHECK(deserialize_thread.Start());
+    deserialize_thread.Join();
+
+    std::unique_ptr<ScriptCompiler::ConsumeCodeCacheTask> task =
+        deserialize_thread.TakeTask();
+    task->SourceTextAvailable(isolate(), NewString(kSource),
+                              default_origin.AsScriptOrigin());
+    CHECK(task->ShouldMergeWithExistingScript());
+
+    // 4. Recompile top-level and G on old_script so CreateCodeCache will
+    // serialize old_script -> G -> o.copyWithin's SFI -> ScopeInfo, while
+    // o.copyWithin itself remains uncompiled with its ReadOnlySpace
+    // inferred_function_name.
+    v8::Global<v8::UnboundScript> script_for_cache;
+    {
+      v8::HandleScope handle_scope(isolate());
+      ScriptOrigin origin = default_origin.AsScriptOrigin();
+      Local<Script> script =
+          Script::Compile(context(), NewString(kSource), &origin)
+              .ToLocalChecked();
+      CHECK(!script->Run(context()).IsEmpty());
+      Local<Value> inner_val = RunGlobalFunc("G");
+      CHECK(inner_val->IsFunction());
+      script_for_cache.Reset(isolate(), script->GetUnboundScript());
+
+      i::Tagged<i::SharedFunctionInfo> inner_sfi =
+          GetSharedFunctionInfo(kept_inner_fn.Get(isolate()));
+      CHECK(!inner_sfi->HasBytecodeArray());
+      CHECK(inner_sfi->HasScopeInfo());
+#if V8_STATIC_ROOTS_BOOL
+      CHECK(i::HeapLayout::InReadOnlySpace(i::Cast<i::HeapObject>(
+          inner_sfi->scope_info()->inferred_function_name())));
+#endif
+    }
+
+    // 5. Run CreateCodeCache on the main thread while pausing right before
+    // OutputRawData copies ScopeInfo raw bytes, and execute the background
+    // merge (which mutates ScopeInfo::inferred_function_name to the heap string
+    // "G.copyWithin") during that pause.
+    class RaceMergeThread : public base::Thread {
+     public:
+      RaceMergeThread(ScriptCompiler::ConsumeCodeCacheTask* task,
+                      base::Semaphore* armed)
+          : Thread(base::Thread::Options("RaceMergeThread")),
+            task_(task),
+            armed_(armed) {}
+
+      void Run() override {
+        i::SynchronizationPointSupport::Get()->RequestBlockAt(
+            "SerializerOutputRawDataScopeInfo",
+            base::TimeDelta::FromSeconds(10));
+        armed_->Signal();
+        CHECK(i::SynchronizationPointSupport::Get()->WaitUntilBlocked(
+            "SerializerOutputRawDataScopeInfo",
+            base::TimeDelta::FromSeconds(10)));
+        task_->MergeWithExistingScript();
+        CHECK(i::SynchronizationPointSupport::Get()->Resume(
+            "SerializerOutputRawDataScopeInfo"));
+      }
+
+     private:
+      ScriptCompiler::ConsumeCodeCacheTask* task_;
+      base::Semaphore* armed_;
+    };
+
+    {
+      i::ManualGCScope manual_gc_scope(i_isolate);
+      base::Semaphore armed(0);
+      RaceMergeThread merge_thread(task.get(), &armed);
+      CHECK(merge_thread.Start());
+      armed.Wait();
+
+      {
+        v8::HandleScope handle_scope(isolate());
+        raced_cache.reset(
+            ScriptCompiler::CreateCodeCache(script_for_cache.Get(isolate())));
+      }
+
+      merge_thread.Join();
+    }
+
+    // Verify the background merge actually overwrote inferred_function_name
+    // with the mutable heap string "G.copyWithin".
+    {
+      v8::HandleScope handle_scope(isolate());
+      i::Tagged<i::SharedFunctionInfo> inner_sfi =
+          GetSharedFunctionInfo(kept_inner_fn.Get(isolate()));
+      i::Tagged<i::Object> inferred =
+          inner_sfi->scope_info()->inferred_function_name();
+      CHECK(i::IsString(inferred));
+      CHECK(!i::HeapLayout::InReadOnlySpace(i::Cast<i::HeapObject>(inferred)));
+    }
+
+    CHECK_NOT_NULL(raced_cache.get());
+  }
+
+  // 6. Isolate 1 (and its heap string "G.copyWithin") is now disposed.
+  // Deserialize raced_cache in a fresh Isolate 2 and verify ScopeInfo is
+  // valid and passes heap verification.
+  {
+    IsolateAndContextScope scope(this);
+    i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate());
+    // Match the GC flags active during CreateCodeCache so the code-cache flag
+    // hash check succeeds.
+    i::ManualGCScope manual_gc_scope(i_isolate);
+    PersistentScriptOrigin default_origin(
+        isolate(), NewString("http://example.com/race.js"));
+
+    v8::HandleScope handle_scope(isolate());
+    ScriptCompiler::Source source(NewString(kSource),
+                                  default_origin.AsScriptOrigin(),
+                                  raced_cache.release());
+    Local<Script> script =
+        ScriptCompiler::Compile(context(), &source,
+                                ScriptCompiler::kConsumeCodeCache)
+            .ToLocalChecked();
+    CHECK(!source.GetCachedData()->rejected);
+    CHECK(!script->Run(context()).IsEmpty());
+
+    Local<Value> inner_val = RunGlobalFunc("G");
+    CHECK(inner_val->IsFunction());
+    Local<Function> inner_fn = inner_val.As<Function>();
+    i::Tagged<i::SharedFunctionInfo> inner_sfi =
+        GetSharedFunctionInfo(inner_fn);
+    CHECK(inner_sfi->HasScopeInfo());
+    CHECK(inner_sfi->scope_info()->HasInferredFunctionName());
+    i::Tagged<i::Object> inferred =
+        inner_sfi->scope_info()->inferred_function_name();
+    CHECK(i::IsString(inferred));
+    std::unique_ptr<char[]> name_cstr =
+        i::Cast<i::String>(inferred)->ToCString();
+    std::string_view name_view(name_cstr.get());
+    CHECK(name_view == "G.copyWithin" || name_view == "copyWithin");
+
+    Local<Value> stack_val =
+        inner_fn->Call(context(), Undefined(isolate()), 0, nullptr)
+            .ToLocalChecked();
+    CHECK(stack_val->IsString());
+
+#ifdef VERIFY_HEAP
+    i::HeapVerifier::VerifyHeap(i_isolate->heap());
+#endif
   }
 }
 

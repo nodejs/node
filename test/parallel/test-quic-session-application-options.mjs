@@ -7,6 +7,7 @@
 
 import { hasQuic, skip, mustCall } from '../common/index.mjs';
 import assert from 'node:assert';
+import { dump } from 'node:stream/iter';
 
 if (!hasQuic) {
   skip('QUIC is not enabled');
@@ -89,11 +90,10 @@ assert.strictEqual(clientOpts.enableConnectProtocol,
 assert.strictEqual(clientOpts.enableDatagrams, customAppOptions.enableDatagrams);
 
 // Exchange data to let the server side run its assertions.
-const stream = await clientSession.createBidirectionalStream();
+const stream = clientSession.createBidirectionalStream();
 stream.writer.endSync();
 
-// eslint-disable-next-line no-unused-vars
-for await (const _ of stream) { /* drain */ }
+await dump(stream);
 await Promise.all([stream.closed, serverDone.promise]);
 
 // After close, applicationOptions should return null.

@@ -340,6 +340,34 @@ const util = require('util');
 }
 
 {
+  // addAddresses() and addCIDRs() must throw the same errors for non-array
+  // input regardless of how the checks are implemented internally.
+  const blockList = new BlockList();
+  for (const [value, received] of [
+    ['x', "type string ('x')"],
+    [123, 'type number (123)'],
+    [{}, 'an instance of Object'],
+    [null, 'null'],
+    [undefined, 'undefined'],
+    [1n, 'type bigint (1n)'],
+    [true, 'type boolean (true)'],
+  ]) {
+    assert.throws(() => blockList.addAddresses(value), {
+      code: 'ERR_INVALID_ARG_TYPE',
+      name: 'TypeError',
+      message: 'The "addresses" argument must be an instance of Array. ' +
+               `Received ${received}`,
+    });
+    assert.throws(() => blockList.addCIDRs(value), {
+      code: 'ERR_INVALID_ARG_TYPE',
+      name: 'TypeError',
+      message: 'The "cidrs" argument must be an instance of Array. ' +
+               `Received ${received}`,
+    });
+  }
+}
+
+{
   // Test addAddresses() batch insert.
   const blockList = new BlockList();
   blockList.addAddresses(['1.1.1.1', '2.2.2.2', '3.3.3.3']);
@@ -814,6 +842,13 @@ const util = require('util');
   assert(blockList.check('127.255.255.255'));
   assert(blockList.check('::1', 'ipv6'));
 
+  // IPv4 "this" network / unspecified (alternate localhost spellings)
+  assert(blockList.check('0.0.0.0'));
+  assert(blockList.check('0.0.0.1'));
+
+  // IPv6 unspecified
+  assert(blockList.check('::', 'ipv6'));
+
   // Link-local
   assert(blockList.check('169.254.0.1'));
   assert(blockList.check('fe80::1', 'ipv6'));
@@ -821,6 +856,12 @@ const util = require('util');
   // ULA
   assert(blockList.check('fc00::1', 'ipv6'));
   assert(blockList.check('fd00::1', 'ipv6'));
+
+  // CGNAT (RFC 6598) and benchmarking (RFC 2544)
+  assert(blockList.check('100.64.0.1'));
+  assert(blockList.check('100.127.255.255'));
+  assert(blockList.check('198.18.0.1'));
+  assert(blockList.check('198.19.255.255'));
 
   // Public addresses should not match
   assert(!blockList.check('8.8.8.8'));
@@ -838,6 +879,31 @@ const util = require('util');
   assert.strictEqual(blockList.check('', 'ipv4'), false);
   assert.strictEqual(blockList.check('999.999.999.999'), false);
   assert.strictEqual(blockList.check('not_valid_ipv6', 'ipv6'), false);
+}
+
+// uv_ip6_addr ignores an unknown/overlong zone (scope_id 0). A Fast API
+// stack limit must not turn that into a miss after JIT.
+{
+  const blockList = new BlockList();
+  blockList.addAddress('fe80::1', 'ipv6');
+  const longZone = `fe80::1%${'z'.repeat(200)}`;
+  assert.strictEqual(blockList.check('fe80::1', 'ipv6'), true);
+  assert.strictEqual(blockList.check(longZone, 'ipv6'), true);
+  assert.strictEqual(blockList.check('x'.repeat(200), 'ipv6'), false);
+
+  // uv_ip4_addr rejects zone suffixes. The Fast API overflow path
+  // must not strip %zone and treat this as 1.1.1.1.
+  blockList.addAddress('1.1.1.1');
+  assert.strictEqual(blockList.check(`1.1.1.1%${'z'.repeat(200)}`), false);
+
+  // Mixed-notation IPv6 is 45 chars. uv_ip6_addr truncates the
+  // address part to 39 when a zone is present, so this is a miss.
+  const mixed = 'ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255';
+  blockList.addAddress(mixed, 'ipv6');
+  assert.strictEqual(blockList.check(mixed, 'ipv6'), true);
+  assert.strictEqual(blockList.check(`${mixed}%${'z'.repeat(200)}`, 'ipv6'),
+                     // This returns true as of libuv 1.53.0 (there are no 0.53.0 version)
+                     (([major, minor]) => major > 1 || minor > 52)(process.versions.uv.split('.')));
 }
 
 // check() family parameter is case-insensitive.
@@ -926,4 +992,41 @@ const util = require('util');
   // Address outside /16 but inside old /8 should no longer match.
   assert(!blockList.check('10.2.0.1'));
   assert.strictEqual(blockList.rules.length, 1);
+}
+
+{
+  // IPv4-mapped / mixed-notation IPv6 rules must survive a toJSON/fromJSON
+  // round-trip. toJSON() emits these addresses in mixed dotted-quad form
+  // (e.g. "::ffff:192.0.2.128"), so the rule parser must accept the "." used
+  // in that notation.
+  const bl = new BlockList();
+  bl.addAddress('::ffff:192.0.2.128', 'ipv6');
+  bl.addSubnet('::ffff:10.0.0.0', 120, 'ipv6');
+  bl.addRange('::ffff:172.16.0.1', '::ffff:172.16.0.10', 'ipv6');
+
+  const expected = [
+    'Address: IPv6 ::ffff:192.0.2.128',
+    'Range: IPv6 ::ffff:172.16.0.1-::ffff:172.16.0.10',
+    'Subnet: IPv6 ::ffff:10.0.0.0/120',
+  ];
+  assert.deepStrictEqual(bl.toJSON().sort(), expected);
+
+  const restored = new BlockList();
+  restored.fromJSON(bl.toJSON());
+
+  // The restored rules must be identical (lossless round-trip).
+  assert.deepStrictEqual(restored.toJSON().sort(), expected);
+
+  // And it must still match the same addresses as the original.
+  [
+    ['::ffff:192.0.2.128', true],  // the single address
+    ['::ffff:192.0.2.129', false],
+    ['::ffff:10.0.0.50', true],    // inside the subnet
+    ['::ffff:10.0.1.0', false],
+    ['::ffff:172.16.0.5', true],   // inside the range
+    ['::ffff:172.16.0.20', false],
+  ].forEach(([address, result]) => {
+    assert.strictEqual(bl.check(address, 'ipv6'), result);
+    assert.strictEqual(restored.check(address, 'ipv6'), result);
+  });
 }

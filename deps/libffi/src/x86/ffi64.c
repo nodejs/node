@@ -442,6 +442,66 @@ examine_argument (ffi_type *type, enum x86_64_reg_class classes[MAX_CLASSES],
   return n;
 }
 
+/* Recursively test whether TY is, or contains, a short vector whose x86-64
+   System V calling convention is undefined, so that libffi must refuse it
+   rather than marshal it the wrong way.
+
+   The psABI only defines the convention for vectors that map to __m64/__m128
+   (8 and 16 bytes).  Narrower vectors (<1 x float>, <4 x uint8>, ...) are
+   unspecified, and GCC and Clang disagree on them.  Among the 8-byte vectors
+   the two also disagree on the single-element <1 x double>: GCC returns and
+   passes it in memory, Clang in %xmm0.  libffi cannot tell which convention
+   the target function was compiled for, so it accepts only the shapes both
+   compilers agree on and this port implements: 16-byte vectors, and 8-byte
+   vectors other than <1 x double>.  Everything else is FFI_BAD_TYPEDEF.
+
+   The same walk also bounds the work classify_argument does for TY.  An
+   aggregate may list one element type several times, so a type nested K
+   levels deep can expand to 2^K elements although it is described by K+1
+   ffi_types (CPython's ctypes describes a union that way, and the size of
+   such a union does not grow with its depth).  classify_argument walks the
+   expanded tree on every ffi_call and closure entry.  Count the elements
+   visited in *VISITS_LEFT and treat TY as unsupported once that runs out.
+   Aggregates larger than 64 bytes are always passed in memory, whatever
+   their members, so neither this walk nor classify_argument (which stops
+   at 32 bytes) descends into them, and the budget only limits aggregates
+   that are degenerate in this way.  */
+
+#define MAX_CLASSIFY_VISITS 65536
+
+static int
+type_unsupported (ffi_type *ty, unsigned *visits_left)
+{
+  ffi_type **p;
+
+  if (ty == NULL)
+    return 0;
+  if (*visits_left == 0)
+    return 1;
+  --*visits_left;
+  if (ty->type == FFI_TYPE_VECTOR)
+    {
+      if (ty->size == 16)
+	return 0;
+      if (ty->size == 8 && ty->elements[0]->type != FFI_TYPE_DOUBLE)
+	return 0;
+      return 1;
+    }
+  if (ty->type == FFI_TYPE_STRUCT && ty->elements != NULL && ty->size <= 64)
+    for (p = ty->elements; *p != NULL; p++)
+      if (type_unsupported (*p, visits_left))
+	return 1;
+  return 0;
+}
+
+static int
+vector_type_unsupported (ffi_type *ty)
+{
+  unsigned visits_left = MAX_CLASSIFY_VISITS;
+
+  return type_unsupported (ty, &visits_left);
+}
+
 /* Perform machine dependent cif processing.  */
 
 #ifndef __ILP32__
@@ -452,8 +512,8 @@ ffi_prep_cif_machdep_efi64(ffi_cif *cif);
 ffi_status FFI_HIDDEN
 ffi_prep_cif_machdep (ffi_cif *cif)
 {
-  int gprcount, ssecount, i, avn, ngpr, nsse;
-  unsigned flags;
+  int gprcount, ssecount, ngpr, nsse;
+  unsigned i, avn, flags;
   enum x86_64_reg_class classes[MAX_CLASSES];
   size_t bytes, n, rtype_size;
   ffi_type *rtype;
@@ -469,6 +529,19 @@ ffi_prep_cif_machdep (ffi_cif *cif)
 
   rtype = cif->rtype;
   rtype_size = rtype->size;
+
+  /* Reject return and argument types that are, or contain, a vector whose
+     x86-64 System V convention is undefined (see vector_type_unsupported).
+     Doing it here, before any classification, keeps libffi from silently
+     marshalling such a value the wrong way -- which for <1 x double> turns a
+     caller's integer argument into the store address of the result.  This
+     also rejects aggregates too degenerate to classify in bounded time.  */
+  if (vector_type_unsupported (rtype))
+    return FFI_BAD_TYPEDEF;
+  for (i = 0, avn = cif->nargs; i < avn; i++)
+    if (vector_type_unsupported (cif->arg_types[i]))
+      return FFI_BAD_TYPEDEF;
+
   switch (rtype->type)
     {
     case FFI_TYPE_VOID:
@@ -533,7 +606,13 @@ ffi_prep_cif_machdep (ffi_cif *cif)
 	{
 	  _Bool sse0 = SSE_CLASS_P (classes[0]);
 
-	  if (rtype_size == 4 && sse0)
+	  if (classes[0] == X86_64_X87_CLASS)
+	    flags = UNIX64_RET_X87;
+	  else if (n == 2 && classes[1] == X86_64_SSEUP_CLASS)
+	    /* A struct wrapping one binary128 long double: SSE + SSEUP is
+	       a single %xmm0, not the low halves of %xmm0 and %xmm1.  */
+	    flags = UNIX64_RET_XMM128;
+	  else if (rtype_size == 4 && sse0)
 	    flags = UNIX64_RET_XMM32;
 	  else if (rtype_size == 8)
 	    flags = sse0 ? UNIX64_RET_XMM64 : UNIX64_RET_INT64;
@@ -553,8 +632,9 @@ ffi_prep_cif_machdep (ffi_cif *cif)
 	}
       break;
     case FFI_TYPE_VECTOR:
-      /* An 8-byte vector returns in the low half of %xmm0; a 16-byte vector
-	 fills %xmm0 (SSE + SSEUP).  Wider vectors are unsupported here.  */
+      /* Only supported vectors reach here (vector_type_unsupported rejected
+	 the rest above): an 8-byte vector returns in the low half of %xmm0,
+	 a 16-byte vector fills %xmm0 (SSE + SSEUP).  */
       if (rtype_size == 8)
 	flags = UNIX64_RET_XMM64;
       else if (rtype_size == 16)
@@ -606,15 +686,6 @@ ffi_prep_cif_machdep (ffi_cif *cif)
       return FFI_BAD_TYPEDEF;
     }
 
-  /* Reject vectors wider than 16 bytes as arguments: correct %ymm/%zmm
-     passing needs unix64.S register-save changes that are out of scope for
-     this port, and classify_argument would otherwise silently treat them as
-     an in-memory aggregate.  */
-  for (i = 0, avn = cif->nargs; i < avn; i++)
-    if (cif->arg_types[i]->type == FFI_TYPE_VECTOR
-	&& cif->arg_types[i]->size > 16)
-      return FFI_BAD_TYPEDEF;
-
   /* Go over all arguments and determine the way they should be passed.
      If it's in a register and there is space for it, let that be so. If
      not, add it's size to the stack byte count.  */
@@ -630,6 +701,10 @@ ffi_prep_cif_machdep (ffi_cif *cif)
 	    align = 8;
 
 	  bytes = FFI_ALIGN (bytes, align);
+	  /* cif->bytes is an unsigned int: refuse a total it cannot hold
+	     rather than let ffi_call allocate the truncated size.  */
+	  if (bytes > INT_MAX || cif->arg_types[i]->size > INT_MAX - bytes)
+	    return FFI_BAD_TYPEDEF;
 	  bytes += cif->arg_types[i]->size;
 	}
       else
@@ -641,8 +716,14 @@ ffi_prep_cif_machdep (ffi_cif *cif)
   if (ssecount)
     flags |= UNIX64_FLAG_XMM_ARGS;
 
+  /* cif->bytes is unsigned: refuse an argument area it cannot describe
+     rather than truncating it and making the call with a short stack.  */
+  bytes = FFI_ALIGN (bytes, 8);
+  if (bytes > UINT_MAX)
+    return FFI_BAD_TYPEDEF;
+
   cif->flags = flags;
-  cif->bytes = (unsigned) FFI_ALIGN (bytes, 8);
+  cif->bytes = (unsigned) bytes;
 
   return FFI_OK;
 }
@@ -657,8 +738,10 @@ ffi_call_int (ffi_cif *cif, void (*fn)(void), void *rvalue,
   enum x86_64_reg_class classes[MAX_CLASSES];
   char *stack, *argp;
   ffi_type **arg_types;
-  int gprcount, ssecount, ngpr, nsse, i, avn, flags;
+  int gprcount, ssecount, ngpr, nsse, flags;
+  unsigned i, avn;
   struct register_args *reg_args;
+  size_t stack_align;
 
   /* Can't call 32-bit mode from 64-bit mode.  */
   FFI_ASSERT (cif->abi == FFI_UNIX64);
@@ -677,11 +760,31 @@ ffi_call_int (ffi_cif *cif, void (*fn)(void), void *rvalue,
   arg_types = cif->arg_types;
   avn = cif->nargs;
 
-  /* Allocate the space for the arguments, plus 4 words of temp space.  */
-  stack = alloca (sizeof (struct register_args) + cif->bytes + 4*8);
+  /* ffi_prep_cif_machdep sized the stack argument area by aligning
+     offsets into it, but the arguments are placed (and found by the
+     callee) by aligning addresses.  The two only agree if the area
+     starts on a multiple of the largest argument alignment, as it does
+     in a compiled caller; alloca promises no more than 16 bytes.  */
+  stack_align = 16;
+  for (i = 0; i < avn; ++i)
+    if (arg_types[i]->alignment > stack_align)
+      stack_align = arg_types[i]->alignment;
+
+  /* Allocate the space for the arguments, plus 4 words of temp space,
+     plus the slack needed to align the stack argument area.  */
+  stack = alloca (sizeof (struct register_args) + cif->bytes + 4*8
+		  + (stack_align - 16));
+  stack += -(uintptr_t) (stack + sizeof (struct register_args))
+	   & (stack_align - 1);
   reg_args = (struct register_args *) stack;
   argp = stack + sizeof (struct register_args);
 
+  /* ffi_call_unix64 loads every argument register from this image, and
+     %rdx and %xmm1 are also return registers.  Clear it, so that registers
+     which carry no argument, and the unused half of an SSE slot holding a
+     lone float, do not pass stale stack contents to the callee or back
+     into a struct result the callee only partly writes.  */
+  memset (reg_args, 0, sizeof (struct register_args));
   reg_args->r10 = (uintptr_t) closure;
 
   gprcount = ssecount = 0;
@@ -886,8 +989,15 @@ build_plan (ffi_cif *cif)
 #endif
     }
 
+  /* The move list is described by 32-bit fields (nmoves, dst_off,
+     alloc_bytes), and 2 * avn + 1 must not wrap below: a signature with
+     more arguments than that fits gets no plan and the caller falls back
+     to ffi_call.  */
+  if (avn > ((UINT_MAX - sizeof (ffi_plan)) / sizeof (ffi_move) - 1) / 2)
+    return NULL;
+
   /* One self-contained allocation: header + moves, released with plain free(). */
-  nbytes = sizeof (ffi_plan) + sizeof (ffi_move) * (2 * avn + 1);
+  nbytes = sizeof (ffi_plan) + sizeof (ffi_move) * (2 * (size_t) avn + 1);
   plan = malloc (nbytes);
   if (plan == NULL)
     return NULL;
@@ -934,8 +1044,14 @@ build_plan (ffi_cif *cif)
 	  switch (classes[j])
 	    {
 	    case X86_64_NO_CLASS:
-	    case X86_64_SSEUP_CLASS:
 	      continue;			/* nothing placed for this 8-byte */
+	    case X86_64_SSEUP_CLASS:
+	      /* Upper half of the preceding SSE class's %xmm slot.  */
+	      m.dst_off = (unsigned) (offsetof (struct register_args, sse)
+				      + (ssecount - 1)
+					* sizeof (union big_int_union) + 8);
+	      m.op = FFI_MOVE_SSE64;
+	      break;
 	    case X86_64_INTEGER_CLASS:
 	    case X86_64_INTEGERSI_CLASS:
 	      m.dst_off = gprcount * 8;	/* offsetof(register_args,gpr) == 0 */
@@ -1031,6 +1147,8 @@ plan_exec (ffi_cif *cif, ffi_plan *plan, void (*fn) (void),
       stack = alloca (sizeof (struct register_args) + plan->bytes + 4 * 8);
       reg_args = (struct register_args *) stack;
     }
+  /* As in ffi_call_int: no stale stack in unused argument registers.  */
+  memset (reg_args, 0, sizeof (struct register_args));
   reg_args->r10 = 0;			/* closure (none for ffi_call) */
   if (plan->ret_in_mem)
     reg_args->gpr[0] = (UINT64) (uintptr_t) rvalue;
@@ -1131,8 +1249,8 @@ ffi_call (ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue)
 {
   ffi_type **arg_types = cif->arg_types;
   void **avalue_copy = NULL;
-  int i, nargs = cif->nargs;
-  const int max_reg_struct_size = cif->abi == FFI_GNUW64 ? 8 : 16;
+  unsigned i, nargs = cif->nargs;
+  const size_t max_reg_struct_size = cif->abi == FFI_GNUW64 ? 8 : 16;
 
   /* If we have any large structure arguments, make a copy so we are passing
      by value.  The pointer array is cloned first: the caller owns avalue[]
@@ -1140,7 +1258,7 @@ ffi_call (ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue)
   for (i = 0; i < nargs; i++)
     {
       ffi_type *at = arg_types[i];
-      int size = at->size;
+      size_t size = at->size;
       if (at->type == FFI_TYPE_STRUCT && size > max_reg_struct_size)
         {
           char *argcopy = alloca (size);
@@ -1277,6 +1395,7 @@ ffi_closure_unix64_inner(ffi_cif *cif,
   long i, avn;
   int gprcount, ssecount, ngpr, nsse;
   int flags;
+  size_t argoff = 0;
 
   avn = cif->nargs;
   flags = cif->flags;
@@ -1311,16 +1430,25 @@ ffi_closure_unix64_inner(ffi_cif *cif,
 	  if (align < 8)
 	    align = 8;
 
-	  /* Pass this argument in memory.  */
-	  argp = (void *) FFI_ALIGN (argp, align);
-	  avalue[i] = argp;
-	  argp += arg_types[i]->size;
+	  /* Pass this argument in memory.  Its position is an aligned
+	     offset from the start of the argument area; not every
+	     caller aligns the area itself to more than 16 bytes.  */
+	  argoff = FFI_ALIGN (argoff, align);
+	  avalue[i] = argp + argoff;
+	  argoff += arg_types[i]->size;
 	}
       /* If the argument is in a single register, or two consecutive
-	 integer registers, then we can use that address directly.  */
-      else if (n == 1
-	       || (n == 2 && !(SSE_CLASS_P (classes[0])
-			       || SSE_CLASS_P (classes[1]))))
+	 integer registers, then we can use that address directly,
+	 provided it is aligned enough for the type: the integer slots
+	 are only 8-byte aligned, so e.g. an __int128 starting in %rsi
+	 or %rcx has to be copied.  */
+      else if ((n == 1
+		|| (n == 2 && !(SSE_CLASS_P (classes[0])
+				|| SSE_CLASS_P (classes[1]))))
+	       && ((uintptr_t) (SSE_CLASS_P (classes[0])
+				? (void *) &reg_args->sse[ssecount]
+				: (void *) &reg_args->gpr[gprcount])
+		   & (arg_types[i]->alignment - 1)) == 0)
 	{
 	  /* The argument is in a single register.  */
 	  if (SSE_CLASS_P (classes[0]))
@@ -1334,12 +1462,18 @@ ffi_closure_unix64_inner(ffi_cif *cif,
 	      gprcount += n;
 	    }
 	}
-      /* Otherwise, allocate space to make them consecutive.  */
+      /* Otherwise, allocate space to make them consecutive, aligned
+	 for the type.  */
       else
 	{
-	  char *a = alloca (n * 8);
+	  size_t align = arg_types[i]->alignment;
+	  char *a;
 	  unsigned int j;
 
+	  if (align < 16)
+	    align = 16;
+	  a = alloca (n * 8 + align - 1);
+	  a = (char *) FFI_ALIGN (a, align);
 	  avalue[i] = a;
 	  for (j = 0; j < n; j++, a += 8)
 	    {

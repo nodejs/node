@@ -238,7 +238,7 @@ added:
  - v19.9.0
  - v18.19.0
 changes:
-  - version: REPLACEME
+  - version: v26.8.0
     pr-url: https://github.com/nodejs/node/pull/64525
     description: Marked as stable.
 -->
@@ -749,7 +749,7 @@ added:
  - v19.9.0
  - v18.19.0
 changes:
-  - version: REPLACEME
+  - version: v26.8.0
     pr-url: https://github.com/nodejs/node/pull/64525
     description: Marked as stable.
 -->
@@ -1570,6 +1570,156 @@ passed to `console.warn()`.
 Emitted when `console.error()` is called. Receives and array of the arguments
 passed to `console.error()`.
 
+#### Crypto
+
+<!-- YAML
+added:
+  - v26.9.0
+  - v24.22.0
+-->
+
+> Stability: 1 - Experimental
+
+##### Event: `'crypto.fips.indicator'`
+
+* `operation` {string} The provider-defined operation type.
+* `reason` {string} The provider-defined description of why the operation is
+  not approved.
+* `blocked` {boolean} Whether an indicator callback blocked the operation.
+* `count` {number} The number of matching pending indicator invocations
+  represented by this message.
+* `dropped` {number} The number of additional indicator invocations dropped
+  before this message was delivered.
+
+Emitted when the OpenSSL FIPS provider used by Node.js detects an operation that
+is not FIPS approved after the corresponding provider check was relaxed. Such
+operations are possible when the provider is configured for backwards
+compatibility. The `operation` and `reason` values come from the provider and
+should be treated as opaque strings rather than stable enumerations.
+
+Start Node.js with [`--enable-fips-indicator-events`][] to enable this channel.
+Without the option, subscribing does not install the OpenSSL callback and no
+messages are published.
+
+Subscribing to the channel is observation-only and never changes the result of
+an operation. Node.js preserves the result from any native indicator callback
+installed before Node.js initializes its crypto support. When
+[`--force-fips=strict`][] is used, Node.js rejects callback-indicated
+non-approved operations whether or not indicator events are enabled or the
+channel has subscribers.
+
+Messages are published asynchronously on the main thread because OpenSSL
+indicators can originate from Workers or other threads. Only subscriptions on
+the main thread receive messages. Delivery order relative to the originating
+operation is not defined, and a message cannot be correlated with a particular
+call or Worker.
+
+One cryptographic operation can invoke the OpenSSL indicator more than once.
+Matching pending invocations are coalesced and reflected in `count`, which does
+not necessarily represent a number of cryptographic operations. At most 256
+distinct messages are queued. Additional invocations are reported in `dropped`
+on the first queued message. Queued messages do not keep the event loop active,
+so this channel is best-effort diagnostics rather than an authoritative audit
+log.
+
+This channel observes the default OpenSSL library context used by Node.js. It
+does not observe native addons or other code that uses another `OSSL_LIB_CTX`
+or another copy of `libcrypto`. It is active with OpenSSL 3.4 and later and is
+not available with BoringSSL. A provider configured to reject a check directly,
+including a pedantic OpenSSL FIPS provider, can reject an operation without
+emitting an indicator. Receiving or not receiving a message does not establish
+that Node.js or a cryptographic operation is FIPS validated.
+
+```mjs
+import diagnosticsChannel from 'node:diagnostics_channel';
+
+diagnosticsChannel.subscribe('crypto.fips.indicator', (message) => {
+  console.error('Non-approved cryptographic operation', message);
+});
+```
+
+##### Event: `'crypto.asymmetric.operation'`
+
+<!-- YAML
+added: v27.0.0-alpha.0.3.0
+-->
+
+* `api` {string} `'node'` for the `node:crypto` APIs or `'webcrypto'` for the
+  Web Crypto API.
+* `operation` {string} The name of the method that was called, for example
+  `'sign'`, `'publicEncrypt'`, `'generateKeyPair'` or `'deriveBits'`.
+* `algorithm` {string} For `'node'`, the [`keyObject.asymmetricKeyType`][] of
+  the key, for example `'rsa'`, `'ec'` or `'ml-dsa-65'`. For `'webcrypto'`, the
+  Web Crypto algorithm name, for example `'RSA-OAEP'`, `'ECDSA'` or
+  `'ML-KEM-768'`.
+* `details` {Object} The parameters of the key. For `'node'`, an object in the
+  form of [`keyObject.asymmetricKeyDetails`][], for example
+  `{ namedCurve: 'prime256v1' }` or
+  `{ modulusLength: 2048, publicExponent: 65537n }`. For `'webcrypto'`, an
+  object in the form of [`cryptoKey.algorithm`][], for example
+  `{ name: 'ECDSA', namedCurve: 'P-256' }`. For key generation, these are the
+  parameters of the generated key, including values that the crypto library
+  chose, such as the default `divisorLength` of a DSA key. Each message has its
+  own copy of the object.
+* `stack` {string|undefined} For asynchronous methods, the stack trace of the
+  call to the method, in the format of [`error.stack`][]. `undefined` for
+  synchronous methods, which publish while the caller is still on the stack.
+
+Emitted when an operation that uses or generates an asymmetric key succeeds.
+The message identifies the algorithm only. It never includes the key, the key
+material, the input data or the result.
+
+The following methods publish to this channel:
+
+* `node:crypto`: [`crypto.sign()`][], [`crypto.verify()`][],
+  [`sign.sign()`][], [`verify.verify()`][], [`crypto.publicEncrypt()`][],
+  [`crypto.privateDecrypt()`][], [`crypto.privateEncrypt()`][],
+  [`crypto.publicDecrypt()`][], [`crypto.diffieHellman()`][],
+  [`crypto.encapsulate()`][], [`crypto.decapsulate()`][],
+  [`crypto.generateKeyPair()`][], [`crypto.generateKeyPairSync()`][], and the
+  `generateKeys()` and `computeSecret()` methods of `DiffieHellman`,
+  `DiffieHellmanGroup` and `ECDH` objects.
+* Web Crypto: `subtle.generateKey()` for key pairs, and `subtle.sign()`,
+  `subtle.verify()`, `subtle.encrypt()`, `subtle.decrypt()`,
+  `subtle.wrapKey()`, `subtle.unwrapKey()`, `subtle.deriveBits()`,
+  `subtle.deriveKey()`, `subtle.encapsulateBits()`,
+  `subtle.encapsulateKey()`, `subtle.decapsulateBits()` and
+  `subtle.decapsulateKey()` when they are called with an asymmetric key.
+
+Operations with secret keys, such as AES encryption, HMAC and HKDF, and hash
+functions are not published.
+
+A synchronous method publishes the message before it returns, so a subscriber
+can capture a stack trace that leads to the caller. An asynchronous method,
+including every Web Crypto method, captures the stack trace of the call when
+the channel has subscribers, and publishes the message with it when the
+operation succeeds, before the callback is called or the promise is fulfilled.
+Because the operation has already run, a subscriber cannot use the message to
+prevent it. The message is created only if the channel has subscribers when the
+method is called, and goes to the subscribers present when the operation
+completes, in completion order. Operations that never complete are not
+published.
+
+```mjs
+import diagnosticsChannel from 'node:diagnostics_channel';
+
+diagnosticsChannel.subscribe('crypto.asymmetric.operation', (message) => {
+  const { api, operation, algorithm } = message;
+  console.log(api, operation, algorithm);
+  console.log(message.stack ?? new Error().stack);
+});
+```
+
+```cjs
+const diagnosticsChannel = require('node:diagnostics_channel');
+
+diagnosticsChannel.subscribe('crypto.asymmetric.operation', (message) => {
+  const { api, operation, algorithm } = message;
+  console.log(api, operation, algorithm);
+  console.log(message.stack ?? new Error().stack);
+});
+```
+
 #### HTTP
 
 > Stability: 1 - Experimental
@@ -1587,12 +1737,55 @@ Unlike `http.client.request.start`, this event is emitted before the request has
 
 Emitted when client starts a request.
 
+##### Event: `'http.client.request.bodyChunkSent'`
+
+* `request` {http.ClientRequest}
+* `chunk` {Buffer|string|Uint8Array}
+* `encoding` {string|null|undefined}
+
+Emitted when a non-empty chunk is passed to [`request.write()`][] or
+[`request.end()`][]. The chunk is the value the caller passed, before it is
+written to the socket.
+
+Node.js publishes `Buffer` and `Uint8Array` chunks without copying them.
+Subscribers must treat `chunk` as read-only. Modifying a mutable chunk in place
+can change the bytes sent to the server.
+
+Code running in the same process can subscribe by channel name and receive
+request body data, which may contain credentials or other sensitive information.
+Subscribers should avoid logging or exporting sensitive body data.
+
+##### Event: `'http.client.request.bodySent'`
+
+* `request` {http.ClientRequest}
+
+Emitted when `request.end()` is called on a client request that has
+written at least one non-empty body chunk. The body may still be buffered and
+not yet written to the socket. Requests without a body, such as most `GET`
+requests, do not emit this event.
+
 ##### Event: `'http.client.request.error'`
 
 * `request` {http.ClientRequest}
 * `error` {Error}
 
 Emitted when an error occurs during a client request.
+
+##### Event: `'http.client.response.bodyChunkReceived'`
+
+* `request` {http.ClientRequest}
+* `response` {http.IncomingMessage}
+* `chunk` {Buffer|Uint8Array}
+
+Emitted when raw bytes of a client response body chunk are received.
+
+Node.js publishes the mutable chunk without copying it before passing it to the
+response stream. Subscribers must treat `chunk` as read-only. Modifying it in
+place can change the bytes the application reads.
+
+Code running in the same process can subscribe by channel name and receive
+response body data, which may contain sensitive information. Subscribers should
+avoid logging or exporting sensitive body data.
 
 ##### Event: `'http.client.response.finish'`
 
@@ -1630,6 +1823,25 @@ Emitted when server sends a response.
 #### HTTP/2
 
 > Stability: 1 - Experimental
+
+##### Event: `'http2.client.request.headers'`
+
+* `headers` {HTTP/2 Headers Object | string\[]}
+* `session` {http2.ClientHttp2Session}
+
+Emitted when `ClientHttp2Session#request()` is called, before the request
+headers are validated and serialized. The `headers` object is a copy of the
+one passed to `request()` by the caller (or a newly created object when no
+headers were passed), and it can be mutated in place to add or modify request
+headers before they are sent. Mutating it does not affect the headers
+object passed by the caller. This allows subscribers such as tracing
+instrumentation to inject context headers (e.g. `traceparent`) into outgoing
+HTTP/2 requests.
+Headers injected this way are subject to the same validation as headers
+passed directly to `request()`. To take effect, headers must be mutated in
+place. Unlike `'http2.client.stream.created'`, which is published after
+the request headers have been serialized, mutations made by subscribers to
+this channel affect the headers that are sent.
 
 ##### Event: `'http2.client.stream.created'`
 
@@ -1810,6 +2022,99 @@ Emitted when [`net.Server.listen()`][] has completed and thus the server is read
 
 Emitted when [`net.Server.listen()`][] is returning an error.
 
+#### TLS
+
+<!-- YAML
+added: v27.0.0-alpha.0.3.0
+-->
+
+> Stability: 1 - Experimental
+
+##### Event: `'tls.client.handshake'`
+
+* `socket` {tls.TLSSocket}
+
+Emitted when a TLS client completes the TLS handshake, before the [`'secure'`][]
+and [`'secureConnect'`][] events. The socket's getters, such as
+[`tlsSocket.getProtocol()`][], [`tlsSocket.getCipher()`][] and
+[`tlsSocket.isSessionReused()`][], already report the results of the handshake.
+The server certificate has not been verified yet, so `socket.authorized` is
+always `false` at this point.
+
+A subscriber can reject the connection by calling
+[`socket.destroy(error)`][`socket.destroy()`]. The `'secure'` and
+`'secureConnect'` events are then not emitted, and `error` is emitted as an
+`'error'` event on the socket.
+
+```mjs
+import diagnosticsChannel from 'node:diagnostics_channel';
+
+diagnosticsChannel.subscribe('tls.client.handshake', ({ socket }) => {
+  if (socket.getProtocol() !== 'TLSv1.3')
+    socket.destroy(new Error('TLSv1.3 is required'));
+});
+```
+
+```cjs
+const diagnosticsChannel = require('node:diagnostics_channel');
+
+diagnosticsChannel.subscribe('tls.client.handshake', ({ socket }) => {
+  if (socket.getProtocol() !== 'TLSv1.3')
+    socket.destroy(new Error('TLSv1.3 is required'));
+});
+```
+
+##### Event: `'tls.server.handshake'`
+
+* `socket` {tls.TLSSocket}
+
+Emitted when a TLS server completes the TLS handshake with a client, before the
+[`'secure'`][] event and the server's [`'secureConnection'`][] event. The
+client certificate, if one was requested, has not been verified yet.
+
+A subscriber can reject the connection by calling
+[`socket.destroy(error)`][`socket.destroy()`]. The connection is then not
+passed to the `'secureConnection'` event, and `error` is emitted as a
+[`'tlsClientError'`][] event on the server.
+
+##### Event: `'tls.client.handshake.error'`
+
+* `socket` {tls.TLSSocket}
+* `error` {Error}
+
+Emitted when the TLS handshake of a TLS client fails, for example because the
+peers have no protocol version, cipher suite or group in common, or because
+the server sent a TLS alert. It is not emitted when the connection closes
+before the handshake completes without a TLS error.
+
+##### Event: `'tls.server.handshake.error'`
+
+* `socket` {tls.TLSSocket}
+* `error` {Error}
+
+Emitted when the TLS handshake of a TLS server with a client fails, either with
+a TLS error or because the [`handshakeTimeout`][] expired. The `error` is also
+emitted as a [`'tlsClientError'`][] event on the server. It is not emitted when
+the connection closes before the handshake completes without a TLS error.
+
+##### Event: `'tls.secureContext.created'`
+
+* `minVersion` {string|undefined} The minimum TLS protocol version, for example
+  `'TLSv1.2'`, or `undefined` if the context does not set one.
+* `maxVersion` {string|undefined} The maximum TLS protocol version, for example
+  `'TLSv1.3'`, or `undefined` if the context does not set one.
+* `ciphers` {string} The cipher suite specification used for the context.
+* `ecdhCurve` {string} The curves or TLS groups used for the context, or
+  `'auto'` for the OpenSSL default list.
+* `sigalgs` {string|undefined} The signature algorithms used for the context,
+  or `undefined` for the OpenSSL default list.
+
+Emitted when [`tls.createSecureContext()`][] creates a context, including the
+contexts that TLS servers and clients create from their options. Defaults such
+as [`tls.DEFAULT_ECDH_CURVE`][] are resolved to the values in effect when the
+context was created. It is not emitted when the options are invalid. The
+message does not include the context itself or any key material.
+
 #### UDP
 
 > Stability: 1 - Experimental
@@ -1863,6 +2168,16 @@ Emitted when [`child_process.spawn()`][] encounters an error.
 * `env` {string\[]}
 
 Emitted when [`process.execve()`][] is invoked.
+
+#### Test Runner
+
+<!-- YAML
+added:
+ - v26.1.0
+ - v24.16.0
+-->
+
+See [Test instrumentation and OpenTelemetry][] for details.
 
 #### Web Locks
 
@@ -1924,10 +2239,26 @@ added: v16.18.0
 
 Emitted when a new thread is created.
 
+##### Event: `'worker_threads.main.registry'`
+
+* `threadIds` {number\[]} A snapshot of the registered worker thread IDs.
+
+Emitted only on the main thread whenever the worker thread registry changes,
+including workers created by other workers. Each event contains a snapshot of
+the registered worker thread IDs. The main thread's ID (`0`) is not included.
+
+The registry tracks workers through their internal messaging ports. Registration
+can occur before a worker is online. Removal occurs when the parent thread
+processes the worker's exit and can be delayed if the parent thread is blocked.
+Consequently, a snapshot does not guarantee that every listed worker is ready or
+still running.
+
 #### SQLite
 
 <!-- YAML
-added: REPLACEME
+added:
+  - v26.8.0
+  - v24.22.0
 -->
 
 > Stability: 1 - Experimental
@@ -1937,14 +2268,14 @@ added: REPLACEME
 * `sql` {string} The expanded SQL with bound parameter values substituted.
   If expansion fails, the source SQL with unsubstituted placeholders is used
   instead.
-* `database` {DatabaseSync} The [`DatabaseSync`][] instance that executed the
+* `database` {Database} The [`Database`][] instance that executed the
   statement.
 * `duration` {number} SQLite's internal estimate of the statement run time in
   nanoseconds. This reflects C-layer execution time only and does not include
   JavaScript binding overhead such as argument marshaling or result-row
   construction.
 
-Emitted after a SQL statement finishes executing against a [`DatabaseSync`][]
+Emitted after a SQL statement finishes executing against a [`Database`][]
 instance. This is a **profiling** event: it fires once per statement upon
 completion and reports an estimated duration from SQLite's internal profiler.
 It is not a distributed-tracing span. There is no corresponding start event,
@@ -1960,11 +2291,65 @@ statement is garbage collected. Subscribers must not close the database or the
 statement, since both are still in use while the event is being delivered; see
 [`database.close()`][] and [`statement.close()`][].
 
+#### libuv Thread Pool
+
+<!-- YAML
+added: v27.0.0-alpha.0.2.0
+-->
+
+> Stability: 1 - Experimental
+
+##### Event: `'uv.threadpool.work.<type>'`
+
+Each kind of work submitted to the [libuv thread pool][] has a separate channel
+named by appending its `type` to `'uv.threadpool.work.'`.
+
+Supported values for `<type>` are:
+
+* `'crypto'`
+
+* `'fs.cp'`
+
+* `'fs.readfile'`
+
+* `'fs.writefile'`
+
+* `'glob'`
+
+* `'histogram.qrde'`
+
+* `'node_api'`
+
+* `'readdir_recursive'`
+
+* `'node_sqlite3.BackupJob'`
+
+* `'zlib'`
+
+Messages contain:
+
+* `enqueued` {number} When the work was submitted to the pool.
+
+* `started` {number|null} When execution started, or `null` if cancelled.
+
+* `ended` {number|null} When execution ended, or `null` if cancelled.
+
+Emitted after the work finishes and before its completion callback. Timestamps
+use the [`performance.now()`][] timeline. `started - enqueued` is queue time;
+`ended - started` is execution time.
+
 [BoundedChannel Channels]: #boundedchannel-channels
+[Test instrumentation and OpenTelemetry]: test.md#test-instrumentation-and-opentelemetry
 [TracingChannel Channels]: #tracingchannel-channels
+[`'secure'`]: tls.md#event-secure
+[`'secureConnect'`]: tls.md#event-secureconnect
+[`'secureConnection'`]: tls.md#event-secureconnection
+[`'tlsClientError'`]: tls.md#event-tlsclienterror
 [`'uncaughtException'`]: process.md#event-uncaughtexception
+[`--enable-fips-indicator-events`]: cli.md#--enable-fips-indicator-events
+[`--force-fips=strict`]: cli.md#--force-fips
 [`BoundedChannel`]: #class-boundedchannel
-[`DatabaseSync`]: sqlite.md#class-databasesync
+[`Database`]: sqlite.md#class-database
 [`TracingChannel`]: #class-tracingchannel
 [`asyncEnd` event]: #asyncendevent
 [`asyncStart` event]: #asyncstartevent
@@ -1975,17 +2360,45 @@ statement, since both are still in use while the event is being delivered; see
 [`channel.unsubscribe(onMessage)`]: #channelunsubscribeonmessage
 [`channel.withStoreScope(data)`]: #channelwithstorescopedata
 [`child_process.spawn()`]: child_process.md#child_processspawncommand-args-options
+[`crypto.decapsulate()`]: crypto.md#cryptodecapsulatekey-ciphertext-callback
+[`crypto.diffieHellman()`]: crypto.md#cryptodiffiehellmanoptions-callback
+[`crypto.encapsulate()`]: crypto.md#cryptoencapsulatekey-callback
+[`crypto.generateKeyPair()`]: crypto.md#cryptogeneratekeypairtype-options-callback
+[`crypto.generateKeyPairSync()`]: crypto.md#cryptogeneratekeypairsynctype-options
+[`crypto.privateDecrypt()`]: crypto.md#cryptoprivatedecryptprivatekey-buffer
+[`crypto.privateEncrypt()`]: crypto.md#cryptoprivateencryptprivatekey-buffer
+[`crypto.publicDecrypt()`]: crypto.md#cryptopublicdecryptkey-buffer
+[`crypto.publicEncrypt()`]: crypto.md#cryptopublicencryptkey-buffer
+[`crypto.sign()`]: crypto.md#cryptosignalgorithm-data-key-callback
+[`crypto.verify()`]: crypto.md#cryptoverifyalgorithm-data-key-signature-callback
+[`cryptoKey.algorithm`]: webcrypto.md#cryptokeyalgorithm
 [`database.close()`]: sqlite.md#databaseclose
 [`diagnostics_channel.channel(name)`]: #diagnostics_channelchannelname
 [`diagnostics_channel.subscribe(name, onMessage)`]: #diagnostics_channelsubscribename-onmessage
 [`diagnostics_channel.tracingChannel()`]: #diagnostics_channeltracingchannelnameorchannels
 [`end` event]: #endevent
+[`error.stack`]: errors.md#errorstack
 [`error` event]: #errorevent
+[`handshakeTimeout`]: tls.md#tlscreateserveroptions-secureconnectionlistener
+[`keyObject.asymmetricKeyDetails`]: crypto.md#keyobjectasymmetrickeydetails
+[`keyObject.asymmetricKeyType`]: crypto.md#keyobjectasymmetrickeytype
 [`locks.request()`]: worker_threads.md#locksrequestname-options-callback
 [`net.Server.listen()`]: net.md#serverlisten
+[`performance.now()`]: perf_hooks.md#performancenow
 [`process.execve()`]: process.md#processexecvefile-args-env
+[`request.end()`]: http.md#requestenddata-encoding-callback
+[`request.write()`]: http.md#requestwritechunk-encoding-callback
+[`sign.sign()`]: crypto.md#signsignprivatekey-outputencoding
+[`socket.destroy()`]: net.md#socketdestroyerror
 [`start` event]: #startevent
 [`statement.close()`]: sqlite.md#statementclose
+[`tls.DEFAULT_ECDH_CURVE`]: tls.md#tlsdefault_ecdh_curve
+[`tls.createSecureContext()`]: tls.md#tlscreatesecurecontextoptions
+[`tlsSocket.getCipher()`]: tls.md#tlssocketgetcipher
+[`tlsSocket.getProtocol()`]: tls.md#tlssocketgetprotocol
+[`tlsSocket.isSessionReused()`]: tls.md#tlssocketissessionreused
+[`verify.verify()`]: crypto.md#verifyverifykey-signature-signatureencoding
 [`worker_threads.locks`]: worker_threads.md#worker_threadslocks
 [context loss]: async_context.md#troubleshooting-context-loss
+[libuv thread pool]: https://docs.libuv.org/en/v1.x/threadpool.html
 [thenable object]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise#thenables

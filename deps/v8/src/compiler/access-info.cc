@@ -8,7 +8,7 @@
 #include <optional>
 #include <ostream>
 
-#include "src/builtins/accessors.h"
+#include "src/base/logging.h"
 #include "src/common/globals.h"
 #include "src/compiler/compilation-dependencies.h"
 #include "src/compiler/heap-refs.h"
@@ -16,15 +16,25 @@
 #include "src/compiler/simplified-operator.h"
 #include "src/compiler/type-cache.h"
 #include "src/ic/call-optimization.h"
+#include "src/ic/handler-configuration-inl.h"
 #include "src/objects/cell-inl.h"
+#include "src/objects/dictionary-inl.h"
 #include "src/objects/elements-kind.h"
 #include "src/objects/field-index-inl.h"
 #include "src/objects/field-type.h"
 #include "src/objects/instance-type-inl.h"
+#include "src/objects/js-array.h"
+#include "src/objects/module-inl.h"
 #include "src/objects/objects-inl.h"
 #include "src/objects/property-details.h"
 #include "src/objects/struct-inl.h"
+#include "src/objects/swiss-name-dictionary.h"
 #include "src/objects/templates.h"
+
+#if V8_ENABLE_WEBASSEMBLY
+#include "src/wasm/value-type.h"
+#include "src/wasm/wasm-objects-inl.h"
+#endif  // V8_ENABLE_WEBASSEMBLY
 
 namespace v8 {
 namespace internal {
@@ -43,19 +53,18 @@ bool CanInlinePropertyAccess(MapRef map, AccessMode access_mode) {
   static_assert(ODDBALL_TYPE == LAST_PRIMITIVE_HEAP_OBJECT_TYPE);
   if (IsBooleanMap(*map.object())) return true;
   if (map.instance_type() < LAST_PRIMITIVE_HEAP_OBJECT_TYPE) return true;
-  if (IsJSObjectMap(*map.object())) {
+  if (map.IsJSObjectMap()) {
     if (map.is_dictionary_map()) {
       if (!V8_DICT_PROPERTY_CONST_TRACKING_BOOL) return false;
-      return access_mode == AccessMode::kLoad &&
-             map.object()->is_prototype_map();
+      return access_mode == AccessMode::kLoad && map.is_prototype_map();
     }
-    return !map.object()->has_named_interceptor() &&
+    return !map.has_named_interceptor() &&
            // TODO(verwaest): Allowlist contexts to which we have access.
            !map.is_access_check_needed();
   }
 #if V8_ENABLE_WEBASSEMBLY
-  if (IsWasmObjectMap(*map.object())) {
-    DCHECK(!map.object()->has_named_interceptor());
+  if (map.IsAnyWasmObjectMap()) {
+    DCHECK(!map.has_named_interceptor());
     DCHECK(!map.is_access_check_needed());
     // Accesses to Wasm objects all go through the prototype chain, but
     // we can't express that in this helper function.
@@ -109,7 +118,7 @@ ElementAccessInfo::ElementAccessInfo(
 ElementAccessInfo::ElementAccessInfo(MapRef map, ObjectRef accessor,
                                      ObjectRef target, bool string_keys,
                                      Zone* zone)
-    : elements_kind_(map.elements_kind()),
+    : elements_kind_(NO_ELEMENTS),
       string_keys_(string_keys),
       lookup_start_object_maps_({map}, zone),
       transition_sources_(zone),
@@ -172,12 +181,11 @@ PropertyAccessInfo PropertyAccessInfo::FastAccessorConstant(
 }
 
 // static
-PropertyAccessInfo PropertyAccessInfo::ModuleExport(Zone* zone,
-                                                    MapRef receiver_map,
-                                                    CellRef cell) {
-  return PropertyAccessInfo(zone, kModuleExport, {} /* holder */,
-                            cell /* constant */, {} /* api_holder */,
-                            {} /* name */, {{receiver_map}, zone});
+PropertyAccessInfo PropertyAccessInfo::ModuleExport(
+    Zone* zone, MapRef receiver_map, CellRef cell, OptionalJSObjectRef holder) {
+  return PropertyAccessInfo(zone, kModuleExport, holder, cell /* constant */,
+                            {} /* api_holder */, {} /* name */,
+                            {{receiver_map}, zone});
 }
 
 // static
@@ -200,6 +208,14 @@ PropertyAccessInfo PropertyAccessInfo::TypedArrayLength(Zone* zone,
                             {{receiver_map}, zone});
   result.set_elements_kind(receiver_map.elements_kind());
   return result;
+}
+
+// static
+PropertyAccessInfo PropertyAccessInfo::DictionaryDataField(
+    Zone* zone, MapRef receiver_map, OptionalJSObjectRef holder,
+    InternalIndex dictionary_index, NameRef name) {
+  return PropertyAccessInfo(zone, kDictionaryDataField, holder,
+                            {{receiver_map}, zone}, dictionary_index, name);
 }
 
 // static
@@ -381,6 +397,13 @@ bool PropertyAccessInfo::Merge(PropertyAccessInfo const* that,
       return true;
     }
 
+    case kDictionaryDataField: {
+      DCHECK_EQ(AccessMode::kLoad, access_mode);
+      if (dictionary_index_ != that->dictionary_index_) return false;
+      AppendVector(&lookup_start_object_maps_, that->lookup_start_object_maps_);
+      return true;
+    }
+
     case kNotFound:
     case kStringLength:
     case kStringWrapperLength: {
@@ -396,6 +419,7 @@ bool PropertyAccessInfo::Merge(PropertyAccessInfo const* that,
     case kModuleExport:
       return false;
   }
+  UNREACHABLE();
 }
 
 ConstFieldInfo PropertyAccessInfo::GetConstFieldInfo() const {
@@ -495,7 +519,7 @@ std::optional<ElementAccessInfo> AccessInfoFactory::ComputeElementAccessInfo(
     return ElementAccessInfo({{map}, zone()}, map.elements_kind(), zone());
   }
 #if V8_ENABLE_WEBASSEMBLY
-  if (map.IsWasmObjectMap() &&
+  if (map.IsAnyWasmObjectMap() &&
       (access_mode == AccessMode::kLoad || access_mode == AccessMode::kStore)) {
     // See if there is a Proxy on the prototype chain that will handle
     // element accesses.
@@ -531,9 +555,11 @@ std::optional<ElementAccessInfo> AccessInfoFactory::ComputeElementAccessInfo(
         if (!maybe_handler->IsJSObject()) return {};
         JSObjectRef handler = maybe_handler.value().AsJSObject();
         MapRef handler_map = handler.map(broker());
-        // We could implement support for dictionary-mode handlers, but it's
-        // probably not worth it.
-        if (handler_map.is_dictionary_map()) return {};
+        // We could implement support for dictionary-mode or unstable handlers,
+        // but it's probably not worth it.
+        if (handler_map.is_dictionary_map() || !handler_map.is_stable()) {
+          return {};
+        }
         NameRef trap_name = access_mode == AccessMode::kLoad
                                 ? broker()->get_string()
                                 : broker()->set_string();
@@ -542,7 +568,10 @@ std::optional<ElementAccessInfo> AccessInfoFactory::ComputeElementAccessInfo(
         if (!trap_info.IsFastDataConstant()) return {};
         Representation repr = trap_info.field_representation();
         if (!repr.IsHeapObject() && !repr.IsTagged()) return {};
-        OptionalObjectRef trap = handler.GetOwnFastConstantDataProperty(
+        OptionalJSObjectRef trap_holder = trap_info.holder();
+        JSObjectRef trap_holder_ref =
+            trap_holder.has_value() ? trap_holder.value() : handler;
+        OptionalObjectRef trap = trap_holder_ref.GetOwnFastConstantDataProperty(
             broker(), repr, trap_info.field_index(), dependencies());
         if (!trap.has_value()) return {};
         ObjectRef trap_value = trap.value();
@@ -557,13 +586,10 @@ std::optional<ElementAccessInfo> AccessInfoFactory::ComputeElementAccessInfo(
         if (!trap_value.AsHeapObject().IsJSFunction()) return {};
 
         SharedFunctionInfoRef sfi = trap_value.AsJSFunction().shared(broker());
-        Tagged<Object> trusted_data =
+        Tagged<Union<Smi, TrustedObject>> trusted_data =
             sfi.object()->GetTrustedData(broker()->local_isolate_or_isolate());
         Tagged<WasmExportedFunctionData> wasm_data;
         if (!TryCast(trusted_data, &wasm_data)) return {};
-        // Supporting receiver-is-first-param mode would require passing
-        // the Proxy's handler to the eventual building of the Call node.
-        if (wasm_data->receiver_is_first_param()) return {};
         const wasm::CanonicalSig* wasm_signature = wasm_data->internal()->sig();
         if (wasm_signature->parameter_count() < 2) return {};
         wasm::CanonicalValueType key_type = wasm_signature->GetParam(1);
@@ -585,8 +611,21 @@ std::optional<ElementAccessInfo> AccessInfoFactory::ComputeElementAccessInfo(
         }
 
         // Finally: all good!
+        trap_info.RecordDependencies(dependencies());
+        if (trap_holder.has_value()) {
+          dependencies()->DependOnStablePrototypeChains(
+              trap_info.lookup_start_object_maps(), kStartAtReceiver,
+              trap_holder.value());
+        } else {
+          dependencies()->DependOnStableMap(handler_map);
+        }
         bool string_keys = key_type == wasm::kWasmExternRef;
         return ElementAccessInfo(map, trap_value, target, string_keys, zone());
+      }
+      if (proto_map.IsAnyWasmObjectMap()) {
+        // Wasm objects are opaque and frozen, so we can safely skip over them.
+        prototype = proto_map.prototype(broker());
+        continue;
       }
       // Nothing else can occur on prototype chains.
       UNREACHABLE();
@@ -638,7 +677,6 @@ PropertyAccessInfo AccessInfoFactory::ComputeDataFieldAccessInfo(
   DirectHandle<DescriptorArray> descriptors =
       map.instance_descriptors(broker()).object();
   PropertyDetails const details = descriptors->GetDetails(descriptor);
-  int index = descriptors->GetFieldIndex(descriptor);
   Representation details_representation = details.representation();
   if (details_representation.IsNone()) {
     // The ICs collect feedback in PREMONOMORPHIC state already,
@@ -648,8 +686,7 @@ PropertyAccessInfo AccessInfoFactory::ComputeDataFieldAccessInfo(
     // here and fall back to use the regular IC logic instead.
     return Invalid();
   }
-  FieldIndex field_index = FieldIndex::ForPropertyIndex(*map.object(), index,
-                                                        details_representation);
+  FieldIndex field_index = FieldIndex::ForDetails(*map.object(), details);
   // Private brands are used when loading private methods, which are stored in a
   // BlockContext, an internal object.
   Type field_type = name.object()->IsPrivateBrand() ? Type::OtherInternal()
@@ -751,26 +788,38 @@ PropertyAccessInfo AccessorAccessInfoHelper(
     const AccessInfoFactory* ai_factory, MapRef receiver_map, NameRef name,
     MapRef holder_map, OptionalJSObjectRef holder, AccessMode access_mode,
     AccessorsObjectGetter get_accessors) {
-  if (holder_map.instance_type() == JS_MODULE_NAMESPACE_TYPE) {
-    DCHECK(holder_map.object()->is_prototype_map());
+  InstanceType holder_instance_type = holder_map.instance_type();
+  if (holder_instance_type == JS_MODULE_NAMESPACE_TYPE ||
+      holder_instance_type == JS_DEFERRED_MODULE_NAMESPACE_TYPE) {
+    DCHECK(holder_map.is_prototype_map());
     DirectHandle<PrototypeInfo> proto_info = broker->CanonicalPersistentHandle(
         Cast<PrototypeInfo>(holder_map.object()->prototype_info()));
     DirectHandle<JSModuleNamespace> module_namespace =
         broker->CanonicalPersistentHandle(
             Cast<JSModuleNamespace>(proto_info->module_namespace()));
+    // A deferred module namespace triggers synchronous evaluation of its
+    // module on the first non-symbol property access. We can only fold the
+    // access into a direct cell load once that module is already evaluated;
+    // before then, the load must go through the slow path that triggers
+    // evaluation. The evaluated state is monotonic (a module never leaves
+    // kEvaluated), so this remains valid for the lifetime of the optimized
+    // code without an extra compilation dependency.
+    if (holder_instance_type == JS_DEFERRED_MODULE_NAMESPACE_TYPE &&
+        module_namespace->module()->status() != Module::kEvaluated) {
+      return PropertyAccessInfo::Invalid(zone);
+    }
     Handle<Cell> cell = broker->CanonicalPersistentHandle(
         Cast<Cell>(module_namespace->module()->exports()->Lookup(
-            isolate, name.object(),
-            Smi::ToInt(Object::GetHash(*name.object())))));
+            name.object(), Smi::ToInt(Object::GetHash(*name.object())))));
     if (IsAnyStore(access_mode)) {
-      // ES#sec-module-namespace-exotic-objects-set-p-v-receiver
-      // ES#sec-module-namespace-exotic-objects-defineownproperty-p-desc
+      // https://tc39.es/ecma262/#sec-module-namespace-exotic-objects-set-p-v-receiver
+      // https://tc39.es/ecma262/#sec-module-namespace-exotic-objects-defineownproperty-p-desc
       //
       // Storing to a module namespace object is always an error or a no-op in
       // JS.
       return PropertyAccessInfo::Invalid(zone);
     }
-    if (IsTheHole(cell->value(kRelaxedLoad), isolate)) {
+    if (IsTdzHole(cell->value(kRelaxedLoad))) {
       // This module has not been fully initialized yet.
       return PropertyAccessInfo::Invalid(zone);
     }
@@ -779,7 +828,7 @@ PropertyAccessInfo AccessorAccessInfoHelper(
       return PropertyAccessInfo::Invalid(zone);
     }
     return PropertyAccessInfo::ModuleExport(zone, receiver_map,
-                                            cell_ref.value());
+                                            cell_ref.value(), holder);
   }
   if (access_mode == AccessMode::kHas) {
     // kHas is not supported for dictionary mode objects.
@@ -843,7 +892,8 @@ PropertyAccessInfo AccessorAccessInfoHelper(
           TryMakeRef(broker, cached_property_name.value());
       if (cached_property_name_ref.has_value()) {
         PropertyAccessInfo access_info = ai_factory->ComputePropertyAccessInfo(
-            holder_map, cached_property_name_ref.value(), access_mode);
+            holder_map, cached_property_name_ref.value(), access_mode,
+            std::nullopt);
         if (!access_info.IsInvalid()) return access_info;
       }
     }
@@ -885,7 +935,7 @@ PropertyAccessInfo AccessInfoFactory::ComputeDictionaryProtoAccessInfo(
     InternalIndex dictionary_index, AccessMode access_mode,
     PropertyDetails details) const {
   CHECK(V8_DICT_PROPERTY_CONST_TRACKING_BOOL);
-  DCHECK(holder.map(broker()).object()->is_prototype_map());
+  DCHECK(holder.map(broker()).is_prototype_map());
   DCHECK_EQ(access_mode, AccessMode::kLoad);
 
   // We can only inline accesses to constant properties.
@@ -912,7 +962,7 @@ bool AccessInfoFactory::TryLoadPropertyDetails(
     InternalIndex* index_out, PropertyDetails* details_out) const {
   if (map.is_dictionary_map()) {
     DCHECK(V8_DICT_PROPERTY_CONST_TRACKING_BOOL);
-    DCHECK(map.object()->is_prototype_map());
+    DCHECK(map.is_prototype_map());
 
     DisallowGarbageCollection no_gc;
 
@@ -956,8 +1006,46 @@ bool AccessInfoFactory::TryLoadPropertyDetails(
   return true;
 }
 
+namespace {
+
+PropertyAccessInfo TryComputeDictionaryDataFieldAccessInfo(
+    Zone* zone, MapRef map, NameRef name, OptionalObjectRef handler) {
+  if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
+    return PropertyAccessInfo::Invalid(zone);
+  }
+  if (!handler.has_value() || !handler->IsSmi()) {
+    return PropertyAccessInfo::Invalid(zone);
+  }
+
+  // Receiver map must be a standard JSObject without access checks or
+  // interceptors.
+  if (!map.is_dictionary_map() || !map.IsJSObjectMap() ||
+      map.IsJSGlobalObjectMap() || map.is_access_check_needed() ||
+      map.has_named_interceptor()) {
+    return PropertyAccessInfo::Invalid(zone);
+  }
+
+  const auto smi_handler = Cast<Smi>(*handler->object());
+  const int smi_value = smi_handler.value();
+  if (LoadHandler::GetHandlerKind(smi_handler) != LoadHandler::Kind::kNormal ||
+      !LoadHandler::IsDataPropertyBits::decode(smi_value)) {
+    return PropertyAccessInfo::Invalid(zone);
+  }
+
+  uint32_t index = LoadHandler::DictionaryIndexBits::decode(smi_value);
+  if (index == LoadHandler::DictionaryIndexBits::kMax) {
+    return PropertyAccessInfo::Invalid(zone);
+  }
+
+  return PropertyAccessInfo::DictionaryDataField(
+      zone, map, OptionalJSObjectRef(), InternalIndex(index), name);
+}
+
+}  // namespace
+
 PropertyAccessInfo AccessInfoFactory::ComputePropertyAccessInfo(
-    MapRef map, NameRef name, AccessMode access_mode) const {
+    MapRef map, NameRef name, AccessMode access_mode,
+    OptionalObjectRef handler) const {
   CHECK(name.IsUniqueName());
 
   // Dictionary property const tracking is unsupported with concurrent inlining.
@@ -965,7 +1053,15 @@ PropertyAccessInfo AccessInfoFactory::ComputePropertyAccessInfo(
 
   JSHeapBroker::MapUpdaterGuardIfNeeded mumd_scope(broker());
 
-  if (access_mode == AccessMode::kHas && !IsJSReceiverMap(*map.object())) {
+  if (access_mode == AccessMode::kLoad) {
+    PropertyAccessInfo access_info =
+        TryComputeDictionaryDataFieldAccessInfo(zone(), map, name, handler);
+    if (!access_info.IsInvalid()) {
+      return access_info;
+    }
+  }
+
+  if (access_mode == AccessMode::kHas && !map.IsJSReceiverMap()) {
     return Invalid();
   }
 
@@ -1102,7 +1198,7 @@ PropertyAccessInfo AccessInfoFactory::ComputePropertyAccessInfo(
 
     // Don't search on the prototype chain for special indices in case of
     // integer indexed exotic objects (see ES6 section 9.4.5).
-    if (IsJSTypedArrayMap(*map.object()) && name.IsString()) {
+    if (map.IsJSTypedArrayMap() && name.IsString()) {
       StringRef name_str = name.AsString();
       SharedStringAccessGuardIfNeeded access_guard(
           *name_str.object(), broker()->local_isolate_or_isolate());
@@ -1129,7 +1225,7 @@ PropertyAccessInfo AccessInfoFactory::ComputePropertyAccessInfo(
 
     if (V8_DICT_PROPERTY_CONST_TRACKING_BOOL && holder.has_value()) {
       // At this point, we are past the first loop iteration.
-      DCHECK(holder->object()->map()->is_prototype_map());
+      DCHECK(holder->map(broker()).is_prototype_map());
       DCHECK(!holder->map(broker()).equals(receiver_map));
 
       fast_mode_prototype_on_chain =
@@ -1144,11 +1240,11 @@ PropertyAccessInfo AccessInfoFactory::ComputePropertyAccessInfo(
     HeapObjectRef prototype = map.prototype(broker());
 
     MapRef map_prototype_map = prototype.map(broker());
-    if (!IsJSObjectMap(*map_prototype_map.object())) {
+    if (!map_prototype_map.IsJSObjectMap()) {
       // Don't allow proxies on the prototype chain.
       if (!prototype.IsNull()) {
-        DCHECK(IsJSProxy(*prototype.object()) ||
-               IsWasmObject(*prototype.object()));
+        DCHECK(map_prototype_map.IsJSProxyMap() ||
+               map_prototype_map.IsAnyWasmObjectMap());
         return Invalid();
       }
 
@@ -1307,14 +1403,14 @@ std::optional<ElementAccessInfo> AccessInfoFactory::ConsolidateElementLoad(
 PropertyAccessInfo AccessInfoFactory::LookupSpecialFieldAccessor(
     MapRef map, NameRef name) const {
   // Check for String::length field accessor.
-  if (IsStringMap(*map.object())) {
+  if (map.IsStringMap()) {
     if (Name::Equals(isolate(), name.object(),
                      isolate()->factory()->length_string())) {
       return PropertyAccessInfo::StringLength(zone(), map);
     }
     return Invalid();
   }
-  if (IsJSPrimitiveWrapperMap(*map.object()) &&
+  if (map.IsJSPrimitiveWrapperMap() &&
       (map.elements_kind() == FAST_STRING_WRAPPER_ELEMENTS ||
        map.elements_kind() == SLOW_STRING_WRAPPER_ELEMENTS)) {
     if (Name::Equals(isolate(), name.object(),
@@ -1322,29 +1418,29 @@ PropertyAccessInfo AccessInfoFactory::LookupSpecialFieldAccessor(
       return PropertyAccessInfo::StringWrapperLength(zone(), map);
     }
   }
-  // Check for special JSObject field accessors.
-  FieldIndex field_index;
-  if (Accessors::IsJSObjectFieldAccessor(isolate(), map.object(), name.object(),
-                                         &field_index)) {
+  // Check for special JSObject field accessors. Mirrors
+  // Accessors::IsJSObjectFieldAccessor, inlined here to use the snapshotted
+  // MapRef instance type rather than reading the live Map.
+  if (map.IsJSArrayMap() && !map.is_dictionary_map() &&
+      Name::Equals(isolate(), name.object(),
+                   isolate()->factory()->length_string())) {
+    FieldIndex field_index = FieldIndex::ForInObjectOffset(
+        offsetof(JSArray, length_), FieldIndex::kTagged);
     Type field_type = Type::NonInternal();
     Representation field_representation = Representation::Tagged();
-    if (IsJSArrayMap(*map.object())) {
-      DCHECK(Name::Equals(isolate(), isolate()->factory()->length_string(),
-                          name.object()));
-      // The JSArray::length property is a smi in the range
-      // [0, FixedDoubleArray::kMaxLength] in case of fast double
-      // elements, a smi in the range [0, FixedArray::kMaxLength]
-      // in case of other fast elements, and [0, kMaxUInt32] in
-      // case of other arrays.
-      if (IsDoubleElementsKind(map.elements_kind())) {
-        field_type = type_cache_->kFixedDoubleArrayLengthType;
-        field_representation = Representation::Smi();
-      } else if (IsFastElementsKind(map.elements_kind())) {
-        field_type = type_cache_->kFixedArrayLengthType;
-        field_representation = Representation::Smi();
-      } else {
-        field_type = type_cache_->kJSArrayLengthType;
-      }
+    // The JSArray::length property is a smi in the range
+    // [0, FixedDoubleArray::kMaxLength] in case of fast double
+    // elements, a smi in the range [0, FixedArray::kMaxLength]
+    // in case of other fast elements, and [0, kMaxUInt32] in
+    // case of other arrays.
+    if (IsDoubleElementsKind(map.elements_kind())) {
+      field_type = type_cache_->kFixedDoubleArrayLengthType;
+      field_representation = Representation::Smi();
+    } else if (IsFastElementsKind(map.elements_kind())) {
+      field_type = type_cache_->kFixedArrayLengthType;
+      field_representation = Representation::Smi();
+    } else {
+      field_type = type_cache_->kJSArrayLengthType;
     }
     // Special fields are always mutable.
     return PropertyAccessInfo::DataField(broker(), zone(), map, {{}, zone()},
@@ -1359,9 +1455,8 @@ PropertyAccessInfo AccessInfoFactory::LookupSpecialFieldAccessorInHolder(
     PropertyDetails details, InternalIndex index) const {
   // Check whether we're accessing the `length` property in a TypedArray
   // prototype.
-  if (v8_flags.typed_array_length_loading &&
-      IsJSTypedArrayMap(*receiver_map.object()) &&
-      !IsJSDetachedTypedArrayMap(*receiver_map.object()) &&
+  if (v8_flags.typed_array_length_loading && receiver_map.IsJSTypedArrayMap() &&
+      !receiver_map.IsJSDetachedTypedArrayMap() &&
       !IsRabGsabTypedArrayElementsKind(receiver_map.elements_kind()) &&
       Name::Equals(isolate(), name.object(),
                    isolate()->factory()->length_string()) &&
@@ -1421,12 +1516,11 @@ PropertyAccessInfo AccessInfoFactory::LookupTransition(
   // TODO(bmeurer): Handle transition to data constant?
   if (details.location() != PropertyLocation::kField) return Invalid();
 
-  int const index = details.field_index();
   Representation details_representation = details.representation();
   if (details_representation.IsNone()) return Invalid();
 
-  FieldIndex field_index = FieldIndex::ForPropertyIndex(
-      *transition_map.object(), index, details_representation);
+  FieldIndex field_index =
+      FieldIndex::ForDetails(*transition_map.object(), details);
   Type field_type = Type::NonInternal();
   OptionalMapRef field_map;
 

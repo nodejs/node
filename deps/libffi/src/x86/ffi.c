@@ -59,6 +59,26 @@
 #define STACK_ALIGN(bytes) FFI_ALIGN (bytes, 16)
 #endif
 
+#if defined(X86_DARWIN) || defined(X86_FREEBSD)
+/* Darwin and the BSDs return a struct of 1, 2, 4 or 8 bytes in registers
+   only if every member, recursively, is itself 1, 2, 4 or 8 bytes.  A
+   3-, 5-, 6- or 7-byte member (a nested struct, or an array described as
+   one) sends the whole struct to memory, as it does in GCC and Clang.  */
+static int
+struct_fits_regs (ffi_type *ty)
+{
+  ffi_type **ptr;
+
+  if (ty->size != 1 && ty->size != 2 && ty->size != 4 && ty->size != 8)
+    return 0;
+  if (ty->type == FFI_TYPE_STRUCT)
+    for (ptr = ty->elements; *ptr != NULL; ptr++)
+      if (!struct_fits_regs (*ptr))
+	return 0;
+  return 1;
+}
+#endif
+
 /* Perform machine dependent cif processing.  */
 ffi_status FFI_HIDDEN
 ffi_prep_cif_machdep(ffi_cif *cif)
@@ -120,6 +140,22 @@ ffi_prep_cif_machdep(ffi_cif *cif)
       {
 #if defined(X86_WIN32) || defined(X86_DARWIN) || defined(X86_FREEBSD)
         size_t size = cif->rtype->size;
+# if defined(X86_DARWIN) || defined(X86_FREEBSD)
+        ffi_type *t = cif->rtype;
+
+        /* A struct whose only member, recursively, is a float or a
+           double is returned like that member, in %st(0).  */
+        while (t->type == FFI_TYPE_STRUCT
+               && t->elements[0] != NULL && t->elements[1] == NULL)
+          t = t->elements[0];
+        if (t->type == FFI_TYPE_FLOAT)
+          flags = X86_RET_FLOAT;
+        else if (t->type == FFI_TYPE_DOUBLE)
+          flags = X86_RET_DOUBLE;
+        else if (!struct_fits_regs (cif->rtype))
+          goto do_struct;
+        else
+# endif
         if (size == 1)
           flags = X86_RET_STRUCT_1B;
         else if (size == 2)
@@ -190,6 +226,10 @@ ffi_prep_cif_machdep(ffi_cif *cif)
       else
 #endif
         bytes = FFI_ALIGN (bytes, t->alignment);
+      /* cif->bytes is an unsigned int: refuse a total it cannot hold
+	 rather than let ffi_call allocate the truncated size.  */
+      if (bytes > INT_MAX || t->size > INT_MAX - bytes)
+	return FFI_BAD_TYPEDEF;
       bytes += FFI_ALIGN (t->size, FFI_SIZEOF_ARG);
     }
   cif->bytes = bytes;
@@ -273,6 +313,25 @@ extern void FFI_DECLARE_FASTCALL ffi_call_i386(struct call_frame *, char *) FFI_
 /* n.b. ffi_call_unix64 will steal the alloca'd `stack` variable here for use
    _as its own stack_ - so we need to compile this function without ASAN */
 FFI_ASAN_NO_SANITIZE
+/* Whether a structure argument is passed at 16-byte alignment: GCC does
+   that only when some member, at any depth, is of a type that needs 16
+   (an SSE vector, or long double on Darwin).  Alignment on the structure
+   type itself, from an attribute or set by the caller, is ignored.  */
+static int
+struct_has_aligned_member (ffi_type *ty)
+{
+  ffi_type **p;
+
+  if (ty->elements == NULL)
+    return 0;
+  for (p = ty->elements; *p != NULL; p++)
+    if ((*p)->type == FFI_TYPE_STRUCT
+	? struct_has_aligned_member (*p)
+	: (*p)->alignment >= 16)
+      return 1;
+  return 0;
+}
+
 static void
 ffi_call_int (ffi_cif *cif, void (*fn)(void), void *rvalue,
 	      void **avalue, void *closure)
@@ -348,7 +407,7 @@ ffi_call_int (ffi_cif *cif, void (*fn)(void), void *rvalue,
       size_t z = ty->size;
       int t = ty->type;
 
-      if (z <= FFI_SIZEOF_ARG && t != FFI_TYPE_STRUCT)
+      if (z <= FFI_SIZEOF_ARG && t != FFI_TYPE_STRUCT && t != FFI_TYPE_COMPLEX)
         {
 	  ffi_arg val = extend_basic_type (valp, t);
 
@@ -372,21 +431,28 @@ ffi_call_int (ffi_cif *cif, void (*fn)(void), void *rvalue,
 
 	  /* Issue 434: For thiscall and fastcall, if the parameter passed
 	     as 64-bit integer or struct, all following integer parameters
-	     will be passed on stack.  */
+	     will be passed on stack.  That is GCC's rule.  The Microsoft
+	     compiler passes the first two parameters of at most 32 bits
+	     in ECX and EDX wherever they are in the list; a 64-bit integer
+	     or struct goes on the stack without using up a register.  */
+#ifndef _MSC_VER
 	  if ((cabi == FFI_THISCALL || cabi == FFI_FASTCALL)
 	      && (t == FFI_TYPE_SINT64
 		  || t == FFI_TYPE_UINT64
 		  || t == FFI_TYPE_STRUCT))
 	    narg_reg = 2;
+#endif
 
 	  /* Alignment rules for arguments are quite complex.  Vectors and
-	     structures with 16 byte alignment get it.  Note that long double
-	     on Darwin does have 16 byte alignment, and does not get this
-	     alignment if passed directly; a structure with a long double
-	     inside, however, would get 16 byte alignment.  Since libffi does
-	     not support vectors, we need non concern ourselves with other
-	     cases.  */
-	  if (t == FFI_TYPE_STRUCT && ty->alignment >= 16)
+	     structures containing a 16-byte-aligned member get it.  Note that
+	     long double on Darwin does have 16 byte alignment, and does not
+	     get this alignment if passed directly; a structure with a long
+	     double inside, however, would get 16 byte alignment.  Alignment
+	     given to the structure type itself, rather than coming from a
+	     member, does not count (see struct_has_aligned_member).  Since
+	     libffi does not support vectors, we need non concern ourselves
+	     with other cases.  */
+	  if (t == FFI_TYPE_STRUCT && struct_has_aligned_member (ty))
 	    align = 16;
 
 	  if (dir < 0)
@@ -495,7 +561,7 @@ ffi_closure_inner (struct closure_frame *frame, char *stack)
       int t = ty->type;
       void *valp;
 
-      if (z <= FFI_SIZEOF_ARG && t != FFI_TYPE_STRUCT)
+      if (z <= FFI_SIZEOF_ARG && t != FFI_TYPE_STRUCT && t != FFI_TYPE_COMPLEX)
 	{
 	  if (t != FFI_TYPE_FLOAT && narg_reg < pabi->nregs)
 	    valp = &frame->regs[pabi->regs[narg_reg++]];
@@ -516,17 +582,20 @@ ffi_closure_inner (struct closure_frame *frame, char *stack)
 	  size_t align = FFI_SIZEOF_ARG;
 
 	  /* See the comment in ffi_call_int.  */
-	  if (t == FFI_TYPE_STRUCT && ty->alignment >= 16)
+	  if (t == FFI_TYPE_STRUCT && struct_has_aligned_member (ty))
 	    align = 16;
 
 	  /* Issue 434: For thiscall and fastcall, if the parameter passed
 	     as 64-bit integer or struct, all following integer parameters
-	     will be passed on stack.  */
+	     will be passed on stack.  Not so with the Microsoft compiler;
+	     see ffi_call_int.  */
+#ifndef _MSC_VER
 	  if ((cabi == FFI_THISCALL || cabi == FFI_FASTCALL)
 	      && (t == FFI_TYPE_SINT64
 		  || t == FFI_TYPE_UINT64
 		  || t == FFI_TYPE_STRUCT))
 	    narg_reg = 2;
+#endif
 
 	  if (dir < 0)
 	    {
@@ -540,6 +609,20 @@ ffi_closure_inner (struct closure_frame *frame, char *stack)
 	      argp = (char *)FFI_ALIGN (argp, align);
 	      valp = argp;
 	      argp += za;
+	    }
+
+	  /* The slot is only as aligned as the ABI places it, which can be
+	     less than the type's own alignment (a structure aligned by an
+	     attribute, say).  The handler may rely on the latter, for
+	     instance by copying the value with aligned SSE moves, so hand
+	     it an aligned copy.  */
+	  if (((size_t) valp & (ty->alignment - 1)) != 0)
+	    {
+	      char *copy = alloca (z + ty->alignment - 1);
+
+	      copy = (char *)FFI_ALIGN (copy, ty->alignment);
+	      memcpy (copy, valp, z);
+	      valp = copy;
 	    }
 	}
 
@@ -681,6 +764,10 @@ ffi_prep_go_closure (ffi_go_closure* closure, ffi_cif* cif,
 
 void FFI_HIDDEN ffi_closure_raw_SYSV(void);
 void FFI_HIDDEN ffi_closure_raw_THISCALL(void);
+#if defined(FFI_EXEC_STATIC_TRAMP)
+void FFI_HIDDEN ffi_closure_raw_SYSV_alt(void);
+void FFI_HIDDEN ffi_closure_raw_THISCALL_alt(void);
+#endif
 
 ffi_status
 ffi_prep_raw_closure_loc (ffi_raw_closure *closure,
@@ -696,26 +783,75 @@ ffi_prep_raw_closure_loc (ffi_raw_closure *closure,
   /* We currently don't support certain kinds of arguments for raw
      closures.  This should be implemented by a separate assembly
      language routine, since it would require argument processing,
-     something we don't do now for performance.  */
+     something we don't do now for performance.  Complex values are
+     passed inline on the stack, like structs, while the raw format
+     (ffi_raw_to_ptrarray) expects a pointer to them.  */
   for (i = cif->nargs-1; i >= 0; i--)
     switch (cif->arg_types[i]->type)
       {
       case FFI_TYPE_STRUCT:
+      case FFI_TYPE_COMPLEX:
       case FFI_TYPE_LONGDOUBLE:
 	return FFI_BAD_TYPEDEF;
       }
 
+  /* Likewise for results returned in memory.  The raw closure entry
+     points only provide a 16-byte temporary for the result and do not
+     handle the hidden return pointer, so a handler storing a larger
+     struct there would overrun the frame.  */
+  switch (cif->flags)
+    {
+    case X86_RET_STRUCTPOP:
+    case X86_RET_STRUCTARG:
+      return FFI_BAD_TYPEDEF;
+    }
+
   switch (cif->abi)
     {
     case FFI_THISCALL:
+      /* ffi_closure_raw_THISCALL pushes %ecx in front of the stack
+	 arguments and hands that to the handler as raw argument 0.  That
+	 is the raw layout only if the argument passed in %ecx is the
+	 first one; with a first argument that is a float or wider than a
+	 register, %ecx carries a later argument or nothing at all.  On
+	 return it pops cif->bytes, which is the size of the stack
+	 arguments plus the %ecx slot only if the argument area has no
+	 alignment padding.  */
+      if (cif->nargs > 0
+	  && (cif->arg_types[0]->type == FFI_TYPE_FLOAT
+	      || cif->arg_types[0]->size > FFI_SIZEOF_ARG))
+	return FFI_BAD_TYPEDEF;
+      if (cif->bytes != ffi_raw_size (cif))
+	return FFI_BAD_TYPEDEF;
       dest = ffi_closure_raw_THISCALL;
       break;
     case FFI_SYSV:
+    case FFI_MS_CDECL:
+      /* MS_CDECL differs from SYSV only in how structs are returned, and
+	 raw closures with an in-memory result were refused above.  */
       dest = ffi_closure_raw_SYSV;
       break;
     default:
       return FFI_BAD_ABI;
     }
+
+#if defined(FFI_EXEC_STATIC_TRAMP)
+  if (ffi_tramp_is_present (closure))
+    {
+      /* With a static trampoline, set its parameters instead of writing a
+	 dynamic trampoline into closure->tramp.  The _alt entry loads the
+	 closure pointer the trampoline passes into %eax, where
+	 ffi_closure_raw_* expect it.  Writing the dynamic trampoline here
+	 would instead clobber the ftramp pointer ffi_closure_alloc stored at
+	 offset 0 and leave the static trampoline with no parameters
+	 (GHSA-w6j9-w53f-2857).  ftramp is read through ffi_closure, exactly
+	 as ffi_closure_alloc/ffi_closure_free do.  */
+      dest = (dest == ffi_closure_raw_SYSV)
+	       ? ffi_closure_raw_SYSV_alt : ffi_closure_raw_THISCALL_alt;
+      ffi_tramp_set_parms (((ffi_closure *) closure)->ftramp, dest, closure);
+      goto out;
+    }
+#endif
 
   /* movl imm, %eax.  */
   tramp[0] = 0xb8;
@@ -725,11 +861,50 @@ ffi_prep_raw_closure_loc (ffi_raw_closure *closure,
   tramp[5] = 0xe9;
   *(unsigned *)(tramp + 6) = (unsigned)dest - ((unsigned)codeloc + 10);
 
+#if defined(FFI_EXEC_STATIC_TRAMP)
+out:
+#endif
   closure->cif = cif;
   closure->fun = fun;
   closure->user_data = user_data;
 
   return FFI_OK;
+}
+
+/* Whether the raw array for CIF is an exact image of the argument area
+   that ffi_call_i386 passes on the stack, so that ffi_raw_call can copy
+   it there unchanged.  It is not when the ABI passes arguments in
+   registers or pushes them in reverse order, when an argument is held
+   in the raw array as a pointer to the value (see ffi_ptrarray_to_raw),
+   or when the argument area has alignment padding the raw array lacks.  */
+static int
+raw_is_stack_image (ffi_cif *cif)
+{
+  const struct abi_params *pabi = &abi_params[cif->abi];
+  size_t bytes = cif->bytes;
+  int i;
+
+  if (pabi->nregs > 0 || pabi->dir < 0)
+    return 0;
+
+  for (i = cif->nargs - 1; i >= 0; i--)
+    switch (cif->arg_types[i]->type)
+      {
+      case FFI_TYPE_STRUCT:
+      case FFI_TYPE_COMPLEX:
+      case FFI_TYPE_VECTOR:
+	return 0;
+      }
+
+  /* cif->bytes counts the hidden return pointer, the raw array not.  */
+  switch (cif->flags)
+    {
+    case X86_RET_STRUCTPOP:
+    case X86_RET_STRUCTARG:
+      bytes -= sizeof (void *);
+      break;
+    }
+  return bytes == ffi_raw_size (cif);
 }
 
 void
@@ -738,13 +913,20 @@ ffi_raw_call(ffi_cif *cif, void (*fn)(void), void *rvalue, ffi_raw *avalue)
   size_t rsize, bytes;
   struct call_frame *frame;
   char *stack, *argp;
-  ffi_type **arg_types;
-  int flags, cabi, i, n, narg_reg;
-  const struct abi_params *pabi;
+  int flags;
+
+  /* Otherwise unpack the raw array and make an ordinary call, as the
+     generic ffi_raw_call does.  */
+  if (!raw_is_stack_image (cif))
+    {
+      void **ptrs = alloca (cif->nargs * sizeof (void *));
+
+      ffi_raw_to_ptrarray (cif, avalue, ptrs);
+      ffi_call_int (cif, fn, rvalue, ptrs, NULL);
+      return;
+    }
 
   flags = cif->flags;
-  cabi = cif->abi;
-  pabi = &abi_params[cabi];
 
   rsize = 0;
   if (rvalue == NULL)
@@ -769,7 +951,7 @@ ffi_raw_call(ffi_cif *cif, void (*fn)(void), void *rvalue, ffi_raw *avalue)
 
   bytes = STACK_ALIGN (cif->bytes);
   argp = stack =
-      (void *)((uintptr_t)alloca(bytes + sizeof(*frame) + rsize + 15) & ~16);
+      (void *) FFI_ALIGN (alloca (bytes + sizeof(*frame) + rsize + 15), 16);
   frame = (struct call_frame *)(stack + bytes);
   if (rsize)
     rvalue = frame + 1;
@@ -778,49 +960,20 @@ ffi_raw_call(ffi_cif *cif, void (*fn)(void), void *rvalue, ffi_raw *avalue)
   frame->flags = flags;
   frame->rvalue = rvalue;
 
-  narg_reg = 0;
+  /* No register arguments (see raw_is_stack_image), so a hidden return
+     pointer goes on the stack.  */
   switch (flags)
     {
     case X86_RET_STRUCTARG:
-      /* The pointer is passed as the first argument.  */
-      if (pabi->nregs > 0)
-	{
-	  frame->regs[pabi->regs[0]] = (unsigned)rvalue;
-	  narg_reg = 1;
-	  break;
-	}
-      /* fallthru */
     case X86_RET_STRUCTPOP:
       *(void **)argp = rvalue;
       argp += sizeof(void *);
-      bytes -= sizeof(void *);
       break;
     }
 
-  arg_types = cif->arg_types;
-  for (i = 0, n = cif->nargs; narg_reg < pabi->nregs && i < n; i++)
-    {
-      ffi_type *ty = arg_types[i];
-      size_t z = ty->size;
-      int t = ty->type;
-
-      if (z <= FFI_SIZEOF_ARG && t != FFI_TYPE_STRUCT && t != FFI_TYPE_FLOAT)
-	{
-	  ffi_arg val = extend_basic_type (avalue, t);
-	  frame->regs[pabi->regs[narg_reg++]] = val;
-	  z = FFI_SIZEOF_ARG;
-	}
-      else
-	{
-	  memcpy (argp, avalue, z);
-	  z = FFI_ALIGN (z, FFI_SIZEOF_ARG);
-	  argp += z;
-	}
-      avalue += z;
-      bytes -= z;
-    }
-  if (i < n)
-    memcpy (argp, avalue, bytes);
+  /* Copy what the raw array holds, ffi_raw_size (cif) bytes, and not the
+     size of the (rounded up) stack area.  */
+  memcpy (argp, avalue, ffi_raw_size (cif));
 
   ffi_call_i386 (frame, stack);
 }

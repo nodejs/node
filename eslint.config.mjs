@@ -57,6 +57,7 @@ export default [
     'lib/punycode.js',
     'test/.tmp.*/**',
     'test/addons/??_*',
+    'tools/gyp/**',
 
     // We want to lint only a few specific fixtures folders
     'test/fixtures/*',
@@ -143,7 +144,6 @@ export default [
         ReadableStreamDefaultReader: 'readonly',
         Response: 'readonly',
         sessionStorage: 'readonly',
-        ShadowRealm: 'readonly',
         Storage: 'readonly',
         SubtleCrypto: 'readonly',
         TextDecoderStream: 'readonly',
@@ -242,7 +242,14 @@ export default [
       'no-undef': ['error', { typeof: true }],
       'no-undef-init': 'error',
       'no-unused-expressions': ['error', { allowShortCircuit: true }],
-      'no-unused-vars': ['error', { args: 'none', caughtErrors: 'all' }],
+      'no-unused-vars': ['error', {
+        args: 'none',
+        caughtErrors: 'all',
+        varsIgnorePattern: '^_+$',
+        caughtErrorsIgnorePattern: '^_+$',
+        destructuredArrayIgnorePattern: '^_+$',
+        reportUsedIgnorePattern: true,
+      }],
       'no-use-before-define': ['error', {
         classes: true,
         functions: false,

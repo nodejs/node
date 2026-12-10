@@ -10,14 +10,10 @@
 // throw exceptions during validation.
 
 const common = require('../common');
+const { isBoringSSL } = require('../common/crypto');
 
 if (!common.hasCrypto)
   common.skip('missing crypto');
-
-if (process.features.openssl_is_boringssl) {
-  require('../common/boringssl').testPskTls13Unsupported();
-  return;
-}
 
 const assert = require('assert');
 const { describe, it } = require('node:test');
@@ -26,6 +22,8 @@ const tls = require('tls');
 const fixtures = require('../common/fixtures');
 
 const CIPHERS = 'PSK+HIGH';
+// BoringSSL's PSK callbacks support the certificate-less setup under TLS 1.2.
+const pskOptions = isBoringSSL ? { maxVersion: 'TLSv1.2' } : {};
 const TEST_TIMEOUT = 5000;
 
 // Helper to create a promise that rejects on uncaughtException or timeout
@@ -74,6 +72,7 @@ describe('TLS callback exception handling', () => {
   it('pskCallback returning invalid type emits tlsClientError', async (t) => {
     const server = tls.createServer({
       ciphers: CIPHERS,
+      ...pskOptions,
       pskCallback: () => {
         // Return invalid type (string instead of object/Buffer)
         return 'invalid-should-be-object-or-buffer';
@@ -115,46 +114,46 @@ describe('TLS callback exception handling', () => {
     await promise;
   });
 
-  it('newSession synchronous error emits error', async (t) => {
+  it('newSession synchronous error destroys the socket', {
+    skip: isBoringSSL &&
+      'BoringSSL does not trigger the TLS 1.3 newSession callback in this test',
+  }, async (t) => {
     const server = tls.createServer({
       key: fixtures.readKey('agent2-key.pem'),
       cert: fixtures.readKey('agent2-cert.pem'),
       sessionTimeout: 3600,
     });
-    const agent = new https.Agent({
-      keepAlive: false,
-      keepAliveMsecs: 10_000,
-      maxSockets: 5,
-    });
-
     t.after(() => {
-      agent.destroy();
       server.close();
     });
 
-    const { promise, resolve } = createTestPromise();
+    const { promise, resolve, reject } = createTestPromise();
 
     const expectedError = new Error();
-    server.on('newSession', common.mustCall(() => {
-      setImmediate(resolve);
+    server.on('newSession', common.mustCallAtLeast(() => {
       throw expectedError;
-    }, 2));
+    }));
 
-    server.on('error', common.mustCall((e) => {
-      assert.strictEqual(e, expectedError);
-    }, 2));
+    server.on('secureConnection', common.mustCall((socket) => {
+      socket.on('error', common.mustCall((err) => {
+        try {
+          assert.strictEqual(err, expectedError);
+          assert.strictEqual(socket.destroyed, true);
+          resolve();
+        } catch (e) {
+          reject(e);
+        }
+      }));
+    }));
 
     await new Promise((res) => server.listen(0, res));
 
-    // We might need one or two requests to trigger the `resumeSession` event
     const clientOptions = {
       port: server.address().port,
       host: '127.0.0.1',
       rejectUnauthorized: false,
     };
-    // First connection: Establish a session
     const socket = tls.connect(clientOptions, common.mustCall(() => {
-    // Close immediately to allow session resumption on next connect
       socket.end();
     }));
 
@@ -283,6 +282,7 @@ describe('TLS callback exception handling', () => {
   it('pskCallback throwing emits tlsClientError', async (t) => {
     const server = tls.createServer({
       ciphers: CIPHERS,
+      ...pskOptions,
       pskCallback: () => {
         throw new Error('Intentional callback error');
       },
@@ -410,6 +410,7 @@ describe('TLS callback exception handling', () => {
 
     const server = tls.createServer({
       ciphers: CIPHERS,
+      ...pskOptions,
       pskCallback: () => PSK,
       pskIdentityHint: 'test-hint',
     });
@@ -452,6 +453,7 @@ describe('TLS callback exception handling', () => {
 
     const server = tls.createServer({
       ciphers: CIPHERS,
+      ...pskOptions,
       pskCallback: () => PSK,
       pskIdentityHint: 'test-hint',
     });

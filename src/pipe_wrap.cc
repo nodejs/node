@@ -44,7 +44,9 @@ using v8::Int32;
 using v8::Isolate;
 using v8::Local;
 using v8::MaybeLocal;
+using v8::NewStringType;
 using v8::Object;
+using v8::String;
 using v8::Value;
 
 MaybeLocal<Object> PipeWrap::Instantiate(Environment* env,
@@ -71,24 +73,32 @@ void PipeWrap::Initialize(Local<Object> target,
   Environment* env = Environment::GetCurrent(context);
   Isolate* isolate = env->isolate();
 
-  Local<FunctionTemplate> t = NewFunctionTemplate(isolate, New);
-  t->InstanceTemplate()->SetInternalFieldCount(PipeWrap::kInternalFieldCount);
+  Local<FunctionTemplate> t = env->pipe_constructor_template();
+  if (t.IsEmpty()) {
+    t = NewFunctionTemplate(isolate, New);
+    t->InstanceTemplate()->SetInternalFieldCount(PipeWrap::kInternalFieldCount);
 
-  t->Inherit(LibuvStreamWrap::GetConstructorTemplate(env));
+    t->Inherit(LibuvStreamWrap::GetConstructorTemplate(env));
 
-  SetProtoMethod(isolate, t, "bind", Bind);
-  SetProtoMethod(isolate, t, "listen", Listen);
-  SetProtoMethod(isolate, t, "connect", Connect);
-  SetProtoMethod(isolate, t, "open", Open);
+    SetProtoMethod(isolate, t, "bind", Bind);
+    SetProtoMethod(isolate, t, "listen", Listen);
+    SetProtoMethod(isolate, t, "connect", Connect);
+    SetProtoMethod(isolate, t, "open", Open);
 
-#ifdef _WIN32
-  SetProtoMethod(isolate, t, "setPendingInstances", SetPendingInstances);
+#ifndef _WIN32
+    // A named pipe has a single name rather than one per end, so no peer name
+    // is exposed on Windows.
+    SetProtoMethod(isolate, t, "getpeername", GetPeerName);
+#else
+    SetProtoMethod(isolate, t, "setPendingInstances", SetPendingInstances);
 #endif
 
-  SetProtoMethod(isolate, t, "fchmod", Fchmod);
-
-  SetConstructorFunction(context, target, "Pipe", t);
-  env->set_pipe_constructor_template(t);
+    SetProtoMethod(isolate, t, "fchmod", Fchmod);
+    t->SetClassName(FIXED_ONE_BYTE_STRING(isolate, "Pipe"));
+    env->set_pipe_constructor_template(t);
+  }
+  SetConstructorFunction(
+      context, target, "Pipe", t, SetConstructorFunctionFlag::NONE);
 
   // Create FunctionTemplate for PipeConnectWrap.
   auto cwt = AsyncWrap::MakeLazilyInitializedJSTemplate(env);
@@ -110,7 +120,9 @@ void PipeWrap::RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(Listen);
   registry->Register(Connect);
   registry->Register(Open);
-#ifdef _WIN32
+#ifndef _WIN32
+  registry->Register(GetPeerName);
+#else
   registry->Register(SetPendingInstances);
 #endif
   registry->Register(Fchmod);
@@ -213,6 +225,14 @@ void PipeWrap::Open(const FunctionCallbackInfo<Value>& args) {
   int fd;
   if (!args[0]->Int32Value(env->context()).To(&fd)) return;
 
+  // Adopting an existing descriptor gives access to whatever it is connected
+  // to, so, like bind(), listen() and connect(), it requires the net
+  // permission.
+  if (!IsProcessStdioOrIPCChannel(env, fd)) {
+    THROW_IF_INSUFFICIENT_PERMISSIONS(
+        env, permission::PermissionScope::kNet, "");
+  }
+
   int err = uv_pipe_open(&wrap->handle_, fd);
   if (err == 0) wrap->set_fd(fd);
 
@@ -258,6 +278,40 @@ void PipeWrap::Connect(const FunctionCallbackInfo<Value>& args) {
 
   args.GetReturnValue().Set(err);
 }
+
+#ifndef _WIN32
+void PipeWrap::GetPeerName(const FunctionCallbackInfo<Value>& args) {
+  PipeWrap* wrap;
+  ASSIGN_OR_RETURN_UNWRAP(
+      &wrap, args.This(), args.GetReturnValue().Set(UV_EBADF));
+  Environment* env = wrap->env();
+  CHECK(args[0]->IsObject());
+
+  MaybeStackBuffer<char, 256> buf;
+  size_t size = buf.capacity();
+  int err = uv_pipe_getpeername(&wrap->handle_, *buf, &size);
+  if (err == UV_ENOBUFS) {
+    buf.AllocateSufficientStorage(size);
+    size = buf.capacity();
+    err = uv_pipe_getpeername(&wrap->handle_, *buf, &size);
+  }
+
+  // An unbound peer has an empty name, which leaves the address unset.
+  if (err == 0 && size > 0) {
+    Local<String> name;
+    if (!String::NewFromUtf8(env->isolate(), *buf, NewStringType::kNormal, size)
+             .ToLocal(&name) ||
+        args[0]
+            .As<Object>()
+            ->Set(env->context(), env->address_string(), name)
+            .IsNothing()) {
+      return;
+    }
+  }
+
+  args.GetReturnValue().Set(err);
+}
+#endif
 
 }  // namespace node
 

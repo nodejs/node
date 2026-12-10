@@ -1,10 +1,13 @@
 #include "base_object-inl.h"
+#include "inspector/network_agent.h"
 #include "inspector/network_resource_manager.h"
 #include "inspector/protocol_helper.h"
 #include "inspector_agent.h"
 #include "inspector_io.h"
 #include "memory_tracker-inl.h"
+#include "node_errors.h"
 #include "node_external_reference.h"
+#include "node_watchdog.h"
 #include "util-inl.h"
 #include "v8-inspector.h"
 #include "v8.h"
@@ -378,6 +381,12 @@ void Open(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
   Agent* agent = env->inspector_agent();
 
+  if (ProcessTimeoutWatchdog::IsEnabled()) {
+    return THROW_ERR_INSPECTOR_NOT_AVAILABLE(
+        env,
+        "The inspector cannot be activated when --process-timeout is used");
+  }
+
   if (args.Length() > 0 && args[0]->IsUint32()) {
     uint32_t port = args[0].As<Uint32>()->Value();
     CHECK_LE(port, std::numeric_limits<uint16_t>::max());
@@ -469,6 +478,12 @@ void Initialize(Local<Object> target, Local<Value> unused,
   SetMethod(context, target, "setupNetworkTracking", SetupNetworkTracking);
   SetMethod(context, target, "putNetworkResource", PutNetworkResource);
 
+  SetConstructorFunction(context,
+                         target,
+                         "NetworkInitiator",
+                         NetworkInitiator::GetConstructorTemplate(env),
+                         SetConstructorFunctionFlag::NONE);
+
   Local<String> console_string = FIXED_ONE_BYTE_STRING(isolate, "console");
 
   // Grab the console from the binding object and expose those to our binding
@@ -503,6 +518,7 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(IsEnabled);
   registry->Register(EmitProtocolEvent);
   registry->Register(SetupNetworkTracking);
+  registry->Register(NetworkInitiator::New);
 
   registry->Register(JSBindingsConnection<LocalConnection>::New);
   registry->Register(JSBindingsConnection<LocalConnection>::Dispatch);

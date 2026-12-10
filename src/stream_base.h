@@ -10,6 +10,10 @@
 
 #include "v8.h"
 
+#include <climits>  // INT_MIN
+#include <memory>
+#include <vector>
+
 namespace node {
 
 // Forward declarations
@@ -92,6 +96,10 @@ class ShutdownWrap : public StreamReq {
 class WriteWrap : public StreamReq {
  public:
   inline void SetBackingStore(std::unique_ptr<v8::BackingStore> bs);
+  // Keeps `bs` alive until the write completes, even if it gets detached.
+  inline void RetainBackingStore(std::shared_ptr<v8::BackingStore> bs);
+  inline void ReserveRetainedBackingStores(size_t count);
+  inline void TrackBackingStores(MemoryTracker* tracker) const;
 
   inline WriteWrap(
       StreamBase* stream,
@@ -107,6 +115,7 @@ class WriteWrap : public StreamReq {
 
  private:
   std::unique_ptr<v8::BackingStore> backing_store_;
+  std::vector<std::shared_ptr<v8::BackingStore>> retained_backing_stores_;
 };
 
 
@@ -209,10 +218,17 @@ class CustomBufferJSListener : public ReportWritesToJSStreamListener {
   void OnStreamRead(ssize_t nread, const uv_buf_t& buf) override;
   void OnStreamDestroy() override { delete this; }
 
-  explicit CustomBufferJSListener(uv_buf_t buffer) : buffer_(buffer) {}
+  CustomBufferJSListener(v8::Local<v8::Object> object,
+                         v8::Local<v8::ArrayBufferView> view);
 
  private:
-  uv_buf_t buffer_;
+  void SetBuffer(v8::Local<v8::Object> object,
+                 v8::Local<v8::ArrayBufferView> view);
+
+  // Retain the backing store so the address in buffer_ cannot dangle.
+  std::shared_ptr<v8::BackingStore> backing_store_;
+  uv_buf_t buffer_ = uv_buf_init(nullptr, 0);
+  bool using_fallback_buffer_ = false;
 };
 
 
@@ -312,6 +328,7 @@ class StreamBase : public StreamResource {
     kSlot = BaseObject::kSlot,
     kStreamBaseField = AsyncWrap::kInternalFieldCount,
     kOnReadFunctionField,
+    kUserBufferField,
     kInternalFieldCount
   };
 
@@ -405,14 +422,22 @@ class StreamBase : public StreamResource {
     kArrayBufferOffset,
     kBytesWritten,
     kLastWriteWasAsync,
+    kLastWriteErr,
     kNumStreamBaseStateFields
   };
 
  private:
+  // Sentinel return value for JS methods that have set their own (object)
+  // return value and must not have it overwritten by JSMethod().
+  static constexpr int kReturnValueSet = INT_MIN;
+
   Environment* env_;
   EmitToJSStreamListener default_listener_;
 
   void SetWriteResult(const StreamWriteResult& res);
+  int FinishWrite(const v8::FunctionCallbackInfo<v8::Value>& args,
+                  const StreamWriteResult& res,
+                  bool lazy_req);
   static void AddAccessor(v8::Isolate* isolate,
                           v8::Local<v8::Signature> sig,
                           enum v8::PropertyAttribute attributes,
@@ -471,7 +496,9 @@ class SimpleWriteWrap : public WriteWrap, public OtherBase {
 
   AsyncWrap* GetAsyncWrap() override { return this; }
 
-  SET_NO_MEMORY_INFO()
+  void MemoryInfo(MemoryTracker* tracker) const override {
+    WriteWrap::TrackBackingStores(tracker);
+  }
   SET_MEMORY_INFO_NAME(SimpleWriteWrap)
   SET_SELF_SIZE(SimpleWriteWrap)
 

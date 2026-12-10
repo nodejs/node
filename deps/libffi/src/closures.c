@@ -65,6 +65,7 @@ ffi_closure_alloc (size_t size, void **code)
   static size_t page_size;
   size_t rounded_size;
   void *codeseg, *dataseg;
+  long ps;
   int prot;
 
   /* Expect that PAX mprotect is active and a separate code mapping is necessary. */
@@ -73,7 +74,12 @@ ffi_closure_alloc (size_t size, void **code)
 
   /* Obtain system page size. */
   if (!page_size)
-    page_size = sysconf(_SC_PAGESIZE);
+    {
+      ps = sysconf(_SC_PAGESIZE);
+      if (ps <= 0)
+        return NULL;
+      page_size = (size_t) ps;
+    }
 
   /* Round allocation size up to the next page, keeping in mind the size field and pointer to code map. */
   rounded_size = (size + overhead + page_size - 1) & ~(page_size - 1);
@@ -256,12 +262,23 @@ ffi_trampoline_table_alloc (void)
 
   /* We have valid trampoline and config pages */
   table = calloc (1, sizeof (ffi_trampoline_table));
+  if (table == NULL)
+    {
+      vm_deallocate (mach_task_self (), config_page, PAGE_MAX_SIZE * 2);
+      return NULL;
+    }
   table->free_count = FFI_TRAMPOLINE_COUNT;
   table->config_page = config_page;
 
   /* Create and initialize the free list */
   table->free_list_pool =
     calloc (FFI_TRAMPOLINE_COUNT, sizeof (ffi_trampoline_table_entry));
+  if (table->free_list_pool == NULL)
+    {
+      vm_deallocate (mach_task_self (), config_page, PAGE_MAX_SIZE * 2);
+      free (table);
+      return NULL;
+    }
 
   for (i = 0; i < table->free_count; i++)
     {
@@ -370,7 +387,13 @@ ffi_closure_free (void *ptr)
     }
   else if (ffi_trampoline_tables != table)
     {
-      /* Otherwise, bump this table to the top of the list */
+      /* Otherwise, bump this table to the top of the list.  Unlink it
+         from its current position first, so the old neighbours do not
+         keep pointing at it and corrupt the list (CWE-416). */
+      if (table->prev != NULL)
+	table->prev->next = table->next;
+      if (table->next != NULL)
+	table->next->prev = table->prev;
       table->prev = NULL;
       table->next = ffi_trampoline_tables;
       if (ffi_trampoline_tables != NULL)
@@ -546,13 +569,18 @@ static void *dlmalloc(size_t);
 static void dlfree(void*);
 static void *dlcalloc(size_t, size_t) MAYBE_UNUSED;
 static void *dlrealloc(void *, size_t) MAYBE_UNUSED;
+static void *dlrealloc_in_place(void *, size_t) MAYBE_UNUSED;
 static void *dlmemalign(size_t, size_t) MAYBE_UNUSED;
+static int dlposix_memalign(void **, size_t, size_t) MAYBE_UNUSED;
 static void *dlvalloc(size_t) MAYBE_UNUSED;
 static int dlmallopt(int, int) MAYBE_UNUSED;
 static size_t dlmalloc_footprint(void) MAYBE_UNUSED;
 static size_t dlmalloc_max_footprint(void) MAYBE_UNUSED;
+static size_t dlmalloc_footprint_limit(void) MAYBE_UNUSED;
+static size_t dlmalloc_set_footprint_limit(size_t) MAYBE_UNUSED;
 static void** dlindependent_calloc(size_t, size_t, void**) MAYBE_UNUSED;
 static void** dlindependent_comalloc(size_t, size_t*, void**) MAYBE_UNUSED;
+static size_t dlbulk_free(void**, size_t) MAYBE_UNUSED;
 static void *dlpvalloc(size_t) MAYBE_UNUSED;
 static int dlmalloc_trim(size_t) MAYBE_UNUSED;
 static size_t dlmalloc_usable_size(void*) MAYBE_UNUSED;
@@ -584,13 +612,49 @@ static int execfd = -1;
 /* The amount of space already allocated from the temporary file.  */
 static size_t execsize = 0;
 
+/* Identity of the file execfd referred to when it was opened.  */
+static dev_t execfd_dev;
+static ino_t execfd_ino;
+
+/* Record which file execfd refers to.  */
+static int
+execfd_remember (void)
+{
+  struct stat st;
+
+  if (fstat (execfd, &st) != 0)
+    return 0;
+  execfd_dev = st.st_dev;
+  execfd_ino = st.st_ino;
+  return 1;
+}
+
+/* Check that execfd still refers to the file it was opened for.  The
+   host does not know about the descriptor and may close it (e.g., with
+   closefrom (3) when it becomes a daemon); the number then goes to the
+   next file it opens, which libffi would extend and map as code.  */
+static int
+execfd_is_ours (void)
+{
+  struct stat st;
+
+  return (fstat (execfd, &st) == 0
+	  && st.st_dev == execfd_dev
+	  && st.st_ino == execfd_ino);
+}
+
 #ifdef HAVE_MEMFD_CREATE
 /* Open a temporary file name, and immediately unlink it.  */
 static int
 open_temp_exec_file_memfd (const char *name)
 {
   int fd;
+#ifdef MFD_ALLOW_SEALING
+  /* Let ffi_tramp_get_temp_file () seal the file once it has been filled.  */
+  fd = memfd_create (name, MFD_CLOEXEC | MFD_ALLOW_SEALING);
+#else
   fd = memfd_create (name, MFD_CLOEXEC);
+#endif
   return fd;
 }
 #endif
@@ -605,6 +669,12 @@ open_temp_exec_file_name (char *name, int flags MAYBE_UNUSED)
   fd = mkostemp (name, flags);
 #else
   fd = mkstemp (name);
+  /* The descriptor is read-write and backs executable code: a program
+     the host execs must not inherit it.  */
+# ifdef FD_CLOEXEC
+  if (fd != -1)
+    (void) fcntl (fd, F_SETFD, FD_CLOEXEC);
+# endif
 #endif
 
   if (fd != -1)
@@ -737,12 +807,14 @@ static struct
 #endif /* HAVE_MNTENT */
 };
 
+#define OPEN_TEMP_EXEC_FILE_OPTS_COUNT \
+  (sizeof (open_temp_exec_file_opts) / sizeof (*open_temp_exec_file_opts))
+
 /* Current index into open_temp_exec_file_opts.  */
-static int open_temp_exec_file_opts_idx = 0;
+static size_t open_temp_exec_file_opts_idx = 0;
 
 /* Reset a current multi-call func, then advances to the next entry.
-   If we're at the last, go back to the first and return nonzero,
-   otherwise return zero.  */
+   Return nonzero after advancing past the last entry.  */
 static int
 open_temp_exec_file_opts_next (void)
 {
@@ -750,15 +822,7 @@ open_temp_exec_file_opts_next (void)
     open_temp_exec_file_opts[open_temp_exec_file_opts_idx].func (NULL);
 
   open_temp_exec_file_opts_idx++;
-  if (open_temp_exec_file_opts_idx
-      == (sizeof (open_temp_exec_file_opts)
-	  / sizeof (*open_temp_exec_file_opts)))
-    {
-      open_temp_exec_file_opts_idx = 0;
-      return 1;
-    }
-
-  return 0;
+  return open_temp_exec_file_opts_idx == OPEN_TEMP_EXEC_FILE_OPTS_COUNT;
 }
 
 /* Return a file descriptor of a temporary zero-sized file in a
@@ -767,6 +831,9 @@ int
 open_temp_exec_file (void)
 {
   int fd;
+
+  if (open_temp_exec_file_opts_idx == OPEN_TEMP_EXEC_FILE_OPTS_COUNT)
+    return -1;
 
   do
     {
@@ -793,13 +860,15 @@ open_temp_exec_file (void)
    Failure to allocate the space will cause SIGBUS to be thrown when
    the mapping is subsequently written to.  */
 static int
-allocate_space (int fd, off_t len)
+allocate_space (int fd, off_t offset, off_t len)
 {
   static long page_size;
 
   /* Obtain system page size. */
   if (!page_size)
     page_size = sysconf(_SC_PAGESIZE);
+  if (page_size <= 0)
+    return -1;
 
   unsigned char buf[page_size];
   memset (buf, 0, page_size);
@@ -807,12 +876,199 @@ allocate_space (int fd, off_t len)
   while (len > 0)
     {
       off_t to_write = (len < page_size) ? len : page_size;
-      if (write (fd, buf, to_write) < to_write)
+      /* Write at OFFSET rather than at the file position, which a failed
+	 mapping that truncated the file back would have left behind.  */
+      if (pwrite (fd, buf, to_write, offset) < to_write)
         return -1;
+      offset += to_write;
       len -= to_write;
     }
 
   return 0;
+}
+
+/* The two views dlmmap_locked creates are MAP_SHARED mappings of execfd,
+   so after fork () the child would keep a writable view of, and a
+   read-write descriptor for, the code the parent executes, and both
+   processes would carve closures out of the same chunks, each guided by
+   its own copy of the allocator state.  A less privileged child could
+   rewrite the parent's closures.  The handlers below give the child a
+   private copy of every dual-mapped segment, at the same addresses, and
+   take the parent's file away from it.  The copy is made before the fork
+   with the allocator locked, because the parent may change the shared
+   pages as soon as fork () returns, and because creating the file is not
+   async-signal-safe.  */
+
+static int dlmmap_fork_handlers_registered = 0;
+
+/* A dual-mapped segment as recorded for the child about to be forked.
+   Kept in private memory: the records of all but the newest segment live
+   inside the shared pages themselves.  */
+struct dlmmap_fork_segment
+{
+  char *base;
+  size_t size;
+  ptrdiff_t exec_offset;
+};
+
+static struct dlmmap_fork_segment *dlmmap_fork_segments = NULL;
+static size_t dlmmap_fork_nsegments = 0;
+static size_t dlmmap_fork_map_size = 0;
+
+/* A file holding the contents of dlmmap_fork_segments, in that order.  */
+static int dlmmap_fork_fd = -1;
+
+/* Write every recorded segment to FD, and check that FD can be mapped
+   for execution.  */
+static int
+dlmmap_fork_copy_segments (int fd)
+{
+  size_t i;
+  void *probe;
+
+  for (i = 0; i < dlmmap_fork_nsegments; i++)
+    {
+      const char *p = dlmmap_fork_segments[i].base;
+      size_t left = dlmmap_fork_segments[i].size;
+
+      while (left > 0)
+	{
+	  ssize_t n = write (fd, p, left);
+	  if (n < 0 && errno == EINTR)
+	    continue;
+	  if (n <= 0)
+	    return -1;
+	  p += n;
+	  left -= n;
+	}
+    }
+
+  probe = mmap (NULL, malloc_getpagesize, PROT_READ | PROT_EXEC, MAP_SHARED,
+		fd, 0);
+  if (probe == MAP_FAILED)
+    return -1;
+  munmap (probe, malloc_getpagesize);
+
+  return 0;
+}
+
+static void
+dlmmap_fork_reset (void)
+{
+  if (dlmmap_fork_segments != NULL)
+    munmap (dlmmap_fork_segments, dlmmap_fork_map_size);
+  dlmmap_fork_segments = NULL;
+  dlmmap_fork_nsegments = 0;
+  dlmmap_fork_map_size = 0;
+  dlmmap_fork_fd = -1;
+}
+
+static void
+dlmmap_fork_prepare (void)
+{
+  msegmentptr seg;
+  size_t i, n = 0;
+  void *map;
+
+  (void) PREACTION (gm);
+  pthread_mutex_lock (&open_temp_exec_file_mutex);
+
+  for (seg = &gm->seg; seg != NULL; seg = seg->next)
+    if (seg->exec_offset != 0)
+      n++;
+
+  if (n == 0)
+    return;
+
+  /* Not malloc: the child releases this after fork, when it may only use
+     async-signal-safe functions.  */
+  map = mmap (NULL, n * sizeof (*dlmmap_fork_segments),
+	      PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (map == MAP_FAILED)
+    return;
+  dlmmap_fork_segments = map;
+  dlmmap_fork_map_size = n * sizeof (*dlmmap_fork_segments);
+
+  i = 0;
+  for (seg = &gm->seg; seg != NULL; seg = seg->next)
+    if (seg->exec_offset != 0)
+      {
+	dlmmap_fork_segments[i].base = seg->base;
+	dlmmap_fork_segments[i].size = seg->size;
+	dlmmap_fork_segments[i].exec_offset = seg->exec_offset;
+	i++;
+      }
+  dlmmap_fork_nsegments = n;
+
+  open_temp_exec_file_opts_idx = 0;
+  while ((dlmmap_fork_fd = open_temp_exec_file ()) != -1
+	 && dlmmap_fork_copy_segments (dlmmap_fork_fd) != 0)
+    close (dlmmap_fork_fd);
+  if (open_temp_exec_file_opts_idx < OPEN_TEMP_EXEC_FILE_OPTS_COUNT
+      && open_temp_exec_file_opts[open_temp_exec_file_opts_idx].repeat)
+    open_temp_exec_file_opts_next ();
+}
+
+static void
+dlmmap_fork_parent (void)
+{
+  if (dlmmap_fork_fd != -1)
+    close (dlmmap_fork_fd);
+  dlmmap_fork_reset ();
+
+  pthread_mutex_unlock (&open_temp_exec_file_mutex);
+  POSTACTION (gm);
+}
+
+static void
+dlmmap_fork_child (void)
+{
+  size_t i;
+  off_t offset = 0;
+
+  /* The copy has the same contents, so the segment records and chunks in
+     the remapped pages still match the allocator state inherited from
+     the parent.  If no copy could be made, or a view cannot be replaced,
+     make both views inaccessible rather than keep sharing them: a child
+     that never touches those closures (e.g. one that goes on to exec) is
+     unaffected, and one that does faults instead of reaching the
+     parent's code.  */
+  for (i = 0; i < dlmmap_fork_nsegments; i++)
+    {
+      struct dlmmap_fork_segment *s = &dlmmap_fork_segments[i];
+
+      if (dlmmap_fork_fd == -1
+	  || mmap (s->base + s->exec_offset, s->size, PROT_READ | PROT_EXEC,
+		   MAP_SHARED | MAP_FIXED, dlmmap_fork_fd, offset) == MAP_FAILED
+	  || mmap (s->base, s->size, PROT_READ | PROT_WRITE,
+		   MAP_SHARED | MAP_FIXED, dlmmap_fork_fd, offset) == MAP_FAILED)
+	{
+	  (void) mmap (s->base + s->exec_offset, s->size, PROT_NONE,
+		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+	  (void) mmap (s->base, s->size, PROT_NONE,
+		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+	}
+
+      offset += s->size;
+    }
+
+  /* Drop the parent's file: even unmapped, it would let the child write
+     to pages the parent maps later.  */
+  if (execfd != -1)
+    close (execfd);
+  execfd = dlmmap_fork_fd;
+  execsize = execfd != -1 ? (size_t) offset : 0;
+  if (execfd != -1 && !execfd_remember ())
+    {
+      close (execfd);
+      execfd = -1;
+      execsize = 0;
+    }
+
+  dlmmap_fork_reset ();
+
+  pthread_mutex_unlock (&open_temp_exec_file_mutex);
+  POSTACTION (gm);
 }
 
 /* Map in a chunk of memory from the temporary exec file into separate
@@ -825,6 +1081,24 @@ dlmmap_locked (void *start, size_t length, int prot, int flags, off_t offset)
 {
   void *ptr;
 
+  /* Never hand out shared views without the fork handlers in place.  */
+  if (!dlmmap_fork_handlers_registered)
+    {
+      if (pthread_atfork (dlmmap_fork_prepare, dlmmap_fork_parent,
+			  dlmmap_fork_child) != 0)
+	return MFAIL;
+      dlmmap_fork_handlers_registered = 1;
+    }
+
+  if (execfd != -1 && !execfd_is_ours ())
+    {
+      /* The host closed our descriptor and the number may belong to one
+	 of its own files now.  Leave it alone and start a new file; the
+	 segments mapped from the old one stay valid.  */
+      execfd = -1;
+      execsize = 0;
+    }
+
   if (execfd == -1)
     {
       open_temp_exec_file_opts_idx = 0;
@@ -832,11 +1106,25 @@ dlmmap_locked (void *start, size_t length, int prot, int flags, off_t offset)
       execfd = open_temp_exec_file ();
       if (execfd == -1)
 	return MFAIL;
+      if (!execfd_remember ())
+	{
+	  close (execfd);
+	  execfd = -1;
+	  return MFAIL;
+	}
     }
+
+  /* Refuse a chunk whose end would wrap execsize around or could not be
+     represented as a file offset: it would be mapped on top of chunks
+     still in use.  */
+  if (length > MAX_SIZE_T - execsize
+      || (off_t) (execsize + length) < 0
+      || (size_t) (off_t) (execsize + length) != execsize + length)
+    return MFAIL;
 
   offset = execsize;
 
-  if (allocate_space (execfd, length))
+  if (allocate_space (execfd, offset, length))
     return MFAIL;
 
   flags &= ~(MAP_PRIVATE | MAP_ANONYMOUS);
@@ -849,6 +1137,7 @@ dlmmap_locked (void *start, size_t length, int prot, int flags, off_t offset)
       if (!offset)
 	{
 	  close (execfd);
+	  execfd = -1;
 	  goto retry_open;
 	}
       if (ftruncate (execfd, offset) != 0)
@@ -861,6 +1150,7 @@ dlmmap_locked (void *start, size_t length, int prot, int flags, off_t offset)
       return MFAIL;
     }
   else if (!offset
+	   && open_temp_exec_file_opts_idx < OPEN_TEMP_EXEC_FILE_OPTS_COUNT
 	   && open_temp_exec_file_opts[open_temp_exec_file_opts_idx].repeat)
     open_temp_exec_file_opts_next ();
 
@@ -898,10 +1188,41 @@ dlmmap (void *start, size_t length, int prot,
 	  && flags == (MAP_PRIVATE | MAP_ANONYMOUS)
 	  && fd == -1 && offset == 0);
 
-  if (execfd == -1 && ffi_tramp_is_supported ())
+#if defined (POWERPC) && defined (POWERPC64) \
+    && (!defined (_CALL_ELF) || _CALL_ELF != 2)
+  /* Under the 64-bit ELFv1 ABI a closure's "trampoline" is a function
+     descriptor (see ffi_prep_closure_loc_linux64): data that the caller
+     reads, never code that is executed.  Static trampolines cannot be
+     used there, and closure memory needs no PROT_EXEC at all, so do not
+     fall through to a writable and executable mapping.  */
+  ptr = mmap (start, length, prot & ~PROT_EXEC, flags, fd, offset);
+  return ptr;
+#else
+  if (execfd == -1)
     {
-      ptr = mmap (start, length, prot & ~PROT_EXEC, flags, fd, offset);
-      return ptr;
+      int supported = ffi_tramp_is_supported ();
+
+      if (supported < 0)
+	{
+	  /* Static trampolines could not be set up for want of file
+	     descriptors or memory.  Fail this allocation and let the next
+	     one try again, from the first temporary file location, rather
+	     than commit the process to writable and executable closures
+	     for good.  */
+	  pthread_mutex_lock (&open_temp_exec_file_mutex);
+	  if (open_temp_exec_file_opts_idx < OPEN_TEMP_EXEC_FILE_OPTS_COUNT
+	      && open_temp_exec_file_opts[open_temp_exec_file_opts_idx].repeat)
+	    open_temp_exec_file_opts_next ();
+	  open_temp_exec_file_opts_idx = 0;
+	  pthread_mutex_unlock (&open_temp_exec_file_mutex);
+	  return MFAIL;
+	}
+
+      if (supported)
+	{
+	  ptr = mmap (start, length, prot & ~PROT_EXEC, flags, fd, offset);
+	  return ptr;
+	}
     }
 
   /* -1 != execfd hints that we already decided to use dlmmap_locked
@@ -938,28 +1259,28 @@ dlmmap (void *start, size_t length, int prot,
   pthread_mutex_unlock (&open_temp_exec_file_mutex);
 
   return ptr;
+#endif
 }
 
-/* Release memory at the given address, as well as the corresponding
-   executable page if it's separate.  */
+/* Release memory at the given address, unless it is one of the views of
+   the temporary exec file.  */
 static int
 dlmunmap (void *start, size_t length)
 {
-  /* We don't bother decreasing execsize or truncating the file, since
-     we can't quite tell whether we're unmapping the end of the file.
-     We don't expect frequent deallocation anyway.  If we did, we
-     could locate pages in the file by writing to the pages being
-     deallocated and checking that the file contents change.
-     Yuck.  */
   msegmentptr seg = segment_holding (gm, start);
-  void *code;
 
-  if (seg && (code = add_segment_exec_offset (start, seg)) != start)
-    {
-      int ret = munmap (code, length);
-      if (ret)
-	return ret;
-    }
+  /* dlmmap_locked takes every new chunk at the end of the file and does
+     not know which ranges of it are unused, so a released chunk would
+     leave a hole in the file that is never reused: a process that
+     creates and frees closures in bursts would grow the file without
+     bound, and on 32-bit hosts execsize would eventually wrap and map new
+     chunks over live closures.  Keep such segments instead, as dlmalloc
+     does when munmap fails; the file then never grows past the peak
+     closure footprint.  This also keeps every dual-mapped byte of the
+     file reachable through a segment, which dlmmap_fork_prepare relies
+     on.  */
+  if (seg && seg->exec_offset != 0)
+    return -1;
 
   return munmap (start, length);
 }
@@ -982,6 +1303,32 @@ segment_holding_code (mstate m, char* addr)
 
 #endif /* !(defined(_WIN32) || defined(__OS2__)) || defined (__CYGWIN__) || defined(__INTERIX) */
 
+/* Return nonzero if PTR lies in one of dlmalloc's segments, storing the
+   distance to its executable view in *EXEC_OFFSET.  dlmalloc and dlfree
+   relink the segment list and unmap segments that hold its records, so
+   it may only be walked with the allocator lock held, and a record is
+   not valid once the lock is dropped.  */
+static int
+closure_exec_offset (void *ptr, ptrdiff_t *exec_offset)
+{
+  msegmentptr seg;
+  int found = 0;
+
+  ensure_initialization ();
+  if (!PREACTION (gm))
+    {
+      seg = segment_holding (gm, ptr);
+      if (seg)
+	{
+	  found = 1;
+	  *exec_offset = seg->exec_offset;
+	}
+      POSTACTION (gm);
+    }
+
+  return found;
+}
+
 /* Allocate a chunk of memory with the given size.  Returns a pointer
    to the writable address, and sets *CODE to the executable
    corresponding virtual address.  */
@@ -989,6 +1336,7 @@ void *
 ffi_closure_alloc (size_t size, void **code)
 {
   void *ptr, *ftramp;
+  ptrdiff_t exec_offset = 0;
 
   if (!code)
     return NULL;
@@ -997,9 +1345,12 @@ ffi_closure_alloc (size_t size, void **code)
 
   if (ptr)
     {
-      msegmentptr seg = segment_holding (gm, ptr);
-
-      *code = FFI_FN (add_segment_exec_offset (ptr, seg));
+      closure_exec_offset (ptr, &exec_offset);
+      /* FFI_FN does not parenthesize its argument, so the sum has to be
+	 parenthesized here: otherwise the cast applies to PTR alone and
+	 the addition is done on a function pointer, which is a GNU
+	 extension that other compilers reject.  */
+      *code = FFI_FN (((char *) ptr + exec_offset));
       if (!ffi_tramp_is_supported ())
         return ptr;
 
@@ -1019,15 +1370,16 @@ ffi_closure_alloc (size_t size, void **code)
 void *
 ffi_data_to_code_pointer (void *data)
 {
-  msegmentptr seg = segment_holding (gm, data);
+  ptrdiff_t exec_offset;
+
   /* We expect closures to be allocated with ffi_closure_alloc(), in
-     which case seg will be non-NULL.  However, some users take on the
+     which case they lie in a segment.  However, some users take on the
      burden of managing this memory themselves, in which case this
      we'll just return data. */
-  if (seg)
+  if (closure_exec_offset (data, &exec_offset))
     {
       if (!ffi_tramp_is_supported ())
-        return add_segment_exec_offset (data, seg);
+        return (char *) data + exec_offset;
       return ffi_tramp_get_addr (((ffi_closure *) data)->ftramp);
     }
   else
@@ -1042,10 +1394,16 @@ void
 ffi_closure_free (void *ptr)
 {
 #if FFI_CLOSURE_FREE_CODE
-  msegmentptr seg = segment_holding_code (gm, ptr);
+  msegmentptr seg;
 
-  if (seg)
-    ptr = sub_segment_exec_offset (ptr, seg);
+  ensure_initialization ();
+  if (!PREACTION (gm))
+    {
+      seg = segment_holding_code (gm, ptr);
+      if (seg)
+	ptr = sub_segment_exec_offset (ptr, seg);
+      POSTACTION (gm);
+    }
 #endif
   if (ffi_tramp_is_supported ())
     ffi_tramp_free (((ffi_closure *) ptr)->ftramp);
@@ -1056,8 +1414,9 @@ ffi_closure_free (void *ptr)
 int
 ffi_tramp_is_present (void *ptr)
 {
-  msegmentptr seg = segment_holding (gm, ptr);
-  return seg != NULL && ffi_tramp_is_supported();
+  ptrdiff_t exec_offset;
+
+  return closure_exec_offset (ptr, &exec_offset) && ffi_tramp_is_supported();
 }
 
 # else /* ! FFI_MMAP_EXEC_WRIT */

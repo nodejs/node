@@ -52,10 +52,10 @@ const clientSession = await connect(serverEndpoint.address, {
 await clientSession.opened;
 
 // Send datagrams.
-await clientSession.sendDatagram(new Uint8Array([1]));
-await clientSession.sendDatagram(new Uint8Array([2]));
-await clientSession.sendDatagram(new Uint8Array([3]));
-await clientSession.sendDatagram(new Uint8Array([4]));
+clientSession.sendDatagram(new Uint8Array([1]));
+clientSession.sendDatagram(new Uint8Array([2]));
+clientSession.sendDatagram(new Uint8Array([3]));
+clientSession.sendDatagram(new Uint8Array([4]));
 
 await Promise.all([serverGot.promise, allStatusDone.promise]);
 
