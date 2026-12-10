@@ -522,6 +522,50 @@ test('handshakes that stall or break are tlsClientErrors', async () => {
   await stop(server);
 });
 
+test('clients without an accepted certificate are refused', async () => {
+  const server = https.createServer({
+    batched: true,
+    ...tlsOptions,
+    ca: [fixtures.readKey('ca1-cert.pem')],
+    requestCert: true,
+  }, common.mustCall((req, res) => {
+    res.end(`${req.socket.authorized}`);
+  }));
+  // Only the accepted client gets this far.
+  server.on('secureConnection', common.mustCall());
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const nextError = common.mustCall(() => new Promise((resolve) => {
+    server.once('tlsClientError', common.mustCall((err, socket) => {
+      assert.ok(socket instanceof tls.TLSSocket);
+      resolve(err);
+    }));
+  }), 2);
+  // Resolves with the response body, empty when the server ends the
+  // connection first.
+  const attempt = (options) => tlsRequest(port, options)
+    .then(({ body }) => body, () => '');
+
+  assert.strictEqual(await attempt(tlsOptions), 'true');
+
+  // A certificate of another authority.
+  let error = nextError();
+  assert.strictEqual(await attempt({
+    key: fixtures.readKey('agent3-key.pem'),
+    cert: fixtures.readKey('agent3-cert.pem'),
+  }), '');
+  let err = await error;
+  assert.strictEqual(err.code, 'ECONNRESET');
+  assert.strictEqual(err.message, 'socket hang up');
+
+  // No certificate.
+  error = nextError();
+  assert.strictEqual(await attempt(), '');
+  err = await error;
+  assert.strictEqual(err.code, 'ERR_SSL_PEER_DID_NOT_RETURN_A_CERTIFICATE');
+  await stop(server);
+});
+
 (async () => {
   for (const { name, fn } of tests) {
     try {
