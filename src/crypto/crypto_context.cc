@@ -2312,8 +2312,14 @@ void SecureContext::SetECDHCurve(const FunctionCallbackInfo<Value>& args) {
   CHECK(args[0]->IsString());
 
   Utf8Value curve(env->isolate(), args[0]);
+  constexpr std::string_view kNodeDefault = DEFAULT_GROUP_LIST_CORE;
+  const char* groups = *curve;
+  if (curve == "auto") {
+    if (kNodeDefault == "auto") return;
+    groups = kNodeDefault.data();
+  }
 
-  if (curve != "auto" && !SSL_CTX_set1_curves_list(sc->ctx_.get(), *curve)) {
+  if (!SSL_CTX_set1_curves_list(sc->ctx_.get(), groups)) {
     return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to set ECDH curve");
   }
 }

@@ -2252,11 +2252,12 @@ changes:
     historical name of this option refers to ECDH key agreement in TLSv1.2 and
     below. In TLSv1.3, this option configures the TLS Supported Groups and
     key share groups offered or accepted by the TLS stack. Set to `auto` to
-    use the OpenSSL default list, which prefers the `X25519MLKEM768` hybrid
-    post-quantum group. A list replaces the default list, so a list without a
+    use the Node.js default list described in [`tls.DEFAULT_ECDH_CURVE`][].
+    A list replaces the default list, so a list without a
     post-quantum group disables post-quantum key exchange. The `DEFAULT`
-    keyword stands for the default list within a list, for example
-    `DEFAULT:SecP384r1MLKEM1024`. See [perfect forward secrecy][]. Use
+    keyword stands for the OpenSSL default list within a list, for example
+    `DEFAULT:SecP384r1MLKEM1024`. See the OpenSSL [group list format][] for
+    the full syntax. See [perfect forward secrecy][]. Use
     [`crypto.getCurves()`][] to obtain a list of available elliptic curve
     names. For TLS group names, use
     `openssl list -tls-groups` or consult the [IANA TLS Supported Groups
@@ -2706,6 +2707,11 @@ or loaded from a file indicated by `NODE_EXTRA_CA_CERTS`, use
 <!-- YAML
 added: v0.11.13
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68164
+    description: With OpenSSL 3.5 or later, `'auto'` selects a Node.js group
+                 list that adds `SecP384r1MLKEM1024` and accepts a key share
+                 for any supported classical group.
   - version: v10.0.0
     pr-url: https://github.com/nodejs/node/pull/16853
     description: Default value changed to `'auto'`.
@@ -2713,10 +2719,18 @@ changes:
 
 The default named curve or TLS group list to use for key agreement in TLS
 clients and servers. The default value is `'auto'`, or the value of the
-[`--tls-groups`][] command-line option. `'auto'` uses the OpenSSL default list.
-With the bundled OpenSSL, that list prefers the `X25519MLKEM768` hybrid
-post-quantum group for TLSv1.3. See [`tls.createSecureContext()`][] for further
-information.
+[`--tls-groups`][] command-line option. With OpenSSL 3.5 or later, `'auto'`
+selects this list:
+
+```text
+?*X25519MLKEM768:?SecP256r1MLKEM768:?SecP384r1MLKEM1024:?curveSM2MLKEM768 / ?*X25519:?secp256r1:?X448:?secp384r1:?secp521r1 / ?curveSM2 / ?ffdhe2048:?ffdhe3072
+```
+
+Clients send key shares for `X25519MLKEM768` and `X25519`. See the OpenSSL
+[group list format][] for the meaning of the `/`, `*` and `?` syntax.
+
+With earlier OpenSSL versions, `'auto'` selects the OpenSSL default list. See
+[`tls.createSecureContext()`][] for further information.
 
 ## `tls.DEFAULT_MAX_VERSION`
 
@@ -2843,4 +2857,5 @@ added: v0.11.3
 [certificate object]: #certificate-object
 [cipher list format]: https://www.openssl.org/docs/man3.0/man1/ciphers.html#CIPHER-LIST-FORMAT
 [forward secrecy]: https://en.wikipedia.org/wiki/Perfect_forward_secrecy
+[group list format]: https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/
 [perfect forward secrecy]: #perfect-forward-secrecy
