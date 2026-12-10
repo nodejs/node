@@ -564,6 +564,122 @@ test('listen() reports an address in use', async () => {
   await stop(server);
 });
 
+test('listen() reports descriptors it cannot listen on', async () => {
+  if (common.isWindows) return;
+  const fs = require('fs');
+  const listenError = common.mustCall((fd) => new Promise((resolve) => {
+    const server = createBatchedServer(common.mustNotCall());
+    server.on('listening', common.mustNotCall());
+    server.on('error', common.mustCall((err) => {
+      assert.strictEqual(err.syscall, 'listen');
+      assert.strictEqual(server.listening, false);
+      resolve(err.code);
+    }));
+    server.listen({ fd });
+  }), 2);
+
+  // Not a socket.
+  const file = fs.openSync(__filename, 'r');
+  assert.strictEqual(await listenError(file), 'EINVAL');
+  fs.closeSync(file);
+
+  // A descriptor that a handle of this event loop owns.
+  const tcp = net.createServer();
+  await new Promise((resolve) => tcp.listen(0, '127.0.0.1', resolve));
+  assert.strictEqual(await listenError(tcp._handle.fd), 'EEXIST');
+  await new Promise((resolve) => tcp.close(resolve));
+});
+
+test('HTTP/1.0 responses of unknown length end with the connection', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.write('a');
+    res.end('b');
+  }));
+  const text = await raw(port,
+                         'GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n');
+  assert.match(text, /^HTTP\/1\.1 200 OK\r\n/);
+  assert.doesNotMatch(text, /transfer-encoding/i);
+  assert.match(text, /\r\nConnection: close\r\n/);
+  assert.match(text, /\r\n\r\nab$/);
+  await stop(server);
+});
+
+test('more pipelined requests than are parsed ahead', async () => {
+  const count = 100;
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.end(req.url);
+  }, count));
+  let request = '';
+  for (let i = 0; i < count; i++) {
+    request += `GET /${i} HTTP/1.1\r\nHost: x\r\n` +
+               `${i === count - 1 ? 'Connection: close\r\n' : ''}\r\n`;
+  }
+  const text = await raw(port, request);
+  const bodies = text.split('HTTP/1.1 ').slice(1)
+    .map((response) => response.slice(response.indexOf('\r\n\r\n') + 4));
+  assert.deepStrictEqual(bodies,
+                         Array.from({ length: count }, (_, i) => `/${i}`));
+  await stop(server);
+});
+
+test('listen() reports a Unix socket path in use', async () => {
+  if (common.isWindows) return;
+  const tmpdir = require('../common/tmpdir');
+  tmpdir.refresh();
+  const first = createBatchedServer(common.mustNotCall());
+  await new Promise((resolve) => first.listen(common.PIPE, resolve));
+  const second = createBatchedServer(common.mustNotCall());
+  const { promise, resolve } = Promise.withResolvers();
+  second.on('listening', common.mustNotCall());
+  second.on('error', common.mustCall((err) => {
+    assert.strictEqual(err.code, 'EADDRINUSE');
+    assert.strictEqual(err.syscall, 'listen');
+    assert.strictEqual(err.address, common.PIPE);
+    resolve();
+  }));
+  second.listen(common.PIPE);
+  await promise;
+  assert.strictEqual(second.listening, false);
+  await stop(first);
+});
+
+test('chunk extensions that are too long get a 413 reply', async () => {
+  const { server, port } = await start(common.mustCallAtLeast((req) => {
+    req.resume();
+  }, 0));
+  const text = await raw(port,
+                         'POST / HTTP/1.1\r\nHost: x\r\n' +
+                         'Transfer-Encoding: chunked\r\n\r\n' +
+                         `1;${'a'.repeat(20000)}`);
+  assert.match(text,
+               /^HTTP\/1\.1 413 Payload Too Large\r\nConnection: close\r\n\r\n$/);
+  await stop(server);
+});
+
+test('request heads that take too long get a 408 reply', async () => {
+  const { server, port } = await start(common.mustNotCall(), {
+    headersTimeout: 50,
+  });
+  const text = await raw(port, 'GET / HTTP/1.1\r\nHost: x\r\n');
+  assert.match(text,
+               /^HTTP\/1\.1 408 Request Timeout\r\nConnection: close\r\n\r\n$/);
+  await stop(server);
+});
+
+test('servers appear in heap snapshots', async () => {
+  const { internalBinding } = require('internal/test/binding');
+  const { buildEmbedderGraph } = internalBinding('heap_utils');
+  const { server } = await start(common.mustNotCall());
+  const node = buildEmbedderGraph()
+    .find((node) => node.name === 'Node / BatchServer');
+  assert.ok(node, 'no BatchServer node in the embedder graph');
+  const fields = node.edges.map(({ name }) => name);
+  for (const name of ['slab', 'heads', 'bodies']) {
+    assert.ok(fields.includes(name), `no ${name} field in ${fields}`);
+  }
+  await stop(server);
+});
+
 (async () => {
   for (const { name, fn } of tests) {
     try {
