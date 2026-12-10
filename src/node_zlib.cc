@@ -1893,8 +1893,19 @@ void ZstdCompressContext::DoThreadPoolWork() {
   }
   // Zstd overrides a configured pledge when the first call uses ZSTD_e_end.
   size_t const input_pos = input_.pos;
-  size_t const remaining =
-      ZSTD_compressStream2(cctx_.get(), &output_, &input_, flush_);
+  // With ZSTD_c_nbWorkers >= 1, ZSTD_e_continue can return with input left and
+  // output space free, which lib/zlib.js treats as the end of the stream.
+  size_t remaining;
+  while (true) {
+    const size_t in_pos = input_.pos;
+    const size_t out_pos = output_.pos;
+    remaining = ZSTD_compressStream2(cctx_.get(), &output_, &input_, flush_);
+    if (flush_ != ZSTD_e_continue || ZSTD_isError(remaining) ||
+        input_.pos == input_.size || output_.pos == output_.size ||
+        (input_.pos == in_pos && output_.pos == out_pos)) {
+      break;
+    }
+  }
   if (consumed_src_size_.has_value()) {
     *consumed_src_size_ += input_.pos - input_pos;
   }
