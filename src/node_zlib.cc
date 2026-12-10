@@ -209,6 +209,7 @@ class ZlibContext final : public MemoryRetainer {
     auto_detect_ = mode == UNZIP;
   }
   CompressionError ResetStream();
+  bool IsStreamFinished() const { return stream_finished_; }
 
   // Zlib-specific:
   void Init(int level,
@@ -257,6 +258,14 @@ class ZlibContext final : public MemoryRetainer {
   // returned Z_STREAM_END.
   bool stream_complete_ = true;
   bool output_emitted_ = false;
+  // Whether the current write reached the end of the compressed stream
+  // (Z_STREAM_END). Reported by the synchronous incremental API's `finished`
+  // flag. Unlike stream_complete_, this starts false and only becomes true once
+  // the end-of-stream marker has actually been decoded/emitted, so it can be
+  // used for both compression and decompression. Written on the threadpool
+  // worker during a threaded write and read from the JS thread by
+  // getStreamFinished(), so it must be atomic.
+  std::atomic<bool> stream_finished_ = false;
 
   z_stream strm_;
 };
@@ -293,6 +302,7 @@ class BrotliEncoderContext final : public BrotliContext {
   CompressionError ResetStream();
   CompressionError SetParams(int key, uint32_t value);
   CompressionError GetErrorInfo() const;
+  bool IsStreamFinished() const { return stream_finished_; }
 
   SET_MEMORY_INFO_NAME(BrotliEncoderContext)
   SET_SELF_SIZE(BrotliEncoderContext)
@@ -300,6 +310,7 @@ class BrotliEncoderContext final : public BrotliContext {
 
  private:
   bool last_result_ = false;
+  std::atomic<bool> stream_finished_ = false;
   DeleteFnPtr<BrotliEncoderState, BrotliEncoderDestroyInstance> state_;
   DeleteFnPtr<BrotliEncoderPreparedDictionary,
               BrotliEncoderDestroyPreparedDictionary>
@@ -318,13 +329,15 @@ class BrotliDecoderContext final : public BrotliContext {
   CompressionError ResetStream();
   CompressionError SetParams(int key, uint32_t value);
   CompressionError GetErrorInfo() const;
+  bool IsStreamFinished() const { return stream_finished_; }
 
   SET_MEMORY_INFO_NAME(BrotliDecoderContext)
   SET_SELF_SIZE(BrotliDecoderContext)
   SET_NO_MEMORY_INFO()  // state_ is covered through allocation tracking.
 
  private:
-  BrotliDecoderResult last_result_ = BROTLI_DECODER_RESULT_SUCCESS;
+  BrotliDecoderResult last_result_ = BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT;
+  std::atomic<bool> stream_finished_ = false;
   BrotliDecoderErrorCode error_ = BROTLI_DECODER_NO_ERROR;
   std::string error_string_;
   DeleteFnPtr<BrotliDecoderState, BrotliDecoderDestroyInstance> state_;
@@ -366,6 +379,7 @@ class ZstdCompressContext final : public ZstdContext {
   void Close();
   void DoThreadPoolWork();
   CompressionError ResetStream();
+  bool IsStreamFinished() const { return frame_ended_; }
 
   // Zstd specific:
   CompressionError Init(uint64_t pledged_src_size,
@@ -385,14 +399,14 @@ class ZstdCompressContext final : public ZstdContext {
 
   uint64_t pledged_src_size_ = ZSTD_CONTENTSIZE_UNKNOWN;
   std::optional<uint64_t> consumed_src_size_;
-  bool frame_ended_ = false;
+  std::atomic<bool> frame_ended_ = false;
 
   // A frame is complete once ZSTD_compressStream2() has been called with
   // ZSTD_e_end and has returned 0. Resetting an incomplete frame is only unsafe
   // once some of that frame has already been written out: those bytes cannot be
   // discarded, and the next frame would be appended to the fragment. Unflushed
   // internal state alone is cancelled by ZSTD_reset_session_only.
-  bool frame_complete_ = true;
+  std::atomic<bool> frame_complete_ = true;
   bool frame_output_emitted_ = false;
 };
 
@@ -405,6 +419,7 @@ class ZstdDecompressContext final : public ZstdContext {
   void DoThreadPoolWork();
   CompressionError GetErrorInfo() const;
   CompressionError ResetStream();
+  bool IsStreamFinished() const { return frame_complete_; }
 
   // Zstd specific:
   CompressionError Init(uint64_t pledged_src_size,
@@ -422,7 +437,7 @@ class ZstdDecompressContext final : public ZstdContext {
 
  private:
   DeleteFnPtr<ZSTD_DCtx, ZstdDecompressContext::FreeZstd> dctx_;
-  bool frame_complete_ = false;
+  std::atomic<bool> frame_complete_ = false;
   bool decoding_frame_after_complete_ = false;
   bool reject_garbage_after_end_ = false;
   bool ignoring_trailing_input_ = false;
@@ -724,6 +739,14 @@ class CompressionStream : public AsyncWrap,
       wrap->EmitError(err);
   }
 
+  // Reports whether the current stream/frame has reached its end. Used by the
+  // synchronous incremental API to expose `finished` to JavaScript.
+  static void GetStreamFinished(const FunctionCallbackInfo<Value>& args) {
+    CompressionStream* ctx;
+    ASSIGN_OR_RETURN_UNWRAP(&ctx, args.This());
+    args.GetReturnValue().Set(ctx->IsStreamFinished());
+  }
+
   void MemoryInfo(MemoryTracker* tracker) const override {
     tracker->TrackField("compression context", ctx_);
     tracker->TrackFieldWithSize("zlib_memory",
@@ -745,6 +768,7 @@ class CompressionStream : public AsyncWrap,
 
  protected:
   CompressionContext* context() { return &ctx_; }
+  bool IsStreamFinished() const { return ctx_.IsStreamFinished(); }
 
   void InitStream(uint32_t* write_result, Local<Function> write_js_callback) {
     write_result_ = write_result;
@@ -1244,6 +1268,8 @@ void ZlibContext::DoThreadPoolWork() {
     default:
       UNREACHABLE();
   }
+
+  stream_finished_ = (err_ == Z_STREAM_END);
 }
 
 
@@ -1352,6 +1378,7 @@ CompressionError ZlibContext::ResetZStream() {
 
   stream_complete_ = true;
   output_emitted_ = false;
+  stream_finished_ = false;
   return SetDictionary();
 }
 
@@ -1398,6 +1425,7 @@ void ZlibContext::Init(int level,
   err_ = Z_OK;
   stream_complete_ = true;
   output_emitted_ = false;
+  stream_finished_ = false;
 
   if (mode_ == GZIP || mode_ == GUNZIP) {
     window_bits_ += 16;
@@ -1548,6 +1576,11 @@ void BrotliEncoderContext::DoThreadPoolWork() {
                                              &next_out_,
                                              nullptr);
   next_in_ += next_in - next_in_;
+  // The encoder is done once it has reached the end of the stream and there is
+  // no pending output left to emit.
+  stream_finished_ =
+      BrotliEncoderIsFinished(state_.get()) &&
+      !BrotliEncoderHasMoreOutput(state_.get());
 }
 
 
@@ -1570,6 +1603,7 @@ CompressionError BrotliEncoderContext::Init(std::vector<uint8_t>&& dictionary) {
   prepared_dictionary_.reset();
   dictionary_.clear();
   params_.clear();
+  stream_finished_ = false;
 
   state_.reset(BrotliEncoderCreateInstance(alloc, free, opaque));
   if (!state_) {
@@ -1670,6 +1704,7 @@ void BrotliDecoderContext::DoThreadPoolWork() {
     error_ = BrotliDecoderGetErrorCode(state_.get());
     error_string_ = std::string("ERR_") + BrotliDecoderErrorString(error_);
   }
+  stream_finished_ = (last_result_ == BROTLI_DECODER_RESULT_SUCCESS);
 }
 
 CompressionError BrotliDecoderContext::Init(std::vector<uint8_t>&& dictionary) {
@@ -1682,6 +1717,7 @@ CompressionError BrotliDecoderContext::Init(std::vector<uint8_t>&& dictionary) {
   // Clean up any previous dictionary state before re-initializing.
   dictionary_.clear();
   params_.clear();
+  stream_finished_ = false;
 
   state_.reset(BrotliDecoderCreateInstance(alloc, free, opaque));
   if (!state_) {
@@ -2110,6 +2146,7 @@ struct MakeClass {
     SetProtoMethod(isolate, z, "init", Stream::Init);
     SetProtoMethod(isolate, z, "params", Stream::Params);
     SetProtoMethod(isolate, z, "reset", Stream::Reset);
+    SetProtoMethod(isolate, z, "getStreamFinished", Stream::GetStreamFinished);
 
     SetConstructorFunction(env->context(), target, name, z);
   }
@@ -2122,6 +2159,7 @@ struct MakeClass {
     registry->Register(Stream::Init);
     registry->Register(Stream::Params);
     registry->Register(Stream::Reset);
+    registry->Register(Stream::GetStreamFinished);
   }
 };
 
