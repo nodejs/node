@@ -1280,6 +1280,8 @@ void Connection::Advance() {
     const bool close = !front.keep_alive || front.close_after || front.upgrade;
     server->Forget(front.id);
     exchanges.pop_front();
+    // The requests behind it get their own time to be answered.
+    eof_grace = false;
     last_active = uv_now(server->loop());
     if (close) {
       AbortAll();
@@ -1292,7 +1294,7 @@ void Connection::Advance() {
       if (closing) return;
     }
   }
-  if (raw_pending && !exchanges.empty() && exchanges.front().request_complete) {
+  if (raw_pending && Parsing(this) == nullptr) {
     SwitchToRaw();
     return;
   }
@@ -2031,7 +2033,8 @@ void BatchServer::ProcessEof() {
   pending.swap(eof_);
   for (Connection* conn : pending) conn->in_eof_list = false;
   for (Connection* conn : pending) {
-    if (conn->closing) continue;
+    // An upgraded connection ends when JavaScript ends it.
+    if (conn->closing || conn->raw) continue;
     if (conn->exchanges.empty()) {
       if (conn->pending_input.empty() || conn->parse_stopped ||
           !conn->CanParseMore()) {
@@ -2984,9 +2987,11 @@ void BatchServer::Upgrade(const FunctionCallbackInfo<Value>& args) {
   Connection* conn = ConnectionFromArgs(args);
   if (conn == nullptr) return args.GetReturnValue().Set(UV_EBADF);
   conn->raw_pending = true;
-  conn->StopParsing();
-  if (!conn->exchanges.empty() && conn->exchanges.front().request_complete)
+  // The rest of the body of the upgrade request, if any, is parsed first.
+  if (Parsing(conn) == nullptr) {
+    conn->StopParsing();
     conn->SwitchToRaw();
+  }
   args.GetReturnValue().Set(0);
 }
 
