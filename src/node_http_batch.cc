@@ -680,7 +680,7 @@ class BatchServer : public AsyncWrap {
   static void SniDone(const FunctionCallbackInfo<Value>& args);
   static void EnableKeylog(const FunctionCallbackInfo<Value>& args);
   static void SetAlpnCallback(const FunctionCallbackInfo<Value>& args);
-  static void SetRenegotiationLimit(const FunctionCallbackInfo<Value>& args);
+  static void SetRenegotiation(const FunctionCallbackInfo<Value>& args);
   static void PeerCertificate(const FunctionCallbackInfo<Value>& args);
   static void PeerVerifyError(const FunctionCallbackInfo<Value>& args);
   static void TlsInfo(const FunctionCallbackInfo<Value>& args);
@@ -873,6 +873,7 @@ class BatchServer : public AsyncWrap {
   bool sni_enabled_ = false;
   bool keylog_enabled_ = false;
   Global<Function> alpn_callback_;
+  bool allow_renegotiation_ = false;
   uint32_t reneg_limit_ = 3;
   uint64_t reneg_window_ms_ = 600 * 1000;
 
@@ -900,6 +901,9 @@ class BatchServer : public AsyncWrap {
                        unsigned char* outlen,
                        const unsigned char* in,
                        unsigned int inlen);
+  bool allow_renegotiation() const {
+    return allow_renegotiation_;
+  }
   uint32_t reneg_limit() const {
     return reneg_limit_;
   }
@@ -1850,7 +1854,8 @@ static void InfoCallback(const SSL* ssl, int where, int ret) {
   Connection* conn = static_cast<Connection*>(SSL_get_app_data(ssl));
   if (conn == nullptr || conn->server == nullptr) return;
   if (where & SSL_CB_HANDSHAKE_START) {
-    if (!conn->handshake_done) return;
+    // A refused renegotiation still reports a handshake start.
+    if (!conn->handshake_done || !conn->server->allow_renegotiation()) return;
     uint64_t now = uv_now(conn->server->loop());
     if (now - conn->reneg_window_start >= conn->server->reneg_window_ms()) {
       conn->reneg_window_start = now;
@@ -2393,6 +2398,15 @@ bool BatchServer::SetupConnection(Connection* conn) {
     SSL_set_accept_state(conn->ssl);
     SSL_set_app_data(conn->ssl, conn);
     SSL_set_info_callback(conn->ssl, InfoCallback);
+    if (!allow_renegotiation_) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+      SSL_set_options(conn->ssl, SSL_OP_NO_RENEGOTIATION);
+#elif NCRYPTO_USE_BORINGSSL
+      SSL_set_renegotiate_mode(conn->ssl, ssl_renegotiate_never);
+#else
+#error "Unsupported crypto backend"
+#endif
+    }
     if (request_cert_) {
       // Like TLSWrap: the handshake always goes through, and the result of
       // the verification is checked once it is done.
@@ -3164,18 +3178,19 @@ void BatchServer::SetAlpnCallback(const FunctionCallbackInfo<Value>& args) {
 #endif
 }
 
-// setRenegotiationLimit(limit, windowSeconds), from tls.CLIENT_RENEG_LIMIT
-// and tls.CLIENT_RENEG_WINDOW.
-void BatchServer::SetRenegotiationLimit(
-    const FunctionCallbackInfo<Value>& args) {
+// setRenegotiation(allowed, limit, windowSeconds): whether clients may
+// renegotiate, and how often (tls.CLIENT_RENEG_LIMIT, tls.CLIENT_RENEG_WINDOW).
+void BatchServer::SetRenegotiation(const FunctionCallbackInfo<Value>& args) {
   BatchServer* server;
   ASSIGN_OR_RETURN_UNWRAP(&server, args.This());
 #if HAVE_OPENSSL
-  CHECK(args[0]->IsNumber());
+  CHECK(args[0]->IsBoolean());
   CHECK(args[1]->IsNumber());
-  server->reneg_limit_ = static_cast<uint32_t>(args[0].As<Number>()->Value());
+  CHECK(args[2]->IsNumber());
+  server->allow_renegotiation_ = args[0]->IsTrue();
+  server->reneg_limit_ = static_cast<uint32_t>(args[1].As<Number>()->Value());
   server->reneg_window_ms_ =
-      static_cast<uint64_t>(args[1].As<Number>()->Value() * 1000);
+      static_cast<uint64_t>(args[2].As<Number>()->Value() * 1000);
 #endif
 }
 
@@ -3306,8 +3321,7 @@ static void Initialize(Local<Object> target,
   SetProtoMethod(isolate, t, "sniDone", BatchServer::SniDone);
   SetProtoMethod(isolate, t, "enableKeylog", BatchServer::EnableKeylog);
   SetProtoMethod(isolate, t, "setAlpnCallback", BatchServer::SetAlpnCallback);
-  SetProtoMethod(
-      isolate, t, "setRenegotiationLimit", BatchServer::SetRenegotiationLimit);
+  SetProtoMethod(isolate, t, "setRenegotiation", BatchServer::SetRenegotiation);
   SetProtoMethod(isolate, t, "peerCertificate", BatchServer::PeerCertificate);
   SetProtoMethod(isolate, t, "peerVerifyError", BatchServer::PeerVerifyError);
   SetProtoMethod(isolate, t, "tlsInfo", BatchServer::TlsInfo);
@@ -3374,7 +3388,7 @@ static void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(BatchServer::SniDone);
   registry->Register(BatchServer::EnableKeylog);
   registry->Register(BatchServer::SetAlpnCallback);
-  registry->Register(BatchServer::SetRenegotiationLimit);
+  registry->Register(BatchServer::SetRenegotiation);
   registry->Register(BatchServer::PeerCertificate);
   registry->Register(BatchServer::PeerVerifyError);
   registry->Register(BatchServer::TlsInfo);
