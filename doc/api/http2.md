@@ -5245,6 +5245,19 @@ added:
 The [`writable.writableLength`][] value of the [`Http2Stream`][] backing the
 response: the number of bytes queued to be written.
 
+#### `response.writableNeedDrain`
+
+<!-- YAML
+added:
+  - v26.1.0
+  - v24.16.0
+-->
+
+* Type: {boolean}
+
+The [`writable.writableNeedDrain`][] value of the [`Http2Stream`][] backing the
+response.
+
 #### `response.writableObjectMode`
 
 <!-- YAML
@@ -5630,4 +5643,5 @@ you need to implement any fall-back behavior yourself.
 [`writable.writableFinished`]: stream.md#writablewritablefinished
 [`writable.writableHighWaterMark`]: stream.md#writablewritablehighwatermark
 [`writable.writableLength`]: stream.md#writablewritablelength
+[`writable.writableNeedDrain`]: stream.md#writablewritableneeddrain
 [error code]: #error-codes-for-rst_stream-and-goaway
