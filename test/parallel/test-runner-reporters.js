@@ -210,4 +210,29 @@ describe('node:test reporters', { concurrency: true }, () => {
     assert.match(fileContents, /<testcase .*name="ok".*classname="nested".*\/>/);
     assert.match(fileContents, /<testcase .*name="top level".*classname="test".*\/>/);
   });
+
+  it('should support the tree reporter', async () => {
+    // Other tests in this file enable colors for the whole process.
+    const env = { ...process.env };
+    delete env.FORCE_COLOR;
+
+    const child = spawnSync(process.execPath, ['--test', '--test-reporter', 'tree', testFile], { env });
+    const stdout = child.stdout.toString();
+    assert.strictEqual(child.stderr.toString(), '');
+    assert.match(stdout, /▶ nested/);
+    assert.match(stdout, /✔ ok/);
+    assert.match(stdout, /✖ failing/);
+    assert.match(stdout, /▶ Execution FAILED after .+ with 2 tests passing out of 4 tests over 1 file\./);
+    assert.match(stdout, /✖ Failed tests:/);
+    assert.match(stdout, /✖ Files with failures:/);
+    assert.doesNotMatch(stdout, /ℹ tests 4/);
+  });
+
+  it('should expose the tree reporter', async () => {
+    const { tree } = require('node:test/reporters');
+    const reporter = tree();
+
+    assert.strictEqual(typeof reporter.pipe, 'function');
+    reporter.destroy();
+  });
 });
