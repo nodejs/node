@@ -1085,6 +1085,8 @@ class KeyAlgorithm final {
   static const KeyAlgorithm SLH_DSA_SHAKE_192S;
   static const KeyAlgorithm SLH_DSA_SHAKE_256F;
   static const KeyAlgorithm SLH_DSA_SHAKE_256S;
+  static const KeyAlgorithm GOST2012_256;
+  static const KeyAlgorithm GOST2012_512;
 
   // Look up a canonical name case-insensitively, including unavailable
   // algorithms.
@@ -1098,13 +1100,14 @@ class KeyAlgorithm final {
   bool isAvailable() const;
   bool isPqc() const;
   bool isOkp() const;
+  bool isGost() const;
   bool isOneShot() const;
   bool supportsRawPublic() const;
   bool supportsRawPrivate() const;
   size_t seedSize() const;
 
  private:
-  enum class Family { Other, EdDSA, XDH, MLDSA, MLKEM, SLHDSA };
+  enum class Family { Other, EdDSA, XDH, MLDSA, MLKEM, SLHDSA, GOST };
   static constexpr size_t kMaxKeyTypeNameLength = 32;
   template <size_t N>
   constexpr KeyAlgorithm(const char (&name)[N],
