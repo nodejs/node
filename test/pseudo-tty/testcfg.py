@@ -58,6 +58,10 @@ class TTYTestCase(test.TestCase):
     else: return str_arg.startswith('==') or str_arg.startswith('**')
 
   def IsFailureOutput(self, output):
+    # A test that skips itself (e.g. with common.skipIfInspectorDisabled())
+    # prints a TAP skip line instead of its expected output.
+    if test.skip_regex.search(output.stdout):
+      return False
     f = open(self.expected)
     # Convert output lines to regexps that we can match
     env = { 'basename': basename(self.file) }
