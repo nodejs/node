@@ -296,6 +296,9 @@ async function testRawHeadersFragmentedUtf8AndCompression() {
         'Sec-WebSocket-Key', 'dGhlIHNhbXBsZSBub25jZQ==',
         'Sec-WebSocket-Version', '13',
         'Sec-WebSocket-Extensions', 'permessage-deflate',
+        'X-Multi', 'one',
+        'X-Multi', 'two',
+        'X-Multi', 'three',
       ],
     });
     r.flushHeaders();
@@ -325,6 +328,7 @@ async function testRawHeadersFragmentedUtf8AndCompression() {
     ),
   );
   assert.strictEqual(willSendMsg.params.request.headers.upgrade, 'websocket');
+  assert.strictEqual(willSendMsg.params.request.headers['x-multi'], 'one, two, three');
   // Verify flushHeaders() captured send time before the 50ms delayed 101,
   // and wallTime preserves full Unix epoch second precision across CDP JSON.
   assert.ok(handshakeMsg.params.timestamp - willSendMsg.params.timestamp >= 0.03);
@@ -574,6 +578,38 @@ async function testRejectedOversizedBodyDoesNotReturnEmptyString() {
   server.close();
 }
 
+async function testFailedUpgradeWithBodyReportsErrorFallback() {
+  // Bind and immediately close a server to get an unreachable port so the
+  // provisional upgrade request with a body fails with a transport error.
+  const tempServer = http.createServer();
+  await new Promise((resolve) => tempServer.listen(0, '127.0.0.1', resolve));
+  const { port } = tempServer.address();
+  await new Promise((resolve) => tempServer.close(resolve));
+
+  const willBeSent = once(session, 'Network.requestWillBeSent');
+  const loadingFailed = once(session, 'Network.loadingFailed');
+
+  const req = http.request({
+    host: '127.0.0.1',
+    port,
+    path: '/connect-error',
+    method: 'POST',
+    headers: {
+      'Connection': 'Upgrade',
+      'Upgrade': 'websocket',
+      'Content-Type': 'text/plain; charset=utf-8',
+    },
+  });
+  req.on('error', common.mustCall());
+  req.end('error-fallback-body');
+
+  const [[reqMsg], [failMsg]] = await Promise.all([willBeSent, loadingFailed]);
+  assert.strictEqual(reqMsg.params.request.url, `http://127.0.0.1:${port}/connect-error`);
+  assert.strictEqual(reqMsg.params.request.hasPostData, true);
+  assert.strictEqual(failMsg.params.requestId, reqMsg.params.requestId);
+  assert.ok(failMsg.params.errorText.length > 0);
+}
+
 async function test() {
   await session.post('Network.enable');
   await testUpgradedWebSocket();
@@ -581,6 +617,7 @@ async function test() {
   await testRejectedUpgradeWithBodyFallsBackToHttp();
   await testUpgradeWithoutListenerReportsFailure();
   await testRejectedOversizedBodyDoesNotReturnEmptyString();
+  await testFailedUpgradeWithBodyReportsErrorFallback();
   await testLateSessionGetsNoOrphanEventsAndNonWsUpgrade();
   session.disconnect();
 }

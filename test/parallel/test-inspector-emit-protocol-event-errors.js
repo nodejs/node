@@ -309,6 +309,13 @@ const NETWORK_ERROR_CASES = [
     }),
     'Missing request.headers in event',
   ],
+  [
+    'webSocketWillSendHandshakeRequest',
+    webSocketRequest({
+      request: { headers: { upgrade: 1 } },
+    }),
+    'Invalid header value in event',
+  ],
 
   [
     'webSocketClosed',
@@ -629,7 +636,9 @@ function startRequest(requestId) {
 
   // A throwing initiator getter must surface its error without emitting an event.
   const onUnexpectedWsCreated = common.mustNotCall();
+  const onUnexpectedReqWillBeSent = common.mustNotCall();
   session.on('Network.webSocketCreated', onUnexpectedWsCreated);
+  session.on('Network.requestWillBeSent', onUnexpectedReqWillBeSent);
   const throwingInitiatorParams = webSocketCreated();
   Object.defineProperty(throwingInitiatorParams, 'initiator', {
     get() {
@@ -640,5 +649,34 @@ function startRequest(requestId) {
     () => inspector.Network.webSocketCreated(throwingInitiatorParams),
     { message: 'initiator getter boom' },
   );
+  const throwingReqParams = networkRequest();
+  Object.defineProperty(throwingReqParams, 'initiator', {
+    get() {
+      throw new Error('req initiator getter boom');
+    },
+  });
+  assert.throws(
+    () => inspector.Network.requestWillBeSent(throwingReqParams),
+    { message: 'req initiator getter boom' },
+  );
   session.off('Network.webSocketCreated', onUnexpectedWsCreated);
+  session.off('Network.requestWillBeSent', onUnexpectedReqWillBeSent);
+
+  // WebSocket lifecycle events for an unknown requestId must be ignored cleanly.
+  const onOrphan = common.mustNotCall();
+  session.on('Network.webSocketWillSendHandshakeRequest', onOrphan);
+  session.on('Network.webSocketHandshakeResponseReceived', onOrphan);
+  session.on('Network.webSocketFrameReceived', onOrphan);
+  session.on('Network.webSocketFrameSent', onOrphan);
+  session.on('Network.webSocketClosed', onOrphan);
+  inspector.Network.webSocketWillSendHandshakeRequest(webSocketRequest({ requestId: 'unknown-ws' }));
+  inspector.Network.webSocketHandshakeResponseReceived(webSocketResponse({ requestId: 'unknown-ws' }));
+  inspector.Network.webSocketFrameReceived(webSocketFrame({ requestId: 'unknown-ws' }));
+  inspector.Network.webSocketFrameSent(webSocketFrame({ requestId: 'unknown-ws' }));
+  inspector.Network.webSocketClosed(webSocketClosed({ requestId: 'unknown-ws' }));
+  session.off('Network.webSocketWillSendHandshakeRequest', onOrphan);
+  session.off('Network.webSocketHandshakeResponseReceived', onOrphan);
+  session.off('Network.webSocketFrameReceived', onOrphan);
+  session.off('Network.webSocketFrameSent', onOrphan);
+  session.off('Network.webSocketClosed', onOrphan);
 })().then(common.mustCall());
