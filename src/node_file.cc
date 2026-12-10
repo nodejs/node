@@ -1836,13 +1836,23 @@ static void ClearReadOnlyAttributeW(const std::filesystem::path& path,
 
 static std::optional<std::string> DeniedRmPath(
     Environment* env, const std::filesystem::path& path) {
+  auto deny_root = [env, &path]() -> std::optional<std::string> {
+    std::string root = ConvertPathToUTF8(path);
+    if (env->permission()->warning_only()) {
+      env->permission()->PublishDenied(
+          env, permission::PermissionScope::kFileSystemWrite, root);
+      return std::nullopt;
+    }
+    return root;
+  };
+
   std::error_code error;
   std::filesystem::recursive_directory_iterator it(path, error), end;
   if (error == std::errc::no_such_file_or_directory) {
     return std::nullopt;
   }
   if (error) {
-    return ConvertPathToUTF8(path);
+    return deny_root();
   }
 
   while (it != end) {
@@ -1854,8 +1864,8 @@ static std::optional<std::string> DeniedRmPath(
     }
     it.increment(error);
     if (error) {
-      // Do not remove entries when traversal did not reach the end.
-      return ConvertPathToUTF8(path);
+      // In enforce mode, do not remove entries when traversal failed.
+      return deny_root();
     }
   }
   return std::nullopt;
