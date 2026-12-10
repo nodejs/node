@@ -1328,7 +1328,8 @@ ifeq ($(SKIP_SHARED_DEPS), 1)
 	$(RM) -r $(TARNAME)/deps/v8/third_party/abseil-cpp
 	$(RM) -r $(TARNAME)/deps/v8/third_party/highway
 	$(RM) -r $(TARNAME)/deps/v8/third_party/simdutf
-	$(RM) -r $(TARNAME)/deps/v8/third_party/zlib
+	find $(TARNAME)/deps/v8/third_party/zlib -mindepth 1 -maxdepth 1 ! -name 'google' -exec $(RM) -r {} +
+	find $(TARNAME)/deps/v8/third_party/zlib/google -mindepth 1 ! -name 'compression_utils_portable.*' -exec $(RM) -r {} +
 	$(RM) -r $(TARNAME)/deps/zlib
 	$(RM) -r $(TARNAME)/deps/zstd
 else
