@@ -58,7 +58,7 @@ for (const exitType of ['exit', 'throw', 'resolve-exit', 'release']) {
       if (waiterThread === 'worker') {
         const waiter = new Worker(`
           const { parentPort, workerData } = require('node:worker_threads');
-          // A pending lock request alone does not keep the worker alive.
+          // Keep the worker alive independently of its pending request.
           parentPort.on('message', () => {});
           navigator.locks.request(workerData, () => {
             parentPort.postMessage('granted');
