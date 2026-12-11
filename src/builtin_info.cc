@@ -24,6 +24,9 @@ BuiltinSourceType GetBuiltinSourceType(const std::string& id,
   if (id.starts_with("internal/deps/v8/tools/")) {
     return BuiltinSourceType::kSourceTextModule;
   }
+  if (id.starts_with("internal/deps/")) {
+    return BuiltinSourceType::kDepsFunction;
+  }
   return BuiltinSourceType::kFunction;
 }
 
@@ -37,6 +40,8 @@ std::string GetBuiltinSourceTypeName(BuiltinSourceType type) {
       return "kPerContextScript";
     case BuiltinSourceType::kMainScript:
       return "kMainScript";
+    case BuiltinSourceType::kDepsFunction:
+      return "kDepsFunction";
     case BuiltinSourceType::kFunction:
       return "kFunction";
     case BuiltinSourceType::kSourceTextModule:

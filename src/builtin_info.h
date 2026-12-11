@@ -18,6 +18,7 @@ enum class BuiltinSourceType {
   kBootstrapScript,   // internal/bootstrap/*
   kPerContextScript,  // internal/per_context/*
   kMainScript,        // internal/main/*
+  kDepsFunction,      // internal/deps/*, except the V8 tools
   kFunction,          // others
   kSourceTextModule,  // selected modules, ends with .mjs in source
 };
@@ -38,6 +39,10 @@ struct BuiltinInfo {
            {"exports", "primordials", "privateSymbols", "perIsolateSymbols"}},
           {BuiltinSourceType::kMainScript,
            {"process", "require", "internalBinding", "primordials"}},
+          // Third-party dependencies are plain CommonJS modules, so they do
+          // not see primordials or internalBinding.
+          {BuiltinSourceType::kDepsFunction,
+           {"exports", "require", "module", "process"}},
           {BuiltinSourceType::kFunction,
            {"exports",
             "require",
