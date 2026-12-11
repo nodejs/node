@@ -66,6 +66,11 @@ struct HmacTraits final {
   static constexpr AsyncWrap::ProviderType Provider =
       AsyncWrap::PROVIDER_SIGNREQUEST;
 
+  static bool ShouldRunInline(const HmacConfig& params) {
+    return params.data.size() <= kCryptoJobInlineMaxSize &&
+           params.key.GetSymmetricKeySize() <= kCryptoJobInlineMaxSize;
+  }
+
   static v8::Maybe<void> AdditionalConfig(
       CryptoJobMode mode,
       const v8::FunctionCallbackInfo<v8::Value>& args,

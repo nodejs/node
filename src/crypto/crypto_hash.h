@@ -85,6 +85,12 @@ struct HashTraits final {
   static constexpr AsyncWrap::ProviderType Provider =
       AsyncWrap::PROVIDER_HASHREQUEST;
 
+  static bool ShouldRunInline(const HashConfig& params) {
+    return params.in.size() <= kCryptoJobInlineMaxSize &&
+           !params.digest.isXof() &&
+           !params.options.has_value();
+  }
+
   static v8::Maybe<void> AdditionalConfig(
       CryptoJobMode mode,
       const v8::FunctionCallbackInfo<v8::Value>& args,

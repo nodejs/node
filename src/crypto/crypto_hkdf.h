@@ -36,6 +36,15 @@ struct HKDFTraits final {
   static constexpr AsyncWrap::ProviderType Provider =
       AsyncWrap::PROVIDER_DERIVEBITSREQUEST;
 
+  static bool ShouldRunInline(const HKDFConfig& params) {
+    const size_t key_size = params.key ? params.key.GetSymmetricKeySize()
+                                       : params.key_data.size();
+    return params.length <= kCryptoJobInlineMaxSize &&
+           key_size <= kCryptoJobInlineMaxSize &&
+           params.salt.size() <= kCryptoJobInlineMaxSize &&
+           params.info.size() <= kCryptoJobInlineMaxSize;
+  }
+
   static v8::Maybe<void> AdditionalConfig(
       CryptoJobMode mode,
       const v8::FunctionCallbackInfo<v8::Value>& args,

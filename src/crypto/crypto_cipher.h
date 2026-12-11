@@ -219,6 +219,16 @@ class CipherJob final : public CryptoJob<CipherTraits> {
 
   WebCryptoCipherMode cipher_mode() const { return cipher_mode_; }
 
+  bool ShouldRunInline() const override {
+    if constexpr (requires(const AdditionalParams& p, const ByteSource& in) {
+                    CipherTraits::ShouldRunInline(p, in);
+                  }) {
+      return CipherTraits::ShouldRunInline(
+          *CryptoJob<CipherTraits>::params(), in_);
+    }
+    return false;
+  }
+
   void DoThreadPoolWork() override {
     ncrypto::ClearErrorOnReturn clear_error_on_return;
     const WebCryptoCipherStatus status =
