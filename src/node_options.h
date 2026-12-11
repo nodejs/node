@@ -193,6 +193,7 @@ class EnvironmentOptions : public Options {
   uint64_t bench_warmup = 0;
   uint64_t test_runner_concurrency = 0;
   uint64_t test_runner_timeout = 0;
+  uint64_t test_runner_repeat = 1;
   uint64_t test_coverage_branches = 0;
   uint64_t test_coverage_functions = 0;
   uint64_t test_coverage_lines = 0;
@@ -270,6 +271,7 @@ class EnvironmentOptions : public Options {
   DEFINE_BOOL_FIELD(test_runner_update_snapshots) = false;
   DEFINE_BOOL_FIELD(test_randomize) = false;
   DEFINE_BOOL_FIELD(has_test_random_seed) = false;
+  DEFINE_BOOL_FIELD(has_test_repeat) = false;
   DEFINE_BOOL_FIELD(test_only) = false;
   DEFINE_BOOL_FIELD(test_forbid_only) = false;
   DEFINE_BOOL_FIELD(test_udp_no_try_send) = false;

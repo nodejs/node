@@ -1697,6 +1697,23 @@ Enable module mocking in the test runner.
 
 This feature requires `--allow-worker` if used with the [Permission Model][].
 
+### `--experimental-test-repeat`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+The total number of times to execute each selected test, including the first
+execution. The value must be an integer between `1` and `4294967295`. The
+default is `1`. Test and suite `repeat` options take precedence over this
+value. See the documentation on [repeating tests][] for more details.
+
+A value greater than `1` cannot be used with `--test-update-snapshots`. Snapshot
+update mode executes every test once, so run the tests again without
+`--test-update-snapshots` to check them across repetitions.
+
 ### `--experimental-test-tag-filter='<expr>'`
 
 <!-- YAML
@@ -3607,6 +3624,7 @@ changes:
 -->
 
 Regenerates the snapshot files used by the test runner for [snapshot testing][].
+It cannot be used with an `--experimental-test-repeat` value greater than `1`.
 
 ### `--throw-deprecation`
 
@@ -5160,6 +5178,7 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [module compile cache]: module.md#module-compile-cache
 [randomizing tests execution order]: test.md#randomizing-tests-execution-order
 [remote code execution]: https://www.owasp.org/index.php/Code_Injection
+[repeating tests]: test.md#repeating-tests
 [running tests from the command line]: test.md#running-tests-from-the-command-line
 [scavenge garbage collector]: https://v8.dev/blog/orinoco-parallel-scavenger
 [security warning]: #warning-binding-inspector-to-a-public-ipport-combination-is-insecure

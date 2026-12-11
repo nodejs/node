@@ -1069,6 +1069,10 @@
               "type": "boolean",
               "description": "enable module mocking in the test runner"
             },
+            "experimental-test-repeat": {
+              "type": "number",
+              "description": "run each test the given number of times"
+            },
             "experimental-test-tag-filter": {
               "oneOf": [
                 {
