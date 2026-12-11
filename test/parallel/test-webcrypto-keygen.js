@@ -676,20 +676,22 @@ if (hasOpenSSL(3, 5) || isBoringSSL) {
 // Test HMAC Key Generation
 {
   async function test(length, hash, usages) {
-    const key = await subtle.generateKey({
-      name: 'HMAC',
-      length,
-      hash
-    }, true, usages);
-
+    const algorithm = { name: 'HMAC', hash };
     if (length === undefined) {
       switch (hash) {
         case 'SHA-1': length = 512; break;
         case 'SHA-256': length = 512; break;
         case 'SHA-384': length = 1024; break;
         case 'SHA-512': length = 1024; break;
+        case 'SHA3-256': length = 1088; break;
+        case 'SHA3-384': length = 832; break;
+        case 'SHA3-512': length = 576; break;
       }
+    } else {
+      algorithm.length = length;
     }
+
+    const key = await subtle.generateKey(algorithm, true, usages);
 
     assert(key);
     assert(isCryptoKey(key));
@@ -726,11 +728,9 @@ if (hasOpenSSL(3, 5) || isBoringSSL) {
       [256, 'SHA3-256', ['sign', 'verify']],
       [384, 'SHA3-384', ['sign', 'verify']],
       [512, 'SHA3-512', ['sign', 'verify']],
-      // This interaction is not defined for now.
-      // https://github.com/WICG/webcrypto-modern-algos/issues/23
-      // [undefined, 'SHA3-256', ['sign', 'verify']],
-      // [undefined, 'SHA3-384', ['sign', 'verify']],
-      // [undefined, 'SHA3-512', ['sign', 'verify']],
+      [undefined, 'SHA3-256', ['sign', 'verify']],
+      [undefined, 'SHA3-384', ['sign', 'verify']],
+      [undefined, 'SHA3-512', ['sign', 'verify']],
     );
   } else {
     common.printSkipMessage('SHA-3 is only supported for digest operations');

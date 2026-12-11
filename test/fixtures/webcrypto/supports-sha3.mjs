@@ -18,6 +18,9 @@ export const vectors = {
     [true, 'SHA3-512'],
   ],
   'generateKey': [
+    [!isBoringSSL, { name: 'HMAC', hash: 'SHA3-256' }],
+    [!isBoringSSL, { name: 'HMAC', hash: 'SHA3-384' }],
+    [!isBoringSSL, { name: 'HMAC', hash: 'SHA3-512' }],
     [!isBoringSSL, { name: 'HMAC', hash: 'SHA3-256', length: 256 }],
     [!isBoringSSL, { name: 'HMAC', hash: 'SHA3-256', length: 25 }],
     [!isBoringSSL, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA3-256', ...RSA_KEY_GEN }],
@@ -26,10 +29,6 @@ export const vectors = {
     [!isBoringSSL, { name: 'HMAC', hash: 'SHA3-256', length: 256 }],
     [!isBoringSSL, { name: 'HMAC', hash: 'SHA3-256', length: 25 }],
     [false, { name: 'HMAC', hash: 'SHA3-256', length: 0 }],
-
-    // This interaction is not defined for now.
-    // https://github.com/WICG/webcrypto-modern-algos/issues/23
-    [false, { name: 'HMAC', hash: 'SHA3-256' }],
   ],
   'deriveKey': [
     [!isBoringSSL,
@@ -57,14 +56,14 @@ export const vectors = {
      { name: 'ECDH', public: ECDH.publicKey },
      { name: 'HMAC', hash: 'SHA3-256', length: 256 }],
 
-    // This interaction is not defined for now.
-    // https://github.com/WICG/webcrypto-modern-algos/issues/23
-    [false,
+    [!isBoringSSL,
      { name: 'HKDF', hash: 'SHA3-256', salt: Buffer.alloc(0), info: Buffer.alloc(0) },
      { name: 'HMAC', hash: 'SHA3-256' }],
-    [false,
+    [!isBoringSSL,
      { name: 'PBKDF2', hash: 'SHA3-256', salt: Buffer.alloc(0), iterations: 1 },
      { name: 'HMAC', hash: 'SHA3-256' }],
+
+    // The default HMAC key length exceeds the shared secret size.
     [false,
      { name: 'X25519', public: X25519?.publicKey },
      { name: 'HMAC', hash: 'SHA3-256' }],
