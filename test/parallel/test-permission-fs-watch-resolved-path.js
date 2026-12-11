@@ -158,21 +158,28 @@ async function testInsideLink() {
   fs.mkdirSync(target, { recursive: true });
   fs.symlinkSync(target, link, 'junction');
 
-  const result = await run({
-    grants: [`--allow-fs-read=${base}`],
-    script: `
-      const fs = require('fs');
-      const w = fs.watch(${JSON.stringify(link)}, (event, filename) => {
-        w.close();
-        process.stdout.write('RESULT:' + JSON.stringify(filename) + '\\n');
-      });
-      process.stdout.write('READY\\n');
-    `,
-    trigger() {
-      fs.writeFileSync(path.join(target, 'file.txt'), 'x');
-    },
-  });
-  assert.strictEqual(result, 'file.txt');
+  // Exercise both drive-letter spellings even when the workspace uses one.
+  const driveLetters = common.isWindows ?
+    [base[0].toLowerCase(), base[0].toUpperCase()] : [base[0]];
+  for (const driveLetter of driveLetters) {
+    const granted = driveLetter + base.slice(1);
+    const watched = driveLetter + link.slice(1);
+    const result = await run({
+      grants: [`--allow-fs-read=${granted}`],
+      script: `
+        const fs = require('fs');
+        const w = fs.watch(${JSON.stringify(watched)}, (event, filename) => {
+          w.close();
+          process.stdout.write('RESULT:' + JSON.stringify(filename) + '\\n');
+        });
+        process.stdout.write('READY\\n');
+      `,
+      trigger() {
+        fs.writeFileSync(path.join(target, 'file.txt'), 'x');
+      },
+    });
+    assert.strictEqual(result, 'file.txt');
+  }
 }
 
 // A granted path that goes through a symbolic link chosen by the user is not

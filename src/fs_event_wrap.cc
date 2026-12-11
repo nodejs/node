@@ -233,6 +233,12 @@ void FSEventWrap::Start(const FunctionCallbackInfo<Value>& args) {
   std::string lexical = *path;
   FromNamespacedPath(&lexical);
   lexical = node::PathResolve(env, {lexical});
+  // Drive letters are case-insensitive even when the path follows a junction.
+  // Keep the caller's drive case for permission and reported-entry checks.
+  if (IsWindowsDriveLetter(lexical) && IsWindowsDriveLetter(resolved) &&
+      ToLower(lexical[0]) == ToLower(resolved[0])) {
+    resolved[0] = lexical[0];
+  }
   if (StringEqualNoCase(lexical.c_str(), resolved.c_str())) {
     resolved = std::move(lexical);
     watch_path = *path;
