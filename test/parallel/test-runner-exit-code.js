@@ -70,6 +70,13 @@ if (process.argv[2] === 'child') {
   assert.strictEqual(child.status, 1);
   assert.strictEqual(child.signal, null);
 
+  // A failing global after() hook should cause a non-zero exit code.
+  child = spawnSync(process.execPath, [
+    fixtures.path('test-runner', 'output', 'global_after_should_fail_the_test.js'),
+  ]);
+  assert.strictEqual(child.status, 1);
+  assert.strictEqual(child.signal, null);
+
   // An error thrown inside describe() should cause a non-zero exit code.
   child = spawnSync(process.execPath, [
     '--test',
