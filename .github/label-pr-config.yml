@@ -35,6 +35,7 @@ subSystemLabels:
   /^src\/node_bob*/: c++, quic
   /^src\/node_sea/: single-executable
   /^src\/node_sqlite.*/: c++, sqlite
+  /^src\/node_yaml/: c++, yaml
   /^src\/node_config_file.*/: c++, config
   /^src\/node_dotenv.*/: c++, config
   /^src\/node_options.*/: c++, config
@@ -87,6 +88,7 @@ subSystemLabels:
   /^deps\/nghttp2\//: http2
   /^deps\/ngtcp2\//: quic
   /^deps\/amaro\//: strip-types
+  /^deps\/igname\//: dependencies, yaml
   /^deps\/([^/]+)/: dependencies, $1
 
   ## JS subsystems
@@ -111,6 +113,7 @@ subSystemLabels:
   /^lib\/internal\/webstreams/: web streams
   /^lib\/internal\/test_runner/: test_runner
   /^lib\/internal\/v8\//: v8 module
+  /^lib\/formats\/yaml/: yaml
 
   # All other lib/ files map directly
   /^lib\/_(\w+)_\w+\.js?$/: $1  # e.g. _(stream)_wrap
@@ -159,6 +162,8 @@ exlusiveLabels:
   /^doc\/api\/worker_threads.md$/: doc, worker
   # test_runner documentation
   /^doc\/api\/test.md$/: doc, test_runner
+  # node:formats/yaml is documented in formats.md
+  /^doc\/api\/formats\.md$/: doc, yaml
   # Automatically tag JS subsystem-specific API doc changes
   /^doc\/api\/permissions\.md$/: doc, permission
   /^doc\/api\/(\w+)\.md$/: doc, $1
@@ -234,4 +239,5 @@ allJsSubSystems:
   - vm
   - wasi
   - worker
+  - yaml
   - zlib
