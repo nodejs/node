@@ -207,7 +207,7 @@ test('expect error when executing a TypeScript file with enum', async () => {
   ]);
 
   // This error should be thrown during transformation
-  assert.match(result.stderr, /TypeScript enum is not supported in strip-only mode/);
+  assert.match(result.stderr, /TypeScript enum declarations are not supported in type stripping/);
   assert.strictEqual(result.stdout, '');
   assert.strictEqual(result.code, 1);
 });
@@ -227,7 +227,10 @@ test('expect error when executing a TypeScript file with namespaces', async () =
     fixtures.path('typescript/ts/test-namespaces.ts'),
   ]);
   // This error should be thrown during transformation
-  assert.match(result.stderr, /TypeScript namespace declaration is not supported in strip-only mode/);
+  assert.match(
+    result.stderr,
+    /TypeScript namespace declarations with runtime code are not supported in type stripping/
+  );
   assert.strictEqual(result.stdout, '');
   assert.strictEqual(result.code, 1);
 });
@@ -409,7 +412,7 @@ test('expect error when executing a TypeScript file with generics', async () => 
   // This error should be thrown during transformation
   assert.match(
     result.stderr,
-    /TypeScript parameter property is not supported in strip-only mode/
+    /TypeScript parameter properties are not supported in type stripping/
   );
   assert.strictEqual(result.stdout, '');
   assert.strictEqual(result.code, 1);
