@@ -23,6 +23,7 @@
 const common = require('../common');
 const assert = require('assert');
 const cluster = require('cluster');
+const { getEventListeners } = require('events');
 const net = require('net');
 
 if (cluster.isPrimary) {
@@ -41,9 +42,11 @@ if (cluster.isPrimary) {
 } else {
   assert(process.env.PORT);
   const s = net.createServer(common.mustNotCall());
-  s.listen(process.env.PORT, common.mustNotCall('listen should have failed'));
+  const { signal } = new AbortController();
+  s.listen({ port: process.env.PORT, signal }, common.mustNotCall('listen should have failed'));
   s.on('error', common.mustCall((err) => {
     assert.strictEqual(err.code, 'EADDRINUSE');
+    assert.strictEqual(getEventListeners(signal, 'abort').length, 0);
     process.disconnect();
   }));
 }
