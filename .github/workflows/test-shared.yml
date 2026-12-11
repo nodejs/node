@@ -198,27 +198,22 @@ jobs:
       - name: Evaluate V8 derivation, check its cache status
         id: v8-drv
         working-directory: ${{ env.TAR_DIR }}
-        run: |
-          source tools/nix/check-v8-cache.sh
-          echo "V8_DRV=$V8_DRV" >> "$GITHUB_OUTPUT"
-          set -x
-          [ "$(v8_cache_status)" != "200" ] ||
-            echo "ALREADY_CACHED=true" >> "$GITHUB_OUTPUT"
+        run: ./tools/nix/check-v8-cache.sh
 
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866  # v17
-        if: ${{ steps.v8-drv.outputs.ALREADY_CACHED != 'true' }}
+        if: ${{ steps.v8-drv.outputs.cached != 'true' }}
         with:
           name: nodejs
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
       - name: Build V8 to cache it
-        if: ${{ steps.v8-drv.outputs.ALREADY_CACHED != 'true' }}
+        if: ${{ steps.v8-drv.outputs.cached != 'true' }}
         run: nix-store --export "$(nix-build "$V8_DRV")" > libv8-aarch64-linux.nar
         env:
           V8_DRV: ${{ steps.v8-drv.outputs.V8_DRV }}
 
       - name: Upload libv8-aarch64-linux.nar
-        if: ${{ steps.v8-drv.outputs.ALREADY_CACHED != 'true' && env.HAS_CACHIX_AUTH_TOKEN != 'true' }}
+        if: ${{ steps.v8-drv.outputs.cached != 'true' && env.HAS_CACHIX_AUTH_TOKEN != 'true' }}
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:

@@ -34,50 +34,31 @@ jobs:
 
       - name: Check the V8 cache
         if: matrix.language == 'cpp'
-        id: cpp
-        run: |
-          source tools/nix/check-v8-cache.sh
-          status=$(v8_cache_status --retry 2) || status="curl exit $?"
-          mode=none
-          case "$status" in
-            200) mode=manual ;;
-            404) ;;
-            *) echo "::warning::V8 cache lookup failed ($status), using build-mode: none" ;;
-          esac
-          echo "mode=$mode" >> "$GITHUB_OUTPUT"
-          echo "path=$V8_STORE_PATH" >> "$GITHUB_OUTPUT"
-          echo "C++ build mode: $mode (V8 cache lookup: $status)" >> "$GITHUB_STEP_SUMMARY"
+        id: cache
+        run: ./tools/nix/check-v8-cache.sh
 
       - name: Configure Node.js binary cache
-        if: steps.cpp.outputs.mode == 'manual'
+        if: steps.cache.outputs.cached == 'true'
         uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866  # v17
         with:
           name: nodejs
           skipPush: true
-
-      - name: Prepare shared dependencies
-        if: steps.cpp.outputs.mode == 'manual'
-        env:
-          V8_STORE_PATH: ${{ steps.cpp.outputs.path }}
-        run: |
-          nix copy --extra-experimental-features nix-command --from https://nodejs.cachix.org "$V8_STORE_PATH"
-          nix-shell tools/nix/ci-shell.nix --arg ninja null --run true
 
       # Initializes the CodeQL tools for scanning.
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           languages: ${{ matrix.language }}
-          build-mode: ${{ steps.cpp.outputs.mode || 'none' }}
+          build-mode: ${{ steps.cache.outputs.cached == 'true' && 'manual' || 'none' }}
           config-file: ./.github/codeql-config.yml
 
       - name: Build Node.js with shared V8
-        if: steps.cpp.outputs.mode == 'manual'
+        if: steps.cache.outputs.cached == 'true'
         run: |
           nix-shell tools/nix/ci-shell.nix --arg ninja null \
-            --run "./configure \$CONFIG_FLAGS && make -j4 node"
+            --run 'make build-ci -j4'
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
-          category: /language:${{ matrix.language }}${{ steps.cpp.outputs.mode && format('/{0}', steps.cpp.outputs.mode) || '' }}
+          category: /language:${{ matrix.language }}${{ matrix.language == 'cpp' && (steps.cache.outputs.cached == 'true' && '/manual' || '/none') || '' }}
