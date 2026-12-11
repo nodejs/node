@@ -100,56 +100,73 @@ async function testBroadcastFromReason() {
   await rejectsWith(channel.push()[Symbol.asyncIterator]().next(), reason);
 }
 
+// fail() with an undefined reason fails the writer with an AbortError: the
+// writer's signal gives that error.
+function failReason(writer, reason) {
+  if (reason !== undefined) return reason;
+  const error = writer.signal.reason;
+  assert.strictEqual(error.name, 'AbortError');
+  return error;
+}
+
 async function testWriterFailReasons() {
   for (const reason of reasons) {
     const pushed = push();
     pushed.writer.fail(reason);
+    const pushedReason = failReason(pushed.writer, reason);
     await rejectsWith(
-      pushed.readable[Symbol.asyncIterator]().next(), reason);
-    await rejectsWith(pushed.writer.write('data'), reason);
-    await rejectsWith(pushed.writer.end(), reason);
+      pushed.readable[Symbol.asyncIterator]().next(), pushedReason);
+    await rejectsWith(pushed.writer.write('data'), pushedReason);
+    await rejectsWith(pushed.writer.end(), pushedReason);
 
     const broadcasted = broadcast();
     const iterator = broadcasted.broadcast.push()[Symbol.asyncIterator]();
     const pendingRead = iterator.next();
     broadcasted.writer.fail(reason);
-    await rejectsWith(pendingRead, reason);
-    await rejectsWith(broadcasted.writer.write('data'), reason);
-    await rejectsWith(broadcasted.writer.end(), reason);
+    const broadcastedReason = failReason(broadcasted.writer, reason);
+    await rejectsWith(pendingRead, broadcastedReason);
+    await rejectsWith(broadcasted.writer.write('data'), broadcastedReason);
+    await rejectsWith(broadcasted.writer.end(), broadcastedReason);
     await rejectsWith(
-      broadcasted.broadcast.push()[Symbol.asyncIterator]().next(), reason);
+      broadcasted.broadcast.push()[Symbol.asyncIterator]().next(),
+      broadcastedReason);
   }
 }
 
-async function testDisposeFailsWithUndefined() {
+async function testDisposeFailsWithAbortError() {
   const pushed = push();
   pushed.writer[Symbol.dispose]();
+  const pushedReason = failReason(pushed.writer, undefined);
   await rejectsWith(
-    pushed.readable[Symbol.asyncIterator]().next(), undefined);
+    pushed.readable[Symbol.asyncIterator]().next(), pushedReason);
 
   const broadcasted = broadcast();
   const next = broadcasted.broadcast
     .push()[Symbol.asyncIterator]().next();
   broadcasted.writer[Symbol.dispose]();
-  await rejectsWith(next, undefined);
+  await rejectsWith(next, failReason(broadcasted.writer, undefined));
 }
 
 async function testExplicitUndefinedCancellation() {
   const broadcasted = broadcast();
   const broadcastNext = broadcasted.broadcast
     .push()[Symbol.asyncIterator]().next();
+  // An undefined reason is treated as no reason: consumers finish.
   broadcasted.broadcast.cancel(undefined);
-  await rejectsWith(broadcastNext, undefined);
+  assert.deepStrictEqual({ ...await broadcastNext },
+                         { done: true, value: undefined });
 
   const shared = share(from('data'));
   const shareIterator = shared.pull()[Symbol.asyncIterator]();
   shared.cancel(undefined);
-  await rejectsWith(shareIterator.next(), undefined);
+  assert.deepStrictEqual({ ...await shareIterator.next() },
+                         { done: true, value: undefined });
 
   const syncShared = shareSync(fromSync('data'));
   const syncIterator = syncShared.pull()[Symbol.iterator]();
   syncShared.cancel(undefined);
-  throwsWith(() => syncIterator.next(), undefined);
+  assert.deepStrictEqual({ ...syncIterator.next() },
+                         { done: true, value: undefined });
 }
 
 async function testPendingWriteAbortReasons() {
@@ -211,7 +228,9 @@ async function testTransformReasons() {
   await rejectsWith(next, null);
 }
 
-async function testIteratorThrowReasonReachesTransforms() {
+// throw() rejects with its argument, even undefined. It stops the pipeline
+// as return() does, so the transforms' signal aborts with an AbortError.
+async function testIteratorThrowReason() {
   const reason = undefined;
   let observedReason;
   const transformed = pull(from('data'), (batch, { signal }) => {
@@ -224,7 +243,7 @@ async function testIteratorThrowReasonReachesTransforms() {
 
   await iterator.next();
   await rejectsWith(iterator.throw(reason), reason);
-  assert.strictEqual(observedReason, reason);
+  assert.strictEqual(observedReason.name, 'AbortError');
 }
 
 async function testErroredWriterPrecedesOperationSignal() {
@@ -260,11 +279,11 @@ Promise.all([
   testSharedSourceReasons(),
   testBroadcastFromReason(),
   testWriterFailReasons(),
-  testDisposeFailsWithUndefined(),
+  testDisposeFailsWithAbortError(),
   testExplicitUndefinedCancellation(),
   testPendingWriteAbortReasons(),
   testTransformReasons(),
-  testIteratorThrowReasonReachesTransforms(),
+  testIteratorThrowReason(),
   testErroredWriterPrecedesOperationSignal(),
   testCompletedBroadcastConsumerStaysCompleted(),
 ]).then(common.mustCall());
