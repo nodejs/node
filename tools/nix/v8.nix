@@ -29,6 +29,9 @@ let
   useSharedSimdutf = builtins.elem "--shared-simdutf" configureFlags;
   useSharedTemporal = builtins.elem "--shared-temporal_capi" configureFlags;
   useSharedZlib = builtins.elem "--shared-zlib" configureFlags;
+  useSharedV8Zlib =
+    builtins.elem "--shared-v8-zlib" configureFlags
+    || (useSharedZlib && !(builtins.elem "--no-shared-v8-zlib" configureFlags));
 
   src =
     let
@@ -51,7 +54,7 @@ let
       ++ lib.optional (!useSharedAbseil) ../../tools/v8_gypfiles/abseil.gyp
       ++ lib.optional (!useSharedHighway) ../../tools/v8_gypfiles/highway.gyp
       ++ lib.optional (!useSharedSimdutf) ../../tools/v8_gypfiles/simdutf.gyp
-      ++ lib.optional useSharedZlib ../../tools/v8_gypfiles/shared_zlib
+      ++ lib.optional useSharedV8Zlib ../../tools/v8_gypfiles/shared_zlib
       ++ lib.optional (
         if useSharedTemporal then
           icu == null
@@ -77,6 +80,14 @@ let
       potentiallyAlreadyRemovedFiles =
         # Files that are removed in the release tarball (see Makefile $(TARBALL) target)
         [ (fileset.difference ../../deps/v8/test ../../deps/v8/test/torque) ]
+        ++ lib.optional useSharedV8Zlib (
+          fileset.difference ../../deps/v8/third_party/zlib (
+            fileset.unions [
+              ../../deps/v8/third_party/zlib/google/compression_utils_portable.cc
+              ../../deps/v8/third_party/zlib/google/compression_utils_portable.h
+            ]
+          )
+        )
         ++ (builtins.filter builtins.pathExists (
           [
             ../../deps/v8/samples
