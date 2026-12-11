@@ -9,7 +9,9 @@
 #include "permission/permission_base.h"
 
 #include <array>
+#include <span>
 #include <string_view>
+#include <vector>
 
 namespace node {
 
@@ -131,6 +133,12 @@ class Permission {
              PermissionScope scope);
   // Runtime Call
   void Drop(Environment* env, PermissionScope scope, std::string_view param);
+  // Drops, in order, what has been dropped at runtime so far.
+  std::span<const DroppedPermission> dropped() const { return dropped_; }
+  // Drops what a parent Environment dropped at runtime, so that an
+  // Environment inheriting its Permission settings from it (e.g. a Worker)
+  // does not get back access the parent has given up.
+  void InheritDrops(Environment* env, std::span<const DroppedPermission> drops);
   void EnablePermissions();
   void EnableWarningOnly();
 
@@ -153,6 +161,9 @@ class Permission {
   std::array<std::shared_ptr<PermissionBase>, kPermissionCount> nodes_;
   // Also stored in nodes_, kept here for the file system scope to consult.
   std::shared_ptr<EnvPermission> env_permission_;
+  // What has been dropped at runtime, in order. Only accessed from the thread
+  // that owns the Environment this Permission belongs to.
+  std::vector<DroppedPermission> dropped_;
   bool enabled_;
   bool warning_only_;
   mutable bool publishing_ = false;
