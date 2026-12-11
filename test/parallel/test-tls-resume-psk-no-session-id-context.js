@@ -19,9 +19,7 @@ const tls = require('node:tls');
 
 const lowKey = Buffer.alloc(32, 0x11);
 const highKey = Buffer.alloc(32, 0x22);
-// A server name makes the TLS 1.3 ticket identity too long for an external PSK
-// identity, so a ticket can only be used as a resumption.
-const servername = `${'a'.repeat(63)}.shared.example`;
+const servername = 'shared.example';
 
 async function test(version, ciphers) {
   // The secure context, and so the ticket keys, is shared by both applications
@@ -106,8 +104,15 @@ async function test(version, ciphers) {
 
   // The ticket of the low application must not get into the high one, which
   // has to run its own PSK callback and reject the low identity.
+  // In TLS 1.3, OpenSSL may also pass the stateful ticket identity (32 random
+  // bytes) to the legacy PSK server callback before trying 'low', which can
+  // reach JS if the random bytes start with valid UTF-8 followed by a NUL.
   await connect(high, session);
-  assert.deepStrictEqual(high.observed.calls, ['low'], version);
+  assert.strictEqual(high.observed.calls.at(-1), 'low', version);
+  assert.ok(
+    high.observed.calls.length <= (version === 'TLSv1.3' ? 2 : 1),
+    version,
+  );
   assert.deepStrictEqual(high.observed.accepted, [], version);
 
   low.close();
