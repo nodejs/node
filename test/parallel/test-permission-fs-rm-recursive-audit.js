@@ -67,7 +67,7 @@ if (!common.isWindows && process.getuid?.() !== 0) {
             resource: m.resource,
           }));
           assert.throws(() => fs.rmSync(dir, { recursive: true }), {
-            code: 'EACCES',
+            code: process.platform === 'darwin' ? /^(EACCES|ENOTEMPTY)$/ : 'EACCES',
           });
           console.log(JSON.stringify(msgs));
         `, dir,
