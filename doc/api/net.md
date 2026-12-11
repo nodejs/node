@@ -611,6 +611,38 @@ The optional `callback` will be called once the `'close'` event occurs. Unlike
 that event, it will be called with an `Error` as its only argument if the server
 was not open when it was closed.
 
+### `server.closeAllConnections()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Destroys all connections accepted by this server. Connections that were sent
+to another process with [`subprocess.send()`][] are not destroyed.
+
+> This is a forceful way of closing all connections and should be used with
+> caution. Whenever using this in conjunction with `server.close`, calling this
+> _after_ `server.close` is recommended as to avoid race conditions where new
+> connections are created between a call to this and a call to `server.close`.
+
+```js
+const net = require('node:net');
+
+const server = net.createServer((socket) => {
+  socket.pipe(socket);
+});
+
+server.listen(8000);
+// Close the server after 10 seconds
+setTimeout(() => {
+  server.close(() => {
+    console.log('server on port 8000 closed successfully');
+  });
+  // Destroys all connections, ensuring the server closes successfully
+  server.closeAllConnections();
+}, 10000);
+```
+
 ### `server[Symbol.asyncDispose]()`
 
 <!-- YAML
