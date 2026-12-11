@@ -38,6 +38,7 @@ const serverEndpoint = await listen(mustCall((serverSession) => {
       stream.writer.endSync();
     }
     if (received.length === expected.length) {
+      serverSession.close();
       allReceived.resolve();
     }
   }, expected.length);
