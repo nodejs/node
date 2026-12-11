@@ -165,6 +165,14 @@ enum node_zlib_mode {
 
 constexpr uint8_t GZIP_HEADER_ID1 = 0x1f;
 constexpr uint8_t GZIP_HEADER_ID2 = 0x8b;
+constexpr uint32_t kMaxInlineChainDepth = 64;
+constexpr uint32_t kMaxInlinePerTurn = 16;
+// NOLINTNEXTLINE(runtime/thread_local)
+thread_local uint32_t current_inline_chain_depth = 0;
+// NOLINTNEXTLINE(runtime/thread_local)
+thread_local uint32_t current_inline_turn_count = 0;
+// NOLINTNEXTLINE(runtime/thread_local)
+thread_local Environment* current_inline_turn_env = nullptr;
 
 struct CompressionError {
   CompressionError(const char* message, const char* code, int err)
@@ -509,6 +517,10 @@ class CompressionStream : public AsyncWrap,
   }
 
   ~CompressionStream() override {
+    if (inline_write_pending_) {
+      inline_write_pending_ = false;
+      write_in_progress_ = false;
+    }
     CHECK(!write_in_progress_);
     Close();
     CHECK_EQ(zlib_memory_, 0);
@@ -544,7 +556,7 @@ class CompressionStream : public AsyncWrap,
 
 
   // write(flush, in, in_off, in_len, out, out_off, out_len)
-  template <bool async>
+  template <bool async, bool trace_sync = true>
   static void Write(const FunctionCallbackInfo<Value>& args) {
     Environment* env = Environment::GetCurrent(args);
     Local<Context> context = env->context();
@@ -596,18 +608,49 @@ class CompressionStream : public AsyncWrap,
     CompressionStream* ctx;
     ASSIGN_OR_RETURN_UNWRAP(&ctx, args.This());
 
+    if constexpr (!async && !trace_sync) {
+      if (!ctx->CanWriteInline()) {
+        args.GetReturnValue().Set(false);
+        return;
+      }
+    }
+
     if constexpr (async) {
       ctx->SetAsyncWriteBuffers(
           in_buf, in_off, in_len, out_buf, out_off, out_len, &in, &out);
     }
 
-    ctx->Write<async>(flush, in, in_len, out, out_len);
+    ctx->Write<async, trace_sync>(flush, in, in_len, out, out_len);
+    if constexpr (!async && !trace_sync) {
+      args.GetReturnValue().Set(true);
+    }
   }
 
-  template <bool async>
+  bool CanWriteInline() const {
+    if (current_inline_chain_depth >= kMaxInlineChainDepth) return false;
+    Environment* env = AsyncWrap::env();
+    if (current_inline_turn_env == env &&
+        current_inline_turn_count >= kMaxInlinePerTurn) {
+      return false;
+    }
+    if (env->threadpool_work_channel(ThreadPoolWorkType::kZlib)->active)
+      return false;
+    if (env->async_hooks()->fields()[AsyncHooks::kTotals] != 0) return false;
+    if (TRACE_EVENT_CATEGORY_ENABLED(
+            TRACING_CATEGORY_NODE2(threadpoolwork, async)) ||
+        TRACE_EVENT_CATEGORY_ENABLED(
+            TRACING_CATEGORY_NODE2(threadpoolwork, sync))) {
+      return false;
+    }
+    return true;
+  }
+
+  template <bool async, bool trace_sync = true>
   void Write(uint32_t flush,
-             const char* in, uint32_t in_len,
-             char* out, uint32_t out_len) {
+             const char* in,
+             uint32_t in_len,
+             char* out,
+             uint32_t out_len) {
     AllocScope alloc_scope(this);
 
     CHECK(init_done_ && "write before init");
@@ -616,10 +659,42 @@ class CompressionStream : public AsyncWrap,
     CHECK_EQ(false, write_in_progress_);
     CHECK_EQ(false, pending_close_);
     write_in_progress_ = true;
-    Ref();
 
     ctx_.SetBuffers(in, in_len, out, out_len);
     ctx_.SetFlush(flush);
+
+    if constexpr (!async && !trace_sync) {
+      Environment* cur_env = AsyncWrap::env();
+      if (current_inline_turn_env != cur_env) {
+        current_inline_turn_env = cur_env;
+        current_inline_turn_count = 0;
+      }
+      if (current_inline_turn_count++ == 0) {
+        cur_env->SetImmediate(
+            [](Environment* e) {
+              if (current_inline_turn_env == e) {
+                current_inline_turn_count = 0;
+                current_inline_turn_env = nullptr;
+              }
+            },
+            CallbackFlags::kUnrefed);
+      }
+      inline_write_pending_ = true;
+      DoThreadPoolWork();
+      env()->SetImmediate(
+          [self = BaseObjectPtr<CompressionStream>(this),
+           depth = current_inline_chain_depth + 1](Environment*) {
+            uint32_t prev_depth = current_inline_chain_depth;
+            current_inline_chain_depth = depth;
+            auto reset_depth = OnScopeLeave(
+                [&]() { current_inline_chain_depth = prev_depth; });
+            self->AfterInlineWork();
+          },
+          CallbackFlags::kRefed);
+      return;
+    }
+
+    Ref();
 
     if constexpr (!async) {
       // sync version
@@ -781,6 +856,34 @@ class CompressionStream : public AsyncWrap,
       Close();
   }
 
+  void AfterInlineWork() {
+    if (!inline_write_pending_) return;
+    DCHECK(init_done_);
+    AllocScope alloc_scope(this);
+
+    inline_write_pending_ = false;
+    write_in_progress_ = false;
+
+    Environment* env = AsyncWrap::env();
+    if (!env->can_call_into_js()) {
+      Close();
+      return;
+    }
+
+    HandleScope handle_scope(env->isolate());
+    Context::Scope context_scope(env->context());
+
+    if (!CheckError()) return;
+
+    UpdateWriteResult();
+
+    Local<Value> cb =
+        object()->GetInternalField(kWriteJSCallback).template As<Value>();
+    MakeCallback(cb.As<Function>(), 0, nullptr);
+
+    if (pending_close_) Close();
+  }
+
   // TODO(addaleax): Switch to modern error system (node_errors.h).
   void EmitError(const CompressionError& err) {
     Environment* env = AsyncWrap::env();
@@ -886,6 +989,7 @@ class CompressionStream : public AsyncWrap,
 
   bool init_done_ = false;
   bool write_in_progress_ = false;
+  bool inline_write_pending_ = false;
   bool pending_close_ = false;
   bool closed_ = false;
   unsigned int refs_ = 0;
@@ -2238,6 +2342,8 @@ struct MakeClass {
 
     SetProtoMethod(isolate, z, "write", Stream::template Write<true>);
     SetProtoMethod(isolate, z, "writeSync", Stream::template Write<false>);
+    SetProtoMethod(
+        isolate, z, "writeInline", Stream::template Write<false, false>);
     SetProtoMethod(isolate, z, "close", Stream::Close);
 
     SetProtoMethod(isolate, z, "init", Stream::Init);
@@ -2251,6 +2357,7 @@ struct MakeClass {
     registry->Register(Stream::New);
     registry->Register(Stream::template Write<true>);
     registry->Register(Stream::template Write<false>);
+    registry->Register(Stream::template Write<false, false>);
     registry->Register(Stream::Close);
     registry->Register(Stream::Init);
     registry->Register(Stream::Params);
