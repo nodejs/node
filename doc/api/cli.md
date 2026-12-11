@@ -1545,6 +1545,16 @@ added: REPLACEME
 
 Enable the experimental [`node:formats/jsonc`][] module.
 
+### `--experimental-logger`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+Enable the experimental [`node:logger`][] module.
+
 ### `--experimental-network-inspection`
 
 <!-- YAML
@@ -4443,6 +4453,7 @@ one is included in the list below.
 * `--experimental-import-meta-resolve`
 * `--experimental-json-modules`
 * `--experimental-jsonc`
+* `--experimental-logger`
 * `--experimental-modules`
 * `--experimental-package-map`
 * `--experimental-print-required-tla`
@@ -5139,6 +5150,7 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [`node:ffi`]: ffi.md
 [`node:formats/jsonc`]: formats.md#jsonc
 [`node:formats/yaml`]: formats.md#yaml
+[`node:logger`]: logger.md
 [`node:stream/iter`]: stream_iter.md
 [`node:vfs`]: vfs.md
 [`permission.drop()`]: permissions.md#permissiondropscope-reference
