@@ -35,7 +35,7 @@ jobs:
       - name: Check the V8 cache
         if: matrix.language == 'cpp'
         id: cache
-        run: ./tools/nix/check-v8-cache.sh
+        run: ./tools/nix/check-v8-cache.sh >> "$GITHUB_OUTPUT"
 
       - name: Configure Node.js binary cache
         if: steps.cache.outputs.cached == 'true'

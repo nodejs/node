@@ -10,9 +10,7 @@ cached=false
 case "$status" in
   200) cached=true ;;
   404) ;;
-  *) echo "::warning::V8 cache lookup failed ($status), treating it as a cache miss" ;;
+  *) echo "V8 cache lookup failed ($status), treating it as a cache miss" >&2 ;;
 esac
-{
-  echo "V8_DRV=$V8_DRV"
-  echo "cached=$cached"
-} >> "${GITHUB_OUTPUT:?}"
+echo "V8_DRV=$V8_DRV"
+echo "cached=$cached"

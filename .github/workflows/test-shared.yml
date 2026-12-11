@@ -198,7 +198,7 @@ jobs:
       - name: Evaluate V8 derivation, check its cache status
         id: v8-drv
         working-directory: ${{ env.TAR_DIR }}
-        run: ./tools/nix/check-v8-cache.sh
+        run: ./tools/nix/check-v8-cache.sh >> "$GITHUB_OUTPUT"
 
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866  # v17
         if: ${{ steps.v8-drv.outputs.cached != 'true' }}
