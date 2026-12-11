@@ -1,6 +1,10 @@
 name: Run CodeQL
 
 on:
+  pull_request:
+    paths:
+      - .github/workflows/codeql.yml
+      - tools/nix/check-v8-cache.sh
   schedule:
     - cron: 0 0 * * *
 
@@ -54,9 +58,7 @@ jobs:
 
       - name: Build Node.js with shared V8
         if: steps.cache.outputs.cached == 'true'
-        run: |
-          nix-shell tools/nix/ci-shell.nix --arg ninja null \
-            --run 'make build-ci -j4'
+        run: nix-shell tools/nix/ci-shell.nix --run 'make build-ci -j4'
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
