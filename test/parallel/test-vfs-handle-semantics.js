@@ -112,4 +112,23 @@ for (const { 0: name, 1: fileWith } of Object.entries(providers)) {
     fs.writeFileSync(file, 'HEY', { flag: 'r+' });
     assert.strictEqual(fs.readFileSync(file, 'utf8'), 'HEYlo world');
   });
+
+  test(`${name}: writes accept any ArrayBufferView, not only a Buffer`, async () => {
+    const file = fileWith('');
+    fs.writeFileSync(file, new TextEncoder().encode('ab'));
+    await fs.promises.appendFile(file, new Uint8Array([0x63]));
+    fs.appendFileSync(file, new DataView(new Uint8Array([0x64]).buffer));
+    const fd = fs.openSync(file, 'a');
+    try {
+      // Offset and length count bytes, whatever the element size.
+      const u16 = new Uint16Array(new Uint8Array([0x65, 0x66, 0x67, 0x68]).buffer);
+      assert.strictEqual(fs.writeSync(fd, u16, 2, 2), 2);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const handle = await fs.promises.open(file, 'a');
+    await handle.appendFile(new Uint16Array(new Uint8Array([0x69, 0x6a]).buffer));
+    await handle.close();
+    assert.strictEqual(fs.readFileSync(file, 'latin1'), 'abcdghij');
+  });
 }
