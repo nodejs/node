@@ -37,5 +37,5 @@ assert.strictEqual(status, 0, stderr);
 const msgs = JSON.parse(stdout.trim());
 assert.ok(msgs.some((m) =>
   m.permission === 'FileSystemWrite' &&
-  m.resource === path.join(dest, 'file')), stdout);
+  m.resource === path.toNamespacedPath(path.join(dest, 'file'))), stdout);
 assert.strictEqual(fs.readFileSync(path.join(dest, 'file'), 'utf8'), 'content');

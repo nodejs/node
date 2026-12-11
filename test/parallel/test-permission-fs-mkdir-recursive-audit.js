@@ -42,7 +42,8 @@ for (const method of ['sync', 'callback', 'promises']) {
 
   assert.strictEqual(status, 0, stderr);
   const msgs = JSON.parse(stdout.trim());
+  const expected = path.toNamespacedPath(ancestor);
   assert.ok(msgs.some((m) =>
-    m.permission === 'FileSystemWrite' && m.resource === ancestor), stdout);
+    m.permission === 'FileSystemWrite' && m.resource === expected), stdout);
   assert.strictEqual(fs.statSync(leaf).isDirectory(), true);
 }

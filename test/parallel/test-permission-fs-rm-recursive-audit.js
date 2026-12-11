@@ -41,8 +41,9 @@ for (const method of ['sync', 'promises']) {
 
   assert.strictEqual(status, 0, stderr);
   const msgs = JSON.parse(stdout.trim());
+  const expected = path.toNamespacedPath(file);
   assert.ok(msgs.some((m) =>
-    m.permission === 'FileSystemWrite' && m.resource === file), stdout);
+    m.permission === 'FileSystemWrite' && m.resource === expected), stdout);
   assert.strictEqual(fs.existsSync(dir), false);
 }
 
