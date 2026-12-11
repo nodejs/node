@@ -3,7 +3,7 @@ const common = require('../common');
 const { it } = require('node:test');
 
 const bench = common.createBenchmark(main, {
-  n: [100, 1000, 1e4],
+  n: [100, 1000, 1e4, 5e4],
   type: ['sync', 'async'],
 }, {
   // We don't want to test the reporter here
