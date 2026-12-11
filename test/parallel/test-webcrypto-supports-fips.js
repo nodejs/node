@@ -77,7 +77,8 @@ async function check() {
       const hkdf = { name: 'HKDF', hash, salt, info: new Uint8Array() };
       for (const [operations, algorithm] of [
         [['digest'], hash],
-        [['generateKey', 'importKey'], { ...rsa, modulusLength: 2048, hash }],
+        [['generateKey'], { ...rsa, modulusLength: 2048, hash }],
+        [['importKey'], { name: rsa.name, hash }],
         [['generateKey', 'importKey'], hmac],
         [['sign', 'verify'], { name: 'ECDSA', hash }],
         [['deriveBits'], hkdf],
