@@ -781,6 +781,9 @@ Allows feature detection in Web Crypto API,
 which can be used to detect whether a given algorithm identifier
 (including its parameters) is supported for the given operation.
 
+Returns `false` for unrecognized own properties with string keys in the algorithm
+identifiers used by the operation, including nested hash algorithm identifiers.
+
 See [Checking for runtime algorithm support][] for an example use of this method.
 
 ### `subtle.decapsulateBits(decapsulationAlgorithm, decapsulationKey, ciphertext)`
