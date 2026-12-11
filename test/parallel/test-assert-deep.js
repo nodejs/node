@@ -1300,6 +1300,41 @@ test('Check for Errors with cause property', () => {
   assertDeepAndStrictEqual(e1, new Error('err', { cause: new Error('cause e1') }));
 });
 
+test('Reports an AssertionError for Errors with circular and chained causes', () => {
+  const self = new Error('self');
+  self.cause = self;
+
+  const first = new Error('first');
+  const second = new Error('second', { cause: first });
+  first.cause = second;
+
+  const lasso = new Error('head', { cause: first });
+  const expected = new Error('expected');
+
+  for (const actual of [self, first, lasso]) {
+    for (const pair of [[actual, expected], [expected, actual]]) {
+      assert.throws(() => assert.deepStrictEqual(pair[0], pair[1]), {
+        code: 'ERR_ASSERTION',
+        name: 'AssertionError',
+        message: /Circular/,
+      });
+    }
+  }
+
+  const acyclic1 = new Error('outer', {
+    cause: new Error('inner', { cause: new Error('leaf1') }),
+  });
+  const acyclic2 = new Error('outer', {
+    cause: new Error('inner', { cause: new Error('leaf2') }),
+  });
+  assert.throws(() => assert.deepStrictEqual(acyclic1, acyclic2), (err) => {
+    assert.strictEqual(err.code, 'ERR_ASSERTION');
+    assert.strictEqual(err.name, 'AssertionError');
+    assert.doesNotMatch(err.message, /Circular/);
+    return true;
+  });
+});
+
 test('Check for AggregateError', () => {
   const e1 = new Error('e1');
   const e1duplicate = new Error('e1');
