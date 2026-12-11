@@ -46,8 +46,11 @@ const child = spawn(process.execPath, [
 ], { encoding: 'utf8' });
 
 let stdout = '';
+let stderr = '';
 let created = false;
 child.stdout.setEncoding('utf8');
+child.stderr.setEncoding('utf8');
+child.stderr.on('data', (chunk) => { stderr += chunk; });
 child.stdout.on('data', (chunk) => {
   stdout += chunk;
   if (!created && stdout.includes('READY\n')) {
@@ -61,7 +64,7 @@ child.stdout.on('data', (chunk) => {
 });
 
 child.on('exit', common.mustCall((code) => {
-  assert.strictEqual(code, 0, `child exited with ${code}\n${stdout}`);
+  assert.strictEqual(code, 0, `child exited with ${code}\n${stderr}\n${stdout}`);
   const match = stdout.match(/NAMES:(.*)/);
   assert(match, `missing NAMES output:\n${stdout}`);
   const names = JSON.parse(match[1]);
