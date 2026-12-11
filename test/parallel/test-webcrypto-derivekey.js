@@ -180,12 +180,10 @@ const fips4 = hasFIPS(4);
     vectors.push(
       [{ name: 'HMAC', hash: 'SHA3-256', length: 256 }, 'sign', 256],
       [{ name: 'HMAC', hash: 'SHA3-384', length: 384 }, 'sign', 384],
-      [{ name: 'HMAC', hash: 'SHA3-512', length: 512 }, 'sign', 512]
-      // This interaction is not defined for now.
-      // https://github.com/WICG/webcrypto-modern-algos/issues/23
-      // [{ name: 'HMAC', hash: 'SHA3-256' }, 'sign', 256],
-      // [{ name: 'HMAC', hash: 'SHA3-384' }, 'sign', 384],
-      // [{ name: 'HMAC', hash: 'SHA3-512' }, 'sign', 512],
+      [{ name: 'HMAC', hash: 'SHA3-512', length: 512 }, 'sign', 512],
+      [{ name: 'HMAC', hash: 'SHA3-256' }, 'sign', 1088],
+      [{ name: 'HMAC', hash: 'SHA3-384' }, 'sign', 832],
+      [{ name: 'HMAC', hash: 'SHA3-512' }, 'sign', 576],
     );
   } else {
     common.printSkipMessage('SHA-3 is only supported for digest operations');
@@ -241,11 +239,9 @@ const fips4 = hasFIPS(4);
       [{ name: 'HMAC', hash: 'SHA3-256', length: 256 }, 'sign', 256],
       [{ name: 'HMAC', hash: 'SHA3-384', length: 384 }, 'sign', 384],
       [{ name: 'HMAC', hash: 'SHA3-512', length: 512 }, 'sign', 512],
-      // This interaction is not defined for now.
-      // https://github.com/WICG/webcrypto-modern-algos/issues/23
-      // [{ name: 'HMAC', hash: 'SHA3-256' }, 'sign', 256],
-      // [{ name: 'HMAC', hash: 'SHA3-384' }, 'sign', 384],
-      // [{ name: 'HMAC', hash: 'SHA3-512' }, 'sign', 512],
+      [{ name: 'HMAC', hash: 'SHA3-256' }, 'sign', 1088],
+      [{ name: 'HMAC', hash: 'SHA3-384' }, 'sign', 832],
+      [{ name: 'HMAC', hash: 'SHA3-512' }, 'sign', 576],
     );
   } else {
     common.printSkipMessage('SHA-3 is only supported for digest operations');

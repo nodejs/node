@@ -42,7 +42,7 @@ const { subtle } = globalThis.crypto;
   if (SubtleCrypto.supports('generateKey', { name: 'HMAC', hash: 'SHA3-256', length: 256 })) {
     const hmac = { name: 'HMAC', hash: 'SHA3-256' };
     await assert.rejects(subtle.generateKey(hmac, false, ['encrypt']), { name: 'SyntaxError' });
-    await assert.rejects(subtle.generateKey(hmac, false, []), { name: 'NotSupportedError' });
+    await assert.rejects(subtle.generateKey(hmac, false, []), { name: 'SyntaxError' });
   }
   await assert.rejects(subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-999' }, false, ['encrypt']),
                        { name: 'SyntaxError' });
