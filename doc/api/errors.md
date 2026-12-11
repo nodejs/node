@@ -4916,7 +4916,7 @@ An error occurred trying to allocate memory. This should never happen.
 [`process.setUncaughtExceptionCaptureCallback()`]: process.md#processsetuncaughtexceptioncapturecallbackfn
 [`readable._read()`]: stream.md#readable_readsize
 [`require()`]: modules.md#requireid
-[`server.close()`]: net.md#serverclosecallback
+[`server.close()`]: net.md#servercloseoptions-callback
 [`server.listen()`]: net.md#serverlisten
 [`sign.sign()`]: crypto.md#signsignprivatekey-outputencoding
 [`stream.pipe()`]: stream.md#readablepipedestination-options
