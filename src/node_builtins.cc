@@ -162,6 +162,7 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
         "bench/reporters",  // Experimental.
         "dtls",             // Experimental.
         "ffi",              // Experimental.
+        "formats/toml",     // Experimental.
         "formats/yaml",     // Experimental.
         "quic",             // Experimental.
         "sqlite",           // Experimental.
@@ -174,6 +175,9 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
         "internal/webstorage",  // Experimental.
         "internal/inspector/webstorage",
 #endif
+#if !HAVE_TOML
+        "internal/formats/toml",
+#endif  // !HAVE_TOML
         "internal/test/binding", "internal/v8_prof_polyfill",
   };
 

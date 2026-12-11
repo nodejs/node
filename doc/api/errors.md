@@ -3421,6 +3421,12 @@ vector for denial-of-service attacks.
 An attempt was made to issue Server Name Indication from a TLS server-side
 socket, which is only valid from a client.
 
+<a id="ERR_TOML_PARSE"></a>
+
+### `ERR_TOML_PARSE`
+
+A TOML document passed to [`toml.parse()`][] is invalid.
+
 <a id="ERR_TRACE_EVENTS_CATEGORY_REQUIRED"></a>
 
 ### `ERR_TRACE_EVENTS_CATEGORY_REQUIRED`
@@ -4925,6 +4931,7 @@ An error occurred trying to allocate memory. This should never happen.
 [`stream.write()`]: stream.md#writablewritechunk-encoding-callback
 [`subprocess.kill()`]: child_process.md#subprocesskillsignal
 [`subprocess.send()`]: child_process.md#subprocesssendmessage-sendhandle-options-callback
+[`toml.parse()`]: formats.md#tomlparseinput-options
 [`url.parse()`]: url.md#urlparseurlstring-parsequerystring-slashesdenotehost
 [`util.getSystemErrorName(error.errno)`]: util.md#utilgetsystemerrornameerr
 [`util.inspect()`]: util.md#utilinspectobject-options

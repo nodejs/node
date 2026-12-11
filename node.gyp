@@ -47,6 +47,7 @@
     'node_use_quic%': 'false',
     'node_use_dtls%': 'false',
     'node_use_sqlite%': 'true',
+    'node_use_toml%': 'false',
     'node_use_ffi%': 'false',
     'node_use_v8_platform%': 'true',
     'node_enable_v8_vtunejit%': 'false',
@@ -507,6 +508,9 @@
       'src/node_sqlite_vfs.h',
       'src/node_webstorage.h',
     ],
+    'node_toml_sources': [
+      'src/node_toml.cc',
+    ],
     'node_ffi_sources': [
       'src/node_ffi.cc',
       'src/node_ffi.h',
@@ -909,6 +913,14 @@
         [ 'node_use_sqlite=="true"', {
           'sources': [
             '<@(node_sqlite_sources)',
+          ],
+        }],
+        [ 'node_use_toml=="true"', {
+          'sources': [
+            '<@(node_toml_sources)',
+          ],
+          'dependencies': [
+            'deps/pomodoro/pomodoro.gyp:pomodoro',
           ],
         }],
         [ 'node_use_ffi=="true"', {
