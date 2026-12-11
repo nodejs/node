@@ -109,9 +109,6 @@ querystring.parse('w=%D6%D0%CE%C4&foo=bar', null, null,
                   { decodeURIComponent: gbkDecodeURIComponent });
 ```
 
-> **Note:** `new URLSearchParams(str)` is often more performant than
-> `querystring.parse(str)`.
-
 ## `querystring.stringify(obj[, sep[, eq[, options]]])`
 
 <!-- YAML
@@ -154,9 +151,6 @@ be encoded as UTF-8. If an alternative encoding is required, then an alternative
 querystring.stringify({ w: '中文', foo: 'bar' }, null, null,
                       { encodeURIComponent: gbkEncodeURIComponent });
 ```
-
-> **Note:** For a plain object, `querystring.stringify(obj)` is often more
-> performant than `new URLSearchParams(obj).toString()`.
 
 ## `querystring.unescape(str)`
 
