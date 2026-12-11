@@ -7982,6 +7982,28 @@ argument to `fs.createReadStream()`. If `path` is passed as a string, then
 `readStream.path` will be a {Buffer}. If `fd` is specified, then
 `readStream.path` will be `undefined`.
 
+#### `readStream.start`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number|undefined}
+
+The byte offset at which the stream starts reading. If the `start` option is
+omitted or `undefined`, this property is `undefined`.
+
+#### `readStream.end`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The inclusive byte offset at which the stream stops reading. If the `end` option
+is omitted or `undefined`, this property is `Infinity`.
+
 #### `readStream.pending`
 
 <!-- YAML
