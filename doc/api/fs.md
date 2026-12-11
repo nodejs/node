@@ -1478,7 +1478,11 @@ changes:
 * Returns: {AsyncIterator} An AsyncIterator that yields the paths of files
   that match the pattern.
 
-See [Glob patterns][] for the syntax `pattern` accepts.
+See [Glob patterns][] for the syntax `pattern` accepts. When an array of
+patterns is given, a path is included if it matches any of them.
+
+To check whether a single path matches a glob pattern without traversing the
+file system, use [`path.matchesGlob()`][].
 
 When `followSymlinks` is enabled, detected symbolic link cycles are not
 traversed recursively.
@@ -1496,6 +1500,24 @@ const { glob } = require('node:fs/promises');
 (async () => {
   for await (const entry of glob('**/*.js'))
     console.log(entry);
+})();
+```
+
+To collect all matches into an array, use `Array.fromAsync()`:
+
+```mjs
+import { glob } from 'node:fs/promises';
+
+const files = await Array.fromAsync(glob('**/*.js'));
+console.log(files);
+```
+
+```cjs
+const { glob } = require('node:fs/promises');
+
+(async () => {
+  const files = await Array.fromAsync(glob('**/*.js'));
+  console.log(files);
 })();
 ```
 
