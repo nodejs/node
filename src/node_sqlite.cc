@@ -365,6 +365,13 @@ void JSValueToSQLiteResult(Isolate* isolate,
 class Database;
 
 inline void THROW_ERR_SQLITE_ERROR(Isolate* isolate, Database* db) {
+  // If a collation threw, throw its exception instead of SQLite's generic
+  // "interrupted" error.
+  if (db->ThrowCollationError(isolate)) {
+    db->SetIgnoreNextSQLiteError(false);
+    return;
+  }
+
   if (db->ShouldIgnoreSQLiteError()) {
     db->SetIgnoreNextSQLiteError(false);
     // Suppression that swallows no pending exception would also swallow the
@@ -402,6 +409,25 @@ inline void THROW_ERR_SQLITE_ERROR(Isolate* isolate, int errcode) {
           .IsJust()) {
     isolate->ThrowException(error);
   }
+}
+
+// SQLite only checks for an interrupt between certain instructions, so a step
+// can still return a row, or even finish, after a collation threw. Treat that
+// step as interrupted.
+inline int StepStatement(Database* db, sqlite3_stmt* stmt) {
+  int r;
+  {
+    RunningSQLScope running(db);
+    r = sqlite3_step(stmt);
+  }
+  if ((r == SQLITE_ROW || r == SQLITE_DONE) && db->HasCollationError()) {
+    // Reset it right away. As long as any statement is still running, SQLite
+    // keeps interrupting new ones on the same connection. If it was a write,
+    // ThrowCollationError() then rolls back the transaction.
+    sqlite3_reset(stmt);
+    return SQLITE_INTERRUPT;
+  }
+  return r;
 }
 
 inline MaybeLocal<Value> NullableSQLiteStringToValue(Isolate* isolate,
@@ -474,6 +500,10 @@ class CustomAggregate {
                                Global<Function> CustomAggregate::*mptr) {
     CustomAggregate* self =
         static_cast<CustomAggregate*>(sqlite3_user_data(ctx));
+    if (self->db_->IsFailingFromCollation()) {
+      sqlite3_result_error_code(ctx, SQLITE_INTERRUPT);
+      return;
+    }
     CallbackDepthGuard guard(self->db_.get());
     Environment* env = self->env_;
     Isolate* isolate = env->isolate();
@@ -532,6 +562,16 @@ class CustomAggregate {
   static inline void xValueBase(sqlite3_context* ctx, bool is_final) {
     CustomAggregate* self =
         static_cast<CustomAggregate*>(sqlite3_user_data(ctx));
+    if (self->db_->IsFailingFromCollation()) {
+      if (is_final) {
+        // Passing 0 only looks up the state, without allocating it.
+        aggregate_data* agg =
+            static_cast<aggregate_data*>(sqlite3_aggregate_context(ctx, 0));
+        if (agg != nullptr && agg->initialized) agg->value.Reset();
+      }
+      sqlite3_result_error_code(ctx, SQLITE_INTERRUPT);
+      return;
+    }
     CallbackDepthGuard guard(self->db_.get());
     Environment* env = self->env_;
     Isolate* isolate = env->isolate();
@@ -825,6 +865,12 @@ void UserDefinedFunction::xFunc(sqlite3_context* ctx,
                                 sqlite3_value** argv) {
   UserDefinedFunction* self =
       static_cast<UserDefinedFunction*>(sqlite3_user_data(ctx));
+  // SQLite can keep calling functions until it notices the interrupt. Don't
+  // run JavaScript, which could run more SQL, for a statement that failed.
+  if (self->db_->IsFailingFromCollation()) {
+    sqlite3_result_error_code(ctx, SQLITE_INTERRUPT);
+    return;
+  }
   CallbackDepthGuard guard(self->db_.get());
   Environment* env = self->env_;
   Isolate* isolate = env->isolate();
@@ -876,6 +922,79 @@ void UserDefinedFunction::xFunc(sqlite3_context* ctx,
 
 void UserDefinedFunction::xDestroy(void* self) {
   delete static_cast<UserDefinedFunction*>(self);
+}
+
+UserDefinedCollation::UserDefinedCollation(Environment* env,
+                                           Local<Function> fn,
+                                           BaseObjectWeakPtr<Database> db)
+    : env_(env), fn_(env->isolate(), fn), db_(std::move(db)) {
+  db_->user_defined_functions_.insert(this);
+}
+
+UserDefinedCollation::~UserDefinedCollation() {
+  if (db_) db_->user_defined_functions_.erase(this);
+}
+
+int UserDefinedCollation::xCompare(
+    void* self, int a_length, const void* a, int b_length, const void* b) {
+  return static_cast<UserDefinedCollation*>(self)->Compare(
+      std::string_view(static_cast<const char*>(a), a_length),
+      std::string_view(static_cast<const char*>(b), b_length));
+}
+
+int UserDefinedCollation::Compare(std::string_view a, std::string_view b) {
+  Isolate* isolate = env_->isolate();
+
+  if (!db_ || db_->IsInDestructor()) return 0;
+
+  // Without a working compare, a write could put index entries in the wrong
+  // place, so stop the statement rather than guessing.
+  if (!env_->can_call_into_js()) {
+    db_->InterruptForCollation();
+    return 0;
+  }
+
+  // After a comparison throws, SQLite can keep comparing until it notices the
+  // interrupt. Just return 0 for those instead of calling into JS again.
+  if (db_->IsFailingFromCollation() || isolate->HasPendingException()) {
+    return 0;
+  }
+
+  // A single sort can call this thousands of times, so don't leave the
+  // handles in the caller's scope.
+  HandleScope handle_scope(isolate);
+  CallbackDepthGuard guard(db_.get());
+  TryCatch try_catch(isolate);
+
+  Local<Value> argv[2];
+  Local<Value> result;
+  Local<Number> order;
+  bool called = Utf8StringMaybeOneByte(isolate, a).ToLocal(&argv[0]) &&
+                Utf8StringMaybeOneByte(isolate, b).ToLocal(&argv[1]) &&
+                fn_.Get(isolate)
+                    ->Call(env_->context(), Undefined(isolate), 2, argv)
+                    .ToLocal(&result);
+  // A promise would convert to NaN and silently count as equal.
+  if (called && result->IsPromise()) {
+    THROW_ERR_SQLITE_ERROR(isolate,
+                           "Asynchronous collations are not supported");
+    called = false;
+  }
+  if (!called || !result->ToNumber(env_->context()).ToLocal(&order)) {
+    if (try_catch.HasCaught() && try_catch.CanContinue()) {
+      db_->SetCollationError(isolate, try_catch.Exception());
+    }
+    db_->InterruptForCollation();
+    return 0;
+  }
+
+  // Same as Array.prototype.sort(): NaN counts as equal.
+  double value = order->Value();
+  return (value > 0) - (value < 0);
+}
+
+void UserDefinedCollation::xDestroy(void* self) {
+  delete static_cast<UserDefinedCollation*>(self);
 }
 
 DatabaseLimits::DatabaseLimits(Environment* env,
@@ -1339,7 +1458,8 @@ int VirtualTableModule::xFilter(sqlite3_vtab_cursor* pCursor,
   Environment* env = mod->env_;
   Isolate* isolate = env->isolate();
   HandleScope handle_scope(isolate);
-  if (!mod->CanCallIntoJS()) {
+  // Also stop once a compare threw in the statement reading this table.
+  if (!mod->CanCallIntoJS() || mod->db_->IsFailingFromCollation()) {
     return SQLITE_ERROR;
   }
   CallbackDepthGuard callback_guard(mod->db_.get());
@@ -1455,7 +1575,8 @@ int VirtualTableModule::xNext(sqlite3_vtab_cursor* pCursor) {
   Environment* env = mod->env_;
   Isolate* isolate = env->isolate();
   HandleScope handle_scope(isolate);
-  if (!mod->CanCallIntoJS()) {
+  // Also stop once a compare threw in the statement reading this table.
+  if (!mod->CanCallIntoJS() || mod->db_->IsFailingFromCollation()) {
     return SQLITE_ERROR;
   }
   CallbackDepthGuard callback_guard(mod->db_.get());
@@ -1549,7 +1670,8 @@ int VirtualTableModule::xColumn(sqlite3_vtab_cursor* pCursor,
   Environment* env = mod->env_;
   Isolate* isolate = env->isolate();
   HandleScope handle_scope(isolate);
-  if (!mod->CanCallIntoJS()) {
+  // Also stop once a compare threw in the statement reading this table.
+  if (!mod->CanCallIntoJS() || mod->db_->IsFailingFromCollation()) {
     return SQLITE_ERROR;
   }
   CallbackDepthGuard callback_guard(mod->db_.get());
@@ -1697,6 +1819,9 @@ bool Database::Open() {
     THROW_ERR_INVALID_STATE(env(), "database is already open");
     return false;
   }
+
+  // Nothing from a previous connection applies to the new one.
+  ResetCollationState();
 
   // An anonymous temporary database has no path for the VFS to check.
   if (open_config_.location().empty()) {
@@ -1902,6 +2027,70 @@ void Database::SetIgnoreNextSQLiteError(bool ignore) {
 
 bool Database::ShouldIgnoreSQLiteError() {
   return ignore_next_sqlite_error_;
+}
+
+void Database::SetCollationError(Isolate* isolate, Local<Value> error) {
+  collation_error_.Reset(isolate, error);
+  collation_error_depth_ = running_sql_depth_;
+}
+
+void Database::ResetCollationState() {
+  collation_error_.Reset();
+  collation_rollback_pending_ = false;
+}
+
+void Database::InterruptForCollation() {
+  // A write may go through with an index entry in the wrong place. When
+  // SQLite interrupts a write itself, it rolls back the transaction, so do the
+  // same for every statement that writes, even if it finishes anyway.
+  if (running_writes_ > 0) collation_rollback_pending_ = true;
+  for (sqlite3_stmt* stmt = sqlite3_next_stmt(connection_.get(), nullptr);
+       stmt != nullptr;
+       stmt = sqlite3_next_stmt(connection_.get(), stmt)) {
+    if (sqlite3_stmt_busy(stmt) && !sqlite3_stmt_readonly(stmt)) {
+      collation_rollback_pending_ = true;
+      break;
+    }
+  }
+  sqlite3_interrupt(connection_.get());
+}
+
+// Committing now could keep a change made after a collation threw, so turn
+// the commit into a rollback. Must not touch the connection.
+int Database::CommitHook(void* db) {
+  return static_cast<Database*>(db)->collation_rollback_pending_ ? 1 : 0;
+}
+
+// Called for every rollback, including one the commit hook asked for and the
+// automatic one when SQLite interrupts a write.
+void Database::RollbackHook(void* db) {
+  static_cast<Database*>(db)->collation_rollback_pending_ = false;
+}
+
+// If something else already threw in the meantime, that exception wins.
+bool Database::ThrowCollationError(Isolate* isolate) {
+  if (!HasCollationError()) return false;
+  Local<Value> error = collation_error_.Get(isolate);
+  collation_error_.Reset();
+
+  if (collation_rollback_pending_) {
+    if (IsOpen() && !sqlite3_get_autocommit(connection_.get())) {
+      TraceEventSuppressionGuard suppress_trace(this);
+      // This fails if another statement is still running, as the interrupt
+      // stays in effect until all of them finish. The rollback hook only
+      // clears the flag once a rollback happens, so until then the commit
+      // hook keeps refusing to commit.
+      sqlite3_exec(connection_.get(), "ROLLBACK", nullptr, nullptr, nullptr);
+    } else {
+      // There is no transaction left to roll back.
+      collation_rollback_pending_ = false;
+    }
+  }
+
+  if (!isolate->HasPendingException()) {
+    isolate->ThrowException(error);
+  }
+  return true;
 }
 
 void Database::CreateTagStore(const FunctionCallbackInfo<Value>& args) {
@@ -2381,7 +2570,14 @@ void Database::Exec(const FunctionCallbackInfo<Value>& args) {
   BaseObjectPtr<Database> guard(db);
 
   Utf8Value sql(env->isolate(), args[0].As<String>());
-  int r = sqlite3_exec(db->connection_.get(), *sql, nullptr, nullptr, nullptr);
+  int r;
+  {
+    RunningSQLScope running(db);
+    r = sqlite3_exec(db->connection_.get(), *sql, nullptr, nullptr, nullptr);
+  }
+  // sqlite3_exec() can still report success if the statement finished before
+  // SQLite noticed the interrupt.
+  if (db->ThrowCollationError(env->isolate())) return;
   CHECK_ERROR_OR_THROW(env->isolate(), db, r, SQLITE_OK, void());
 }
 
@@ -2475,6 +2671,42 @@ void Database::CustomFunction(const FunctionCallbackInfo<Value>& args) {
                                      nullptr,
                                      UserDefinedFunction::xDestroy);
   CHECK_ERROR_OR_THROW(env->isolate(), db, r, SQLITE_OK, void());
+}
+
+void Database::CreateCollation(const FunctionCallbackInfo<Value>& args) {
+  Database* db;
+  ASSIGN_OR_RETURN_UNWRAP(&db, args.This());
+  Environment* env = Environment::GetCurrent(args);
+  THROW_AND_RETURN_ON_BAD_STATE(env, !db->IsOpen(), "database is not open");
+  THROW_AND_RETURN_IF_IN_AUTHORIZER(env, db);
+
+  if (!args[0]->IsString()) {
+    THROW_ERR_INVALID_ARG_TYPE(env->isolate(),
+                               "The \"name\" argument must be a string.");
+    return;
+  }
+
+  if (!args[1]->IsFunction()) {
+    THROW_ERR_INVALID_ARG_TYPE(env->isolate(),
+                               "The \"compare\" argument must be a function.");
+    return;
+  }
+
+  Utf8Value name(env->isolate(), args[0].As<String>());
+  auto collation = std::make_unique<UserDefinedCollation>(
+      env, args[1].As<Function>(), BaseObjectWeakPtr<Database>(db));
+  int r = sqlite3_create_collation_v2(db->connection_.get(),
+                                      *name,
+                                      SQLITE_UTF8,
+                                      collation.get(),
+                                      UserDefinedCollation::xCompare,
+                                      UserDefinedCollation::xDestroy);
+  // Unlike sqlite3_create_function_v2(), this does not call xDestroy when it
+  // fails, so SQLite only takes ownership once it succeeds.
+  CHECK_ERROR_OR_THROW(env->isolate(), db, r, SQLITE_OK, void());
+  collation.release();
+  sqlite3_commit_hook(db->connection_.get(), Database::CommitHook, db);
+  sqlite3_rollback_hook(db->connection_.get(), Database::RollbackHook, db);
 }
 
 void Database::Location(const FunctionCallbackInfo<Value>& args) {
@@ -3171,7 +3403,11 @@ void Database::ApplyChangeset(const FunctionCallbackInfo<Value>& args) {
         return;
       }
       conflictFunc = conflictValue.As<Function>();
-      context.conflictCallback = [env, &conflictFunc](int conflictType) -> int {
+      context.conflictCallback =
+          [env, db, &conflictFunc](int conflictType) -> int {
+        // A compare that returned 0 after an earlier one threw can make rows
+        // look like they conflict.
+        if (db->IsFailingFromCollation()) return SQLITE_CHANGESET_ABORT;
         Local<Value> argv[] = {Integer::New(env->isolate(), conflictType)};
         TryCatch try_catch(env->isolate());
         Local<Value> result =
@@ -3209,11 +3445,11 @@ void Database::ApplyChangeset(const FunctionCallbackInfo<Value>& args) {
 
       filterFunc = filterValue.As<Function>();
 
-      context.filterCallback = [env, &filterFunc, &filterCallbackFailed](
+      context.filterCallback = [env, db, &filterFunc, &filterCallbackFailed](
                                    std::string_view item) -> bool {
         // If there was an error in the previous call to the filter's
-        // callback, we skip calling it again.
-        if (filterCallbackFailed) {
+        // callback, or a compare threw, we skip calling it again.
+        if (filterCallbackFailed || db->IsFailingFromCollation()) {
           return false;
         }
 
@@ -3267,9 +3503,11 @@ void Database::ApplyChangeset(const FunctionCallbackInfo<Value>& args) {
     std::memcpy(changeset->Data(), buf.data(), buf.length());
   }
 
+  bool was_autocommit = sqlite3_get_autocommit(db->connection_.get());
   int r;
   {
     CallbackDepthGuard guard(db);
+    RunningSQLScope running(db, true);
     r = sqlite3changeset_apply(
         db->connection_.get(),
         static_cast<int>(buf.length()),
@@ -3279,6 +3517,13 @@ void Database::ApplyChangeset(const FunctionCallbackInfo<Value>& args) {
         xConflict,
         static_cast<void*>(&context));
   }
+  // The interrupt can stop SQLite from releasing the savepoint it applies the
+  // changeset in, which then stays open as a transaction. Roll it back too.
+  if (db->HasCollationError() && was_autocommit &&
+      !sqlite3_get_autocommit(db->connection_.get())) {
+    db->collation_rollback_pending_ = true;
+  }
+  if (db->ThrowCollationError(env->isolate())) return;
   if (r == SQLITE_OK) {
     args.GetReturnValue().Set(true);
     return;
@@ -3970,7 +4215,7 @@ MaybeLocal<Value> StatementExecutionHelper::All(Environment* env,
   LocalVector<Value> row_values(isolate);
 
   SteppingStatementGuard stepping(db, stmt);
-  while ((r = sqlite3_step(stmt)) == SQLITE_ROW) {
+  while ((r = StepStatement(db, stmt)) == SQLITE_ROW) {
     if (num_cols == 0) {
       num_cols = sqlite3_column_count(stmt);
       if (!return_arrays && !statement->UpdateRowCache()) {
@@ -4016,7 +4261,7 @@ MaybeLocal<Object> StatementExecutionHelper::Run(Environment* env,
     if (needs_reset) sqlite3_reset(statement->statement_.get());
   });
 
-  int step_r = sqlite3_step(stmt);
+  int step_r = StepStatement(db, stmt);
   // SQLITE_ROW is accepted here (and discarded) so that run() can still be
   // used on RETURNING/SELECT statements, matching prior behavior of
   // ignoring the step result entirely.
@@ -4105,7 +4350,7 @@ MaybeLocal<Value> StatementExecutionHelper::Get(Environment* env,
     if (needs_reset) sqlite3_reset(statement->statement_.get());
   });
 
-  int r = sqlite3_step(stmt);
+  int r = StepStatement(db, stmt);
   if (r == SQLITE_DONE) {
     RESET_AND_CHECK(isolate, db, stmt, needs_reset, MaybeLocal<Value>());
     return scope.Escape(Undefined(isolate));
@@ -4908,7 +5153,7 @@ void StatementIterator::Next(const FunctionCallbackInfo<Value>& args) {
   // stays inside the guard.
   SteppingStatementGuard stepping(iter->stmt_->db_.get(),
                                   iter->stmt_->statement_.get());
-  int r = sqlite3_step(iter->stmt_->statement_.get());
+  int r = StepStatement(iter->stmt_->db_.get(), iter->stmt_->statement_.get());
   if (r != SQLITE_ROW) {
     CHECK_ERROR_OR_THROW(
         env->isolate(), iter->stmt_->db_.get(), r, SQLITE_DONE, void());
@@ -5060,14 +5305,19 @@ void Session::Changeset(const FunctionCallbackInfo<Value>& args) {
   auto changeset_guard =
       OnScopeLeave([&] { session->is_generating_changeset_ = false; });
 
-  int nChangeset;
-  void* pChangeset;
-  int r =
-      sqliteChangesetFunc(session->session_.get(), &nChangeset, &pChangeset);
+  int nChangeset = 0;
+  void* pChangeset = nullptr;
+  int r;
+  {
+    RunningSQLScope running(session->database_.get());
+    r = sqliteChangesetFunc(session->session_.get(), &nChangeset, &pChangeset);
+  }
+  DeleteFnPtr<void, sqlite3_free> changeset(pChangeset);
+  // Reading the current rows can call a collation, and that can still return
+  // SQLITE_OK after compare threw.
+  if (session->database_->ThrowCollationError(env->isolate())) return;
   CHECK_ERROR_OR_THROW(
       env->isolate(), session->database_.get(), r, SQLITE_OK, void());
-
-  DeleteFnPtr<void, sqlite3_free> changeset(pChangeset);
 
   Local<ArrayBuffer> buffer = ArrayBuffer::New(env->isolate(), nChangeset);
   if (nChangeset > 0) {
@@ -5233,6 +5483,8 @@ static void Initialize(Local<Object> target,
     SetProtoMethod(isolate, db_tmpl, "deserialize", Database::Deserialize);
     SetProtoMethod(isolate, db_tmpl, "setAuthorizer", Database::SetAuthorizer);
     SetProtoMethod(isolate, db_tmpl, "createModule", Database::CreateModule);
+    SetProtoMethod(
+        isolate, db_tmpl, "createCollation", Database::CreateCollation);
     SetSideEffectFreeGetter(isolate,
                             db_tmpl,
                             FIXED_ONE_BYTE_STRING(isolate, "isOpen"),
