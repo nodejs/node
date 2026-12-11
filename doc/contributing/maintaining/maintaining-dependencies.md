@@ -25,6 +25,7 @@ This a list of all the dependencies:
 * [libuv][]
 * [LIEF][]
 * [llhttp][]
+* [logger][]
 * [nbytes][]
 * [ncrypto][]
 * [nghttp2][]
@@ -334,6 +335,15 @@ The [llhttp](https://github.com/nodejs/llhttp) dependency is
 the http parser used by Node.js.
 See [maintaining-http][] for more information.
 
+### logger
+
+The [logger](https://github.com/nodejs/logger) dependency is a structured
+logging facade with pluggable providers. It is exposed as the `node:logger`
+module. Its source is vendored unchanged under `deps/logger/lib`, and every
+file there must be listed in `deps_files` in `node.gyp`.
+It has no releases yet: `tools/dep_updaters/update-logger.sh` vendors the
+latest commit of its main branch.
+
 ### nbytes
 
 The [nbytes](https://github.com/nodejs/nbytes) dependency contains
@@ -475,6 +485,7 @@ according to [RFC 8878](https://datatracker.ietf.org/doc/html/rfc8878).
 [libuv]: #libuv
 [lief]: #lief
 [llhttp]: #llhttp
+[logger]: #logger
 [maintaining-V8]: ./maintaining-V8.md
 [maintaining-http]: ./maintaining-http.md
 [maintaining-icu]: ./maintaining-icu.md
