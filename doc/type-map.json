@@ -88,6 +88,7 @@
   "KmacKeyGenParams": "webcrypto.html#class-kmackeygenparams",
   "KmacParams": "webcrypto.html#class-kmacparams",
   "LockManager": "worker_threads.html#class-lockmanager",
+  "Logger": "logger.html#class-logger",
   "MessagePort": "worker_threads.html#class-messageport",
   "MIMEParams": "util.html#class-utilmimeparams",
   "MIMEType": "util.html#class-utilmimetype",

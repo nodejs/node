@@ -371,6 +371,10 @@
               "type": "boolean",
               "description": "experimental node:formats/jsonc module"
             },
+            "experimental-logger": {
+              "type": "boolean",
+              "description": "experimental node:logger module"
+            },
             "experimental-package-map": {
               "type": "string",
               "description": "use the specified file for package map resolution"

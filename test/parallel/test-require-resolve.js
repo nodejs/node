@@ -66,6 +66,8 @@ require(fixtures.path('resolve-paths', 'default', 'verify-paths.js'));
     if (mod === 'node:formats/jsonc') return;
     // Remove once node:formats/yaml is no longer flagged
     if (mod === 'node:formats/yaml') return;
+    // Remove once node:logger is no longer flagged
+    if (mod === 'node:logger') return;
     if (mod === 'node:sqlite' && !common.hasSQLite) return;
     assert.strictEqual(require.resolve.paths(mod), null);
     if (!mod.startsWith('node:')) {
