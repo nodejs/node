@@ -136,6 +136,7 @@
   "SyncShare": "stream_iter.html#class-syncshare",
   "SyncShareable": "stream_iter.html#interface-syncshareable",
   "TestContext": "test.html#class-testcontext",
+  "Temporal.Instant": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Temporal/Instant",
   "TestsStream": "test.html#class-testsstream",
   "TextDecoderStream": "webstreams.html#class-textdecoderstream",
   "TextEncoderStream": "webstreams.html#class-textencoderstream",
