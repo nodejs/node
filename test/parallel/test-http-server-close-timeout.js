@@ -60,28 +60,20 @@ async function doesNotInterruptRequests() {
   await promise;
 }
 
-// An upgraded socket keeps the server open past the timeout. Calling close()
-// again does not leak 'close' listeners.
-async function closeAgainAfterTimeout() {
+// Upgraded sockets are destroyed when the timeout expires.
+async function closesUpgradedSockets() {
   const server = createServer(common.mustNotCall());
 
   server.on('upgrade', common.mustCall((req, socket) => {
+    socket.on('close', common.mustCall());
+
     const baseline = server.listenerCount('close');
     server.close({ timeout: common.platformTimeout(10) });
     assert.strictEqual(server.listenerCount('close'), baseline + 1);
 
-    setTimeout(common.mustCall(() => {
-      assert.strictEqual(server.listening, false);
+    server.once('close', common.mustCall(() => {
       assert.strictEqual(server.listenerCount('close'), baseline);
-
-      server.close({ timeout: common.platformTimeout(60_000) });
-      assert.strictEqual(server.listenerCount('close'), baseline + 1);
-
-      server.once('close', common.mustCall(() => {
-        assert.strictEqual(server.listenerCount('close'), baseline);
-      }));
-      socket.destroy();
-    }), common.platformTimeout(50));
+    }));
   }));
 
   await listen(server);
@@ -96,6 +88,7 @@ async function closeAgainAfterTimeout() {
                  'Upgrade: test\r\n\r\n');
   }));
   client.resume();
+  client.on('error', () => {});
   client.on('close', common.mustCall());
 
   await promise;
@@ -192,7 +185,7 @@ async function validatesOptions() {
 (async () => {
   await closesActiveConnections();
   await doesNotInterruptRequests();
-  await closeAgainAfterTimeout();
+  await closesUpgradedSockets();
   await earliestTimeoutWins(common.platformTimeout(100),
                             common.platformTimeout(60_000));
   await earliestTimeoutWins(common.platformTimeout(60_000),

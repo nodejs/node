@@ -1765,6 +1765,10 @@ unless the user specified another socket type.
 added: v0.1.90
 changes:
   - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68106
+    description: The `timeout` option also destroys sockets upgraded to a
+                 different protocol.
+  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/66000
     description: Connections that are still active when the method is called
                  now close once they go idle, instead of staying open until
@@ -1798,10 +1802,10 @@ See [`net.Server.close()`][].
 By default, the server waits indefinitely for the remaining connections to
 end. If `options.timeout` is set, connections that are still open when it
 elapses are destroyed with [`server.closeAllConnections()`][], which interrupts
-any request in progress. Sockets upgraded to a different protocol, such as
-WebSocket or HTTP/2, are not destroyed. Calling [`server.listen()`][] again
-before the timeout elapses cancels it. If `server.close()` is called more than
-once, the timeout that elapses first applies.
+any request in progress and destroys sockets upgraded to a different protocol,
+such as WebSocket or HTTP/2. Calling [`server.listen()`][] again before the
+timeout elapses cancels it. If `server.close()` is called more than once, the
+timeout that elapses first applies.
 
 ```js
 const http = require('node:http');
@@ -1826,12 +1830,16 @@ setTimeout(() => {
 
 <!-- YAML
 added: v18.2.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68106
+    description: Sockets upgraded to a different protocol are also destroyed.
 -->
 
 Closes all established HTTP(S) connections connected to this server, including
 active connections connected to this server which are sending a request or
-waiting for a response. This does _not_ destroy sockets upgraded to a different
-protocol, such as WebSocket or HTTP/2.
+waiting for a response. This also destroys sockets upgraded to a different
+protocol, such as WebSocket or HTTP/2, and sockets of `CONNECT` requests.
 
 > This is a forceful way of closing all connections and should be used with
 > caution. Whenever using this in conjunction with `server.close`, calling this

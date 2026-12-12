@@ -30,8 +30,9 @@ server.on('connect', common.mustCall((req, socket, firstBodyChunk) => {
   assert.strictEqual(req.method, 'CONNECT');
   assert.strictEqual(req.url, 'google.com:443');
 
-  // Make sure this socket has detached.
-  assert.strictEqual(socket.listenerCount('close'), 0);
+  // Make sure this socket has detached. The remaining 'close' listener lets
+  // server.closeAllConnections() track the socket.
+  assert.strictEqual(socket.listenerCount('close'), 1);
   assert.strictEqual(socket.listenerCount('drain'), 0);
   assert.strictEqual(socket.listenerCount('data'), 0);
   assert.strictEqual(socket.listenerCount('end'), 1);
