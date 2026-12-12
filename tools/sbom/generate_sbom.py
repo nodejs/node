@@ -679,18 +679,12 @@ DEP_CATALOG = [
       root / 'deps/undici/src/package.json'),
   },
   {
-    'name': 'acorn',
-    'description': 'JavaScript AST parser, including acorn-walk',
-    'purl_base': 'pkg:npm/acorn',
-    'version_fn': lambda root: version_from_package_json(
-      root / 'deps/acorn/acorn/package.json'),
-  },
-  {
     'name': 'amaro',
-    'description': 'TypeScript type stripper for Node.js',
+    'description': 'TypeScript type stripper and JavaScript parser for '
+                   'Node.js',
     'purl_base': 'pkg:npm/amaro',
-    'scope': 'optional',
-    'use_flag': 'node_use_amaro',
+    # Bundled even with --without-amaro: the REPL and other internals use
+    # its JavaScript parser.
     'version_fn': lambda root: version_from_package_json(
       root / 'deps/amaro/package.json'),
   },

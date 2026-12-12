@@ -1,6 +1,6 @@
 {
 	"name": "amaro",
-	"version": "1.3.0",
+	"version": "2.0.0",
 	"description": "Node.js TypeScript wrapper",
 	"license": "MIT",
 	"type": "commonjs",
@@ -44,8 +44,7 @@
 	},
 	"exports": {
 		".": "./dist/index.js",
-		"./strip": "./dist/register-strip.mjs",
-		"./transform": "./dist/register-transform.mjs"
+		"./strip": "./dist/register-strip.mjs"
 	},
 	"files": [
 		"dist",
