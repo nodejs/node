@@ -289,7 +289,8 @@ MaybeLocal<Object> CreateSQLiteErrorImpl(Isolate* isolate,
   // can exceed String::kMaxLength.
   if (!Utf8StringMaybeOneByte(isolate, message).ToLocal(&js_msg) ||
       !Exception::Error(js_msg)->ToObject(context).ToLocal(&e) ||
-      e->Set(context, env->code_string(), env->err_sqlite_error_string())
+      e->CreateDataProperty(
+           context, env->code_string(), env->err_sqlite_error_string())
           .IsNothing()) {
     return MaybeLocal<Object>();
   }
@@ -297,9 +298,11 @@ MaybeLocal<Object> CreateSQLiteErrorImpl(Isolate* isolate,
   if (errstr != nullptr) {
     Local<String> js_errstr;
     if (!String::NewFromUtf8(isolate, errstr).ToLocal(&js_errstr) ||
-        e->Set(context, env->errcode_string(), Integer::New(isolate, errcode))
+        e->CreateDataProperty(
+             context, env->errcode_string(), Integer::New(isolate, errcode))
             .IsNothing() ||
-        e->Set(context, env->errstr_string(), js_errstr).IsNothing()) {
+        e->CreateDataProperty(context, env->errstr_string(), js_errstr)
+            .IsNothing()) {
       return MaybeLocal<Object>();
     }
   }
@@ -396,9 +399,9 @@ inline void THROW_ERR_SQLITE_ERROR(Isolate* isolate, int errcode) {
   Local<Object> error;
   if (CreateSQLiteError(isolate, errstr).ToLocal(&error) &&
       error
-          ->Set(isolate->GetCurrentContext(),
-                env->errcode_string(),
-                Integer::New(isolate, errcode))
+          ->CreateDataProperty(isolate->GetCurrentContext(),
+                               env->errcode_string(),
+                               Integer::New(isolate, errcode))
           .IsJust()) {
     isolate->ThrowException(error);
   }
@@ -708,14 +711,16 @@ class BackupJob : public ThreadPoolWork {
       if (!fn.IsEmpty()) {
         Local<Object> progress_info = Object::New(env()->isolate());
         if (progress_info
-                ->Set(env()->context(),
-                      env()->total_pages_string(),
-                      Integer::New(env()->isolate(), total_pages))
+                ->CreateDataProperty(
+                    env()->context(),
+                    env()->total_pages_string(),
+                    Integer::New(env()->isolate(), total_pages))
                 .IsNothing() ||
             progress_info
-                ->Set(env()->context(),
-                      env()->remaining_pages_string(),
-                      Integer::New(env()->isolate(), remaining_pages))
+                ->CreateDataProperty(
+                    env()->context(),
+                    env()->remaining_pages_string(),
+                    Integer::New(env()->isolate(), remaining_pages))
                 .IsNothing()) {
           Settle(resolver, {}, {});
           return;
