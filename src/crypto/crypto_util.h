@@ -70,6 +70,10 @@ constexpr T NumBitsToBytes(T bits) {
 // options were applied successfully.
 std::optional<std::string> ProcessFipsOptions();
 bool IsFipsEnabled();
+
+// Returns whether the digest can actually be used. Unlike
+// ncrypto::Digest::FromName(), this accounts for the loaded OpenSSL providers.
+bool IsDigestAvailable(const char* name);
 void InstallFipsIndicatorCallback();
 
 bool InitCryptoOnce(v8::Isolate* isolate);

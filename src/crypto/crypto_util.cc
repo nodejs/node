@@ -481,6 +481,20 @@ bool IsFipsEnabled() {
   return ncrypto::isFipsEnabled();
 }
 
+// Digest::FromName() also returns OpenSSL's legacy digests, which exist even
+// when no loaded provider implements them (for example with the FIPS provider),
+// so availability is checked by fetching the digest. BoringSSL has no
+// providers, and only Digest::FromName() finds its SHA-3 and SHAKE digests.
+bool IsDigestAvailable(const char* name) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  return static_cast<bool>(ncrypto::Digest::Fetch(name));
+#elif NCRYPTO_USE_BORINGSSL
+  return static_cast<bool>(ncrypto::Digest::FromName(name));
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
 void InitCryptoOnce() {
   Mutex::ScopedLock lock(per_process::cli_options_mutex);
   Mutex::ScopedLock fips_lock(fips_mutex);

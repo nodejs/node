@@ -116,6 +116,26 @@ exporting each type.
 * **`'ml-kem-768'`[^openssl35]** — OID `2.16.840.1.101.3.4.4.2`
 * **`'ml-kem-1024'`[^openssl35]** — OID `2.16.840.1.101.3.4.4.3`
 
+**Formats:** `'jwk'`, `'raw-public'`, `'raw-seed'`
+
+* **`'mlkem768-p256'`[^openssl35]** — ML-KEM-768 with P-256
+* **`'mlkem768-x25519'`[^openssl35]** — ML-KEM-768 with X25519
+* **`'mlkem1024-p384'`[^openssl35]** — ML-KEM-1024 with P-384
+
+These are the post-quantum/traditional hybrid KEMs defined in
+[draft-irtf-cfrg-concrete-hybrid-kems-04][]. They have no OID, so they cannot
+be encoded as PEM or DER. Their `'raw-public'` form is the concatenation of
+the ML-KEM and the traditional public keys. Their `'raw-seed'` form is the
+32-byte seed from which both component private keys are derived. Their JWK
+form uses `"kty": "AKP"`, with the algorithm name (for example,
+`"MLKEM768-X25519"`) as `"alg"`. Hybrid KEM keys can only be used for key
+encapsulation, with [`crypto.encapsulate()`][], [`crypto.decapsulate()`][] and
+the [Web Crypto API][Web Crypto API documentation].
+They are not available when FIPS mode is enabled.
+
+> Stability: 1.1 - Active development. These algorithms follow an
+> Internet-Draft and may change.
+
 ### Key formats
 
 Asymmetric keys can be represented in several formats. **The recommended
@@ -2308,6 +2328,9 @@ Other key details might be exposed via this API using additional attributes.
 <!-- YAML
 added: v11.6.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68232
+    description: Add support for hybrid KEM keys.
   - version: v24.8.0
     pr-url: https://github.com/nodejs/node/pull/59537
     description: Add support for SLH-DSA keys.
@@ -4678,6 +4701,10 @@ algorithm names.
 
 <!-- YAML
 added: v24.7.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68232
+    description: Add support for hybrid KEM keys.
 -->
 
 * `key` {Object|string|ArrayBuffer|Buffer|TypedArray|DataView|KeyObject|URL} Private Key
@@ -4700,6 +4727,9 @@ Supported key types and their KEM algorithms are:
 * `'ml-kem-512'`[^openssl35] ML-KEM
 * `'ml-kem-768'`[^openssl35] ML-KEM
 * `'ml-kem-1024'`[^openssl35] ML-KEM
+* `'mlkem768-p256'`[^openssl35] MLKEM768-P256 hybrid KEM
+* `'mlkem768-x25519'`[^openssl35] MLKEM768-X25519 hybrid KEM
+* `'mlkem1024-p384'`[^openssl35] MLKEM1024-P384 hybrid KEM
 
 If `key` is not a [`KeyObject`][], this function behaves as if `key` had been
 passed to [`crypto.createPrivateKey()`][].
@@ -4747,6 +4777,10 @@ If the `callback` function is provided this function uses libuv's threadpool.
 
 <!-- YAML
 added: v24.7.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68232
+    description: Add support for hybrid KEM keys.
 -->
 
 * `key` {Object|string|ArrayBuffer|Buffer|TypedArray|DataView|KeyObject} Public Key
@@ -4772,6 +4806,9 @@ Supported key types and their KEM algorithms are:
 * `'ml-kem-512'`[^openssl35] ML-KEM
 * `'ml-kem-768'`[^openssl35] ML-KEM
 * `'ml-kem-1024'`[^openssl35] ML-KEM
+* `'mlkem768-p256'`[^openssl35] MLKEM768-P256 hybrid KEM
+* `'mlkem768-x25519'`[^openssl35] MLKEM768-X25519 hybrid KEM
+* `'mlkem1024-p384'`[^openssl35] MLKEM1024-P384 hybrid KEM
 
 If `key` is not a [`KeyObject`][], this function behaves as if `key` had been
 passed to [`crypto.createPublicKey()`][].
@@ -4836,6 +4873,9 @@ underlying hash function. See [`crypto.createHmac()`][] for more information.
 <!-- YAML
 added: v10.12.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68232
+    description: Add support for hybrid KEM key pairs.
   - version: v24.8.0
     pr-url: https://github.com/nodejs/node/pull/59537
     description: Add support for SLH-DSA key pairs.
@@ -4968,6 +5008,9 @@ a `Promise` for an `Object` with `publicKey` and `privateKey` properties.
 <!-- YAML
 added: v10.12.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68232
+    description: Add support for hybrid KEM key pairs.
   - version: v24.8.0
     pr-url: https://github.com/nodejs/node/pull/59537
     description: Add support for SLH-DSA key pairs.
@@ -8059,6 +8102,8 @@ See the [list of SSL OP Flags][] for details.
 [`crypto.createSecretKey()`]: #cryptocreatesecretkeykey-encoding
 [`crypto.createSign()`]: #cryptocreatesignalgorithm-options
 [`crypto.createVerify()`]: #cryptocreateverifyalgorithm-options
+[`crypto.decapsulate()`]: #cryptodecapsulatekey-ciphertext-callback
+[`crypto.encapsulate()`]: #cryptoencapsulatekey-callback
 [`crypto.generateKey()`]: #cryptogeneratekeytype-options-callback
 [`crypto.generateKeyPair()`]: #cryptogeneratekeypairtype-options-callback
 [`crypto.generateX509Certificate()`]: #cryptogeneratex509certificateoptions-callback
@@ -8119,6 +8164,7 @@ See the [list of SSL OP Flags][] for details.
 [asymmetric key types]: #asymmetric-key-types
 [caveats when using strings as inputs to cryptographic APIs]: #using-strings-as-inputs-to-cryptographic-apis
 [certificate object]: tls.md#certificate-object
+[draft-irtf-cfrg-concrete-hybrid-kems-04]: https://www.ietf.org/archive/id/draft-irtf-cfrg-concrete-hybrid-kems-04.html
 [encoding]: buffer.md#buffers-and-character-encodings
 [initialization vector]: https://en.wikipedia.org/wiki/Initialization_vector
 [legacy provider]: cli.md#--openssl-legacy-provider
