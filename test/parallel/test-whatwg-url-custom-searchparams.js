@@ -145,3 +145,56 @@ for (const [input, expected, parsed] of tests) {
     assert.deepStrictEqual(Array.from(m.searchParams), parsed);
   }
 }
+
+{
+  // Lazy searchParams updates combined with non-search setters on a URL with an existing query.
+  const u = new URL('http://example.org/old?old=1');
+  u.searchParams.set('a', '1');
+  u.searchParams.append('b', '2');
+  u.protocol = 'https:';
+  u.pathname = '/new';
+  u.host = 'example.com:8443';
+  u.hash = '#sec';
+  assert.strictEqual(u.href, 'https://example.com:8443/new?old=1&a=1&b=2#sec');
+  assert.strictEqual(u.search, '?old=1&a=1&b=2');
+}
+
+{
+  // Failed or throwing setters must preserve pending searchParams mutations.
+  const u = new URL('https://example.org/?a=1');
+  u.searchParams.set('b', '2');
+  u.host = '';
+  u.protocol = 'invalid';
+  assert.throws(() => { u.href = 'bad'; }, { code: 'ERR_INVALID_URL' });
+  assert.strictEqual(u.href, 'https://example.org/?a=1&b=2');
+}
+
+{
+  // Setting search = '?' after clearing searchParams must preserve '?'.
+  const u = new URL('https://example.org/?a=1');
+  u.searchParams.delete('a');
+  u.search = '?';
+  assert.strictEqual(u.href, 'https://example.org/?');
+  assert.strictEqual(u.search, '');
+  assert.strictEqual(u.searchParams.size, 0);
+
+  // Deleting a missing key on a URL with trailing '?' must strip '?'.
+  const u2 = new URL('https://example.org/?');
+  u2.searchParams.delete('missing');
+  assert.strictEqual(u2.href, 'https://example.org/');
+}
+
+{
+  // Overriding searchParams.toString must not clobber internal URL components.
+  const u = new URL('https://example.org/?a=1');
+  u.searchParams.set('b', '2');
+  u.searchParams.toString = () => {
+    new URL('https://evil.example/abcdefghij?x=1#frag');
+    return 'a=1&b=2';
+  };
+  u.href = 'https://target.com/p?q=1';
+  assert.strictEqual(u.hostname, 'target.com');
+  assert.strictEqual(u.pathname, '/p');
+  assert.strictEqual(u.search, '?q=1');
+  assert.strictEqual(u.searchParams.size, 1);
+}
