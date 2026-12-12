@@ -32,6 +32,26 @@ function checkFactory(streamName) {
   );
 }
 
+// Explicit undefined/null maxBuffer should fall back to the default (1024 * 1024).
+for (const maxBuffer of [undefined, null]) {
+  execFile(
+    process.execPath,
+    ['-e', 'console.log("a".repeat(1024 * 1024))'],
+    { maxBuffer },
+    checkFactory('stdout')
+  );
+
+  execFile(
+    process.execPath,
+    ['-e', 'console.log("a".repeat(1024 * 1024 - 1))'],
+    { maxBuffer },
+    common.mustSucceed((stdout, stderr) => {
+      assert.strictEqual(stdout.trim(), 'a'.repeat(1024 * 1024 - 1));
+      assert.strictEqual(stderr, '');
+    })
+  );
+}
+
 {
   const options = { maxBuffer: Infinity };
 
