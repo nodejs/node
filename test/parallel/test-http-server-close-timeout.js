@@ -2,8 +2,10 @@
 
 const common = require('../common');
 const assert = require('assert');
+const { once } = require('events');
 const { createServer, get } = require('http');
 const net = require('net');
+const { text } = require('stream/consumers');
 
 function listen(server) {
   return new Promise((resolve) => server.listen(0, resolve));
@@ -159,6 +161,57 @@ async function listenAgainCancelsTimeout() {
   await promise;
 }
 
+async function closeBeforeListeningEventCancelsTimeout() {
+  const timeout = common.platformTimeout(10);
+  const server = createServer(common.mustCall((req, res) => {
+    server.close({ timeout });
+    server.listen(0);
+    assert.strictEqual(server.listening, true);
+    server.close();
+
+    // Keep the response open past the original deadline.
+    setTimeout(() => res.end('ok'), timeout * 2);
+  }));
+
+  await listen(server);
+  const client = get({ port: server.address().port, agent: false });
+  const [res] = await once(client, 'response');
+  assert.strictEqual(await text(res), 'ok');
+}
+
+async function closeInListeningHandlerKeepsNewTimeout() {
+  const timeout = common.platformTimeout(10);
+  const server = createServer(common.mustCall((req, res) => {
+    server.close({ timeout: common.platformTimeout(60_000) });
+    server.prependOnceListener('listening', common.mustCall(() => {
+      server.close({ timeout }, common.mustSucceed());
+      setTimeout(() => res.end('too late'), timeout * 2);
+    }));
+    server.listen(0);
+  }));
+  await listen(server);
+  const closed = once(server, 'close');
+  get({ port: server.address().port }, common.mustNotCall())
+    .on('error', common.expectsError({ code: 'ECONNRESET' }));
+  await closed;
+}
+
+async function failedListenKeepsTimeout() {
+  const occupied = net.createServer();
+  await listen(occupied);
+  const closed = Promise.withResolvers();
+  const server = createServer(common.mustCall(() => {
+    server.close({ timeout: common.platformTimeout(50) }, common.mustSucceed(closed.resolve));
+    server.once('error', common.expectsError({ code: 'EADDRINUSE' }));
+    server.listen(occupied.address().port);
+  }));
+  await listen(server);
+  get({ port: server.address().port }, common.mustNotCall())
+    .on('error', common.expectsError({ code: 'ECONNRESET' }));
+  await closed.promise;
+  occupied.close();
+}
+
 // Options are validated before the server stops listening.
 async function validatesOptions() {
   const server = createServer(common.mustNotCall());
@@ -198,5 +251,8 @@ async function validatesOptions() {
   await earliestTimeoutWins(common.platformTimeout(60_000),
                             common.platformTimeout(100));
   await listenAgainCancelsTimeout();
+  await closeBeforeListeningEventCancelsTimeout();
+  await closeInListeningHandlerKeepsNewTimeout();
+  await failedListenKeepsTimeout();
   await validatesOptions();
 })().then(common.mustCall());
