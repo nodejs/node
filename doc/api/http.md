@@ -1799,9 +1799,10 @@ By default, the server waits indefinitely for the remaining connections to
 end. If `options.timeout` is set, connections that are still open when it
 elapses are destroyed with [`server.closeAllConnections()`][], which interrupts
 any request in progress. Sockets upgraded to a different protocol, such as
-WebSocket or HTTP/2, are not destroyed. Calling [`server.listen()`][] again
-before the timeout elapses cancels it. If `server.close()` is called more than
-once, the timeout that elapses first applies.
+WebSocket or HTTP/2, are not destroyed. If a subsequent call to
+[`server.listen()`][] succeeds before the timeout elapses, the timeout is
+canceled. If `server.close()` is called more than once, the timeout that elapses
+first applies.
 
 ```js
 const http = require('node:http');
