@@ -414,8 +414,11 @@ void Blob::Reader::Pull(const FunctionCallbackInfo<Value>& args) {
     impl->reader->MakeCallback(fn, arraysize(argv), argv);
   };
 
-  args.GetReturnValue().Set(reader->inner_->Pull(
-      std::move(next), node::bob::OPTIONS_END, nullptr, 0));
+  const int options =
+      bob::OPTIONS_END |
+      (args[1]->IsTrue() ? bob::OPTIONS_SYNC : bob::OPTIONS_NONE);
+  args.GetReturnValue().Set(
+      reader->inner_->Pull(std::move(next), options, nullptr, 0));
 }
 
 void Blob::Reader::SetWakeup(const FunctionCallbackInfo<Value>& args) {
