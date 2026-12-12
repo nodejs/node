@@ -8,18 +8,7 @@
 #include <string>
 #include "defs.h"
 
-namespace node {
-struct SipHashKey;
-}  // namespace node
-
 namespace node::quic {
-
-// Returns the per-process random key used to hash connection IDs and
-// stateless reset tokens. Both are chosen or influenced by the remote
-// peer and looked up before a packet is authenticated, so an unkeyed
-// hash would let a peer plant colliding entries and make every lookup
-// walk them.
-const SipHashKey& GetPeerIdHashKey();
 
 // CIDS are used to identify endpoints participating in a QUIC session.
 // Once created, CID instances are immutable.

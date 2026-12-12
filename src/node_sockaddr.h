@@ -147,14 +147,16 @@ class SocketAddress : public MemoryRetainer {
   SET_MEMORY_INFO_NAME(SocketAddress)
   SET_SELF_SIZE(SocketAddress)
 
+  // Keyed on what identifies a peer (family, port, address and IPv6 scope
+  // ID), which is exactly what Hash covers. Comparing every byte of the
+  // sockaddr instead would let addresses that differ only in fields Hash
+  // ignores (such as sin6_flowinfo) be distinct keys with the same hash.
   template <typename T>
-  using Map = std::unordered_map<SocketAddress, T, Hash>;
+  using Map = std::unordered_map<SocketAddress, T, Hash, Equal>;
 
-  // As Map, but keyed on what identifies a peer rather than on every byte of
-  // the sockaddr. Separate from Map because Map is what SocketAddressLRU
-  // uses, and QUIC's address validation counts entries in one of those.
+  // Same as Map.
   template <typename T>
-  using PeerMap = std::unordered_map<SocketAddress, T, Hash, Equal>;
+  using PeerMap = Map<T>;
 
   template <typename T>
   using IpMap = std::unordered_map<SocketAddress, T, IpHash, IpEqual>;

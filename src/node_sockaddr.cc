@@ -74,6 +74,10 @@ bool SocketAddress::New(int32_t family,
       family, host, port, reinterpret_cast<sockaddr_storage*>(addr->storage()));
 }
 
+// Addresses used as map keys usually come from remote peers, which can
+// choose them (any port, and 2^64 addresses within an IPv6 /64). An
+// unkeyed hash would let a peer pick addresses that share a bucket, so
+// these are hashed with a secret per-process key.
 size_t SocketAddress::Hash::operator()(const SocketAddress& addr) const {
   // Hash only the meaningful bytes (family + port + address), not the
   // full 128-byte sockaddr_storage.
@@ -84,7 +88,7 @@ size_t SocketAddress::Hash::operator()(const SocketAddress& addr) const {
       uint8_t buf[6];
       memcpy(buf, &ipv4->sin_port, 2);
       memcpy(buf + 2, &ipv4->sin_addr, 4);
-      return HashBytes(buf, sizeof(buf));
+      return KeyedHashBytes(GetPerProcessHashKey(), buf, sizeof(buf));
     }
     case AF_INET6: {
       const sockaddr_in6* ipv6 =
@@ -94,7 +98,7 @@ size_t SocketAddress::Hash::operator()(const SocketAddress& addr) const {
       memcpy(buf, &ipv6->sin6_port, 2);
       memcpy(buf + 2, &ipv6->sin6_addr, 16);
       memcpy(buf + 18, &ipv6->sin6_scope_id, 4);
-      return HashBytes(buf, sizeof(buf));
+      return KeyedHashBytes(GetPerProcessHashKey(), buf, sizeof(buf));
     }
     default:
       UNREACHABLE();
@@ -132,12 +136,12 @@ size_t SocketAddress::IpHash::operator()(const SocketAddress& addr) const {
     case AF_INET: {
       const sockaddr_in* ipv4 =
           reinterpret_cast<const sockaddr_in*>(addr.raw());
-      return HashBytes(reinterpret_cast<const uint8_t*>(&ipv4->sin_addr), 4);
+      return KeyedHashBytes(GetPerProcessHashKey(), &ipv4->sin_addr, 4);
     }
     case AF_INET6: {
       const sockaddr_in6* ipv6 =
           reinterpret_cast<const sockaddr_in6*>(addr.raw());
-      return HashBytes(reinterpret_cast<const uint8_t*>(&ipv6->sin6_addr), 16);
+      return KeyedHashBytes(GetPerProcessHashKey(), &ipv6->sin6_addr, 16);
     }
     default:
       UNREACHABLE();
