@@ -41,9 +41,8 @@ jobs:
         id: cache
         run: ./tools/nix/check-v8-cache.sh >> "$GITHUB_OUTPUT"
 
-      - name: Configure Node.js binary cache
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866  # v17
         if: steps.cache.outputs.cached == 'true'
-        uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866  # v17
         with:
           name: nodejs
           skipPush: true
@@ -53,12 +52,15 @@ jobs:
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           languages: ${{ matrix.language }}
+          # With cached V8, trace the C++ build using its actual compiler flags.
+          # Building V8 from source can time out. On a miss, scan without a build
+          # and let CodeQL infer the compiler flags.
           build-mode: ${{ steps.cache.outputs.cached == 'true' && 'manual' || 'none' }}
           config-file: ./.github/codeql-config.yml
 
-      - name: Build Node.js with shared V8
+      - name: Build Node.js
         if: steps.cache.outputs.cached == 'true'
-        run: nix-shell tools/nix/ci-shell.nix --run 'make build-ci -j4'
+        run: nix-shell -I nixpkgs=tools/nix/pkgs.nix --pure --run 'make build-ci -j4' tools/nix/ci-shell.nix
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
