@@ -150,7 +150,12 @@ the client's certificate.
 ### Rate limiting
 
 QUIC endpoints include built-in rate limiting to protect against
-denial-of-service attacks. There are two layers of defense:
+denial-of-service attacks. Per-host limits apply to a remote host rather than
+to a single socket address: the IP address regardless of port and, for IPv6,
+the whole `/64` prefix the address belongs to (link-local and IPv4-mapped IPv6
+addresses are used in full). A single host or subscriber is normally assigned a
+whole IPv6 `/64` and could otherwise use a different address for every
+connection.
 
 **Global rate limits** cap the total rate of stateless responses that the
 endpoint will send, regardless of the source address. These protect against
@@ -176,10 +181,17 @@ capacity instantly, and tokens refill at the configured rate per second. When
 the bucket is empty, additional responses of that type are silently dropped.
 The defaults (100 per second, burst of 200) are suitable for most deployments.
 
-**Per-host session creation rate limits** cap how fast a single remote address
-can create new sessions. This is tracked per validated remote address and
-prevents a single client from churning through sessions (rapidly connecting and
-disconnecting) to consume server resources. Configurable via
+**Per-host stateless response rate limits** are checked before the global
+limits, so that one host cannot use up a global budget and starve all other
+hosts (for example, by using up the retry budget so that no other client can
+complete address validation). All four response types share one per-host
+budget, configurable via [`endpointOptions.statelessResponseRatePerHost`][] and
+[`endpointOptions.statelessResponseBurstPerHost`][]. The defaults are 10 per
+second with a burst of 20.
+
+**Per-host session creation rate limits** cap how fast a single remote host
+can create new sessions. This prevents a single client from churning through
+sessions (rapidly connecting and disconnecting) to consume server resources. Configurable via
 [`endpointOptions.sessionCreationRate`][] and
 [`endpointOptions.sessionCreationBurst`][]. The defaults (50 per second, burst
 of 100) are generous enough for legitimate traffic patterns. For benchmarking
@@ -763,8 +775,9 @@ added:
 
 * Type: {number}
 
-The maximum number of concurrent connections allowed per remote IP address.
-`0` means unlimited (default). Can be set at construction time via the
+The maximum number of concurrent connections allowed per remote host (see
+[Rate limiting][] for how hosts are identified). `0` means unlimited. The
+default is `100`. Can be set at construction time via the
 `maxConnectionsPerHost` option and changed dynamically at any time.
 The valid range is `0` to `65535`.
 
@@ -2973,9 +2986,9 @@ added: v23.8.0
 
 * Type: {bigint|number}
 
-The endpoint maintains an internal cache of validated socket addresses as a
-performance optimization. This option sets the maximum number of addresses
-that are cached. The value must be greater than `0`. This is an advanced option
+The endpoint maintains two internal caches: one of validated socket addresses,
+and one of per-host rate limiting state. This option sets the maximum number of
+entries in each. The value must be greater than `0`. This is an advanced option
 that users typically won't have need to specify.
 
 #### `endpointOptions.disableStatelessReset`
@@ -3049,11 +3062,12 @@ added: v23.8.0
 -->
 
 * Type: {number}
-* Default: `0` (unlimited)
+* Default: `100`
 
-Specifies the maximum number of concurrent sessions allowed per remote IP
-address (ignoring port). When the limit is reached, new connections from the
-same IP are refused with `CONNECTION_REFUSED`. A value of `0` disables the
+Specifies the maximum number of concurrent sessions allowed per remote host:
+the IP address regardless of port and, for IPv6, the address's `/64` prefix
+(see [Rate limiting][]). When the limit is reached, new connections from the
+same host are refused with `CONNECTION_REFUSED`. A value of `0` disables the
 limit. The maximum value is `65535`.
 
 This limit can also be changed dynamically after construction via
@@ -3082,9 +3096,10 @@ This limit can also be changed dynamically after construction via
 * **Default:** `100`
 
 The maximum number of QUIC retry packets the endpoint will send per second.
-This is a global rate limit (not per-host) that caps the total server-wide
-retry response rate, preventing spoofed-source floods from consuming unbounded
-resources.
+This is a global rate limit that caps the total server-wide retry response
+rate, preventing spoofed-source floods from consuming unbounded resources.
+Retry packets also count against the per-host limit set by
+[`endpointOptions.statelessResponseRatePerHost`][].
 
 #### `endpointOptions.retryBurst`
 
@@ -3140,24 +3155,50 @@ send per second.
 The maximum burst of immediate connection close packets allowed before rate
 limiting takes effect.
 
+#### `endpointOptions.statelessResponseRatePerHost`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+* **Default:** `10`
+
+The maximum number of stateless responses (retry, stateless reset, version
+negotiation and immediate connection close packets combined) the endpoint will
+send to a single remote host per second. This is checked before the global
+limit for each response type, so that a single host cannot use up a global
+budget. See [Rate limiting][] for how hosts are identified.
+
+#### `endpointOptions.statelessResponseBurstPerHost`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+* **Default:** `20`
+
+The maximum burst of stateless responses allowed to a single remote host before
+rate limiting takes effect.
+
 #### `endpointOptions.sessionCreationRate`
 
 * Type: {number}
 * **Default:** `50`
 
-The maximum number of new sessions that a single remote address can create per
-second. This is a per-host rate limit tracked in the address validation LRU
-cache. It prevents a validated remote address from churning through sessions
-(rapidly opening and abandoning connections) faster than the server can handle.
-For benchmarking where traffic comes from a single source, set this to a high
-value.
+The maximum number of new sessions that a single remote host can create per
+second (see [Rate limiting][] for how hosts are identified). It prevents a host
+from churning through sessions (rapidly opening and abandoning connections)
+faster than the server can handle. For benchmarking where traffic comes from a
+single source, set this to a high value.
 
 #### `endpointOptions.sessionCreationBurst`
 
 * Type: {number}
 * **Default:** `100`
 
-The maximum burst of new session creations allowed from a single remote address
+The maximum burst of new session creations allowed from a single remote host
 before rate limiting takes effect.
 
 #### `endpointOptions.retryTokenExpiration`
@@ -5183,6 +5224,7 @@ throughput issues caused by flow control.
 [RFC 9369]: https://www.rfc-editor.org/rfc/rfc9369
 [RFC 9412]: https://www.rfc-editor.org/rfc/rfc9412
 [RFC 9443]: https://www.rfc-editor.org/rfc/rfc9443
+[Rate limiting]: #rate-limiting
 [Starting a session]: #starting-a-session
 [`Http3Session.start()`]: #http3sessionstartconnection-options
 [`Http3Session`]: #class-http3session
@@ -5218,6 +5260,8 @@ throughput issues caused by flow control.
 [`endpointOptions.sessionCreationRate`]: #endpointoptionssessioncreationrate
 [`endpointOptions.statelessResetBurst`]: #endpointoptionsstatelessresetburst
 [`endpointOptions.statelessResetRate`]: #endpointoptionsstatelessresetrate
+[`endpointOptions.statelessResponseBurstPerHost`]: #endpointoptionsstatelessresponseburstperhost
+[`endpointOptions.statelessResponseRatePerHost`]: #endpointoptionsstatelessresponserateperhost
 [`endpointOptions.versionNegotiationBurst`]: #endpointoptionsversionnegotiationburst
 [`endpointOptions.versionNegotiationRate`]: #endpointoptionsversionnegotiationrate
 [`error.errorCode`]: #errorerrorcode
