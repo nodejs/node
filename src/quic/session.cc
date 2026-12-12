@@ -885,7 +885,9 @@ struct Session::Impl final : public MemoryRetainer {
     if (stats_slot_) GetSessionStatsArena(binding).ReleaseSlot(stats_slot_);
     if (state_slot_) GetSessionStateArena(binding).ReleaseSlot(state_slot_);
 
-    endpoint->RemoveSession(config_.scid, remote_address_);
+    // AddSession counted the session against config_.remote_address, so
+    // pass that rather than the current, possibly migrated, address.
+    endpoint->RemoveSession(config_.scid, config_.remote_address);
   }
 
   void MemoryInfo(MemoryTracker* tracker) const override {

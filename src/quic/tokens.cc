@@ -165,7 +165,7 @@ size_t StatelessResetToken::Hash::operator()(
     const StatelessResetToken& token) const {
   if (token.ptr_ == nullptr) return 0;
   return KeyedHashBytes(
-      GetPeerIdHashKey(), token.ptr_->data, kStatelessTokenLen);
+      GetPerProcessHashKey(), token.ptr_->data, kStatelessTokenLen);
 }
 
 StatelessResetToken StatelessResetToken::kInvalid;
