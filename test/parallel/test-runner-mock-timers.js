@@ -338,6 +338,20 @@ describe('Mock Timers Test Suite', () => {
         nodeTimers.clearTimeout();
         nodeTimers.clearTimeout(null);
       });
+
+      it('clearTimeout of a timer created before reset() keeps current timers', (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const stale = globalThis.setTimeout(common.mustNotCall(), 1000);
+        t.mock.timers.reset();
+
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const fn = t.mock.fn();
+        globalThis.setTimeout(fn, 10);
+        globalThis.clearTimeout(stale);
+        t.mock.timers.runAll();
+
+        assert.strictEqual(fn.mock.callCount(), 1);
+      });
     });
 
     describe('setInterval Suite', () => {
