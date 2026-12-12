@@ -4770,6 +4770,10 @@ The callback to invoke when an ORIGIN frame (RFC 9412) is received from
 the server, indicating which origins the server is authoritative for.
 Read/write.
 
+At most 256 origins, totaling at most 64 KiB, are kept from a single ORIGIN
+frame. Any further origins in the frame are ignored. Origins are only collected
+while a callback is set.
+
 ### `http3session.onstream`
 
 <!-- YAML
