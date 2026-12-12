@@ -16,6 +16,7 @@
 #include <sys/stat.h>  // S_IFDIR
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace node {
 namespace loader {
@@ -756,8 +757,8 @@ void ModuleWrap::Instantiate(const FunctionCallbackInfo<Value>& args) {
 
   {
     TryCatchScope try_catch(env);
-    USE(module->InstantiateModule(
-        context, ResolveModuleCallback, ResolveSourceCallback));
+    Maybe<bool> instantiated = module->InstantiateModule(
+        context, ResolveModuleCallback, ResolveSourceCallback);
 
     if (try_catch.HasCaught() && !try_catch.HasTerminated()) {
       CHECK(!try_catch.Message().IsEmpty());
@@ -769,6 +770,58 @@ void ModuleWrap::Instantiate(const FunctionCallbackInfo<Value>& args) {
       try_catch.ReThrow();
       return;
     }
+
+    if (instantiated.IsNothing() || !instantiated.FromJust()) {
+      return;
+    }
+  }
+
+  // InstantiateModule() resolves the whole graph, but only the module
+  // instantiate() was called on would otherwise drop its link array.
+  // Dependencies keep kLinkedRequestsSlot, which pins their imports.
+  obj->ReleaseLinkedRequests();
+}
+
+void ModuleWrap::ReleaseLinkedRequests() {
+  Isolate* isolate = env()->isolate();
+  LocalVector<Object> objects(isolate);
+  std::vector<ModuleWrap*> released;
+  std::unordered_set<ModuleWrap*> seen;
+  std::vector<ModuleWrap*> stack;
+  stack.push_back(this);
+
+  while (!stack.empty()) {
+    ModuleWrap* wrap = stack.back();
+    stack.pop_back();
+    if (!seen.insert(wrap).second) {
+      continue;
+    }
+
+    Local<Value> slot =
+        wrap->object()->GetInternalField(kLinkedRequestsSlot).As<Value>();
+    // Once released, linked_module_wraps_ is cleared and must not be
+    // followed: the dependency wrappers may already have been collected.
+    if (!slot->IsArray()) {
+      continue;
+    }
+
+    if (wrap->module_.Get(isolate)->GetStatus() >= Module::kInstantiated) {
+      objects.push_back(wrap->object());
+      released.push_back(wrap);
+    }
+
+    for (ModuleWrap* dep : wrap->linked_module_wraps_) {
+      if (dep != nullptr) {
+        stack.push_back(dep);
+      }
+    }
+  }
+
+  for (Local<Object> obj : objects) {
+    obj->SetInternalField(kLinkedRequestsSlot, Undefined(isolate));
+  }
+  for (ModuleWrap* wrap : released) {
+    wrap->linked_module_wraps_.clear();
   }
 }
 
