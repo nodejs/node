@@ -149,7 +149,7 @@ bool SetOption(Environment* env,
                const Local<Object>& object,
                const Local<String>& name) {
   Local<Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
     if (!value->IsNumber()) {
       Utf8Value nameStr(env->isolate(), name);
@@ -176,7 +176,7 @@ bool SetOption(Environment* env,
                const Local<Object>& object,
                const Local<String>& name) {
   Local<Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
     if (!value->IsUint32()) {
       Utf8Value nameStr(env->isolate(), name);
@@ -203,7 +203,7 @@ bool SetOption(Environment* env,
                const Local<Object>& object,
                const Local<String>& name) {
   Local<Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
     if (!value->IsArrayBufferView()) {
       Utf8Value nameStr(env->isolate(), name);
@@ -276,7 +276,7 @@ Maybe<Endpoint::Options> Endpoint::Options::From(Environment* env,
   }
 
   Local<Value> address;
-  if (!params->Get(env->context(), env->address_string()).ToLocal(&address)) {
+  if (!GetOwnOption(env, params, env->address_string()).ToLocal(&address)) {
     return Nothing<Options>();
   }
   if (!address->IsUndefined()) {
@@ -298,7 +298,7 @@ Maybe<Endpoint::Options> Endpoint::Options::From(Environment* env,
   // Parse block list option. Expects the C++ SocketAddressBlockListWrap handle
   // (the JS side extracts [kHandle] before passing it through).
   Local<Value> block_list_val;
-  if (!params->Get(env->context(), state.block_list_string())
+  if (!GetOwnOption(env, params, state.block_list_string())
            .ToLocal(&block_list_val)) {
     return Nothing<Options>();
   }
@@ -331,7 +331,7 @@ Maybe<Endpoint::Options> Endpoint::Options::From(Environment* env,
 
   // Parse block list policy.
   Local<Value> policy_val;
-  if (!params->Get(env->context(), state.block_list_policy_string())
+  if (!GetOwnOption(env, params, state.block_list_policy_string())
            .ToLocal(&policy_val)) {
     return Nothing<Options>();
   }
@@ -2369,7 +2369,7 @@ JS_METHOD_IMPL(Endpoint::DoSetSNIContexts) {
 
   auto entries_obj = args[0].As<Object>();
   Local<Array> hostnames;
-  if (!entries_obj->GetOwnPropertyNames(env->context()).ToLocal(&hostnames)) {
+  if (!GetOwnOptionNames(env, entries_obj).ToLocal(&hostnames)) {
     return;
   }
 
@@ -2379,8 +2379,8 @@ JS_METHOD_IMPL(Endpoint::DoSetSNIContexts) {
       Local<Value> key;
       Local<Value> entry_val;
       if (!hostnames->Get(env->context(), i).ToLocal(&key) ||
-          !key->IsString() ||
-          !entries_obj->Get(env->context(), key).ToLocal(&entry_val)) {
+          !GetOwnOption(env, entries_obj, key.As<String>())
+               .ToLocal(&entry_val)) {
         return;
       }
       Utf8Value hostname(env->isolate(), key);
@@ -2399,8 +2399,8 @@ JS_METHOD_IMPL(Endpoint::DoSetSNIContexts) {
       Local<Value> key;
       Local<Value> entry_val;
       if (!hostnames->Get(env->context(), i).ToLocal(&key) ||
-          !key->IsString() ||
-          !entries_obj->Get(env->context(), key).ToLocal(&entry_val)) {
+          !GetOwnOption(env, entries_obj, key.As<String>())
+               .ToLocal(&entry_val)) {
         return;
       }
       Utf8Value hostname(env->isolate(), key);
