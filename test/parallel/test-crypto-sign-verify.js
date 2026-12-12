@@ -45,32 +45,33 @@ if (fips30) {
                                      'instance when called without `new`');
 }
 
-// Test handling of exceptional conditions
+// Properties of OpenSSL errors are defined on the error itself, without
+// running setters for those names found on the prototype chain.
 {
-  const library = {
+  // eslint-disable-next-line accessor-pairs
+  Object.defineProperty(Object.prototype, 'library', {
     configurable: true,
-    set() {
-      throw new Error('bye, bye, library');
-    }
-  };
-  Object.defineProperty(Object.prototype, 'library', library);
+    set: common.mustNotCall('library setter'),
+  });
 
   assert.throws(() => {
     crypto.createSign('sha1').sign(
       `-----BEGIN RSA PRIVATE KEY-----
       AAAAAAAAAAAA
       -----END RSA PRIVATE KEY-----`);
-  }, { message: 'bye, bye, library' });
+  }, (err) => {
+    assert.ok(Object.hasOwn(err, 'library'));
+    assert.strictEqual(typeof err.library, 'string');
+    return true;
+  });
 
   delete Object.prototype.library;
 
-  const errorStack = {
+  // eslint-disable-next-line accessor-pairs
+  Object.defineProperty(Object.prototype, 'opensslErrorStack', {
     configurable: true,
-    set() {
-      throw new Error('bye, bye, error stack');
-    }
-  };
-  Object.defineProperty(Object.prototype, 'opensslErrorStack', errorStack);
+    set: common.mustNotCall('opensslErrorStack setter'),
+  });
 
   assert.throws(() => {
     crypto.createSign('SHA256')
