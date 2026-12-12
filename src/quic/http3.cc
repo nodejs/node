@@ -343,6 +343,8 @@ class Http3ApplicationImpl final : public Session::Application {
       Debug(&session(),
             "HTTP/3 application failed to read stream data: %s",
             nghttp3_strerror(nread));
+      session().SetApplicationError(
+          nghttp3_err_infer_quic_app_error_code(nread));
       return false;
     }
 
