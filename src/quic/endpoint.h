@@ -26,15 +26,16 @@ namespace node::quic {
 // client and server simultaneously.
 class Endpoint final : public AsyncWrap, public Packet::Listener {
  public:
-  // The socket address LRU is used for tracking validated remote addresses.
+  // Maximum size of each of the two LRU caches: validated remote addresses,
+  // and per-host rate limiting state.
   static constexpr uint64_t DEFAULT_MAX_SOCKETADDRESS_LRU_SIZE = 1024;
 
   // Default rate limits for stateless responses. These are global token
   // bucket limits that cap the total rate of each response type regardless
   // of source address. This prevents spoofed-source floods from bypassing
-  // per-host limits (which are keyed by source IP and trivially defeated
-  // by rotating spoofed addresses). The rate is in responses per second
-  // and the burst is the maximum tokens the bucket can hold.
+  // per-host limits (which are trivially defeated by rotating spoofed
+  // addresses). The rate is in responses per second and the burst is the
+  // maximum tokens the bucket can hold.
   static constexpr double DEFAULT_RETRY_RATE = 100;
   static constexpr double DEFAULT_RETRY_BURST = 200;
   static constexpr double DEFAULT_STATELESS_RESET_RATE = 100;
@@ -44,13 +45,24 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   static constexpr double DEFAULT_IMMEDIATE_CLOSE_RATE = 100;
   static constexpr double DEFAULT_IMMEDIATE_CLOSE_BURST = 200;
 
-  // Per-host session creation rate limit. This is tracked per validated
-  // remote address in the address LRU, preventing a single source from
-  // churning through sessions faster than the server can handle. Unlike
-  // the global stateless response buckets, this only applies after address
-  // validation (spoofed sources can't reach this path).
+  // Per-host limit shared by all four stateless response types, checked
+  // before the global limits above. Without it, a single host could use up
+  // a global budget and starve every other host (for example, exhausting
+  // the retry budget so no other client can complete address validation).
+  static constexpr double DEFAULT_STATELESS_RESPONSE_RATE_PER_HOST = 10;
+  static constexpr double DEFAULT_STATELESS_RESPONSE_BURST_PER_HOST = 20;
+
+  // Per-host session creation rate limit, preventing a single host from
+  // churning through sessions faster than the server can handle.
   static constexpr double DEFAULT_SESSION_CREATION_RATE = 50;
   static constexpr double DEFAULT_SESSION_CREATION_BURST = 100;
+
+  // Returns the key that identifies the host a remote address belongs to,
+  // for per-host limits: the IP address with the port cleared. For IPv6,
+  // only the /64 prefix is kept, since a single host or subscriber is
+  // normally assigned a whole /64 and can use any address in it. IPv4-mapped
+  // IPv6 addresses (from dual-stack sockets) keep the full IPv4 address.
+  static SocketAddress HostKey(const SocketAddress& address);
 
   // Endpoint configuration options
   struct Options final : public MemoryRetainer {
@@ -94,6 +106,10 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
     // Per-host session creation rate limit. Tracked per validated remote
     // address in the address LRU. Set to high values for benchmarking
     // where traffic comes from a single source.
+    double stateless_response_rate_per_host =
+        DEFAULT_STATELESS_RESPONSE_RATE_PER_HOST;
+    double stateless_response_burst_per_host =
+        DEFAULT_STATELESS_RESPONSE_BURST_PER_HOST;
     double session_creation_rate = DEFAULT_SESSION_CREATION_RATE;
     double session_creation_burst = DEFAULT_SESSION_CREATION_BURST;
 
@@ -476,11 +492,20 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
 
   SessionManager& session_manager() const;
 
+  // Returns true if a stateless response to remote_address is within both
+  // the per-host budget and the given global budget, consuming a token
+  // from each.
+  bool ConsumeStatelessResponseBudget(const SocketAddress& remote_address,
+                                      TokenBucket* global_bucket,
+                                      uint64_t now);
+
+  // Validated remote addresses, keyed by the full address (IP and port).
+  // Entries are only added once an address has been validated, so a
+  // peer cannot evict them without completing address validation.
   struct SocketAddressInfoTraits final {
     struct Type final {
       uint64_t timestamp;
       bool validated;
-      TokenBucket session_creation_bucket;
     };
 
     static bool CheckExpired(const SocketAddress& address,
@@ -491,6 +516,24 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
 
   SocketAddressLRU<SocketAddressInfoTraits> addr_validation_lru_;
 
+  // Per-host rate limiting state, keyed by HostKey(). Keying by the full
+  // address would let a single host get a fresh budget by changing its
+  // source port (or, for IPv6, its address within its /64).
+  struct HostInfoTraits final {
+    struct Type final {
+      uint64_t timestamp;
+      TokenBucket session_creation_bucket;
+      TokenBucket stateless_response_bucket;
+    };
+
+    static bool CheckExpired(const SocketAddress& address,
+                             const Type& type,
+                             uint64_t now);
+    static void Touch(const SocketAddress& address, Type* type, uint64_t now);
+  };
+
+  SocketAddressLRU<HostInfoTraits> host_lru_;
+
   // Global token buckets for stateless response rate limiting.
   // These cap the total server-wide rate of each response type,
   // regardless of source address.
@@ -499,12 +542,12 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   TokenBucket version_negotiation_bucket_;
   TokenBucket immediate_close_bucket_;
 
-  // Per-IP connection counts for maxConnectionsPerHost enforcement.
-  // Only populated when max_connections_per_host > 0. Entries are
-  // added in AddSession and removed when the count reaches 0 in
+  // Per-host connection counts for maxConnectionsPerHost enforcement,
+  // keyed by HostKey(). Only populated when max_connections_per_host > 0.
+  // Entries are added in AddSession and removed when the count reaches 0 in
   // RemoveSession. The map size is bounded by the number of active
   // sessions (each entry has count >= 1).
-  SocketAddress::IpMap<uint16_t> conn_counts_per_host_;
+  SocketAddress::Map<uint16_t> conn_counts_per_host_;
 
   CloseContext close_context_ = CloseContext::CLOSE;
   int close_status_ = 0;
