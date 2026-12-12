@@ -237,7 +237,8 @@ Maybe<Endpoint::Options> Endpoint::Options::From(Environment* env,
       !SET(retry_rate) || !SET(retry_burst) || !SET(stateless_reset_rate) ||
       !SET(stateless_reset_burst) || !SET(version_negotiation_rate) ||
       !SET(version_negotiation_burst) || !SET(immediate_close_rate) ||
-      !SET(immediate_close_burst) || !SET(session_creation_rate) ||
+      !SET(immediate_close_burst) || !SET(stateless_response_rate_per_host) ||
+      !SET(stateless_response_burst_per_host) || !SET(session_creation_rate) ||
       !SET(session_creation_burst) ||
 #ifdef DEBUG
       !SET(rx_loss) || !SET(tx_loss) ||
@@ -354,6 +355,10 @@ std::string Endpoint::Options::ToString() const {
          "immediate close rate: " + std::to_string(immediate_close_rate) + "/s";
   res += prefix +
          "immediate close burst: " + std::to_string(immediate_close_burst);
+  res += prefix + "stateless response rate per host: " +
+         std::to_string(stateless_response_rate_per_host) + "/s";
+  res += prefix + "stateless response burst per host: " +
+         std::to_string(stateless_response_burst_per_host);
   res += prefix +
          "session creation rate: " + std::to_string(session_creation_rate) +
          "/s";
@@ -746,6 +751,7 @@ Endpoint::Endpoint(Environment* env,
                     Destroy();
                   }),
       addr_validation_lru_(options_.address_lru_size),
+      host_lru_(options_.address_lru_size),
       retry_bucket_(options_.retry_rate, options_.retry_burst),
       stateless_reset_bucket_(options_.stateless_reset_rate,
                               options_.stateless_reset_burst),
@@ -813,8 +819,10 @@ StatelessResetToken Endpoint::GenerateNewStatelessResetToken(
 void Endpoint::AddSession(const CID& cid, BaseObjectPtr<Session> session) {
   DCHECK(!is_closed() && !is_closing());
   Debug(this, "Adding session for CID %s", cid);
+  // RemoveSession is passed the same config().remote_address, so the count
+  // is decremented for the same host even if the session has migrated.
   if (state_->max_connections_per_host > 0) {
-    conn_counts_per_host_[session->remote_address()]++;
+    conn_counts_per_host_[HostKey(session->config().remote_address)]++;
   }
   auto& mgr = session_manager();
   // Associate peer-chosen CIDs in the local dcid_to_scid_ map.
@@ -860,7 +868,7 @@ void Endpoint::RemoveSession(const CID& cid,
                              const SocketAddress& remote_address) {
   if (is_closed()) return;
   Debug(this, "Removing session for CID %s", cid);
-  auto it = conn_counts_per_host_.find(remote_address);
+  auto it = conn_counts_per_host_.find(HostKey(remote_address));
   if (it != conn_counts_per_host_.end()) {
     if (--it->second == 0) {
       conn_counts_per_host_.erase(it);
@@ -1072,10 +1080,54 @@ void Endpoint::SendBatch(Packet::Ptr* packets, size_t count) {
   }
 }
 
+SocketAddress Endpoint::HostKey(const SocketAddress& address) {
+  SocketAddress key(address);
+  switch (key.family()) {
+    case AF_INET: {
+      auto* in = reinterpret_cast<sockaddr_in*>(key.storage());
+      in->sin_port = 0;
+      break;
+    }
+    case AF_INET6: {
+      auto* in6 = reinterpret_cast<sockaddr_in6*>(key.storage());
+      in6->sin6_port = 0;
+      in6->sin6_flowinfo = 0;
+      // Every link-local peer shares fe80::/64, so link-local addresses are
+      // kept whole, as are IPv4-mapped addresses.
+      if (!IN6_IS_ADDR_V4MAPPED(&in6->sin6_addr) &&
+          !IN6_IS_ADDR_LINKLOCAL(&in6->sin6_addr)) {
+        memset(in6->sin6_addr.s6_addr + 8, 0, 8);
+      }
+      break;
+    }
+    default:
+      UNREACHABLE();
+  }
+  return key;
+}
+
+bool Endpoint::ConsumeStatelessResponseBudget(
+    const SocketAddress& remote_address,
+    TokenBucket* global_bucket,
+    uint64_t now) {
+  auto info = host_lru_.Upsert(HostKey(remote_address), now);
+  info->stateless_response_bucket.InitOnce(
+      options_.stateless_response_rate_per_host,
+      options_.stateless_response_burst_per_host,
+      now);
+  if (!info->stateless_response_bucket.consume(now)) {
+    Debug(
+        this, "Stateless response rate limit exceeded for %s", remote_address);
+    return false;
+  }
+  return global_bucket->consume(now);
+}
+
 void Endpoint::SendRetry(const PathDescriptor& options, uint64_t now) {
   Debug(this, "Sending retry on path %s", options);
-  if (!retry_bucket_.consume(now)) {
-    Debug(this, "Retry rate limit exceeded (global)");
+  if (!ConsumeStatelessResponseBudget(
+          options.remote_address, &retry_bucket_, now)) {
+    Debug(this, "Retry rate limit exceeded");
     STAT_INCREMENT(Stats, retry_rate_limited);
     return;
   }
@@ -1091,8 +1143,9 @@ void Endpoint::SendRetry(const PathDescriptor& options, uint64_t now) {
 void Endpoint::SendVersionNegotiation(const PathDescriptor& options,
                                       uint64_t now) {
   Debug(this, "Sending version negotiation on path %s", options);
-  if (!version_negotiation_bucket_.consume(now)) {
-    Debug(this, "Version negotiation rate limit exceeded (global)");
+  if (!ConsumeStatelessResponseBudget(
+          options.remote_address, &version_negotiation_bucket_, now)) {
+    Debug(this, "Version negotiation rate limit exceeded");
     STAT_INCREMENT(Stats, version_negotiation_rate_limited);
     return;
   }
@@ -1115,8 +1168,9 @@ bool Endpoint::SendStatelessReset(const PathDescriptor& options,
         options,
         source_len);
 
-  if (!stateless_reset_bucket_.consume(now)) {
-    Debug(this, "Stateless reset rate limit exceeded (global)");
+  if (!ConsumeStatelessResponseBudget(
+          options.remote_address, &stateless_reset_bucket_, now)) {
+    Debug(this, "Stateless reset rate limit exceeded");
     STAT_INCREMENT(Stats, stateless_reset_rate_limited);
     return false;
   }
@@ -1141,8 +1195,9 @@ void Endpoint::SendImmediateConnectionClose(const PathDescriptor& options,
         "Sending immediate connection close on path %s with reason %s",
         options,
         reason);
-  if (!immediate_close_bucket_.consume(now)) {
-    Debug(this, "Immediate connection close rate limit exceeded (global)");
+  if (!ConsumeStatelessResponseBudget(
+          options.remote_address, &immediate_close_bucket_, now)) {
+    Debug(this, "Immediate connection close rate limit exceeded");
     STAT_INCREMENT(Stats, immediate_close_rate_limited);
     return;
   }
@@ -1427,7 +1482,7 @@ void Endpoint::Receive(const uint8_t* data,
 
     // Per-host session creation rate limit. The bucket is initialized
     // on first access with the configured rate/burst from options.
-    auto info = addr_validation_lru_.Upsert(config.remote_address, now);
+    auto info = host_lru_.Upsert(HostKey(config.remote_address), now);
     info->session_creation_bucket.InitOnce(
         options_.session_creation_rate, options_.session_creation_burst, now);
     if (!info->session_creation_bucket.consume(now)) {
@@ -1508,7 +1563,7 @@ void Endpoint::Receive(const uint8_t* data,
         return true;
       }
       if (state_->max_connections_per_host > 0) {
-        auto it = conn_counts_per_host_.find(remote_address);
+        auto it = conn_counts_per_host_.find(HostKey(remote_address));
         if (it != conn_counts_per_host_.end() &&
             it->second >= state_->max_connections_per_host) {
           return true;
@@ -1983,6 +2038,7 @@ void Endpoint::MemoryInfo(MemoryTracker* tracker) const {
     tracker->TrackField("server_tls_context", server_state_->tls_context);
   }
   tracker->TrackField("address LRU", addr_validation_lru_);
+  tracker->TrackField("host LRU", host_lru_);
 }
 
 // ======================================================================================
@@ -1996,6 +2052,18 @@ bool Endpoint::SocketAddressInfoTraits::CheckExpired(
 void Endpoint::SocketAddressInfoTraits::Touch(const SocketAddress& address,
                                               Type* type,
                                               uint64_t now) {
+  type->timestamp = now;
+}
+
+bool Endpoint::HostInfoTraits::CheckExpired(const SocketAddress& address,
+                                            const Type& type,
+                                            uint64_t now) {
+  return (now - type.timestamp) > kSocketAddressInfoTimeout;
+}
+
+void Endpoint::HostInfoTraits::Touch(const SocketAddress& address,
+                                     Type* type,
+                                     uint64_t now) {
   type->timestamp = now;
 }
 

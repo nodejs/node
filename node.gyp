@@ -142,6 +142,7 @@
       'src/node_external_reference.cc',
       'src/node_file.cc',
       'src/node_file_utils.cc',
+      'src/node_hash.cc',
       'src/node_http_parser.cc',
       'src/node_http2.cc',
       'src/node_i18n.cc',
@@ -487,6 +488,7 @@
     'node_cctest_quic_sources': [
       'test/cctest/test_quic_arena.cc',
       'test/cctest/test_quic_cid.cc',
+      'test/cctest/test_quic_endpoint_hostkey.cc',
       'test/cctest/test_quic_error.cc',
       'test/cctest/test_quic_preferredaddress.cc',
       'test/cctest/test_quic_tokenbucket.cc',

@@ -308,6 +308,10 @@ inline uint64_t SipHash13(const SipHashKey& key, const void* data, size_t len) {
   return v0 ^ v1 ^ v2 ^ v3;
 }
 
+// Returns a random key generated once per process. Use it for hash tables
+// keyed by data that a remote peer chooses or influences.
+const SipHashKey& GetPerProcessHashKey();
+
 inline size_t KeyedHashBytes(const SipHashKey& key,
                              const void* data,
                              size_t len) {
