@@ -1409,13 +1409,14 @@ For TCP connections, available `options` are:
   `autoSelectFamilyAttemptTimeout` milliseconds, or as soon as an attempt fails,
   the next attempt starts without canceling any pending attempts. The first
   successful TCP connection wins and the other attempts are canceled. If the
-  last attempt fails while others are still pending, they are given one more
-  `autoSelectFamilyAttemptTimeout` before the connection fails. When `localPort`
-  is set, attempts are made sequentially because multiple connections cannot
-  portably bind the same local port. The option is ignored if `family` is not
-  `0` or if `localAddress` is set. Connection errors are not emitted if at least
-  one connection succeeds. If all connection attempts fail, a single
-  `AggregateError` with all failed attempts, in attempt order, is emitted.
+  last attempt fails while others are still pending, the pending attempts are
+  left to complete and the connection only fails once all of them have failed.
+  When `localPort` is set, attempts are made sequentially because multiple
+  connections cannot portably bind the same local port. The option is ignored
+  if `family` is not `0` or if `localAddress` is set. Connection errors are not
+  emitted if at least one connection succeeds. If all connection attempts fail,
+  a single `AggregateError` with all failed attempts, in attempt order, is
+  emitted.
   **Default:** [`net.getDefaultAutoSelectFamily()`][].
 * `autoSelectFamilyAttemptTimeout` {number}: The delay in milliseconds before
   starting the next connection attempt while the previous one is pending when
