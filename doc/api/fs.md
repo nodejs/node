@@ -4264,6 +4264,99 @@ a colon, Node.js will open a file system stream, as described by
 Functions based on `fs.open()` exhibit this behavior as well:
 `fs.writeFile()`, `fs.readFile()`, etc.
 
+### `fs.createWebReadable(path[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `path` {string | Buffer | URL} The path to the file to read.
+* `options` {Object | string}
+  * `flags` {string} See [support of file system `flags`][]. Default: `'r'`.
+  * `encoding` {string} If provided, the returned stream yields strings decoded
+    using the given encoding rather than `Uint8Array` chunks.
+  * `fd` {integer | FileHandle} If specified, read from this file descriptor or
+    `FileHandle` instead of opening `path`. If `fd` is specified, `path` is
+    ignored.
+  * `mode` {integer} The file mode. Default: `0o666`.
+  * `autoClose` {boolean} Close the file descriptor when the stream ends,
+    errors, or is canceled. Default: `true`.
+  * `start` {integer} The byte offset to start reading from.
+  * `end` {integer} The byte offset (inclusive) to stop reading at.
+  * `highWaterMark` {integer} Number of bytes to buffer before backpressure.
+    Default: 64 KiB (or the value set by `NODE_MEASUREMENT`).
+* Returns: {ReadableStream} A WHATWG [`ReadableStream`][] that reads file
+  bytes.
+
+Returns a first-class WHATWG web [`ReadableStream`][] that reads the contents
+of a file. Unlike [`fs.createReadStream()`][], which returns a Node.js stream,
+this API returns a native web stream and does not require converting the stream
+via [`stream.Readable.toWeb()`][]. To write file contents as a web stream, use
+[`fs.createWebWritable()`][].
+
+```mjs
+import { createWebReadable } from 'node:fs';
+
+const stream = createWebReadable('the/file.txt');
+const reader = stream.getReader();
+
+while (true) {
+  const { done, value } = await reader.read();
+  if (done) break;
+  console.log(value);
+}
+```
+
+If `encoding` is specified, the returned stream yields strings decoded with a
+[`TextDecoderStream`][]:
+
+```mjs
+import { createWebReadable } from 'node:fs';
+
+for await (const chunk of createWebReadable('the/file.txt', { encoding: 'utf8' })) {
+  console.log(chunk);
+}
+```
+
+### `fs.createWebWritable(path[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `path` {string | Buffer | URL} The path to the file to write.
+* `options` {Object | string}
+  * `flags` {string} See [support of file system `flags`][]. Default: `'w'`.
+  * `encoding` {string|null} The encoding used when writing string chunks.
+    Default: `'utf8'`.
+  * `fd` {integer | FileHandle} If specified, write to this file descriptor or
+    `FileHandle` instead of opening `path`. If `fd` is specified, `path` is
+    ignored.
+  * `mode` {integer} The file mode. Default: `0o666`.
+  * `autoClose` {boolean} Close the file descriptor when the stream ends or is
+    aborted. Default: `true`.
+  * `start` {integer} The byte offset to write at.
+  * `highWaterMark` {integer} Number of bytes to buffer before backpressure.
+    Default: 16 KiB.
+* Returns: {WritableStream} A WHATWG [`WritableStream`][] that writes data to a
+  file.
+
+Returns a first-class WHATWG web [`WritableStream`][] that writes data to a
+file. Unlike [`fs.createWriteStream()`][], which returns a Node.js stream, this
+API returns a native web stream and does not require converting the stream via
+[`stream.Writable.toWeb()`][]. To read file contents as a web stream, use
+[`fs.createWebReadable()`][].
+
+```mjs
+import { createWebWritable } from 'node:fs';
+
+const stream = createWebWritable('the/file.txt');
+const writer = stream.getWriter();
+
+await writer.write('Hello, world!');
+await writer.close();
+```
+
 ### `fs.openAsBlob(path[, options])`
 
 <!-- YAML
@@ -9781,7 +9874,10 @@ the file contents.
 [`FSEvents`]: https://developer.apple.com/documentation/coreservices/file_system_events
 [`Number.MAX_SAFE_INTEGER`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/MAX_SAFE_INTEGER
 [`ReadDirectoryChangesW`]: https://docs.microsoft.com/en-us/windows/desktop/api/winbase/nf-winbase-readdirectorychangesw
+[`ReadableStream`]: https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream
+[`TextDecoderStream`]: https://developer.mozilla.org/en-US/docs/Web/API/TextDecoderStream
 [`UV_THREADPOOL_SIZE`]: cli.md#uv_threadpool_sizesize
+[`WritableStream`]: https://developer.mozilla.org/en-US/docs/Web/API/WritableStream
 [`await using`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/await_using
 [`event ports`]: https://illumos.org/man/port_create
 [`filehandle.createReadStream()`]: #filehandlecreatereadstreamoptions
@@ -9795,6 +9891,8 @@ the file contents.
 [`fs.copyFile()`]: #fscopyfilesrc-dest-mode-callback
 [`fs.copyFileSync()`]: #fscopyfilesyncsrc-dest-mode
 [`fs.createReadStream()`]: #fscreatereadstreampath-options
+[`fs.createWebReadable()`]: #fscreatewebreadablepath-options
+[`fs.createWebWritable()`]: #fscreatewebwritablepath-options
 [`fs.createWriteStream()`]: #fscreatewritestreampath-options
 [`fs.exists()`]: #fsexistspath-callback
 [`fs.fstat()`]: #fsfstatfd-options-callback
@@ -9845,6 +9943,8 @@ the file contents.
 [`node:stream/iter`]: stream_iter.md
 [`path.matchesGlob()`]: path.md#pathmatchesglobpath-pattern
 [`statfs.bsize`]: #statfsbsize
+[`stream.Readable.toWeb()`]: stream.md#streamreadabletowebstreamreadable-options
+[`stream.Writable.toWeb()`]: stream.md#streamwritabletowebstreamwritable-options
 [`stream.getDefaultHighWaterMark()`]: stream.md#streamgetdefaulthighwatermarkobjectmode
 [`stream.setDefaultHighWaterMark()`]: stream.md#streamsetdefaulthighwatermarkobjectmode-value
 [`stream/iter pipeTo()`]: stream_iter.md#pipetosource-transforms-writer-options
