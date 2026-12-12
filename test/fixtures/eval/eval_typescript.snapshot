@@ -1,7 +1,7 @@
 [eval]:1
 enum Foo{};
 ^^^^
-TypeScript enum is not supported in strip-only mode
+TypeScript enum declarations are not supported in type stripping
 
 SyntaxError: Unexpected reserved word
     at <node-internal-frames>
@@ -42,7 +42,7 @@ Node.js <node-version>
 [eval]:1
 function foo(){ await Promise.resolve(1)};
                 ^^^^^
-await isn't allowed in non-async function
+Await expressions are only allowed within async functions and at the top level of modules
 
 SyntaxError: await is only valid in async functions and the top level bodies of modules
     at <node-internal-frames>
