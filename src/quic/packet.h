@@ -71,15 +71,6 @@ class Packet final {
   const PacketInfo& pkt_info() const { return pkt_info_; }
   void set_pkt_info(const PacketInfo& pi) { pkt_info_ = pi; }
   Listener* listener() const { return listener_; }
-
-  // Redirect the packet to a different endpoint for cross-endpoint sends
-  // (e.g., PATH_RESPONSE on a preferred address path). Updates the
-  // listener (for pending_callbacks accounting) and the destination
-  // (for uv_udp_send targeting). The packet data is unchanged.
-  void Redirect(Listener* listener, const SocketAddress& destination) {
-    listener_ = listener;
-    destination_ = destination;
-  }
   uv_udp_send_t* req() { return &req_; }
 
   operator uv_buf_t() const {
