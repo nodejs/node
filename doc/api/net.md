@@ -595,12 +595,20 @@ server.listen(() => {
 `server.address()` returns `null` before the `'listening'` event has been
 emitted or after calling `server.close()`.
 
-### `server.close([callback])`
+### `server.close([options][, callback])`
 
 <!-- YAML
 added: v0.1.90
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68217
+    description: Added the `options` argument with the `timeout` option.
 -->
 
+* `options` {Object}
+  * `timeout` {integer} The number of milliseconds to wait for the remaining
+    connections to end before destroying them. Must be greater than `0`.
+    **Default:** no timeout.
 * `callback` {Function} Called when the server is closed.
 * Returns: {net.Server}
 
@@ -610,6 +618,45 @@ when all connections are ended and the server emits a [`'close'`][] event.
 The optional `callback` will be called once the `'close'` event occurs. Unlike
 that event, it will be called with an `Error` as its only argument if the server
 was not open when it was closed.
+
+By default, the server waits indefinitely for the remaining connections to
+end. If `options.timeout` is set, connections that are still open when it
+elapses are destroyed with [`server.closeAllConnections()`][]. Calling
+[`server.listen()`][] again before the timeout elapses cancels it. If
+`server.close()` is called more than once, the timeout that elapses first
+applies.
+
+### `server.closeAllConnections()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Destroys all connections accepted by this server. Connections that were sent
+to another process with [`subprocess.send()`][] are not destroyed.
+
+> This is a forceful way of closing all connections and should be used with
+> caution. Whenever using this in conjunction with `server.close`, calling this
+> _after_ `server.close` is recommended as to avoid race conditions where new
+> connections are created between a call to this and a call to `server.close`.
+
+```js
+const net = require('node:net');
+
+const server = net.createServer((socket) => {
+  socket.pipe(socket);
+});
+
+server.listen(8000);
+// Close the server after 10 seconds
+setTimeout(() => {
+  server.close(() => {
+    console.log('server on port 8000 closed successfully');
+  });
+  // Destroys all connections, ensuring the server closes successfully
+  server.closeAllConnections();
+}, 10000);
+```
 
 ### `server[Symbol.asyncDispose]()`
 
@@ -2678,7 +2725,8 @@ console.log('listening on', server.address().port);
 [`new net.Socket(options)`]: #new-netsocketoptions
 [`readable.setEncoding()`]: stream.md#readablesetencodingencoding
 [`server.address()`]: #serveraddress
-[`server.close()`]: #serverclosecallback
+[`server.close()`]: #servercloseoptions-callback
+[`server.closeAllConnections()`]: #servercloseallconnections
 [`server.dropMaxConnection`]: #serverdropmaxconnection
 [`server.listen()`]: #serverlisten
 [`server.listen(handle)`]: #serverlistenhandle-backlog-callback

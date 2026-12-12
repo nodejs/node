@@ -2492,12 +2492,20 @@ The `'timeout'` event is emitted when there is no activity on the Server for
 a given number of milliseconds set using `http2server.setTimeout()`.
 **Default:** 0 (no timeout)
 
-#### `server.close([callback])`
+#### `server.close([options][, callback])`
 
 <!-- YAML
 added: v8.4.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68217
+    description: Added the `options` argument with the `timeout` option.
 -->
 
+* `options` {Object}
+  * `timeout` {integer} The number of milliseconds to wait for the remaining
+    sessions to close before destroying their connections. Must be greater
+    than `0`. **Default:** no timeout.
 * `callback` {Function}
 
 Stops the server from establishing new sessions and streams.
@@ -2777,12 +2785,20 @@ handshake will fail and no secure connection will be established.
 
 See the [Compatibility API][].
 
-#### `server.close([callback])`
+#### `server.close([options][, callback])`
 
 <!-- YAML
 added: v8.4.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68217
+    description: Added the `options` argument with the `timeout` option.
 -->
 
+* `options` {Object}
+  * `timeout` {integer} The number of milliseconds to wait for the remaining
+    sessions to close before destroying their connections. Must be greater
+    than `0`. **Default:** no timeout.
 * `callback` {Function}
 
 Stops the server from establishing new sessions and streams.
@@ -5609,7 +5625,7 @@ you need to implement any fall-back behavior yourself.
 [`http2.createServer()`]: #http2createserveroptions-onrequesthandler
 [`http2stream.pushStream()`]: #http2streampushstreamheaders-options-callback
 [`import()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/import
-[`net.Server.close()`]: net.md#serverclosecallback
+[`net.Server.close()`]: net.md#servercloseoptions-callback
 [`net.Socket.bufferSize`]: net.md#socketbuffersize
 [`net.Socket.prototype.ref()`]: net.md#socketref
 [`net.Socket.prototype.unref()`]: net.md#socketunref
@@ -5631,9 +5647,9 @@ you need to implement any fall-back behavior yourself.
 [`response.writeEarlyHints()`]: #responsewriteearlyhintshints-callback
 [`response.writeHead()`]: #responsewriteheadstatuscode-statusmessage-headers
 [`response.writeProcessing()`]: #responsewriteprocessingcallback
-[`server.close()`]: #serverclosecallback
+[`server.close()`]: #servercloseoptions-callback
 [`server.maxHeadersCount`]: http.md#servermaxheaderscount
-[`tls.Server.close()`]: tls.md#serverclosecallback
+[`tls.Server.close()`]: tls.md#servercloseoptions-callback
 [`tls.TLSSocket`]: tls.md#class-tlstlssocket
 [`tls.connect()`]: tls.md#tlsconnectoptions-callback
 [`tls.createServer()`]: tls.md#tlscreateserveroptions-secureconnectionlistener
