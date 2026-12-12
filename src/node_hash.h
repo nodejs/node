@@ -207,6 +207,113 @@ inline size_t HashBytes(const void* data, size_t len) {
       a ^ hash_detail::kSecret[7], b ^ hash_detail::kSecret[1] ^ len));
 }
 
+// HashBytes() is unkeyed and its constants are public, so inputs that
+// collide can be computed offline. It must not be used for hash tables
+// keyed by attacker-controlled data. Use KeyedHashBytes() with a secret,
+// randomly generated SipHashKey for those instead.
+struct SipHashKey {
+  uint64_t k0;
+  uint64_t k1;
+};
+
+namespace hash_detail {
+
+inline uint64_t SipRotl(uint64_t x, int b) {
+  return (x << b) | (x >> (64 - b));
+}
+
+inline void SipRound(uint64_t* v0, uint64_t* v1, uint64_t* v2, uint64_t* v3) {
+  *v0 += *v1;
+  *v1 = SipRotl(*v1, 13);
+  *v1 ^= *v0;
+  *v0 = SipRotl(*v0, 32);
+  *v2 += *v3;
+  *v3 = SipRotl(*v3, 16);
+  *v3 ^= *v2;
+  *v0 += *v3;
+  *v3 = SipRotl(*v3, 21);
+  *v3 ^= *v0;
+  *v2 += *v1;
+  *v1 = SipRotl(*v1, 17);
+  *v1 ^= *v2;
+  *v2 = SipRotl(*v2, 32);
+}
+
+inline uint64_t SipReadLE64(const uint8_t* p) {
+  return static_cast<uint64_t>(p[0]) | (static_cast<uint64_t>(p[1]) << 8) |
+         (static_cast<uint64_t>(p[2]) << 16) |
+         (static_cast<uint64_t>(p[3]) << 24) |
+         (static_cast<uint64_t>(p[4]) << 32) |
+         (static_cast<uint64_t>(p[5]) << 40) |
+         (static_cast<uint64_t>(p[6]) << 48) |
+         (static_cast<uint64_t>(p[7]) << 56);
+}
+
+}  // namespace hash_detail
+
+// SipHash-1-3 (one compression round, three finalization rounds), as
+// used for hash tables by Rust's std and CPython. With a secret key it
+// is a PRF, so a peer cannot construct colliding inputs.
+// https://github.com/veorq/SipHash
+inline uint64_t SipHash13(const SipHashKey& key, const void* data, size_t len) {
+  const uint8_t* p = static_cast<const uint8_t*>(data);
+  uint64_t v0 = key.k0 ^ 0x736f6d6570736575ULL;
+  uint64_t v1 = key.k1 ^ 0x646f72616e646f6dULL;
+  uint64_t v2 = key.k0 ^ 0x6c7967656e657261ULL;
+  uint64_t v3 = key.k1 ^ 0x7465646279746573ULL;
+
+  const uint8_t* end = p + (len & ~static_cast<size_t>(7));
+  for (; p != end; p += 8) {
+    uint64_t m = hash_detail::SipReadLE64(p);
+    v3 ^= m;
+    hash_detail::SipRound(&v0, &v1, &v2, &v3);
+    v0 ^= m;
+  }
+
+  uint64_t b = static_cast<uint64_t>(len) << 56;
+  switch (len & 7) {
+    case 7:
+      b |= static_cast<uint64_t>(p[6]) << 48;
+      [[fallthrough]];
+    case 6:
+      b |= static_cast<uint64_t>(p[5]) << 40;
+      [[fallthrough]];
+    case 5:
+      b |= static_cast<uint64_t>(p[4]) << 32;
+      [[fallthrough]];
+    case 4:
+      b |= static_cast<uint64_t>(p[3]) << 24;
+      [[fallthrough]];
+    case 3:
+      b |= static_cast<uint64_t>(p[2]) << 16;
+      [[fallthrough]];
+    case 2:
+      b |= static_cast<uint64_t>(p[1]) << 8;
+      [[fallthrough]];
+    case 1:
+      b |= static_cast<uint64_t>(p[0]);
+      break;
+    case 0:
+      break;
+  }
+
+  v3 ^= b;
+  hash_detail::SipRound(&v0, &v1, &v2, &v3);
+  v0 ^= b;
+
+  v2 ^= 0xff;
+  hash_detail::SipRound(&v0, &v1, &v2, &v3);
+  hash_detail::SipRound(&v0, &v1, &v2, &v3);
+  hash_detail::SipRound(&v0, &v1, &v2, &v3);
+  return v0 ^ v1 ^ v2 ^ v3;
+}
+
+inline size_t KeyedHashBytes(const SipHashKey& key,
+                             const void* data,
+                             size_t len) {
+  return static_cast<size_t>(SipHash13(key, data, len));
+}
+
 }  // namespace node
 
 #endif  // defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS

@@ -84,8 +84,17 @@ const CID CID::kInvalid{};
 // ============================================================================
 // CID::Hash
 
+const SipHashKey& GetPeerIdHashKey() {
+  static const SipHashKey key = [] {
+    SipHashKey k;
+    CHECK(ncrypto::CSPRNG(&k, sizeof(k)));
+    return k;
+  }();
+  return key;
+}
+
 size_t CID::Hash::operator()(const CID& cid) const {
-  return HashBytes(cid.ptr_->data, cid.length());
+  return KeyedHashBytes(GetPeerIdHashKey(), cid.ptr_->data, cid.length());
 }
 
 // ============================================================================

@@ -2,6 +2,7 @@
 
 #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
 
+#include <absl/container/flat_hash_map.h>
 #include <memory_tracker.h>
 #include <ngtcp2/ngtcp2_crypto.h>
 #include <node_internals.h>
@@ -101,8 +102,13 @@ class StatelessResetToken final : public ngtcp2_stateless_reset_token,
   // Wraps the given token. Does not take over ownership of the token storage.
   explicit StatelessResetToken(const ngtcp2_stateless_reset_token* token);
 
+  // Copies and moves always copy the token bytes into this object's own
+  // storage: ptr_ may point at the source object itself or at storage
+  // the source does not own, so it can never be carried over as-is.
   StatelessResetToken(const StatelessResetToken& other);
-  DISALLOW_MOVE(StatelessResetToken)
+  StatelessResetToken(StatelessResetToken&& other) noexcept;
+  StatelessResetToken& operator=(const StatelessResetToken& other);
+  StatelessResetToken& operator=(StatelessResetToken&& other) noexcept;
 
   std::string ToString() const;
 
@@ -123,7 +129,7 @@ class StatelessResetToken final : public ngtcp2_stateless_reset_token,
 
   template <typename T>
   using Map =
-      std::unordered_map<StatelessResetToken, T, StatelessResetToken::Hash>;
+      absl::flat_hash_map<StatelessResetToken, T, StatelessResetToken::Hash>;
 
   static StatelessResetToken kInvalid;
 

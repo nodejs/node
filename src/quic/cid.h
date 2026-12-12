@@ -2,12 +2,24 @@
 
 #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
 
+#include <absl/container/flat_hash_map.h>
 #include <memory_tracker.h>
 #include <ngtcp2/ngtcp2.h>
 #include <string>
 #include "defs.h"
 
+namespace node {
+struct SipHashKey;
+}  // namespace node
+
 namespace node::quic {
+
+// Returns the per-process random key used to hash connection IDs and
+// stateless reset tokens. Both are chosen or influenced by the remote
+// peer and looked up before a packet is authenticated, so an unkeyed
+// hash would let a peer plant colliding entries and make every lookup
+// walk them.
+const SipHashKey& GetPeerIdHashKey();
 
 // CIDS are used to identify endpoints participating in a QUIC session.
 // Once created, CID instances are immutable.
@@ -76,7 +88,7 @@ class CID final : public MemoryRetainer {
   SET_SELF_SIZE(CID)
 
   template <typename T>
-  using Map = std::unordered_map<const CID, T, CID::Hash>;
+  using Map = absl::flat_hash_map<CID, T, CID::Hash>;
 
   // A CID::Factory, as the name suggests, is used to create new CIDs.
   // Per https://datatracker.ietf.org/doc/draft-ietf-quic-load-balancers/, QUIC
