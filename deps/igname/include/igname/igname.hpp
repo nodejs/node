@@ -2122,10 +2122,35 @@ inline bool ParseDouble(std::string_view s, double* out) {
   if (r.ptr != s.data() + s.size()) return false;
   if (r.ec == std::errc::result_out_of_range) {
     // Overflow to infinity or underflow to zero, as strtod does.
+    // from_chars reports both the same way. Tell them apart by the decimal
+    // magnitude: with the first significant digit in the place of 10^(m-1),
+    // the value lies in [10^(m-1), 10^m), so it is tiny when m <= 0. Out of
+    // range values are far from 1, so the digits after the first never matter.
     const bool negative = s[0] == '-';
-    const size_t e = s.find_first_of("eE");
-    const bool tiny =
-        e != std::string_view::npos && e + 1 < s.size() && s[e + 1] == '-';
+    size_t i = negative ? 1 : 0;
+    int64_t m = 0;
+    bool significant = false;
+    for (; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i) {
+      significant = significant || s[i] != '0';
+      if (significant) ++m;
+    }
+    if (i < s.size() && s[i] == '.') {
+      for (++i; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i) {
+        if (!significant && s[i] != '0') significant = true;
+        if (!significant) --m;
+      }
+    }
+    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+      ++i;
+      const bool minus = i < s.size() && s[i] == '-';
+      if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+      int64_t exp = 0;
+      for (; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i) {
+        if (exp < 1000000000) exp = exp * 10 + (s[i] - '0');
+      }
+      m += minus ? -exp : exp;
+    }
+    const bool tiny = m <= 0;
     *out = tiny ? (negative ? -0.0 : 0.0) : (negative ? -HUGE_VAL : HUGE_VAL);
     return true;
   }
