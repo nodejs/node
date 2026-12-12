@@ -78,6 +78,18 @@ function webSocketClosed(overrides = {}) {
   };
 }
 
+function webSocketRequest(overrides = {}) {
+  return {
+    requestId: 'websocket-request-id',
+    timestamp: 1000,
+    wallTime: 1000,
+    request: {
+      headers: {},
+    },
+    ...overrides,
+  };
+}
+
 function webSocketResponse(overrides = {}) {
   return {
     requestId: 'websocket-response-id',
@@ -86,6 +98,19 @@ function webSocketResponse(overrides = {}) {
       status: 101,
       statusText: 'Switching Protocols',
       headers: {},
+    },
+    ...overrides,
+  };
+}
+
+function webSocketFrame(overrides = {}) {
+  return {
+    requestId: 'websocket-frame-id',
+    timestamp: 1000,
+    response: {
+      opcode: 1,
+      mask: false,
+      payloadData: 'hello',
     },
     ...overrides,
   };
@@ -258,6 +283,41 @@ const NETWORK_ERROR_CASES = [
   ['webSocketCreated', omit(webSocketCreated(), 'url'), 'Missing url in event'],
 
   [
+    'webSocketWillSendHandshakeRequest',
+    omit(webSocketRequest(), 'requestId'),
+    'Missing requestId in event',
+  ],
+  [
+    'webSocketWillSendHandshakeRequest',
+    omit(webSocketRequest(), 'timestamp'),
+    'Missing timestamp in event',
+  ],
+  [
+    'webSocketWillSendHandshakeRequest',
+    omit(webSocketRequest(), 'wallTime'),
+    'Missing wallTime in event',
+  ],
+  [
+    'webSocketWillSendHandshakeRequest',
+    omit(webSocketRequest(), 'request'),
+    'Missing request in event',
+  ],
+  [
+    'webSocketWillSendHandshakeRequest',
+    webSocketRequest({
+      request: omit(webSocketRequest().request, 'headers'),
+    }),
+    'Missing request.headers in event',
+  ],
+  [
+    'webSocketWillSendHandshakeRequest',
+    webSocketRequest({
+      request: { headers: { upgrade: 1 } },
+    }),
+    'Invalid header value in event',
+  ],
+
+  [
     'webSocketClosed',
     omit(webSocketClosed(), 'requestId'),
     'Missing requestId in event',
@@ -303,6 +363,79 @@ const NETWORK_ERROR_CASES = [
       response: omit(webSocketResponse().response, 'headers'),
     }),
     'Missing response.headers in event',
+  ],
+
+  [
+    'webSocketFrameReceived',
+    omit(webSocketFrame(), 'requestId'),
+    'Missing requestId in event',
+  ],
+  [
+    'webSocketFrameReceived',
+    omit(webSocketFrame(), 'timestamp'),
+    'Missing timestamp in event',
+  ],
+  [
+    'webSocketFrameReceived',
+    omit(webSocketFrame(), 'response'),
+    'Missing response in event',
+  ],
+  [
+    'webSocketFrameReceived',
+    webSocketFrame({
+      response: omit(webSocketFrame().response, 'opcode'),
+    }),
+    'Missing response.opcode in event',
+  ],
+  [
+    'webSocketFrameReceived',
+    webSocketFrame({
+      response: omit(webSocketFrame().response, 'mask'),
+    }),
+    'Missing response.mask in event',
+  ],
+  [
+    'webSocketFrameReceived',
+    webSocketFrame({
+      response: omit(webSocketFrame().response, 'payloadData'),
+    }),
+    'Missing response.payloadData in event',
+  ],
+  [
+    'webSocketFrameSent',
+    omit(webSocketFrame(), 'requestId'),
+    'Missing requestId in event',
+  ],
+  [
+    'webSocketFrameSent',
+    omit(webSocketFrame(), 'timestamp'),
+    'Missing timestamp in event',
+  ],
+  [
+    'webSocketFrameSent',
+    omit(webSocketFrame(), 'response'),
+    'Missing response in event',
+  ],
+  [
+    'webSocketFrameSent',
+    webSocketFrame({
+      response: omit(webSocketFrame().response, 'opcode'),
+    }),
+    'Missing response.opcode in event',
+  ],
+  [
+    'webSocketFrameSent',
+    webSocketFrame({
+      response: omit(webSocketFrame().response, 'mask'),
+    }),
+    'Missing response.mask in event',
+  ],
+  [
+    'webSocketFrameSent',
+    webSocketFrame({
+      response: omit(webSocketFrame().response, 'payloadData'),
+    }),
+    'Missing response.payloadData in event',
   ],
 ];
 
@@ -500,4 +633,50 @@ function startRequest(requestId) {
   for (const [name, params, message] of DOM_STORAGE_ERROR_CASES) {
     assertEventErrors('DOMStorage', name, params, message);
   }
+
+  // A throwing initiator getter must surface its error without emitting an event.
+  const onUnexpectedWsCreated = common.mustNotCall();
+  const onUnexpectedReqWillBeSent = common.mustNotCall();
+  session.on('Network.webSocketCreated', onUnexpectedWsCreated);
+  session.on('Network.requestWillBeSent', onUnexpectedReqWillBeSent);
+  const throwingInitiatorParams = webSocketCreated();
+  Object.defineProperty(throwingInitiatorParams, 'initiator', {
+    get() {
+      throw new Error('initiator getter boom');
+    },
+  });
+  assert.throws(
+    () => inspector.Network.webSocketCreated(throwingInitiatorParams),
+    { message: 'initiator getter boom' },
+  );
+  const throwingReqParams = networkRequest();
+  Object.defineProperty(throwingReqParams, 'initiator', {
+    get() {
+      throw new Error('req initiator getter boom');
+    },
+  });
+  assert.throws(
+    () => inspector.Network.requestWillBeSent(throwingReqParams),
+    { message: 'req initiator getter boom' },
+  );
+  session.off('Network.webSocketCreated', onUnexpectedWsCreated);
+  session.off('Network.requestWillBeSent', onUnexpectedReqWillBeSent);
+
+  // WebSocket lifecycle events for an unknown requestId must be ignored cleanly.
+  const onOrphan = common.mustNotCall();
+  session.on('Network.webSocketWillSendHandshakeRequest', onOrphan);
+  session.on('Network.webSocketHandshakeResponseReceived', onOrphan);
+  session.on('Network.webSocketFrameReceived', onOrphan);
+  session.on('Network.webSocketFrameSent', onOrphan);
+  session.on('Network.webSocketClosed', onOrphan);
+  inspector.Network.webSocketWillSendHandshakeRequest(webSocketRequest({ requestId: 'unknown-ws' }));
+  inspector.Network.webSocketHandshakeResponseReceived(webSocketResponse({ requestId: 'unknown-ws' }));
+  inspector.Network.webSocketFrameReceived(webSocketFrame({ requestId: 'unknown-ws' }));
+  inspector.Network.webSocketFrameSent(webSocketFrame({ requestId: 'unknown-ws' }));
+  inspector.Network.webSocketClosed(webSocketClosed({ requestId: 'unknown-ws' }));
+  session.off('Network.webSocketWillSendHandshakeRequest', onOrphan);
+  session.off('Network.webSocketHandshakeResponseReceived', onOrphan);
+  session.off('Network.webSocketFrameReceived', onOrphan);
+  session.off('Network.webSocketFrameSent', onOrphan);
+  session.off('Network.webSocketClosed', onOrphan);
 })().then(common.mustCall());
