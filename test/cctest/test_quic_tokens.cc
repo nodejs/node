@@ -8,6 +8,7 @@
 #include <util-inl.h>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 using node::quic::CID;
 using node::quic::RegularToken;
@@ -82,6 +83,59 @@ TEST(StatelessResetToken, Basic) {
   auto found = tokens.find(cid);
   CHECK_NE(found, tokens.end());
   CHECK_EQ(found->second, token);
+}
+
+TEST(StatelessResetToken, CopyAndMoveOwnStorage) {
+  uint8_t bytes[StatelessResetToken::kStatelessTokenLen];
+  for (size_t i = 0; i < sizeof(bytes); i++) bytes[i] = i;
+  const StatelessResetToken wrapped(bytes);
+
+  // A copy or move of a wrapping token owns its own copy of the bytes,
+  // so it is unaffected when the wrapped storage changes.
+  StatelessResetToken copied(wrapped);
+  StatelessResetToken move_source(bytes);
+  StatelessResetToken moved(std::move(move_source));
+  StatelessResetToken copy_assigned;
+  copy_assigned = wrapped;
+  StatelessResetToken move_assigned;
+  StatelessResetToken move_assign_source(bytes);
+  move_assigned = std::move(move_assign_source);
+  const StatelessResetToken* all[] = {
+      &copied, &moved, &copy_assigned, &move_assigned};
+  for (const auto* token : all) {
+    CHECK(*token);
+    CHECK_NE(static_cast<const uint8_t*>(*token), bytes);
+    CHECK_EQ(*token, wrapped);
+  }
+  bytes[0] = 0xff;
+  for (const auto* token : all) CHECK_NE(*token, wrapped);
+
+  // Copies and moves of an owning token must not point back at the source.
+  StatelessResetToken owner(copied);
+  StatelessResetToken from_owner(std::move(owner));
+  CHECK_NE(static_cast<const uint8_t*>(from_owner),
+           static_cast<const uint8_t*>(copied));
+  CHECK_EQ(from_owner, copied);
+
+  // Assigning an invalid token makes the target invalid.
+  copy_assigned = StatelessResetToken::kInvalid;
+  CHECK(!copy_assigned);
+
+  // Keys stay valid as the map grows and moves its slots, and wrapping
+  // tokens can be used for lookups.
+  StatelessResetToken::Map<size_t> map;
+  uint8_t keys[1000][StatelessResetToken::kStatelessTokenLen] = {};
+  for (size_t i = 0; i < 1000; i++) {
+    memcpy(keys[i], &i, sizeof(i));
+    map[StatelessResetToken(keys[i])] = i;
+  }
+  CHECK_EQ(map.size(), 1000);
+  for (size_t i = 0; i < 1000; i++) {
+    auto it = map.find(StatelessResetToken(keys[i]));
+    CHECK_NE(it, map.end());
+    CHECK_EQ(it->second, i);
+    CHECK_NE(static_cast<const uint8_t*>(it->first), keys[i]);
+  }
 }
 
 TEST(StatelessResetToken, Ngtcp2StructIntegration) {
