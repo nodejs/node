@@ -639,7 +639,8 @@ MaybeLocal<Value> cryptoErrorListToException(Environment* env,
         v8::Array::New(env->isolate(), stack.data(), stack.size());
 
     if (exception_obj
-            ->Set(env->context(), env->openssl_error_stack(), stackArray)
+            ->CreateDataProperty(
+                env->context(), env->openssl_error_stack(), stackArray)
             .IsNothing()) {
       return {};
     }
@@ -683,7 +684,9 @@ MaybeLocal<Value> CryptoErrorStore::ToException(
   if (!Empty()) {
     Local<Value> stack;
     if (!ToV8Value(env->context(), errors_).ToLocal(&stack) ||
-        exception->Set(env->context(), env->openssl_error_stack(), stack)
+        exception
+            ->CreateDataProperty(
+                env->context(), env->openssl_error_stack(), stack)
             .IsNothing()) {
       return MaybeLocal<Value>();
     }
@@ -695,9 +698,10 @@ MaybeLocal<Value> CryptoErrorStore::ToException(
     }
   } else if (node_error_code_ != nullptr) {
     if (exception
-            ->Set(env->context(),
-                  env->code_string(),
-                  OneByteString(env->isolate(), node_error_code_))
+            ->CreateDataProperty(
+                env->context(),
+                env->code_string(),
+                OneByteString(env->isolate(), node_error_code_))
             .IsNothing()) {
       return MaybeLocal<Value>();
     }
@@ -884,20 +888,23 @@ Maybe<void> Decorate(Environment* env,
   Local<Context> context = isolate->GetCurrentContext();
 
   if (ls != nullptr) {
-    if (obj->Set(context, env->library_string(),
-                 OneByteString(isolate, ls)).IsNothing()) {
+    if (obj->CreateDataProperty(
+               context, env->library_string(), OneByteString(isolate, ls))
+            .IsNothing()) {
       return Nothing<void>();
     }
   }
   if (fs != nullptr) {
-    if (obj->Set(context, env->function_string(),
-                 OneByteString(isolate, fs)).IsNothing()) {
+    if (obj->CreateDataProperty(
+               context, env->function_string(), OneByteString(isolate, fs))
+            .IsNothing()) {
       return Nothing<void>();
     }
   }
   if (rs != nullptr) {
-    if (obj->Set(context, env->reason_string(),
-                 OneByteString(isolate, rs)).IsNothing()) {
+    if (obj->CreateDataProperty(
+               context, env->reason_string(), OneByteString(isolate, rs))
+            .IsNothing()) {
       return Nothing<void>();
     }
 
@@ -980,9 +987,10 @@ Maybe<void> Decorate(Environment* env,
     char code[128];
     snprintf(code, sizeof(code), "ERR_%s%s%s", prefix, lib, reason.c_str());
 
-    if (obj->Set(env->isolate()->GetCurrentContext(),
-             env->code_string(),
-             OneByteString(env->isolate(), code)).IsNothing())
+    if (obj->CreateDataProperty(env->isolate()->GetCurrentContext(),
+                                env->code_string(),
+                                OneByteString(env->isolate(), code))
+            .IsNothing())
       return Nothing<void>();
   }
 

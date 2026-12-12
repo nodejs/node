@@ -385,6 +385,19 @@ inline bool Set(
           .IsNothing();
 }
 
+// Defines an own data property on an error object, without running setters
+// for that name found on the prototype chain. A null value is skipped.
+inline bool DefineErrorProperty(Environment* env,
+                                Local<Object> error,
+                                Local<String> name,
+                                const char* value) {
+  if (value == nullptr) return true;
+  return error
+      ->CreateDataProperty(
+          env->context(), name, OneByteString(env->isolate(), value))
+      .FromMaybe(false);
+}
+
 inline bool Set(Environment* env,
                 Local<Object> target,
                 Local<String> name,
@@ -1016,9 +1029,12 @@ void TLSWrap::ClearOut() {
 #error "Unsupported crypto backend"
 #endif
           const char* rs = ERR_reason_error_string(ssl_err);
-          if (!Set(env(), obj, env()->library_string(), ls) ||
-              !Set(env(), obj, env()->function_string(), fs) ||
-              !Set(env(), obj, env()->reason_string(), rs, false)) return;
+          if (rs == nullptr ||
+              !DefineErrorProperty(env(), obj, env()->library_string(), ls) ||
+              !DefineErrorProperty(env(), obj, env()->function_string(), fs) ||
+              !DefineErrorProperty(env(), obj, env()->reason_string(), rs)) {
+            return;
+          }
           // SSL has no API to recover the error name from the number, so we
           // transform reason strings like "this error" to "ERR_SSL_THIS_ERROR",
           // which ends up being close to the original error macro name.
@@ -1027,8 +1043,12 @@ void TLSWrap::ClearOut() {
           // implemented in our supported compilers.
           std::transform(code.begin(), code.end(), code.begin(),
                          [](char c) { return c == ' ' ? '_' : ToUpper(c); });
-          if (!Set(env(), obj,
-                   env()->code_string(), ("ERR_SSL_" + code).c_str())) return;
+          if (!DefineErrorProperty(env(),
+                                   obj,
+                                   env()->code_string(),
+                                   ("ERR_SSL_" + code).c_str())) {
+            return;
+          }
         }
         break;
 
@@ -2190,7 +2210,7 @@ void TLSWrap::VerifyError(const FunctionCallbackInfo<Value>& args) {
                             .FromMaybe(Local<Object>());
 
   auto code = X509Pointer::ErrorCode(x509_verify_error);
-  if (Set(env, error, env->code_string(), code))
+  if (DefineErrorProperty(env, error, env->code_string(), code))
     args.GetReturnValue().Set(error);
 }
 
