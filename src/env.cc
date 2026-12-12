@@ -52,7 +52,6 @@ using v8::BackingStore;
 using v8::BackingStoreInitializationMode;
 using v8::Boolean;
 using v8::Context;
-using v8::CppHeapPointerTag;
 using v8::CpuProfile;
 using v8::CpuProfiler;
 using v8::CpuProfilingMode;
@@ -687,7 +686,8 @@ IsolateData::~IsolateData() {
 void SetCppgcReference(Isolate* isolate,
                        Local<Object> object,
                        Object::Wrappable* wrappable) {
-  Object::Wrap<CppHeapPointerTag::kDefaultTag>(isolate, object, wrappable);
+  Object::Wrap<ToCppHeapPointerTag(CppgcWrapperTag::kSetCppgcReference)>(
+      isolate, object, wrappable);
 }
 
 void IsolateData::MemoryInfo(MemoryTracker* tracker) const {
