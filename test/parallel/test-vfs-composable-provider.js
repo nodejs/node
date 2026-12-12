@@ -30,6 +30,14 @@ assert.strictEqual(view.readFileSync('/shared.txt', 'utf8'), 'lower');
 assert.strictEqual(view.readFileSync('/dir/lower.txt', 'utf8'), 'from disk');
 assert.deepStrictEqual(view.readdirSync('/dir'), ['lower.txt']);
 
+// Dirent entries from the composable provider must report the correct
+// file and directory types across layers.
+assert.strictEqual(
+  view.readdirSync('/dir', { withFileTypes: true })[0].isFile(), true);
+const rootDirents = view.readdirSync('/', { withFileTypes: true });
+assert.strictEqual(
+  rootDirents.find((e) => e.name === 'dir').isDirectory(), true);
+
 // Writes copy up; neither the file nor its parent on the lower layer changes.
 view.appendFileSync('/shared.txt', '+upper');
 assert.strictEqual(view.readFileSync('/shared.txt', 'utf8'), 'lower+upper');
