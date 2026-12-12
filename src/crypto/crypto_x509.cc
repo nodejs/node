@@ -454,9 +454,8 @@ MaybeLocal<Value> GetSignatureAlgorithmOID(
   return ret;
 }
 
-MaybeLocal<Value> GetSignatureHashAlgorithm(
-    Environment* env,
-    const X509View& view) {
+MaybeLocal<Value> GetSignatureHashAlgorithm(Environment* env,
+                                            const X509View& view) {
   auto hash = view.getSignatureHashAlgorithm();
   if (!hash.has_value()) {
     return Undefined(env->isolate());
@@ -1010,8 +1009,7 @@ void SignatureHashAlgorithm(const FunctionCallbackInfo<Value>& args) {
   X509Certificate* cert;
   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
   Local<Value> ret;
-  if (GetSignatureHashAlgorithm(env, cert->view())
-          .ToLocal(&ret)) {
+  if (GetSignatureHashAlgorithm(env, cert->view()).ToLocal(&ret)) {
     args.GetReturnValue().Set(ret);
   }
 }
