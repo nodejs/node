@@ -683,6 +683,7 @@ includes a fix, documentation, an informational CVE or blog post.
 * [@vdeturckheim](https://github.com/vdeturckheim) - Vladimir de Turckheim
 * [@BethGriggs](https://github.com/BethGriggs) - Beth Griggs
 * [@UlisesGascon](https://github.com/UlisesGascon) - Ulises Gascón
+* [@Ethan-Arrowood](https://github.com/Ethan-Arrowood) - Ethan Arrowood
 
 ## Team with access to private security reports against Node.js
 
@@ -701,6 +702,7 @@ In addition, these individuals have access:
 * [sxa](https://github.com/sxa) - **Stewart X Addison**
 * [ulisesgascon](https://github.com/ulisesgascon) **Ulises Gascón**
 * [vdeturckheim](https://github.com/vdeturckheim) - **Vladimir de Turckheim**
+* [Ethan-Arrowood](https://github.com/Ethan-Arrowood) - Ethan Arrowood
 
 The list is from the [member page](https://hackerone.com/organizations/nodejs/settings/users) for
 the Node.js program on HackerOne.
