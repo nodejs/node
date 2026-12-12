@@ -1,0 +1,18 @@
+{
+  "linux-aarch64": {
+    "crossSystem": "aarch64-multiplatform-musl",
+    "storePath": "/nix/store/xdli094xsw61wx5mdrb6dqrycnw2czb9-perfetto-static-aarch64-unknown-linux-musl-59.1-tools/bin/trace_processor_shell"
+  },
+  "linux-ppc64le": {
+    "crossSystem": "musl-power",
+    "storePath": "/nix/store/aypdsprjjzqpyq20z4lds00syz0fh6al-perfetto-static-powerpc64le-unknown-linux-musl-59.1-tools/bin/trace_processor_shell"
+  },
+  "linux-s390x": {
+    "crossSystem": "s390x",
+    "storePath": "/nix/store/zd69ymkpp6wbkrzw5k1h1xw0g3907a4l-perfetto-static-s390x-unknown-linux-musl-59.1-tools/bin/trace_processor_shell"
+  },
+  "linux-x86_64": {
+    "crossSystem": "musl64",
+    "storePath": "/nix/store/mzvf1mg10zpfb8lsar7qkhcn3lh4fcqr-perfetto-static-x86_64-unknown-linux-musl-59.1-tools/bin/trace_processor_shell"
+  }
+}

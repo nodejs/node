@@ -38,4 +38,10 @@ else
           Cflags: -I${lib.getInclude boringssl}/include
         '';
       };
+
+    # TODO: remove this pin
+    perfetto = nixpkgs.callPackage (nixpkgs.fetchurl {
+      url = "https://github.com/NixOS/nixpkgs/raw/031337d1514e5643c136717bcaacfe08aaa52155/pkgs/by-name/pe/perfetto/package.nix";
+      hash = "sha256-fQky1fk5nYrkuMb2QfS0VAtTfF8Z4pGZ5AdiQfO1bVo=";
+    }) {};
   }
