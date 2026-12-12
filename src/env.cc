@@ -1946,18 +1946,22 @@ Maybe<void> CollectExceptionInfo(Environment* env,
                                  const char* message,
                                  const char* path,
                                  const char* dest) {
-  if (obj->Set(env->context(),
-               env->errno_string(),
-               Integer::New(env->isolate(), errorno))
+  // CreateDataProperty, not Set: obj is a plain object passed in from
+  // JavaScript, and Set would run setters for these names found on its
+  // prototype chain.
+  if (obj->CreateDataProperty(env->context(),
+                              env->errno_string(),
+                              Integer::New(env->isolate(), errorno))
           .IsNothing() ||
-      obj->Set(env->context(),
-               env->code_string(),
-               OneByteString(env->isolate(), err_string))
+      obj->CreateDataProperty(env->context(),
+                              env->code_string(),
+                              OneByteString(env->isolate(), err_string))
           .IsNothing() ||
-      (message != nullptr && obj->Set(env->context(),
-                                      env->message_string(),
-                                      OneByteString(env->isolate(), message))
-                                 .IsNothing())) {
+      (message != nullptr &&
+       obj->CreateDataProperty(env->context(),
+                               env->message_string(),
+                               OneByteString(env->isolate(), message))
+           .IsNothing())) {
     return Nothing<void>();
   }
 
@@ -1965,7 +1969,8 @@ Maybe<void> CollectExceptionInfo(Environment* env,
   if (path != nullptr) {
     if (!Buffer::Copy(env->isolate(), path, strlen(path))
              .ToLocal(&path_buffer) ||
-        obj->Set(env->context(), env->path_string(), path_buffer).IsNothing()) {
+        obj->CreateDataProperty(env->context(), env->path_string(), path_buffer)
+            .IsNothing()) {
       return Nothing<void>();
     }
   }
@@ -1974,15 +1979,16 @@ Maybe<void> CollectExceptionInfo(Environment* env,
   if (dest != nullptr) {
     if (!Buffer::Copy(env->isolate(), dest, strlen(dest))
              .ToLocal(&dest_buffer) ||
-        obj->Set(env->context(), env->dest_string(), dest_buffer).IsNothing()) {
+        obj->CreateDataProperty(env->context(), env->dest_string(), dest_buffer)
+            .IsNothing()) {
       return Nothing<void>();
     }
   }
 
   if (syscall != nullptr) {
-    if (obj->Set(env->context(),
-                 env->syscall_string(),
-                 OneByteString(env->isolate(), syscall))
+    if (obj->CreateDataProperty(env->context(),
+                                env->syscall_string(),
+                                OneByteString(env->isolate(), syscall))
             .IsNothing()) {
       return Nothing<void>();
     }
