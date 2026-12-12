@@ -349,7 +349,7 @@ bool SetOption(Environment* env,
                const Local<String>& name) {
   Local<Value> value;
   PreferredAddress::Policy policy = PreferredAddress::Policy::USE_PREFERRED;
-  if (!object->Get(env->context(), name).ToLocal(&value) ||
+  if (!GetOwnOption(env, object, name).ToLocal(&value) ||
       !PreferredAddress::tryGetPolicy(env, value).To(&policy)) {
     return false;
   }
@@ -364,7 +364,7 @@ bool SetOption(Environment* env,
                const Local<String>& name) {
   Local<Value> value;
   TLSContext::Options opts;
-  if (!object->Get(env->context(), name).ToLocal(&value) ||
+  if (!GetOwnOption(env, object, name).ToLocal(&value) ||
       !TLSContext::Options::From(env, value).To(&opts)) {
     return false;
   }
@@ -379,7 +379,7 @@ bool SetOption(Environment* env,
                const Local<String>& name) {
   Local<Value> value;
   TransportParams::Options opts;
-  if (!object->Get(env->context(), name).ToLocal(&value) ||
+  if (!GetOwnOption(env, object, name).ToLocal(&value) ||
       !TransportParams::Options::From(env, value).To(&opts)) {
     return false;
   }
@@ -393,7 +393,7 @@ bool SetOption(Environment* env,
                const Local<Object>& object,
                const Local<String>& name) {
   Local<Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
     ngtcp2_cc_algo algo;
     if (value->IsString()) {
@@ -436,7 +436,7 @@ bool SetOption(Environment* env,
                const Local<Object>& object,
                const Local<String>& name) {
   Local<Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
     if (!value->IsUint32()) {
       Utf8Value nameStr(env->isolate(), name);
@@ -657,9 +657,16 @@ Maybe<Session::Options> Session::Options::From(Environment* env,
   // Parse the datagram drop policy from a string option.
   {
     Local<Value> policy_val;
-    if (params->Get(env->context(), state.datagram_drop_policy_string())
-            .ToLocal(&policy_val) &&
-        !policy_val->IsUndefined()) {
+    if (!GetOwnOption(env, params, state.datagram_drop_policy_string())
+             .ToLocal(&policy_val)) {
+      return Nothing<Options>();
+    }
+    if (!policy_val->IsUndefined()) {
+      if (!policy_val->IsString()) {
+        THROW_ERR_INVALID_ARG_TYPE(
+            env, "The datagramDropPolicy option must be a string");
+        return Nothing<Options>();
+      }
       Utf8Value policy_str(env->isolate(), policy_val);
       if (strcmp(*policy_str, "drop-newest") == 0) {
         options.datagram_drop_policy = DatagramDropPolicy::DROP_NEWEST;
@@ -672,47 +679,50 @@ Maybe<Session::Options> Session::Options::From(Environment* env,
   // These are used if the negotiated ALPN selects Http3ApplicationImpl.
   {
     Local<Value> app_val;
-    if (params->Get(env->context(), state.application_string())
-            .ToLocal(&app_val) &&
-        !app_val->IsUndefined()) {
-      if (!Application_Options::From(env, app_val)
-               .To(&options.application_options)) {
-        return Nothing<Options>();
-      }
+    if (!GetOwnOption(env, params, state.application_string())
+             .ToLocal(&app_val)) {
+      return Nothing<Options>();
+    }
+    if (!app_val->IsUndefined() && !Application_Options::From(env, app_val)
+                                        .To(&options.application_options)) {
+      return Nothing<Options>();
     }
   }
 
   // Parse the SNI map from the tls options.
   {
     Local<Value> tls_val;
-    if (params->Get(env->context(), state.tls_options_string())
-            .ToLocal(&tls_val) &&
-        tls_val->IsObject()) {
-      Local<Value> sni_val;
-      if (tls_val.As<Object>()
-              ->Get(env->context(), state.sni_string())
-              .ToLocal(&sni_val) &&
-          sni_val->IsObject()) {
-        auto sni_obj = sni_val.As<Object>();
-        Local<Array> hostnames;
-        if (sni_obj->GetOwnPropertyNames(env->context()).ToLocal(&hostnames)) {
-          for (uint32_t i = 0; i < hostnames->Length(); i++) {
-            Local<Value> key;
-            Local<Value> entry_val;
-            if (!hostnames->Get(env->context(), i).ToLocal(&key) ||
-                !key->IsString() ||
-                !sni_obj->Get(env->context(), key).ToLocal(&entry_val)) {
-              continue;
-            }
-            Utf8Value hostname(env->isolate(), key);
-            auto entry_options = TLSContext::Options::From(env, entry_val);
-            if (entry_options.IsNothing()) {
-              return Nothing<Options>();
-            }
-            options.sni[std::string(*hostname, hostname.length())] =
-                entry_options.FromJust();
-          }
+    if (!GetOwnOption(env, params, state.tls_options_string())
+             .ToLocal(&tls_val)) {
+      return Nothing<Options>();
+    }
+    Local<Value> sni_val;
+    if (tls_val->IsObject() &&
+        !GetOwnOption(env, tls_val.As<Object>(), state.sni_string())
+             .ToLocal(&sni_val)) {
+      return Nothing<Options>();
+    }
+    if (!sni_val.IsEmpty() && sni_val->IsObject()) {
+      auto sni_obj = sni_val.As<Object>();
+      Local<Array> hostnames;
+      if (!GetOwnOptionNames(env, sni_obj).ToLocal(&hostnames)) {
+        return Nothing<Options>();
+      }
+      for (uint32_t i = 0; i < hostnames->Length(); i++) {
+        // hostnames is a fresh array of strings, so Get() is side-effect free.
+        Local<Value> key;
+        Local<Value> entry_val;
+        if (!hostnames->Get(env->context(), i).ToLocal(&key) ||
+            !GetOwnOption(env, sni_obj, key.As<String>()).ToLocal(&entry_val)) {
+          return Nothing<Options>();
         }
+        Utf8Value hostname(env->isolate(), key);
+        auto entry_options = TLSContext::Options::From(env, entry_val);
+        if (entry_options.IsNothing()) {
+          return Nothing<Options>();
+        }
+        options.sni[std::string(*hostname, hostname.length())] =
+            entry_options.FromJust();
       }
     }
   }
@@ -722,8 +732,10 @@ Maybe<Session::Options> Session::Options::From(Environment* env,
 
   // Parse the optional NEW_TOKEN for address validation on reconnection.
   Local<Value> token_val;
-  if (params->Get(env->context(), state.token_string()).ToLocal(&token_val) &&
-      token_val->IsArrayBufferView()) {
+  if (!GetOwnOption(env, params, state.token_string()).ToLocal(&token_val)) {
+    return Nothing<Options>();
+  }
+  if (token_val->IsArrayBufferView()) {
     Store token_store;
     if (Store::From(token_val.As<ArrayBufferView>()).To(&token_store)) {
       options.token = std::move(token_store);
@@ -941,11 +953,10 @@ struct Session::Impl final : public MemoryRetainer {
     }
     auto options = args[options_index].As<Object>();
     auto& state = BindingData::Get(env);
-    auto context = env->context();
 
     // code: bigint (optional)
     Local<Value> code_val;
-    if (!options->Get(context, state.code_string()).ToLocal(&code_val)) {
+    if (!GetOwnOption(env, options, state.code_string()).ToLocal(&code_val)) {
       return false;
     }
     if (code_val->IsUndefined()) return true;
@@ -968,7 +979,7 @@ struct Session::Impl final : public MemoryRetainer {
 
     // type: string (optional, default 'transport')
     Local<Value> type_val;
-    if (!options->Get(context, state.type_string()).ToLocal(&type_val)) {
+    if (!GetOwnOption(env, options, state.type_string()).ToLocal(&type_val)) {
       return false;
     }
     bool is_application = false;
@@ -985,10 +996,15 @@ struct Session::Impl final : public MemoryRetainer {
     // reason: string (optional)
     std::string reason;
     Local<Value> reason_val;
-    if (!options->Get(context, state.reason_string()).ToLocal(&reason_val)) {
+    if (!GetOwnOption(env, options, state.reason_string())
+             .ToLocal(&reason_val)) {
       return false;
     }
     if (!reason_val->IsUndefined()) {
+      if (!reason_val->IsString()) {
+        THROW_ERR_INVALID_ARG_TYPE(env, "options.reason must be a string");
+        return false;
+      }
       Utf8Value reason_str(env->isolate(), reason_val);
       reason = std::string(*reason_str, reason_str.length());
     }
