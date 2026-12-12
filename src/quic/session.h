@@ -623,6 +623,7 @@ class Session final : public AsyncWrap, private SessionTicket::AppData::Source {
   uint64_t max_local_streams_bidi() const;
 
   bool wants_session_ticket() const;
+  bool wants_origins() const;
   void SetStreamOpenAllowed();
 
   // Populate state buffer fields from the 0-RTT transport params.
