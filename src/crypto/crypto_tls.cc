@@ -370,21 +370,6 @@ void ConfigureSecureContext(SecureContext* sc) {
   // TLSWrap.
 }
 
-inline bool Set(
-    Environment* env,
-    Local<Object> target,
-    Local<String> name,
-    const char* value,
-    bool ignore_null = true) {
-  if (value == nullptr)
-    return ignore_null;
-  return !target->Set(
-      env->context(),
-      name,
-      OneByteString(env->isolate(), value))
-          .IsNothing();
-}
-
 // Defines an own data property on an error object, without running setters
 // for that name found on the prototype chain. A null value is skipped.
 inline bool DefineErrorProperty(Environment* env,

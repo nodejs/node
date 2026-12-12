@@ -379,11 +379,14 @@ v8::Maybe<int> SyncCall(Environment* env,
     v8::Local<v8::Context> context = env->context();
     v8::Local<v8::Object> ctx_obj = ctx.As<v8::Object>();
     v8::Isolate* isolate = env->isolate();
+    // CreateDataProperty, not Set, so that setters for these names found on
+    // the prototype chain of the context object are not run.
     if (ctx_obj
-            ->Set(context, env->errno_string(), v8::Integer::New(isolate, err))
+            ->CreateDataProperty(
+                context, env->errno_string(), v8::Integer::New(isolate, err))
             .IsNothing() ||
         ctx_obj
-            ->Set(
+            ->CreateDataProperty(
                 context, env->syscall_string(), OneByteString(isolate, syscall))
             .IsNothing()) {
       return v8::Nothing<int>();
