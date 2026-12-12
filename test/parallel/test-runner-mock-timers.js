@@ -902,5 +902,50 @@ describe('Mock Timers Test Suite', () => {
       assert.deepStrictEqual(timer.refresh(), timer);
       clearTimeout(timer);
     });
+
+    it('should reschedule and reactivate timeout on refresh', (t) => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const fn = t.mock.fn();
+      const timer = setTimeout(fn, 100);
+
+      // Reschedule pending timeout from t=100 to t=160
+      t.mock.timers.tick(60);
+      assert.strictEqual(timer.refresh(), timer);
+      t.mock.timers.tick(60);
+      assert.strictEqual(fn.mock.callCount(), 0);
+      t.mock.timers.tick(40);
+      assert.strictEqual(fn.mock.callCount(), 1);
+
+      // Reactivate already-fired timeout from t=160 to t=260
+      assert.strictEqual(timer.refresh(), timer);
+      t.mock.timers.tick(99);
+      assert.strictEqual(fn.mock.callCount(), 1);
+      t.mock.timers.tick(1);
+      assert.strictEqual(fn.mock.callCount(), 2);
+
+      // Cleared timeout must not be reactivated by refresh
+      clearTimeout(timer);
+      assert.strictEqual(timer.refresh(), timer);
+      t.mock.timers.tick(200);
+      assert.strictEqual(fn.mock.callCount(), 2);
+    });
+
+    it('should allow refresh inside timeout callback', (t) => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      let calls = 0;
+      const timer = setTimeout(() => {
+        calls++;
+        if (calls === 1) {
+          timer.refresh();
+        }
+      }, 100);
+
+      t.mock.timers.tick(100);
+      assert.strictEqual(calls, 1);
+      t.mock.timers.tick(100);
+      assert.strictEqual(calls, 2);
+      t.mock.timers.tick(200);
+      assert.strictEqual(calls, 2);
+    });
   });
 });
