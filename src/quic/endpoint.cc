@@ -612,8 +612,12 @@ int Endpoint::UDP::Send(Packet::Ptr packet) {
                         raw->destination().data(),
                         [](uv_udp_send_t* req, int status) {
                           Packet* p = Packet::FromReq(req);
-                          p->listener()->PacketDone(status);
+                          Packet::Listener* listener = p->listener();
+                          // Return the slot before notifying the listener:
+                          // PacketDone() may drop the last strong reference
+                          // to the Endpoint that owns the pool.
                           ArenaPool<Packet>::Release(p);
+                          listener->PacketDone(status);
                         });
   if (err < 0) {
     // Send failed — release the packet back to the pool immediately.
@@ -779,6 +783,25 @@ Packet::Ptr Endpoint::CreatePacket(const SocketAddress& destination,
   return ptr;
 }
 
+Packet::Ptr Endpoint::AdoptPacket(const Packet& packet,
+                                  const SocketAddress& destination) {
+  auto ptr = CreatePacket(destination, packet.length());
+  if (!ptr || ptr->length() < packet.length()) return {};
+  memcpy(ptr->data(), packet.data(), packet.length());
+  ptr->set_pkt_info(packet.pkt_info());
+#ifdef DEBUG
+  ptr->set_diagnostic_label(packet.diagnostic_label());
+#endif
+  return ptr;
+}
+
+BaseObjectPtr<Endpoint> Endpoint::ReleasePendingSend() {
+  DCHECK_GE(state_->pending_callbacks, 1);
+  env()->DecreaseWaitingRequestCounter();
+  if (--state_->pending_callbacks == 0) return std::move(pending_send_ref_);
+  return {};
+}
+
 SocketAddress Endpoint::local_address() const {
   DCHECK(!is_closed() && !is_closing());
   return udp_.local_address();
@@ -933,7 +956,7 @@ void Endpoint::DisassociateStatelessResetToken(
   }
 }
 
-void Endpoint::Send(Packet::Ptr packet) {
+void Endpoint::Send(Packet::Ptr packet, SendPolicy policy) {
 #ifdef DEBUG
   // When diagnostic packet loss is enabled, the packet will be randomly
   // dropped. This can happen to any type of packet. We use this only in
@@ -944,22 +967,25 @@ void Endpoint::Send(Packet::Ptr packet) {
   }
 #endif  // DEBUG
 
-  if (is_closed() || is_closing() || packet->length() == 0) {
+  if (is_closed() ||
+      (is_closing() && policy != SendPolicy::ALLOW_WHILE_CLOSING) ||
+      packet->length() == 0) {
     // Ptr destructor releases the packet back to the pool.
     return;
   }
   Debug(this, "Sending %s", packet->ToString());
   size_t packet_length = packet->length();
 
-  state_->pending_callbacks++;
+  if (state_->pending_callbacks++ == 0) {
+    pending_send_ref_ = BaseObjectPtr<Endpoint>(this);
+  }
   env()->IncreaseWaitingRequestCounter();
 
   int err = udp_.Send(std::move(packet));
   if (err != 0) {
     Debug(this, "Sending packet failed with error %d", err);
     // The packet was already released in UDP::Send on error.
-    state_->pending_callbacks--;
-    env()->DecreaseWaitingRequestCounter();
+    auto self = ReleasePendingSend();
     Destroy(CloseContext::SEND_FAILURE, err);
     return;
   }
@@ -1156,7 +1182,7 @@ void Endpoint::SendImmediateConnectionClose(const PathDescriptor& options,
 }
 
 bool Endpoint::Start() {
-  if (is_closed() || is_closing()) return false;
+  if (is_closed() || is_closing() || destroying_) return false;
 
   // state_->receiving indicates that we're accepting inbound packets. It
   // could be for server or client side, or both.
@@ -1191,7 +1217,9 @@ bool Endpoint::Start() {
 }
 
 void Endpoint::Listen(const Session::Options& options) {
-  if (is_closed() || is_closing() || state_->listening == 1) return;
+  if (is_closed() || is_closing() || destroying_ || state_->listening == 1) {
+    return;
+  }
   DCHECK(!server_state_.has_value());
 
   // We need at least one key and one cert to complete the tls handshake on the
@@ -1284,7 +1312,7 @@ BaseObjectPtr<Session> Endpoint::Connect(
 }
 
 void Endpoint::MaybeDestroy() {
-  if (is_closed() || primary_session_count_ > 0 ||
+  if (is_closed() || destroying_ || primary_session_count_ > 0 ||
       state_->pending_callbacks > 0 || state_->listening == 1) {
     return;
   }
@@ -1306,7 +1334,15 @@ void Endpoint::MaybeDestroy() {
 }
 
 void Endpoint::Destroy(CloseContext context, int status) {
-  if (is_closed()) return;
+  // Closing the sessions below calls into JavaScript, which can make the last
+  // session's removal reach MaybeDestroy() (and from there Destroy()) again
+  // before the UDP handle is closed. destroying_ prevents that nested teardown
+  // from emitting a second, contextless close first.
+  if (is_closed() || destroying_) return;
+  destroying_ = true;
+  // JavaScript run from here (and from EmitClose) can drop every other strong
+  // reference to this Endpoint.
+  BaseObjectPtr<Endpoint> self(this);
 
   IF_QUIC_DEBUG(env()) {
     auto ctx = ([&] {
@@ -1771,13 +1807,16 @@ void Endpoint::Receive(const uint8_t* data,
     // If a Session has been associated with the token, then it is a valid
     // stateless reset token. We need to dispatch it to the session to be
     // processed.
-    auto* session = session_manager().FindSessionByStatelessResetToken(
-        StatelessResetToken(token_pos));
-    if (session != nullptr) {
+    // Pinned like the other receive paths: receive() can call into
+    // JavaScript, which may drop every other reference to the session.
+    BaseObjectPtr<Session> session{
+        session_manager().FindSessionByStatelessResetToken(
+            StatelessResetToken(token_pos))};
+    if (session) {
       // If the session happens to have been destroyed already, we'll
       // just ignore the packet.
       if (!session->is_destroyed()) [[likely]] {
-        receive(session,
+        receive(session.get(),
                 pkt_data,
                 pkt_len,
                 local_address,
@@ -1954,11 +1993,11 @@ void Endpoint::Receive(const uint8_t* data,
 }
 
 void Endpoint::PacketDone(int status) {
+  // The accounting must be undone even after the endpoint is closed: sends
+  // still queued when the UDP handle closes complete here with UV_ECANCELED,
+  // and Environment cleanup waits for the waiting-request counter to drain.
+  auto self = ReleasePendingSend();
   if (is_closed()) return;
-  // At this point we should be waiting on at least one packet.
-  DCHECK_GE(state_->pending_callbacks, 1);
-  state_->pending_callbacks--;
-  env()->DecreaseWaitingRequestCounter();
   // Check if we can close or start the idle timer now that this
   // pending callback has completed.
   if (state_->closing == 1 || primary_session_count_ == 0) MaybeDestroy();
@@ -2162,13 +2201,14 @@ JS_METHOD_IMPL(Endpoint::DoSetSNIContexts) {
   if (replace) {
     std::unordered_map<std::string, TLSContext::Options> entries;
     for (uint32_t i = 0; i < hostnames->Length(); i++) {
-      Local<Value> key;
+      Local<Value> key_val;
       Local<Value> entry_val;
-      if (!hostnames->Get(env->context(), i).ToLocal(&key) ||
-          !GetOwnOption(env, entries_obj, key.As<String>())
-               .ToLocal(&entry_val)) {
-        return;
-      }
+      if (!hostnames->Get(env->context(), i).ToLocal(&key_val)) return;
+      // GetOwnOptionNames converts every key to a string, so neither the
+      // lookup nor the UTF-8 conversion below can run user code.
+      DCHECK(key_val->IsString());
+      Local<String> key = key_val.As<String>();
+      if (!GetOwnOption(env, entries_obj, key).ToLocal(&entry_val)) return;
       Utf8Value hostname(env->isolate(), key);
       auto entry_options = TLSContext::Options::From(env, entry_val);
       if (entry_options.IsNothing()) return;
@@ -2182,13 +2222,14 @@ JS_METHOD_IMPL(Endpoint::DoSetSNIContexts) {
     }
   } else {
     for (uint32_t i = 0; i < hostnames->Length(); i++) {
-      Local<Value> key;
+      Local<Value> key_val;
       Local<Value> entry_val;
-      if (!hostnames->Get(env->context(), i).ToLocal(&key) ||
-          !GetOwnOption(env, entries_obj, key.As<String>())
-               .ToLocal(&entry_val)) {
-        return;
-      }
+      if (!hostnames->Get(env->context(), i).ToLocal(&key_val)) return;
+      // GetOwnOptionNames converts every key to a string, so neither the
+      // lookup nor the UTF-8 conversion below can run user code.
+      DCHECK(key_val->IsString());
+      Local<String> key = key_val.As<String>();
+      if (!GetOwnOption(env, entries_obj, key).ToLocal(&entry_val)) return;
       Utf8Value hostname(env->isolate(), key);
       auto entry_options = TLSContext::Options::From(env, entry_val);
       if (entry_options.IsNothing()) return;

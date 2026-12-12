@@ -524,10 +524,7 @@ NgTcp2CallbackScope::NgTcp2CallbackScope(Session* session) : session(session) {
 
 NgTcp2CallbackScope::~NgTcp2CallbackScope() {
   session->flags_.in_ngtcp2_callback_scope = false;
-  if (session->flags_.destroy_deferred) {
-    session->flags_.destroy_deferred = false;
-    session->Destroy();
-  }
+  session->RunDeferredActions();
 }
 
 NgHttp3CallbackScope::NgHttp3CallbackScope(Session* session)
@@ -538,10 +535,7 @@ NgHttp3CallbackScope::NgHttp3CallbackScope(Session* session)
 
 NgHttp3CallbackScope::~NgHttp3CallbackScope() {
   session->flags_.in_nghttp3_callback_scope = false;
-  if (session->flags_.destroy_deferred) {
-    session->flags_.destroy_deferred = false;
-    session->Destroy();
-  }
+  session->RunDeferredActions();
 }
 
 CallbackScopeBase::CallbackScopeBase(Environment* env)

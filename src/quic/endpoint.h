@@ -226,7 +226,16 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
                                     Session* session);
   void DisassociateStatelessResetToken(const StatelessResetToken& token);
 
-  void Send(Packet::Ptr packet);
+  enum class SendPolicy : uint8_t {
+    // Drop the packet once the endpoint is closing.
+    DEFAULT,
+    // Still send while the endpoint is closing (but not once it is closed).
+    // A session's CONNECTION_CLOSE must reach the peer while a graceful
+    // endpoint close waits for the sessions to finish.
+    ALLOW_WHILE_CLOSING,
+  };
+
+  void Send(Packet::Ptr packet, SendPolicy policy = SendPolicy::DEFAULT);
 
   // Attempt synchronous send via uv_udp_try_send. If the socket is
   // writable, the packet is sent immediately and the Ptr is released.
@@ -248,6 +257,14 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   Packet::Ptr CreatePacket(const SocketAddress& destination,
                            size_t length = kDefaultMaxPacketLength,
                            const char* diagnostic_label = nullptr);
+
+  // Copies |packet| into a Packet acquired from this endpoint's pool and
+  // addressed to |destination|. Used when a session sends a packet on a
+  // non-primary endpoint: a packet must always be owned by the pool of the
+  // endpoint that sends it, because only that endpoint keeps itself (and
+  // therefore its pool) alive until the send completes.
+  Packet::Ptr AdoptPacket(const Packet& packet,
+                          const SocketAddress& destination);
 
   // Generates and sends a retry packet. This is terminal for the connection.
   // Retry packets are used to force explicit path validation by issuing a token
@@ -391,6 +408,11 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
 
   void PacketDone(int status) override;
 
+  // Undoes the accounting done when a uv_udp_send() request was issued.
+  // Returns the self-reference held for in-flight sends when the last one
+  // completes; the caller drops it once it is done using |this|.
+  BaseObjectPtr<Endpoint> ReleasePendingSend();
+
   void EmitNewSession(const BaseObjectPtr<Session>& session);
   void EmitClose(CloseContext context, int status);
 
@@ -508,6 +530,16 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
 
   CloseContext close_context_ = CloseContext::CLOSE;
   int close_status_ = 0;
+
+  // Set for the duration of Destroy(). Destroy() calls into JavaScript
+  // (closing sessions, emitting close), which can synchronously reach
+  // MaybeDestroy(), Connect() or Listen() before the UDP handle is closed.
+  bool destroying_ = false;
+
+  // Strong self-reference held while any uv_udp_send() request is in flight.
+  // The completion callbacks (which also run, cancelled, after the UDP handle
+  // is closed) use this Endpoint and return their packets to packet_pool_.
+  BaseObjectPtr<Endpoint> pending_send_ref_;
 
   friend class UDP;
   friend class Packet;
