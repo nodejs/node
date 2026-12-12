@@ -927,6 +927,9 @@ void Endpoint::AddSession(const CID& cid, BaseObjectPtr<Session> session) {
 
 void Endpoint::RemoveSession(const CID& cid) {
   if (is_closed()) return;
+  // A session that failed during creation is destroyed without ever having
+  // been added, and must not affect the counts of the sessions that were.
+  if (!session_manager().HasSession(cid)) return;
   Debug(this, "Removing session for CID %s", cid);
   if (primary_session_count_ > 0 && --primary_session_count_ == 0) {
     if (!is_listening()) {
@@ -1407,6 +1410,17 @@ void Endpoint::Listen(const Session::Options& options) {
   }
 }
 
+void Endpoint::OnConnectFailed() {
+  // Connect() started the endpoint, which refs the UDP handle, but did not
+  // add a session. Undo that as RemoveSession() does when the last session
+  // goes away, so a failed connect does not keep the endpoint (and the
+  // process) alive.
+  if (primary_session_count_ == 0 && !is_listening()) {
+    udp_.Unref();
+    MaybeDestroy();
+  }
+}
+
 BaseObjectPtr<Session> Endpoint::Connect(
     const SocketAddress& remote_address,
     const Session::Options& options,
@@ -1434,12 +1448,17 @@ BaseObjectPtr<Session> Endpoint::Connect(
       Session::Create(this, config, tls_context.get(), session_ticket);
   if (!session) {
     THROW_ERR_INVALID_STATE(env(), "Failed to create session");
+    OnConnectFailed();
     return {};
   }
   if (!session->tls_session()) {
+    // The session was never added, so it is destroyed here. The session is
+    // detached and would otherwise be deleted, undestroyed, on return.
     THROW_ERR_INVALID_STATE(env(),
                             "Failed to create TLS session: %s",
                             session->tls_session().validation_error());
+    session->Destroy();
+    OnConnectFailed();
     return {};
   }
 
@@ -1651,6 +1670,7 @@ void Endpoint::Receive(const uint8_t* data,
             "Failed to create TLS session for %s: %s",
             config.dcid,
             session->tls_session().validation_error());
+      session->Destroy();
       return;
     }
 
