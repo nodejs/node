@@ -101,7 +101,8 @@ changes:
   * `minVersion` {string} The oldest protocol version to accept, `'DTLSv1.2'`
     or `'DTLSv1.3'`. **Default:** `'DTLSv1.2'`. See [Protocol versions][].
   * `maxVersion` {string} The newest protocol version to offer, `'DTLSv1.2'`
-    or `'DTLSv1.3'`. **Default:** `'DTLSv1.3'`.
+    or `'DTLSv1.3'`. **Default:** `'DTLSv1.3'`, or `'DTLSv1.2'` when DTLS 1.3
+    is not supported. See [Protocol versions][].
   * `alpn` {string\[]|Buffer} ALPN protocol names. Each name must be between
     1 and 255 bytes. A `Buffer` must already be in ALPN wire format: one
     length byte followed by that many bytes, repeated.
@@ -155,11 +156,20 @@ Binding failures are thrown with the code the operating system gave, as in
 `net` and `dgram`: an address already in use throws an error whose `code` is
 `'EADDRINUSE'`, with `errno` and `syscall` set.
 
+A remote peer can make a server session fail whenever it likes, so `callback`
+should set [`session.onerror`][] on every session it is given, or observe the
+session's promises. Without either, the failure is an unhandled rejection,
+which by default ends the process. See [Session failures][].
+
 ```mjs
 import { listen } from 'node:dtls';
 import { readFileSync } from 'node:fs';
 
 const endpoint = listen((session) => {
+  session.onerror = (error) => {
+    console.error('Session failed:', error.message);
+  };
+
   session.onmessage = (data) => {
     console.log('Received:', data.toString());
     session.send('pong');
@@ -182,6 +192,10 @@ console.log('DTLS server listening on', endpoint.address);
 <!-- YAML
 added: v26.9.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68039
+    description: The handshake starts on the next tick, so handlers set on
+                 the returned session see errors from the first flight.
   - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67837
     description: Added DTLS 1.3, enabled by default, and the `minVersion`
@@ -230,7 +244,8 @@ changes:
   * `minVersion` {string} The oldest protocol version to accept, `'DTLSv1.2'`
     or `'DTLSv1.3'`. **Default:** `'DTLSv1.2'`. See [Protocol versions][].
   * `maxVersion` {string} The newest protocol version to offer, `'DTLSv1.2'`
-    or `'DTLSv1.3'`. **Default:** `'DTLSv1.3'`.
+    or `'DTLSv1.3'`. **Default:** `'DTLSv1.3'`, or `'DTLSv1.2'` when DTLS 1.3
+    is not supported. See [Protocol versions][].
   * `mtu` {number} Maximum size in bytes of a DTLS datagram. **Default:**
     `1200`.
   * `handshakeTimeout` {number} Milliseconds a handshake may take before it is
@@ -241,6 +256,11 @@ changes:
 Connects to a DTLS server. Returns a `DTLSSession` whose `opened` property
 is a `Promise` that resolves when the handshake completes.
 
+The handshake starts on the next tick, not inside `connect()`, so handlers
+set on the returned session in the same tick -- [`session.onerror`][] in
+particular -- are in place for anything that goes wrong while the first
+flight is built or sent.
+
 ```mjs
 import { connect } from 'node:dtls';
 import { readFileSync } from 'node:fs';
@@ -248,6 +268,9 @@ import { readFileSync } from 'node:fs';
 const session = connect('127.0.0.1', 4433, {
   ca: [readFileSync('ca-cert.pem')],
 });
+session.onerror = (error) => {
+  console.error('Session failed:', error);
+};
 
 await session.opened;
 session.send('hello');
@@ -349,6 +372,87 @@ const s2 = connect('192.0.2.2', 5684, {
 });
 ```
 
+## Session failures
+
+A session fails when its handshake fails, or when it fails after the
+handshake, for example on a fatal alert from its peer or on a record it
+cannot accept. A failed session is destroyed, and its error is reported in
+three places:
+
+* [`session.onerror`][] is called with it.
+* `session.opened` rejects with it, if the handshake had not completed.
+* `session.closed` rejects with it, whether or not the handshake had
+  completed. It resolves only when the session ends without an error: by
+  [`session.close()`][], a `close_notify` from its peer, its endpoint
+  closing, or [`session.destroy()`][] called without one.
+
+`session.opened` also rejects, with `ERR_INVALID_STATE`, when the session is
+closed or destroyed before its handshake completes. That includes a server
+session whose handshake is still in progress when its endpoint is closed.
+[`session.destroy()`][] called with an error, and [`endpoint.destroy()`][]
+called with one, reject `session.closed` with that error, and
+`session.opened` too if the handshake had not completed.
+
+A failure is handled if either of these is true:
+
+* `session.onerror` is set to a function. That marks both promises as
+  handled, so an application that handles failures there does not also have
+  to observe them.
+* The promise for the phase the failure happened in is observed:
+  `session.opened` for a failure during the handshake, `session.closed` for
+  one after it. During the handshake `session.closed` still rejects, but is
+  marked as handled, so awaiting `session.opened` alone is enough.
+
+Otherwise the rejection is an unhandled rejection, reported as the
+[`--unhandled-rejections`][] mode says, which by default ends the process.
+Unlike `node:quic`, which treats every rejection of these promises as
+handled, `node:dtls` does not lose a failure that nothing handles.
+
+A session that the application closes before its handshake completes has not
+failed: `session.opened` rejects with `ERR_INVALID_STATE`, but is marked as
+handled. That covers [`session.close()`][] and [`endpoint.close()`][], and
+[`session.destroy()`][] and [`endpoint.destroy()`][] called without an error.
+
+A remote peer can make a server session fail at will: by sending an alert, a
+certificate the server rejects, a pre-shared key identity it does not know,
+or by abandoning the handshake. A server should therefore set `onerror` on
+every session in its [`dtls.listen()`][] callback, before returning from it,
+or observe `session.opened` and, once that resolves, `session.closed`.
+Otherwise a single misbehaving client can end the process.
+
+The same applies to an endpoint: `endpoint.closed` rejects with the error
+passed to [`endpoint.destroy()`][], and setting [`endpoint.onerror`][] to a
+function marks it as handled.
+
+```mjs
+import { connect, listen } from 'node:dtls';
+import { readFileSync } from 'node:fs';
+
+const endpoint = listen((session) => {
+  // Marks session.opened and session.closed as handled.
+  session.onerror = (error) => {
+    console.error('Session from', session.remoteAddress, 'failed:', error);
+  };
+}, {
+  cert: readFileSync('server-cert.pem'),
+  key: readFileSync('server-key.pem'),
+  port: 4433,
+});
+
+const session = connect('127.0.0.1', 4433, {
+  ca: [readFileSync('ca-cert.pem')],
+});
+try {
+  await session.opened;
+  // ...
+  await session.close();
+} catch (error) {
+  // A failed handshake rejects opened, and this handles it. Once opened has
+  // resolved, a failure rejects closed instead, and close() returns closed.
+  console.error('Connection failed:', error);
+}
+```
+
 ## Protocol versions
 
 DTLS 1.2 ([RFC 6347][]) and DTLS 1.3 ([RFC 9147][]) are supported. DTLS 1.0 is
@@ -357,16 +461,25 @@ offers the range from `minVersion` to `maxVersion`, and the newest version both
 allow is negotiated; with none in common the handshake fails with a
 `protocol_version` alert. Both versions are enabled by default.
 
+DTLS 1.3 requires OpenSSL 4.1.1 or later, which corrects defects in earlier
+releases' DTLS 1.3 support that `node:dtls` depends on. The OpenSSL bundled
+with Node.js meets this. A Node.js built against an older shared OpenSSL
+offers only DTLS 1.2 by default, and `minVersion` or `maxVersion` set to
+`'DTLSv1.3'` throws [`ERR_INVALID_ARG_VALUE`][]. `process.versions.openssl`
+names the OpenSSL in use.
+
 ```mjs
 import { connect, listen } from 'node:dtls';
 
 const endpoint = listen(onsession, { cert, key, port: 5684 });
 
 const session = connect('192.0.2.1', 5684, { ca });
+session.onerror = console.error;
 const { protocol } = await session.opened;   // 'DTLSv1.3'
 
 // A peer that only speaks DTLS 1.2 is still served; to offer only that:
 const legacy = connect('192.0.2.2', 5684, { ca, maxVersion: 'DTLSv1.2' });
+legacy.onerror = console.error;
 ```
 
 What changes under DTLS 1.3:
@@ -390,11 +503,13 @@ What changes under DTLS 1.3:
   server to acknowledge that flight, so its `session.opened` still rejects.
 * A wrong pre-shared key is rejected at once with a `decrypt_error` alert,
   rather than stalling; see [Pre-shared keys][]. There is no identity hint,
-  and a client's `psk` callback is called while `dtls.connect()` builds the
-  first ClientHello, so an error it throws is reported through
-  `session.opened` alone.
+  and a client's `psk` callback is called when the first ClientHello is
+  built, on the tick after `dtls.connect()` returns. An `onerror` handler
+  set on the returned session in the same tick therefore hears of an error
+  it throws, as `session.opened` does.
 * [`session.send()`][] accepts at most 16383 bytes, and
-  [`session.exportKeyingMaterial()`][] at most 255 hash lengths.
+  [`session.exportKeyingMaterial()`][] at most 255 hash lengths. The first
+  limit is a byte lower than the protocol allows; see [Known issues][].
 * DTLS 1.3 has its own cipher suites, named like TLS 1.3's. As in `node:tls`,
   the names in `ciphers` that begin `TLS_` configure them and the rest
   configure DTLS 1.2. A string without any `TLS_` names leaves the default
@@ -663,6 +778,7 @@ a later [`dtls.connect()`][]:
 import { connect } from 'node:dtls';
 
 const first = connect('192.0.2.1', 5684, { ca, servername: 'device.example' });
+first.onerror = console.error;
 await first.opened;
 const ticket = first.session;        // Buffer.
 await first.close();
@@ -672,6 +788,7 @@ const second = connect('192.0.2.1', 5684, {
   servername: 'device.example',
   session: ticket,
 });
+second.onerror = console.error;
 await second.opened;
 console.log(second.reused);          // True.
 ```
@@ -685,6 +802,7 @@ under either version:
 const first = connect('192.0.2.1', 5684, {
   ca, servername: 'device.example', maxVersion: 'DTLSv1.3',
 });
+first.onerror = console.error;
 first.onsessionticket = (ticket) => saveForLater(ticket);
 await first.opened;
 ```
@@ -720,6 +838,7 @@ import { connect } from 'node:dtls';
 
 // Connected without verifying anything.
 const first = connect('192.0.2.1', 5684, { rejectUnauthorized: false });
+first.onerror = console.error;
 await first.opened;
 console.log(first.authorized);         // False.
 const ticket = first.session;
@@ -729,6 +848,7 @@ const second = connect('192.0.2.1', 5684, {
   rejectUnauthorized: true,
   session: ticket,
 });
+second.onerror = console.error;
 await second.opened;                   // Rejects: verification failed.
 ```
 
@@ -763,6 +883,52 @@ the length expected.
 Ticket keys are long-lived secrets. Anyone holding them can decrypt tickets and
 recover the sessions they protect, so treat them as key material and rotate
 them.
+
+## Known issues
+
+The OpenSSL 4.1 bundled with Node.js has defects and limitations in its DTLS
+support that affect `node:dtls`. Each is described here with what Node.js
+does about it and what remains visible to an application.
+
+### Records of 16384 bytes under DTLS 1.3
+
+[RFC 8446][] section 5.4 allows a record to carry up to 16384 bytes of data,
+followed by one byte holding its content type and optional padding. On
+receiving a DTLS 1.3 record, OpenSSL checks its size against 16384 before
+removing the content type byte and the padding, so a record carrying 16384
+bytes of data counts as 16385 and the receiver ends the association with a
+`record_overflow` alert.
+
+[`session.send()`][] therefore accepts at most 16383 bytes under DTLS 1.3,
+and 16384 under DTLS 1.2, which is not affected. This also keeps a Node.js
+peer from ending the session of any other peer that uses OpenSSL. A peer of
+another implementation can still send a full-length record, or pad a record
+past 16384 bytes, and a Node.js session that receives one fails: its
+[`session.onerror`][] is called with an error whose message includes
+`record layer failure`, its `session.closed` rejects with the same error, and
+the peer receives the `record_overflow` alert.
+
+### Connection IDs
+
+OpenSSL 4.1 does not support connection IDs ([RFC 9146][] for DTLS 1.2,
+[RFC 9147][] section 9 for DTLS 1.3), and neither does `node:dtls`. A
+Node.js client never offers them, and a Node.js server ignores the offer
+from a client that does, so the session goes ahead without them.
+
+Without connection IDs a session is bound to the address and port of its
+peer: an endpoint finds the session a datagram belongs to by the address it
+came from. If the peer's address changes during a session, for example when
+a NAT rebinds an idle flow to a new port or a client moves to another
+network, its datagrams no longer reach the session and what the session
+sends goes to the old address. Neither side is told, so an application sees
+only silence from the peer. A server drops the datagrams from the new
+address, counting them in [`endpointStats.serverRejectedCount`][], and the
+old session remains, counting against `maxSessions`, until it is closed or
+destroyed.
+
+The client has to connect again; [Session resumption][] makes that cheaper.
+Traffic at intervals shorter than the NAT's binding timeout keeps the
+binding, and so the address, from changing while a session is idle.
 
 ## Class: `DTLSSecureContext`
 
@@ -814,11 +980,22 @@ to implement backpressure.
 * Returns: {Promise} Resolves when the endpoint is fully closed.
 
 Gracefully closes the endpoint. All active sessions are closed with
-`close_notify` alerts before the UDP socket is released.
+`close_notify` alerts before the UDP socket is released. A session whose
+handshake had not completed rejects `session.opened` with
+`ERR_INVALID_STATE`, which is marked as handled. See [Session failures][].
 
 ### `endpoint.destroy([error])`
 
-Immediately destroys the endpoint without sending `close_notify` alerts.
+* `error` {Error}
+
+Immediately destroys the endpoint without sending `close_notify` alerts. Its
+sessions are destroyed too. When `error` is given, `endpoint.closed` rejects
+with it, as do the `closed` promise of each of those sessions and the
+`opened` promise of any whose handshake had not completed. For a session,
+only `opened` is reported as an unhandled rejection if its handshake had not
+completed, and `closed` if it had, unless [`session.onerror`][] is set or that
+promise is observed. `endpoint.closed` is reported unless
+[`endpoint.onerror`][] is set or it is observed. See [Session failures][].
 
 ### `endpoint.destroyed`
 
@@ -826,7 +1003,20 @@ Immediately destroys the endpoint without sending `close_notify` alerts.
 
 ### `endpoint.closed`
 
-* {Promise} Resolves when the endpoint has fully closed.
+<!-- YAML
+added: v26.9.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68039
+    description: A rejection is no longer always treated as handled; setting
+                 `endpoint.onerror` marks it as handled.
+-->
+
+* {Promise} Resolves when the endpoint has fully closed, or rejects with the
+  error passed to [`endpoint.destroy()`][].
+
+Unless [`endpoint.onerror`][] is set, a rejection that nothing awaits or
+catches is an unhandled rejection. See [Session failures][].
 
 ### `endpoint[Symbol.asyncDispose]()`
 
@@ -853,6 +1043,11 @@ session. Neither closes the endpoint. They are:
   each ClientHello it sends, so the handler should be cheap.
 
 Without a handler these errors are discarded.
+
+Setting the handler to a function also marks [`endpoint.closed`][] as
+handled, so a rejection from [`endpoint.destroy()`][] that nothing observes
+is not reported as an unhandled rejection. Removing the handler later does not
+undo that.
 
 ## Class: `DTLSEndpoint.Stats`
 
@@ -996,9 +1191,9 @@ DTLS carries application data in a single record per datagram and does not
 fragment it, so `data` must fit in one record. Sending more throws
 `ERR_OUT_OF_RANGE`. This limit is independent of the `mtu` option: a record
 larger than the path MTU is still sent, and is fragmented by IP. The DTLS 1.3
-limit is a byte lower than the protocol allows because OpenSSL misjudges the
-size of a full-length DTLS 1.3 record on receipt and ends the association
-with a `record_overflow` alert.
+limit is a byte lower than the protocol allows, because a receiver using
+OpenSSL, Node.js included, would end the association on a record carrying
+16384 bytes; see [Known issues][].
 
 Throws `ERR_INVALID_STATE` if the handshake has not completed, or if the
 session is closed or destroyed.
@@ -1009,9 +1204,12 @@ application data may still be lost in transit.
 
 ### `session.close()`
 
-* Returns: {Promise} Resolves when the session is closed.
+* Returns: {Promise} `session.closed`.
 
-Initiates a graceful DTLS shutdown by sending a `close_notify` alert.
+Initiates a graceful DTLS shutdown by sending a `close_notify` alert. On a
+session that has already failed or been destroyed this does nothing, and the
+promise returned is `session.closed` as that left it: rejected, if the
+session failed.
 
 ### `session.destroy([error])`
 
@@ -1037,6 +1235,15 @@ Immediately destroys the session without sending `close_notify`.
 
 ### `session.opened`
 
+<!-- YAML
+added: v26.9.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68039
+    description: A rejection is no longer always treated as handled; setting
+                 `session.onerror` marks it as handled.
+-->
+
 * {Promise} Resolves with `{ protocol }` when the DTLS handshake completes.
 
 Rejects if the handshake fails, and also if the session is closed or
@@ -1045,12 +1252,37 @@ destroyed before the handshake completes -- in that case with
 [`session.destroy()`][] if one was given. The promise always settles, so
 awaiting it cannot hang.
 
+Unless [`session.onerror`][] is set, a rejection that nothing awaits or
+catches is an unhandled rejection, except when the application closed the
+session or its endpoint, or destroyed either without an error. See
+[Session failures][].
+
 ### `session.closed`
 
-* {Promise} Settles when the session is fully closed. Resolves when the close
-  was graceful, and rejects with the error when the session was destroyed with
-  one, or when its endpoint was. The promise always settles, so awaiting it
-  cannot hang.
+<!-- YAML
+added: v26.9.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68039
+    description: Rejects with the session's error when the session fails,
+                 where it used to resolve. A rejection is no longer always
+                 treated as handled; setting `session.onerror` marks it as
+                 handled.
+-->
+
+* {Promise} Settles when the session is fully closed. Resolves when the
+  session ends without an error: by [`session.close()`][], a `close_notify`
+  from the peer, its endpoint closing, or [`session.destroy()`][] called
+  without one. Rejects with the session's error when the session fails,
+  during the handshake or after it, and with the error passed to
+  [`session.destroy()`][] or [`endpoint.destroy()`][] when it is destroyed
+  with one. The promise always settles, so awaiting it cannot hang.
+
+A rejection for a failure during the handshake is marked as handled, since
+[`session.opened`][] rejects with the same error and is the one reported. For
+a failure after the handshake, unless [`session.onerror`][] is set, a
+rejection that nothing awaits or catches is an unhandled rejection. See
+[Session failures][].
 
 ### `session.remoteAddress`
 
@@ -1163,6 +1395,7 @@ const session = connect('192.0.2.1', 4433, {
   servername: 'example.com',
   rejectUnauthorized: false,
 });
+session.onerror = console.error;
 
 await session.opened;
 
@@ -1229,10 +1462,29 @@ Set to receive application data from the peer.
 
 #### `session.onerror`
 
+<!-- YAML
+added: v26.9.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68039
+    description: Setting a handler marks `session.opened` and
+                 `session.closed` as handled. Without one, an unobserved
+                 failure is an unhandled rejection.
+-->
+
 * {Function}
   * `error` {Error}
 
-Set to receive error notifications.
+Set to be told when the session fails, during the handshake or after it.
+Once the handler returns, the session is destroyed, and `session.closed`, and
+`session.opened` if the handshake had not completed, reject with the same
+error.
+
+Setting the handler to a function also marks [`session.opened`][] and
+[`session.closed`][] as handled, so their rejections are not reported as
+unhandled rejections when nothing observes them. Removing the handler later
+does not undo that. A server should set it on every session, or observe each
+session's promises; see [Session failures][].
 
 #### `session.onhandshake`
 
@@ -1369,6 +1621,7 @@ import { readFileSync } from 'node:fs';
 
 // Server with SRTP
 const server = listen((session) => {
+  session.onerror = console.error;
   session.onhandshake = () => {
     console.log('SRTP profile:', session.srtpProfile);
     const keys = session.exportKeyingMaterial(
@@ -1389,6 +1642,7 @@ const session = connect('127.0.0.1', 5004, {
   rejectUnauthorized: false,
   srtp: 'SRTP_AEAD_AES_128_GCM:SRTP_AES128_CM_SHA1_80',
 });
+session.onerror = console.error;
 
 await session.opened;
 console.log('Negotiated SRTP:', session.srtpProfile);
@@ -1420,30 +1674,44 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 
 [Denial of service]: #denial-of-service
 [Handshake timeout]: #handshake-timeout
+[Known issues]: #known-issues
 [Permission Model]: permissions.md#permission-model
 [Pre-shared keys]: #pre-shared-keys
 [Protocol versions]: #protocol-versions
 [RFC 5705]: https://www.rfc-editor.org/rfc/rfc5705
 [RFC 6347]: https://www.rfc-editor.org/rfc/rfc6347
 [RFC 7301]: https://www.rfc-editor.org/rfc/rfc7301
+[RFC 8446]: https://www.rfc-editor.org/rfc/rfc8446
 [RFC 8996]: https://www.rfc-editor.org/rfc/rfc8996
+[RFC 9146]: https://www.rfc-editor.org/rfc/rfc9146
 [RFC 9147]: https://www.rfc-editor.org/rfc/rfc9147
 [Server Name Indication]: #server-name-indication
+[Session failures]: #session-failures
 [Session resumption]: #session-resumption
+[`--unhandled-rejections`]: cli.md#--unhandled-rejectionsmode
 [`DTLSEndpoint`]: #class-dtlsendpoint
 [`DTLSSecureContext`]: #class-dtlssecurecontext
+[`ERR_INVALID_ARG_VALUE`]: errors.md#err_invalid_arg_value
 [`X509Certificate`]: crypto.md#class-x509certificate
 [`dtls.connect()`]: #dtlsconnecthost-port-options
 [`dtls.createSecureContext()`]: #dtlscreatesecurecontextoptions
 [`dtls.listen()`]: #dtlslistencallback-options
+[`endpoint.close()`]: #endpointclose
+[`endpoint.closed`]: #endpointclosed
+[`endpoint.destroy()`]: #endpointdestroyerror
 [`endpoint.onerror`]: #endpointonerror
 [`endpointStats.serverRefusedCount`]: #endpointstatsserverrefusedcount
+[`endpointStats.serverRejectedCount`]: #endpointstatsserverrejectedcount
 [`handshakeTimeout`]: #handshake-timeout
 [`session.authorizationError`]: #sessionauthorizationerror
 [`session.authorized`]: #sessionauthorized
+[`session.close()`]: #sessionclose
+[`session.closed`]: #sessionclosed
 [`session.destroy()`]: #sessiondestroyerror
 [`session.exportKeyingMaterial()`]: #sessionexportkeyingmateriallength-label-context
+[`session.onerror`]: #sessiononerror
 [`session.onsessionticket`]: #sessiononsessionticket
+[`session.opened`]: #sessionopened
 [`session.peerX509Certificate`]: #sessionpeerx509certificate
 [`session.reused`]: #sessionreused
 [`session.send()`]: #sessionsenddata

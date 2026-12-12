@@ -6,7 +6,7 @@
 // `opened`. Tearing a session down before its handshake finished therefore
 // left anyone awaiting `opened` waiting forever, with no error and no timeout.
 
-import { hasCrypto, skip } from '../common/index.mjs';
+import { hasCrypto, mustCall, skip } from '../common/index.mjs';
 import { setTimeout } from 'node:timers/promises';
 import * as fixtures from '../common/fixtures.mjs';
 import assert from 'node:assert';
@@ -87,6 +87,7 @@ function newClient(versions) {
 
   const result = await outcome(client.opened);
   assert.strictEqual(result, boom);
+  assert.strictEqual(await outcome(client.closed), boom);
 
   await endpoint.close();
 }
@@ -106,7 +107,15 @@ for (const versions of [V12, V13]) {
 // A handshake that fails on its own reports the real reason; teardown must
 // not replace it with the generic teardown error.
 for (const versions of [V12, V13]) {
-  const endpoint = listen(() => {}, {
+  // The client's alert fails the server's session too. It is waited for, so
+  // that the session is not torn down by endpoint.close() instead.
+  const serverFailed = Promise.withResolvers();
+  const endpoint = listen(mustCall((session) => {
+    session.onerror = mustCall((err) => {
+      assert.match(err.message, /alert unknown ca/);
+      serverFailed.resolve();
+    });
+  }), {
     cert, key, host: '127.0.0.1', port: 0, ...versions,
   });
   // No CA for this server, so verification fails during the handshake.
@@ -119,7 +128,10 @@ for (const versions of [V12, V13]) {
   if (result === 'resolved') assert.fail('a failed handshake must not resolve');
   assert.doesNotMatch(result.message, /before the handshake completed/,
                       'the real handshake failure must survive teardown');
+  // The closed promise rejects with the same error.
+  assert.strictEqual(await outcome(client.closed), result);
 
+  await serverFailed.promise;
   await endpoint.close();
 }
 
@@ -192,5 +204,7 @@ for (const versions of [V12, V13]) {
   // Before the handshake can finish.
   endpoint.destroy();
   await assert.rejects(client.opened, { name: 'Error' });
-  await client.close();
+  await assert.rejects(client.closed, { name: 'Error' });
+  // close() on the failed session returns that same rejected promise.
+  assert.strictEqual(client.close(), client.closed);
 }

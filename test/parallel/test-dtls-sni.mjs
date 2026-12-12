@@ -9,7 +9,7 @@
 // never suspended -- which matters more here than it does for TLS, because a
 // suspended DTLS handshake keeps retransmitting.
 
-import { hasCrypto, mustNotCall, skip } from '../common/index.mjs';
+import { hasCrypto, mustCall, mustNotCall, skip } from '../common/index.mjs';
 import { setTimeout } from 'node:timers/promises';
 import * as fixtures from '../common/fixtures.mjs';
 import assert from 'node:assert';
@@ -45,6 +45,35 @@ const agent1Key = key('agent1-key.pem');
 // A second identity with a different subject, to tell them apart.
 const localhostCert = key('leaf-from-intermediate-cert.pem');
 const localhostKey = key('leaf-from-intermediate-key.pem');
+
+// An onsession listener for an endpoint expected to announce `total`
+// sessions, of which those numbered (from 1) in `failing` fail with an error
+// matching `expected`. failed() waits for those failures, so that a case can
+// let them arrive before closing the endpoint.
+function expectSessions(total, failing = [], expected) {
+  const failures = [];
+  let count = 0;
+  const onsession = mustCall((session) => {
+    if (!failing.includes(++count)) return;
+    const failed = Promise.withResolvers();
+    failures.push(failed.promise);
+    session.onerror = mustCall((err) => {
+      assert.match(err.message, expected);
+      failed.resolve();
+    });
+  }, total);
+  return { onsession, failed: () => Promise.all(failures) };
+}
+
+// A name the map refuses fails the server's session under DTLS 1.2, where
+// the session is announced once the cookie verifies, before SNI selection
+// runs. A DTLS 1.3 server processes the first ClientHello in full to produce
+// the HelloRetryRequest, so the name is refused then, before the cookie
+// exchange and before there is a session to announce.
+function refusedName(versions) {
+  return versions === V12 ?
+    expectSessions(1, [1], /callback failed/) : expectSessions(0);
+}
 
 function servedCommonName(session) {
   return String(session.peerX509Certificate.subject)
@@ -89,12 +118,13 @@ for (const versions of [V12, V13]) {
 // Without a wildcard, an unmatched name is refused rather than falling back
 // to the endpoint's own certificate.
 for (const versions of [V12, V13]) {
-  // The session reaches onsession before SNI selection runs -- the server
-  // builds it once DTLSv1_listen() has validated the cookie, and only then
-  // drives the handshake that consults the map. So a refused name still
-  // surfaces a session here, which then fails, exactly as any other
-  // handshake failure does.
-  const endpoint = listen(() => {}, {
+  // Under DTLS 1.2 the session reaches onsession before SNI selection runs
+  // -- the server builds it once DTLSv1_listen() has validated the cookie,
+  // and only then drives the handshake that consults the map. So a refused
+  // name still surfaces a session here, which then fails, exactly as any
+  // other handshake failure does. See refusedName() for DTLS 1.3.
+  const { onsession, failed } = refusedName(versions);
+  const endpoint = listen(onsession, {
     cert: agent1Cert,
     key: agent1Key,
     host: '127.0.0.1',
@@ -112,7 +142,9 @@ for (const versions of [V12, V13]) {
     assert.match(err.message, /unrecognized[ _]name/);
     return true;
   });
+  await assert.rejects(client.closed, /unrecognized[ _]name/);
 
+  await failed();
   await endpoint.close();
 }
 
@@ -135,7 +167,8 @@ for (const versions of [V12, V13]) {
   await ok.close();
   await withWildcard.close();
 
-  const withoutWildcard = listen(() => {}, {
+  const refusal = refusedName(versions);
+  const withoutWildcard = listen(refusal.onsession, {
     cert: agent1Cert, key: agent1Key, host: '127.0.0.1', port: 0,
     sni: { 'agent1': { cert: agent1Cert, key: agent1Key } },
     ...versions,
@@ -146,6 +179,8 @@ for (const versions of [V12, V13]) {
     ...versions,
   });
   await assert.rejects(refused.opened, { name: 'Error' });
+  await assert.rejects(refused.closed, { name: 'Error' });
+  await refusal.failed();
   await withoutWildcard.close();
 }
 
@@ -154,7 +189,10 @@ for (const versions of [V12, V13]) {
 // trusts only ca2 rejects a client presenting a ca1 certificate even though
 // the endpoint itself trusts ca1.
 for (const versions of [V12, V13]) {
-  const endpoint = listen(() => {}, {
+  // The second of the three sessions is the one the server rejects.
+  const { onsession, failed } =
+    expectSessions(3, [2], /certificate verify failed/);
+  const endpoint = listen(onsession, {
     cert: agent1Cert,
     key: agent1Key,
     ca: [key('ca1-cert.pem')],
@@ -191,6 +229,7 @@ for (const versions of [V12, V13]) {
     ...versions,
   });
   await assert.rejects(rejected.opened, { name: 'Error' });
+  await assert.rejects(rejected.closed, { name: 'Error' });
 
   // A ca2 client against the ca2-only identity: accepted.
   const other = connect('127.0.0.1', endpoint.address.port, {
@@ -202,6 +241,7 @@ for (const versions of [V12, V13]) {
   await other.opened;
   await other.close();
 
+  await failed();
   await endpoint.close();
 }
 
@@ -238,7 +278,11 @@ for (const versions of [V12, V13]) {
   });
 
   const seen = [];
-  const endpoint = listen(() => {}, {
+  // Two accepted names and the refused one. Unlike the map, the callback is
+  // not run for a peer that has not completed the cookie exchange, so under
+  // DTLS 1.3 too the refusal comes after the session has been announced.
+  const { onsession, failed } = expectSessions(3, [3], /callback failed/);
+  const endpoint = listen(onsession, {
     cert: agent1Cert,
     key: agent1Key,
     host: '127.0.0.1',
@@ -273,9 +317,11 @@ for (const versions of [V12, V13]) {
     ...versions,
   });
   await assert.rejects(refused.opened, { name: 'Error' });
+  await assert.rejects(refused.closed, { name: 'Error' });
 
   assert.deepStrictEqual(seen, ['agent1', 'localhost', 'no.such.host']);
 
+  await failed();
   await endpoint.close();
 }
 
@@ -368,6 +414,7 @@ for (const versions of [V12, V13]) {
     ...versions,
   });
   await assert.rejects(client.opened, { name: 'Error' });
+  await assert.rejects(client.closed, { name: 'Error' });
 
   // The user's own error, not something wrapped around it.
   assert.strictEqual(await within(seen.promise, 'the session error'), thrown);
@@ -405,6 +452,7 @@ for (const versions of [V12, V13]) {
       ...versions,
     });
     await assert.rejects(client.opened, { name: 'Error' });
+    await assert.rejects(client.closed, { name: 'Error' });
     assert.strictEqual(
       (await within(failed.promise, 'the session error')).code, code);
 
@@ -420,7 +468,11 @@ for (const versions of [V12, V13]) {
   const { Gzip } = await import('node:zlib');
   const nativeButNotAContext = new Gzip();
 
-  const server = listen(() => {}, {
+  // No identity is selected, so the handshake goes on without a usable one
+  // and fails on the server.
+  const { onsession, failed } = expectSessions(1, [1], versions === V12 ?
+    /no shared cipher/ : /no suitable signature algorithm/);
+  const server = listen(onsession, {
     cert: agent1Cert,
     key: agent1Key,
     host: '127.0.0.1',
@@ -436,7 +488,9 @@ for (const versions of [V12, V13]) {
     ...versions,
   });
   await assert.rejects(client.opened, { name: 'Error' });
+  await assert.rejects(client.closed, { name: 'Error' });
 
+  await failed();
   await server.close();
 }
 
@@ -454,7 +508,10 @@ for (const versions of [V12, V13]) {
     ...versions,
   });
 
-  const server = listen(() => {}, {
+  // The named session and, under DTLS 1.2, the refused one's.
+  const { onsession, failed } = versions === V12 ?
+    expectSessions(2, [2], /callback failed/) : expectSessions(1);
+  const server = listen(onsession, {
     secureContext: prepared, host: '127.0.0.1', port: 0,
   });
 
@@ -472,7 +529,9 @@ for (const versions of [V12, V13]) {
     ...versions,
   });
   await assert.rejects(other.opened, { name: 'Error' });
+  await assert.rejects(other.closed, { name: 'Error' });
 
+  await failed();
   await server.close();
 
   // Both at once is refused: the context already carries its identities.

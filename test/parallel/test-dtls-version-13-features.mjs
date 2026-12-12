@@ -10,7 +10,7 @@
 // the handshake, the exporter is HKDF based, and the record limit is one
 // byte lower.
 
-import { hasCrypto, mustCall, skip } from '../common/index.mjs';
+import { hasCrypto, mustCall, mustNotCall, skip } from '../common/index.mjs';
 import * as fixtures from '../common/fixtures.mjs';
 import assert from 'node:assert';
 
@@ -189,7 +189,8 @@ async function pair(serverOptions, clientOptions, onsession = () => {}) {
 // reports each one as it arrives. Under DTLS 1.2 it reports the session the
 // handshake established.
 for (const versions of [V13, V12]) {
-  const endpoint = listen(() => {}, {
+  const serverSessions = [];
+  const endpoint = listen(mustCall((s) => serverSessions.push(s), 2), {
     cert, key, host: HOST, port: 0, ...versions,
   });
   const first = connect(HOST, endpoint.address.port, {
@@ -217,13 +218,23 @@ for (const versions of [V13, V12]) {
   });
   await second.opened;
   assert.strictEqual(second.reused, true);
+  // A resumed handshake ends with the client's Finished. Let the server's
+  // side complete before closing anything under it.
+  await serverSessions[1].opened;
   await second.close();
   await endpoint.close();
 }
 
 // A ticket earned without verification is not spent with it.
 {
-  const endpoint = listen(() => {}, { cert, key, host: HOST, port: 0, ...V13 });
+  // The client refuses the resumed handshake without an alert, so the
+  // server's side of it is either completed or torn down unopened by
+  // endpoint.close(), depending on whether it has read the client's Finished
+  // by then. Neither is an error the server reports; the handler marks the
+  // opened rejection of a teardown handled.
+  const endpoint = listen(mustCall((session) => {
+    session.onerror = mustNotCall();
+  }, 2), { cert, key, host: HOST, port: 0, ...V13 });
   const first = connect(HOST, endpoint.address.port, {
     rejectUnauthorized: false, ...V13,
   });
@@ -238,5 +249,6 @@ for (const versions of [V13, V12]) {
     rejectUnauthorized: true, session, ...V13,
   });
   await assert.rejects(second.opened, /Peer certificate verification failed/);
+  await assert.rejects(second.closed, /Peer certificate verification failed/);
   await endpoint.close();
 }

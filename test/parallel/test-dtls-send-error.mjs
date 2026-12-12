@@ -63,14 +63,18 @@ for (const versions of [V12, V13]) {
     ...versions,
   });
 
-  // Reported from the first flight, which connect() runs before it returns:
-  // the error path tears the session down, so it is already destroyed here.
-  // Dropping that error left the session live until a retransmission
-  // rediscovered the same failure.
-  assert.strictEqual(session.destroyed, true);
+  // The first flight is sent on the tick after connect() returns, so an
+  // onerror set here hears of its failure. Dropping that error left the
+  // session live until a retransmission rediscovered the same failure.
+  assert.strictEqual(session.destroyed, false);
+  const reported = Promise.withResolvers();
+  session.onerror = (error) => reported.resolve(error);
 
   const error = await session.opened.then(() => null, (e) => e);
   assert.ok(error, 'the handshake should not have completed');
+  assert.strictEqual(await reported.promise, error);
+  // The error path tore the session down.
+  assert.strictEqual(session.destroyed, true);
 
   // The kernel's reason, not "DTLS handshake timeout".
   assert.match(error.message, /permission denied/);
@@ -85,7 +89,7 @@ for (const versions of [V12, V13]) {
 
   // A client session owns the endpoint connect() made for it, and the error
   // path closes it. That ownership has to be settled before the handshake
-  // starts, now that the handshake can fail before connect() returns; set
+  // starts, since the first flight can fail as soon as it is sent; set
   // afterwards, this never settles and the event loop has nothing to drain.
   await session.endpoint.closed;
 }
