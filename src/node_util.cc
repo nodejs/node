@@ -1,4 +1,5 @@
 #include "base_object-inl.h"
+#include "node_debug.h"
 #include "node_dotenv.h"
 #include "node_errors.h"
 #include "node_external_reference.h"
@@ -187,6 +188,22 @@ void ArrayBufferViewHasBuffer(const FunctionCallbackInfo<Value>& args) {
   CHECK(args[0]->IsArrayBufferView());
   args.GetReturnValue().Set(args[0].As<ArrayBufferView>()->HasBuffer());
 }
+
+// Deserialized buffers can be immutable even when the flag-gated JS getter
+// is unavailable. The getter can also be replaced by user code.
+static void IsImmutableArrayBuffer(const FunctionCallbackInfo<Value>& args) {
+  args.GetReturnValue().Set(args[0]->IsArrayBuffer() &&
+                            args[0].As<ArrayBuffer>()->IsImmutable());
+}
+
+static bool FastIsImmutableArrayBuffer(Local<Value> receiver,
+                                       Local<Value> value) {
+  TRACK_V8_FAST_API_CALL("util.isImmutableArrayBuffer");
+  return value->IsArrayBuffer() && value.As<ArrayBuffer>()->IsImmutable();
+}
+
+CFunction fast_is_immutable_array_buffer_(
+    CFunction::Make(FastIsImmutableArrayBuffer));
 
 static uint32_t GetUVHandleTypeCode(const uv_handle_type type) {
   // TODO(anonrig): We can use an enum here and then create the array in the
@@ -510,6 +527,8 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(GetExternalValue);
   registry->Register(Sleep);
   registry->Register(ArrayBufferViewHasBuffer);
+  registry->Register(IsImmutableArrayBuffer);
+  registry->Register(fast_is_immutable_array_buffer_);
   registry->Register(GuessHandleType);
   registry->Register(fast_guess_handle_type_);
   registry->Register(ParseEnv);
@@ -658,6 +677,11 @@ void Initialize(Local<Object> target,
                             "guessHandleType",
                             GuessHandleType,
                             &fast_guess_handle_type_);
+  SetFastMethodNoSideEffect(context,
+                            target,
+                            "isImmutableArrayBuffer",
+                            IsImmutableArrayBuffer,
+                            &fast_is_immutable_array_buffer_);
 }
 
 }  // namespace util
