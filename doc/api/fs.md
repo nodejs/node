@@ -1460,7 +1460,7 @@ changes:
     description: Add support for `withFileTypes` as an option.
 -->
 
-* `pattern` {string|string\[]}
+* `pattern` {string|string\[]} The glob pattern(s) to match against.
 * `options` {Object}
   * `cwd` {string|URL} current working directory. **Default:** `process.cwd()`
   * `exclude` {Function|string\[]} Function to filter out files/directories or a
@@ -1476,9 +1476,13 @@ changes:
   * `withFileTypes` {boolean} `true` if the glob should return paths as Dirents,
     `false` otherwise. **Default:** `false`.
 * Returns: {AsyncIterator} An AsyncIterator that yields the paths of files
-  that match the pattern.
+  that match the pattern, or {fs.Dirent} objects when `withFileTypes` is
+  `true`.
 
 See [Glob patterns][] for the syntax `pattern` accepts.
+
+Paths are relative to `cwd` and use the platform path separator (`\` on
+Windows, `/` elsewhere). A path matched by an absolute pattern is absolute.
 
 When `followSymlinks` is enabled, detected symbolic link cycles are not
 traversed recursively.
@@ -1497,6 +1501,14 @@ const { glob } = require('node:fs/promises');
   for await (const entry of glob('**/*.js'))
     console.log(entry);
 })();
+```
+
+To collect all matches into an array, use `Array.fromAsync()`:
+
+```mjs
+import { glob } from 'node:fs/promises';
+
+const files = await Array.fromAsync(glob('src/**/*.js'));
 ```
 
 ### `fsPromises.lchmod(path, mode)`
@@ -3745,8 +3757,7 @@ changes:
     description: Add support for `withFileTypes` as an option.
 -->
 
-* `pattern` {string|string\[]}
-
+* `pattern` {string|string\[]} The glob pattern(s) to match against.
 * `options` {Object}
   * `cwd` {string|URL} current working directory. **Default:** `process.cwd()`
   * `exclude` {Function|string\[]} Function to filter out files/directories or a
@@ -3758,13 +3769,15 @@ changes:
     The `cwd` directory has a depth of `0`. **Default:** `Infinity`.
   * `withFileTypes` {boolean} `true` if the glob should return paths as Dirents,
     `false` otherwise. **Default:** `false`.
-
 * `callback` {Function}
   * `err` {Error}
+  * `matches` {string\[]|fs.Dirent\[]} The paths of files that match the
+    pattern, or {fs.Dirent} objects when `withFileTypes` is `true`.
 
-* Retrieves the files matching the specified pattern.
+Retrieves the files matching the specified pattern.
 
-See [Glob patterns][] for the syntax `pattern` accepts.
+See [Glob patterns][] for the syntax `pattern` accepts, and
+[`fsPromises.glob()`][] for the format of the returned paths.
 
 When `followSymlinks` is enabled, detected symbolic link cycles are not
 traversed recursively.
@@ -6469,7 +6482,7 @@ changes:
     description: Add support for `withFileTypes` as an option.
 -->
 
-* `pattern` {string|string\[]}
+* `pattern` {string|string\[]} The glob pattern(s) to match against.
 * `options` {Object}
   * `cwd` {string|URL} current working directory. **Default:** `process.cwd()`
   * `exclude` {Function|string\[]} Function to filter out files/directories or a
@@ -6481,9 +6494,11 @@ changes:
     The `cwd` directory has a depth of `0`. **Default:** `Infinity`.
   * `withFileTypes` {boolean} `true` if the glob should return paths as Dirents,
     `false` otherwise. **Default:** `false`.
-* Returns: {string\[]} paths of files that match the pattern.
+* Returns: {string\[]|fs.Dirent\[]} The paths of files that match the pattern,
+  or {fs.Dirent} objects when `withFileTypes` is `true`.
 
-See [Glob patterns][] for the syntax `pattern` accepts.
+See [Glob patterns][] for the syntax `pattern` accepts, and
+[`fsPromises.glob()`][] for the format of the returned paths.
 
 When `followSymlinks` is enabled, detected symbolic link cycles are not
 traversed recursively.
