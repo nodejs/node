@@ -544,7 +544,13 @@ struct Stream::Impl {
 
 // ============================================================================
 
-class Stream::Outbound final : public MemoryRetainer {
+// Outbound is shared-owned (by Stream::outbound_) so that asynchronous reads
+// from its DataQueue can hold a weak reference to it: a read from a
+// FileHandle-backed queue can complete after the stream has been destroyed and
+// its Outbound released.
+class Stream::Outbound final
+    : public MemoryRetainer,
+      public std::enable_shared_from_this<Stream::Outbound> {
  public:
   explicit Outbound(Stream* stream, std::shared_ptr<DataQueue> queue)
       : stream_(stream),
@@ -653,6 +659,82 @@ class Stream::Outbound final : public MemoryRetainer {
     return false;
   }
 
+  // Handles the result of a pull from reader_, which can be delivered
+  // synchronously from within Pull() or asynchronously later.
+  // Asks the session to resume sending this stream once an asynchronous pull
+  // has produced data or ended. The stream's session is held weakly and the
+  // pull may complete long after it was started.
+  void ResumeAfterAsyncPull() {
+    const auto& session = stream_->session_;
+    if (stream_->is_destroyed() || !session || session->is_destroyed()) return;
+    session->ResumeStream(stream_->id());
+  }
+
+  void OnPullResult(int status,
+                    const DataQueue::Vec* vecs,
+                    size_t count,
+                    bob::Done done) {
+    // The status should never be wait here.
+    DCHECK_NE(status, bob::Status::STATUS_WAIT);
+
+    if (status < 0) {
+      // If next_pending_ is true then a pull from the reader ended up
+      // being asynchronous, our stream is blocking waiting for the data,
+      // but we have an error! oh no! We need to error the stream.
+      if (flags_.next_pending) {
+        flags_.next_pending = false;
+        stream_->Destroy(QuicError::ForNgtcp2Error(NGTCP2_ERR_INTERNAL));
+        // We do not need to worry about calling MarkErrored in this case
+        // since we are immediately destroying the stream which will
+        // release the outbound buffer anyway.
+      }
+      return;
+    }
+
+    if (status == bob::Status::STATUS_EOS) {
+      DCHECK_EQ(count, 0);
+      DCHECK_NULL(vecs);
+      MarkEnded();
+      // If next_pending_ is true then a pull from the reader ended up
+      // being asynchronous, our stream is blocking waiting for the data.
+      // Here, there is no more data to read, but we will might have data
+      // in the uncommitted queue. We'll resume the stream so that the
+      // session will try to read from it again.
+      // We must clear next_pending_ before calling ResumeStream because
+      // ResumeStream can synchronously re-enter Outbound::Pull.
+      if (flags_.next_pending) {
+        flags_.next_pending = false;
+        ResumeAfterAsyncPull();
+      }
+      return;
+    }
+
+    if (status == bob::Status::STATUS_BLOCK) {
+      DCHECK_EQ(count, 0);
+      DCHECK_NULL(vecs);
+      // If next_pending_ is true then a pull from the reader ended up
+      // being asynchronous, our stream is blocking waiting for the data.
+      // Here, we're still blocking! so there's nothing left for us to do!
+      return;
+    }
+
+    DCHECK_EQ(status, bob::Status::STATUS_CONTINUE);
+    // If the read returns bytes, those will be added to the uncommitted
+    // bytes in the queue.
+    Append(vecs, count, std::move(done));
+
+    // If next_pending_ is true, then a pull from the reader ended up
+    // being asynchronous, our stream is blocking waiting for the data.
+    // Now that we have data, let's resume the stream so the session will
+    // pull from it again.
+    // We must clear next_pending_ before calling ResumeStream because
+    // ResumeStream can synchronously re-enter Outbound::Pull.
+    if (flags_.next_pending) {
+      flags_.next_pending = false;
+      ResumeAfterAsyncPull();
+    }
+  }
+
   int Pull(bob::Next<ngtcp2_vec> next,
            int options,
            ngtcp2_vec* data,
@@ -703,65 +785,17 @@ class Stream::Outbound final : public MemoryRetainer {
     // uncommitted bytes but we want to go ahead and pull some more. We request
     // that the pull is sync but allow for it to be async.
     int ret = reader_->Pull(
-        [this](auto status, auto vecs, auto count, auto done) {
-          // The status should never be wait here.
-          DCHECK_NE(status, bob::Status::STATUS_WAIT);
-
-          if (status < 0) {
-            // If next_pending_ is true then a pull from the reader ended up
-            // being asynchronous, our stream is blocking waiting for the data,
-            // but we have an error! oh no! We need to error the stream.
-            if (flags_.next_pending) {
-              flags_.next_pending = false;
-              stream_->Destroy(QuicError::ForNgtcp2Error(NGTCP2_ERR_INTERNAL));
-              // We do not need to worry about calling MarkErrored in this case
-              // since we are immediately destroying the stream which will
-              // release the outbound buffer anyway.
-            }
-            return;
-          }
-
-          if (status == bob::Status::STATUS_EOS) {
-            DCHECK_EQ(count, 0);
-            DCHECK_NULL(vecs);
-            MarkEnded();
-            // If next_pending_ is true then a pull from the reader ended up
-            // being asynchronous, our stream is blocking waiting for the data.
-            // Here, there is no more data to read, but we will might have data
-            // in the uncommitted queue. We'll resume the stream so that the
-            // session will try to read from it again.
-            // We must clear next_pending_ before calling ResumeStream because
-            // ResumeStream can synchronously re-enter Outbound::Pull.
-            if (flags_.next_pending) {
-              flags_.next_pending = false;
-              stream_->session().ResumeStream(stream_->id());
-            }
-            return;
-          }
-
-          if (status == bob::Status::STATUS_BLOCK) {
-            DCHECK_EQ(count, 0);
-            DCHECK_NULL(vecs);
-            // If next_pending_ is true then a pull from the reader ended up
-            // being asynchronous, our stream is blocking waiting for the data.
-            // Here, we're still blocking! so there's nothing left for us to do!
-            return;
-          }
-
-          DCHECK_EQ(status, bob::Status::STATUS_CONTINUE);
-          // If the read returns bytes, those will be added to the uncommitted
-          // bytes in the queue.
-          Append(vecs, count, std::move(done));
-
-          // If next_pending_ is true, then a pull from the reader ended up
-          // being asynchronous, our stream is blocking waiting for the data.
-          // Now that we have data, let's resume the stream so the session will
-          // pull from it again.
-          // We must clear next_pending_ before calling ResumeStream because
-          // ResumeStream can synchronously re-enter Outbound::Pull.
-          if (flags_.next_pending) {
-            flags_.next_pending = false;
-            stream_->session().ResumeStream(stream_->id());
+        [weak = weak_from_this()](int status,
+                                  const DataQueue::Vec* vecs,
+                                  size_t count,
+                                  bob::Done done) {
+          // A read can complete asynchronously (e.g. from a FileHandle) after
+          // the stream was destroyed and released this Outbound. The data is
+          // then simply dropped; releasing |done| frees it. Holding the
+          // locked reference also keeps this Outbound alive if handling the
+          // result destroys the stream.
+          if (auto self = weak.lock()) {
+            self->OnPullResult(status, vecs, count, std::move(done));
           }
         },
         bob::OPTIONS_SYNC,
@@ -1332,7 +1366,7 @@ void Stream::set_outbound(std::shared_ptr<DataQueue> source) {
   if (!source || !is_writable()) return;
   Debug(this, "Setting the outbound data source");
   DCHECK_NULL(outbound_);
-  outbound_ = std::make_unique<Outbound>(this, std::move(source));
+  outbound_ = std::make_shared<Outbound>(this, std::move(source));
   state()->has_outbound = 1;
   // Note: We intentionally do NOT call ResumeStream here. During
   // construction, the stream has not yet been added to the session's
@@ -1351,7 +1385,7 @@ void Stream::InitStreaming() {
     return THROW_ERR_INVALID_STATE(env, "Stream is not writable");
   }
   Debug(this, "Initializing streaming outbound source");
-  outbound_ = std::make_unique<Outbound>(this);
+  outbound_ = std::make_shared<Outbound>(this);
   state()->has_outbound = 1;
   if (!is_pending()) session_->ResumeStream(id());
 }
