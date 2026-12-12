@@ -471,7 +471,9 @@ class Stream final : public AsyncWrap,
   ArenaSlotBase stats_slot_;
   ArenaSlotBase state_slot_;
   BaseObjectWeakPtr<Session> session_;
-  std::unique_ptr<Outbound> outbound_;
+  // Shared so that asynchronous DataQueue reads can hold a weak reference;
+  // see Stream::Outbound.
+  std::shared_ptr<Outbound> outbound_;
   std::shared_ptr<DataQueue> inbound_;
   BaseObjectWeakPtr<Blob::Reader> reader_;
   std::unique_ptr<RecvAccumulator> recv_accumulator_;
