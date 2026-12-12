@@ -100,7 +100,8 @@ async function testFile() {
         w.close();
         process.stdout.write('RESULT:' + JSON.stringify(filename) + '\\n');
       });
-      process.stdout.write('READY\\n');
+      // Let libuv register the watcher with kqueue before the parent writes.
+      setImmediate(() => process.stdout.write('READY\\n'));
     `,
     trigger() {
       fs.writeFileSync(file, 'y');
