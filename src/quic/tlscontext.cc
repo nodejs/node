@@ -36,6 +36,8 @@ using ncrypto::SSLSessionPointer;
 using v8::Array;
 using v8::ArrayBuffer;
 using v8::ArrayBufferView;
+using v8::Global;
+using v8::Isolate;
 using v8::Just;
 using v8::Local;
 using v8::Maybe;
@@ -97,87 +99,89 @@ void EnableTrace(Environment* env, BIOPointer* bio, SSL* ssl) {
 #endif
 }
 
+// Appends |item| to |out| if it has the type T expects. Returns Just(false)
+// on a type mismatch so the caller can report it, or Nothing if appending
+// failed with a pending exception.
+template <typename T>
+Maybe<bool> TryAppendOptionItem(Environment* env,
+                                Local<Value> item,
+                                std::vector<T>* out) {
+  if constexpr (std::is_same<T, crypto::KeyObjectData>::value) {
+    if (!crypto::KeyObjectHandle::HasInstance(env, item)) return Just(false);
+    crypto::KeyObjectHandle* handle;
+    ASSIGN_OR_RETURN_UNWRAP(&handle, item, Nothing<bool>());
+    out->push_back(handle->Data().addRef());
+    return Just(true);
+  } else if constexpr (std::is_same<T, Store>::value) {
+    Store store;
+    if (item->IsArrayBufferView()) {
+      if (!Store::From(item.As<ArrayBufferView>()).To(&store)) {
+        return Nothing<bool>();
+      }
+    } else if (item->IsArrayBuffer()) {
+      if (!Store::From(item.As<ArrayBuffer>()).To(&store)) {
+        return Nothing<bool>();
+      }
+    } else {
+      return Just(false);
+    }
+    out->push_back(std::move(store));
+    return Just(true);
+  }
+}
+
 template <typename T, typename Opt, std::vector<T> Opt::*member>
 bool SetOption(Environment* env,
                Opt* options,
                const Local<Object>& object,
                const Local<String>& name) {
   Local<Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
 
   if (value->IsUndefined()) return true;
 
   // The value can be either a single item or an array of items.
-
+  Utf8Value namestr(env->isolate(), name);
+  bool ok = true;
   if (value->IsArray()) {
-    auto context = env->context();
-    auto values = value.As<Array>();
-    uint32_t count = values->Length();
-    for (uint32_t n = 0; n < count; n++) {
-      Local<Value> item;
-      if (!values->Get(context, n).ToLocal(&item)) {
+    // The visitor must not throw and its element handles die with each
+    // call, so hold the elements in Globals and append them afterwards,
+    // where Store::From can report allocation failure.
+    Isolate* isolate = env->isolate();
+    std::vector<Global<Value>> items;
+    if (!ForEachOwnArrayElement(env,
+                                value.As<Array>(),
+                                namestr.ToStringView(),
+                                [&](uint32_t, Local<Value> item) {
+                                  items.emplace_back(isolate, item);
+                                  return true;
+                                })
+             .IsJust()) {
+      return false;
+    }
+    for (const auto& item : items) {
+      if (!TryAppendOptionItem(env, item.Get(isolate), &(options->*member))
+               .To(&ok)) {
         return false;
       }
-      if constexpr (std::is_same<T, crypto::KeyObjectData>::value) {
-        if (crypto::KeyObjectHandle::HasInstance(env, item)) {
-          crypto::KeyObjectHandle* handle;
-          ASSIGN_OR_RETURN_UNWRAP(&handle, item, false);
-          (options->*member).push_back(handle->Data().addRef());
-        } else {
-          Utf8Value namestr(env->isolate(), name);
-          THROW_ERR_INVALID_ARG_TYPE(
-              env, "%s value must be a key object", namestr);
-          return false;
-        }
-      } else if constexpr (std::is_same<T, Store>::value) {
-        if (item->IsArrayBufferView()) {
-          Store store;
-          if (!Store::From(item.As<ArrayBufferView>()).To(&store)) return false;
-          (options->*member).push_back(std::move(store));
-        } else if (item->IsArrayBuffer()) {
-          Store store;
-          if (!Store::From(item.As<ArrayBuffer>()).To(&store)) return false;
-          (options->*member).push_back(std::move(store));
-        } else {
-          Utf8Value namestr(env->isolate(), name);
-          THROW_ERR_INVALID_ARG_TYPE(
-              env,
-              "%s value must be an array buffer or array buffer view",
-              *namestr);
-          return false;
-        }
-      }
+      if (!ok) break;
     }
   } else {
-    if constexpr (std::is_same<T, crypto::KeyObjectData>::value) {
-      if (crypto::KeyObjectHandle::HasInstance(env, value)) {
-        crypto::KeyObjectHandle* handle;
-        ASSIGN_OR_RETURN_UNWRAP(&handle, value, false);
-        (options->*member).push_back(handle->Data().addRef());
-      } else {
-        Utf8Value namestr(env->isolate(), name);
-        THROW_ERR_INVALID_ARG_TYPE(
-            env, "%s value must be a key object", namestr);
-        return false;
-      }
-    } else if constexpr (std::is_same<T, Store>::value) {
-      if (value->IsArrayBufferView()) {
-        Store store;
-        if (!Store::From(value.As<ArrayBufferView>()).To(&store)) return false;
-        (options->*member).push_back(std::move(store));
-      } else if (value->IsArrayBuffer()) {
-        Store store;
-        if (!Store::From(value.As<ArrayBuffer>()).To(&store)) return false;
-        (options->*member).push_back(std::move(store));
-      } else {
-        Utf8Value namestr(env->isolate(), name);
-        THROW_ERR_INVALID_ARG_TYPE(
-            env,
-            "%s value must be an array buffer or array buffer view",
-            *namestr);
-        return false;
-      }
+    if (!TryAppendOptionItem(env, value, &(options->*member)).To(&ok)) {
+      return false;
     }
+  }
+
+  if (!ok) {
+    if constexpr (std::is_same<T, crypto::KeyObjectData>::value) {
+      THROW_ERR_INVALID_ARG_TYPE(env, "%s value must be a key object", namestr);
+    } else {
+      THROW_ERR_INVALID_ARG_TYPE(
+          env,
+          "%s value must be an array buffer or array buffer view",
+          namestr);
+    }
+    return false;
   }
   return true;
 }

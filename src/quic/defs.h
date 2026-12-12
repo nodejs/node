@@ -30,14 +30,76 @@ namespace node::quic {
   DISALLOW_COPY(Name)                                                          \
   DISALLOW_MOVE(Name)
 
+// Reads the own data property |name| from |object| without running any
+// user JavaScript. The prototype chain is never consulted, and getters and
+// Proxy traps are never invoked. A missing property yields undefined. If
+// |object| is a Proxy or |name| is an accessor property, an
+// ERR_INVALID_ARG_TYPE / ERR_INVALID_ARG_VALUE error is thrown and an empty
+// MaybeLocal is returned.
+v8::MaybeLocal<v8::Value> GetOwnOption(Environment* env,
+                                       v8::Local<v8::Object> object,
+                                       v8::Local<v8::String> name);
+
+// Returns the enumerable, own string-keyed property names of |object|
+// (numeric keys converted to strings) without running user JavaScript.
+// Throws ERR_INVALID_ARG_TYPE if |object| is a Proxy.
+v8::MaybeLocal<v8::Array> GetOwnOptionNames(Environment* env,
+                                            v8::Local<v8::Object> object);
+
+// Calls |visitor| for each element of |array| without running user
+// JavaScript. Holes are visited as undefined. If reading an element would run
+// JavaScript (an accessor element, or a getter inherited through a modified
+// prototype), ERR_INVALID_ARG_VALUE is thrown using |label| and Nothing is
+// returned. Returns Just(false) if the visitor stopped the iteration by
+// returning kBreak, Just(true) otherwise.
+//
+// The visitor runs inside v8::Array::Iterate: each element handle is only
+// valid for the duration of its call, and the visitor must neither run
+// JavaScript nor throw. It records any error and returns kBreak instead; the
+// caller throws once iteration has returned.
+using ArrayElementVisitor = v8::Array::CallbackResult (*)(
+    uint32_t index, v8::Local<v8::Value> element, void* data);
+v8::Maybe<bool> IterateOwnArrayElements(Environment* env,
+                                        v8::Local<v8::Array> array,
+                                        std::string_view label,
+                                        ArrayElementVisitor visitor,
+                                        void* data);
+
+// Convenience wrapper around IterateOwnArrayElements for a callable taking
+// (uint32_t index, v8::Local<v8::Value> element) and returning true to
+// continue or false to stop.
+template <typename Fn>
+v8::Maybe<bool> ForEachOwnArrayElement(Environment* env,
+                                       v8::Local<v8::Array> array,
+                                       std::string_view label,
+                                       Fn&& fn) {
+  using F = std::remove_reference_t<Fn>;
+  return IterateOwnArrayElements(
+      env,
+      array,
+      label,
+      [](uint32_t index, v8::Local<v8::Value> element, void* data) {
+        return (*static_cast<F*>(data))(index, element)
+                   ? v8::Array::CallbackResult::kContinue
+                   : v8::Array::CallbackResult::kBreak;
+      },
+      &fn);
+}
+
 template <typename Opt, std::string Opt::*member>
 bool SetOption(Environment* env,
                Opt* options,
                const v8::Local<v8::Object>& object,
                const v8::Local<v8::String>& name) {
   v8::Local<v8::Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
+    if (!value->IsString()) {
+      Utf8Value nameStr(env->isolate(), name);
+      THROW_ERR_INVALID_ARG_TYPE(
+          env, "The %s option must be a string", nameStr);
+      return false;
+    }
     Utf8Value utf8(env->isolate(), value);
     options->*member = utf8.ToString();
   }
@@ -50,7 +112,7 @@ bool SetOption(Environment* env,
                const v8::Local<v8::Object>& object,
                const v8::Local<v8::String>& name) {
   v8::Local<v8::Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
     options->*member = value->BooleanValue(env->isolate());
   }
@@ -63,7 +125,7 @@ bool SetOption(Environment* env,
                const v8::Local<v8::Object>& object,
                const v8::Local<v8::String>& name) {
   v8::Local<v8::Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
     if (!value->IsUint32()) {
       Utf8Value nameStr(env->isolate(), name);
@@ -89,7 +151,7 @@ bool SetOption(Environment* env,
                const v8::Local<v8::Object>& object,
                const v8::Local<v8::String>& name) {
   v8::Local<v8::Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
     if (!value->IsUint32()) {
       Utf8Value nameStr(env->isolate(), name);
@@ -122,7 +184,7 @@ bool SetOption(Environment* env,
                const v8::Local<v8::Object>& object,
                const v8::Local<v8::String>& name) {
   v8::Local<v8::Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
 
   if (!value->IsUndefined()) {
     if (!value->IsBigInt() && !value->IsNumber()) {
