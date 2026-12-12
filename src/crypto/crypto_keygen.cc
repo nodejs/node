@@ -29,12 +29,13 @@ namespace crypto {
 // NamedKeyPairGenJob input arguments:
 //   1. CryptoJobMode
 //   2. Algorithm name
-//   3. Public Format
-//   4. Public Type
-//   5. Private Format
-//   6. Private Type
-//   7. Cipher
-//   8. Passphrase
+//   3. Paramset
+//   4. Public Format
+//   5. Public Type
+//   6. Private Format
+//   7. Private Type
+//   8. Cipher
+//   9. Passphrase
 Maybe<void> NamedKeyPairGenTraits::AdditionalConfig(
     CryptoJobMode mode,
     const FunctionCallbackInfo<Value>& args,
@@ -45,7 +46,8 @@ Maybe<void> NamedKeyPairGenTraits::AdditionalConfig(
   const auto* algorithm = ncrypto::KeyAlgorithm::FromName(*name);
   // Traditional key generation accepts lowercase key types; Web Crypto passes
   // normalized algorithm names and checks availability during normalization.
-  if (algorithm == nullptr || (!algorithm->isOkp() && !algorithm->isPqc()) ||
+  if (algorithm == nullptr ||
+      (!algorithm->isOkp() && !algorithm->isPqc() && !algorithm->isGost()) ||
       (mode != kCryptoJobWebCrypto &&
        (std::string_view(*name, name.length()) != algorithm->keyTypeName() ||
         !algorithm->isAvailable()))) {
@@ -59,12 +61,27 @@ Maybe<void> NamedKeyPairGenTraits::AdditionalConfig(
 
   *offset += 1;
 
+  CHECK(args[*offset]->IsString());
+  Utf8Value paramset(args.GetIsolate(), args[*offset]);
+  params->params.paramset.assign(*paramset, paramset.length());
+  *offset += 1;
+
   return JustVoid();
 }
 
 EVPKeyCtxPointer NamedKeyPairGenTraits::Setup(NamedKeyPairGenConfig* params) {
   auto ctx = EVPKeyCtxPointer::NewFromAlgorithm(*params->params.algorithm);
   if (!ctx || !ctx.initForKeygen()) return {};
+  if (!params->params.paramset.empty()) {
+    char* ps = const_cast<char*>(params->params.paramset.c_str());
+    OSSL_PARAM ossl_params[] = {
+        OSSL_PARAM_construct_utf8_string("paramset", ps, 0),
+        OSSL_PARAM_END,
+    };
+    if (EVP_PKEY_CTX_set_params(ctx.get(), ossl_params) != 1) {
+      return {};
+    }
+  }
   return ctx;
 }
 
