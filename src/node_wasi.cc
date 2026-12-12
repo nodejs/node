@@ -65,11 +65,14 @@ static MaybeLocal<Value> WASIException(Local<Context> context,
   if (!Exception::Error(js_msg)->ToObject(context).ToLocal(&e))
     return MaybeLocal<Value>();
 
-  if (e->Set(context,
-             env->errno_string(),
-             Integer::New(isolate, errorno)).IsNothing() ||
-      e->Set(context, env->code_string(), js_code).IsNothing() ||
-      e->Set(context, env->syscall_string(), js_syscall).IsNothing()) {
+  // CreateDataProperty, not Set, so that setters for these names found on
+  // the prototype chain are not run.
+  if (e->CreateDataProperty(
+           context, env->errno_string(), Integer::New(isolate, errorno))
+          .IsNothing() ||
+      e->CreateDataProperty(context, env->code_string(), js_code).IsNothing() ||
+      e->CreateDataProperty(context, env->syscall_string(), js_syscall)
+          .IsNothing()) {
     return MaybeLocal<Value>();
   }
 
