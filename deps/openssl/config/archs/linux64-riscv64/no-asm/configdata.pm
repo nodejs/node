@@ -199,7 +199,6 @@ our %config = (
         "CT-VALIDATION",
         "DEMOS",
         "EC_EXPLICIT_CURVES",
-        "EC_NISTP_64_GCC_128",
         "EGD",
         "EXTERNAL-TESTS",
         "FIPS-JITTER",
@@ -242,7 +241,6 @@ our %config = (
         "OPENSSL_NO_DEMOS",
         "OPENSSL_NO_DYNAMIC_ENGINE",
         "OPENSSL_NO_EC_EXPLICIT_CURVES",
-        "OPENSSL_NO_EC_NISTP_64_GCC_128",
         "OPENSSL_NO_EGD",
         "OPENSSL_NO_ENGINE",
         "OPENSSL_NO_EXTERNAL_TESTS",
@@ -280,7 +278,7 @@ our %config = (
     ],
     "openssl_sys_defines" => [],
     "openssldir" => "",
-    "options" => "enable-ssl-trace enable-fips enable-zlib --with-zlib-include=../../zlib enable-brotli --with-brotli-include=../../brotli/c/include enable-zstd --with-zstd-include=../../zstd/lib no-allocfail-tests no-asan no-asm no-atexit no-brotli-dynamic no-buildtest-c++ no-crypto-mdebug no-ct-validation no-demos no-dynamic-engine no-ec_explicit_curves no-ec_nistp_64_gcc_128 no-egd no-engine no-external-tests no-fips-jitter no-fuzz-afl no-fuzz-libfuzzer no-h3demo no-hqinterop no-jitter no-ktls no-lms no-md2 no-msan no-pie no-rc5 no-sctp no-shared no-sslkeylog no-static-engine no-static-vcruntime no-tests no-tfo no-tls-deprecated-ec no-trace no-ubsan no-unit-test no-unit-tests no-uplink no-weak-ssl-ciphers no-winstore no-zlib-dynamic no-zstd-dynamic",
+    "options" => "enable-ssl-trace enable-fips enable-zlib --with-zlib-include=../../zlib enable-brotli --with-brotli-include=../../brotli/c/include enable-zstd --with-zstd-include=../../zstd/lib enable-ec_nistp_64_gcc_128 no-allocfail-tests no-asan no-asm no-atexit no-brotli-dynamic no-buildtest-c++ no-crypto-mdebug no-ct-validation no-demos no-dynamic-engine no-ec_explicit_curves no-egd no-engine no-external-tests no-fips-jitter no-fuzz-afl no-fuzz-libfuzzer no-h3demo no-hqinterop no-jitter no-ktls no-lms no-md2 no-msan no-pie no-rc5 no-sctp no-shared no-sslkeylog no-static-engine no-static-vcruntime no-tests no-tfo no-tls-deprecated-ec no-trace no-ubsan no-unit-test no-unit-tests no-uplink no-weak-ssl-ciphers no-winstore no-zlib-dynamic no-zstd-dynamic",
     "patch" => "1",
     "perl_archname" => "x86_64-linux-gnu-thread-multi",
     "perl_cmd" => "/usr/bin/perl",
@@ -297,6 +295,7 @@ our %config = (
         "--with-brotli-include=../../brotli/c/include",
         "enable-zstd",
         "--with-zstd-include=../../zstd/lib",
+        "enable-ec_nistp_64_gcc_128",
         "no-asm",
         "linux64-riscv64"
     ],
@@ -585,7 +584,6 @@ our %disabled = (
     "demos" => "default",
     "dynamic-engine" => "cascade",
     "ec_explicit_curves" => "default",
-    "ec_nistp_64_gcc_128" => "default",
     "egd" => "default",
     "engine" => "default",
     "external-tests" => "default",
@@ -8885,6 +8883,11 @@ our %unified_info = (
                 "crypto/ec/libcrypto-lib-eck_prn.o",
                 "crypto/ec/libcrypto-lib-ecp_mont.o",
                 "crypto/ec/libcrypto-lib-ecp_nist.o",
+                "crypto/ec/libcrypto-lib-ecp_nistp224.o",
+                "crypto/ec/libcrypto-lib-ecp_nistp256.o",
+                "crypto/ec/libcrypto-lib-ecp_nistp384.o",
+                "crypto/ec/libcrypto-lib-ecp_nistp521.o",
+                "crypto/ec/libcrypto-lib-ecp_nistputil.o",
                 "crypto/ec/libcrypto-lib-ecp_oct.o",
                 "crypto/ec/libcrypto-lib-ecp_smpl.o",
                 "crypto/ec/libcrypto-lib-ecx_backend.o",
@@ -8910,6 +8913,11 @@ our %unified_info = (
                 "crypto/ec/libfips-lib-ecdsa_vrf.o",
                 "crypto/ec/libfips-lib-ecp_mont.o",
                 "crypto/ec/libfips-lib-ecp_nist.o",
+                "crypto/ec/libfips-lib-ecp_nistp224.o",
+                "crypto/ec/libfips-lib-ecp_nistp256.o",
+                "crypto/ec/libfips-lib-ecp_nistp384.o",
+                "crypto/ec/libfips-lib-ecp_nistp521.o",
+                "crypto/ec/libfips-lib-ecp_nistputil.o",
                 "crypto/ec/libfips-lib-ecp_oct.o",
                 "crypto/ec/libfips-lib-ecp_smpl.o",
                 "crypto/ec/libfips-lib-ecx_backend.o",
@@ -23438,6 +23446,21 @@ our %unified_info = (
         "crypto/ec/libcrypto-lib-ecp_nist.o" => [
             "crypto/ec/ecp_nist.c"
         ],
+        "crypto/ec/libcrypto-lib-ecp_nistp224.o" => [
+            "crypto/ec/ecp_nistp224.c"
+        ],
+        "crypto/ec/libcrypto-lib-ecp_nistp256.o" => [
+            "crypto/ec/ecp_nistp256.c"
+        ],
+        "crypto/ec/libcrypto-lib-ecp_nistp384.o" => [
+            "crypto/ec/ecp_nistp384.c"
+        ],
+        "crypto/ec/libcrypto-lib-ecp_nistp521.o" => [
+            "crypto/ec/ecp_nistp521.c"
+        ],
+        "crypto/ec/libcrypto-lib-ecp_nistputil.o" => [
+            "crypto/ec/ecp_nistputil.c"
+        ],
         "crypto/ec/libcrypto-lib-ecp_oct.o" => [
             "crypto/ec/ecp_oct.c"
         ],
@@ -23512,6 +23535,21 @@ our %unified_info = (
         ],
         "crypto/ec/libfips-lib-ecp_nist.o" => [
             "crypto/ec/ecp_nist.c"
+        ],
+        "crypto/ec/libfips-lib-ecp_nistp224.o" => [
+            "crypto/ec/ecp_nistp224.c"
+        ],
+        "crypto/ec/libfips-lib-ecp_nistp256.o" => [
+            "crypto/ec/ecp_nistp256.c"
+        ],
+        "crypto/ec/libfips-lib-ecp_nistp384.o" => [
+            "crypto/ec/ecp_nistp384.c"
+        ],
+        "crypto/ec/libfips-lib-ecp_nistp521.o" => [
+            "crypto/ec/ecp_nistp521.c"
+        ],
+        "crypto/ec/libfips-lib-ecp_nistputil.o" => [
+            "crypto/ec/ecp_nistputil.c"
         ],
         "crypto/ec/libfips-lib-ecp_oct.o" => [
             "crypto/ec/ecp_oct.c"
@@ -25646,6 +25684,11 @@ our %unified_info = (
             "crypto/ec/libcrypto-lib-eck_prn.o",
             "crypto/ec/libcrypto-lib-ecp_mont.o",
             "crypto/ec/libcrypto-lib-ecp_nist.o",
+            "crypto/ec/libcrypto-lib-ecp_nistp224.o",
+            "crypto/ec/libcrypto-lib-ecp_nistp256.o",
+            "crypto/ec/libcrypto-lib-ecp_nistp384.o",
+            "crypto/ec/libcrypto-lib-ecp_nistp521.o",
+            "crypto/ec/libcrypto-lib-ecp_nistputil.o",
             "crypto/ec/libcrypto-lib-ecp_oct.o",
             "crypto/ec/libcrypto-lib-ecp_smpl.o",
             "crypto/ec/libcrypto-lib-ecx_backend.o",
@@ -27508,6 +27551,11 @@ our %unified_info = (
             "crypto/ec/libfips-lib-ecdsa_vrf.o",
             "crypto/ec/libfips-lib-ecp_mont.o",
             "crypto/ec/libfips-lib-ecp_nist.o",
+            "crypto/ec/libfips-lib-ecp_nistp224.o",
+            "crypto/ec/libfips-lib-ecp_nistp256.o",
+            "crypto/ec/libfips-lib-ecp_nistp384.o",
+            "crypto/ec/libfips-lib-ecp_nistp521.o",
+            "crypto/ec/libfips-lib-ecp_nistputil.o",
             "crypto/ec/libfips-lib-ecp_oct.o",
             "crypto/ec/libfips-lib-ecp_smpl.o",
             "crypto/ec/libfips-lib-ecx_backend.o",
@@ -28182,9 +28230,6 @@ my %disabled_info = (
     },
     "ec_explicit_curves" => {
         "macro" => "OPENSSL_NO_EC_EXPLICIT_CURVES"
-    },
-    "ec_nistp_64_gcc_128" => {
-        "macro" => "OPENSSL_NO_EC_NISTP_64_GCC_128"
     },
     "egd" => {
         "macro" => "OPENSSL_NO_EGD"
