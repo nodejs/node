@@ -5,7 +5,12 @@
 // and the cache is used when built in modules are compiled.
 // Otherwise, verifies that no cache is used when compiling builtins.
 
-require('../common');
+const common = require('../common');
+
+if (process.config.variables.coverage) {
+  common.skip('Test does not work with coverage builds');
+}
+
 const { isMainThread } = require('worker_threads');
 const assert = require('assert');
 const {
