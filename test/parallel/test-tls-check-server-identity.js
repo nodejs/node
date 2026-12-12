@@ -366,6 +366,13 @@ const tests = [
       subject: {}
     }
   },
+  // Escaped DNS name after an unescaped one
+  {
+    host: 'a.b.a.com', cert: {
+      subjectaltname: 'DNS:a.b.a.com, DNS:"b.a.com"',
+      subject: {}
+    }
+  },
   {
     host: 'bxa.a.com',
     cert: {
