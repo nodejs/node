@@ -666,7 +666,7 @@ void Parser::DeserializeScopeChain(
   InitializeEmptyScopeChain(info);
   DirectHandle<ScopeInfo> outer_scope_info;
   if (maybe_outer_scope_info.ToHandle(&outer_scope_info)) {
-    DCHECK_EQ(ThreadId::Current(), isolate->thread_id());
+    DCHECK_EQ(base::ThreadId::Current(), isolate->thread_id());
     Tagged<Script> eval_from_script = *script;
     Tagged<ScopeInfo> eval_from_scope_info;
     if (eval_from_script->has_eval_from_scope_info()) {
@@ -869,11 +869,6 @@ FunctionLiteral* Parser::DoParseProgram(Isolate* isolate, ParseInfo* info,
         info->ast_value_factory()->Internalize(isolate);
       }
       CheckConflictingVarDeclarations(scope);
-      if (flags().is_eval() && !has_error() &&
-          scope->HasConflictingArgumentsVarDeclaration(ast_value_factory())) {
-        ReportVarRedeclarationIn(ast_value_factory()->arguments_string(),
-                                 scope);
-      }
     }
 
     // For sloppy eval though, we clear dynamic variables created for toplevel

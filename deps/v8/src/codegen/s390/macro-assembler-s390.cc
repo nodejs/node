@@ -2088,8 +2088,7 @@ void MacroAssembler::AssertUnreachable(AbortReason reason) {
 void MacroAssembler::AssertZeroExtended(Register int32_register) {
   if (!v8_flags.slow_debug_code) return;
   ASM_CODE_COMMENT(this);
-  mov(r0, Operand(kMaxUInt32));
-  CmpS64(int32_register, r0);
+  CmpU64(int32_register, Operand(kMaxUInt32));
   Check(le, AbortReason::k32BitValueInRegisterIsNotZeroExtended);
 }
 
@@ -4706,6 +4705,56 @@ void MacroAssembler::LoadEntrypointFromJSDispatchTable(Register destination,
   LoadU64(destination, MemOperand(scratch, JSDispatchEntry::kEntrypointOffset));
 }
 
+void MacroAssembler::LoadExternalPointerField(Register destination,
+                                              MemOperand field_operand,
+                                              ExternalPointerTagRange tag_range,
+                                              Register isolate_root) {
+  DCHECK(!AreAliased(destination, isolate_root));
+  ASM_CODE_COMMENT(this);
+#ifdef V8_COMPRESS_POINTERS
+  DCHECK(!tag_range.IsEmpty());
+  DCHECK(!IsSharedExternalPointerType(tag_range));
+  {
+    UseScratchRegisterScope temps(this);
+    Register external_table = temps.Acquire();
+    if (isolate_root == no_reg) {
+      DCHECK(root_array_available_);
+      isolate_root = kRootRegister;
+    }
+    LoadU64(external_table,
+            MemOperand(isolate_root,
+                       IsolateData::external_pointer_table_offset() +
+                           Internals::kExternalEntityTableBasePointerOffset));
+    LoadU32(destination, field_operand);
+    ShiftRightU64(destination, destination,
+                  Operand(kExternalPointerIndexShift));
+    ShiftLeftU64(destination, destination,
+                 Operand(kExternalPointerTableEntrySizeLog2));
+    LoadU64(destination, MemOperand(external_table, destination));
+  }
+
+  // We don't expect to see empty fields here. If this is ever needed, consider
+  // using an dedicated empty value entry for those tags instead (i.e. an entry
+  // with the right tag and nullptr payload).
+  // Although interceptor callbacks can be empty in general, once we decide
+  // to generate a code loading a callback value it's guaranteed that the
+  // external pointer handle is not empty.
+  DCHECK(!ExternalPointerCanBeEmpty(tag_range) ||
+         kAnyInterceptorInfoExternalPointerTagRange.Contains(tag_range));
+
+  if (tag_range.Size() == 1) {
+    // The common and simple case: we expect exactly one tag.
+    static_assert(!V8_ENABLE_SANDBOX_BOOL);
+    AndP(destination, destination, Operand(kExternalPointerPayloadMask));
+  } else {
+    // Not currently supported. Implement once needed.
+    DCHECK_NE(tag_range, kAnyExternalPointerTagRange);
+    UNREACHABLE();
+  }
+#else
+  LoadU64(destination, field_operand);
+#endif  // V8_COMPRESS_POINTERS
+}
 
 void MacroAssembler::LoadCodeInstructionStart(Register destination,
                                               Register code_object,

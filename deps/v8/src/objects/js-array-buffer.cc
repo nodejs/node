@@ -5,7 +5,7 @@
 #include "src/objects/js-array-buffer.h"
 
 #include "src/api/api-inl.h"
-#include "src/common/synchronization-point-support.h"
+#include "src/base/synchronization-point-support.h"
 #include "src/execution/protectors-inl.h"
 #include "src/logging/counters.h"
 #include "src/objects/cpp-heap-object-wrapper-inl.h"
@@ -345,10 +345,11 @@ ArrayBufferExtension* JSArrayBuffer::CreateExtension(
       TrustedHeapLayout::InYoungGeneration(Tagged<JSArrayBuffer>(this))
           ? ArrayBufferExtension::Age::kYoung
           : ArrayBufferExtension::Age::kOld;
-  ArrayBufferExtension* extension = new ArrayBufferExtension(
-      std::move(backing_store), age, is_shared(), is_resizable_by_js());
+  ArrayBufferExtension* extension =
+      new ArrayBufferExtension(isolate->heap(), std::move(backing_store), age,
+                               is_shared(), is_resizable_by_js());
   SYNCHRONIZATION_POINT_TEST_ONLY("JSArrayBuffer::CreateExtension");
-  set_extension(extension);
+  set_extension(isolate, extension);
   isolate->heap()->AppendArrayBufferExtension(extension);
   return extension;
 }

@@ -9,7 +9,7 @@
 #include <sstream>
 
 #include "src/base/logging.h"
-#include "src/common/synchronization-point-support.h"
+#include "src/base/synchronization-point-support.h"
 #include "src/compiler/js-heap-broker.h"
 #include "src/compiler/pipeline-statistics.h"
 #include "src/flags/flags.h"
@@ -84,12 +84,12 @@ bool TurbolevFrontendPipeline::TurbolevPhaseMatchesFilter(
   return false;
 }
 
-
 TurbolevFrontendPipeline::TurbolevFrontendPipeline(PipelineData* data,
                                                    Linkage* linkage)
     : data_(*data),
       compilation_info_(maglev::MaglevCompilationInfo::NewForTurbolev(
           data->isolate(), data->broker(), data->info()->closure(),
+          data->info()->shared_info(), data->info()->bytecode_array(),
           data->info()->osr_offset(),
           data->info()->function_context_specializing(),
           data->info()->debug_name())) {
@@ -464,6 +464,11 @@ std::optional<maglev::Graph*> TurbolevFrontendPipeline::Run() {
   if (V8_UNLIKELY(v8_flags.print_turbolev_inline_functions)) {
     PrintInliningTreeDebugInfo();
   }
+#if defined(V8_FUZZILLI) || defined(V8_REDLINE)
+  if (v8_flags.fuzzilli_enable_optimized_code_coverage) {
+    graph_->ExtractOptimizedCodeCoverage();
+  }
+#endif
   return graph_;
 }
 
