@@ -181,23 +181,22 @@ void MarkGarbageCollectionStart(
 MaybeLocal<Object> GCPerformanceEntryTraits::GetDetails(
     Environment* env,
     const GCPerformanceEntry& entry) {
-  Local<Object> obj = Object::New(env->isolate());
+  Isolate* isolate = env->isolate();
+  Local<Context> context = env->context();
+  Local<Object> obj = Object::New(isolate);
 
-  if (!obj->Set(
-          env->context(),
-          env->kind_string(),
-          Integer::NewFromUnsigned(
-              env->isolate(),
-              entry.details.kind)).IsJust()) {
-    return MaybeLocal<Object>();
-  }
-
-  if (!obj->Set(
-          env->context(),
-          env->flags_string(),
-          Integer::NewFromUnsigned(
-              env->isolate(),
-              entry.details.flags)).IsJust()) {
+  // Use DefineOwnProperty rather than Set so that accessors installed on
+  // Object.prototype cannot be triggered (and re-enter JS) from here.
+  if (obj->DefineOwnProperty(
+             context,
+             env->kind_string(),
+             Integer::NewFromUnsigned(isolate, entry.details.kind))
+          .IsNothing() ||
+      obj->DefineOwnProperty(
+             context,
+             env->flags_string(),
+             Integer::NewFromUnsigned(isolate, entry.details.flags))
+          .IsNothing()) {
     return MaybeLocal<Object>();
   }
 
