@@ -164,6 +164,7 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
         "ffi",              // Experimental.
         "formats/jsonc",    // Experimental.
         "formats/yaml",     // Experimental.
+        "logger",           // Experimental.
         "quic",             // Experimental.
         "sqlite",           // Experimental.
         "stream/iter",      // Experimental.
@@ -540,6 +541,7 @@ MaybeLocal<Value> BuiltinLoader::CompileAndCall(Local<Context> context,
                                   realm->primordials()};
       return fn->Call(context, receiver, 4, arguments);
     }
+    case BuiltinSourceType::kDepsFunction:      // Handled in JS land.
     case BuiltinSourceType::kFunction:          // Handled in JS land.
     case BuiltinSourceType::kPerContextScript:  // Handled by
                                                 // InitializePrimordials

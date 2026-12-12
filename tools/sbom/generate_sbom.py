@@ -686,6 +686,13 @@ DEP_CATALOG = [
       root / 'deps/acorn/acorn/package.json'),
   },
   {
+    'name': 'logger',
+    'description': 'Structured logging facade for Node.js',
+    'purl_base': 'pkg:github/nodejs/logger',
+    'version_fn': lambda root: version_from_package_json(
+      root / 'deps/logger/package.json'),
+  },
+  {
     'name': 'amaro',
     'description': 'TypeScript type stripper for Node.js',
     'purl_base': 'pkg:npm/amaro',

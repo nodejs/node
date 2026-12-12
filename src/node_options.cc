@@ -875,6 +875,10 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             BOOL_FIELD(experimental_import_text),
             kAllowedInEnvvar,
             true);
+  AddOption("--experimental-logger",
+            "experimental node:logger module",
+            BOOL_FIELD(experimental_logger),
+            kAllowedInEnvvar);
   AddOption("--experimental-import-meta-resolve",
             "experimental ES Module import.meta.resolve() parentURL support",
             BOOL_FIELD(experimental_import_meta_resolve),

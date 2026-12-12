@@ -31,6 +31,7 @@ on:
           - libuv
           - lief
           - llhttp
+          - logger
           - nbytes
           - nixpkgs-unstable
           - nghttp2
@@ -207,6 +208,14 @@ jobs:
             label: dependencies
             run: |
               ./tools/dep_updaters/update-llhttp.sh > temp-output
+              cat temp-output
+              tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
+              rm temp-output
+          - id: logger
+            subsystem: deps
+            label: dependencies
+            run: |
+              ./tools/dep_updaters/update-logger.sh > temp-output
               cat temp-output
               tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
               rm temp-output
