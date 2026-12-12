@@ -981,9 +981,12 @@ class Parser : public AsyncWrap, public StreamListener {
       Local<Value> e = Exception::Error(env()->parse_error_string());
       Local<Object> obj = e->ToObject(env()->isolate()->GetCurrentContext())
         .ToLocalChecked();
-      obj->Set(env()->context(),
-               env()->bytes_parsed_string(),
-               nread_obj).Check();
+      // CreateDataProperty, not Set: Set would run setters for these names
+      // found on the prototype chain, while handling a parse error caused
+      // by the remote peer, and Check() would abort if one threw.
+      obj->CreateDataProperty(
+             env()->context(), env()->bytes_parsed_string(), nread_obj)
+          .Check();
       const char* errno_reason = llhttp_get_error_reason(&parser_);
 
       Local<String> code;
@@ -1000,8 +1003,10 @@ class Parser : public AsyncWrap, public StreamListener {
         reason = OneByteString(env()->isolate(), errno_reason);
       }
 
-      obj->Set(env()->context(), env()->code_string(), code).Check();
-      obj->Set(env()->context(), env()->reason_string(), reason).Check();
+      obj->CreateDataProperty(env()->context(), env()->code_string(), code)
+          .Check();
+      obj->CreateDataProperty(env()->context(), env()->reason_string(), reason)
+          .Check();
       return scope.Escape(e);
     }
 
