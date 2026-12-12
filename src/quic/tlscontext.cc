@@ -503,10 +503,10 @@ std::unique_ptr<TLSSession> TLSContext::NewSession(
     Session* session, const std::optional<SessionTicket>& maybeSessionTicket) {
   // Passing a session ticket only makes sense with a client session.
   CHECK_IMPLIES(session->is_server(), !maybeSessionTicket.has_value());
-  auto tls_session = std::make_unique<TLSSession>(
+  // The TLSSession is returned even if it is not valid, so that callers can
+  // check it and report its validation_error().
+  return std::make_unique<TLSSession>(
       session, shared_from_this(), maybeSessionTicket);
-  if (!tls_session->is_valid()) return nullptr;
-  return tls_session;
 }
 
 SSLCtxPointer TLSContext::Initialize(Environment* env) {
