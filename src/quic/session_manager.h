@@ -77,6 +77,9 @@ class SessionManager final {
 
   bool is_empty() const;
 
+  // True if a session was added with the given SCID and not yet removed.
+  bool HasSession(const CID& scid) const;
+
  private:
   // The sessions_ map holds strong owning references keyed by locally-
   // generated SCIDs. This is the single source of truth for session

@@ -155,6 +155,10 @@ void SessionManager::DestroyAllSessions() {
   primary_map_.clear();
 }
 
+bool SessionManager::HasSession(const CID& scid) const {
+  return sessions_.contains(scid);
+}
+
 bool SessionManager::is_empty() const {
   return sessions_.empty();
 }
