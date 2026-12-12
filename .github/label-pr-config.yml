@@ -9,6 +9,7 @@ subSystemLabels:
   /^src\/(?:node_)?crypto/: c++, crypto
   /^src\/debug_/: c++, debugger
   /^src\/udp_/: c++, dgram
+  /^src\/(?:ffi\/|node_ffi\.)/: c++, ffi
   /^src\/(?:fs_|node_file|node_stat_watcher)/: c++, fs
   /^src\/node_http_parser/: c++, http_parser
   /^src\/node_i18n/: c++, i18n-api
@@ -87,6 +88,7 @@ subSystemLabels:
   /^deps\/nghttp2\//: http2
   /^deps\/ngtcp2\//: quic
   /^deps\/amaro\//: strip-types
+  /^deps\/libffi\//: dependencies, ffi
   /^deps\/([^/]+)/: dependencies, $1
 
   ## JS subsystems
@@ -120,7 +122,8 @@ subSystemLabels:
 exlusiveLabels:
   # More specific tests
   /^test\/(?:parallel|sequential)\/test-(?:[^/]+-)?permission(?:-|\.)/: test, permission
-  /^test\/ffi\/test-ffi-permissions?(?:-|\.)/: test, permission
+  /^test\/ffi\/test-ffi-permissions?(?:-|\.)/: test, permission, ffi
+  /^test\/(?:ffi\/|parallel\/test-ffi-)/: test, ffi
   /^test\/addons\/no-addons\/permission\.js$/: test, addons, permission
   /^test\/es-module\/test-[^/]*-permission(?:-|\.)/: test, esm, permission
   /^test\/module-hooks\/test-[^/]*-permission(?:-|\.)/: test, module, loaders, permission
@@ -200,6 +203,7 @@ allJsSubSystems:
   - domain
   - events
   - esm
+  - ffi
   - fs
   - http
   - https
