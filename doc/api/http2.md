@@ -2492,15 +2492,30 @@ The `'timeout'` event is emitted when there is no activity on the Server for
 a given number of milliseconds set using `http2server.setTimeout()`.
 **Default:** 0 (no timeout)
 
-#### `server.close([callback])`
+#### `server.close([options][, callback])`
 
 <!-- YAML
 added: v8.4.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68221
+    description: Added the `options` argument with the `timeout` option.
 -->
 
+* `options` {Object}
+  * `timeout` {integer} The number of milliseconds to wait for existing
+    connections to close before destroying them. Must be greater than `0`.
+    **Default:** no timeout.
 * `callback` {Function}
 
-Stops the server from establishing new sessions and streams.
+Stops the server from establishing new sessions and streams. Existing streams
+can finish until the timeout expires, at which point the server destroys the
+remaining HTTP/2 connections and interrupts any streams still in progress.
+Repeated calls to `server.close()` during shutdown use the earliest deadline.
+
+If the server starts listening again, the previous timeout is canceled when
+the server emits `'listening'` or when `server.close()` is called on the
+listening server, whichever comes first.
 
 If `callback` is provided, it is not invoked until all active sessions have been
 closed, although the server has already stopped allowing new sessions. See
@@ -2777,15 +2792,34 @@ handshake will fail and no secure connection will be established.
 
 See the [Compatibility API][].
 
-#### `server.close([callback])`
+#### `server.close([options][, callback])`
 
 <!-- YAML
 added: v8.4.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68221
+    description: Added the `options` argument with the `timeout` option.
 -->
 
+* `options` {Object}
+  * `timeout` {integer} The number of milliseconds to wait for existing
+    connections to close before destroying them. Must be greater than `0`.
+    **Default:** no timeout.
 * `callback` {Function}
 
-Stops the server from establishing new sessions and streams.
+Stops the server from establishing new sessions and streams. Existing streams
+can finish until the timeout expires, at which point the server destroys the
+remaining HTTP/2 connections and interrupts any streams still in progress.
+Repeated calls to `server.close()` during shutdown use the earliest deadline.
+
+If the server starts listening again, the previous timeout is canceled when
+the server emits `'listening'` or when `server.close()` is called on the
+listening server, whichever comes first.
+
+With `allowHTTP1` enabled, the timeout also applies to HTTP/1.1 connections
+managed by the server. Connections still negotiating TLS and sockets handed
+to an `'upgrade'`, `'connect'`, or `'unknownProtocol'` listener are excluded.
 
 If `callback` is provided, it is not invoked until all active sessions have been
 closed, although the server has already stopped allowing new sessions. See
@@ -5631,7 +5665,7 @@ you need to implement any fall-back behavior yourself.
 [`response.writeEarlyHints()`]: #responsewriteearlyhintshints-callback
 [`response.writeHead()`]: #responsewriteheadstatuscode-statusmessage-headers
 [`response.writeProcessing()`]: #responsewriteprocessingcallback
-[`server.close()`]: #serverclosecallback
+[`server.close()`]: #servercloseoptions-callback
 [`server.maxHeadersCount`]: http.md#servermaxheaderscount
 [`tls.Server.close()`]: tls.md#serverclosecallback
 [`tls.TLSSocket`]: tls.md#class-tlstlssocket
