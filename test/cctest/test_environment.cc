@@ -8,6 +8,7 @@
 
 #include <stdio.h>
 #include <cstdio>
+#include <sstream>
 #include <string>
 #include <thread>  // NOLINT(build/c++11)
 #include "gtest/gtest.h"
@@ -47,6 +48,21 @@ class EnvironmentTest : public EnvironmentTestFixture {
     called_cb_ordered_2 = false;
   }
 };
+
+TEST(Snapshot, LongBuiltinCodeCacheId) {
+  const std::string prefix(60, 'a');
+  const std::string id = prefix + "/b-c";
+  const std::string symbol = prefix + "_b_c_cache_data";
+  node::SnapshotData data{};
+  const uint8_t byte = 42;
+  data.code_cache.push_back({id, {&byte, 1}});
+
+  std::ostringstream source;
+  node::FormatBlob(source, &data, true);
+  const std::string output = source.str();
+  EXPECT_NE(output.find(symbol + "[]"), std::string::npos);
+  EXPECT_NE(output.find("{" + symbol + ","), std::string::npos);
+}
 
 TEST_F(EnvironmentTest, ManagedBufferCache) {
   constexpr size_t kCacheSize = 64 * 1024;
