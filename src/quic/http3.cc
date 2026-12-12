@@ -1150,10 +1150,20 @@ class Http3ApplicationImpl final : public Session::Application {
   // ORIGIN frame support (RFC 9412).
   // origin_payload_ holds the serialized ORIGIN frame payload for sending.
   // origin_vec_ points into origin_payload_ for nghttp3_settings.origin_list.
-  // received_origins_ accumulates origins from received ORIGIN frames.
+  // received_origins_ accumulates origins from a received ORIGIN frame,
+  // and received_origins_bytes_ their combined size in bytes (the
+  // byte limit, separate from the entry-count limit).
+  //
+  // An ORIGIN frame has no length limit, and nghttp3 hands each entry to
+  // on_receive_origin as it is parsed, so the limits on what we keep are
+  // ours to enforce. Entries past either limit are dropped: ORIGIN is
+  // advisory (RFC 9412), so a truncated list is safe.
+  static constexpr size_t kMaxReceivedOrigins = 256;
+  static constexpr size_t kMaxReceivedOriginsBytes = 64 * 1024;
   std::vector<uint8_t> origin_payload_;
   nghttp3_vec origin_vec_{nullptr, 0};
   std::vector<std::string> received_origins_;
+  size_t received_origins_bytes_ = 0;
 
   // ==========================================================================
   // Static callbacks
@@ -1516,17 +1526,25 @@ class Http3ApplicationImpl final : public Session::Application {
                                size_t originlen,
                                void* conn_user_data) {
     NGHTTP3_CALLBACK_SCOPE(app);
+    // Nothing would receive them, so don't keep them.
+    if (!app.session().wants_origins()) return NGTCP2_SUCCESS;
+    if (app.received_origins_.size() >= kMaxReceivedOrigins ||
+        originlen > kMaxReceivedOriginsBytes - app.received_origins_bytes_) {
+      Debug(&app.session(), "Dropping ORIGIN entry past the limit");
+      return NGTCP2_SUCCESS;
+    }
     app.received_origins_.emplace_back(reinterpret_cast<const char*>(origin),
                                        originlen);
+    app.received_origins_bytes_ += originlen;
     return NGTCP2_SUCCESS;
   }
 
   static int on_end_origin(nghttp3_conn* conn, void* conn_user_data) {
     NGHTTP3_CALLBACK_SCOPE(app);
-    if (!app.received_origins_.empty()) {
-      app.session().EmitOrigins(std::move(app.received_origins_));
-      app.received_origins_.clear();
-    }
+    std::vector<std::string> origins = std::move(app.received_origins_);
+    app.received_origins_.clear();
+    app.received_origins_bytes_ = 0;
+    if (!origins.empty()) app.session().EmitOrigins(std::move(origins));
     return NGTCP2_SUCCESS;
   }
 
