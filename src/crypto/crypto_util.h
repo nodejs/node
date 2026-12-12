@@ -3,6 +3,7 @@
 
 #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
 
+#include "async_context_frame.h"
 #include "async_wrap.h"
 #include "env.h"
 #include "node_errors.h"
@@ -298,6 +299,20 @@ void TruncateToBitLength(size_t length_bits, ByteSource* bytes);
 
 enum CryptoJobMode { kCryptoJobAsync, kCryptoJobSync, kCryptoJobWebCrypto };
 
+constexpr size_t kCryptoJobInlineMaxSize = 4096;
+constexpr uint32_t kCryptoJobMaxInlinePerTurn = 32;
+inline uint32_t& WebCryptoInlineTurnCount(Environment* env) {
+  // NOLINTNEXTLINE(runtime/thread_local)
+  thread_local Environment* last_env = nullptr;
+  // NOLINTNEXTLINE(runtime/thread_local)
+  thread_local uint32_t count = 0;
+  if (last_env != env) {
+    last_env = env;
+    count = 0;
+  }
+  return count;
+}
+
 CryptoJobMode GetCryptoJobMode(v8::Local<v8::Value> args);
 bool IsCryptoJobAsync(CryptoJobMode mode);
 
@@ -370,14 +385,26 @@ class CryptoJob : public AsyncWrap, public ThreadPoolWork {
   }
 
   void AfterThreadPoolWork(int status) override {
+    Finish(status, true);
+  }
+
+  void Finish(int status, bool is_async_callback) {
     Environment* env = AsyncWrap::env();
     CHECK(IsCryptoJobAsync(mode_));
     CHECK(status == 0 || status == UV_ECANCELED);
     std::unique_ptr<CryptoJob> ptr(this);
     if (mode_ == kCryptoJobWebCrypto) {
+      if (!is_async_callback && !env->can_call_into_js()) return;
       v8::HandleScope handle_scope(env->isolate());
       v8::Context::Scope context_scope(env->context());
-      InternalCallbackScope callback_scope(this);
+      std::optional<InternalCallbackScope> callback_scope;
+      std::optional<async_context_frame::Scope> context_frame_scope;
+      if (is_async_callback) {
+        callback_scope.emplace(this);
+      } else if (v8::Local<v8::Value> frame = context_frame();
+                 !frame.IsEmpty() && !frame->IsUndefined()) {
+        context_frame_scope.emplace(env->isolate(), frame);
+      }
 
       if (status == UV_ECANCELED) {
         v8::Local<v8::Value> exception = v8::Exception::Error(
@@ -452,11 +479,15 @@ class CryptoJob : public AsyncWrap, public ThreadPoolWork {
   virtual v8::Maybe<void> ToResult(v8::Local<v8::Value>* err,
                                    v8::Local<v8::Value>* result) = 0;
 
+  virtual bool ShouldRunInline() const { return false; }
+
   CryptoJobMode mode() const { return mode_; }
 
   CryptoErrorStore* errors() { return &errors_; }
 
   AdditionalParams* params() { return &params_; }
+
+  const AdditionalParams* params() const { return &params_; }
 
   const char* MemoryInfoName() const override {
     return CryptoJobTraits::JobName;
@@ -481,6 +512,34 @@ class CryptoJob : public AsyncWrap, public ThreadPoolWork {
       CHECK(job->resolver_.IsEmpty());
       job->resolver_.Reset(env->isolate(), resolver);
       args.GetReturnValue().Set(resolver->GetPromise());
+
+      uint32_t& turn_count = WebCryptoInlineTurnCount(env);
+      if (turn_count < kCryptoJobMaxInlinePerTurn &&
+          job->ShouldRunInline() &&
+          env->async_hooks()->fields()[AsyncHooks::kTotals] == 0 &&
+          env->async_hooks()->fields()
+              [AsyncHooks::kUsesExecutionAsyncResource] == 0 &&
+          !env->threadpool_work_channel(ThreadPoolWorkType::kCrypto)->active) {
+        if (turn_count++ == 0) {
+          env->SetImmediate(
+              [](Environment* e) { WebCryptoInlineTurnCount(e) = 0; },
+              CallbackFlags::kUnrefed);
+        }
+        job->DoThreadPoolWork();
+        env->isolate()
+            ->GetCurrentContext()
+            ->GetMicrotaskQueue()
+            ->EnqueueMicrotask(
+                env->isolate(),
+                [](v8::Local<v8::Data> data) {
+                  if (auto* j = BaseObject::Unwrap<CryptoJob>(
+                          data.As<v8::Value>())) {
+                    j->Finish(0, false);
+                  }
+                },
+                job->object());
+        return;
+      }
 
       return job->ScheduleWork();
     }
@@ -521,6 +580,22 @@ class CryptoJob : public AsyncWrap, public ThreadPoolWork {
   }
 
  private:
+  static v8::Maybe<bool> HasInheritedThenOrProxy(
+      v8::Local<v8::Context> context,
+      v8::Local<v8::Object> object,
+      v8::Local<v8::String> then_key) {
+    if (object->IsProxy()) return v8::Just(true);
+    for (v8::Local<v8::Value> proto = object->GetPrototype();
+         proto->IsObject();
+         proto = proto.As<v8::Object>()->GetPrototype()) {
+      v8::Local<v8::Object> proto_obj = proto.As<v8::Object>();
+      if (proto_obj->IsProxy()) return v8::Just(true);
+      v8::Maybe<bool> has_own = proto_obj->HasOwnProperty(context, then_key);
+      if (has_own.IsNothing() || has_own.FromJust()) return has_own;
+    }
+    return v8::Just(false);
+  }
+
   void ResolveWebCrypto(v8::Local<v8::Value> value) {
     Environment* env = AsyncWrap::env();
     v8::Local<v8::Context> context = env->context();
@@ -541,7 +616,15 @@ class CryptoJob : public AsyncWrap, public ThreadPoolWork {
           if (try_catch.HasCaught() && try_catch.CanContinue()) {
             exception = try_catch.Exception();
           }
-        } else if (!has_own_then.FromJust()) {
+        } else if (has_own_then.FromJust()) {
+          // Own "then" already exists; do not overwrite or delete it.
+        } else if (v8::Maybe<bool> needs_shadow =
+                       HasInheritedThenOrProxy(context, object, then_key);
+                   needs_shadow.IsNothing()) {
+          if (try_catch.HasCaught() && try_catch.CanContinue()) {
+            exception = try_catch.Exception();
+          }
+        } else if (needs_shadow.FromJust()) {
           if (object
                   ->DefineOwnProperty(context,
                                       then_key,
@@ -635,6 +718,16 @@ class DeriveBitsJob final : public CryptoJob<DeriveBitsTraits> {
                 AdditionalParams&& params)
       : CryptoJob<DeriveBitsTraits>(
             env, object, DeriveBitsTraits::Provider, mode, std::move(params)) {}
+
+  bool ShouldRunInline() const override {
+    if constexpr (requires(const AdditionalParams& p) {
+                    DeriveBitsTraits::ShouldRunInline(p);
+                  }) {
+      return DeriveBitsTraits::ShouldRunInline(
+          *CryptoJob<DeriveBitsTraits>::params());
+    }
+    return false;
+  }
 
   void DoThreadPoolWork() override {
     ncrypto::ClearErrorOnReturn clear_error_on_return;
