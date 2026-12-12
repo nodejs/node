@@ -202,6 +202,22 @@ static bool FastArrayBufferViewHasBuffer(Local<Value> receiver,
 static CFunction fast_array_buffer_view_has_buffer(
     CFunction::Make(FastArrayBufferViewHasBuffer));
 
+// Deserialized buffers can be immutable even when the flag-gated JS getter
+// is unavailable. The getter can also be replaced by user code.
+static void IsImmutableArrayBuffer(const FunctionCallbackInfo<Value>& args) {
+  args.GetReturnValue().Set(args[0]->IsArrayBuffer() &&
+                            args[0].As<ArrayBuffer>()->IsImmutable());
+}
+
+static bool FastIsImmutableArrayBuffer(Local<Value> receiver,
+                                       Local<Value> value) {
+  TRACK_V8_FAST_API_CALL("util.isImmutableArrayBuffer");
+  return value->IsArrayBuffer() && value.As<ArrayBuffer>()->IsImmutable();
+}
+
+CFunction fast_is_immutable_array_buffer_(
+    CFunction::Make(FastIsImmutableArrayBuffer));
+
 static uint32_t GetUVHandleTypeCode(const uv_handle_type type) {
   // TODO(anonrig): We can use an enum here and then create the array in the
   // binding, which will remove the hard-coding in C++ and JS land.
@@ -584,6 +600,8 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(Sleep);
   registry->Register(ArrayBufferViewHasBuffer);
   registry->Register(fast_array_buffer_view_has_buffer);
+  registry->Register(IsImmutableArrayBuffer);
+  registry->Register(fast_is_immutable_array_buffer_);
   registry->Register(GuessHandleType);
   registry->Register(fast_guess_handle_type_);
   registry->Register(ParseEnv);
@@ -740,6 +758,11 @@ void Initialize(Local<Object> target,
                             "guessHandleType",
                             GuessHandleType,
                             &fast_guess_handle_type_);
+  SetFastMethodNoSideEffect(context,
+                            target,
+                            "isImmutableArrayBuffer",
+                            IsImmutableArrayBuffer,
+                            &fast_is_immutable_array_buffer_);
 }
 
 }  // namespace util
