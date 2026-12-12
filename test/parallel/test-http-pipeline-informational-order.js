@@ -48,7 +48,7 @@ function test(body) {
     socket.write(
       'GET /1 HTTP/1.1\r\nHost: localhost\r\n\r\n' +
       'POST /2 HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\n' +
-      'Content-Length: 0\r\nConnection: close\r\n\r\n',
+      'Content-Length: 1\r\nConnection: close\r\n\r\nx',
     );
   }));
 }
