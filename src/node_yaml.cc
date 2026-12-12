@@ -4,8 +4,11 @@
 #include "util-inl.h"
 #include "v8.h"
 
+#define IGNAME_USE_SIMDUTF
+#include "igname/emitter.hpp"
 #include "igname/igname.hpp"
 
+#include <cmath>
 #include <memory>
 #include <optional>
 #include <string>
@@ -597,15 +600,185 @@ void Parse(const FunctionCallbackInfo<Value>& args) {
   }
 }
 
+namespace {
+
+// The events that stringify() of lib/formats/yaml.js records. Strings,
+// booleans and null are their own event.
+enum class EventCode : int32_t {
+  kNumber = 0,
+  kSequence,
+  kMapping,
+  kAnchoredSequence,
+  kAnchoredMapping,
+  kEndSequence,
+  kEndMapping,
+  kAlias,
+};
+
+// Integers up to this magnitude are exact in a double.
+constexpr double kMaxSafeInteger = 9007199254740991.0;
+
+// Feeds the events to the emitter, which chooses the scalar styles, the
+// quoting and the layout.
+class EventWriter {
+ public:
+  EventWriter(Isolate* isolate, std::string* out, int indent)
+      : isolate_(isolate),
+        emitter_(out, Options(indent)),
+        style_(indent == 0 ? igname::CollectionStyle::kFlow
+                           : igname::CollectionStyle::kBlock) {}
+
+  static Array::CallbackResult OnEvent(uint32_t index,
+                                       Local<Value> event,
+                                       void* data) {
+    return static_cast<EventWriter*>(data)->Write(index, event)
+               ? Array::CallbackResult::kContinue
+               : Array::CallbackResult::kBreak;
+  }
+
+  bool Finish() { return emitter_.Finish(); }
+  bool wrapped() const { return wrapped_; }
+  const char* error() const { return emitter_.result().message; }
+  bool ascii_only() const { return emitter_.ascii_only(); }
+
+ private:
+  enum class Operand { kNone, kNumber, kAlias };
+
+  static igname::EmitOptions Options(int indent) {
+    igname::EmitOptions options;
+    // The emitter needs an indentation in flow style too, for a multi-line
+    // string that is the whole document.
+    options.indent = indent == 0 ? 2 : indent;
+    // The JavaScript side bounds the depth.
+    options.max_depth = UINT32_MAX;
+    return options;
+  }
+
+  bool Write(uint32_t index, Local<Value> event) {
+    if (operand_ == Operand::kNumber) {
+      operand_ = Operand::kNone;
+      return WriteNumber(event.As<Number>()->Value());
+    }
+    if (operand_ == Operand::kAlias) {
+      operand_ = Operand::kNone;
+      return emitter_.Alias(
+          anchors_.at(static_cast<uint32_t>(event.As<Number>()->Value())));
+    }
+    if (event->IsString()) {
+      Utf8Value text(isolate_, event);
+      // At the root the emitter writes a string with line breaks as a
+      // literal block. To keep flow style on one line, write it as the item
+      // of a flow sequence, where it is double-quoted; Stringify() removes
+      // the brackets.
+      if (index == 0 && style_ == igname::CollectionStyle::kFlow &&
+          text.ToStringView().find('\n') != std::string_view::npos) {
+        wrapped_ = true;
+        return emitter_.BeginSequence(style_) &&
+               emitter_.String(text.ToStringView()) && emitter_.EndSequence();
+      }
+      return emitter_.String(text.ToStringView());
+    }
+    if (event->IsNull()) return emitter_.Null();
+    if (event->IsBoolean()) return emitter_.Bool(event->IsTrue());
+    CHECK(event->IsInt32());
+    switch (static_cast<EventCode>(event.As<v8::Int32>()->Value())) {
+      case EventCode::kNumber:
+        operand_ = Operand::kNumber;
+        return true;
+      case EventCode::kAlias:
+        operand_ = Operand::kAlias;
+        return true;
+      case EventCode::kSequence:
+        return emitter_.BeginSequence(style_);
+      case EventCode::kMapping:
+        return emitter_.BeginMapping(style_);
+      case EventCode::kAnchoredSequence:
+        return emitter_.BeginSequence(style_, {NewAnchor(index), {}});
+      case EventCode::kAnchoredMapping:
+        return emitter_.BeginMapping(style_, {NewAnchor(index), {}});
+      case EventCode::kEndSequence:
+        return emitter_.EndSequence();
+      case EventCode::kEndMapping:
+        return emitter_.EndMapping();
+    }
+    UNREACHABLE();
+  }
+
+  bool WriteNumber(double value) {
+    // Integers are written without a fraction, so that they read back as
+    // integers. Negative zero keeps its sign as a float.
+    if (std::trunc(value) == value && std::abs(value) <= kMaxSafeInteger &&
+        !(value == 0 && std::signbit(value))) {
+      return emitter_.Int(static_cast<int64_t>(value));
+    }
+    return emitter_.Double(value);
+  }
+
+  // Anchors are numbered in the order of the document. An alias refers to
+  // its collection by the index of the event that started it.
+  std::string_view NewAnchor(uint32_t index) {
+    return anchors_.emplace(index, std::to_string(anchors_.size() + 1))
+        .first->second;
+  }
+
+  Isolate* isolate_;
+  igname::Emitter<> emitter_;
+  igname::CollectionStyle style_;
+  Operand operand_ = Operand::kNone;
+  bool wrapped_ = false;
+  std::unordered_map<uint32_t, std::string> anchors_;
+};
+
+}  // anonymous namespace
+
+// stringify(events, indent): the YAML text of the events that stringify() of
+// lib/formats/yaml.js recorded, in flow style on one line when indent is 0.
+void Stringify(const FunctionCallbackInfo<Value>& args) {
+  Environment* env = Environment::GetCurrent(args);
+  Isolate* isolate = env->isolate();
+  CHECK(args[0]->IsArray());
+  CHECK(args[1]->IsInt32());
+
+  std::string out;
+  EventWriter writer(isolate, &out, args[1].As<v8::Int32>()->Value());
+  if (args[0]
+          .As<Array>()
+          ->Iterate(env->context(), EventWriter::OnEvent, &writer)
+          .IsNothing()) {
+    return;
+  }
+  if (!writer.Finish()) {
+    THROW_ERR_INVALID_STATE(env, "Cannot write YAML: %s", writer.error());
+    return;
+  }
+  // The emitter ends the document with a line break. Flow style is a single
+  // line, as the output of JSON.stringify().
+  std::string_view text = out;
+  if (args[1].As<v8::Int32>()->Value() == 0 && text.ends_with('\n')) {
+    text.remove_suffix(1);
+  }
+  if (writer.wrapped()) {
+    CHECK(text.starts_with('[') && text.ends_with(']'));
+    text.remove_prefix(1);
+    text.remove_suffix(1);
+  }
+  Local<Value> result;
+  if (ToV8Value(env->context(), text, isolate).ToLocal(&result)) {
+    args.GetReturnValue().Set(result);
+  }
+}
+
 void Initialize(Local<Object> target,
                 Local<Value> unused,
                 Local<Context> context,
                 void* priv) {
   SetMethod(context, target, "parse", Parse);
+  SetMethod(context, target, "stringify", Stringify);
 }
 
 void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(Parse);
+  registry->Register(Stringify);
 }
 
 }  // namespace yaml

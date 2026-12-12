@@ -2,9 +2,9 @@
 
 <!--introduced_in=REPLACEME-->
 
-The `node:formats/*` modules read data interchange formats into JavaScript
-values. Each format has its own module, and each module is documented in its
-own section with its own stability index.
+The `node:formats/*` modules read and write data interchange formats as
+JavaScript values. Each format has its own module, and each module is
+documented in its own section with its own stability index.
 
 The modules are only available under the `node:` scheme.
 
@@ -22,8 +22,8 @@ added: REPLACEME
 
 <!-- source_link=lib/formats/yaml.js -->
 
-The `node:formats/yaml` module parses [YAML 1.2][] into JavaScript values.
-Enable it with [`--experimental-yaml`][]:
+The `node:formats/yaml` module parses [YAML 1.2][] into JavaScript values and
+serializes values as YAML. Enable it with [`--experimental-yaml`][]:
 
 ```mjs
 import yaml from 'node:formats/yaml';
@@ -112,8 +112,93 @@ console.log(yaml.parse('a: [1, 2', { throwIfInvalid: false }));
 // undefined
 ```
 
+### `yaml.stringify(value[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any} The value to serialize.
+* `options` {Object}
+  * `replacer` {Function|Array} A function that transforms each value before
+    it is written, or an array of the property names to include, with the
+    meaning they have in [`JSON.stringify()`][].
+  * `space` {number|string} The indentation of block style. A number is the
+    count of spaces per level, a string of spaces is used as is; at most 9
+    spaces are used. With `0` or an empty string, the document is written in
+    flow style on one line. **Default:** `2`.
+* Returns: {string|undefined} The YAML document, or `undefined` when `value`
+  has no representation.
+
+`stringify()` writes a value as a YAML 1.2 document that [`yaml.parse()`][]
+reads back. It visits the value as [`JSON.stringify()`][] does: `toJSON()`
+methods are called, the `replacer` is applied, boxed primitives are unwrapped,
+and `undefined`, functions and symbols are left out of mappings and become
+`null` in sequences. A `BigInt` throws an error. Unlike JSON, `Infinity` and
+`NaN` are written as `.inf` and `.nan`, and an object that is reached more than
+once is written once, with an anchor, and as an alias afterwards, so a value
+with cycles can be serialized.
+
+If a value is still a `JSON.rawJSON()` object after the replacer runs,
+`stringify()` throws an [`ERR_INVALID_ARG_VALUE`][] error.
+
+```mjs
+import yaml from 'node:formats/yaml';
+
+const config = { name: 'app', ports: [8080, 8443], tls: true };
+
+console.log(yaml.stringify(config));
+// name: app
+// ports:
+//   - 8080
+//   - 8443
+// tls: true
+
+console.log(yaml.stringify(config, { space: 0 }));
+// {name: app, ports: [8080, 8443], tls: true}
+
+console.log(yaml.stringify(config, { replacer: ['name', 'tls'] }));
+// name: app
+// tls: true
+```
+
+Strings are written without quotes when a parser would read them back
+unchanged. A string that would resolve to another type, such as `'true'` or
+`'1.5'`, that is empty or holds characters with a meaning in YAML, is quoted. A
+string with several lines can be written as a literal block scalar in block
+style. The output of block style ends with a line break; the output of flow
+style does not.
+
+```mjs
+import yaml from 'node:formats/yaml';
+
+console.log(yaml.stringify({ version: '1.0', script: 'npm ci\nnpm test\n' }));
+// version: '1.0'
+// script: |
+//   npm ci
+//   npm test
+```
+
+Shared objects become anchors and aliases:
+
+```mjs
+import yaml from 'node:formats/yaml';
+
+const defaults = { retries: 3 };
+console.log(yaml.stringify({ web: defaults, worker: defaults }));
+// web: &1
+//   retries: 3
+// worker: *1
+```
+
+A string or a property name with a lone surrogate, and a value nested deeper
+than 1000 levels, throw an error: [`yaml.parse()`][] could not read them back.
+
 [YAML 1.2]: https://yaml.org/spec/1.2.2/
 [`--experimental-yaml`]: cli.md#--experimental-yaml
+[`ERR_INVALID_ARG_VALUE`]: errors.md#err_invalid_arg_value
 [`ERR_INVALID_YAML`]: errors.md#err_invalid_yaml
 [`JSON.parse()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/parse
+[`JSON.stringify()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/stringify
+[`yaml.parse()`]: #yamlparseinput-options
 [core schema]: https://yaml.org/spec/1.2.2/#103-core-schema
