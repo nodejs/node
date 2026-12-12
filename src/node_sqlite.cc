@@ -2266,11 +2266,10 @@ void Database::Close(const FunctionCallbackInfo<Value>& args) {
 }
 
 void Database::Dispose(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  // Ignore errors from closing. Termination still propagates, since the
+  // TryCatch destructor re-throws it.
   v8::TryCatch try_catch(args.GetIsolate());
   Close(args);
-  if (try_catch.HasCaught()) {
-    CHECK(try_catch.CanContinue());
-  }
 }
 
 void Database::Prepare(const FunctionCallbackInfo<Value>& args) {
