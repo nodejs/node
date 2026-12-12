@@ -31,6 +31,7 @@
 #define EXTENSIONLESS_FORMAT_WASM (1)
 
 #if HAVE_OPENSSL
+#include "openssl/opensslv.h"
 
 #if defined(NODE_OPENSSL_DEFAULT_CIPHER_LIST)
 #define DEFAULT_CIPHER_LIST_CORE NODE_OPENSSL_DEFAULT_CIPHER_LIST
@@ -63,6 +64,23 @@
                                  "!SRP:"                            \
                                  "!CAMELLIA"
 #endif  // NODE_OPENSSL_DEFAULT_CIPHER_LIST
+
+// Within a '/'-separated tier, servers pick a group the client sent a key
+// share for before asking for another one in the same tier.
+#if defined(OPENSSL_IS_BORINGSSL)
+#define DEFAULT_GROUP_LIST_CORE "auto"
+#elif OPENSSL_VERSION_PREREQ(3, 5)
+#define DEFAULT_GROUP_LIST_CORE                                                \
+  "?*X25519MLKEM768:?SecP256r1MLKEM768:?SecP384r1MLKEM1024:?curveSM2MLKEM768"  \
+  " / ?*secp384r1:?secp521r1:?X25519:?secp256r1:?X448"                         \
+  " / ?curveSM2"                                                               \
+  " / ?ffdhe2048:?ffdhe3072"
+#elif OPENSSL_VERSION_PREREQ(3, 0)
+// The '/', '?' and '*' group list syntax requires OpenSSL 3.5.
+#define DEFAULT_GROUP_LIST_CORE "auto"
+#else
+#error "Unsupported crypto backend"
+#endif
 #endif  // HAVE_OPENSSL
 
 #endif  // defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
