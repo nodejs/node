@@ -29,9 +29,8 @@ assert.strictEqual(typeof quic.constants.DEFAULT_CIPHERS, 'string');
 assert.ok(quic.constants.DEFAULT_CIPHERS.length > 0);
 assert.ok(quic.constants.DEFAULT_CIPHERS.includes('TLS_AES_128_GCM_SHA256'));
 
-// DEFAULT_GROUPS.
-assert.strictEqual(typeof quic.constants.DEFAULT_GROUPS, 'string');
-assert.ok(quic.constants.DEFAULT_GROUPS.length > 0);
+// The group default is node:tls's, so QUIC exports none of its own.
+assert.strictEqual(quic.constants.DEFAULT_GROUPS, undefined);
 
 // QuicEndpoint can be constructed directly.
 // QuicSession and QuicStream cannot — they throw ERR_ILLEGAL_CONSTRUCTOR.

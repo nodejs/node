@@ -4,6 +4,7 @@
 #include "crypto/crypto_common.h"
 #include "crypto/crypto_pkcs12.h"
 #include "crypto/crypto_tls_certificates.h"
+#include "crypto/crypto_tls_negotiation.h"
 #include "crypto/crypto_util.h"
 #include "env-inl.h"
 #include "memory_tracker-inl.h"
@@ -2313,7 +2314,7 @@ void SecureContext::SetECDHCurve(const FunctionCallbackInfo<Value>& args) {
 
   Utf8Value curve(env->isolate(), args[0]);
 
-  if (curve != "auto" && !SSL_CTX_set1_curves_list(sc->ctx_.get(), *curve)) {
+  if (!SetGroups(sc->ctx_, *curve)) {
     return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to set ECDH curve");
   }
 }
