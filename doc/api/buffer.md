@@ -3623,6 +3623,101 @@ console.log(buf.subarray(-5, -2).toString());
 // (Equivalent to buf.subarray(1, 4).)
 ```
 
+### `buf.<encoding>Slice([start[, end]])`
+
+* `start` {integer} The byte offset to start converting at. **Default:** `0`.
+* `end` {integer} The byte offset to stop converting at (not inclusive).
+  **Default:** [`buf.length`][].
+* Returns: {string}
+
+Converts a range of bytes in `buf` to a string using a fixed encoding. The
+following methods are available:
+
+| Method                 | Encoding      |
+| ---------------------- | ------------- |
+| `buf.asciiSlice()`     | `'ascii'`     |
+| `buf.base64Slice()`    | `'base64'`    |
+| `buf.base64urlSlice()` | `'base64url'` |
+| `buf.hexSlice()`       | `'hex'`       |
+| `buf.latin1Slice()`    | `'latin1'`    |
+| `buf.ucs2Slice()`      | `'utf16le'`   |
+| `buf.utf8Slice()`      | `'utf8'`      |
+
+See [Buffers and character encodings][character encodings] for details about
+each encoding. The `base64Slice()`, `base64urlSlice()`, and `hexSlice()` methods
+encode bytes as text; the other methods decode bytes as text.
+
+For valid byte ranges, these methods return the same string as
+[`buf.toString(encoding, start, end)`][`buf.toString()`], without looking up the
+encoding or clamping the indexes. [`buf.toString()`][] remains the recommended
+general-purpose API. These methods can be used when the encoding is known in
+advance.
+
+Fractional indexes are truncated toward zero. For a non-empty buffer, negative
+indexes throw [`ERR_OUT_OF_RANGE`][]. If both indexes are non-negative and `end`
+is less than or equal to `start`, an empty string is returned, even if the indexes
+exceed [`buf.length`][]. Otherwise, `end` greater than [`buf.length`][] throws
+[`ERR_OUT_OF_RANGE`][]. An empty buffer returns an empty string without checking
+the indexes.
+
+Unlike [`buf.slice()`][], these methods return strings rather than `Buffer` views.
+The indexes refer to bytes, so a range can split a multibyte character. Decoding
+such a range follows the rules of the selected encoding.
+
+```mjs
+import { Buffer } from 'node:buffer';
+
+const buf = Buffer.from('hello');
+
+console.log(buf.utf8Slice(1, 4));
+// Prints: ell
+console.log(buf.hexSlice(1, 4));
+// Prints: 656c6c
+console.log(buf.asciiSlice());
+// Prints: hello
+console.log(buf.latin1Slice());
+// Prints: hello
+console.log(buf.base64Slice());
+// Prints: aGVsbG8=
+console.log(buf.base64urlSlice());
+// Prints: aGVsbG8
+console.log(Buffer.from('hello', 'utf16le').ucs2Slice());
+// Prints: hello
+console.log(buf.utf8Slice(1.9, 4.9));
+// Prints: ell
+console.log(buf.utf8Slice(4, 1));
+// Prints an empty string.
+buf.utf8Slice(0, 100);
+// Throws ERR_OUT_OF_RANGE.
+```
+
+```cjs
+const { Buffer } = require('node:buffer');
+
+const buf = Buffer.from('hello');
+
+console.log(buf.utf8Slice(1, 4));
+// Prints: ell
+console.log(buf.hexSlice(1, 4));
+// Prints: 656c6c
+console.log(buf.asciiSlice());
+// Prints: hello
+console.log(buf.latin1Slice());
+// Prints: hello
+console.log(buf.base64Slice());
+// Prints: aGVsbG8=
+console.log(buf.base64urlSlice());
+// Prints: aGVsbG8
+console.log(Buffer.from('hello', 'utf16le').ucs2Slice());
+// Prints: hello
+console.log(buf.utf8Slice(1.9, 4.9));
+// Prints: ell
+console.log(buf.utf8Slice(4, 1));
+// Prints an empty string.
+buf.utf8Slice(0, 100);
+// Throws ERR_OUT_OF_RANGE.
+```
+
 ### `buf.slice([start[, end]])`
 
 <!-- YAML
@@ -4063,6 +4158,108 @@ for (const value of buf) {
 //   102
 //   101
 //   114
+```
+
+### `buf.<encoding>Write(string[, offset[, length]])`
+
+* `string` {string} String to write to `buf`.
+* `offset` {integer} Number of bytes to skip before starting to write `string`.
+  **Default:** `0`.
+* `length` {integer} Maximum number of bytes to write.
+  **Default:** `buf.length - offset`.
+* Returns: {integer} Number of bytes written.
+
+Writes `string` to `buf` at `offset` using a fixed encoding. The following
+methods are available:
+
+| Method                 | Encoding      |
+| ---------------------- | ------------- |
+| `buf.asciiWrite()`     | `'ascii'`     |
+| `buf.base64Write()`    | `'base64'`    |
+| `buf.base64urlWrite()` | `'base64url'` |
+| `buf.hexWrite()`       | `'hex'`       |
+| `buf.latin1Write()`    | `'latin1'`    |
+| `buf.ucs2Write()`      | `'utf16le'`   |
+| `buf.utf8Write()`      | `'utf8'`      |
+
+See [Buffers and character encodings][character encodings] for details about
+these encodings, including the handling of invalid input. The `base64Write()`,
+`base64urlWrite()`, and `hexWrite()` methods decode text into bytes; the other
+methods encode text into bytes.
+
+For valid integer offsets and lengths within the buffer bounds, these methods
+write the same bytes and return the same byte count as
+[`buf.write(string, offset, length, encoding)`][`buf.write()`], without looking up
+an encoding name. [`buf.write()`][] remains the recommended general-purpose API.
+These methods can be used when the encoding is known in advance. The `string`
+argument must be a string; otherwise, [`ERR_INVALID_ARG_TYPE`][] is thrown.
+
+Bounds checking differs between methods:
+
+* `asciiWrite()`, `latin1Write()`, and `utf8Write()` throw
+  [`ERR_BUFFER_OUT_OF_BOUNDS`][] if `offset` is negative or greater than
+  [`buf.length`][], or if `length` is negative or greater than
+  `buf.length - offset`. These checks occur before fractional values are
+  truncated toward zero.
+* `base64Write()`, `base64urlWrite()`, `hexWrite()`, and `ucs2Write()` first
+  truncate fractional values toward zero. Negative converted values throw
+  [`ERR_OUT_OF_RANGE`][]. An `offset` greater than [`buf.length`][] throws
+  [`ERR_BUFFER_OUT_OF_BOUNDS`][]. A `length` greater than the remaining capacity
+  is clamped to `buf.length - offset`.
+
+The returned byte count can be less than `length` if the input produces fewer
+bytes or a character cannot fit. `utf8Write()` does not write partial UTF-8
+characters. `ucs2Write()` writes complete two-byte UTF-16LE code units. A write
+with no available capacity returns `0` after argument validation.
+
+```mjs
+import { Buffer } from 'node:buffer';
+
+const buf = Buffer.alloc(8);
+
+console.log(buf.asciiWrite('hello'));
+// Prints: 5
+console.log(buf.latin1Write('hello'));
+// Prints: 5
+console.log(buf.utf8Write('hello', 1, 3));
+// Prints: 3
+console.log(buf.toString('utf8', 1, 4));
+// Prints: hel
+console.log(buf.base64Write('aGVsbG8='));
+// Prints: 5
+console.log(buf.base64urlWrite('aGVsbG8'));
+// Prints: 5
+console.log(buf.hexWrite('68656c6c6f'));
+// Prints: 5
+console.log(buf.ucs2Write('hi'));
+// Prints: 4
+console.log(buf.toString('utf16le', 0, 4));
+// Prints: hi
+```
+
+```cjs
+const { Buffer } = require('node:buffer');
+
+const buf = Buffer.alloc(8);
+
+console.log(buf.asciiWrite('hello'));
+// Prints: 5
+console.log(buf.latin1Write('hello'));
+// Prints: 5
+console.log(buf.utf8Write('hello', 1, 3));
+// Prints: 3
+console.log(buf.toString('utf8', 1, 4));
+// Prints: hel
+console.log(buf.base64Write('aGVsbG8='));
+// Prints: 5
+console.log(buf.base64urlWrite('aGVsbG8'));
+// Prints: 5
+console.log(buf.hexWrite('68656c6c6f'));
+// Prints: 5
+console.log(buf.ucs2Write('hi'));
+// Prints: 4
+console.log(buf.toString('utf16le', 0, 4));
+// Prints: hi
 ```
 
 ### `buf.write(string[, offset[, length]][, encoding])`
@@ -5837,6 +6034,8 @@ or after startup, if the alignment has to hold at run time.
 [`Buffer.from(buffer)`]: #static-method-bufferfrombuffer
 [`Buffer.from(string)`]: #static-method-bufferfromstring-encoding
 [`Buffer.poolSize`]: #bufferpoolsize
+[`ERR_BUFFER_OUT_OF_BOUNDS`]: errors.md#err_buffer_out_of_bounds
+[`ERR_INVALID_ARG_TYPE`]: errors.md#err_invalid_arg_type
 [`ERR_INVALID_BUFFER_SIZE`]: errors.md#err_invalid_buffer_size
 [`ERR_OUT_OF_RANGE`]: errors.md#err_out_of_range
 [`JSON.stringify()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/stringify
@@ -5862,6 +6061,7 @@ or after startup, if the alignment has to hold at run time.
 [`buf.subarray`]: #bufsubarraystart-end
 [`buf.toString()`]: #buftostringencoding-start-end
 [`buf.values()`]: #bufvalues
+[`buf.write()`]: #bufwritestring-offset-length-encoding
 [`buffer.constants.MAX_LENGTH`]: #bufferconstantsmax_length
 [`buffer.constants.MAX_STRING_LENGTH`]: #bufferconstantsmax_string_length
 [`buffer.isAscii()`]: #bufferisasciiinput
