@@ -54,3 +54,49 @@ syntaxArgs.forEach(function(arg) {
 
   assert.strictEqual(c.status, 1);
 });
+
+// Without --input-type, module syntax is detected, so the error reported is
+// the one in the code and not the one for parsing it as CommonJS.
+syntaxArgs.forEach(function(arg) {
+  const stdin = 'import "node:fs"; var foo bar;';
+  const c = spawnSync(
+    node,
+    ['--no-warnings', arg],
+    { encoding: 'utf8', input: stdin }
+  );
+
+  // stderr should include '[stdin]' as the filename
+  assert(c.stderr.startsWith('[stdin]'), `${c.stderr} starts with ${stdin}`);
+
+  // No stdout should be produced
+  assert.strictEqual(c.stdout, '');
+
+  // stderr should have a syntax error message
+  assert.match(c.stderr, syntaxErrorRE);
+
+  assert.strictEqual(c.status, 1);
+});
+
+// Module syntax is not detected with --input-type=commonjs or with
+// --no-experimental-detect-module.
+for (const flag of ['--input-type=commonjs', '--no-experimental-detect-module']) {
+  syntaxArgs.forEach(function(arg) {
+    const stdin = 'import "node:fs";';
+    const c = spawnSync(
+      node,
+      [flag, '--no-warnings', arg],
+      { encoding: 'utf8', input: stdin }
+    );
+
+    // stderr should include '[stdin]' as the filename
+    assert(c.stderr.startsWith('[stdin]'), `${c.stderr} starts with ${stdin}`);
+
+    // No stdout should be produced
+    assert.strictEqual(c.stdout, '');
+
+    // stderr should have a syntax error message
+    assert.match(c.stderr, /^SyntaxError: Cannot use import statement outside a module/m);
+
+    assert.strictEqual(c.status, 1);
+  });
+}
