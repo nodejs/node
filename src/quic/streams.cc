@@ -31,6 +31,7 @@ using v8::Integer;
 using v8::Just;
 using v8::Local;
 using v8::Maybe;
+using v8::MaybeLocal;
 using v8::Nothing;
 using v8::Object;
 using v8::ObjectTemplate;
@@ -1913,7 +1914,11 @@ void Stream::EmitClose(const QuicError& error) {
   if (!env()->can_call_into_js()) return;
   CallbackScope<Stream> cb_scope(this);
   Local<Value> err;
-  if (!session().ToV8ErrorValue(error).ToLocal(&err)) return;
+  // session_ is weak, and Destroy() can run JavaScript (returning flow
+  // control credit flushes packets) that destroys the session first.
+  MaybeLocal<Value> maybe_err =
+      session_ ? session_->ToV8ErrorValue(error) : error.ToV8Value(env());
+  if (!maybe_err.ToLocal(&err)) return;
   MakeCallback(BindingData::Get(env()).stream_close_callback(), 1, &err);
 }
 
