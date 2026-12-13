@@ -7,6 +7,7 @@ const https = require('https');
 const net = require('net');
 const tls = require('tls');
 const fixtures = require('../common/fixtures');
+const { untrustedLeafErrorCode } = require('../common/tls');
 
 common.expectWarning('ExperimentalWarning',
                      'https.createServer() batched option is an experimental ' +
@@ -372,7 +373,7 @@ test('client certificates are verified and reported', async () => {
     cert: fixtures.readKey('agent3-cert.pem'),
   }), {
     authorized: false,
-    authorizationError: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+    authorizationError: untrustedLeafErrorCode,
     subject: 'agent3',
   });
   assert.deepStrictEqual(await report(), {
