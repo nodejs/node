@@ -3594,6 +3594,7 @@ void Session::ExtendMaxStreams(stream_id id) {
 }
 
 void Session::Consume(stream_id id, size_t len) {
+  if (is_destroyed()) return;
   ExtendStreamOffset(id, len);
   ExtendOffset(len);
 }
@@ -4033,8 +4034,7 @@ CID Session::new_cid(size_t len) const {
 }
 
 void Session::ProcessPendingBidiStreams() {
-  // It shouldn't be possible to get here if can_create_streams() is false.
-  DCHECK(can_create_streams());
+  DCHECK(!is_destroyed());
 
   stream_id id;
 
@@ -4066,8 +4066,7 @@ void Session::ProcessPendingBidiStreams() {
 }
 
 void Session::ProcessPendingUniStreams() {
-  // It shouldn't be possible to get here if can_create_streams() is false.
-  DCHECK(can_create_streams());
+  DCHECK(!is_destroyed());
 
   stream_id id;
 
