@@ -1581,10 +1581,116 @@ std::optional<std::string> X509View::getSignatureAlgorithmOID() const {
 std::optional<std::string_view> X509View::getSignatureHashAlgorithm() const {
   MarkPopErrorOnReturn mark_pop_error_on_return;
   if (cert_ == nullptr) return std::nullopt;
+
   int mdnid = NID_undef;
+
+#if NCRYPTO_USE_BORINGSSL
+  const int signid = X509_get_signature_nid(get());
+
+  if (signid == NID_rsassaPss) {
+    const X509_ALGOR* alg = nullptr;
+    X509_get0_signature(nullptr, &alg, get());
+    if (alg == nullptr) return std::nullopt;
+
+    int ptype = V_ASN1_UNDEF;
+    const void* pval = nullptr;
+    X509_ALGOR_get0(nullptr, &ptype, &pval, alg);
+
+    if (ptype != V_ASN1_SEQUENCE || pval == nullptr) {
+      return std::nullopt;
+    }
+
+    const auto* sequence = static_cast<const ASN1_STRING*>(pval);
+    const int length = ASN1_STRING_length(sequence);
+    const unsigned char* data = ASN1_STRING_get0_data(sequence);
+
+    if (length <= 0 || data == nullptr) return std::nullopt;
+
+    const unsigned char* cursor = data;
+    DeleteFnPtr<RSA_PSS_PARAMS, RSA_PSS_PARAMS_free> params(
+        d2i_RSA_PSS_PARAMS(nullptr, &cursor, length));
+
+    if (!params || cursor != data + length) return std::nullopt;
+
+    // Validate PSS parameters before reporting the signature digest.
+    if (params->saltLength != nullptr) {
+      int64_t salt_length;
+      if (!ASN1_INTEGER_get_int64(&salt_length, params->saltLength) ||
+          salt_length < 0 || salt_length > INT_MAX) {
+        return std::nullopt;
+      }
+    }
+
+    if (params->trailerField != nullptr) {
+      int64_t trailer_field;
+      if (!ASN1_INTEGER_get_int64(&trailer_field, params->trailerField) ||
+          trailer_field != 1) {
+        return std::nullopt;
+      }
+    }
+
+    if (params->maskGenAlgorithm != nullptr) {
+      const ASN1_OBJECT* mgf_obj = nullptr;
+      int mgf_type = V_ASN1_UNDEF;
+      const void* mgf_value = nullptr;
+
+      X509_ALGOR_get0(
+          &mgf_obj, &mgf_type, &mgf_value, params->maskGenAlgorithm);
+
+      if (mgf_obj == nullptr || OBJ_obj2nid(mgf_obj) != NID_mgf1 ||
+          mgf_type != V_ASN1_SEQUENCE || mgf_value == nullptr) {
+        return std::nullopt;
+      }
+
+      const auto* mgf_sequence = static_cast<const ASN1_STRING*>(mgf_value);
+      const int mgf_length = ASN1_STRING_length(mgf_sequence);
+      const unsigned char* mgf_data = ASN1_STRING_get0_data(mgf_sequence);
+
+      if (mgf_length <= 0 || mgf_data == nullptr) {
+        return std::nullopt;
+      }
+
+      const unsigned char* mgf_cursor = mgf_data;
+      DeleteFnPtr<X509_ALGOR, X509_ALGOR_free> mgf_hash(
+          d2i_X509_ALGOR(nullptr, &mgf_cursor, mgf_length));
+
+      if (!mgf_hash || mgf_cursor != mgf_data + mgf_length) {
+        return std::nullopt;
+      }
+
+      const ASN1_OBJECT* mgf_hash_obj = nullptr;
+      X509_ALGOR_get0(&mgf_hash_obj, nullptr, nullptr, mgf_hash.get());
+
+      if (mgf_hash_obj == nullptr ||
+          EVP_get_digestbynid(OBJ_obj2nid(mgf_hash_obj)) == nullptr) {
+        return std::nullopt;
+      }
+    }
+
+    // SHA-1 is the default hash algorithm for RSASSA-PSS.
+    mdnid = NID_sha1;
+
+    if (params->hashAlgorithm != nullptr) {
+      const ASN1_OBJECT* hash_obj = nullptr;
+      X509_ALGOR_get0(&hash_obj, nullptr, nullptr, params->hashAlgorithm);
+      if (hash_obj == nullptr) return std::nullopt;
+      mdnid = OBJ_obj2nid(hash_obj);
+
+      if (EVP_get_digestbynid(mdnid) == nullptr) {
+        return std::nullopt;
+      }
+    }
+  } else {
+    if (OBJ_find_sigid_algs(signid, &mdnid, nullptr) != 1) {
+      return std::nullopt;
+    }
+  }
+#else
   if (X509_get_signature_info(get(), &mdnid, nullptr, nullptr, nullptr) != 1) {
     return std::nullopt;
   }
+#endif
+
   if (mdnid == NID_undef) return std::nullopt;
   const char* name = OBJ_nid2ln(mdnid);
   if (name == nullptr) return std::nullopt;
