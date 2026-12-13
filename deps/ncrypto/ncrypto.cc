@@ -1685,10 +1685,12 @@ std::optional<std::string_view> X509View::getSignatureHashAlgorithm() const {
       return std::nullopt;
     }
   }
-#else
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
   if (X509_get_signature_info(get(), &mdnid, nullptr, nullptr, nullptr) != 1) {
     return std::nullopt;
   }
+#else
+#error "Unsupported crypto backend"
 #endif
 
   if (mdnid == NID_undef) return std::nullopt;
