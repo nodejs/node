@@ -102,16 +102,6 @@ class Store final : public MemoryRetainer {
   // scheduled on the isolate.
   static v8::Maybe<Store> From(v8::Local<v8::ArrayBufferView> view);
 
-  // Creates a Store from the contents of an ArrayBuffer, always copying the
-  // content. Equivalent to `From()` but returns a Store directly without
-  // surfacing allocation failure.
-  static Store CopyFrom(v8::Local<v8::ArrayBuffer> buffer);
-
-  // Creates a Store from the contents of an ArrayBufferView, always copying
-  // the content. Equivalent to `From()` but returns a Store directly without
-  // surfacing allocation failure.
-  static Store CopyFrom(v8::Local<v8::ArrayBufferView> view);
-
   v8::Local<v8::Uint8Array> ToUint8Array(Environment* env) const;
   inline v8::Local<v8::Uint8Array> ToUint8Array(Realm* realm) const {
     return ToUint8Array(realm->env());
