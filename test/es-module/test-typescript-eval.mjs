@@ -275,7 +275,7 @@ test('the error message should not contain extra padding', async () => {
   const lines = result.stderr.replace(/\r\n/g, '\n').split('\n');
   assert.strictEqual(lines[0], '[eval]:1');
   assert.strictEqual(lines[1], 'declare module F { export type x = number }');
-  assert.strictEqual(lines[2], '        ^^^^^^^^');
+  assert.strictEqual(lines[2], '^'.repeat(lines[1].length));
   assert.strictEqual(lines[4], 'SyntaxError [ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX]:' +
     ' `module` keyword is not supported. Use `namespace` instead.');
   assert.strictEqual(result.code, 1);

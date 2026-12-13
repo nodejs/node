@@ -1048,7 +1048,9 @@ parser.add_argument('--without-amaro',
     action='store_true',
     dest='without_amaro',
     default=None,
-    help='do not install the bundled Amaro (TypeScript utils)')
+    help='disable the TypeScript support (type stripping) provided by the '
+         'bundled Amaro. Its JavaScript parser is always bundled, as the REPL '
+         'and other internals depend on it')
 
 parser.add_argument('--without-lief',
     action='store_true',
@@ -3101,10 +3103,6 @@ configure_intl(output)
 configure_static(output)
 configure_inspector(output)
 configure_section_file(output)
-
-# remove builtins that have been disabled
-if options.without_amaro:
-    del shareable_builtins['amaro/dist/internal']
 
 # configure shareable builtins
 output['variables']['node_builtin_shareable_builtins'] = []
