@@ -1465,8 +1465,8 @@ flags for the test runner to use a specific reporter.
 The following built-reporters are supported:
 
 * `spec`
-  The `spec` reporter outputs the test results in a human-readable format. This
-  is the default reporter.
+  The `spec` reporter outputs the test results in a human-readable format,
+  with error details at the end of the report. This is the default reporter.
 
 * `tap`
   The `tap` reporter outputs the test results in the [TAP][] format.
@@ -1485,13 +1485,16 @@ The following built-reporters are supported:
 
 * `tree`
   The `tree` reporter outputs the test results in a human-readable format,
-  grouping them by file and showing each test below its parent. It ends with
-  a summary of the execution and the list of the failed tests and files.
+  grouping them by file and showing each test below its parent. Error details
+  appear next to the failed test. It ends with a summary of the execution and
+  the list of the failed tests and files. This layout helps locate failures
+  across files in large test suites.
 
-The exact output of these reporters is subject to change between versions of
-Node.js, and should not be relied on programmatically. If programmatic access
-to the test runner's output is required, use the events emitted by the
-{TestsStream}.
+The exact output of the human-readable reporters (`spec`, `tree`, and `dot`)
+is subject to change between versions of Node.js, and should not be relied on
+programmatically. Use `tap`, `junit`, or `lcov` to integrate with automated tools
+that support their respective formats. For direct programmatic access to test
+runner events, use the {TestsStream}.
 
 The reporters are available via the `node:test/reporters` module:
 

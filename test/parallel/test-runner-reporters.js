@@ -222,7 +222,7 @@ describe('node:test reporters', { concurrency: true }, () => {
     assert.match(stdout, /▶ nested/);
     assert.match(stdout, /✔ ok/);
     assert.match(stdout, /✖ failing/);
-    assert.match(stdout, /▶ Execution FAILED after .+ with 2 tests passing out of 4 tests over 1 file\./);
+    assert.match(stdout, /✖ Execution FAILED after .+ with 2 tests passing and 2 tests failing out of 4 tests over 1 file\./);
     assert.match(stdout, /✖ Failed tests:/);
     assert.match(stdout, /✖ Files with failures:/);
     assert.doesNotMatch(stdout, /ℹ tests 4/);
