@@ -2691,6 +2691,22 @@ size_t Environment::HeapProfileNearHeapLimitCallback(
   DiagnosticFilename name(env, "Heap", "heapprofile");
   std::string filename = dir + kPathSeparator + (*name);
 
+  auto* permissions = env->permission();
+  // V8 may not allow JavaScript here, so check without publishing to the
+  // diagnostics channel.
+  if (!permissions->is_granted_quiet(
+          env, permission::PermissionScope::kFileSystemWrite, filename) &&
+      !permissions->warning_only()) {
+    uninstall_callback();
+    // Defer throwing to avoid interfering with V8's heap-limit handling.
+    env->SetImmediate([filename = std::move(filename)](Environment* env) {
+      HandleScope handle_scope(env->isolate());
+      permission::Permission::ThrowAccessDenied(
+          env, permission::PermissionScope::kFileSystemWrite, filename);
+    });
+    return new_limit;
+  }
+
   Debug(env, DebugCategory::DIAGNOSTICS, "Writing %s...\n", *name);
 
   std::string profile;
