@@ -50,8 +50,10 @@ jobs:
       - name: Extract tarball
         shell: bash
         run: |
-          tar xzf tarballs/*.tar.gz -C "$RUNNER_TEMP"
-          echo "TAR_DIR=$RUNNER_TEMP/$(basename tarballs/*.tar.gz .tar.gz)" >> "$GITHUB_ENV"
+          TAR_DIR="$RUNNER_TEMP/node"
+          mkdir -p "$TAR_DIR"
+          tar xzf tarballs/*.tar.gz --strip-components=1 -C "$TAR_DIR"
+          echo "TAR_DIR=$TAR_DIR" >> "$GITHUB_ENV"
 
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877  # v32.1.0
         with:
