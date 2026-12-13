@@ -129,8 +129,8 @@ the ML-KEM and the traditional public keys. Their `'raw-seed'` form is the
 32-byte seed from which both component private keys are derived. Their JWK
 form uses `"kty": "AKP"`, with the algorithm name (for example,
 `"MLKEM768-X25519"`) as `"alg"`. Hybrid KEM keys can only be used for key
-encapsulation, with [`crypto.encapsulate()`][], [`crypto.decapsulate()`][] and
-the [Web Crypto API][Web Crypto API documentation].
+encapsulation, with [`crypto.encapsulate()`][], [`crypto.decapsulate()`][],
+[`crypto.hpke`][] and the [Web Crypto API][Web Crypto API documentation].
 They are not available when FIPS mode is enabled.
 
 > Stability: 1.1 - Active development. These algorithms follow an
@@ -5986,6 +5986,355 @@ const derivedKey = hkdfSync('sha512', 'key', 'salt', 'info', 64);
 console.log(Buffer.from(derivedKey).toString('hex'));  // '24156e2...5391653'
 ```
 
+### `crypto.hpke`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.1 - Active development
+
+* Type: {Object}
+
+Hybrid Public Key Encryption (HPKE) encrypts messages to the holder of a
+private key. It combines a key encapsulation mechanism (KEM), a key derivation
+function (KDF) and an authenticated encryption with associated data (AEAD)
+algorithm. This implementation follows [draft-ietf-hpke-hpke-06][] and the
+post-quantum and PQ/T hybrid KEMs in [draft-ietf-hpke-pq-05][]. Those drafts
+can still change, and the implementation will follow them, which might break
+compatibility with data encrypted by earlier versions of Node.js.
+
+Only the base mode and the PSK mode are supported. The authenticated modes
+(`mode_auth` and `mode_auth_psk`) are not supported.
+
+A cipher suite is an object with `kem`, `kdf` and `aead` properties. Each one
+is either one of the names below or the numeric identifier from the drafts.
+
+| KEM                 | Identifier | Key type                        |
+| ------------------- | ---------- | ------------------------------- |
+| `'P-256'`           | `0x0010`   | `'ec'` on the P-256 curve       |
+| `'P-384'`           | `0x0011`   | `'ec'` on the P-384 curve       |
+| `'P-521'`           | `0x0012`   | `'ec'` on the P-521 curve       |
+| `'X25519'`          | `0x0020`   | `'x25519'`                      |
+| `'X448'`            | `0x0021`   | `'x448'`                        |
+| `'ML-KEM-512'`      | `0x0040`   | `'ml-kem-512'`[^openssl35]      |
+| `'ML-KEM-768'`      | `0x0041`   | `'ml-kem-768'`[^openssl35]      |
+| `'ML-KEM-1024'`     | `0x0042`   | `'ml-kem-1024'`[^openssl35]     |
+| `'MLKEM768-P256'`   | `0x0050`   | `'mlkem768-p256'`[^openssl35]   |
+| `'MLKEM1024-P384'`  | `0x0051`   | `'mlkem1024-p384'`[^openssl35]  |
+| `'MLKEM768-X25519'` | `0x647A`   | `'mlkem768-x25519'`[^openssl35] |
+
+| KDF               | Identifier |
+| ----------------- | ---------- |
+| `'HKDF-SHA256'`   | `0x0001`   |
+| `'HKDF-SHA384'`   | `0x0002`   |
+| `'HKDF-SHA512'`   | `0x0003`   |
+| `'SHAKE128'`      | `0x0010`   |
+| `'SHAKE256'`      | `0x0011`   |
+| `'TurboSHAKE128'` | `0x0012`   |
+| `'TurboSHAKE256'` | `0x0013`   |
+
+| AEAD                  | Identifier |
+| --------------------- | ---------- |
+| `'AES-128-GCM'`       | `0x0001`   |
+| `'AES-256-GCM'`       | `0x0002`   |
+| `'ChaCha20-Poly1305'` | `0x0003`   |
+| `'export-only'`       | `0xFFFF`   |
+
+Use [`hpke.isSupported()`][] to check whether the crypto library that Node.js
+was built against supports a cipher suite.
+
+The functions that set up an HPKE context accept the following options:
+
+* `info` {string|ArrayBuffer|Buffer|TypedArray|DataView} Application-supplied
+  information that binds the context to its use. **Default:** empty.
+* `psk` {string|ArrayBuffer|Buffer|TypedArray|DataView} A pre-shared key of at
+  least 32 bytes, which selects the PSK mode. **Default:** none.
+* `pskId` {string|ArrayBuffer|Buffer|TypedArray|DataView} The identifier of the
+  pre-shared key. It must be provided if and only if `psk` is provided.
+  **Default:** none.
+
+`info`, `psk` and `pskId` must not be longer than 65535 bytes.
+
+The following example uses the `'MLKEM768-X25519'` PQ/T hybrid KEM, which
+requires OpenSSL 3.5 or later. With `'X25519'` and an `'x25519'` key pair, the
+example works with any supported crypto library.
+
+```mjs
+const { generateKeyPairSync, hpke } = await import('node:crypto');
+
+const suite = {
+  kem: 'MLKEM768-X25519',
+  kdf: 'HKDF-SHA256',
+  aead: 'AES-256-GCM',
+};
+const { publicKey, privateKey } = generateKeyPairSync('mlkem768-x25519');
+const info = 'example application';
+
+// Encrypt a single message.
+const { enc, ciphertext } =
+  hpke.seal(suite, publicKey, 'hello', { info });
+console.log(hpke.open(suite, privateKey, enc, ciphertext, { info })
+  .toString());  // 'hello'
+
+// Encrypt several messages with the same context.
+const sender = hpke.createSender(suite, publicKey, { info });
+const recipient = hpke.createRecipient(suite, privateKey, sender.enc, { info });
+const first = sender.seal('first');
+const second = sender.seal('second');
+console.log(recipient.open(first).toString());  // 'first'
+console.log(recipient.open(second).toString());  // 'second'
+```
+
+```cjs
+const { generateKeyPairSync, hpke } = require('node:crypto');
+
+const suite = {
+  kem: 'MLKEM768-X25519',
+  kdf: 'HKDF-SHA256',
+  aead: 'AES-256-GCM',
+};
+const { publicKey, privateKey } = generateKeyPairSync('mlkem768-x25519');
+const info = 'example application';
+
+// Encrypt a single message.
+const { enc, ciphertext } =
+  hpke.seal(suite, publicKey, 'hello', { info });
+console.log(hpke.open(suite, privateKey, enc, ciphertext, { info })
+  .toString());  // 'hello'
+
+// Encrypt several messages with the same context.
+const sender = hpke.createSender(suite, publicKey, { info });
+const recipient = hpke.createRecipient(suite, privateKey, sender.enc, { info });
+const first = sender.seal('first');
+const second = sender.seal('second');
+console.log(recipient.open(first).toString());  // 'first'
+console.log(recipient.open(second).toString());  // 'second'
+```
+
+#### `hpke.createRecipient(suite, privateKey, enc[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+<!--lint disable maximum-line-length remark-lint-->
+
+* `suite` {Object} The cipher suite.
+* `privateKey` {Object|string|ArrayBuffer|Buffer|TypedArray|DataView|KeyObject}
+  The recipient's private key.
+* `enc` {string|ArrayBuffer|Buffer|TypedArray|DataView} The encapsulated key
+  that the sender produced.
+* `options` {Object} See [`crypto.hpke`][].
+* Returns: {HpkeRecipient}
+
+<!--lint enable maximum-line-length remark-lint-->
+
+Sets up the recipient's HPKE context by decapsulating `enc` with `privateKey`.
+
+If `privateKey` is not a [`KeyObject`][], this function behaves as if
+`privateKey` had been passed to [`crypto.createPrivateKey()`][].
+
+#### `hpke.createSender(suite, publicKey[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `suite` {Object} The cipher suite.
+* `publicKey` {Object|string|ArrayBuffer|Buffer|TypedArray|DataView|KeyObject}
+  The recipient's public key.
+* `options` {Object} See [`crypto.hpke`][].
+* Returns: {HpkeSender}
+
+Sets up the sender's HPKE context by encapsulating a fresh shared secret to
+`publicKey`. The encapsulated key [`hpkeSender.enc`][] must be sent to the
+recipient along with the ciphertexts.
+
+If `publicKey` is not a [`KeyObject`][], this function behaves as if
+`publicKey` had been passed to [`crypto.createPublicKey()`][].
+
+#### `hpke.deriveKeyPair(kem, ikm)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `kem` {string|number} The KEM.
+* `ikm` {string|ArrayBuffer|Buffer|TypedArray|DataView} The input keying
+  material. It must be at least as long as a serialized private key of the KEM.
+* Returns: {Object}
+  * `publicKey` {KeyObject}
+  * `privateKey` {KeyObject}
+
+Deterministically derives a key pair for `kem` from `ikm` as specified by the
+KEM's `DeriveKeyPair()` function. `ikm` must have enough entropy.
+
+The input keying material must be at least 32 bytes long for `'P-256'`,
+`'X25519'` and the hybrid KEMs, 48 bytes for `'P-384'`, 56 bytes for `'X448'`,
+64 bytes for the ML-KEM KEMs and 66 bytes for `'P-521'`.
+
+#### `hpke.isSupported(suite)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `suite` {Object} The cipher suite.
+* Returns: {boolean}
+
+Returns `true` if all algorithms of the cipher suite are available. Returns
+`false` if they are not, including when the suite names an algorithm that this
+version of Node.js does not know.
+
+#### `hpke.open(suite, privateKey, enc, ciphertext[, options][, callback])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+<!--lint disable maximum-line-length remark-lint-->
+
+* `suite` {Object} The cipher suite.
+* `privateKey` {Object|string|ArrayBuffer|Buffer|TypedArray|DataView|KeyObject}
+  The recipient's private key.
+* `enc` {string|ArrayBuffer|Buffer|TypedArray|DataView} The encapsulated key.
+* `ciphertext` {string|ArrayBuffer|Buffer|TypedArray|DataView}
+* `options` {Object} The options listed in [`crypto.hpke`][], and:
+  * `aad` {string|ArrayBuffer|Buffer|TypedArray|DataView} Additional
+    authenticated data. **Default:** empty.
+* `callback` {Function}
+  * `err` {Error}
+  * `plaintext` {Buffer}
+* Returns: {Buffer} if the `callback` function is not provided.
+
+<!--lint enable maximum-line-length remark-lint-->
+
+Decrypts a single message that [`hpke.seal()`][] encrypted. This is equivalent
+to calling [`hpke.createRecipient()`][] followed by
+[`hpkeRecipient.open()`][] once.
+
+If the `callback` function is provided this function uses libuv's threadpool.
+
+#### `hpke.seal(suite, publicKey, plaintext[, options][, callback])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+<!--lint disable maximum-line-length remark-lint-->
+
+* `suite` {Object} The cipher suite. The `'export-only'` AEAD cannot be used.
+* `publicKey` {Object|string|ArrayBuffer|Buffer|TypedArray|DataView|KeyObject}
+  The recipient's public key.
+* `plaintext` {string|ArrayBuffer|Buffer|TypedArray|DataView}
+* `options` {Object} The options listed in [`crypto.hpke`][], and:
+  * `aad` {string|ArrayBuffer|Buffer|TypedArray|DataView} Additional
+    authenticated data. **Default:** empty.
+* `callback` {Function}
+  * `err` {Error}
+  * `result` {Object}
+    * `enc` {Buffer}
+    * `ciphertext` {Buffer}
+* Returns: {Object} if the `callback` function is not provided.
+  * `enc` {Buffer} The encapsulated key.
+  * `ciphertext` {Buffer}
+
+<!--lint enable maximum-line-length remark-lint-->
+
+Encrypts a single message. This is equivalent to calling
+[`hpke.createSender()`][] followed by [`hpkeSender.seal()`][] once.
+
+If the `callback` function is provided this function uses libuv's threadpool.
+
+#### Class: `HpkeRecipient`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+The recipient's HPKE context, created by [`hpke.createRecipient()`][].
+
+##### `hpkeRecipient.export(exporterContext, length)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `exporterContext` {string|ArrayBuffer|Buffer|TypedArray|DataView}
+* `length` {number} The length of the secret in bytes.
+* Returns: {Buffer}
+
+Derives a secret from the context. The sender's context derives the same
+secret for the same `exporterContext` and `length`. `length` must not be
+greater than 255 times the KDF's output length for the HKDF KDFs, or 65535
+for the other KDFs.
+
+##### `hpkeRecipient.open(ciphertext[, aad])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `ciphertext` {string|ArrayBuffer|Buffer|TypedArray|DataView}
+* `aad` {string|ArrayBuffer|Buffer|TypedArray|DataView} Additional
+  authenticated data. **Default:** empty.
+* Returns: {Buffer}
+
+Decrypts the next message. Messages must be opened in the order in which the
+sender sealed them. If decryption fails, the context is not changed and an
+error is thrown.
+
+Throws `ERR_CRYPTO_INVALID_STATE` if the cipher suite uses the `'export-only'`
+AEAD.
+
+#### Class: `HpkeSender`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+The sender's HPKE context, created by [`hpke.createSender()`][].
+
+##### `hpkeSender.enc`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {Buffer}
+
+The encapsulated key, which the recipient needs in order to set up its
+context.
+
+##### `hpkeSender.export(exporterContext, length)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `exporterContext` {string|ArrayBuffer|Buffer|TypedArray|DataView}
+* `length` {number} The length of the secret in bytes.
+* Returns: {Buffer}
+
+See [`hpkeRecipient.export()`][].
+
+##### `hpkeSender.seal(plaintext[, aad])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `plaintext` {string|ArrayBuffer|Buffer|TypedArray|DataView}
+* `aad` {string|ArrayBuffer|Buffer|TypedArray|DataView} Additional
+  authenticated data. **Default:** empty.
+* Returns: {Buffer}
+
+Encrypts the next message.
+
+Throws `ERR_CRYPTO_INVALID_STATE` if the cipher suite uses the `'export-only'`
+AEAD.
+
 ### `crypto.parsePKCS12(bundle[, options])`
 
 <!-- YAML
@@ -8114,6 +8463,7 @@ See the [list of SSL OP Flags][] for details.
 [`crypto.getHashes()`]: #cryptogethashes
 [`crypto.getMacs()`]: #cryptogetmacs
 [`crypto.hash()`]: #cryptohashalgorithm-data-options
+[`crypto.hpke`]: #cryptohpke
 [`crypto.privateDecrypt()`]: #cryptoprivatedecryptprivatekey-buffer
 [`crypto.privateEncrypt()`]: #cryptoprivateencryptprivatekey-buffer
 [`crypto.publicDecrypt()`]: #cryptopublicdecryptkey-buffer
@@ -8135,6 +8485,14 @@ See the [list of SSL OP Flags][] for details.
 [`hash.update()`]: #hashupdatedata-inputencoding
 [`hmac.digest()`]: #hmacdigestencoding
 [`hmac.update()`]: #hmacupdatedata-inputencoding
+[`hpke.createRecipient()`]: #hpkecreaterecipientsuite-privatekey-enc-options
+[`hpke.createSender()`]: #hpkecreatesendersuite-publickey-options
+[`hpke.isSupported()`]: #hpkeissupportedsuite
+[`hpke.seal()`]: #hpkesealsuite-publickey-plaintext-options-callback
+[`hpkeRecipient.export()`]: #hpkerecipientexportexportercontext-length
+[`hpkeRecipient.open()`]: #hpkerecipientopenciphertext-aad
+[`hpkeSender.enc`]: #hpkesenderenc
+[`hpkeSender.seal()`]: #hpkesendersealplaintext-aad
 [`import()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/import
 [`keyObject.export()`]: #keyobjectexportoptions
 [`mac.final()`]: #macfinaloutputencoding
@@ -8164,6 +8522,8 @@ See the [list of SSL OP Flags][] for details.
 [asymmetric key types]: #asymmetric-key-types
 [caveats when using strings as inputs to cryptographic APIs]: #using-strings-as-inputs-to-cryptographic-apis
 [certificate object]: tls.md#certificate-object
+[draft-ietf-hpke-hpke-06]: https://www.ietf.org/archive/id/draft-ietf-hpke-hpke-06.html
+[draft-ietf-hpke-pq-05]: https://www.ietf.org/archive/id/draft-ietf-hpke-pq-05.html
 [draft-irtf-cfrg-concrete-hybrid-kems-04]: https://www.ietf.org/archive/id/draft-irtf-cfrg-concrete-hybrid-kems-04.html
 [encoding]: buffer.md#buffers-and-character-encodings
 [initialization vector]: https://en.wikipedia.org/wiki/Initialization_vector

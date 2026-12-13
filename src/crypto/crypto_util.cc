@@ -495,6 +495,21 @@ bool IsDigestAvailable(const char* name) {
 #endif
 }
 
+// Cipher::FromName() has the same limitation as Digest::FromName(): with the
+// FIPS provider it returns ChaCha20-Poly1305, which then cannot be used.
+bool IsCipherAvailable(const char* name) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  ncrypto::MarkPopErrorOnReturn mark_pop_error_on_return;
+  ncrypto::DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free> cipher(
+      EVP_CIPHER_fetch(nullptr, name, nullptr));
+  return cipher != nullptr;
+#elif NCRYPTO_USE_BORINGSSL
+  return static_cast<bool>(ncrypto::Cipher::FromName(name));
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
 void InitCryptoOnce() {
   Mutex::ScopedLock lock(per_process::cli_options_mutex);
   Mutex::ScopedLock fips_lock(fips_mutex);
