@@ -787,6 +787,13 @@ An operation outside the bounds of a `Buffer` was attempted.
 An attempt has been made to create a `Buffer` larger than the maximum allowed
 size.
 
+<a id="ERR_CAPSULES_MISSING_FLAG"></a>
+
+### `ERR_CAPSULES_MISSING_FLAG`
+
+A capsules API was used without the `--experimental-capsules` CLI flag
+enabled.
+
 <a id="ERR_CHILD_CLOSED_BEFORE_REPLY"></a>
 
 ### `ERR_CHILD_CLOSED_BEFORE_REPLY`

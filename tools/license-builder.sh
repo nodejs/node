@@ -69,7 +69,7 @@ licenseText="$(cat "${rootdir}/deps/uv/LICENSE" "${rootdir}/deps/uv/LICENSE-extr
 addlicense "libuv" "deps/uv" "$licenseText"
 licenseText="$(cat "${rootdir}/deps/LIEF/LICENSE")"
 addlicense "LIEF" "deps/LIEF" "$licenseText"
-licenseText="$(cat deps/llhttp/LICENSE-MIT)"
+licenseText="$(cat deps/llhttp/LICENSE)"
 addlicense "llhttp" "deps/llhttp" "$licenseText"
 licenseText="$(cat "${rootdir}/deps/corepack/LICENSE.md")"
 addlicense "corepack" "deps/corepack" "$licenseText"
@@ -155,5 +155,11 @@ addlicense "on-exit-leak-free" "lib/internal/process/finalization" "$licenseText
 
 licenseText="$(curl -sL https://raw.githubusercontent.com/pinojs/sonic-boom/refs/heads/master/LICENSE)"
 addlicense "sonic-boom" "lib/internal/streams/fast-utf8-stream.js" "$licenseText"
+
+licenseText="$(cat "${rootdir}/lib/internal/capsules/LICENSE")"
+addlicense "capsules" "lib/internal/capsules" "$licenseText"
+
+licenseText="$(sed -e 's/^\/\/ \?//' "${rootdir}/lib/internal/capsules/quicheport/LICENSE.chromium")"
+addlicense "Chromium / libquiche" "lib/internal/capsules/quicheport" "$licenseText"
 
 mv "$tmplicense" "$licensefile"
