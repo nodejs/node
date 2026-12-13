@@ -93,516 +93,411 @@ Node.js provides an implementation of the [Web Crypto API][] standard.
 Use `globalThis.crypto` or `require('node:crypto').webcrypto` to access this
 module.
 
-```js
-const { subtle } = globalThis.crypto;
-
-(async function() {
-
-  const key = await subtle.generateKey({
-    name: 'HMAC',
-    hash: 'SHA-256',
-    length: 256,
-  }, true, ['sign', 'verify']);
-
-  const enc = new TextEncoder();
-  const message = enc.encode('I love cupcakes');
-
-  const digest = await subtle.sign({
-    name: 'HMAC',
-  }, key, message);
-
-})();
-```
-
-## Modern Algorithms in the Web Cryptography API
-
-> Stability: 1.1 - Active development
-
-Node.js provides an implementation of the following features from the
-[Modern Algorithms in the Web Cryptography API](https://wicg.github.io/webcrypto-modern-algos/)
-WICG proposal:
-
-Algorithms:
-
-* `'AES-OCB'`[^noboringssl]
-* `'Argon2d'`[^openssl32]
-* `'Argon2i'`[^openssl32]
-* `'Argon2id'`[^openssl32]
-* `'ChaCha20-Poly1305'`
-* `'cSHAKE128'`
-* `'cSHAKE256'`
-* `'KMAC128'`[^noboringssl]
-* `'KMAC256'`[^noboringssl]
-* `'KT128'`
-* `'KT256'`
-* `'ML-DSA-44'`[^openssl35]
-* `'ML-DSA-65'`[^openssl35]
-* `'ML-DSA-87'`[^openssl35]
-* `'ML-KEM-512'`[^openssl35]
-* `'ML-KEM-768'`[^openssl35]
-* `'ML-KEM-1024'`[^openssl35]
-* `'MLKEM768-P256'`[^openssl35]
-* `'MLKEM768-X25519'`[^openssl35]
-* `'MLKEM1024-P384'`[^openssl35]
-* `'SHA3-256'`
-* `'SHA3-384'`
-* `'SHA3-512'`
-* `'TurboSHAKE128'`
-* `'TurboSHAKE256'`
-
-Key Formats:
-
-* `'raw-public'`
-* `'raw-secret'`
-* `'raw-seed'`
-
-Methods:
-
-* [`subtle.decapsulateBits()`][]
-* [`subtle.decapsulateKey()`][]
-* [`subtle.encapsulateBits()`][]
-* [`subtle.encapsulateKey()`][]
-* [`subtle.getPublicKey()`][]
-* [`SubtleCrypto.supports()`][]
-
-## Secure Curves in the Web Cryptography API
-
-> Stability: 1.1 - Active development
-
-Node.js provides an implementation of the following features from the
-[Secure Curves in the Web Cryptography API](https://wicg.github.io/webcrypto-secure-curves/)
-WICG proposal:
-
-Algorithms:
-
-* `'Ed448'`
-* `'X448'`
-
-## Examples
-
-### Generating keys
-
-The {SubtleCrypto} class can be used to generate symmetric (secret) keys
-or asymmetric key pairs (public key and private key).
-
-#### AES keys
-
-```js
-const { subtle } = globalThis.crypto;
-
-async function generateAesKey(length = 256) {
-  const key = await subtle.generateKey({
-    name: 'AES-CBC',
-    length,
-  }, true, ['encrypt', 'decrypt']);
-
-  return key;
-}
-```
-
-#### ECDSA key pairs
-
-```js
-const { subtle } = globalThis.crypto;
-
-async function generateEcKey(namedCurve = 'P-521') {
-  const {
-    publicKey,
-    privateKey,
-  } = await subtle.generateKey({
-    name: 'ECDSA',
-    namedCurve,
-  }, true, ['sign', 'verify']);
-
-  return { publicKey, privateKey };
-}
-```
-
-#### Ed25519/X25519 key pairs
-
-```js
-const { subtle } = globalThis.crypto;
-
-async function generateEd25519Key() {
-  return subtle.generateKey({
-    name: 'Ed25519',
-  }, true, ['sign', 'verify']);
-}
-
-async function generateX25519Key() {
-  return subtle.generateKey({
-    name: 'X25519',
-  }, true, ['deriveKey']);
-}
-```
-
-#### HMAC keys
-
-```js
-const { subtle } = globalThis.crypto;
-
-async function generateHmacKey(hash = 'SHA-256') {
-  const key = await subtle.generateKey({
-    name: 'HMAC',
-    hash,
-  }, true, ['sign', 'verify']);
-
-  return key;
-}
-```
-
-#### RSA key pairs
-
-```js
-const { subtle } = globalThis.crypto;
-const publicExponent = new Uint8Array([1, 0, 1]);
-
-async function generateRsaKey(modulusLength = 2048, hash = 'SHA-256') {
-  const {
-    publicKey,
-    privateKey,
-  } = await subtle.generateKey({
-    name: 'RSASSA-PKCS1-v1_5',
-    modulusLength,
-    publicExponent,
-    hash,
-  }, true, ['sign', 'verify']);
-
-  return { publicKey, privateKey };
-}
-```
-
-### Encryption and decryption
-
-```js
-const crypto = globalThis.crypto;
-
-async function aesEncrypt(plaintext) {
-  const ec = new TextEncoder();
-  const key = await generateAesKey();
-  const iv = crypto.getRandomValues(new Uint8Array(16));
-
-  const ciphertext = await crypto.subtle.encrypt({
-    name: 'AES-CBC',
-    iv,
-  }, key, ec.encode(plaintext));
-
-  return {
-    key,
-    iv,
-    ciphertext,
-  };
-}
-
-async function aesDecrypt(ciphertext, key, iv) {
-  const dec = new TextDecoder();
-  const plaintext = await crypto.subtle.decrypt({
-    name: 'AES-CBC',
-    iv,
-  }, key, ciphertext);
-
-  return dec.decode(plaintext);
-}
-```
-
-### Exporting and importing keys
-
-```js
-const { subtle } = globalThis.crypto;
-
-async function generateAndExportHmacKey(format = 'jwk', hash = 'SHA-512') {
-  const key = await subtle.generateKey({
-    name: 'HMAC',
-    hash,
-  }, true, ['sign', 'verify']);
-
-  return subtle.exportKey(format, key);
-}
-
-async function importHmacKey(keyData, format = 'jwk', hash = 'SHA-512') {
-  const key = await subtle.importKey(format, keyData, {
-    name: 'HMAC',
-    hash,
-  }, true, ['sign', 'verify']);
-
-  return key;
-}
-```
-
-### Wrapping and unwrapping keys
-
-```js
-const { subtle } = globalThis.crypto;
-
-async function generateAndWrapHmacKey(format = 'jwk', hash = 'SHA-512') {
-  const [
-    key,
-    wrappingKey,
-  ] = await Promise.all([
-    subtle.generateKey({
-      name: 'HMAC', hash,
-    }, true, ['sign', 'verify']),
-    subtle.generateKey({
-      name: 'AES-KW',
-      length: 256,
-    }, true, ['wrapKey', 'unwrapKey']),
-  ]);
-
-  const wrappedKey = await subtle.wrapKey(format, key, wrappingKey, 'AES-KW');
-
-  return { wrappedKey, wrappingKey };
-}
-
-async function unwrapHmacKey(
-  wrappedKey,
-  wrappingKey,
-  format = 'jwk',
-  hash = 'SHA-512') {
-
-  const key = await subtle.unwrapKey(
-    format,
-    wrappedKey,
-    wrappingKey,
-    'AES-KW',
-    { name: 'HMAC', hash },
-    true,
-    ['sign', 'verify']);
-
-  return key;
-}
-```
-
-### Sign and verify
-
-```js
-const { subtle } = globalThis.crypto;
-
-async function sign(key, data) {
-  const ec = new TextEncoder();
-  const signature =
-    await subtle.sign('RSASSA-PKCS1-v1_5', key, ec.encode(data));
-  return signature;
-}
-
-async function verify(key, signature, data) {
-  const ec = new TextEncoder();
-  const verified =
-    await subtle.verify(
-      'RSASSA-PKCS1-v1_5',
-      key,
-      signature,
-      ec.encode(data));
-  return verified;
-}
-```
-
-### Deriving bits and keys
-
-```js
-const { subtle } = globalThis.crypto;
-
-async function pbkdf2(pass, salt, iterations = 1000, length = 256) {
-  const ec = new TextEncoder();
-  const key = await subtle.importKey(
-    'raw',
-    ec.encode(pass),
-    'PBKDF2',
-    false,
-    ['deriveBits']);
-  const bits = await subtle.deriveBits({
-    name: 'PBKDF2',
-    hash: 'SHA-512',
-    salt: ec.encode(salt),
-    iterations,
-  }, key, length);
-  return bits;
-}
-
-async function pbkdf2Key(pass, salt, iterations = 1000, length = 256) {
-  const ec = new TextEncoder();
-  const keyMaterial = await subtle.importKey(
-    'raw',
-    ec.encode(pass),
-    'PBKDF2',
-    false,
-    ['deriveKey']);
-  const key = await subtle.deriveKey({
-    name: 'PBKDF2',
-    hash: 'SHA-512',
-    salt: ec.encode(salt),
-    iterations,
-  }, keyMaterial, {
-    name: 'AES-GCM',
-    length,
-  }, true, ['encrypt', 'decrypt']);
-  return key;
-}
-```
-
-### Digest
-
-```js
-const { subtle } = globalThis.crypto;
-
-async function digest(data, algorithm = 'SHA-512') {
-  const ec = new TextEncoder();
-  const digest = await subtle.digest(algorithm, ec.encode(data));
-  return digest;
-}
-```
-
-### Checking for runtime algorithm support
-
-[`SubtleCrypto.supports()`][] allows feature detection in Web Crypto API,
-which can be used to detect whether a given algorithm identifier
-(including its parameters) is supported for the given operation.
-
-This example derives a key from a password using Argon2, if available,
-or PBKDF2, otherwise; and then encrypts and decrypts some text with it
-using AES-OCB, if available, and AES-GCM, otherwise.
-
 ```mjs
-const { SubtleCrypto, crypto } = globalThis;
-
-const password = 'correct horse battery staple';
-const derivationAlg =
-  SubtleCrypto.supports?.('importKey', 'Argon2id') ?
-    'Argon2id' :
-    'PBKDF2';
-const encryptionAlg =
-  SubtleCrypto.supports?.('importKey', 'AES-OCB') ?
-    'AES-OCB' :
-    'AES-GCM';
-const passwordKey = await crypto.subtle.importKey(
-  derivationAlg === 'Argon2id' ? 'raw-secret' : 'raw',
-  new TextEncoder().encode(password),
-  derivationAlg,
-  false,
-  ['deriveKey'],
-);
-const nonce = crypto.getRandomValues(new Uint8Array(16));
-const derivationParams =
-  derivationAlg === 'Argon2id' ?
-    {
-      nonce,
-      parallelism: 4,
-      memory: 2 ** 21,
-      passes: 1,
-    } :
-    {
-      salt: nonce,
-      iterations: 100_000,
-      hash: 'SHA-256',
-    };
-const key = await crypto.subtle.deriveKey(
-  {
-    name: derivationAlg,
-    ...derivationParams,
-  },
-  passwordKey,
-  {
-    name: encryptionAlg,
-    length: 256,
-  },
+const { subtle } = globalThis.crypto;
+const key = await subtle.generateKey(
+  { name: 'AES-GCM', length: 256 },
   false,
   ['encrypt', 'decrypt'],
 );
-const plaintext = 'Hello, world!';
-const iv = crypto.getRandomValues(new Uint8Array(12));
-const encrypted = await crypto.subtle.encrypt(
-  { name: encryptionAlg, iv },
-  key,
-  new TextEncoder().encode(plaintext),
-);
-const decrypted = new TextDecoder().decode(await crypto.subtle.decrypt(
-  { name: encryptionAlg, iv },
-  key,
-  encrypted,
-));
+
+console.log(key.type);
+// secret
 ```
+
+## Runtime support
+
+Algorithm availability depends on the Node.js version, build options, and
+cryptographic provider. Use [`SubtleCrypto.supports()`][] to check an algorithm
+and its parameters for a particular operation:
+
+```mjs
+console.log(SubtleCrypto.supports('generateKey', { name: 'AES-GCM', length: 256 }));
+```
+
+See [Checking for runtime algorithm support][] for a complete example.
 
 ## Algorithm support
 
-The following sections detail the algorithms supported by the Node.js Web
-Crypto API implementation and the APIs supported for each:
+<a id="key-management-apis"></a> <a id="crypto-operation-apis"></a>
 
-### Key Management APIs
+The following reference lists the accepted algorithm names, supported methods,
+parameter dictionaries, key usages, and key formats. Availability depends on
+runtime support; see [Checking for runtime algorithm support][].
 
-* [`subtle.generateKey()`][], [`subtle.exportKey()`][], and
-  [`subtle.importKey()`][] support `'AES-CBC'`, `'AES-CTR'`, `'AES-GCM'`,
-  `'AES-KW'`, `'AES-OCB'`, `'ChaCha20-Poly1305'`[^modern-algos], `'HMAC'`,
-  `'KMAC128'`[^modern-algos], and `'KMAC256'`[^modern-algos].
-* [`subtle.importKey()`][] supports `'Argon2d'`, `'Argon2i'`, `'Argon2id'`,
-  `'HKDF'`, and `'PBKDF2'`.
-* [`subtle.generateKey()`][], [`subtle.exportKey()`][],
-  [`subtle.importKey()`][], and [`subtle.getPublicKey()`][] support `'ECDH'`,
-  `'ECDSA'`, `'Ed25519'`, `'Ed448'`[^secure-curves],
-  `'ML-DSA-44'`[^modern-algos], `'ML-DSA-65'`[^modern-algos],
-  `'ML-DSA-87'`[^modern-algos], `'ML-KEM-512'`[^modern-algos],
-  `'ML-KEM-768'`[^modern-algos], `'ML-KEM-1024'`[^modern-algos],
-  `'MLKEM768-P256'`[^modern-algos], `'MLKEM768-X25519'`[^modern-algos],
-  `'MLKEM1024-P384'`[^modern-algos], `'RSA-OAEP'`, `'RSA-PSS'`,
-  `'RSASSA-PKCS1-v1_5'`, `'X25519'`, and `'X448'`[^secure-curves].
+The parameter tables link to [Algorithm parameters](#algorithm-parameters).
+{Algorithm} indicates that no additional algorithm-specific fields are required.
+Export formats apply to extractable keys. Format names are defined in
+[Key formats][].
 
-### Crypto Operation APIs
+For [`subtle.wrapKey()`][] and [`subtle.unwrapKey()`][], the operation tables describe
+the wrapping algorithm. The key being wrapped or unwrapped uses its own algorithm's
+format table. For key encapsulation, `sharedKeyAlgorithm` uses the destination
+algorithm's import parameters.
 
-* [`subtle.encrypt()`][] and [`subtle.decrypt()`][] support `'AES-CBC'`,
-  `'AES-CTR'`, `'AES-GCM'`, `'AES-OCB'`,
-  `'ChaCha20-Poly1305'`[^modern-algos], and `'RSA-OAEP'`.
-* [`subtle.sign()`][] and [`subtle.verify()`][] support `'ECDSA'`, `'Ed25519'`,
-  `'Ed448'`[^secure-curves], `'HMAC'`, `'KMAC128'`[^modern-algos],
-  `'KMAC256'`[^modern-algos], `'ML-DSA-44'`[^modern-algos],
-  `'ML-DSA-65'`[^modern-algos], `'ML-DSA-87'`[^modern-algos], `'RSA-PSS'`, and
-  `'RSASSA-PKCS1-v1_5'`.
-* [`subtle.deriveBits()`][] and [`subtle.deriveKey()`][] support `'Argon2d'`,
-  `'Argon2i'`, `'Argon2id'`, `'ECDH'`, `'HKDF'`, `'PBKDF2'`, `'X25519'`, and
-  `'X448'`[^secure-curves].
-* [`subtle.wrapKey()`][] and [`subtle.unwrapKey()`][] support `'AES-CBC'`,
-  `'AES-CTR'`, `'AES-GCM'`, `'AES-KW'`, `'AES-OCB'`,
-  `'ChaCha20-Poly1305'`[^modern-algos], and `'RSA-OAEP'`.
-* [`subtle.encapsulateBits()`][], [`subtle.decapsulateBits()`][],
-  [`subtle.encapsulateKey()`][], and [`subtle.decapsulateKey()`][] support
-  `'ML-KEM-512'`[^modern-algos], `'ML-KEM-768'`[^modern-algos],
-  `'ML-KEM-1024'`[^modern-algos], `'MLKEM768-P256'`[^modern-algos],
-  `'MLKEM768-X25519'`[^modern-algos], and
-  `'MLKEM1024-P384'`[^modern-algos].
-* [`subtle.digest()`][] supports `'cSHAKE128'`[^modern-algos],
-  `'cSHAKE256'`[^modern-algos], `'KT128'`[^modern-algos],
-  `'KT256'`[^modern-algos], `'SHA-1'`, `'SHA-256'`, `'SHA-384'`, `'SHA-512'`,
-  `'SHA3-256'`[^modern-algos], `'SHA3-384'`[^modern-algos],
-  `'SHA3-512'`[^modern-algos], `'TurboSHAKE128'`[^modern-algos], and
-  `'TurboSHAKE256'`[^modern-algos].
+### Encryption and key wrapping
+
+#### AES ciphers
+
+| Name                       | Encrypt, decrypt, wrap, and unwrap parameters |
+| -------------------------- | --------------------------------------------- |
+| `'AES-CBC'`                | {AesCbcParams}                                |
+| `'AES-CTR'`                | {AesCtrParams}                                |
+| `'AES-GCM'`                | {AeadParams}                                  |
+| `'AES-OCB'`[^modern-algos] | {AeadParams}                                  |
+
+| Method                                                                                           | Algorithm parameter      |
+| ------------------------------------------------------------------------------------------------ | ------------------------ |
+| [`subtle.generateKey()`][]                                                                       | {AesKeyGenParams}        |
+| [`subtle.importKey()`][]                                                                         | {Algorithm}              |
+| [`subtle.exportKey()`][]                                                                         | No algorithm argument    |
+| [`subtle.encrypt()`][], [`subtle.decrypt()`][], [`subtle.wrapKey()`][], [`subtle.unwrapKey()`][] | See the name table above |
+| `derivedKeyType` in [`subtle.deriveKey()`][]                                                     | {AesDerivedKeyParams}    |
+
+| Key type                | Import formats                   | Export formats                   | Key usages                                           |
+| ----------------------- | -------------------------------- | -------------------------------- | ---------------------------------------------------- |
+| `'secret'`, CBC/CTR/GCM | `'jwk'`, `'raw'`, `'raw-secret'` | `'jwk'`, `'raw'`, `'raw-secret'` | `'encrypt'`, `'decrypt'`, `'wrapKey'`, `'unwrapKey'` |
+| `'secret'`, OCB         | `'jwk'`, `'raw-secret'`          | `'jwk'`, `'raw-secret'`          | `'encrypt'`, `'decrypt'`, `'wrapKey'`, `'unwrapKey'` |
+
+#### AES-KW
+
+Name: `'AES-KW'`.
+
+| Method                                                                     | Algorithm parameter   |
+| -------------------------------------------------------------------------- | --------------------- |
+| [`subtle.generateKey()`][]                                                 | {AesKeyGenParams}     |
+| [`subtle.importKey()`][], [`subtle.wrapKey()`][], [`subtle.unwrapKey()`][] | {Algorithm}           |
+| [`subtle.exportKey()`][]                                                   | No algorithm argument |
+| `derivedKeyType` in [`subtle.deriveKey()`][]                               | {AesDerivedKeyParams} |
+
+| Key type   | Import formats                   | Export formats                   | Key usages                 |
+| ---------- | -------------------------------- | -------------------------------- | -------------------------- |
+| `'secret'` | `'jwk'`, `'raw'`, `'raw-secret'` | `'jwk'`, `'raw'`, `'raw-secret'` | `'wrapKey'`, `'unwrapKey'` |
+
+#### ChaCha20-Poly1305
+
+Name: `'ChaCha20-Poly1305'`[^modern-algos].
+
+| Method                                                                                           | Algorithm parameter   |
+| ------------------------------------------------------------------------------------------------ | --------------------- |
+| [`subtle.generateKey()`][], [`subtle.importKey()`][]                                             | {Algorithm}           |
+| [`subtle.exportKey()`][]                                                                         | No algorithm argument |
+| [`subtle.encrypt()`][], [`subtle.decrypt()`][], [`subtle.wrapKey()`][], [`subtle.unwrapKey()`][] | {AeadParams}          |
+| `derivedKeyType` in [`subtle.deriveKey()`][]                                                     | {Algorithm}           |
+
+| Key type   | Import formats          | Export formats          | Key usages                                           |
+| ---------- | ----------------------- | ----------------------- | ---------------------------------------------------- |
+| `'secret'` | `'jwk'`, `'raw-secret'` | `'jwk'`, `'raw-secret'` | `'encrypt'`, `'decrypt'`, `'wrapKey'`, `'unwrapKey'` |
+
+#### RSA-OAEP
+
+Name: `'RSA-OAEP'`.
+
+| Method                                                                                           | Algorithm parameter     |
+| ------------------------------------------------------------------------------------------------ | ----------------------- |
+| [`subtle.generateKey()`][]                                                                       | {RsaHashedKeyGenParams} |
+| [`subtle.importKey()`][]                                                                         | {RsaHashedImportParams} |
+| [`subtle.exportKey()`][], [`subtle.getPublicKey()`][]                                            | No algorithm argument   |
+| [`subtle.encrypt()`][], [`subtle.decrypt()`][], [`subtle.wrapKey()`][], [`subtle.unwrapKey()`][] | {RsaOaepParams}         |
+
+| Key type    | Import formats     | Export formats     | Key usages                 |
+| ----------- | ------------------ | ------------------ | -------------------------- |
+| `'public'`  | `'spki'`, `'jwk'`  | `'spki'`, `'jwk'`  | `'encrypt'`, `'wrapKey'`   |
+| `'private'` | `'pkcs8'`, `'jwk'` | `'pkcs8'`, `'jwk'` | `'decrypt'`, `'unwrapKey'` |
+
+### Signatures and message authentication
+
+#### RSA signatures
+
+| Name                  | Sign and verify parameters |
+| --------------------- | -------------------------- |
+| `'RSA-PSS'`           | {RsaPssParams}             |
+| `'RSASSA-PKCS1-v1_5'` | {Algorithm}                |
+
+| Method                                                | Algorithm parameter      |
+| ----------------------------------------------------- | ------------------------ |
+| [`subtle.generateKey()`][]                            | {RsaHashedKeyGenParams}  |
+| [`subtle.importKey()`][]                              | {RsaHashedImportParams}  |
+| [`subtle.exportKey()`][], [`subtle.getPublicKey()`][] | No algorithm argument    |
+| [`subtle.sign()`][], [`subtle.verify()`][]            | See the name table above |
+
+| Key type    | Import formats     | Export formats     | Key usages |
+| ----------- | ------------------ | ------------------ | ---------- |
+| `'public'`  | `'spki'`, `'jwk'`  | `'spki'`, `'jwk'`  | `'verify'` |
+| `'private'` | `'pkcs8'`, `'jwk'` | `'pkcs8'`, `'jwk'` | `'sign'`   |
+
+#### ECDSA
+
+Name: `'ECDSA'`.
+
+| Method                                                | Algorithm parameter   |
+| ----------------------------------------------------- | --------------------- |
+| [`subtle.generateKey()`][]                            | {EcKeyGenParams}      |
+| [`subtle.importKey()`][]                              | {EcKeyImportParams}   |
+| [`subtle.exportKey()`][], [`subtle.getPublicKey()`][] | No algorithm argument |
+| [`subtle.sign()`][], [`subtle.verify()`][]            | {EcdsaParams}         |
+
+| Key type    | Import formats                             | Export formats                             | Key usages |
+| ----------- | ------------------------------------------ | ------------------------------------------ | ---------- |
+| `'public'`  | `'spki'`, `'jwk'`, `'raw'`, `'raw-public'` | `'spki'`, `'jwk'`, `'raw'`, `'raw-public'` | `'verify'` |
+| `'private'` | `'pkcs8'`, `'jwk'`                         | `'pkcs8'`, `'jwk'`                         | `'sign'`   |
+
+#### EdDSA
+
+| Name                      | Sign and verify parameters |
+| ------------------------- | -------------------------- |
+| `'Ed25519'`               | {Algorithm}                |
+| `'Ed448'`[^secure-curves] | {ContextParams}            |
+
+| Method                                                | Algorithm parameter      |
+| ----------------------------------------------------- | ------------------------ |
+| [`subtle.generateKey()`][]                            | {Algorithm}              |
+| [`subtle.importKey()`][]                              | {Algorithm}              |
+| [`subtle.exportKey()`][], [`subtle.getPublicKey()`][] | No algorithm argument    |
+| [`subtle.sign()`][], [`subtle.verify()`][]            | See the name table above |
+
+| Key type    | Import formats                             | Export formats                             | Key usages |
+| ----------- | ------------------------------------------ | ------------------------------------------ | ---------- |
+| `'public'`  | `'spki'`, `'jwk'`, `'raw'`, `'raw-public'` | `'spki'`, `'jwk'`, `'raw'`, `'raw-public'` | `'verify'` |
+| `'private'` | `'pkcs8'`, `'jwk'`                         | `'pkcs8'`, `'jwk'`                         | `'sign'`   |
+
+#### HMAC
+
+Name: `'HMAC'`.
+
+| Method                                       | Algorithm parameter   |
+| -------------------------------------------- | --------------------- |
+| [`subtle.generateKey()`][]                   | {HmacKeyGenParams}    |
+| [`subtle.importKey()`][]                     | {HmacImportParams}    |
+| [`subtle.exportKey()`][]                     | No algorithm argument |
+| [`subtle.sign()`][], [`subtle.verify()`][]   | {Algorithm}           |
+| `derivedKeyType` in [`subtle.deriveKey()`][] | {HmacImportParams}    |
+
+| Key type   | Import formats                   | Export formats                   | Key usages           |
+| ---------- | -------------------------------- | -------------------------------- | -------------------- |
+| `'secret'` | `'jwk'`, `'raw'`, `'raw-secret'` | `'jwk'`, `'raw'`, `'raw-secret'` | `'sign'`, `'verify'` |
+
+#### KMAC
+
+Names: `'KMAC128'`, `'KMAC256'`[^modern-algos].
+
+| Method                                       | Algorithm parameter   |
+| -------------------------------------------- | --------------------- |
+| [`subtle.generateKey()`][]                   | {KmacKeyGenParams}    |
+| [`subtle.importKey()`][]                     | {KmacImportParams}    |
+| [`subtle.exportKey()`][]                     | No algorithm argument |
+| [`subtle.sign()`][], [`subtle.verify()`][]   | {KmacParams}          |
+| `derivedKeyType` in [`subtle.deriveKey()`][] | {KmacImportParams}    |
+
+| Key type   | Import formats          | Export formats          | Key usages           |
+| ---------- | ----------------------- | ----------------------- | -------------------- |
+| `'secret'` | `'jwk'`, `'raw-secret'` | `'jwk'`, `'raw-secret'` | `'sign'`, `'verify'` |
+
+#### ML-DSA
+
+Names: `'ML-DSA-44'`, `'ML-DSA-65'`, `'ML-DSA-87'`[^modern-algos].
+
+| Method                                                | Algorithm parameter   |
+| ----------------------------------------------------- | --------------------- |
+| [`subtle.generateKey()`][]                            | {Algorithm}           |
+| [`subtle.importKey()`][]                              | {Algorithm}           |
+| [`subtle.exportKey()`][], [`subtle.getPublicKey()`][] | No algorithm argument |
+| [`subtle.sign()`][], [`subtle.verify()`][]            | {ContextParams}       |
+
+| Key type    | Import formats                    | Export formats                    | Key usages |
+| ----------- | --------------------------------- | --------------------------------- | ---------- |
+| `'public'`  | `'spki'`, `'jwk'`, `'raw-public'` | `'spki'`, `'jwk'`, `'raw-public'` | `'verify'` |
+| `'private'` | `'pkcs8'`, `'jwk'`, `'raw-seed'`  | `'pkcs8'`, `'jwk'`, `'raw-seed'`  | `'sign'`   |
+
+### Key agreement and encapsulation
+
+#### ECDH
+
+Name: `'ECDH'`.
+
+| Method                                                | Algorithm parameter   |
+| ----------------------------------------------------- | --------------------- |
+| [`subtle.generateKey()`][]                            | {EcKeyGenParams}      |
+| [`subtle.importKey()`][]                              | {EcKeyImportParams}   |
+| [`subtle.exportKey()`][], [`subtle.getPublicKey()`][] | No algorithm argument |
+| [`subtle.deriveBits()`][], [`subtle.deriveKey()`][]   | {EcdhKeyDeriveParams} |
+
+| Key type    | Import formats                             | Export formats                             | Key usages                    |
+| ----------- | ------------------------------------------ | ------------------------------------------ | ----------------------------- |
+| `'public'`  | `'spki'`, `'jwk'`, `'raw'`, `'raw-public'` | `'spki'`, `'jwk'`, `'raw'`, `'raw-public'` | None                          |
+| `'private'` | `'pkcs8'`, `'jwk'`                         | `'pkcs8'`, `'jwk'`                         | `'deriveBits'`, `'deriveKey'` |
+
+#### X25519 and X448
+
+Names: `'X25519'`, `'X448'`[^secure-curves].
+
+| Method                                                | Algorithm parameter   |
+| ----------------------------------------------------- | --------------------- |
+| [`subtle.generateKey()`][]                            | {Algorithm}           |
+| [`subtle.importKey()`][]                              | {Algorithm}           |
+| [`subtle.exportKey()`][], [`subtle.getPublicKey()`][] | No algorithm argument |
+| [`subtle.deriveBits()`][], [`subtle.deriveKey()`][]   | {EcdhKeyDeriveParams} |
+
+| Key type    | Import formats                             | Export formats                             | Key usages                    |
+| ----------- | ------------------------------------------ | ------------------------------------------ | ----------------------------- |
+| `'public'`  | `'spki'`, `'jwk'`, `'raw'`, `'raw-public'` | `'spki'`, `'jwk'`, `'raw'`, `'raw-public'` | None                          |
+| `'private'` | `'pkcs8'`, `'jwk'`                         | `'pkcs8'`, `'jwk'`                         | `'deriveBits'`, `'deriveKey'` |
+
+#### ML-KEM
+
+Names: `'ML-KEM-512'`, `'ML-KEM-768'`, `'ML-KEM-1024'`[^modern-algos].
+
+| Method                                                        | Algorithm parameter   |
+| ------------------------------------------------------------- | --------------------- |
+| [`subtle.generateKey()`][]                                    | {Algorithm}           |
+| [`subtle.importKey()`][]                                      | {Algorithm}           |
+| [`subtle.exportKey()`][], [`subtle.getPublicKey()`][]         | No algorithm argument |
+| [`subtle.encapsulateBits()`][], [`subtle.encapsulateKey()`][] | {Algorithm}           |
+| [`subtle.decapsulateBits()`][], [`subtle.decapsulateKey()`][] | {Algorithm}           |
+
+| Key type    | Import formats                    | Export formats                    | Key usages                              |
+| ----------- | --------------------------------- | --------------------------------- | --------------------------------------- |
+| `'public'`  | `'spki'`, `'jwk'`, `'raw-public'` | `'spki'`, `'jwk'`, `'raw-public'` | `'encapsulateBits'`, `'encapsulateKey'` |
+| `'private'` | `'pkcs8'`, `'jwk'`, `'raw-seed'`  | `'pkcs8'`, `'jwk'`, `'raw-seed'`  | `'decapsulateBits'`, `'decapsulateKey'` |
+
+#### Hybrid KEM
+
+Names: `'MLKEM768-P256'`, `'MLKEM768-X25519'`,
+`'MLKEM1024-P384'`[^modern-algos].
+
+| Method                                                        | Algorithm parameter   |
+| ------------------------------------------------------------- | --------------------- |
+| [`subtle.generateKey()`][]                                    | {Algorithm}           |
+| [`subtle.importKey()`][]                                      | {Algorithm}           |
+| [`subtle.exportKey()`][], [`subtle.getPublicKey()`][]         | No algorithm argument |
+| [`subtle.encapsulateBits()`][], [`subtle.encapsulateKey()`][] | {Algorithm}           |
+| [`subtle.decapsulateBits()`][], [`subtle.decapsulateKey()`][] | {Algorithm}           |
+
+| Key type    | Import formats          | Export formats          | Key usages                              |
+| ----------- | ----------------------- | ----------------------- | --------------------------------------- |
+| `'public'`  | `'jwk'`, `'raw-public'` | `'jwk'`, `'raw-public'` | `'encapsulateBits'`, `'encapsulateKey'` |
+| `'private'` | `'jwk'`, `'raw-seed'`   | `'jwk'`, `'raw-seed'`   | `'decapsulateBits'`, `'decapsulateKey'` |
+
+### Key derivation
+
+The following algorithms use non-extractable secret keys. They can also be
+used as `derivedKeyType` with [ECDH](#ecdh) or
+[X25519 and X448](#x25519-and-x448) to import the complete shared secret.
+
+#### HKDF
+
+Name: `'HKDF'`.
+
+| Method                                              | Algorithm parameter |
+| --------------------------------------------------- | ------------------- |
+| [`subtle.importKey()`][]                            | {Algorithm}         |
+| `derivedKeyType` in [`subtle.deriveKey()`][]        | {Algorithm}         |
+| [`subtle.deriveBits()`][], [`subtle.deriveKey()`][] | {HkdfParams}        |
+
+| Key type   | Import formats          | Export formats | Key usages                    |
+| ---------- | ----------------------- | -------------- | ----------------------------- |
+| `'secret'` | `'raw'`, `'raw-secret'` | Not supported  | `'deriveBits'`, `'deriveKey'` |
+
+#### PBKDF2
+
+Name: `'PBKDF2'`.
+
+| Method                                              | Algorithm parameter |
+| --------------------------------------------------- | ------------------- |
+| [`subtle.importKey()`][]                            | {Algorithm}         |
+| `derivedKeyType` in [`subtle.deriveKey()`][]        | {Algorithm}         |
+| [`subtle.deriveBits()`][], [`subtle.deriveKey()`][] | {Pbkdf2Params}      |
+
+| Key type   | Import formats          | Export formats | Key usages                    |
+| ---------- | ----------------------- | -------------- | ----------------------------- |
+| `'secret'` | `'raw'`, `'raw-secret'` | Not supported  | `'deriveBits'`, `'deriveKey'` |
+
+#### Argon2
+
+Names: `'Argon2d'`, `'Argon2i'`, `'Argon2id'`[^modern-algos].
+
+| Method                                              | Algorithm parameter |
+| --------------------------------------------------- | ------------------- |
+| [`subtle.importKey()`][]                            | {Algorithm}         |
+| `derivedKeyType` in [`subtle.deriveKey()`][]        | {Algorithm}         |
+| [`subtle.deriveBits()`][], [`subtle.deriveKey()`][] | {Argon2Params}      |
+
+| Key type   | Import formats | Export formats | Key usages                    |
+| ---------- | -------------- | -------------- | ----------------------------- |
+| `'secret'` | `'raw-secret'` | Not supported  | `'deriveBits'`, `'deriveKey'` |
+
+### Hash algorithms
+
+The `hash` members of RSA, HMAC, ECDSA, HKDF, and PBKDF2 parameter dictionaries
+accept the names listed under [SHA-1](#sha-1), [SHA-2](#sha-2), and
+[SHA-3](#sha-3). Other digest families below cannot be used as `hash` values.
+
+### Digests
+
+#### SHA-1
+
+Name: `'SHA-1'`.
+
+| Method                | Algorithm parameter |
+| --------------------- | ------------------- |
+| [`subtle.digest()`][] | {Algorithm}         |
+
+#### SHA-2
+
+Names: `'SHA-256'`, `'SHA-384'`, `'SHA-512'`.
+
+| Method                | Algorithm parameter |
+| --------------------- | ------------------- |
+| [`subtle.digest()`][] | {Algorithm}         |
+
+#### SHA-3
+
+Names: `'SHA3-256'`, `'SHA3-384'`, `'SHA3-512'`[^modern-algos].
+
+| Method                | Algorithm parameter |
+| --------------------- | ------------------- |
+| [`subtle.digest()`][] | {Algorithm}         |
+
+#### cSHAKE
+
+Names: `'cSHAKE128'`, `'cSHAKE256'`[^modern-algos].
+
+| Method                | Algorithm parameter |
+| --------------------- | ------------------- |
+| [`subtle.digest()`][] | {CShakeParams}      |
+
+#### KangarooTwelve
+
+Names: `'KT128'`, `'KT256'`[^modern-algos].
+
+| Method                | Algorithm parameter    |
+| --------------------- | ---------------------- |
+| [`subtle.digest()`][] | {KangarooTwelveParams} |
+
+#### TurboSHAKE
+
+Names: `'TurboSHAKE128'`, `'TurboSHAKE256'`[^modern-algos].
+
+| Method                | Algorithm parameter |
+| --------------------- | ------------------- |
+| [`subtle.digest()`][] | {TurboShakeParams}  |
 
 ### Key Formats
 
-The following list describes the formats supported by [`subtle.importKey()`][]
-and [`subtle.exportKey()`][].
+[`subtle.importKey()`][] and [`subtle.exportKey()`][] use the format names below.
+Each family's format table specifies which key types and directions it supports.
+[`subtle.wrapKey()`][] and [`subtle.unwrapKey()`][] use the same export and import
+formats, respectively.
 
-* **`'AES-CBC'`, `'AES-CTR'`, `'AES-GCM'`, `'AES-KW'`, and `'HMAC'`** can
-  be imported and exported using `'jwk'`, `'raw'`, and
-  `'raw-secret'`[^modern-algos].
-* **`'AES-OCB'`[^modern-algos], `'ChaCha20-Poly1305'`[^modern-algos],
-  `'KMAC128'`[^modern-algos], and `'KMAC256'`[^modern-algos]** can be imported
-  and exported using `'jwk'` and `'raw-secret'`[^modern-algos].
-* **`'Argon2d'`[^modern-algos], `'Argon2i'`[^modern-algos], and
-  `'Argon2id'`[^modern-algos]** can be imported using
-  `'raw-secret'`[^modern-algos]; export is not supported.
-* **`'ECDH'`, `'ECDSA'`, `'Ed25519'`, `'Ed448'`[^secure-curves], `'X25519'`,
-  and `'X448'`[^secure-curves]** can be imported and exported using `'spki'`,
-  `'pkcs8'`, `'jwk'`, `'raw'`, and `'raw-public'`[^modern-algos].
-* **`'HKDF'` and `'PBKDF2'`** can be imported using `'raw'` and
-  `'raw-secret'`[^modern-algos]; export is not supported.
-* **`'ML-DSA-44'`[^modern-algos], `'ML-DSA-65'`[^modern-algos],
-  `'ML-DSA-87'`[^modern-algos], `'ML-KEM-512'`[^modern-algos],
-  `'ML-KEM-768'`[^modern-algos], and `'ML-KEM-1024'`[^modern-algos]** can be
-  imported and exported using `'spki'`, `'pkcs8'`, `'jwk'`,
-  `'raw-public'`[^modern-algos], and `'raw-seed'`[^modern-algos].
-* **`'MLKEM768-P256'`[^modern-algos],
-  `'MLKEM768-X25519'`[^modern-algos], and
-  `'MLKEM1024-P384'`[^modern-algos]** can be imported and exported using
-  `'jwk'`, `'raw-public'`[^modern-algos], and `'raw-seed'`[^modern-algos].
-* **`'RSA-OAEP'`, `'RSA-PSS'`, and `'RSASSA-PKCS1-v1_5'`** can be imported
-  and exported using `'spki'`, `'pkcs8'`, and `'jwk'`.
+| Format                        | Representation                                                  |
+| ----------------------------- | --------------------------------------------------------------- |
+| `'jwk'`                       | A JavaScript object representing a [JSON Web Key][].            |
+| `'spki'`                      | A DER-encoded SubjectPublicKeyInfo public key.                  |
+| `'pkcs8'`                     | A DER-encoded PKCS#8 private key.                               |
+| `'raw-public'`[^modern-algos] | Unformatted public key bytes.                                   |
+| `'raw-secret'`[^modern-algos] | Unformatted secret key bytes.                                   |
+| `'raw-seed'`[^modern-algos]   | Private key seed bytes.                                         |
+| `'raw'`                       | An alias for the raw public or secret key formats where listed. |
 
 ## Class: `Crypto`
 
@@ -726,8 +621,8 @@ The possible usages are:
 * `'unwrapKey'` - Enable using the key with [`subtle.unwrapKey()`][]
 
 Valid key usages depend on the key algorithm (identified by
-`cryptokey.algorithm.name`). See [Crypto operation APIs][] for the operations
-supported by each key algorithm.
+`cryptoKey.algorithm.name`). See [Algorithm support][] for the usages
+supported by each algorithm.
 
 ## Class: `CryptoKeyPair`
 
@@ -800,14 +695,8 @@ A message recipient uses their asymmetric private key to decrypt an
 "encapsulated key" (ciphertext), thereby recovering a temporary symmetric
 key (represented as {ArrayBuffer}) which is then used to decrypt a message.
 
-The algorithms currently supported include:
-
-* `'ML-KEM-512'`[^modern-algos]
-* `'ML-KEM-768'`[^modern-algos]
-* `'ML-KEM-1024'`[^modern-algos]
-* `'MLKEM768-P256'`[^modern-algos]
-* `'MLKEM768-X25519'`[^modern-algos]
-* `'MLKEM1024-P384'`[^modern-algos]
+See [Key agreement and encapsulation](#key-agreement-and-encapsulation)
+for supported algorithms and parameters.
 
 ### `subtle.decapsulateKey(decapsulationAlgorithm, decapsulationKey, ciphertext, sharedKeyAlgorithm, extractable, keyUsages)`
 
@@ -829,14 +718,8 @@ A message recipient uses their asymmetric private key to decrypt an
 "encapsulated key" (ciphertext), thereby recovering a temporary symmetric
 key (represented as {CryptoKey}) which is then used to decrypt a message.
 
-The algorithms currently supported include:
-
-* `'ML-KEM-512'`[^modern-algos]
-* `'ML-KEM-768'`[^modern-algos]
-* `'ML-KEM-1024'`[^modern-algos]
-* `'MLKEM768-P256'`[^modern-algos]
-* `'MLKEM768-X25519'`[^modern-algos]
-* `'MLKEM1024-P384'`[^modern-algos]
+See [Key agreement and encapsulation](#key-agreement-and-encapsulation)
+for supported algorithms and parameters.
 
 ### `subtle.decrypt(algorithm, key, data)`
 
@@ -861,14 +744,7 @@ material provided by `key`, this method attempts to decipher the
 provided `data`. If successful, the returned promise will be resolved with
 an {ArrayBuffer} containing the plaintext result.
 
-The algorithms currently supported include:
-
-* `'AES-CBC'`
-* `'AES-CTR'`
-* `'AES-GCM'`
-* `'AES-OCB'`[^modern-algos]
-* `'ChaCha20-Poly1305'`[^modern-algos]
-* `'RSA-OAEP'`
+See [Encryption and key wrapping](#encryption-and-key-wrapping) for algorithm support.
 
 ### `subtle.deriveBits(algorithm, baseKey[, length])`
 
@@ -906,22 +782,15 @@ material provided by `baseKey`, this method attempts to generate
 `length` bits.
 
 When `length` is not provided or `null` the maximum number of bits for a given
-algorithm is generated. This is allowed for the `'ECDH'`, `'X25519'`, and `'X448'`[^secure-curves]
-algorithms, for other algorithms `length` is required to be a number.
+algorithm is generated. This is allowed for [ECDH](#ecdh) and
+[X25519 and X448](#x25519-and-x448); for other algorithms `length` is required
+to be a number.
 
 If successful, the returned promise will be resolved with an {ArrayBuffer}
 containing the generated data.
 
-The algorithms currently supported include:
-
-* `'Argon2d'`[^modern-algos]
-* `'Argon2i'`[^modern-algos]
-* `'Argon2id'`[^modern-algos]
-* `'ECDH'`
-* `'HKDF'`
-* `'PBKDF2'`
-* `'X25519'`
-* `'X448'`[^secure-curves]
+See [Key derivation](#key-derivation) and
+[Key agreement and encapsulation](#key-agreement-and-encapsulation) for algorithm support.
 
 ### `subtle.deriveKey(algorithm, baseKey, derivedKeyType, extractable, keyUsages)`
 
@@ -958,16 +827,9 @@ generate raw keying material, then passing the result into the
 [`subtle.importKey()`][] method using the `derivedKeyType`, `extractable`, and
 `keyUsages` parameters as input.
 
-The algorithms currently supported include:
-
-* `'Argon2d'`[^modern-algos]
-* `'Argon2i'`[^modern-algos]
-* `'Argon2id'`[^modern-algos]
-* `'ECDH'`
-* `'HKDF'`
-* `'PBKDF2'`
-* `'X25519'`
-* `'X448'`[^secure-curves]
+See [Key derivation](#key-derivation) and
+[Key agreement and encapsulation](#key-agreement-and-encapsulation) for derivation
+algorithms. [Algorithm support][] also lists the parameters for `derivedKeyType`.
 
 ### `subtle.digest(algorithm, data)`
 
@@ -996,28 +858,7 @@ Using the method identified by `algorithm`, this method attempts to
 generate a digest of `data`. If successful, the returned promise is resolved
 with an {ArrayBuffer} containing the computed digest.
 
-The supported algorithm names are:
-
-* `'cSHAKE128'`[^modern-algos]
-* `'cSHAKE256'`[^modern-algos]
-* `'KT128'`[^modern-algos]
-* `'KT256'`[^modern-algos]
-* `'SHA-1'`
-* `'SHA-256'`
-* `'SHA-384'`
-* `'SHA-512'`
-* `'SHA3-256'`[^modern-algos]
-* `'SHA3-384'`[^modern-algos]
-* `'SHA3-512'`[^modern-algos]
-* `'TurboSHAKE128'`[^modern-algos]
-* `'TurboSHAKE256'`[^modern-algos]
-
-If `algorithm` is provided as an {Object}, it must have a `name` property
-whose value is one of the above.
-
-For cSHAKE, TurboSHAKE, and KangarooTwelve algorithms, `algorithm` must be a
-{CShakeParams}, {TurboShakeParams}, or {KangarooTwelveParams} object,
-respectively, with the required `outputLength` property.
+See [Digests](#digests) for supported algorithms and parameters.
 
 ### `subtle.encapsulateBits(encapsulationAlgorithm, encapsulationKey)`
 
@@ -1034,14 +875,8 @@ added: v24.7.0
 Uses a message recipient's asymmetric public key to encrypt a temporary symmetric key.
 This encrypted key is the "encapsulated key" represented as {EncapsulatedBits}.
 
-The algorithms currently supported include:
-
-* `'ML-KEM-512'`[^modern-algos]
-* `'ML-KEM-768'`[^modern-algos]
-* `'ML-KEM-1024'`[^modern-algos]
-* `'MLKEM768-P256'`[^modern-algos]
-* `'MLKEM768-X25519'`[^modern-algos]
-* `'MLKEM1024-P384'`[^modern-algos]
+See [Key agreement and encapsulation](#key-agreement-and-encapsulation)
+for supported algorithms and parameters.
 
 ### `subtle.encapsulateKey(encapsulationAlgorithm, encapsulationKey, sharedKeyAlgorithm, extractable, keyUsages)`
 
@@ -1061,14 +896,8 @@ added: v24.7.0
 Uses a message recipient's asymmetric public key to encrypt a temporary symmetric key.
 This encrypted key is the "encapsulated key" represented as {EncapsulatedKey}.
 
-The algorithms currently supported include:
-
-* `'ML-KEM-512'`[^modern-algos]
-* `'ML-KEM-768'`[^modern-algos]
-* `'ML-KEM-1024'`[^modern-algos]
-* `'MLKEM768-P256'`[^modern-algos]
-* `'MLKEM768-X25519'`[^modern-algos]
-* `'MLKEM1024-P384'`[^modern-algos]
+See [Key agreement and encapsulation](#key-agreement-and-encapsulation)
+for supported algorithms and parameters.
 
 ### `subtle.encrypt(algorithm, key, data)`
 
@@ -1093,14 +922,7 @@ material provided by `key`, this method attempts to encipher `data`.
 If successful, the returned promise is resolved with an {ArrayBuffer}
 containing the encrypted result.
 
-The algorithms currently supported include:
-
-* `'AES-CBC'`
-* `'AES-CTR'`
-* `'AES-GCM'`
-* `'AES-OCB'`[^modern-algos]
-* `'ChaCha20-Poly1305'`[^modern-algos]
-* `'RSA-OAEP'`
+See [Encryption and key wrapping](#encryption-and-key-wrapping) for algorithm support.
 
 ### `subtle.exportKey(format, key)`
 
@@ -1140,8 +962,7 @@ changes:
     description: Removed `'NODE-DSA'` JWK export.
 -->
 
-* `format` {string} Must be one of `'raw'`, `'pkcs8'`, `'spki'`, `'jwk'`, `'raw-secret'`[^modern-algos],
-  `'raw-public'`[^modern-algos], or `'raw-seed'`[^modern-algos].
+* `format` {string} See [Key formats][].
 * `key` {CryptoKey}
 * Returns: {Promise} Fulfills with an {ArrayBuffer|Object} upon success.
 
@@ -1157,7 +978,7 @@ When `format` is `'jwk'` and the export is successful, the returned promise
 will be resolved with a JavaScript object conforming to the [JSON Web Key][]
 specification.
 
-See [Key formats][] for the formats supported by each algorithm.
+See [Algorithm support][] for supported algorithms and their key formats.
 
 ### `subtle.getPublicKey(key, keyUsages)`
 
@@ -1172,6 +993,8 @@ added: v24.7.0
 * Returns: {Promise} Fulfills with a {CryptoKey} upon success.
 
 Derives the public key from a given private key.
+
+See [Algorithm support][] for algorithms that support this method.
 
 ### `subtle.generateKey(algorithm, extractable, keyUsages)`
 
@@ -1211,39 +1034,7 @@ Using the parameters provided in `algorithm`, this method
 attempts to generate new keying material. Depending on the algorithm used
 either a single {CryptoKey} or a {CryptoKeyPair} is generated.
 
-The {CryptoKeyPair} (public and private key) generating algorithms supported
-include:
-
-* `'ECDH'`
-* `'ECDSA'`
-* `'Ed25519'`
-* `'Ed448'`[^secure-curves]
-* `'ML-DSA-44'`[^modern-algos]
-* `'ML-DSA-65'`[^modern-algos]
-* `'ML-DSA-87'`[^modern-algos]
-* `'ML-KEM-512'`[^modern-algos]
-* `'ML-KEM-768'`[^modern-algos]
-* `'ML-KEM-1024'`[^modern-algos]
-* `'MLKEM768-P256'`[^modern-algos]
-* `'MLKEM768-X25519'`[^modern-algos]
-* `'MLKEM1024-P384'`[^modern-algos]
-* `'RSA-OAEP'`
-* `'RSA-PSS'`
-* `'RSASSA-PKCS1-v1_5'`
-* `'X25519'`
-* `'X448'`[^secure-curves]
-
-The {CryptoKey} (secret key) generating algorithms supported include:
-
-* `'AES-CBC'`
-* `'AES-CTR'`
-* `'AES-GCM'`
-* `'AES-KW'`
-* `'AES-OCB'`[^modern-algos]
-* `'ChaCha20-Poly1305'`[^modern-algos]
-* `'HMAC'`
-* `'KMAC128'`[^modern-algos]
-* `'KMAC256'`[^modern-algos]
+See [Algorithm support][] for supported algorithms, parameters, and key usages.
 
 ### `subtle.importKey(format, keyData, algorithm, extractable, keyUsages)`
 
@@ -1289,8 +1080,7 @@ changes:
     description: Removed `'NODE-DSA'` JWK import.
 -->
 
-* `format` {string} Must be one of `'raw'`, `'pkcs8'`, `'spki'`, `'jwk'`, `'raw-secret'`[^modern-algos],
-  `'raw-public'`[^modern-algos], or `'raw-seed'`[^modern-algos].
+* `format` {string} See [Key formats][].
 * `keyData` {ArrayBuffer|TypedArray|DataView|Buffer|Object}
 
 <!--lint disable maximum-line-length remark-lint-->
@@ -1309,9 +1099,7 @@ as the given `format` to create a {CryptoKey} instance using the provided
 successful, the returned promise will be resolved with a {CryptoKey}
 representation of the key material.
 
-If importing KDF algorithm keys, `extractable` must be `false`.
-
-See [Key formats][] for the algorithms and formats currently supported.
+See [Algorithm support][] for supported algorithms and their key formats.
 
 ### `subtle.sign(algorithm, key, data)`
 
@@ -1345,19 +1133,8 @@ provided by `key`, this method attempts to generate a cryptographic
 signature of `data`. If successful, the returned promise is resolved with
 an {ArrayBuffer} containing the generated signature.
 
-The algorithms currently supported include:
-
-* `'ECDSA'`
-* `'Ed25519'`
-* `'Ed448'`[^secure-curves]
-* `'HMAC'`
-* `'KMAC128'`[^modern-algos]
-* `'KMAC256'`[^modern-algos]
-* `'ML-DSA-44'`[^modern-algos]
-* `'ML-DSA-65'`[^modern-algos]
-* `'ML-DSA-87'`[^modern-algos]
-* `'RSA-PSS'`
-* `'RSASSA-PKCS1-v1_5'`
+See [Signatures and message authentication](#signatures-and-message-authentication)
+for supported algorithms and parameters.
 
 ### `subtle.unwrapKey(format, wrappedKey, unwrappingKey, unwrapAlgorithm, unwrappedKeyAlgorithm, extractable, keyUsages)`
 
@@ -1372,8 +1149,7 @@ changes:
     description: ChaCha20-Poly1305 algorithm is now supported.
 -->
 
-* `format` {string} Must be one of `'raw'`, `'pkcs8'`, `'spki'`, `'jwk'`, `'raw-secret'`[^modern-algos],
-  `'raw-public'`[^modern-algos], or `'raw-seed'`[^modern-algos].
+* `format` {string} See [Key formats][].
 * `wrappedKey` {ArrayBuffer|TypedArray|DataView|Buffer}
 * `unwrappingKey` {CryptoKey}
 
@@ -1397,45 +1173,8 @@ to the [`subtle.importKey()`][] method using the `unwrappedKeyAlgorithm`,
 `extractable`, and `keyUsages` arguments as inputs. If successful, the returned
 promise is resolved with a {CryptoKey} object.
 
-The wrapping algorithms currently supported include:
-
-* `'AES-CBC'`
-* `'AES-CTR'`
-* `'AES-GCM'`
-* `'AES-KW'`
-* `'AES-OCB'`[^modern-algos]
-* `'ChaCha20-Poly1305'`[^modern-algos]
-* `'RSA-OAEP'`
-
-The unwrapped key algorithms supported include:
-
-* `'AES-CBC'`
-* `'AES-CTR'`
-* `'AES-GCM'`
-* `'AES-KW'`
-* `'AES-OCB'`[^modern-algos]
-* `'ChaCha20-Poly1305'`[^modern-algos]
-* `'ECDH'`
-* `'ECDSA'`
-* `'Ed25519'`
-* `'Ed448'`[^secure-curves]
-* `'HMAC'`
-* `'KMAC128'`[^modern-algos]
-* `'KMAC256'`[^modern-algos]
-* `'ML-DSA-44'`[^modern-algos]
-* `'ML-DSA-65'`[^modern-algos]
-* `'ML-DSA-87'`[^modern-algos]
-* `'ML-KEM-512'`[^modern-algos]
-* `'ML-KEM-768'`[^modern-algos]
-* `'ML-KEM-1024'`[^modern-algos]
-* `'MLKEM768-P256'`[^modern-algos]
-* `'MLKEM768-X25519'`[^modern-algos]
-* `'MLKEM1024-P384'`[^modern-algos]
-* `'RSA-OAEP'`
-* `'RSA-PSS'`
-* `'RSASSA-PKCS1-v1_5'`
-* `'X25519'`
-* `'X448'`[^secure-curves]
+See [Encryption and key wrapping](#encryption-and-key-wrapping) for wrapping
+algorithms and [Algorithm support][] for the formats of keys to unwrap.
 
 ### `subtle.verify(algorithm, key, signature, data)`
 
@@ -1470,19 +1209,8 @@ provided by `key`, this method attempts to verify that `signature` is
 a valid cryptographic signature of `data`. The returned promise is resolved
 with either `true` or `false`.
 
-The algorithms currently supported include:
-
-* `'ECDSA'`
-* `'Ed25519'`
-* `'Ed448'`[^secure-curves]
-* `'HMAC'`
-* `'KMAC128'`[^modern-algos]
-* `'KMAC256'`[^modern-algos]
-* `'ML-DSA-44'`[^modern-algos]
-* `'ML-DSA-65'`[^modern-algos]
-* `'ML-DSA-87'`[^modern-algos]
-* `'RSA-PSS'`
-* `'RSASSA-PKCS1-v1_5'`
+See [Signatures and message authentication](#signatures-and-message-authentication)
+for supported algorithms and parameters.
 
 ### `subtle.wrapKey(format, key, wrappingKey, wrapAlgorithm)`
 
@@ -1499,8 +1227,7 @@ changes:
 
 <!--lint disable maximum-line-length remark-lint-->
 
-* `format` {string} Must be one of `'raw'`, `'pkcs8'`, `'spki'`, `'jwk'`, `'raw-secret'`[^modern-algos],
-  `'raw-public'`[^modern-algos], or `'raw-seed'`[^modern-algos].
+* `format` {string} See [Key formats][].
 * `key` {CryptoKey}
 * `wrappingKey` {CryptoKey}
 * `wrapAlgorithm` {string|Algorithm|RsaOaepParams|AesCtrParams|AesCbcParams|AeadParams}
@@ -1518,21 +1245,19 @@ parameters specified by `wrapAlgorithm` and the keying material provided by
 successful, the returned promise will be resolved with an {ArrayBuffer}
 containing the encrypted key data.
 
-The wrapping algorithms currently supported include:
-
-* `'AES-CBC'`
-* `'AES-CTR'`
-* `'AES-GCM'`
-* `'AES-KW'`
-* `'AES-OCB'`[^modern-algos]
-* `'ChaCha20-Poly1305'`[^modern-algos]
-* `'RSA-OAEP'`
+See [Encryption and key wrapping](#encryption-and-key-wrapping) for wrapping
+algorithms and [Algorithm support][] for the formats of keys to wrap.
 
 ## Algorithm parameters
 
-The algorithm parameter objects define the methods and parameters used by
-the various {SubtleCrypto} methods. While described here as "classes", they
-are simple JavaScript dictionary objects.
+An algorithm identifier is either a {string} containing an algorithm name or
+an {Algorithm} dictionary whose `name` property contains that name. Operations
+that require additional parameters use the dictionaries below. The same
+forms apply to `hash` members.
+
+See [Algorithm catalog][] for the supported names and the dictionary used by
+each operation. While described here as "classes", these are simple JavaScript
+dictionary objects.
 
 ### Class: `Algorithm`
 
@@ -1546,7 +1271,7 @@ added: v15.0.0
 added: v15.0.0
 -->
 
-* Type: {string}
+* Type: {string} The algorithm name. See [Algorithm catalog][].
 
 ### Class: `AeadParams`
 
@@ -1582,7 +1307,8 @@ given key.
 added: v15.0.0
 -->
 
-* Type: {string} Must be `'AES-GCM'`, `'AES-OCB'`, or `'ChaCha20-Poly1305'`.
+* Type: {string} The name of an algorithm that uses this dictionary. See
+  [AES ciphers](#aes-ciphers) and [ChaCha20-Poly1305](#chacha20-poly1305).
 
 #### `aeadParams.tagLength`
 
@@ -1604,7 +1330,8 @@ added: v15.0.0
 added: v15.0.0
 -->
 
-* Type: {string} Must be one of `'AES-CBC'`, `'AES-CTR'`, `'AES-GCM'`, `'AES-OCB'`, or `'AES-KW'`
+* Type: {string} The name of an [AES cipher](#aes-ciphers) or
+  [AES-KW](#aes-kw) algorithm.
 
 #### `aesDerivedKeyParams.length`
 
@@ -1640,7 +1367,7 @@ and should be unpredictable and cryptographically random.
 added: v15.0.0
 -->
 
-* Type: {string} Must be `'AES-CBC'`.
+* Type: {string} The [AES-CBC](#aes-ciphers) algorithm name.
 
 ### Class: `AesCtrParams`
 
@@ -1676,31 +1403,7 @@ added: v15.0.0
 added: v15.0.0
 -->
 
-* Type: {string} Must be `'AES-CTR'`.
-
-### Class: `AesKeyAlgorithm`
-
-<!-- YAML
-added: v15.0.0
--->
-
-#### `aesKeyAlgorithm.length`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {number}
-
-The length of the AES key in bits.
-
-#### `aesKeyAlgorithm.name`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {string}
+* Type: {string} The [AES-CTR](#aes-ciphers) algorithm name.
 
 ### Class: `AesKeyGenParams`
 
@@ -1725,8 +1428,8 @@ or `256`.
 added: v15.0.0
 -->
 
-* Type: {string} Must be one of `'AES-CBC'`, `'AES-CTR'`, `'AES-GCM'`, or
-  `'AES-KW'`
+* Type: {string} The name of an [AES cipher](#aes-ciphers) or
+  [AES-KW](#aes-kw) algorithm.
 
 ### Class: `Argon2Params`
 
@@ -1760,7 +1463,7 @@ Represents the memory size in kibibytes. It must be at least 8 times the degree 
 added: v24.8.0
 -->
 
-* Type: {string} Must be one of `'Argon2d'`, `'Argon2i'`, or `'Argon2id'`.
+* Type: {string} The name of an [Argon2](#argon2) algorithm.
 
 #### `argon2Params.nonce`
 
@@ -1824,8 +1527,8 @@ added: v24.7.0
 added: v24.7.0
 -->
 
-* Type: {string} Must be `'Ed448'`[^secure-curves], `'ML-DSA-44'`[^modern-algos],
-  `'ML-DSA-65'`[^modern-algos], or `'ML-DSA-87'`[^modern-algos].
+* Type: {string} The [Ed448](#eddsa) algorithm name or the name of an
+  [ML-DSA](#ml-dsa) algorithm.
 
 #### `contextParams.context`
 
@@ -1863,7 +1566,7 @@ equivalent to plain SHAKE.
 added: v24.7.0
 -->
 
-* Type: {string} Must be `'cSHAKE128'`[^modern-algos] or `'cSHAKE256'`[^modern-algos].
+* Type: {string} The name of a [cSHAKE](#cshake) algorithm.
 
 #### `cShakeParams.outputLength`
 
@@ -1927,7 +1630,8 @@ added: v15.0.0
 added: v15.0.0
 -->
 
-* Type: {string} Must be `'ECDH'`, `'X25519'`, or `'X448'`[^secure-curves].
+* Type: {string} The [ECDH](#ecdh) algorithm name or the name of an
+  [X25519 or X448](#x25519-and-x448) algorithm.
 
 #### `ecdhKeyDeriveParams.public`
 
@@ -1960,18 +1664,7 @@ changes:
 
 * Type: {string|Algorithm}
 
-If represented as a {string}, the value must be one of:
-
-* `'SHA-1'`
-* `'SHA-256'`
-* `'SHA-384'`
-* `'SHA-512'`
-* `'SHA3-256'`[^modern-algos]
-* `'SHA3-384'`[^modern-algos]
-* `'SHA3-512'`[^modern-algos]
-
-If represented as an {Algorithm}, the object's `name` property
-must be one of the above listed values.
+Identifies one of the [Hash algorithms][].
 
 #### `ecdsaParams.name`
 
@@ -1979,29 +1672,7 @@ must be one of the above listed values.
 added: v15.0.0
 -->
 
-* Type: {string} Must be `'ECDSA'`.
-
-### Class: `EcKeyAlgorithm`
-
-<!-- YAML
-added: v15.0.0
--->
-
-#### `ecKeyAlgorithm.name`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {string}
-
-#### `ecKeyAlgorithm.namedCurve`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {string}
+* Type: {string} The [ECDSA](#ecdsa) algorithm name.
 
 ### Class: `EcKeyGenParams`
 
@@ -2015,7 +1686,7 @@ added: v15.0.0
 added: v15.0.0
 -->
 
-* Type: {string} Must be one of `'ECDSA'` or `'ECDH'`.
+* Type: {string} The [ECDSA](#ecdsa) or [ECDH](#ecdh) algorithm name.
 
 #### `ecKeyGenParams.namedCurve`
 
@@ -2037,7 +1708,7 @@ added: v15.0.0
 added: v15.0.0
 -->
 
-* Type: {string} Must be one of `'ECDSA'` or `'ECDH'`.
+* Type: {string} The [ECDSA](#ecdsa) or [ECDH](#ecdh) algorithm name.
 
 #### `ecKeyImportParams.namedCurve`
 
@@ -2046,6 +1717,671 @@ added: v15.0.0
 -->
 
 * Type: {string} Must be one of `'P-256'`, `'P-384'`, `'P-521'`.
+
+### Class: `HkdfParams`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+#### `hkdfParams.hash`
+
+<!-- YAML
+added: v15.0.0
+changes:
+  - version: v24.7.0
+    pr-url: https://github.com/nodejs/node/pull/59365
+    description: SHA-3 algorithms are now supported.
+-->
+
+* Type: {string|Algorithm}
+
+Identifies one of the [Hash algorithms][].
+
+#### `hkdfParams.info`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {ArrayBuffer|TypedArray|DataView|Buffer}
+
+Provides application-specific contextual input to the HKDF algorithm.
+This can be zero-length but must be provided.
+
+#### `hkdfParams.name`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {string} The [HKDF](#hkdf) algorithm name.
+
+#### `hkdfParams.salt`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {ArrayBuffer|TypedArray|DataView|Buffer}
+
+The salt value significantly improves the strength of the HKDF algorithm.
+It should be random or pseudorandom and should be the same length as the
+output of the digest function (for instance, if using `'SHA-256'` as the
+digest, the salt should be 256-bits of random data).
+
+### Class: `HmacImportParams`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+#### `hmacImportParams.hash`
+
+<!-- YAML
+added: v15.0.0
+changes:
+  - version: v24.7.0
+    pr-url: https://github.com/nodejs/node/pull/59365
+    description: SHA-3 algorithms are now supported.
+-->
+
+* Type: {string|Algorithm}
+
+Identifies one of the [Hash algorithms][].
+
+#### `hmacImportParams.length`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {number}
+
+The optional number of bits in the HMAC key. This is optional and should
+be omitted for most cases.
+
+#### `hmacImportParams.name`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {string} The [HMAC](#hmac) algorithm name.
+
+### Class: `HmacKeyGenParams`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+#### `hmacKeyGenParams.hash`
+
+<!-- YAML
+added: v15.0.0
+changes:
+  - version: v24.7.0
+    pr-url: https://github.com/nodejs/node/pull/59365
+    description: SHA-3 algorithms are now supported.
+-->
+
+* Type: {string|Algorithm}
+
+Identifies one of the [Hash algorithms][].
+
+#### `hmacKeyGenParams.length`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {number}
+
+The number of bits to generate for the HMAC key. If omitted,
+the length will be determined by the hash algorithm used.
+This is optional and should be omitted for most cases.
+
+#### `hmacKeyGenParams.name`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {string} The [HMAC](#hmac) algorithm name.
+
+### Class: `KangarooTwelveParams`
+
+<!-- YAML
+added:
+ - v25.9.0
+ - v24.18.0
+-->
+
+#### `kangarooTwelveParams.customization`
+
+<!-- YAML
+added:
+ - v25.9.0
+ - v24.18.0
+changes:
+  - version:
+     - v26.6.0
+     - v24.20.0
+    pr-url: https://github.com/nodejs/node/pull/64557
+    description: Limit customization to 512 bytes.
+-->
+
+* Type: {ArrayBuffer|TypedArray|DataView|Buffer|undefined}
+
+The optional customization byte string for KangarooTwelve. It must not exceed
+512 bytes and defaults to an empty byte string.
+
+#### `kangarooTwelveParams.name`
+
+<!-- YAML
+added:
+ - v25.9.0
+ - v24.18.0
+-->
+
+* Type: {string} The name of a [KangarooTwelve](#kangarootwelve) algorithm.
+
+#### `kangarooTwelveParams.outputLength`
+
+<!-- YAML
+added:
+ - v25.9.0
+ - v24.18.0
+-->
+
+* Type: {number} The required output length in bits. Must be a nonzero
+  multiple of 8.
+
+### Class: `KmacImportParams`
+
+<!-- YAML
+added: v24.8.0
+-->
+
+#### `kmacImportParams.length`
+
+<!-- YAML
+added: v24.8.0
+-->
+
+* Type: {number}
+
+The optional number of bits in the KMAC key. This is optional and should
+be omitted for most cases. The key length must be at least 32 and a multiple of 8.
+
+#### `kmacImportParams.name`
+
+<!-- YAML
+added: v24.8.0
+-->
+
+* Type: {string} The name of a [KMAC](#kmac) algorithm.
+
+### Class: `KmacKeyGenParams`
+
+<!-- YAML
+added: v24.8.0
+-->
+
+#### `kmacKeyGenParams.length`
+
+<!-- YAML
+added: v24.8.0
+-->
+
+* Type: {number}
+
+The number of bits to generate for the KMAC key. If omitted,
+the length will be determined by the KMAC algorithm used.
+This is optional and should be omitted for most cases. Must be at least 32 and a
+multiple of 8.
+
+#### `kmacKeyGenParams.name`
+
+<!-- YAML
+added: v24.8.0
+-->
+
+* Type: {string} The name of a [KMAC](#kmac) algorithm.
+
+### Class: `KmacParams`
+
+<!-- YAML
+added: v24.8.0
+changes:
+  - version:
+     - v25.9.0
+     - v24.15.0
+    pr-url: https://github.com/nodejs/node/pull/61875
+    description: Renamed `kmacParams.length` to `kmacParams.outputLength`.
+-->
+
+#### `kmacParams.name`
+
+<!-- YAML
+added: v24.8.0
+-->
+
+* Type: {string} The name of a [KMAC](#kmac) algorithm.
+
+#### `kmacParams.outputLength`
+
+<!-- YAML
+added:
+ - v25.9.0
+ - v24.15.0
+-->
+
+* Type: {number} The required output length in bits. Must be a multiple of 8.
+
+#### `kmacParams.customization`
+
+<!-- YAML
+added: v24.8.0
+-->
+
+* Type: {ArrayBuffer|TypedArray|DataView|Buffer|undefined}
+
+The optional customization byte string. It defaults to an empty byte string.
+
+### Class: `Pbkdf2Params`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+#### `pbkdf2Params.hash`
+
+<!-- YAML
+added: v15.0.0
+changes:
+  - version: v24.7.0
+    pr-url: https://github.com/nodejs/node/pull/59365
+    description: SHA-3 algorithms are now supported.
+-->
+
+* Type: {string|Algorithm}
+
+Identifies one of the [Hash algorithms][].
+
+#### `pbkdf2Params.iterations`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {number}
+
+The number of iterations the PBKDF2 algorithm should make when deriving bits.
+
+#### `pbkdf2Params.name`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {string} The [PBKDF2](#pbkdf2) algorithm name.
+
+#### `pbkdf2Params.salt`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {ArrayBuffer|TypedArray|DataView|Buffer}
+
+Should be at least 16 random or pseudorandom bytes.
+
+### Class: `RsaHashedImportParams`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+#### `rsaHashedImportParams.hash`
+
+<!-- YAML
+added: v15.0.0
+changes:
+  - version: v24.7.0
+    pr-url: https://github.com/nodejs/node/pull/59365
+    description: SHA-3 algorithms are now supported.
+-->
+
+* Type: {string|Algorithm}
+
+Identifies one of the [Hash algorithms][].
+
+#### `rsaHashedImportParams.name`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {string} The name of an [RSA signature](#rsa-signatures) or
+  [RSA-OAEP](#rsa-oaep) algorithm.
+
+### Class: `RsaHashedKeyGenParams`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+#### `rsaHashedKeyGenParams.hash`
+
+<!-- YAML
+added: v15.0.0
+changes:
+  - version: v24.7.0
+    pr-url: https://github.com/nodejs/node/pull/59365
+    description: SHA-3 algorithms are now supported.
+-->
+
+* Type: {string|Algorithm}
+
+Identifies one of the [Hash algorithms][].
+
+#### `rsaHashedKeyGenParams.modulusLength`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {number}
+
+The length in bits of the RSA modulus. As a best practice, this should be
+at least `2048`.
+
+#### `rsaHashedKeyGenParams.name`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {string} The name of an [RSA signature](#rsa-signatures) or
+  [RSA-OAEP](#rsa-oaep) algorithm.
+
+#### `rsaHashedKeyGenParams.publicExponent`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {Uint8Array}
+
+The RSA public exponent. This must be a {Uint8Array} containing a big-endian,
+unsigned integer that must fit within 32-bits. The {Uint8Array} may contain an
+arbitrary number of leading zero-bits. The value must be a prime number. Unless
+there is reason to use a different value, use `new Uint8Array([1, 0, 1])`
+(65537) as the public exponent.
+
+### Class: `RsaOaepParams`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+#### `rsaOaepParams.label`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {ArrayBuffer|TypedArray|DataView|Buffer}
+
+An additional collection of bytes that will not be encrypted, but will be bound
+to the generated ciphertext.
+
+The `rsaOaepParams.label` parameter is optional.
+
+#### `rsaOaepParams.name`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {string} The [RSA-OAEP](#rsa-oaep) algorithm name.
+
+### Class: `RsaPssParams`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+#### `rsaPssParams.name`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {string} The [RSA-PSS](#rsa-signatures) algorithm name.
+
+#### `rsaPssParams.saltLength`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {number}
+
+The length (in bytes) of the random salt to use.
+
+### Class: `TurboShakeParams`
+
+<!-- YAML
+added:
+ - v25.9.0
+ - v24.18.0
+-->
+
+#### `turboShakeParams.domainSeparation`
+
+<!-- YAML
+added:
+ - v25.9.0
+ - v24.18.0
+-->
+
+* Type: {number|undefined}
+
+The optional domain separation byte (0x01-0x7f). Defaults to `0x1f`.
+
+#### `turboShakeParams.name`
+
+<!-- YAML
+added:
+ - v25.9.0
+ - v24.18.0
+-->
+
+* Type: {string} The name of a [TurboSHAKE](#turboshake) algorithm.
+
+#### `turboShakeParams.outputLength`
+
+<!-- YAML
+added:
+ - v25.9.0
+ - v24.18.0
+-->
+
+* Type: {number} The required output length in bits. Must be a nonzero
+  multiple of 8.
+
+## Key algorithm dictionaries
+
+The [`cryptoKey.algorithm`](#cryptokeyalgorithm) property uses the following dictionaries
+to identify a key's algorithm and its associated parameters. These are simple
+JavaScript dictionary objects.
+
+### Class: `KeyAlgorithm`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+#### `keyAlgorithm.name`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {string} The algorithm name. See [Algorithm catalog][].
+
+### Class: `AesKeyAlgorithm`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+#### `aesKeyAlgorithm.length`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {number}
+
+The length of the AES key in bits.
+
+#### `aesKeyAlgorithm.name`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {string} The name of an [AES cipher](#aes-ciphers) or
+  [AES-KW](#aes-kw) algorithm.
+
+### Class: `EcKeyAlgorithm`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+#### `ecKeyAlgorithm.name`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {string} The [ECDSA](#ecdsa) or [ECDH](#ecdh) algorithm name.
+
+#### `ecKeyAlgorithm.namedCurve`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {string}
+
+### Class: `HmacKeyAlgorithm`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+#### `hmacKeyAlgorithm.hash`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {Algorithm}
+
+#### `hmacKeyAlgorithm.length`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {number}
+
+The length of the HMAC key in bits.
+
+#### `hmacKeyAlgorithm.name`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {string} The [HMAC](#hmac) algorithm name.
+
+### Class: `KmacKeyAlgorithm`
+
+<!-- YAML
+added: v24.8.0
+-->
+
+#### `kmacKeyAlgorithm.length`
+
+<!-- YAML
+added: v24.8.0
+-->
+
+* Type: {number}
+
+The length of the KMAC key in bits.
+
+#### `kmacKeyAlgorithm.name`
+
+<!-- YAML
+added: v24.8.0
+-->
+
+* Type: {string} The name of a [KMAC](#kmac) algorithm.
+
+### Class: `RsaHashedKeyAlgorithm`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+#### `rsaHashedKeyAlgorithm.hash`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {Algorithm}
+
+#### `rsaHashedKeyAlgorithm.modulusLength`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {number}
+
+The length in bits of the RSA modulus.
+
+#### `rsaHashedKeyAlgorithm.name`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {string} The name of an [RSA signature](#rsa-signatures) or
+  [RSA-OAEP](#rsa-oaep) algorithm.
+
+#### `rsaHashedKeyAlgorithm.publicExponent`
+
+<!-- YAML
+added: v15.0.0
+-->
+
+* Type: {Uint8Array}
+
+The RSA public exponent.
+
+## Result dictionaries
+
+The key encapsulation methods return the following simple JavaScript dictionary
+objects.
 
 ### Class: `EncapsulatedBits`
 
@@ -2101,690 +2437,283 @@ added: v24.7.0
 
 * Type: {CryptoKey}
 
-### Class: `HkdfParams`
-
-<!-- YAML
-added: v15.0.0
--->
-
-#### `hkdfParams.hash`
-
-<!-- YAML
-added: v15.0.0
-changes:
-  - version: v24.7.0
-    pr-url: https://github.com/nodejs/node/pull/59365
-    description: SHA-3 algorithms are now supported.
--->
-
-* Type: {string|Algorithm}
-
-If represented as a {string}, the value must be one of:
-
-* `'SHA-1'`
-* `'SHA-256'`
-* `'SHA-384'`
-* `'SHA-512'`
-* `'SHA3-256'`[^modern-algos]
-* `'SHA3-384'`[^modern-algos]
-* `'SHA3-512'`[^modern-algos]
-
-If represented as an {Algorithm}, the object's `name` property
-must be one of the above listed values.
-
-#### `hkdfParams.info`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {ArrayBuffer|TypedArray|DataView|Buffer}
-
-Provides application-specific contextual input to the HKDF algorithm.
-This can be zero-length but must be provided.
-
-#### `hkdfParams.name`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {string} Must be `'HKDF'`.
-
-#### `hkdfParams.salt`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {ArrayBuffer|TypedArray|DataView|Buffer}
-
-The salt value significantly improves the strength of the HKDF algorithm.
-It should be random or pseudorandom and should be the same length as the
-output of the digest function (for instance, if using `'SHA-256'` as the
-digest, the salt should be 256-bits of random data).
-
-### Class: `HmacImportParams`
-
-<!-- YAML
-added: v15.0.0
--->
-
-#### `hmacImportParams.hash`
-
-<!-- YAML
-added: v15.0.0
-changes:
-  - version: v24.7.0
-    pr-url: https://github.com/nodejs/node/pull/59365
-    description: SHA-3 algorithms are now supported.
--->
-
-* Type: {string|Algorithm}
-
-If represented as a {string}, the value must be one of:
-
-* `'SHA-1'`
-* `'SHA-256'`
-* `'SHA-384'`
-* `'SHA-512'`
-* `'SHA3-256'`[^modern-algos]
-* `'SHA3-384'`[^modern-algos]
-* `'SHA3-512'`[^modern-algos]
-
-If represented as an {Algorithm}, the object's `name` property
-must be one of the above listed values.
-
-#### `hmacImportParams.length`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {number}
-
-The optional number of bits in the HMAC key. This is optional and should
-be omitted for most cases.
-
-#### `hmacImportParams.name`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {string} Must be `'HMAC'`.
-
-### Class: `HmacKeyAlgorithm`
-
-<!-- YAML
-added: v15.0.0
--->
-
-#### `hmacKeyAlgorithm.hash`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {Algorithm}
-
-#### `hmacKeyAlgorithm.length`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {number}
-
-The length of the HMAC key in bits.
-
-#### `hmacKeyAlgorithm.name`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {string}
-
-### Class: `HmacKeyGenParams`
-
-<!-- YAML
-added: v15.0.0
--->
-
-#### `hmacKeyGenParams.hash`
-
-<!-- YAML
-added: v15.0.0
-changes:
-  - version: v24.7.0
-    pr-url: https://github.com/nodejs/node/pull/59365
-    description: SHA-3 algorithms are now supported.
--->
-
-* Type: {string|Algorithm}
-
-If represented as a {string}, the value must be one of:
-
-* `'SHA-1'`
-* `'SHA-256'`
-* `'SHA-384'`
-* `'SHA-512'`
-* `'SHA3-256'`[^modern-algos]
-* `'SHA3-384'`[^modern-algos]
-* `'SHA3-512'`[^modern-algos]
-
-If represented as an {Algorithm}, the object's `name` property
-must be one of the above listed values.
-
-#### `hmacKeyGenParams.length`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {number}
-
-The number of bits to generate for the HMAC key. If omitted,
-the length will be determined by the hash algorithm used.
-This is optional and should be omitted for most cases.
-
-#### `hmacKeyGenParams.name`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {string} Must be `'HMAC'`.
-
-### Class: `KeyAlgorithm`
-
-<!-- YAML
-added: v15.0.0
--->
-
-#### `keyAlgorithm.name`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {string}
-
-### Class: `KangarooTwelveParams`
-
-<!-- YAML
-added:
- - v25.9.0
- - v24.18.0
--->
-
-#### `kangarooTwelveParams.customization`
-
-<!-- YAML
-added:
- - v25.9.0
- - v24.18.0
-changes:
-  - version:
-     - v26.6.0
-     - v24.20.0
-    pr-url: https://github.com/nodejs/node/pull/64557
-    description: Limit customization to 512 bytes.
--->
-
-* Type: {ArrayBuffer|TypedArray|DataView|Buffer|undefined}
-
-The optional customization byte string for KangarooTwelve. It must not exceed
-512 bytes and defaults to an empty byte string.
-
-#### `kangarooTwelveParams.name`
-
-<!-- YAML
-added:
- - v25.9.0
- - v24.18.0
--->
-
-* Type: {string} Must be `'KT128'`[^modern-algos] or `'KT256'`[^modern-algos].
-
-#### `kangarooTwelveParams.outputLength`
-
-<!-- YAML
-added:
- - v25.9.0
- - v24.18.0
--->
-
-* Type: {number} The required output length in bits. Must be a nonzero
-  multiple of 8.
-
-### Class: `KmacImportParams`
-
-<!-- YAML
-added: v24.8.0
--->
-
-#### `kmacImportParams.length`
-
-<!-- YAML
-added: v24.8.0
--->
-
-* Type: {number}
-
-The optional number of bits in the KMAC key. This is optional and should
-be omitted for most cases. The key length must be at least 32 and a multiple of 8.
-
-#### `kmacImportParams.name`
-
-<!-- YAML
-added: v24.8.0
--->
-
-* Type: {string} Must be `'KMAC128'` or `'KMAC256'`.
-
-### Class: `KmacKeyAlgorithm`
-
-<!-- YAML
-added: v24.8.0
--->
-
-#### `kmacKeyAlgorithm.length`
-
-<!-- YAML
-added: v24.8.0
--->
-
-* Type: {number}
-
-The length of the KMAC key in bits.
-
-#### `kmacKeyAlgorithm.name`
-
-<!-- YAML
-added: v24.8.0
--->
-
-* Type: {string}
-
-### Class: `KmacKeyGenParams`
-
-<!-- YAML
-added: v24.8.0
--->
-
-#### `kmacKeyGenParams.length`
-
-<!-- YAML
-added: v24.8.0
--->
-
-* Type: {number}
-
-The number of bits to generate for the KMAC key. If omitted,
-the length will be determined by the KMAC algorithm used.
-This is optional and should be omitted for most cases. Must be at least 32 and a
-multiple of 8.
-
-#### `kmacKeyGenParams.name`
-
-<!-- YAML
-added: v24.8.0
--->
-
-* Type: {string} Must be `'KMAC128'` or `'KMAC256'`.
-
-### Class: `KmacParams`
-
-<!-- YAML
-added: v24.8.0
-changes:
-  - version:
-     - v25.9.0
-     - v24.15.0
-    pr-url: https://github.com/nodejs/node/pull/61875
-    description: Renamed `kmacParams.length` to `kmacParams.outputLength`.
--->
-
-#### `kmacParams.name`
-
-<!-- YAML
-added: v24.8.0
--->
-
-* Type: {string} Must be `'KMAC128'` or `'KMAC256'`.
-
-#### `kmacParams.outputLength`
-
-<!-- YAML
-added:
- - v25.9.0
- - v24.15.0
--->
-
-* Type: {number} The required output length in bits. Must be a multiple of 8.
-
-#### `kmacParams.customization`
-
-<!-- YAML
-added: v24.8.0
--->
-
-* Type: {ArrayBuffer|TypedArray|DataView|Buffer|undefined}
-
-The optional customization byte string. It defaults to an empty byte string.
-
-### Class: `Pbkdf2Params`
-
-<!-- YAML
-added: v15.0.0
--->
-
-#### `pbkdf2Params.hash`
-
-<!-- YAML
-added: v15.0.0
-changes:
-  - version: v24.7.0
-    pr-url: https://github.com/nodejs/node/pull/59365
-    description: SHA-3 algorithms are now supported.
--->
-
-* Type: {string|Algorithm}
-
-If represented as a {string}, the value must be one of:
-
-* `'SHA-1'`
-* `'SHA-256'`
-* `'SHA-384'`
-* `'SHA-512'`
-* `'SHA3-256'`[^modern-algos]
-* `'SHA3-384'`[^modern-algos]
-* `'SHA3-512'`[^modern-algos]
-
-If represented as an {Algorithm}, the object's `name` property
-must be one of the above listed values.
-
-#### `pbkdf2Params.iterations`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {number}
-
-The number of iterations the PBKDF2 algorithm should make when deriving bits.
-
-#### `pbkdf2Params.name`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {string} Must be `'PBKDF2'`.
-
-#### `pbkdf2Params.salt`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {ArrayBuffer|TypedArray|DataView|Buffer}
-
-Should be at least 16 random or pseudorandom bytes.
-
-### Class: `RsaHashedImportParams`
-
-<!-- YAML
-added: v15.0.0
--->
-
-#### `rsaHashedImportParams.hash`
-
-<!-- YAML
-added: v15.0.0
-changes:
-  - version: v24.7.0
-    pr-url: https://github.com/nodejs/node/pull/59365
-    description: SHA-3 algorithms are now supported.
--->
-
-* Type: {string|Algorithm}
-
-If represented as a {string}, the value must be one of:
-
-* `'SHA-1'`
-* `'SHA-256'`
-* `'SHA-384'`
-* `'SHA-512'`
-* `'SHA3-256'`[^modern-algos]
-* `'SHA3-384'`[^modern-algos]
-* `'SHA3-512'`[^modern-algos]
-
-If represented as an {Algorithm}, the object's `name` property
-must be one of the above listed values.
-
-#### `rsaHashedImportParams.name`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {string} Must be one of `'RSASSA-PKCS1-v1_5'`, `'RSA-PSS'`, or
-  `'RSA-OAEP'`.
-
-### Class: `RsaHashedKeyAlgorithm`
-
-<!-- YAML
-added: v15.0.0
--->
-
-#### `rsaHashedKeyAlgorithm.hash`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {Algorithm}
-
-#### `rsaHashedKeyAlgorithm.modulusLength`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {number}
-
-The length in bits of the RSA modulus.
-
-#### `rsaHashedKeyAlgorithm.name`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {string}
-
-#### `rsaHashedKeyAlgorithm.publicExponent`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {Uint8Array}
-
-The RSA public exponent.
-
-### Class: `RsaHashedKeyGenParams`
-
-<!-- YAML
-added: v15.0.0
--->
-
-#### `rsaHashedKeyGenParams.hash`
-
-<!-- YAML
-added: v15.0.0
-changes:
-  - version: v24.7.0
-    pr-url: https://github.com/nodejs/node/pull/59365
-    description: SHA-3 algorithms are now supported.
--->
-
-* Type: {string|Algorithm}
-
-If represented as a {string}, the value must be one of:
-
-* `'SHA-1'`
-* `'SHA-256'`
-* `'SHA-384'`
-* `'SHA-512'`
-* `'SHA3-256'`[^modern-algos]
-* `'SHA3-384'`[^modern-algos]
-* `'SHA3-512'`[^modern-algos]
-
-If represented as an {Algorithm}, the object's `name` property
-must be one of the above listed values.
-
-#### `rsaHashedKeyGenParams.modulusLength`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {number}
-
-The length in bits of the RSA modulus. As a best practice, this should be
-at least `2048`.
-
-#### `rsaHashedKeyGenParams.name`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {string} Must be one of `'RSASSA-PKCS1-v1_5'`, `'RSA-PSS'`, or
-  `'RSA-OAEP'`.
-
-#### `rsaHashedKeyGenParams.publicExponent`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {Uint8Array}
-
-The RSA public exponent. This must be a {Uint8Array} containing a big-endian,
-unsigned integer that must fit within 32-bits. The {Uint8Array} may contain an
-arbitrary number of leading zero-bits. The value must be a prime number. Unless
-there is reason to use a different value, use `new Uint8Array([1, 0, 1])`
-(65537) as the public exponent.
-
-### Class: `RsaOaepParams`
-
-<!-- YAML
-added: v15.0.0
--->
-
-#### `rsaOaepParams.label`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {ArrayBuffer|TypedArray|DataView|Buffer}
-
-An additional collection of bytes that will not be encrypted, but will be bound
-to the generated ciphertext.
-
-The `rsaOaepParams.label` parameter is optional.
-
-#### `rsaOaepParams.name`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {string} must be `'RSA-OAEP'`.
-
-### Class: `RsaPssParams`
-
-<!-- YAML
-added: v15.0.0
--->
-
-#### `rsaPssParams.name`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {string} Must be `'RSA-PSS'`.
-
-#### `rsaPssParams.saltLength`
-
-<!-- YAML
-added: v15.0.0
--->
-
-* Type: {number}
-
-The length (in bytes) of the random salt to use.
-
-### Class: `TurboShakeParams`
-
-<!-- YAML
-added:
- - v25.9.0
- - v24.18.0
--->
-
-#### `turboShakeParams.domainSeparation`
-
-<!-- YAML
-added:
- - v25.9.0
- - v24.18.0
--->
-
-* Type: {number|undefined}
-
-The optional domain separation byte (0x01-0x7f). Defaults to `0x1f`.
-
-#### `turboShakeParams.name`
-
-<!-- YAML
-added:
- - v25.9.0
- - v24.18.0
--->
-
-* Type: {string} Must be `'TurboSHAKE128'`[^modern-algos] or `'TurboSHAKE256'`[^modern-algos].
-
-#### `turboShakeParams.outputLength`
-
-<!-- YAML
-added:
- - v25.9.0
- - v24.18.0
--->
-
-* Type: {number} The required output length in bits. Must be a nonzero
-  multiple of 8.
+## Examples
+
+<a id="generating-keys"></a> <a id="aes-keys"></a> <a id="ecdsa-key-pairs"></a> <a id="ed25519x25519-key-pairs"></a> <a id="hmac-keys"></a> <a id="rsa-key-pairs"></a>
+
+Each example is self-contained and generates or imports the keys it uses.
+See [`subtle.generateKey()`][] and [Algorithm support][] for key generation
+parameters and supported algorithms.
+
+### Digest
+
+Hash a UTF-8 string and encode the digest as hexadecimal.
+
+```mjs
+const { subtle } = globalThis.crypto;
+const data = new TextEncoder().encode('Hello, world!');
+const digest = await subtle.digest('SHA-256', data);
+
+console.log(new Uint8Array(digest).toHex());
+// 315f5bdb76d078c43b8ac0064e4a0164612b1fce77c869345bfc94c75894edd3
+```
+
+#### Extendable-output digest
+
+TurboSHAKE256 is an extendable-output function (XOF). Set `outputLength` in
+bits to choose the digest length. This example requests 512 bits (64 bytes).
+
+<!-- eslint-disable @stylistic/js/max-len -->
+
+```mjs
+const { subtle } = globalThis.crypto;
+const data = new TextEncoder().encode('Hello, world!');
+const digest = await subtle.digest({
+  name: 'TurboSHAKE256',
+  outputLength: 512,
+}, data);
+
+console.log(new Uint8Array(digest).toHex());
+// d803c703432cee0d62b5ff89af75bb4b6ed280f5db1bddcdf7d22f02b5c2e0875c8808ef6c21ee4f949f8875672a0ab1108cb5e022141f2f2b652654aa4b96fc
+```
+
+### Encryption and decryption
+
+Generate an AES-GCM key, encrypt a message, and decrypt it using the same key
+and initialization vector.
+
+```mjs
+const { subtle } = globalThis.crypto;
+const key = await subtle.generateKey(
+  { name: 'AES-GCM', length: 256 },
+  false,
+  ['encrypt', 'decrypt'],
+);
+const iv = crypto.getRandomValues(new Uint8Array(12));
+const data = new TextEncoder().encode('Hello, world!');
+const ciphertext = await subtle.encrypt({ name: 'AES-GCM', iv }, key, data);
+const plaintext = await subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
+
+console.log(new TextDecoder().decode(plaintext));
+// Hello, world!
+```
+
+### Sign and verify
+
+Generate an ML-DSA-65 key pair, sign with the private key, and verify with the
+public key.
+
+```mjs
+const { subtle } = globalThis.crypto;
+const { privateKey, publicKey } = await subtle.generateKey(
+  'ML-DSA-65',
+  false,
+  ['sign', 'verify'],
+);
+const data = new TextEncoder().encode('Hello, world!');
+const signature = await subtle.sign('ML-DSA-65', privateKey, data);
+const verified = await subtle.verify('ML-DSA-65', publicKey, signature, data);
+
+console.log(verified);
+// true
+```
+
+### Exporting and importing keys
+
+Export a public key as SPKI, then import it for verification. The generated
+private key remains non-extractable.
+
+```mjs
+const { subtle } = globalThis.crypto;
+const { privateKey, publicKey } = await subtle.generateKey(
+  'ML-DSA-65',
+  false,
+  ['sign', 'verify'],
+);
+const spki = await subtle.exportKey('spki', publicKey);
+const importedKey = await subtle.importKey('spki', spki, 'ML-DSA-65', false, ['verify']);
+const data = new TextEncoder().encode('Hello, world!');
+const signature = await subtle.sign('ML-DSA-65', privateKey, data);
+
+console.log(await subtle.verify('ML-DSA-65', importedKey, signature, data));
+// true
+```
+
+### Wrapping and unwrapping keys
+
+Wrap an extractable AES key with AES-KW, then restore it as a non-extractable
+key and use it to decrypt a message.
+
+```mjs
+const { subtle } = globalThis.crypto;
+const key = await subtle.generateKey(
+  { name: 'AES-GCM', length: 256 },
+  true,
+  ['encrypt', 'decrypt'],
+);
+const wrappingKey = await subtle.generateKey(
+  { name: 'AES-KW', length: 256 },
+  false,
+  ['wrapKey', 'unwrapKey'],
+);
+const wrappedKey = await subtle.wrapKey('raw-secret', key, wrappingKey, 'AES-KW');
+const unwrappedKey = await subtle.unwrapKey(
+  'raw-secret',
+  wrappedKey,
+  wrappingKey,
+  'AES-KW',
+  { name: 'AES-GCM', length: 256 },
+  false,
+  ['encrypt', 'decrypt'],
+);
+const iv = crypto.getRandomValues(new Uint8Array(12));
+const data = new TextEncoder().encode('Hello, world!');
+const ciphertext = await subtle.encrypt({ name: 'AES-GCM', iv }, key, data);
+const plaintext = await subtle.decrypt(
+  { name: 'AES-GCM', iv },
+  unwrappedKey,
+  ciphertext,
+);
+
+console.log(new TextDecoder().decode(plaintext));
+// Hello, world!
+```
+
+### Deriving bits and keys
+
+#### Deriving bits
+
+Use HKDF to derive 256 bits from random key material.
+
+```mjs
+const { subtle } = globalThis.crypto;
+const keyMaterial = await subtle.importKey(
+  'raw-secret',
+  crypto.getRandomValues(new Uint8Array(32)),
+  'HKDF',
+  false,
+  ['deriveBits'],
+);
+const bits = await subtle.deriveBits({
+  name: 'HKDF',
+  hash: 'SHA-256',
+  salt: crypto.getRandomValues(new Uint8Array(16)),
+  info: new TextEncoder().encode('example key derivation'),
+}, keyMaterial, 256);
+
+console.log(bits.byteLength);
+// 32
+```
+
+#### Deriving a key from a password
+
+Use PBKDF2 to derive a non-extractable AES-GCM key from a password.
+
+```mjs
+const { subtle } = globalThis.crypto;
+const passwordKey = await subtle.importKey(
+  'raw-secret',
+  new TextEncoder().encode('correct horse battery staple'),
+  'PBKDF2',
+  false,
+  ['deriveKey'],
+);
+const key = await subtle.deriveKey({
+  name: 'PBKDF2',
+  hash: 'SHA-256',
+  salt: crypto.getRandomValues(new Uint8Array(16)),
+  iterations: 100_000,
+}, passwordKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+
+console.log(key.type, key.extractable);
+// secret false
+```
+
+### Establishing a shared key
+
+<a id="key-encapsulation"></a>
+
+Use ML-KEM-768 to establish non-extractable HKDF keys for the sender and
+recipient. Derive AES-GCM keys with HKDF-SHA384, then encrypt and decrypt a message.
+
+```mjs
+const { subtle } = globalThis.crypto;
+const recipient = await subtle.generateKey(
+  'ML-KEM-768', false, ['encapsulateKey', 'decapsulateKey'],
+);
+const { sharedKey: senderHkdfKey, ciphertext: encapsulatedKey } =
+  await subtle.encapsulateKey(
+    'ML-KEM-768', recipient.publicKey, 'HKDF', false, ['deriveKey'],
+  );
+const recipientHkdfKey = await subtle.decapsulateKey(
+  'ML-KEM-768', recipient.privateKey, encapsulatedKey, 'HKDF', false, ['deriveKey'],
+);
+const hkdfParams = {
+  name: 'HKDF',
+  hash: 'SHA-384',
+  salt: crypto.getRandomValues(new Uint8Array(48)),
+  info: new TextEncoder().encode('example AES-GCM key'),
+};
+const senderKey = await subtle.deriveKey(
+  hkdfParams, senderHkdfKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt'],
+);
+const recipientKey = await subtle.deriveKey(
+  hkdfParams, recipientHkdfKey, { name: 'AES-GCM', length: 256 }, false, ['decrypt'],
+);
+const iv = crypto.getRandomValues(new Uint8Array(12));
+const data = new TextEncoder().encode('Hello, world!');
+const ciphertext = await subtle.encrypt({ name: 'AES-GCM', iv }, senderKey, data);
+const plaintext = await subtle.decrypt(
+  { name: 'AES-GCM', iv },
+  recipientKey,
+  ciphertext,
+);
+
+console.log(new TextDecoder().decode(plaintext));
+// Hello, world!
+```
+
+### Checking for runtime algorithm support
+
+Check whether ML-DSA-65 key generation and signing with context data are
+supported.
+
+```mjs
+const algorithm = {
+  name: 'ML-DSA-65',
+  context: new TextEncoder().encode('example signing context'),
+};
+
+console.log(SubtleCrypto.supports('generateKey', algorithm.name));
+console.log(SubtleCrypto.supports('sign', algorithm));
+```
+
+## Modern Algorithms in the Web Cryptography API
+
+> Stability: 1.1 - Active development
+
+Node.js implements algorithms, methods, and key formats from the
+[Modern Algorithms in the Web Cryptography API](https://wicg.github.io/webcrypto-modern-algos/)
+WICG proposal. See [Algorithm support][] for the implemented algorithms and
+[Key formats][] for their key representations.
+
+## Secure Curves in the Web Cryptography API
+
+> Stability: 1.1 - Active development
+
+Node.js implements the additional curves from the
+[Secure Curves in the Web Cryptography API](https://wicg.github.io/webcrypto-secure-curves/)
+WICG proposal. See [EdDSA][] and [X25519 and X448][] for support details.
 
 [^secure-curves]: See [Secure Curves in the Web Cryptography API][]
 
 [^modern-algos]: See [Modern Algorithms in the Web Cryptography API][]
 
-[^noboringssl]: Not available when Node.js is built against BoringSSL
-
-[^openssl32]: Requires OpenSSL >= 3.2
-
-[^openssl35]: Requires OpenSSL >= 3.5
-
+[Algorithm catalog]: #algorithm-support
+[Algorithm support]: #algorithm-support
 [Checking for runtime algorithm support]: #checking-for-runtime-algorithm-support
-[Crypto operation APIs]: #crypto-operation-apis
+[EdDSA]: #eddsa
+[Hash algorithms]: #hash-algorithms
 [JSON Web Key]: https://tools.ietf.org/html/rfc7517
 [Key formats]: #key-formats
 [Key usages]: #cryptokeyusages
@@ -2792,6 +2721,7 @@ added:
 [RFC 4122]: https://www.rfc-editor.org/rfc/rfc4122.txt
 [Secure Curves in the Web Cryptography API]: #secure-curves-in-the-web-cryptography-api
 [Web Crypto API]: https://www.w3.org/TR/WebCryptoAPI/
+[X25519 and X448]: #x25519-and-x448
 [`SubtleCrypto.supports()`]: #static-method-subtlecryptosupportsoperation-algorithm-lengthoradditionalalgorithm
 [`subtle.decapsulateBits()`]: #subtledecapsulatebitsdecapsulationalgorithm-decapsulationkey-ciphertext
 [`subtle.decapsulateKey()`]: #subtledecapsulatekeydecapsulationalgorithm-decapsulationkey-ciphertext-sharedkeyalgorithm-extractable-keyusages
