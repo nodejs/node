@@ -176,6 +176,7 @@ TEST_P(DerivedTest, DoesBlah) {
 
 #include <functional>
 #include <iterator>
+#include <tuple>  // IWYU pragma: keep
 #include <utility>
 
 #include "gtest/internal/gtest-internal.h"
@@ -563,8 +564,7 @@ auto ConvertGenerator(Gen&& gen, Func&& f) {
           ::testing::internal::DefaultParamName<test_suite_name::ParamType>,  \
           DUMMY_PARAM_)));                                                    \
       const auto t = std::make_tuple(__VA_ARGS__);                            \
-      static_assert(std::tuple_size<decltype(t)>::value <= 2,                 \
-                    "Too Many Args!");                                        \
+      static_assert(std::tuple_size_v<decltype(t)> <= 2, "Too Many Args!");   \
     }                                                                         \
     return ((GTEST_EXPAND_(GTEST_GET_SECOND_(                                 \
         __VA_ARGS__,                                                          \
