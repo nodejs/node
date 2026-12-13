@@ -1059,13 +1059,17 @@ asynchronous, two-way communications channel. It can be used to transfer
 structured data, memory regions and other `MessagePort`s between different
 [`Worker`][]s.
 
-This implementation matches [browser `MessagePort`][]s.
+This implementation is similar to [browser `MessagePort`][]s, but emits a
+Node.js-specific [`'close'` event][].
 
 ### Event: `'close'`
 
 <!-- YAML
 added: v10.5.0
+deprecated: REPLACEME
 -->
+
+> Stability: 0 - Deprecated. See [DEP0217][].
 
 The `'close'` event is emitted once either side of the channel has been
 disconnected.
@@ -2225,6 +2229,7 @@ thread. If the preload script unconditionally launches a worker thread, every
 thread spawned will spawn another until the application crashes.
 
 [Addons worker support]: addons.md#worker-support
+[DEP0217]: deprecations.md#DEP0217
 [ECMAScript module loader]: esm.md#data-imports
 [HTML structured clone algorithm]: https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Structured_clone_algorithm
 [LockManager]: #class-lockmanager
