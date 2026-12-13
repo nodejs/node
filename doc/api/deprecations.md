@@ -5013,7 +5013,7 @@ the `_events` object will be removed in a future version.
 <!-- YAML
 changes:
   - version: REPLACEME
-    pr-url: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68247
     description: Documentation-only deprecation.
 -->
 
