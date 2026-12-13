@@ -228,6 +228,23 @@ describe('node:test reporters', { concurrency: true }, () => {
     assert.doesNotMatch(stdout, /ℹ tests 4/);
   });
 
+  it('should not mistake tests named after their file for files in the tree reporter', async () => {
+    // Other tests in this file enable colors for the whole process.
+    const env = { ...process.env };
+    delete env.FORCE_COLOR;
+
+    const file = fixtures.path('test-runner/tree-reporter/named-after-file.js');
+    const child = spawnSync(process.execPath, ['--test', '--test-reporter', 'tree', file], { env });
+    const stdout = child.stdout.toString();
+    assert.strictEqual(child.stderr.toString(), '');
+    assert.doesNotMatch(stdout, /undefined/);
+    assert.match(stdout, /▶ named-after-file\.js\n\s+✔ passes/);
+    assert.match(stdout, /✔ file\.js/);
+    assert.match(stdout, /✖ js/);
+    assert.match(stdout, /with 2 tests passing and 1 test failing out of 3 tests over 1 file\./);
+    assert.match(stdout, /✖ Failed tests:/);
+  });
+
   it('should expose the tree reporter', async () => {
     const { tree } = require('node:test/reporters');
     const reporter = tree();
