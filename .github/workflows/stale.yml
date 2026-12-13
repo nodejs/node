@@ -43,9 +43,40 @@ jobs:
           close-issue-message: ${{ format(env.CLOSE_MESSAGE, 'issue') }}
           stale-issue-message: ${{ format(env.WARN_MESSAGE, 'issue') }}
           stale-pr-label: stale
-          exempt-pr-labels: never-stale
+          exempt-pr-labels: never-stale, agentscan:automated-account, agentscan:community-flagged
           close-pr-message: ${{ format(env.CLOSE_MESSAGE, 'pull request') }}
           stale-pr-message: ${{ format(env.WARN_MESSAGE, 'pull request') }}
           # max requests it will send per run to the GitHub API before it deliberately exits to avoid hitting API rate limits
           operations-per-run: 2500
           remove-stale-when-updated: true
+
+  stale-automated-prs:
+    permissions:
+      issues: read
+      pull-requests: write
+    if: github.repository == 'nodejs/node'
+    runs-on: ubuntu-slim
+    steps:
+      - name: Auto-close inactive PRs flagged by AgentScan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOSE_MESSAGE: >-
+            This pull request was automatically closed after 14 days of inactivity.
+            If you're a Node.js triager or collaborator and think this pull request should remain open,
+            please remove the `agentscan:automated-account` or `agentscan:community-flagged`
+            label (or both) and reopen it.
+        run: |
+          for label in agentscan:automated-account agentscan:community-flagged; do
+            gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&labels=$label&per_page=100"
+          done |
+            jq -sr '
+              add | unique_by(.number)[] |
+              select(.pull_request) |
+              select(all(.labels[]; .name != "never-stale")) |
+              select((.updated_at | fromdateiso8601) <= now - 14 * 86400) |
+              .number
+            ' |
+            while read -r number; do
+              gh pr close "$number" --repo "$GITHUB_REPOSITORY" --comment "$CLOSE_MESSAGE"
+            done
