@@ -404,6 +404,7 @@ void Worker::Run() {
         CHECK_NOT_NULL(env_);
         if (!context_scope) context_scope.emplace(env_->context());
         env_->set_env_vars(std::move(env_vars_));
+        env_->permission()->InheritDrops(env_.get(), inherited_drops_);
         SetProcessExitHandler(env_.get(), [this](Environment*, int exit_code) {
           Exit(static_cast<ExitCode>(exit_code));
         });
@@ -720,6 +721,15 @@ void Worker::New(const FunctionCallbackInfo<Value>& args) {
                               std::move(exec_argv_out),
                               env_vars,
                               snapshot_data);
+
+  // A worker that inherits the parent's Permission Model flags must not get
+  // back what the parent has dropped since. One with its own execArgv sets
+  // its own flags, so it is left alone.
+  if (!args[2]->IsArray() && env->permission()->enabled()) {
+    std::span<const permission::DroppedPermission> drops =
+        env->permission()->dropped();
+    worker->inherited_drops_.assign(drops.begin(), drops.end());
+  }
 
   CHECK(args[3]->IsFloat64Array());
   Local<Float64Array> limit_info = args[3].As<Float64Array>();

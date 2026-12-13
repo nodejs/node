@@ -138,6 +138,10 @@ network sockets, child processes, or worker threads. Applications are
 responsible for closing or terminating those resources when they are no longer
 needed.
 
+A `worker_threads.Worker` created after a permission was dropped, without
+the `execArgv` option, does not get that permission back from the flags it
+inherits. Workers created before the permission was dropped are not affected.
+
 You can only drop the exact resource that was explicitly granted. The
 reference passed to `drop()` must match the original grant. If a permission
 was granted using a wildcard (`*`), only the entire scope can be dropped
@@ -507,7 +511,9 @@ There are constraints you need to know before using this system:
   passed to the parent. Setting `execArgv` explicitly, including
   `execArgv: []`, replaces the inherited flags. The worker then does not keep
   the parent's Permission Model grants unless those flags are listed again in
-  `execArgv`. That difference is intended, not a bypass.
+  `execArgv`. That difference is intended, not a bypass. Permissions that the
+  parent dropped with [`permission.drop()`][] before creating a default worker
+  are dropped in the worker as well.
 * When using the Permission Model the following features will be restricted:
   * Native modules
   * Network
