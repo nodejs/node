@@ -10,3 +10,5 @@ Error: an error!
     at Object.<anonymous> (<project-root>/test/fixtures/source-map/enclosing-call-site.js:24:3)
 
 Node.js <node-version>
+
+exit code: 1

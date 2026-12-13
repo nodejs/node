@@ -18,3 +18,5 @@ Require stack:
 }
 
 Node.js <node-version>
+
+exit code: 1
