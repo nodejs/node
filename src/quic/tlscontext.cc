@@ -131,10 +131,12 @@ bool SetOption(Environment* env,
         }
       } else if constexpr (std::is_same<T, Store>::value) {
         if (item->IsArrayBufferView()) {
-          Store store = Store::CopyFrom(item.As<ArrayBufferView>());
+          Store store;
+          if (!Store::From(item.As<ArrayBufferView>()).To(&store)) return false;
           (options->*member).push_back(std::move(store));
         } else if (item->IsArrayBuffer()) {
-          Store store = Store::CopyFrom(item.As<ArrayBuffer>());
+          Store store;
+          if (!Store::From(item.As<ArrayBuffer>()).To(&store)) return false;
           (options->*member).push_back(std::move(store));
         } else {
           Utf8Value namestr(env->isolate(), name);
@@ -160,10 +162,12 @@ bool SetOption(Environment* env,
       }
     } else if constexpr (std::is_same<T, Store>::value) {
       if (value->IsArrayBufferView()) {
-        Store store = Store::CopyFrom(value.As<ArrayBufferView>());
+        Store store;
+        if (!Store::From(value.As<ArrayBufferView>()).To(&store)) return false;
         (options->*member).push_back(std::move(store));
       } else if (value->IsArrayBuffer()) {
-        Store store = Store::CopyFrom(value.As<ArrayBuffer>());
+        Store store;
+        if (!Store::From(value.As<ArrayBuffer>()).To(&store)) return false;
         (options->*member).push_back(std::move(store));
       } else {
         Utf8Value namestr(env->isolate(), name);
