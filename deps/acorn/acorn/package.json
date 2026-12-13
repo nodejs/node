@@ -16,7 +16,7 @@
     ],
     "./package.json": "./package.json"
   },
-  "version": "8.19.0",
+  "version": "8.19.2",
   "engines": {
     "node": ">=0.4.0"
   },
