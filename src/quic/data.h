@@ -81,9 +81,6 @@ class Store final : public MemoryRetainer {
  public:
   Store() = default;
 
-  Store(std::shared_ptr<v8::BackingStore> store,
-        size_t length,
-        size_t offset = 0);
   Store(std::unique_ptr<v8::BackingStore> store,
         size_t length,
         size_t offset = 0);

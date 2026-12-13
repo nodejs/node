@@ -83,12 +83,6 @@ bool PathStorage::operator!=(const PathStorage& other) const {
 
 // ============================================================================
 
-Store::Store(std::shared_ptr<BackingStore> store, size_t length, size_t offset)
-    : store_(std::move(store)), length_(length), offset_(offset) {
-  CHECK_LE(offset_, store_->ByteLength());
-  CHECK_LE(length_, store_->ByteLength() - offset_);
-}
-
 Store::Store(std::unique_ptr<BackingStore> store, size_t length, size_t offset)
     : store_(std::move(store)), length_(length), offset_(offset) {
   CHECK_LE(offset_, store_->ByteLength());
