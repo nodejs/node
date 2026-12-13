@@ -13,7 +13,7 @@
 
     ▶ nested suite
 
-      ✔ is skipped (*ms) # SKIP: not needed
+      ﹣ is skipped (*ms) # SKIP: not needed
       ⚠ is a failing todo (*ms) # TODO: not ready
 
         Error: failed todo
@@ -32,7 +32,7 @@
 
   ✔ passes (*ms)
 
-▶ Execution FAILED after * seconds with 3 tests passing out of 6 tests over 4 files (1 test was skipped and 1 test was marked as TODO).
+✖ Execution FAILED after * seconds with 3 tests passing and 1 test failing out of 6 tests over 4 files (1 test was skipped and 1 test was marked as TODO).
 
 ✖ Failed tests:
 

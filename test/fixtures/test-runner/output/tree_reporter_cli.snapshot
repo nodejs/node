@@ -5,7 +5,7 @@
   ✔ async expect fail (method) (*ms) # EXPECTED FAILURE
   ✔ async expect fail (options) (*ms) # EXPECTED FAILURE
   ✔ sync todo with expect fail (*ms) # TODO
-  ✔ sync skip expect fail (*ms) # SKIP
+  ﹣ sync skip expect fail (*ms) # SKIP
   ✔ sync pass todo (*ms) # TODO
   ✔ sync pass todo with message (*ms) # TODO: this is a passing todo
   ⚠ sync fail todo (*ms) # TODO
@@ -20,8 +20,8 @@
         at TestContext.<anonymous> (<project-root>/test/fixtures/test-runner/output/output.js:47:9)
         at <node-internal-frames>
 
-  ✔ sync skip pass (*ms) # SKIP
-  ✔ sync skip pass with message (*ms) # SKIP: this is skipped
+  ﹣ sync skip pass (*ms) # SKIP
+  ﹣ sync skip pass with message (*ms) # SKIP: this is skipped
   ✔ sync pass (*ms)
     ℹ this test should pass
 
@@ -31,7 +31,7 @@
         at TestContext.<anonymous> (<project-root>/test/fixtures/test-runner/output/output.js:63:9)
         at <node-internal-frames>
 
-  ✔ async skip pass (*ms) # SKIP
+  ﹣ async skip pass (*ms) # SKIP
   ✔ async pass (*ms)
   ✖ async throw fail (*ms)
 
@@ -39,7 +39,7 @@
         at TestContext.<anonymous> (<project-root>/test/fixtures/test-runner/output/output.js:75:9)
         at <node-internal-frames>
 
-  ✖ async skip fail (*ms) # SKIP
+  ﹣ async skip fail (*ms) # SKIP
 
     Error: thrown from async throw fail
         at TestContext.<anonymous> (<project-root>/test/fixtures/test-runner/output/output.js:80:9)
@@ -111,8 +111,8 @@
 
   ✔ top level (*ms)
   ✔ invalid subtest - pass but subtest fails (*ms)
-  ✔ sync skip option (*ms) # SKIP
-  ✔ sync skip option with message (*ms) # SKIP: this is skipped
+  ﹣ sync skip option (*ms) # SKIP
+  ﹣ sync skip option with message (*ms) # SKIP: this is skipped
   ✖ sync skip option is false fail (*ms)
 
     Error: this should be executed
@@ -124,9 +124,9 @@
   ✔ <anonymous> (*ms)
   ✔ test with only a name provided (*ms)
   ✔ <anonymous> (*ms)
-  ✔ <anonymous> (*ms) # SKIP
-  ✔ test with a name and options provided (*ms) # SKIP
-  ✔ functionAndOptions (*ms) # SKIP
+  ﹣ <anonymous> (*ms) # SKIP
+  ﹣ test with a name and options provided (*ms) # SKIP
+  ﹣ functionAndOptions (*ms) # SKIP
   ✔ callback pass (*ms)
   ✖ callback fail (*ms)
 
@@ -303,7 +303,7 @@
   ℹ Error: Test "callback called twice in different ticks" at test/fixtures/test-runner/output/output.js:275:1 generated asynchronous activity after the test ended. This activity created the error "Error [ERR_TEST_FAILURE]: callback invoked multiple times" and would have caused the test to fail, but instead triggered an uncaughtException event.
   ℹ Error: Test "callback async throw after done" at test/fixtures/test-runner/output/output.js:293:1 generated asynchronous activity after the test ended. This activity created the error "Error: thrown from callback async throw after done" and would have caused the test to fail, but instead triggered an uncaughtException event.
 
-▶ Execution FAILED after * seconds with 41 tests passing out of 82 tests over 1 file (10 tests were skipped, 2 tests were cancelled and 5 tests were marked as TODO).
+✖ Execution FAILED after * seconds with 41 tests passing and 24 tests failing out of 82 tests over 1 file (10 tests were skipped, 2 tests were cancelled and 5 tests were marked as TODO).
 
 ✖ Failed tests:
 
