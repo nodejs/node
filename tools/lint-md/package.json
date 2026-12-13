@@ -3,6 +3,7 @@
   "description": "markdown linting",
   "version": "1.0.0",
   "dependencies": {
+    "remark-frontmatter": "^5.0.0",
     "remark-parse": "^11.0.0",
     "remark-preset-lint-node": "^5.2.0",
     "remark-stringify": "^11.0.0",
