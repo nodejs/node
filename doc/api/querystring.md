@@ -15,9 +15,8 @@ query strings. It can be accessed using:
 const querystring = require('node:querystring');
 ```
 
-`querystring` is more performant than {URLSearchParams} but is not a
-standardized API. Use {URLSearchParams} when performance is not critical or
-when compatibility with browser code is desirable.
+For compatibility with browser code, use the standard {URLSearchParams} API
+instead.
 
 ## `querystring.decode()`
 
