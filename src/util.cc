@@ -371,18 +371,15 @@ Local<FunctionTemplate> NewMethodTemplate(
 void SetMethodFromTemplate(Local<Context> context,
                            Local<Object> that,
                            const std::string_view name,
-                           Local<FunctionTemplate> t,
-                           bool set_function_name) {
+                           Local<FunctionTemplate> t) {
   Isolate* isolate = Isolate::GetCurrent();
   Local<Function> function = t->GetFunction(context).ToLocalChecked();
   Local<String> name_string = NewMethodName(isolate, name);
   that->Set(context, name_string, function).Check();
-  if (set_function_name) {
-    function->SetName(name_string);  // NODE_SET_METHOD() compatibility.
-  }
+  function->SetName(name_string);  // NODE_SET_METHOD() compatibility.
 }
 
-// Installs `t` on the prototype or instance template of `that` as `name`.
+// Installs `t` on the template `that` as `name`.
 void SetClassMethodFromTemplate(Isolate* isolate,
                                 Local<Template> that,
                                 const std::string_view name,
@@ -403,16 +400,17 @@ void SetMethod(Local<Context> context,
       that,
       name,
       NewMethodTemplate(
-          Isolate::GetCurrent(), callback, SideEffectType::kHasSideEffect),
-      true);
+          Isolate::GetCurrent(), callback, SideEffectType::kHasSideEffect));
 }
 
 void SetMethod(Isolate* isolate,
                Local<Template> that,
                const std::string_view name,
                FunctionCallback callback) {
-  that->Set(
-      NewMethodName(isolate, name),
+  SetClassMethodFromTemplate(
+      isolate,
+      that,
+      name,
       NewMethodTemplate(isolate, callback, SideEffectType::kHasSideEffect));
 }
 
@@ -421,8 +419,10 @@ void SetFastMethod(Isolate* isolate,
                    const std::string_view name,
                    FunctionCallback slow_callback,
                    const CFunction* c_function) {
-  that->Set(
-      NewMethodName(isolate, name),
+  SetClassMethodFromTemplate(
+      isolate,
+      that,
+      name,
       NewMethodTemplate(
           isolate, slow_callback, SideEffectType::kHasSideEffect, c_function));
 }
@@ -438,8 +438,7 @@ void SetFastMethod(Local<Context> context,
                         NewMethodTemplate(Isolate::GetCurrent(),
                                           slow_callback,
                                           SideEffectType::kHasSideEffect,
-                                          c_function),
-                        false);
+                                          c_function));
 }
 
 void SetFastMethodNoSideEffect(Local<Context> context,
@@ -453,8 +452,7 @@ void SetFastMethodNoSideEffect(Local<Context> context,
                         NewMethodTemplate(Isolate::GetCurrent(),
                                           slow_callback,
                                           SideEffectType::kHasNoSideEffect,
-                                          c_function),
-                        false);
+                                          c_function));
 }
 
 void SetFastMethodNoSideEffect(Isolate* isolate,
@@ -462,11 +460,13 @@ void SetFastMethodNoSideEffect(Isolate* isolate,
                                const std::string_view name,
                                FunctionCallback slow_callback,
                                const CFunction* c_function) {
-  that->Set(NewMethodName(isolate, name),
-            NewMethodTemplate(isolate,
-                              slow_callback,
-                              SideEffectType::kHasNoSideEffect,
-                              c_function));
+  SetClassMethodFromTemplate(isolate,
+                             that,
+                             name,
+                             NewMethodTemplate(isolate,
+                                               slow_callback,
+                                               SideEffectType::kHasNoSideEffect,
+                                               c_function));
 }
 
 void SetFastMethod(Isolate* isolate,
@@ -474,8 +474,10 @@ void SetFastMethod(Isolate* isolate,
                    const std::string_view name,
                    FunctionCallback slow_callback,
                    const MemorySpan<const CFunction>& methods) {
-  that->Set(
-      NewMethodName(isolate, name),
+  SetClassMethodFromTemplate(
+      isolate,
+      that,
+      name,
       NewMethodTemplate(
           isolate, slow_callback, SideEffectType::kHasSideEffect, methods));
 }
@@ -485,8 +487,10 @@ void SetFastMethodNoSideEffect(Isolate* isolate,
                                const std::string_view name,
                                FunctionCallback slow_callback,
                                const MemorySpan<const CFunction>& methods) {
-  that->Set(
-      NewMethodName(isolate, name),
+  SetClassMethodFromTemplate(
+      isolate,
+      that,
+      name,
       NewMethodTemplate(
           isolate, slow_callback, SideEffectType::kHasNoSideEffect, methods));
 }
@@ -502,8 +506,7 @@ void SetFastMethodNoSideEffect(Local<Context> context,
                         NewMethodTemplate(Isolate::GetCurrent(),
                                           slow_callback,
                                           SideEffectType::kHasNoSideEffect,
-                                          methods),
-                        false);
+                                          methods));
 }
 
 void SetMethodNoSideEffect(Local<Context> context,
@@ -515,35 +518,36 @@ void SetMethodNoSideEffect(Local<Context> context,
       that,
       name,
       NewMethodTemplate(
-          Isolate::GetCurrent(), callback, SideEffectType::kHasNoSideEffect),
-      true);
+          Isolate::GetCurrent(), callback, SideEffectType::kHasNoSideEffect));
 }
 
 void SetMethodNoSideEffect(Isolate* isolate,
                            Local<Template> that,
                            const std::string_view name,
                            FunctionCallback callback) {
-  that->Set(
-      NewMethodName(isolate, name),
+  SetClassMethodFromTemplate(
+      isolate,
+      that,
+      name,
       NewMethodTemplate(isolate, callback, SideEffectType::kHasNoSideEffect));
 }
 
 void SetProtoDispose(Isolate* isolate,
                      Local<FunctionTemplate> that,
                      FunctionCallback callback) {
-  that->PrototypeTemplate()->Set(
-      Symbol::GetDispose(isolate),
-      NewMethodTemplate(
-          isolate, callback, SideEffectType::kHasSideEffect, nullptr, that));
+  Local<FunctionTemplate> t = NewMethodTemplate(
+      isolate, callback, SideEffectType::kHasSideEffect, nullptr, that);
+  t->SetClassName(FIXED_ONE_BYTE_STRING(isolate, "[Symbol.dispose]"));
+  that->PrototypeTemplate()->Set(Symbol::GetDispose(isolate), t);
 }
 
 void SetProtoAsyncDispose(Isolate* isolate,
                           Local<FunctionTemplate> that,
                           FunctionCallback callback) {
-  that->PrototypeTemplate()->Set(
-      Symbol::GetAsyncDispose(isolate),
-      NewMethodTemplate(
-          isolate, callback, SideEffectType::kHasSideEffect, nullptr, that));
+  Local<FunctionTemplate> t = NewMethodTemplate(
+      isolate, callback, SideEffectType::kHasSideEffect, nullptr, that);
+  t->SetClassName(FIXED_ONE_BYTE_STRING(isolate, "[Symbol.asyncDispose]"));
+  that->PrototypeTemplate()->Set(Symbol::GetAsyncDispose(isolate), t);
 }
 
 void SetProtoMethod(Isolate* isolate,
