@@ -352,6 +352,13 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       break;
     }
     case IrOpcode::kDeadValue: {
+      for (int i = 0; i < node->op()->ValueInputCount(); ++i) {
+        Node* input = NodeProperties::GetValueInput(node, i);
+        CHECK(!IrOpcode::IsConstantOpcode(input->opcode()));
+        CHECK(!IrOpcode::IsMachineConstantOpcode(input->opcode()));
+        CHECK_NE(input->opcode(), IrOpcode::kPlug);
+        CHECK(InputType(node, i).IsNone());
+      }
       CheckAndSet(node, Type::None(), Truncation::Any());
       break;
     }

@@ -977,7 +977,7 @@ added:
  - v13.7.0
  - v12.17.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67508
     description: This method can be called at any time.
 -->

@@ -69,7 +69,7 @@ DTLS is designed for UDP transport and differs from TLS in several key ways:
 <!-- YAML
 added: v26.9.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67837
     description: Added DTLS 1.3, enabled by default, and the `minVersion`
                  and `maxVersion` options.
@@ -182,7 +182,7 @@ console.log('DTLS server listening on', endpoint.address);
 <!-- YAML
 added: v26.9.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67837
     description: Added DTLS 1.3, enabled by default, and the `minVersion`
                  and `maxVersion` options.
@@ -262,7 +262,7 @@ session.onmessage = (data) => {
 <!-- YAML
 added: v26.10.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67837
     description: Added DTLS 1.3, enabled by default, and the `minVersion`
                  and `maxVersion` options.
@@ -835,7 +835,7 @@ Equivalent to calling `endpoint.close()`.
 ### `endpoint.onerror`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 * {Function}
@@ -1251,7 +1251,7 @@ Set to receive TLS key log lines (for debugging with Wireshark).
 #### `session.onsessionticket`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 * {Function}

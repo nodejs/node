@@ -1342,6 +1342,7 @@ struct Session::Impl final : public MemoryRetainer {
     NGTCP2_CALLBACK_SCOPE(session)
     Debug(
         session, "Max remote bidi streams increased to %" PRIu64, max_streams);
+    session->application().ExtendMaxRemoteStreamsBidi(max_streams);
     return NGTCP2_SUCCESS;
   }
 
@@ -1378,6 +1379,14 @@ struct Session::Impl final : public MemoryRetainer {
     if (auto* stream = Stream::From(stream_user_data)) {
       session->application().ExtendMaxStreamData(stream, max_data);
     }
+    return NGTCP2_SUCCESS;
+  }
+
+  static int on_extend_max_data(ngtcp2_conn* conn,
+                                uint64_t max_data,
+                                void* user_data) {
+    NGTCP2_CALLBACK_SCOPE(session)
+    session->ExtendMaxData(max_data);
     return NGTCP2_SUCCESS;
   }
 
@@ -1728,10 +1737,10 @@ struct Session::Impl final : public MemoryRetainer {
       on_receive_stream_stop_sending,
 #ifdef NGTCP2_CALLBACKS_V5
       nullptr,  // stream_close2
-#endif
 #ifdef NGTCP2_CALLBACKS_V6
-      nullptr,  // extend_max_data
+      on_extend_max_data,
 #endif
+#endif  // NGTCP2_CALLBACKS_V5
   };
 
   static constexpr ngtcp2_callbacks SERVER = {
@@ -1783,10 +1792,10 @@ struct Session::Impl final : public MemoryRetainer {
       on_receive_stream_stop_sending,
 #ifdef NGTCP2_CALLBACKS_V5
       nullptr,  // stream_close2
-#endif
 #ifdef NGTCP2_CALLBACKS_V6
-      nullptr,  // extend_max_data
+      on_extend_max_data,
 #endif
+#endif  // NGTCP2_CALLBACKS_V5
   };
 };
 
@@ -3590,6 +3599,15 @@ void Session::ExtendMaxStreams(stream_id id) {
     ngtcp2_conn_extend_max_streams_bidi(*this, 1);
   } else {
     ngtcp2_conn_extend_max_streams_uni(*this, 1);
+  }
+}
+
+// Called when the Session determines that the flow control window for the
+// session has been expanded.
+void Session::ExtendMaxData(uint64_t max_data) {
+  for (auto& [id, stream] : streams()) {
+    if (is_destroyed()) break;
+    stream->UpdateWriteDesiredSize();
   }
 }
 

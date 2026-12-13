@@ -8,6 +8,7 @@
 #include "json_utils.h"
 #include "node_exit_code.h"
 #include "node_messaging.h"
+#include "permission/permission_base.h"
 #include "util.h"
 #include "uv.h"
 
@@ -130,6 +131,9 @@ class Worker : public AsyncWrap {
 
   std::unique_ptr<MessagePortData> child_port_data_;
   std::shared_ptr<KVStore> env_vars_;
+  // What the parent dropped from its Permission Model grants before creating
+  // this worker, when the worker inherits them.
+  std::vector<permission::DroppedPermission> inherited_drops_;
   EmbedderPreloadCallback embedder_preload_;
 
   // A raw flag that is used by creator and worker threads to

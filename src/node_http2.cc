@@ -16,6 +16,7 @@
 #include "nbytes.h"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <utility>
@@ -521,6 +522,8 @@ Http2Session::Callbacks::Callbacks(bool kHasGetPaddingCallback) {
   CHECK_EQ(nghttp2_session_callbacks_new(&callbacks_), 0);
   callbacks.reset(callbacks_);
 
+  nghttp2_session_callbacks_set_on_begin_frame_callback(callbacks_,
+                                                        OnBeginFrame);
   nghttp2_session_callbacks_set_on_begin_headers_callback(
     callbacks_, OnBeginHeadersCallback);
   nghttp2_session_callbacks_set_on_header_callback2(
@@ -979,12 +982,15 @@ BaseObjectPtr<Http2Stream> Http2Session::RemoveStream(int32_t id) {
       DecrementCurrentSessionMemory(stream->retained_headers_length_);
       stream->retained_headers_length_ = 0;
     }
-    if (stream->inbound_consumed_data_while_paused_memory_ > 0) {
-      DecrementCurrentSessionMemory(
-          stream->inbound_consumed_data_while_paused_memory_);
-      inbound_queued_data_memory_ -=
-          stream->inbound_consumed_data_while_paused_memory_;
-      stream->inbound_consumed_data_while_paused_memory_ = 0;
+    if (stream->inbound_consumed_data_memory_ > 0) {
+      DecrementCurrentSessionMemory(stream->inbound_consumed_data_memory_);
+      inbound_queued_data_memory_ -= stream->inbound_consumed_data_memory_;
+      stream->inbound_consumed_data_memory_ = 0;
+    }
+    stream->inbound_consumed_data_ = 0;
+    stream->inbound_consumed_data_while_paused_ = 0;
+    while (!stream->inbound_data_chunks_.empty()) {
+      stream->inbound_data_chunks_.pop();
     }
     DecrementCurrentSessionMemory(sizeof(*stream));
   }
@@ -1054,6 +1060,8 @@ void Http2Session::ConsumeHTTP2Data() {
   // not written after pending RST_STREAM frames.
   MaybeFinishPendingClose();
 
+  if (receive_aborted_) return;
+
   // Send any data that was queued up while processing the received data.
   if (ret >= 0 && !is_destroyed()) {
     SendPendingData();
@@ -1091,6 +1099,21 @@ int32_t GetFrameID(const nghttp2_frame* frame) {
       frame->hd.stream_id;
 }
 
+// Called by nghttp2 before each frame. If the socket been destroyed (e.g. by
+// a callback on a previous frame) then don't process more input.
+int Http2Session::OnBeginFrame(nghttp2_session* handle,
+                               const nghttp2_frame_hd* hd,
+                               void* user_data) {
+  Http2Session* session = static_cast<Http2Session*>(user_data);
+  StreamBase* stream = session->underlying_stream();
+
+  if (stream == nullptr || stream->IsClosing()) {
+    Debug(session, "i/o stream is closing, no longer receiving");
+    session->receive_aborted_ = true;
+    return NGHTTP2_ERR_CALLBACK_FAILURE;
+  }
+  return 0;
+}
 
 // Called by nghttp2 at the start of receiving a HEADERS frame. We use this
 // callback to determine if a new stream is being created or if we are simply
@@ -1371,17 +1394,21 @@ int Http2Session::OnFrameSent(nghttp2_session* handle,
   // error like oversized frames, padding errors, or HPACK compression
   // failures), it calls nghttp2_session_terminate_session() directly which
   // queues a GOAWAY but does not invoke any application-level callback.
-  // Detect that case here: a GOAWAY was sent but we never initiated it
-  // (no Close(), no session.close(), no session.goaway()).
+  // Detect that case here: a GOAWAY was sent that was not queued by
+  // Goaway() and the session is not being closed by Close(). This also
+  // covers a termination that happens after session.goaway(),
+  // session.close() or a GOAWAY received from the peer.
   //
   // We set a flag here, and then throw the error at the end of
   // SendPendingData, to wait until the GOAWAY is written before the session
   // is torn down.
-  if (frame->hd.type == NGHTTP2_GOAWAY && !session->is_closing() &&
-      !session->is_destroyed() && !session->IsGracefulCloseInitiated() &&
-      !session->goaway_initiated_) {
-    Debug(session, "nghttp2 session terminated internally");
-    session->internal_goaway_sent_ = true;
+  if (frame->hd.type == NGHTTP2_GOAWAY) {
+    if (session->pending_goaway_count_ > 0) {
+      session->pending_goaway_count_--;
+    } else if (!session->is_closing() && !session->is_destroyed()) {
+      Debug(session, "nghttp2 session terminated internally");
+      session->internal_goaway_sent_ = true;
+    }
   }
 
   return 0;
@@ -1499,29 +1526,34 @@ int Http2Session::OnDataChunkReceived(nghttp2_session* handle,
 
     data += avail;
     len -= avail;
+    // Keep the session memory charge below until JS requests more data, while
+    // flow-control credit is handled independently after EmitRead().
+    stream->inbound_consumed_data_ += avail;
+    stream->inbound_data_chunks_.push(avail);
+
+    // The Buffer handed to JS may stay alive in the readable queue for as
+    // long as the application does not consume it, whether or not the stream
+    // is paused. Charge it (including a per-chunk overhead for the Buffer
+    // view) against maxSessionMemory so that a peer cannot make the session
+    // retain an unbounded amount of memory by sending many tiny DATA frames.
+    // The charge is released by Http2Stream::ConsumeInbound().
+    uint64_t memory =
+        static_cast<uint64_t>(avail) + kHttp2SessionDataChunkOverhead;
+    stream->inbound_consumed_data_memory_ += memory;
+    session->inbound_queued_data_memory_ += memory;
+    session->IncrementCurrentSessionMemory(memory);
+
     stream->EmitRead(avail, buf);
 
     // JS may have destroyed the stream from inside onread; stop delivering.
     if (stream->is_destroyed()) break;
 
-    // If the stream owner (e.g. the JS Http2Stream) wants more data, just
-    // tell nghttp2 that all data has been consumed. Otherwise, defer until
-    // more data is being requested.
+    // Flow-control credit tracks delivery to JS, independently of whether the
+    // application has removed the chunk from its readable queue.
     if (stream->is_reading()) {
       nghttp2_session_consume_stream(handle, id, avail);
     } else {
       stream->inbound_consumed_data_while_paused_ += avail;
-
-      // The Buffer handed to JS may stay alive in the readable queue for as
-      // long as the stream remains paused. Charge it (including a per-chunk
-      // overhead for the Buffer view) against maxSessionMemory so that a peer
-      // cannot make the session retain an unbounded amount of memory by
-      // sending many tiny DATA frames.
-      uint64_t memory =
-          static_cast<uint64_t>(avail) + kHttp2SessionDataChunkOverhead;
-      stream->inbound_consumed_data_while_paused_memory_ += memory;
-      session->inbound_queued_data_memory_ += memory;
-      session->IncrementCurrentSessionMemory(memory);
     }
 
     // If we have a gathered a lot of data for output, try sending it now.
@@ -1916,12 +1948,7 @@ void Http2Session::OnStreamAfterWrite(WriteWrap* w, int status) {
     return;
   }
 
-  if (is_reading_stopped() &&
-      !is_write_in_progress() &&
-      nghttp2_session_want_read(session_.get())) {
-    set_reading_stopped(false);
-    stream_->ReadStart();
-  }
+  MaybeStartReading();
 
   if (is_destroyed()) {
     HandleScope scope(env()->isolate());
@@ -1974,30 +2001,48 @@ void Http2Session::MaybeScheduleWrite() {
   }
 }
 
+// During a graceful close, once nghttp2 no longer wants to read, the session
+// only has to flush the frames it still has queued, such as its own GOAWAY.
+// Reading is paused until they are written, so that the peer closing the
+// connection does not tear the session down before that.
+bool Http2Session::IsFlushingBeforeClose() const {
+  return IsGracefulCloseInitiated() &&
+         nghttp2_session_want_read(session_.get()) == 0 &&
+         (nghttp2_session_want_write(session_.get()) != 0 ||
+          is_write_in_progress());
+}
+
 void Http2Session::MaybeStopReading() {
+  // The i/o stream may be gone already, for example if the socket was
+  // closed and garbage collected while streams were still held.
+  if (stream_ == nullptr) return;
   // If the session is already closing we don't want to stop reading as we want
   // to detect when the other peer is actually closed.
   if (is_reading_stopped() || is_closing()) return;
-  int want_read = nghttp2_session_want_read(session_.get());
-  Debug(this, "wants read? %d", want_read);
-  // Stop reading if nghttp2 does not want more data, a write is in progress,
-  // or the session is already holding more inbound DATA than its memory budget
-  // allows. The last condition bounds the amount of memory a peer can make the
-  // session retain by sending many small DATA frames on undrained streams.
-  if (want_read == 0 || inbound_queued_data_memory_ >= max_session_memory_) {
+  // Stop reading if the session is still flushing before a graceful close, or
+  // is already holding more inbound DATA than its memory budget allows. The
+  // last condition bounds the amount of memory a peer can make the session
+  // retain by sending many small DATA frames on undrained streams.
+  //
+  // Reading is not stopped otherwise when nghttp2 no longer wants to read, for
+  // example after a GOAWAY was sent and no stream is active: nghttp2 discards
+  // what the peer sends, but the session still has to notice that the peer
+  // closed the connection, even if the application still holds streams.
+  if (IsFlushingBeforeClose() ||
+      inbound_queued_data_memory_ >= max_session_memory_) {
     set_reading_stopped();
     stream_->ReadStop();
   }
 }
 
 void Http2Session::MaybeStartReading() {
-  // Restart reading once the session can make progress: nghttp2 wants more
-  // data, no write is in flight, and the inbound DATA queued while streams
-  // were paused no longer exceeds the session memory budget.
+  if (stream_ == nullptr) return;
+  // Restart reading once the session can make progress: it is not flushing
+  // before a graceful close, no write is in flight, and the inbound DATA
+  // queued while streams were paused no longer exceeds the session memory
+  // budget.
   if (!is_reading_stopped() || is_closing() || is_destroyed()) return;
-  int want_read = nghttp2_session_want_read(session_.get());
-  Debug(this, "want read? %d", want_read);
-  if (want_read != 0 && !is_write_in_progress() &&
+  if (!IsFlushingBeforeClose() && !is_write_in_progress() &&
       inbound_queued_data_memory_ < max_session_memory_) {
     set_reading_stopped(false);
     stream_->ReadStart();
@@ -2265,6 +2310,12 @@ int Http2Session::OnSendData(
   return 0;
 }
 
+static bool HeadersEndStream(int options) {
+  return (options & STREAM_OPTION_EMPTY_PAYLOAD) &&
+         (!(options & STREAM_OPTION_GET_TRAILERS) ||
+          (options & STREAM_OPTION_AUTO_EMPTY_TRAILERS));
+}
+
 // Creates a new Http2Stream and submits a new http2 request.
 Http2Stream* Http2Session::SubmitRequest(
     const Http2Priority& priority,
@@ -2274,14 +2325,14 @@ Http2Stream* Http2Session::SubmitRequest(
   Debug(this, "submitting request");
   Http2Scope h2scope(this);
   Http2Stream* stream = nullptr;
-  Http2Stream::Provider::Stream prov(options);
-  *ret = nghttp2_submit_request(
-      session_.get(),
-      &priority,
-      headers.data(),
-      headers.length(),
-      *prov,
-      nullptr);
+  Http2Stream::Provider::Stream prov;
+  bool end_stream = HeadersEndStream(options);
+  *ret = nghttp2_submit_request(session_.get(),
+                                &priority,
+                                headers.data(),
+                                headers.length(),
+                                end_stream ? nullptr : *prov,
+                                nullptr);
   CHECK_NE(*ret, NGHTTP2_ERR_NOMEM);
   if (*ret > 0) [[likely]] {
     stream = Http2Stream::New(this, *ret, NGHTTP2_HCAT_HEADERS, options);
@@ -2311,6 +2362,8 @@ void Http2Session::OnStreamRead(ssize_t nread, const uv_buf_t& buf_) {
   }
 
   CHECK_LE(static_cast<size_t>(nread), bs->ByteLength());
+
+  if (receive_aborted_ || underlying_stream()->IsClosing()) return;
 
   statistics_.data_received += nread;
 
@@ -2455,6 +2508,7 @@ Http2Stream::~Http2Stream() {
 
 void Http2Stream::MemoryInfo(MemoryTracker* tracker) const {
   tracker->TrackField("current_headers", current_headers_);
+  tracker->TrackField("inbound_data_chunks", inbound_data_chunks_);
   tracker->TrackField("queue", queue_);
   tracker->TrackField("info_reqs", info_reqs_);
 }
@@ -2615,13 +2669,13 @@ int Http2Stream::SubmitResponse(const Http2Headers& headers, int options) {
   if (!is_writable())
     options |= STREAM_OPTION_EMPTY_PAYLOAD;
 
-  Http2Stream::Provider::Stream prov(this, options);
-  int ret = nghttp2_submit_response(
-      session_->session(),
-      id_,
-      headers.data(),
-      headers.length(),
-      *prov);
+  Http2Stream::Provider::Stream prov(this);
+  bool end_stream = HeadersEndStream(options);
+  int ret = nghttp2_submit_response(session_->session(),
+                                    id_,
+                                    headers.data(),
+                                    headers.length(),
+                                    end_stream ? nullptr : *prov);
   CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
   return ret;
 }
@@ -2698,7 +2752,7 @@ int Http2Stream::SubmitEmptyTrailers() {
   CHECK(!this->is_destroyed());
   Http2Scope h2scope(this);
   Debug(this, "sending empty trailers");
-  Http2Stream::Provider::Stream prov(this, 0);
+  Http2Stream::Provider::Stream prov(this);
   int ret = nghttp2_submit_data(
       session_->session(), NGHTTP2_FLAG_END_STREAM, id_, *prov);
   CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
@@ -2837,30 +2891,60 @@ int Http2Stream::ReadStart() {
 
   Debug(this, "reading starting");
 
-  // Tell nghttp2 about our consumption of the data that was handed
-  // off to JS land.
+  // Tell nghttp2 about data delivered while the stream was paused. Session
+  // memory remains charged until JavaScript reports actual consumption.
   nghttp2_session_consume_stream(
-      session_->session(),
-      id_,
-      inbound_consumed_data_while_paused_);
+      session_->session(), id_, inbound_consumed_data_while_paused_);
   inbound_consumed_data_while_paused_ = 0;
 
-  // The data that was queued while paused is now being consumed by the
-  // application, so release the memory charged against maxSessionMemory.
-  if (inbound_consumed_data_while_paused_memory_ > 0) {
-    session_->DecrementCurrentSessionMemory(
-        inbound_consumed_data_while_paused_memory_);
-    session_->DecrementInboundQueuedDataMemory(
-        inbound_consumed_data_while_paused_memory_);
-    inbound_consumed_data_while_paused_memory_ = 0;
-  }
-
   // The session may have stopped reading because the memory limit was
-  // reached; now that the application is consuming data, it may be able to
-  // make progress again.
+  // reached. If the application has consumed data, it may be able to make
+  // progress again.
   session_->MaybeStartReading();
 
   return 0;
+}
+
+void Http2Stream::ConsumeInbound(const FunctionCallbackInfo<Value>& args) {
+  Http2Stream* stream;
+  ASSIGN_OR_RETURN_UNWRAP(&stream, args.This());
+  Http2Session* session = stream->session();
+  if (stream->is_destroyed() || session == nullptr ||
+      session->session() == nullptr) {
+    return;
+  }
+  CHECK(args[0]->IsNumber());
+
+  double value = args[0].As<Number>()->Value();
+  if (!std::isfinite(value) || value < 0 || std::floor(value) != value ||
+      value > kMaxSafeJsInteger) {
+    return;
+  }
+
+  uint64_t remaining = static_cast<uint64_t>(value);
+  if (remaining >= stream->inbound_consumed_data_) return;
+
+  uint64_t consumed = stream->inbound_consumed_data_ - remaining;
+  uint64_t memory = consumed;
+  uint64_t to_consume = consumed;
+  while (to_consume > 0) {
+    CHECK(!stream->inbound_data_chunks_.empty());
+    uint64_t& chunk = stream->inbound_data_chunks_.front();
+    if (to_consume < chunk) {
+      chunk -= to_consume;
+      break;
+    }
+    to_consume -= chunk;
+    stream->inbound_data_chunks_.pop();
+    memory += kHttp2SessionDataChunkOverhead;
+  }
+
+  stream->inbound_consumed_data_ = remaining;
+  CHECK_LE(memory, stream->inbound_consumed_data_memory_);
+  stream->inbound_consumed_data_memory_ -= memory;
+  session->DecrementCurrentSessionMemory(memory);
+  session->DecrementInboundQueuedDataMemory(memory);
+  session->MaybeStartReading();
 }
 
 // Switch the StreamBase into paused mode.
@@ -2947,15 +3031,13 @@ bool Http2Stream::AddHeader(nghttp2_rcbuf* name,
 }
 
 // A Provider is the thing that provides outbound DATA frame data.
-Http2Stream::Provider::Provider(Http2Stream* stream, int options) {
+Http2Stream::Provider::Provider(Http2Stream* stream) {
   CHECK(!stream->is_destroyed());
   provider_.source.ptr = stream;
-  empty_ = options & STREAM_OPTION_EMPTY_PAYLOAD;
 }
 
-Http2Stream::Provider::Provider(int options) {
+Http2Stream::Provider::Provider() {
   provider_.source.ptr = nullptr;
-  empty_ = options & STREAM_OPTION_EMPTY_PAYLOAD;
 }
 
 Http2Stream::Provider::~Provider() {
@@ -2964,13 +3046,12 @@ Http2Stream::Provider::~Provider() {
 
 // The Stream Provider pulls data from a linked list of uv_buf_t structs
 // built via the StreamBase API and the Streams js API.
-Http2Stream::Provider::Stream::Stream(int options)
-    : Http2Stream::Provider(options) {
+Http2Stream::Provider::Stream::Stream() : Http2Stream::Provider() {
   provider_.read_callback = Http2Stream::Provider::Stream::OnRead;
 }
 
-Http2Stream::Provider::Stream::Stream(Http2Stream* stream, int options)
-    : Http2Stream::Provider(stream, options) {
+Http2Stream::Provider::Stream::Stream(Http2Stream* stream)
+    : Http2Stream::Provider(stream) {
   provider_.read_callback = Http2Stream::Provider::Stream::OnRead;
 }
 
@@ -3262,14 +3343,20 @@ void Http2Session::Goaway(uint32_t code,
   if (is_destroyed())
     return;
 
-  goaway_initiated_ = true;
   Http2Scope h2scope(this);
   // the last proc stream id is the most recently created Http2Stream.
   if (lastStreamID <= 0)
     lastStreamID = nghttp2_session_get_last_proc_stream_id(session_.get());
   Debug(this, "submitting goaway");
-  nghttp2_submit_goaway(session_.get(), NGHTTP2_FLAG_NONE,
-                        lastStreamID, code, data, len);
+  // nghttp2 silently drops the frame if it is already terminating the
+  // session, so only count it if it was actually queued.
+  size_t queued = nghttp2_session_get_outbound_queue_size(session_.get());
+  if (nghttp2_submit_goaway(
+          session_.get(), NGHTTP2_FLAG_NONE, lastStreamID, code, data, len) ==
+          0 &&
+      nghttp2_session_get_outbound_queue_size(session_.get()) > queued) {
+    pending_goaway_count_++;
+  }
 }
 
 // Submits a GOAWAY frame to signal that the Http2Session is in the process
@@ -3843,6 +3930,8 @@ void Initialize(Local<Object> target,
     SetProtoMethod(isolate, stream, "respond", Http2Stream::Respond);
     SetProtoMethod(isolate, stream, "rstStream", Http2Stream::RstStream);
     SetProtoMethod(isolate, stream, "refreshState", Http2Stream::RefreshState);
+    SetProtoMethod(
+        isolate, stream, "consumeInbound", Http2Stream::ConsumeInbound);
     stream->Inherit(AsyncWrap::GetConstructorTemplate(env));
     StreamBase::AddMethods(env, stream);
     stream->InstanceTemplate()->SetInternalFieldCount(
@@ -3957,7 +4046,9 @@ void Http2Session::SetGracefulClose(const FunctionCallbackInfo<Value>& args) {
 void Http2Session::MaybeNotifyGracefulCloseComplete() {
   nghttp2_session* session = session_.get();
 
-  if (!IsGracefulCloseInitiated()) {
+  // If nghttp2 terminated the session on its own, the error is reported at
+  // the end of SendPendingData instead of completing the graceful close.
+  if (!IsGracefulCloseInitiated() || internal_goaway_sent_) {
     return;
   }
 

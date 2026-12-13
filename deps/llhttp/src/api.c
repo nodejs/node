@@ -122,9 +122,40 @@ void llhttp_reset(llhttp_t* parser) {
 }
 
 
+/* Opt-in runtime SSE4.2 dispatch. The build system defines
+ * LLHTTP_SSE42_DISPATCH only when it also compiles the second parser
+ * instantiation (llhttp_sse42.c, built with -msse4.2); see the Makefile,
+ * CMakeLists.txt and src/llhttp.gyp. A consumer that compiles llhttp.c, api.c
+ * and http.c directly with its own build system (aiohttp, distro packagers,
+ * other bindings) does not define it and keeps the baseline path, so it needs
+ * no second object and does not get an unresolved
+ * llhttp__internal_execute_sse42. _MSC_VER is excluded because MSVC/clang-cl
+ * lack __builtin_cpu_supports and those builds skip the second object anyway. */
+#if defined(LLHTTP_SSE42_DISPATCH) && \
+    (defined(__x86_64__) || defined(_M_X64)) && !defined(__SSE4_2__) && \
+    !defined(_MSC_VER) && (defined(__GNUC__) || defined(__clang__))
+/* The second instantiation turns on the SSE4.2 span scanners that the
+ * generated code guards with `#ifdef __SSE4_2__`; the default x86-64 build (no
+ * -march) never contains them. Both instantiations come from the same
+ * generated source, so the parser state layout is identical and a parser may
+ * be driven by either. */
+llhttp_errno_t llhttp__internal_execute_sse42(llhttp_t* state, const char* p,
+                                              const char* endp);
+
+llhttp_errno_t llhttp_execute(llhttp_t* parser, const char* data, size_t len) {
+  /* __builtin_cpu_supports only loads and tests __cpu_model, which libgcc /
+   * compiler-rt initialize in a constructor, so there is no benefit to caching
+   * the result and no data race from doing without the cache. */
+  if (__builtin_cpu_supports("sse4.2")) {
+    return llhttp__internal_execute_sse42(parser, data, data + len);
+  }
+  return llhttp__internal_execute(parser, data, data + len);
+}
+#else
 llhttp_errno_t llhttp_execute(llhttp_t* parser, const char* data, size_t len) {
   return llhttp__internal_execute(parser, data, data + len);
 }
+#endif
 
 
 void llhttp_settings_init(llhttp_settings_t* settings) {
@@ -219,7 +250,7 @@ const char* llhttp_method_name(llhttp_method_t method) {
 #define HTTP_METHOD_GEN(NUM, NAME, STRING) case HTTP_##NAME: return #STRING;
   switch (method) {
     HTTP_ALL_METHOD_MAP(HTTP_METHOD_GEN)
-    default: abort();
+    default: return NULL;
   }
 #undef HTTP_METHOD_GEN
 }

@@ -6,6 +6,7 @@ const { gcUntil } = require('../common/gc');
 const assert = require('node:assert');
 const { endianness } = require('node:os');
 const { test } = require('node:test');
+const vm = require('node:vm');
 const ffi = require('node:ffi');
 const { fixtureSymbols, libraryPath } = require('./ffi-test-common');
 
@@ -266,6 +267,35 @@ test('getFunctions accepts a matching signature requested by a getter', () => {
   } finally {
     lib.close();
   }
+});
+
+test('getFunctions result is closed with the library after a getter ' +
+     'requested the same function', () => {
+  const lib = new ffi.DynamicLibrary(libraryPath);
+  // Eight integer arguments do not fit any Fast API trampoline, so the closed
+  // check is done by the native function rather than the JavaScript guard.
+  const signature = { arguments: Array(8).fill('i32'), return: 'i32' };
+
+  const functions = lib.getFunctions({
+    sum_8_i32: signature,
+    get add_i32() {
+      lib.getFunction('sum_8_i32', signature);
+      // Release the WeakRef target that V8 keeps alive for the current job,
+      // then collect the wrapper of the function cached above so that
+      // getFunctions() has to build a new one.
+      vm.runInContext('', vm.createContext({}, {
+        microtaskMode: 'afterEvaluate',
+      }));
+      globalThis.gc();
+      return fixtureSymbols.add_i32;
+    },
+  });
+
+  assert.strictEqual(functions.sum_8_i32(1, 2, 3, 4, 5, 6, 7, 8), 36);
+  lib.close();
+  assert.throws(() => functions.sum_8_i32(1, 2, 3, 4, 5, 6, 7, 8), {
+    code: 'ERR_FFI_LIBRARY_CLOSED',
+  });
 });
 
 test('resolving the same symbol reuses one function', () => {

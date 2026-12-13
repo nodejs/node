@@ -1,8 +1,8 @@
 'use strict';
 const common = require('../common');
 
-// Test that the `'clientError'` event can be emitted multiple times even if the
-// socket is correctly destroyed and that no warning is raised.
+// Test that the `'clientError'` event is not emitted again once the socket is
+// destroyed and that no warning is raised.
 
 const assert = require('assert');
 const http = require('http');
@@ -31,13 +31,7 @@ httpServer.once('clientError', common.mustCall((err, socket) => {
   assert.strictEqual(err.rawPacket.toString(), '1');
   socket.destroy();
 
-  httpServer.once('clientError', common.mustCall((err) => {
-    assert.strictEqual(err.code, 'HPE_INVALID_METHOD');
-    assert.strictEqual(
-      err.rawPacket.toString(),
-      '23 http://example.com HTTP/1.1\r\n\r\n'
-    );
-  }));
+  httpServer.on('clientError', common.mustNotCall());
 }));
 
 netServer.listen(0, common.mustCall(() => {

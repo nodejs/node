@@ -1,12 +1,13 @@
+// Flags: --expose-internals
 'use strict';
 const common = require('../common');
 const assert = require('node:assert');
-const { getEventListeners } = require('node:events');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 
 const et = new EventTarget();
 const controller = new AbortController();
 const { signal } = controller;
-const abortListeners = () => getEventListeners(signal, 'abort').length;
+const abortListeners = () => getAbortAlgorithmCount(signal);
 
 function handler() {}
 

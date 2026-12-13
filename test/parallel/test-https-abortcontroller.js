@@ -1,5 +1,7 @@
+// Flags: --expose-internals
 'use strict';
 const common = require('../common');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 
 if (!common.hasCrypto)
   common.skip('missing crypto');
@@ -7,7 +9,7 @@ if (!common.hasCrypto)
 const fixtures = require('../common/fixtures');
 const https = require('https');
 const assert = require('assert');
-const { once, listenerCount } = require('events');
+const { once } = require('events');
 
 const options = {
   key: fixtures.readKey('agent1-key.pem'),
@@ -30,7 +32,7 @@ const options = {
       rejectUnauthorized: false,
       signal: ac.signal,
     });
-    assert.strictEqual(listenerCount(ac.signal, 'abort'), 1);
+    assert.strictEqual(getAbortAlgorithmCount(ac.signal), 1);
     process.nextTick(() => ac.abort());
     const [ err ] = await once(req, 'error');
     assert.strictEqual(err.name, 'AbortError');
@@ -57,7 +59,7 @@ const options = {
       rejectUnauthorized: false,
       signal,
     });
-    assert.strictEqual(listenerCount(ac.signal, 'abort'), 1);
+    assert.strictEqual(getAbortAlgorithmCount(ac.signal), 1);
     ac.abort();
     const [ err ] = await once(req, 'error');
     assert.strictEqual(err.name, 'AbortError');
@@ -85,7 +87,7 @@ const options = {
       rejectUnauthorized: false,
       signal,
     });
-    assert.strictEqual(listenerCount(ac.signal, 'abort'), 0);
+    assert.strictEqual(getAbortAlgorithmCount(ac.signal), 0);
     const [ err ] = await once(req, 'error');
     assert.strictEqual(err.name, 'AbortError');
     assert.strictEqual(err.code, 'ABORT_ERR');

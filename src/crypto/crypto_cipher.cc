@@ -190,6 +190,40 @@ void CipherBase::GetSSLCiphers(const FunctionCallbackInfo<Value>& args) {
   args.GetReturnValue().Set(Array::New(env->isolate(), arr.data(), arr.size()));
 }
 
+void CipherBase::GetSSLGroups(const FunctionCallbackInfo<Value>& args) {
+  Environment* env = Environment::GetCurrent(args);
+#ifdef SSL_CTRL_GET0_IMPLEMENTED_GROUPS
+  ClearErrorOnReturn clear_error_on_return;
+
+  auto ctx = SSLCtxPointer::New();
+  if (!ctx) {
+    return ThrowCryptoError(
+        env, clear_error_on_return.peekError(), "SSL_CTX_new");
+  }
+
+  STACK_OF(OPENSSL_CSTRING)* names = sk_OPENSSL_CSTRING_new_null();
+  if (names == nullptr) return THROW_ERR_MEMORY_ALLOCATION_FAILED(env);
+  auto free_names = OnScopeLeave([&] { sk_OPENSSL_CSTRING_free(names); });
+
+  if (!SSL_CTX_get0_implemented_groups(ctx.get(), 0, names)) {
+    return ThrowCryptoError(env,
+                            clear_error_on_return.peekError(),
+                            "SSL_CTX_get0_implemented_groups");
+  }
+
+  LocalVector<Value> arr(env->isolate());
+  for (int i = 0; i < sk_OPENSSL_CSTRING_num(names); i++) {
+    arr.push_back(
+        OneByteString(env->isolate(), sk_OPENSSL_CSTRING_value(names, i)));
+  }
+
+  args.GetReturnValue().Set(Array::New(env->isolate(), arr.data(), arr.size()));
+#else
+  THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+      env, "Listing TLS groups requires OpenSSL 3.5 or later");
+#endif
+}
+
 void CipherBase::GetCiphers(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
   std::vector<std::string> cipher_names;
@@ -253,6 +287,7 @@ void CipherBase::Initialize(Environment* env, Local<Object> target) {
   SetConstructorFunction(context, target, "CipherBase", t);
 
   SetMethodNoSideEffect(context, target, "getSSLCiphers", GetSSLCiphers);
+  SetMethodNoSideEffect(context, target, "getSSLGroups", GetSSLGroups);
   SetMethodNoSideEffect(context, target, "getCiphers", GetCiphers);
 
   SetMethod(context,
@@ -294,6 +329,7 @@ void CipherBase::RegisterExternalReferences(
   registry->Register(SetAAD);
 
   registry->Register(GetSSLCiphers);
+  registry->Register(GetSSLGroups);
   registry->Register(GetCiphers);
 
   registry->Register(PublicKeyCipher::Cipher<PublicKeyCipher::kPublic,

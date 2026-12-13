@@ -524,6 +524,7 @@ class Http2Stream : public AsyncWrap,
   static void Priority(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void PushPromise(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void RefreshState(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void ConsumeInbound(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Info(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Trailers(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void DisableAutoTrailers(
@@ -572,17 +573,17 @@ class Http2Stream : public AsyncWrap,
   uint64_t retained_headers_length_ = 0;
   std::vector<Http2Header> current_headers_;
 
-  // This keeps track of the amount of data read from the socket while the
-  // socket was in paused mode. When `ReadStart()` is called (and not before
-  // then), we tell nghttp2 that we consumed that data to get proper
-  // backpressure handling.
-  size_t inbound_consumed_data_while_paused_ = 0;
+  // The amount of data handed to JS that has not been reported as consumed.
+  uint64_t inbound_consumed_data_ = 0;
+  std::queue<uint64_t> inbound_data_chunks_;
 
-  // The amount of memory charged against maxSessionMemory_ for DATA frames
-  // that were handed to JS while the stream was paused and therefore may still
-  // be retained in the readable queue. Released when the stream resumes
-  // reading (ReadStart) or is destroyed.
-  uint64_t inbound_consumed_data_while_paused_memory_ = 0;
+  // DATA delivered while the stream is paused. ReadStart reports this to
+  // nghttp2 to restore flow-control credit independently of JS consumption.
+  uint64_t inbound_consumed_data_while_paused_ = 0;
+
+  // The memory charged against maxSessionMemory_ for DATA handed to JS that
+  // has not been reported as consumed. Released on consumption or destruction.
+  uint64_t inbound_consumed_data_memory_ = 0;
 
   // Outbound Data... This is the data written by the JS layer that is
   // waiting to be written out to the socket.
@@ -601,27 +602,22 @@ class Http2Stream : public AsyncWrap,
 
 class Http2Stream::Provider {
  public:
-  Provider(Http2Stream* stream, int options);
-  explicit Provider(int options);
+  explicit Provider(Http2Stream* stream);
+  Provider();
   virtual ~Provider();
 
-  nghttp2_data_provider* operator*() {
-    return !empty_ ? &provider_ : nullptr;
-  }
+  nghttp2_data_provider* operator*() { return &provider_; }
 
-  class FD;
   class Stream;
+
  protected:
   nghttp2_data_provider provider_;
-
- private:
-  bool empty_ = false;
 };
 
 class Http2Stream::Provider::Stream : public Http2Stream::Provider {
  public:
-  Stream(Http2Stream* stream, int options);
-  explicit Stream(int options);
+  explicit Stream(Http2Stream* stream);
+  Stream();
 
   static ssize_t OnRead(nghttp2_session* session,
                         int32_t id,
@@ -839,6 +835,7 @@ class Http2Session : public AsyncWrap,
   bool AddPing(const uint8_t* data, v8::Local<v8::Function> callback);
   bool HasPendingData() const;
   bool HasStreamsAbandonedByNghttp2() const;
+  bool IsFlushingBeforeClose() const;
 
   BaseObjectPtr<Http2Settings> PopSettings();
   bool AddSettings(v8::Local<v8::Function> callback);
@@ -852,9 +849,9 @@ class Http2Session : public AsyncWrap,
     current_session_memory_ -= amount;
   }
 
-  // Called by a stream when it stops holding inbound DATA while paused, to
-  // keep inbound_queued_data_memory_ (which drives connection-level
-  // backpressure) in sync. The caller is responsible for also calling
+  // Called by a stream when JS requests more DATA, to keep
+  // inbound_queued_data_memory_ (which drives connection-level backpressure)
+  // in sync. The caller is responsible for also calling
   // DecrementCurrentSessionMemory for the same amount.
   void DecrementInboundQueuedDataMemory(uint64_t amount) {
     inbound_queued_data_memory_ -= amount;
@@ -947,6 +944,9 @@ class Http2Session : public AsyncWrap,
   void DecrefHeaders(const nghttp2_frame* frame);
 
   // nghttp2 callbacks
+  static int OnBeginFrame(nghttp2_session* session,
+                          const nghttp2_frame_hd* hd,
+                          void* user_data);
   static int OnBeginHeadersCallback(
       nghttp2_session* session,
       const nghttp2_frame* frame,
@@ -1119,8 +1119,14 @@ class Http2Session : public AsyncWrap,
 
   // Flag to indicate that JavaScript has initiated a graceful closure
   bool graceful_close_initiated_ = false;
-  bool goaway_initiated_ = false;
+  // Number of GOAWAY frames queued by Goaway() that have not been sent yet.
+  // Any other GOAWAY sent while the session is not closing was queued by
+  // nghttp2 itself when it terminated the session.
+  size_t pending_goaway_count_ = 0;
   bool internal_goaway_sent_ = false;
+
+  // Set if a receive is aborted part-way through (and so should stop early)
+  bool receive_aborted_ = false;
 };
 
 struct Http2SessionPerformanceEntryTraits {

@@ -78,6 +78,18 @@
       'deps/v8/tools/tickprocessor-driver.mjs',
       'deps/acorn/acorn/dist/acorn.js',
       'deps/acorn/acorn-walk/dist/walk.js',
+      'deps/logger/lib/internal/errors.js',
+      'deps/logger/lib/internal/logger/dispatch.js',
+      'deps/logger/lib/internal/logger/objects.js',
+      'deps/logger/lib/internal/logger/providers/aggregate.js',
+      'deps/logger/lib/internal/logger/providers/console.js',
+      'deps/logger/lib/internal/logger/providers/event.js',
+      'deps/logger/lib/internal/logger/serializer.js',
+      'deps/logger/lib/internal/logger/stdio-lock.js',
+      'deps/logger/lib/internal/primordials.js',
+      'deps/logger/lib/internal/util.js',
+      'deps/logger/lib/internal/validators.js',
+      'deps/logger/lib/logger.js',
       '<@(node_builtin_shareable_builtins)',
     ],
     'node_sources': [
@@ -184,6 +196,7 @@
       'src/node_wasm_web_api.cc',
       'src/node_watchdog.cc',
       'src/node_worker.cc',
+      'src/node_yaml.cc',
       'src/node_zlib.cc',
       'src/path.cc',
       'src/permission/env_permission.cc',
@@ -243,6 +256,7 @@
       'src/histogram.h',
       'src/histogram-inl.h',
       'src/js_stream.h',
+      'src/json_strip_impl.h',
       'src/json_utils.h',
       'src/memory_tracker.h',
       'src/memory_tracker-inl.h',
@@ -835,6 +849,7 @@
       ],
       'dependencies': [
         'node_js2c#host',
+        'deps/igname/igname.gyp:igname',
       ],
 
       'sources': [

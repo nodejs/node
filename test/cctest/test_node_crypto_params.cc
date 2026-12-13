@@ -226,4 +226,84 @@ TEST_F(NodeCryptoParamsEnv, ProviderParameterTypes) {
                   .ToLocal(&result));
   EXPECT_TRUE(result->IsTrue());
 }
+
+#if defined(OSSL_KDF_PARAM_ARGON2_LANES)
+TEST(NodeCryptoParams, Argon2Version) {
+  ncrypto::ClearErrorOnReturn clear_errors;
+  if (!ncrypto::KDF::Fetch("ARGON2ID")) GTEST_SKIP();
+
+  constexpr char password[] = "password";
+  constexpr unsigned char salt[] = "somesalt";
+  constexpr struct {
+    uint32_t version;
+    std::array<unsigned char, 32> expected;
+  } vectors[] = {
+      // OpenSSL command-line reference outputs for 32 KiB and two passes.
+      {0x10, {0x61, 0x97, 0x95, 0x09, 0x26, 0xd6, 0xfc, 0xe2, 0xcc, 0x3e, 0x83,
+              0xd4, 0x7c, 0xd7, 0xa7, 0xa6, 0xef, 0x10, 0x4d, 0x0f, 0xe0, 0x05,
+              0xc7, 0x35, 0x1a, 0xe9, 0x7f, 0x17, 0x07, 0xbb, 0xa1, 0x6b}},
+      {0x13, {0x31, 0x11, 0x1c, 0xc0, 0x53, 0xba, 0x0a, 0x79, 0x9c, 0x08, 0x84,
+              0x14, 0x8f, 0xd7, 0xec, 0x9d, 0xc3, 0x63, 0x1f, 0x3e, 0x8c, 0xf4,
+              0x76, 0xcc, 0xa9, 0x52, 0x1d, 0x4c, 0xcc, 0x51, 0x36, 0xe8}},
+  };
+
+  for (const auto& vector : vectors) {
+    SCOPED_TRACE(vector.version);
+    auto key = ncrypto::argon2({password, sizeof(password) - 1},
+                               {salt, sizeof(salt) - 1},
+                               /* lanes */ 1,
+                               vector.expected.size(),
+                               /* memcost */ 32,
+                               /* iter */ 2,
+                               vector.version,
+                               {},
+                               {},
+                               ncrypto::Argon2Type::ARGON2ID);
+    ASSERT_TRUE(key);
+    ASSERT_EQ(key.size(), vector.expected.size());
+    EXPECT_EQ(std::memcmp(key.get(), vector.expected.data(), key.size()), 0);
+  }
+}
+#endif  // defined(OSSL_KDF_PARAM_ARGON2_LANES)
+
+TEST(NodeCryptoParams, RsaOaepIndependentMgf1Digest) {
+  ncrypto::ClearErrorOnReturn clear_errors;
+  auto ctx =
+      ncrypto::EVPKeyCtxPointer::NewFromAlgorithm(ncrypto::KeyAlgorithm::RSA);
+  ASSERT_TRUE(ctx);
+  ASSERT_TRUE(ctx.initForKeygen());
+  ASSERT_TRUE(ctx.setRsaKeygenBits(2048));
+  EVP_PKEY* raw = nullptr;
+  ASSERT_EQ(EVP_PKEY_keygen(ctx.get(), &raw), 1);
+  ncrypto::EVPKeyPointer key(raw);
+
+  const ncrypto::Rsa::CipherParams params{
+      .padding = RSA_PKCS1_OAEP_PADDING,
+      .digest = {},
+      .mgf1_digest = ncrypto::Digest::SHA256,
+      .label = {},
+  };
+  // The legacy cipher supplies the default OAEP digest explicitly.
+  auto reference_params = params;
+  reference_params.digest = ncrypto::Digest::SHA1;
+
+  constexpr char message[] = "OAEP message";
+  const ncrypto::Buffer<const void> plaintext{message, sizeof(message) - 1};
+  const auto sealed =
+      ncrypto::Cipher::encrypt(key, reference_params, plaintext);
+  ASSERT_TRUE(sealed);
+  const auto opened =
+      ncrypto::Rsa::decrypt(key, params, {sealed.get(), sealed.size()});
+  ASSERT_TRUE(opened);
+  ASSERT_EQ(opened.size(), plaintext.len);
+  EXPECT_EQ(std::memcmp(opened.get(), plaintext.data, plaintext.len), 0);
+
+  const auto ciphertext = ncrypto::Rsa::encrypt(key, params, plaintext);
+  ASSERT_TRUE(ciphertext);
+  const auto decrypted = ncrypto::Cipher::decrypt(
+      key, reference_params, {ciphertext.get(), ciphertext.size()});
+  ASSERT_TRUE(decrypted);
+  ASSERT_EQ(decrypted.size(), plaintext.len);
+  EXPECT_EQ(std::memcmp(decrypted.get(), plaintext.data, plaintext.len), 0);
+}
 #endif  // !NCRYPTO_USE_BORINGSSL

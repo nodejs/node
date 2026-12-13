@@ -115,6 +115,7 @@
   V(wasm_web_api)                                                              \
   V(watchdog)                                                                  \
   V(worker)                                                                    \
+  V(yaml)                                                                      \
   V(zlib)
 
 #define NODE_BUILTIN_BINDINGS(V)                                               \

@@ -610,6 +610,14 @@ DEP_CATALOG = [
       root / 'deps/libffi/doc/version.texi'),
   },
   {
+    'name': 'igname',
+    'description': 'YAML 1.2 parser and emitter',
+    'purl_base': 'pkg:github/jasnell/igname',
+    'version_fn': lambda root: version_from_c_macros(
+      root / 'deps/igname/include/igname/igname.hpp',
+      'IGNAME_VERSION_MAJOR', 'IGNAME_VERSION_MINOR', 'IGNAME_VERSION_PATCH'),
+  },
+  {
     'name': 'merve',
     'description': 'String interning library',
     'purl_base': 'pkg:github/anonrig/merve',
@@ -676,6 +684,13 @@ DEP_CATALOG = [
     'purl_base': 'pkg:npm/acorn',
     'version_fn': lambda root: version_from_package_json(
       root / 'deps/acorn/acorn/package.json'),
+  },
+  {
+    'name': 'logger',
+    'description': 'Structured logging facade for Node.js',
+    'purl_base': 'pkg:github/nodejs/logger',
+    'version_fn': lambda root: version_from_package_json(
+      root / 'deps/logger/package.json'),
   },
   {
     'name': 'amaro',

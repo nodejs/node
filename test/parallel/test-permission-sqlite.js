@@ -259,6 +259,48 @@ if (!common.isWindows) {
 }
 
 {
+  // options.wal uses the same database grant for the -wal and -shm files.
+  const walOptionPath = tmpdir.resolve('wal-option.sqlite');
+  const code = `const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(process.env.DB_PATH, { wal: true });
+    const mode = db.prepare('PRAGMA journal_mode').get().journal_mode;
+    if (mode !== 'wal') throw new Error(mode);
+    db.exec('CREATE TABLE data(value)');
+    db.close();`;
+  run(code, readWriteGrant(walOptionPath), {}, { DB_PATH: walOptionPath });
+}
+
+{
+  // A read-only grant cannot switch a database into WAL mode.
+  const walDeniedPath = tmpdir.resolve('wal-denied.sqlite');
+  const setup = new DatabaseSync(walDeniedPath);
+  setup.close();
+  const code = `const { DatabaseSync } = require('node:sqlite');
+    new DatabaseSync(process.env.DB_PATH, { wal: true });`;
+  run(code, ['--allow-fs-read=' + walDeniedPath], accessDenied, {
+    DB_PATH: walDeniedPath,
+  });
+}
+
+{
+  // Rejecting extension loading must not leave the database in WAL mode.
+  const walExtensionPath = tmpdir.resolve('wal-extension.sqlite');
+  const code = `const { DatabaseSync } = require('node:sqlite');
+    new DatabaseSync(process.env.DB_PATH).close();
+    try {
+      new DatabaseSync(process.env.DB_PATH, { wal: true, allowExtension: true });
+      throw new Error('expected extension loading to be rejected');
+    } catch (err) {
+      if (err.code !== 'ERR_LOAD_SQLITE_EXTENSION') throw err;
+    }
+    const db = new DatabaseSync(process.env.DB_PATH);
+    const mode = db.prepare('PRAGMA journal_mode').get().journal_mode;
+    db.close();
+    if (mode !== 'delete') throw new Error(mode);`;
+  run(code, readWriteGrant(walExtensionPath), {}, { DB_PATH: walExtensionPath });
+}
+
+{
   // A read-only connection can consume an existing WAL without write access.
   const writer = new DatabaseSync(walDbPath);
   writer.exec(`

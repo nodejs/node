@@ -1018,7 +1018,12 @@ void ThrowCryptoError(Environment* env,
 
 MaybeLocal<Value> EncodeBignum(Environment* env, const BIGNUM* bn, int size) {
   EscapableHandleScope scope(env->isolate());
+  ncrypto::MarkPopErrorOnReturn mark_pop_error_on_return;
   auto buf = BignumPointer::EncodePadded(bn, size);
+  if (!buf && size != 0) [[unlikely]] {
+    THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to encode BIGNUM");
+    return {};
+  }
   CHECK_EQ(buf.size(), static_cast<size_t>(size));
   Local<Value> ret;
   if (!StringBytes::Encode(env->isolate(),

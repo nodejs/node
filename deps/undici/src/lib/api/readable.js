@@ -83,12 +83,18 @@ class BodyReadable extends Readable {
    * @returns {void}
    */
   _destroy (err, callback) {
-    if (!err && !this._readableState.endEmitted) {
+    const synthesized = !err && !this._readableState.endEmitted
+    if (synthesized) {
       err = new RequestAbortedError()
     }
 
     if (err) {
-      this[kAbort]()
+      this[kAbort](err)
+    }
+
+    if (synthesized && this.listenerCount('error') === 0) {
+      // Errorless destroy() must not throw when no 'error' listener is attached.
+      this.once('error', noop)
     }
 
     // Workaround for Node "bug". If the stream is destroyed in same
@@ -156,10 +162,16 @@ class BodyReadable extends Readable {
   push (chunk) {
     if (chunk) {
       this[kBytesRead] += chunk.length
-      if (this[kConsume]) {
+      if (this[kConsume]?.started) {
         consumePush(this[kConsume], chunk)
         return this[kReading] ? super.push(chunk) : true
       }
+      // consume() was called but consumeStart() hasn't run yet: keep routing
+      // the chunk through the normal push path so it flows through the
+      // decoder and lands in the readable buffer in order; consumeStart()
+      // drains it from there. Bypassing super.push() here would deliver raw
+      // bytes ahead of already-buffered content and desynchronize the
+      // decoder (see the setEncoding() tests).
     }
 
     return super.push(chunk)
@@ -379,6 +391,7 @@ function isUnusable (bodyReadable) {
  * @property {((err: Error) => void)} reject
  * @property {number} length
  * @property {Buffer[]} body
+ * @property {boolean} started
  */
 
 /**
@@ -388,8 +401,6 @@ function isUnusable (bodyReadable) {
  * @returns {Promise<ConsumeReturnType<T>>}
  */
 function consume (stream, type) {
-  assert(!stream[kConsume])
-
   return new Promise((resolve, reject) => {
     if (isUnusable(stream)) {
       const rState = stream._readableState
@@ -403,15 +414,17 @@ function consume (stream, type) {
         reject(rState.errored ?? new TypeError('unusable'))
       }
     } else {
+      stream[kConsume] = {
+        type,
+        stream,
+        resolve,
+        reject,
+        length: 0,
+        body: [],
+        started: false
+      }
       queueMicrotask(() => {
-        stream[kConsume] = {
-          type,
-          stream,
-          resolve,
-          reject,
-          length: 0,
-          body: []
-        }
+        stream[kConsume].started = true
 
         stream
           .on('error', function (err) {

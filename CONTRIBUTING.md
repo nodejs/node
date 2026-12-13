@@ -49,6 +49,7 @@ Pull Requests are the way concrete changes are made to the code, documentation,
 dependencies, and tools contained in the `nodejs/node` repository.
 Contributors who are not Collaborators may have no more than 10 pull requests
 open at a time.
+First-time contributors may have only one open pull request at a time.
 
 * [Dependencies](./doc/contributing/pull-requests.md#dependencies)
 * [Setting up your local environment](./doc/contributing/pull-requests.md#setting-up-your-local-environment)

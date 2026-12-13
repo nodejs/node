@@ -6,6 +6,7 @@
 #include "node_errors.h"
 #include "node_external_reference.h"
 #include "node_file.h"
+#include "path.h"
 
 #include "permission/boolean_permission.h"
 #include "permission/env_permission.h"
@@ -443,8 +444,30 @@ void Permission::Drop(Environment* env,
     perm_node->Drop(env, scope, param);
   }
 
+  // Remember the drop so that Workers created from now on inherit it. File
+  // system references are resolved now, as the working directory may change.
+  std::string reference(param);
+  if (!reference.empty() && (scope == PermissionScope::kFileSystem ||
+                             scope == PermissionScope::kFileSystemRead ||
+                             scope == PermissionScope::kFileSystemWrite)) {
+    reference = PathResolve(env, {param});
+  }
+  dropped_.push_back({scope, std::move(reference)});
+
   // Publish to diagnostics channel so observers can track drops
   Publish(env, scope, param, /*dropped=*/true);
+}
+
+void Permission::InheritDrops(Environment* env,
+                              std::span<const DroppedPermission> drops) {
+  if (!enabled_) return;
+  for (const DroppedPermission& drop : drops) {
+    auto& perm_node = nodes_[static_cast<size_t>(drop.scope)];
+    if (perm_node) {
+      perm_node->Drop(env, drop.scope, drop.reference);
+    }
+    dropped_.push_back(drop);
+  }
 }
 
 void Initialize(Local<Object> target,

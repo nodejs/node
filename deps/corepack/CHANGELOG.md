@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.37.0](https://github.com/nodejs/corepack/compare/v0.36.0...v0.37.0) (2026-12-05)
+
+
+### Features
+
+* do not accept registry from env file when token or password is set ([#938](https://github.com/nodejs/corepack/issues/938)) ([b551b5f](https://github.com/nodejs/corepack/commit/b551b5fa1eb5edf82280ce8a233519e257823882))
+* update package manager versions ([#895](https://github.com/nodejs/corepack/issues/895)) ([569b78e](https://github.com/nodejs/corepack/commit/569b78e2e68b502a3d79ff894d02977c4bf8ab82))
+
 ## [0.36.0](https://github.com/nodejs/corepack/compare/v0.35.0...v0.36.0) (2026-08-28)
 
 

@@ -4003,17 +4003,11 @@ void CodeGenerator::AssembleConstructFrame() {
     Label done;
 
     // If the frame is bigger than the stack, we throw the stack overflow
-    // exception unconditionally. Thereby we can avoid the integer overflow
-    // check in the condition code.
+    // exception unconditionally. Otherwise check that at least {stack_space}
+    // bytes remain between {sp} and the real stack limit without 32-bit
+    // wraparound at either end of the address space.
     if (stack_space < static_cast<size_t>(v8_flags.stack_size) * KB) {
-      UseScratchRegisterScope temps(masm());
-      Register stack_limit = temps.Acquire();
-      __ LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
-      if (stack_space > 0) {
-        __ add(stack_limit, stack_limit,
-               Operand(static_cast<int32_t>(stack_space)));
-      }
-      __ cmp(sp, stack_limit);
+      __ CompareRealStackLimit(static_cast<uint32_t>(stack_space));
       __ b(cs, &done);
     }
 

@@ -367,6 +367,14 @@
               "type": "boolean",
               "description": "experimental support for importing source as text with import attributes"
             },
+            "experimental-jsonc": {
+              "type": "boolean",
+              "description": "experimental node:formats/jsonc module"
+            },
+            "experimental-logger": {
+              "type": "boolean",
+              "description": "experimental node:logger module"
+            },
             "experimental-package-map": {
               "type": "string",
               "description": "use the specified file for package map resolution"
@@ -402,6 +410,10 @@
             "experimental-webstorage": {
               "type": "boolean",
               "description": "experimental Web Storage API"
+            },
+            "experimental-yaml": {
+              "type": "boolean",
+              "description": "experimental node:formats/yaml module"
             },
             "extra-info-on-fatal-exception": {
               "type": "boolean",
@@ -790,6 +802,10 @@
             "tls-cipher-list": {
               "type": "string",
               "description": "use an alternative default TLS cipher list"
+            },
+            "tls-groups": {
+              "type": "string",
+              "description": "set the default TLS key exchange group list (default: auto)"
             },
             "tls-keylog": {
               "type": "string",

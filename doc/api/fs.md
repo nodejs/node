@@ -8001,6 +8001,10 @@ i.e. before the `'ready'` event is emitted.
 added: v0.1.21
 changes:
   - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67491
+    description: Calling the constructor directly now throws an
+                 `ERR_ILLEGAL_CONSTRUCTOR` error.
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67716
     description: Added `Stats.isStats` static method.
   - version: v26.2.0
@@ -8096,7 +8100,7 @@ BigIntStats {
 ### Static method: `Stats.isStats(value)`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 * `value` {any}

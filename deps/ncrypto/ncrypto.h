@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #ifndef OPENSSL_VERSION_PREREQ
 #define OPENSSL_VERSION_PREREQ(maj, min)                                       \
@@ -688,8 +689,6 @@ class Rsa final {
 
   using CipherParams = Cipher::CipherParams;
 
-  BIOPointer derPublicKey() const;
-
   static DataPointer encrypt(const EVPKeyPointer& key,
                              const CipherParams& params,
                              const Buffer<const void> in);
@@ -700,7 +699,6 @@ class Rsa final {
  private:
 #if NCRYPTO_USE_OPENSSL_PROVIDER
   bool rsa_ = false;
-  bool rsa_pss_ = false;
   DeleteFnPtr<BIGNUM, BN_free> n_;
   DeleteFnPtr<BIGNUM, BN_free> e_;
   DeleteFnPtr<BIGNUM, BN_clear_free> d_;
@@ -822,6 +820,8 @@ class DataPointer final {
   // Sets the underlying data buffer to all zeros.
   void zero();
 
+  // Clears the discarded bytes without reallocating.
+  void truncate(size_t len);
   DataPointer resize(size_t len);
 
   // Releases ownership of the underlying data buffer. It is the caller's
@@ -1264,6 +1264,21 @@ class EVPKeyPointer final {
         : AsymmetricKeyEncodingConfig(output_key_object, format, type) {}
     PrivateKeyEncodingConfig(const PrivateKeyEncodingConfig&);
     PrivateKeyEncodingConfig& operator=(const PrivateKeyEncodingConfig&);
+    PrivateKeyEncodingConfig(PrivateKeyEncodingConfig&& other) noexcept
+        : AsymmetricKeyEncodingConfig(other),
+          cipher(other.cipher),
+          passphrase(std::move(other.passphrase)) {}
+    PrivateKeyEncodingConfig& operator=(
+        PrivateKeyEncodingConfig&& other) noexcept {
+      AsymmetricKeyEncodingConfig::operator=(other);
+      cipher = other.cipher;
+      passphrase = std::move(other.passphrase);
+      return *this;
+    }
+
+    bool hasFailedPassphrase() const {
+      return passphrase.has_value() && passphrase->size() != 0 && !*passphrase;
+    }
   };
 
   struct StorePrivateKeyConfig {
@@ -1778,8 +1793,12 @@ class ECDSASigPointer final {
   static ECDSASigPointer New();
   static ECDSASigPointer Parse(const Buffer<const unsigned char>& buffer);
 
-  inline const BIGNUM* r() const { return pr_; }
-  inline const BIGNUM* s() const { return ps_; }
+  inline const BIGNUM* r() const {
+    return sig_ ? ECDSA_SIG_get0_r(sig_.get()) : nullptr;
+  }
+  inline const BIGNUM* s() const {
+    return sig_ ? ECDSA_SIG_get0_s(sig_.get()) : nullptr;
+  }
 
   bool setParams(BignumPointer&& r, BignumPointer&& s);
 
@@ -1787,8 +1806,6 @@ class ECDSASigPointer final {
 
  private:
   DeleteFnPtr<ECDSA_SIG, ECDSA_SIG_free> sig_;
-  const BIGNUM* pr_ = nullptr;
-  const BIGNUM* ps_ = nullptr;
 };
 
 class ECGroupPointer final {

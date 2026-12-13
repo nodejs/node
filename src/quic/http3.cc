@@ -282,7 +282,7 @@ class Http3ApplicationImpl final : public Session::Application {
     // of requests that the client can actually created.
     if (session().is_server()) {
       nghttp3_conn_set_max_client_streams_bidi(
-          *this, params.initial_max_streams_bidi());
+          *this, session().local_transport_params().initial_max_streams_bidi());
     }
 
     Debug(&session(), "Creating and binding HTTP/3 control streams");
@@ -388,6 +388,12 @@ class Http3ApplicationImpl final : public Session::Application {
   void ResumeStream(stream_id id) override {
     nghttp3_conn_resume_stream(*this, id);
     Application::ResumeStream(id);
+  }
+
+  void ExtendMaxRemoteStreamsBidi(uint64_t max_streams) override {
+    if (session().is_server()) {
+      nghttp3_conn_set_max_client_streams_bidi(*this, max_streams);
+    }
   }
 
   void ExtendMaxStreamData(Stream* stream, uint64_t max_data) override {

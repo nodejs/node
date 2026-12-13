@@ -212,12 +212,15 @@ added:
   - v23.2.0
   - v22.13.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68094
+    description: This API is no longer experimental.
   - version: v26.0.0
     pr-url: https://github.com/nodejs/node/pull/61803
     description: Removed `transform` and `sourceMap` options.
 -->
 
-> Stability: 1.2 - Release candidate
+> Stability: 2 - Stable
 
 * `code` {string} The code to strip type annotations from.
 * `options` {Object}
@@ -259,7 +262,7 @@ import { stripTypeScriptTypes } from 'node:module';
 const code = 'const a: number = 1;';
 const strippedCode = stripTypeScriptTypes(code, { mode: 'strip', sourceUrl: 'source.ts' });
 console.log(strippedCode);
-// Prints: const a         = 1\n\n//# sourceURL=source.ts;
+// Prints: const a         = 1;\n\n//# sourceURL=source.ts
 ```
 
 ```cjs
@@ -267,7 +270,7 @@ const { stripTypeScriptTypes } = require('node:module');
 const code = 'const a: number = 1;';
 const strippedCode = stripTypeScriptTypes(code, { mode: 'strip', sourceUrl: 'source.ts' });
 console.log(strippedCode);
-// Prints: const a         = 1\n\n//# sourceURL=source.ts;
+// Prints: const a         = 1;\n\n//# sourceURL=source.ts
 ```
 
 ## `module.syncBuiltinESMExports()`

@@ -96,6 +96,7 @@ __FuncExceptionHandler SETS    "|$ExceptHandler|"
     ; generate .pdata for exception unwinding
     NESTED_ENTRY_FFI ffi_call_SYSV_fake
     PROLOG_PUSH  {r11, lr}          ; save fp and lr for unwind
+    PROLOG_STACK_SAVE r11           ; unwind from fp: sp is in the argument area
 
     ALTERNATE_ENTRY ffi_call_SYSV
     stm    r1, {fp, lr}
@@ -177,7 +178,9 @@ E(ARM_TYPE_STRUCT, ffi_call)
     ; fake entry point exists only to generate exists only to 
     ; generate .pdata for exception unwinding
     NESTED_ENTRY_FFI ffi_closure_SYSV_fake  
-    PROLOG_PUSH  {r11, lr}          ; save fp and lr for unwind
+    PROLOG_PUSH  {r0-r3}            ; argument regs
+    PROLOG_STACK_ALLOC 96           ; closure_frame->vfp_space and ->result (64+32)
+    PROLOG_PUSH  {r12, lr}          ; entry sp and lr for unwind
     ALTERNATE_ENTRY ffi_closure_SYSV
     ldmfd   sp!, {ip,r0}            ; restore fp (r0 is used for stack alignment)
     stmdb   sp!, {r0-r3}            ; save argument regs
@@ -227,7 +230,9 @@ E(ARM_TYPE_STRUCT, ffi_call)
     ; generate .pdata for exception unwinding
     ; r3:    closure
     NESTED_ENTRY_FFI ffi_closure_VFP_fake
-    PROLOG_PUSH  {r11, lr}          ; save fp and lr for unwind
+    PROLOG_PUSH  {r0-r3}            ; argument regs
+    PROLOG_STACK_ALLOC 96           ; closure_frame->vfp_space and ->result (64+32)
+    PROLOG_PUSH  {r12, lr}          ; entry sp and lr for unwind
 
     ALTERNATE_ENTRY ffi_closure_VFP
     ldmfd   sp!, {ip,r0}            ; restore fp (r0 is used for stack alignment)

@@ -7,6 +7,8 @@
       'ZLIB',
       'ZSTD',
       'AES_ASM',
+      'ECP_NISTP384_ASM',
+      'ECP_NISTP521_ASM',
       'ECP_NISTZ256_ASM',
       'KECCAK1600_ASM',
       'MLKEM_NTT_PPC_ASM',

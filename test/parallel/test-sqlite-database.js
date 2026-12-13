@@ -284,6 +284,7 @@ suite('Database() constructor', () => {
     'returnArrays',
     'allowBareNamedParameters',
     'allowUnknownNamedParameters',
+    'wal',
   ]) {
     test(`propagates an error thrown by the options.${option} getter`, (t) => {
       const dbPath = nextDb();

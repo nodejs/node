@@ -122,24 +122,65 @@ Perfect forward secrecy is achieved by randomly generating a key pair for
 key-agreement on every TLS/SSL handshake (in contrast to using the same key for
 all sessions). Methods implementing this technique are called "ephemeral".
 
-Currently two methods are commonly used to achieve perfect forward secrecy (note
-the character "E" appended to the traditional abbreviations):
+The following key-agreement methods provide perfect forward secrecy (note the
+character "E" appended to the traditional abbreviations):
 
 * [ECDHE][]: An ephemeral version of the Elliptic Curve Diffie-Hellman
   key-agreement protocol.
 * [DHE][]: An ephemeral version of the Diffie-Hellman key-agreement protocol.
+* Hybrid post-quantum key exchange: TLSv1.3 groups such as `X25519MLKEM768`
+  that combine ECDHE with the ML-KEM key-encapsulation mechanism. The session
+  keys stay secret as long as either component is unbroken, which protects
+  recorded traffic against later decryption by a quantum computer.
 
-Perfect forward secrecy using ECDHE is enabled by default. The `ecdhCurve`
-option can be used when creating a TLS server to customize the list of supported
-ECDH curves for TLSv1.2 and below, and the list of supported TLS groups for
-TLSv1.3. See [`tls.createServer()`][] for more info.
+Perfect forward secrecy is enabled by default. With TLSv1.3, the default group
+list prefers `X25519MLKEM768`. With TLSv1.2, which does not support the
+post-quantum groups, ECDHE is used. The `ecdhCurve` option can be used to
+customize the list of supported ECDH curves for TLSv1.2 and below, and the list
+of supported TLS groups for TLSv1.3. See [`tls.createSecureContext()`][] for
+more info.
 
-DHE is disabled by default but can be enabled alongside ECDHE by setting the
-`dhparam` option to `'auto'`. Custom DHE parameters are also supported but
-discouraged in favor of automatically selected, well-known parameters.
+DHE is used with TLSv1.2 when the client offers one of the [RFC 7919][] FFDHE
+groups, such as `ffdhe2048`, in its supported groups. It can also be enabled for
+other clients by setting the `dhparam` option to `'auto'`. Custom DHE
+parameters are also supported but discouraged in favor of automatically
+selected, well-known parameters.
 
-Perfect forward secrecy was optional up to TLSv1.2. As of TLSv1.3, (EC)DHE is
-always used (with the exception of PSK-only connections).
+Perfect forward secrecy was optional up to TLSv1.2. The default cipher list
+still includes TLSv1.2 cipher suites with RSA key exchange, which do not
+provide it. As of TLSv1.3, (EC)DHE or a hybrid post-quantum group is always
+used (with the exception of PSK-only connections).
+
+#### Requiring post-quantum key exchange
+
+To accept only connections that use a hybrid post-quantum group, require
+TLSv1.3 and limit `ecdhCurve` to post-quantum groups. Peers that support only
+TLSv1.2 or only classical groups fail the handshake.
+
+```mjs
+import { createServer } from 'node:tls';
+
+const server = createServer({
+  key,
+  cert,
+  minVersion: 'TLSv1.3',
+  ecdhCurve: 'X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024',
+});
+```
+
+```cjs
+const { createServer } = require('node:tls');
+
+const server = createServer({
+  key,
+  cert,
+  minVersion: 'TLSv1.3',
+  ecdhCurve: 'X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024',
+});
+```
+
+The same options can be passed to [`tls.connect()`][] to require post-quantum
+key exchange on the client.
 
 ### ALPN and SNI
 
@@ -650,6 +691,13 @@ server.on('keylog', (line, tlsSocket) => {
 <!-- YAML
 added: v0.9.2
 changes:
+  - version:
+     - v27.0.0-alpha.0.3.0
+     - v26.15.0
+     - v24.24.0
+     - v22.24.0
+    pr-url: https://github.com/nodejs-private/node-private/pull/951
+    description: The `sessionData` is now opaque and bound to the SNI.
   - version: v0.11.12
     pr-url: https://github.com/nodejs/node-v0.x-archive/pull/7118
     description: The `callback` argument is now supported.
@@ -665,6 +713,13 @@ The listener callback is passed three arguments when called:
 * `sessionData` {Buffer} The TLS session data
 * `callback` {Function} A callback function taking no arguments that must be
   invoked in order for data to be sent or received over the secure connection.
+
+`sessionData` is an opaque Node.js value, not a DER-encoded TLS session. It is
+bound to the ClientHello SNI and must be stored and returned without
+modification. Session data cached by Node.js versions that predate this binding
+is rejected as a cache miss, and the connection continues with a full
+handshake. Applications sharing a session cache between Node.js versions during
+a rolling upgrade must tolerate temporary cache misses and full handshakes.
 
 Listening for this event will have an effect only on connections established
 after the addition of the event listener.
@@ -721,6 +776,14 @@ An npm module like [asn1.js][] may be used to parse the certificates.
 
 <!-- YAML
 added: v0.9.2
+changes:
+  - version:
+     - v27.0.0-alpha.0.3.0
+     - v26.15.0
+     - v24.24.0
+     - v22.24.0
+    pr-url: https://github.com/nodejs-private/node-private/pull/951
+    description: The `sessionData` is now opaque and bound to the SNI.
 -->
 
 The `'resumeSession'` event is emitted when the client requests to resume a
@@ -736,6 +799,7 @@ called:
 The event listener should perform a lookup in external storage for the
 `sessionData` saved by the [`'newSession'`][] event handler using the given
 `sessionId`. If found, call `callback(null, sessionData)` to resume the session.
+The value must be treated as opaque and returned without modification.
 If not found, the session cannot be resumed. `callback()` must be called
 without `sessionData` so that the handshake can continue and a new session can
 be created. It is possible to call `callback(err)` to terminate the incoming
@@ -1271,8 +1335,9 @@ added: v5.0.0
 Returns an object describing ephemeral key agreement in [perfect forward
 secrecy][] on a client connection. It returns an empty object when the key
 agreement is not ephemeral. As this is only supported on a client socket;
-`null` is returned if called on a server socket. The supported types are `'DH'`,
-`'ECDH'`, and `'TLSGroup'`. For `'DH'` and `'ECDH'`, the object describes peer
+`null` is returned if called on a server socket. Use
+[`tlsSocket.getNegotiatedGroup()`][] to get the negotiated group on a server
+socket. The supported types are `'DH'`, `'ECDH'`, and `'TLSGroup'`. For `'DH'` and `'ECDH'`, the object describes peer
 temporary key parameters. For `'TLSGroup'`, the object identifies the negotiated
 TLS Supported Group used for key agreement when a peer temporary key object is
 not available.
@@ -1301,6 +1366,23 @@ provided by SSL/TLS is not desired or is not enough.
 
 Corresponds to the `SSL_get_finished` routine in OpenSSL and may be used
 to implement the `tls-unique` channel binding from [RFC 5929][].
+
+### `tlsSocket.getNegotiatedGroup()`
+
+<!-- YAML
+added: v27.0.0-alpha.0.3.0
+-->
+
+* Returns: {string|undefined} The name of the TLS group used for key
+  agreement, or `undefined` if no group was negotiated.
+
+Returns the TLS Supported Group negotiated for key agreement, for example
+`'X25519MLKEM768'`, `'x25519'`, or `'secp256r1'`. Unlike
+[`tlsSocket.getEphemeralKeyInfo()`][], this method works on both client and
+server sockets. `undefined` is returned when the key agreement does not use a
+group, such as with TLSv1.2 RSA key exchange, or before the handshake has
+completed. With TLSv1.2 DHE key exchange, only the server socket reports the
+group.
 
 ### `tlsSocket.getPeerCertificate([detailed])`
 
@@ -1374,14 +1456,16 @@ certificate.
 The certificate may contain information about the public key, depending on
 the key type.
 
-For RSA keys, the following properties may be defined:
+For RSA and RSA-PSS keys, the following properties may be defined:
 
 * `bits` {number} The RSA bit size. Example: `1024`.
 * `exponent` {string} The RSA exponent, as a string in hexadecimal number
   notation. Example: `'0x010001'`.
 * `modulus` {string} The RSA modulus, as a hexadecimal string. Example:
   `'B56CE45CB7...'`.
-* `pubkey` {Buffer} The public key.
+* `pubkey` {Buffer} The DER-encoded SubjectPublicKeyInfo (SPKI). For RSA-PSS
+  keys, it includes the RSA-PSS algorithm identifier and any restrictions in
+  the public key's RSA-PSS parameters.
 
 For EC keys, the following properties may be defined:
 
@@ -1679,6 +1763,12 @@ added:
 The `tlsSocket.setKeyCert()` method sets the private key and certificate to use
 for the socket. This is mainly useful if you wish to select a server certificate
 from a TLS server's `ALPNCallback`.
+
+If `context` has no certificate, the socket keeps its current certificate and
+only the `ca` and `crl` of `context` are applied. A `ca` replaces the trust
+store used to verify the peer certificate, including any CRL added to it
+before, while a `crl` without a `ca` is added to the current trust store. A
+context without a certificate, `ca` or `crl` throws an error.
 
 ### `tlsSocket.setMaxSendFragment(size)`
 
@@ -2151,17 +2241,24 @@ changes:
   * `crl` {string|string\[]|Buffer|Buffer\[]} PEM formatted CRLs (Certificate
     Revocation Lists).
   * `dhparam` {string|Buffer} `'auto'` or custom Diffie-Hellman parameters,
-    required for non-ECDHE [perfect forward secrecy][]. If omitted or invalid,
-    the parameters are silently discarded and DHE ciphers will not be available.
-    [ECDHE][]-based [perfect forward secrecy][] will still be available.
+    used for DHE [perfect forward secrecy][] with TLSv1.2 clients that do not
+    offer an [RFC 7919][] FFDHE group. If omitted or invalid, the parameters
+    are silently discarded and DHE ciphers are only available to clients that
+    offer an FFDHE group. [ECDHE][]-based [perfect forward secrecy][] will
+    still be available.
   * `ecdhCurve` {string} A string describing a named curve, TLS group, or
     colon-separated list of named curves or TLS groups to use for key agreement,
-    for example `P-521:P-384:P-256`, `X25519`, or `X25519MLKEM768`. The
+    for example `X25519MLKEM768:X25519`, `X25519`, or `P-521:P-384:P-256`. The
     historical name of this option refers to ECDH key agreement in TLSv1.2 and
     below. In TLSv1.3, this option configures the TLS Supported Groups and
     key share groups offered or accepted by the TLS stack. Set to `auto` to
-    select the group automatically. Use [`crypto.getCurves()`][] to obtain a
-    list of available elliptic curve names. For TLS group names, use
+    use the OpenSSL default list, which prefers the `X25519MLKEM768` hybrid
+    post-quantum group. A list replaces the default list, so a list without a
+    post-quantum group disables post-quantum key exchange. The `DEFAULT`
+    keyword stands for the default list within a list, for example
+    `DEFAULT:SecP384r1MLKEM1024`. See [perfect forward secrecy][]. Use
+    [`crypto.getCurves()`][] to obtain a list of available elliptic curve
+    names. For TLS group names, use
     `openssl list -tls-groups` or consult the [IANA TLS Supported Groups
     registry][].
     **Default:** [`tls.DEFAULT_ECDH_CURVE`][].
@@ -2541,6 +2638,25 @@ TLSv1.2 and below.
 console.log(tls.getCiphers()); // ['aes128-gcm-sha256', 'aes128-sha', ...]
 ```
 
+## `tls.getGroups()`
+
+<!-- YAML
+added: v27.0.0-alpha.0.3.0
+-->
+
+* Returns: {string\[]}
+
+Returns an array with the names of the TLS groups that can be used in the
+`ecdhCurve` option of [`tls.createSecureContext()`][] and in
+[`tls.DEFAULT_ECDH_CURVE`][]. Not all supported groups are enabled by default.
+
+Requires OpenSSL 3.5 or later. Throws `ERR_CRYPTO_UNSUPPORTED_OPERATION`
+otherwise.
+
+```js
+console.log(tls.getGroups()); // ['MLKEM1024', 'MLKEM512', 'MLKEM768', ...]
+```
+
 ## `tls.getCertificateCompressionAlgorithms()`
 
 <!-- YAML
@@ -2566,7 +2682,7 @@ console.log(tls.getCertificateCompressionAlgorithms()); // ['zlib', 'brotli', 'z
 
 <!-- YAML
 added: v12.3.0
-deprecated: REPLACEME
+deprecated: v27.0.0-alpha.0.3.0
 -->
 
 > Stability: 0 - Deprecated. Use [`tls.getCACertificates()`][] instead.
@@ -2595,9 +2711,12 @@ changes:
     description: Default value changed to `'auto'`.
 -->
 
-The default named curve or TLS group list to use for key agreement in a TLS
-server. The default value is `'auto'`. See [`tls.createSecureContext()`][] for
-further information.
+The default named curve or TLS group list to use for key agreement in TLS
+clients and servers. The default value is `'auto'`, or the value of the
+[`--tls-groups`][] command-line option. `'auto'` uses the OpenSSL default list.
+With the bundled OpenSSL, that list prefers the `X25519MLKEM768` hybrid
+post-quantum group for TLSv1.3. See [`tls.createSecureContext()`][] for further
+information.
 
 ## `tls.DEFAULT_MAX_VERSION`
 
@@ -2660,6 +2779,7 @@ added: v0.11.3
 [RFC 4279]: https://tools.ietf.org/html/rfc4279
 [RFC 5077]: https://tools.ietf.org/html/rfc5077
 [RFC 5929]: https://tools.ietf.org/html/rfc5929
+[RFC 7919]: https://tools.ietf.org/html/rfc7919
 [RFC 8879]: https://tools.ietf.org/html/rfc8879
 [SSL_METHODS]: https://www.openssl.org/docs/man3.0/man7/ssl.html#Dealing-with-Protocol-Methods
 [Session Resumption]: #session-resumption
@@ -2673,6 +2793,7 @@ added: v0.11.3
 [`'session'`]: #event-session
 [`'tlsClientError'`]: #event-tlsclienterror
 [`--tls-cipher-list`]: cli.md#--tls-cipher-listlist
+[`--tls-groups`]: cli.md#--tls-groupslist
 [`--use-bundled-ca`]: cli.md#--use-bundled-ca---use-openssl-ca
 [`--use-openssl-ca`]: cli.md#--use-bundled-ca---use-openssl-ca
 [`--use-system-ca`]: cli.md#--use-system-ca
@@ -2714,6 +2835,8 @@ added: v0.11.3
 [`tls.getCACertificates()`]: #tlsgetcacertificatestype
 [`tls.getCiphers()`]: #tlsgetciphers
 [`tls.rootCertificates`]: #tlsrootcertificates
+[`tlsSocket.getEphemeralKeyInfo()`]: #tlssocketgetephemeralkeyinfo
+[`tlsSocket.getNegotiatedGroup()`]: #tlssocketgetnegotiatedgroup
 [`tlsSocket.renegotiate()`]: #tlssocketrenegotiateoptions-callback
 [`x509.checkHost()`]: crypto.md#x509checkhostname-options
 [asn1.js]: https://www.npmjs.com/package/asn1.js

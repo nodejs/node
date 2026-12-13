@@ -165,6 +165,7 @@ class ChannelWrap final : public AsyncWrap {
   void EnsureServers();
   void StartTimer();
   void CloseTimer();
+  void RearmTimer();
 
   void ModifyActivityQueryCount(int count);
 
@@ -256,8 +257,8 @@ class QueryWrap final : public AsyncWrap {
     permission::PermissionScope scope = permission::PermissionScope::kNet;
     Environment* env_holder = env();
 
-    if (!env_holder->permission()->is_granted(env_holder, scope, name))
-        [[unlikely]] {
+    if (!env_holder->permission()->is_granted(env_holder, scope, name) &&
+        !env_holder->permission()->warning_only()) [[unlikely]] {
       QueuePermissionModelResponseCallback(name);
       return;
     }

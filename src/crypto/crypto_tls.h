@@ -234,6 +234,8 @@ class TLSWrap : public AsyncWrap,
   void OnStreamAfterWrite(WriteWrap* w, int status) override;
 
   int SetCACerts(SecureContext* sc);
+  int AddCRLs(SecureContext* sc);
+  bool UseSecureContext(SecureContext* sc, bool require_credentials);
 
   static void CertCbDone(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void ClientHelloDone(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -258,6 +260,8 @@ class TLSWrap : public AsyncWrap,
   static void GetEphemeralKeyInfo(
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetFinished(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void GetNegotiatedGroup(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetPeerCertificate(
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetPeerX509Certificate(
@@ -320,6 +324,13 @@ class TLSWrap : public AsyncWrap,
   v8::Global<v8::ArrayBufferView> ocsp_response_;
   BaseObjectPtr<SecureContext> sni_context_;
   BaseObjectPtr<SecureContext> sc_;
+#ifndef OPENSSL_IS_BORINGSSL
+  // The context whose trust store, possibly with CRLs of other contexts added,
+  // verifies the peer certificate. Defaults to `sc_`.
+  BaseObjectPtr<SecureContext> trust_context_;
+  // The trust store set with SSL_set1_verify_cert_store(), owned by `ssl_`.
+  X509_STORE* verify_store_ = nullptr;
+#endif
   std::string servername_;
 
   // BIO buffers hold encrypted data.
@@ -345,6 +356,8 @@ class TLSWrap : public AsyncWrap,
     bool session_callbacks : 1;
     bool awaiting_new_session : 1;
     bool resumption_disabled : 1;
+    // The connection authenticates its peer with a TLS-PSK callback.
+    bool psk_callback_enabled : 1;
     // 'onclienthello' has been emitted for this connection.
     bool hello_emitted : 1;
     // JS has answered it by calling clientHelloDone().

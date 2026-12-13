@@ -4073,6 +4073,9 @@ continue to work.
 
 <!-- YAML
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67491
+    description: End-of-Life.
   - version: v22.0.0
     pr-url: https://github.com/nodejs/node/pull/52067
     description: Runtime deprecation.
@@ -4081,10 +4084,12 @@ changes:
     description: Documentation-only deprecation.
 -->
 
-Type: Runtime
+Type: End-of-Life
 
-Calling `fs.Stats` class directly with `Stats()` or `new Stats()` is
-deprecated due to being internals, not intended for public use.
+Calling `fs.Stats` class directly with `Stats()` or `new Stats()` throws an
+`ERR_ILLEGAL_CONSTRUCTOR` error. The constructor is internal and not intended
+for public use. The class remains exported, so `fs.Stats.isStats()` checks
+continue to work.
 
 ### DEP0181: `Hmac` constructor
 
@@ -4950,7 +4955,7 @@ This affects multiple TLS APIs:
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67827
     description: Documentation-only deprecation.
 -->
@@ -4986,6 +4991,22 @@ returns the types of the resources that keep the event loop alive.
 
 `async_hooks.createHook()` may be put behind a command-line flag or removed in
 a future version of Node.js.
+
+### DEP0216: Piping to emitters without `prependListener`
+
+<!-- YAML
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68009
+    description: Runtime deprecation.
+-->
+
+Type: Runtime
+
+Piping to an EventEmitter that does not have a `prependListener` method is
+deprecated. The `prependListener` method has been available on EventEmitter
+since Node.js v6.0.0. The internal fallback code that manually manipulates
+the `_events` object will be removed in a future version.
 
 [DEP0142]: #dep0142-repl_builtinlibs
 [DEP0156]: #dep0156-aborted-property-and-abort-aborted-event-in-http
