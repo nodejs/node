@@ -54,38 +54,7 @@ let
     crossOverlays = [
       (
         final: prev:
-        prev.lib.optionalAttrs (prev.stdenv.hostPlatform.system == "s390x-linux") (
-          let
-            zlib = prev.zlib.overrideAttrs (old: {
-              postPatch =
-                old.postPatch
-                # musl only defines HWCAP_S390_VXRS; glibc defines HWCAP_S390_VX as its alias.
-                + ''
-                  substituteInPlace contrib/crc32vx/crc32_vx.c \
-                    --replace-fail 'HWCAP_S390_VX)' 'HWCAP_S390_VXRS)'
-                '';
-            });
-          in
-          {
-            protobuf = prev.protobuf.override { inherit zlib; };
-            perfetto =
-              let
-                perfetto = prev.perfetto.override {
-                  inherit zlib;
-                  sqlite = prev.sqlite.override { inherit zlib; };
-                };
-              in
-              perfetto.overrideAttrs (old: {
-                src = final.fetchFromGitHub {
-                  owner = "iii-i";
-                  repo = "perfetto_protos";
-                  tag = "iii/s390x/2026-10-27";
-                  hash = "sha256-hQvCrko3/lRVAy51TvaZLtKn23dCTvr96uHC5qUEkJE=";
-                };
-              });
-          }
-        )
-        // prev.lib.optionalAttrs (prev.stdenv.hostPlatform.system == "powerpc64le-linux") {
+        prev.lib.optionalAttrs (prev.stdenv.hostPlatform.system == "powerpc64le-linux") {
           perfetto = prev.perfetto.overrideAttrs (
             old:
             let
