@@ -151,12 +151,9 @@ class V8_EXPORT_PRIVATE LocalIsolate final : private HiddenLocalFactory {
     return isolate_->GetJSDispatchTableSpaceFor(owning_slot);
   }
 
-  // AsIsolate is only allowed on the main-thread.
-  Isolate* AsIsolate() {
-    DCHECK(is_main_thread());
-    DCHECK_EQ(ThreadId::Current(), isolate_->thread_id());
-    return isolate_;
-  }
+  // AsIsolate is only allowed on the main-thread. Kept out-of-line to avoid
+  // inlining the SBXCHECK into cold deserializer paths.
+  V8_NOINLINE Isolate* AsIsolate();
   LocalIsolate* AsLocalIsolate() { return this; }
 
   LocalIsolate* shared_space_isolate() const {
