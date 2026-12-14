@@ -688,7 +688,7 @@ sending it to the associated `stream`.
 added: v17.0.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/#68295
+    pr-url: https://github.com/nodejs/node/pull/68295
     description: The `bracketedPaste` option is supported now.
 -->
 

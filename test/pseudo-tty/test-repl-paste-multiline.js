@@ -29,10 +29,8 @@ function report() {
   process.exit();
 }
 
-// The pasted input (see the .in file) ends by calling done().
+// The pasted input (see the .in file) ends by calling done(). If part of the
+// paste is lost, done() is never called and the test times out.
 replServer.context.done = report;
-// If part of the paste is lost, done() is never called: report what arrived
-// instead of waiting for the test to time out.
-setTimeout(report, common.platformTimeout(10000));
 
 console.log('ready');
