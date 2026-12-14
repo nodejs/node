@@ -10,6 +10,8 @@ DEPS_DIR="$BASE_DIR/deps"
 # shellcheck disable=SC1091
 . "$BASE_DIR/tools/dep_updaters/utils.sh"
 
+CURRENT_VERSION=$(cat "$DEPS_DIR/googletest/VERSION")
+
 NODE_OUT=$("$NODE" --input-type=module <<'EOF'
 import assert from 'node:assert';
 const res = await fetch('https://api.github.com/repos/google/googletest/releases/latest',
@@ -35,16 +37,13 @@ EOF
 $NODE_OUT
 EOF
 
-CURRENT_VERSION=$(cat "$DEPS_DIR/googletest/VERSION")
-
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "googletest" "$NEW_VERSION" "$CURRENT_VERSION"
-
 
 echo "Creating temporary work tree"
 
 WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
-TARBALL_TARGET=$WORKSPACE/out.tgz
+LOCAL_TARBALL=$WORKSPACE/out.tgz
 
 cleanup () {
   EXIT_CODE=$?
@@ -53,9 +52,9 @@ cleanup () {
 }
 trap cleanup INT TERM EXIT
 
-curl -fsSLo "$TARBALL_TARGET" "$TARBALL_URL"
+curl -fsSLo "$LOCAL_TARBALL" "$TARBALL_URL"
 
-log_and_verify_sha256sum "googletest" "$TARBALL_TARGET" "$TARBALL_SHA256  $TARBALL_TARGET"
+log_and_verify_sha256sum "googletest" "$LOCAL_TARBALL" "$TARBALL_SHA256  $LOCAL_TARBALL"
 
 FILES_TO_COPY="LICENSE googletest/include googletest/src"
 (
@@ -63,12 +62,11 @@ FILES_TO_COPY="LICENSE googletest/include googletest/src"
   for p in $FILES_TO_COPY; do
     set -- "$@" "*/$p"
   done
-  tar -C "$WORKSPACE" -xzf "$TARBALL_TARGET" --wildcards "$@"
+  tar -C "$WORKSPACE" -xzf "$LOCAL_TARBALL" --wildcards "$@"
 )
 LOCAL_COPY="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 for p in $FILES_TO_COPY; do
-  rm -rf "$DEPS_DIR/googletest/$(basename "$p")"
-  mv "$LOCAL_COPY/$p" "$DEPS_DIR/googletest/$(basename "$p")"
+  replace_dir "$DEPS_DIR/googletest/$(basename "$p")" "$LOCAL_COPY/$p"
 done
 echo "$NEW_VERSION" > "$DEPS_DIR/googletest/VERSION"
 
