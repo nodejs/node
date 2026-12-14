@@ -1015,9 +1015,6 @@
           'sources': [
             '<@(node_dtls_sources)',
           ],
-          'defines': [
-            'HAVE_DTLS=1',
-          ],
         }],
         [ 'use_openssl_def==1', {
           # TODO(bnoordhuis) Make all platforms export the same list of symbols.
