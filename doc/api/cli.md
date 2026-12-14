@@ -4461,6 +4461,7 @@ one is included in the list below.
 * `--experimental-abortcontroller`
 * `--experimental-addon-modules`
 * `--experimental-bench`
+* `--experimental-capsules`
 * `--experimental-detect-module`
 * `--experimental-dtls`
 * `--experimental-eventsource`
