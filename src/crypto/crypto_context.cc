@@ -2912,12 +2912,16 @@ void SecureContext::GetCertificate(const FunctionCallbackInfo<Value>& args) {
     return args.GetReturnValue().SetNull();
 
   int size = i2d_X509(cert, nullptr);
+  if (size <= 0) [[unlikely]] {
+    return ThrowCryptoError(
+        env, ERR_get_error(), "Failed to encode certificate");
+  }
   Local<Object> buff;
   if (!Buffer::New(env, size).ToLocal(&buff))
     return;
   unsigned char* serialized = reinterpret_cast<unsigned char*>(
       Buffer::Data(buff));
-  i2d_X509(cert, &serialized);
+  CHECK_EQ(i2d_X509(cert, &serialized), size);
 
   args.GetReturnValue().Set(buff);
 }
