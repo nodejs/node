@@ -817,6 +817,10 @@ struct Session::Impl final : public MemoryRetainer {
   // and the stream/datagram data is included in the 0-RTT flight.
   bool handshake_deferred_ = false;
 
+  // Set for a client that offers early data. Whatever it sends before its
+  // handshake completes goes out as 0-RTT.
+  bool offers_early_data_ = false;
+
   Stats* stats() { return static_cast<Stats*>(stats_slot_.ptr); }
   const Stats* stats() const {
     return static_cast<const Stats*>(stats_slot_.ptr);
@@ -2023,7 +2027,11 @@ void Session::SendPendingData() {
     // Get a strong pointer to protect against potential destruction during
     // updating the time and data stats.
     BaseObjectPtr<Session> s(this);
-    s->UpdatePacketTxTime();
+    // Don't start packet pacing for early data, it should be sent immediately:
+    if (!s->impl_->offers_early_data_ ||
+        ngtcp2_conn_get_handshake_completed(*s)) {
+      s->UpdatePacketTxTime();
+    }
     s->UpdateTimer();
     s->UpdateDataStats();
   });
@@ -2358,6 +2366,7 @@ Session::Session(Endpoint* endpoint,
   if (config.side == Side::CLIENT && session_ticket.has_value() &&
       config.options.tls_options.enable_early_data) {
     impl_->handshake_deferred_ = true;
+    impl_->offers_early_data_ = true;
   }
 
   if (config.options.keep_alive_timeout > 0) {
