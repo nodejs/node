@@ -160,6 +160,7 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
 #endif                  // !HAVE_FFI
         "bench",        // Experimental.
         "bench/reporters",  // Experimental.
+        "capsules",         // Experimental.
         "dtls",             // Experimental.
         "ffi",              // Experimental.
         "formats/jsonc",    // Experimental.
