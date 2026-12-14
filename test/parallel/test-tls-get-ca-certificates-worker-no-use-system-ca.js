@@ -14,6 +14,8 @@ const { Worker } = require('worker_threads');
 const fixtures = require('../common/fixtures');
 
 const systemCerts = tls.getCACertificates('system');
+// NODE_EXTRA_CA_CERTS, if set in the environment, is appended to 'default'.
+const extraCerts = tls.getCACertificates('extra');
 if (systemCerts.length === 0) {
   common.skip('No trusted system certificates installed. Skip.');
 }
@@ -36,7 +38,7 @@ async function runWorker({ execArgv, env }) {
   // with --no-use-system-ca.
   assert.strictEqual(
     tls.getCACertificates('default').length,
-    tls.getCACertificates('bundled').length,
+    tls.getCACertificates('bundled').length + extraCerts.length,
   );
 
   const envEnabled = await runWorker({
@@ -47,7 +49,7 @@ async function runWorker({ execArgv, env }) {
   assert.strictEqual(envEnabled.systemLen, systemCerts.length);
   assert.strictEqual(
     envEnabled.defaultLen,
-    envEnabled.bundledLen + envEnabled.systemLen,
+    envEnabled.bundledLen + envEnabled.systemLen + envEnabled.extraLen,
   );
 
   const flagDisabled = await runWorker({
@@ -56,5 +58,6 @@ async function runWorker({ execArgv, env }) {
   });
 
   assert.strictEqual(flagDisabled.systemLen, systemCerts.length);
-  assert.strictEqual(flagDisabled.defaultLen, flagDisabled.bundledLen);
+  assert.strictEqual(flagDisabled.defaultLen,
+                     flagDisabled.bundledLen + flagDisabled.extraLen);
 })().then(common.mustCall());
