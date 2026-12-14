@@ -317,7 +317,6 @@ class TLSWrap : public AsyncWrap,
                                         unsigned int max_psk_len);
 #endif
 
-  Environment* const env_;
   Kind kind_;
   ncrypto::SSLSessionPointer next_sess_;
   ncrypto::SSLPointer ssl_;

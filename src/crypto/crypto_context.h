@@ -96,9 +96,6 @@ class SecureContext final : public BaseObject {
   void SetNewSessionCallback(NewSessionCb cb);
   void SetSelectSNIContextCallback(SelectSNIContextCb cb);
 
-  inline const ncrypto::X509Pointer& issuer() const { return issuer_; }
-  inline const ncrypto::X509Pointer& cert() const { return cert_; }
-
   v8::Maybe<void> AddCert(Environment* env, ncrypto::BIOPointer&& bio);
   v8::Maybe<void> SetCRL(Environment* env, const ncrypto::BIOPointer& bio);
 

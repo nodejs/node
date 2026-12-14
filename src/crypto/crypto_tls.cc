@@ -419,7 +419,6 @@ TLSWrap::TLSWrap(Environment* env,
                  UnderlyingStreamWriteStatus under_stream_ws)
     : AsyncWrap(env, obj, AsyncWrap::PROVIDER_TLSWRAP),
       StreamBase(env),
-      env_(env),
       kind_(kind),
       sc_(sc) {
   flags_.has_active_write_issued_by_prev_listener =
@@ -436,7 +435,7 @@ TLSWrap::TLSWrap(Environment* env,
   StreamBase::AttachToObject(GetObject());
   stream->PushStreamListener(this);
 
-  env_->external_memory_accounter()->Increase(env_->isolate(), kExternalSize);
+  env->external_memory_accounter()->Increase(env->isolate(), kExternalSize);
 
   InitSSL();
   Debug(this, "Created new TLSWrap");
