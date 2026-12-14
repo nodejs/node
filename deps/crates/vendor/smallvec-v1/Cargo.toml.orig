@@ -1,15 +1,16 @@
 [package]
 name = "smallvec"
-version = "1.16.2"
+version = "1.16.6"
 edition = "2018"
 authors = ["The Servo Project Developers"]
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/servo/rust-smallvec"
+repository = "https://github.com/smallvec/smallvec"
 description = "'Small vector' optimization: store up to a small number of items on the stack"
 keywords = ["small", "vec", "vector", "stack", "no_std"]
 categories = ["data-structures"]
 documentation = "https://docs.rs/smallvec/"
-include = ["Cargo.toml", "LICENSE-MIT", "LICENSE-APACHE", "README.md", "src/**/*.rs"]
+homepage = "https://smallvec.rs"
+exclude = ["rustfmt.toml", "benches/", ".github/", "tests/", "justfile"]
 
 [features]
 const_generics = []
