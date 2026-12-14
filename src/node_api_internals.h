@@ -27,6 +27,9 @@ struct node_napi_env__ : public napi_env__ {
   void EnqueueFinalizer(v8impl::RefTracker* finalizer) override;
   void DrainFinalizerQueue();
 
+  void EnqueueFinalizerFromGC(v8impl::RefTracker* finalizer) override;
+  void DrainGCFinalizerQueue();
+
   void trigger_fatal_exception(v8::Local<v8::Value> local_err);
   template <bool enforceUncaughtExceptionPolicy, typename T>
   void CallbackIntoModule(T&& call);
@@ -41,6 +44,10 @@ struct node_napi_env__ : public napi_env__ {
   node::Environment* node_env_;
   bool destructing = false;
   bool finalization_scheduled = false;
+  // Guards the queue that EnqueueFinalizerFromGC() fills from GC threads.
+  node::Mutex gc_finalizer_mutex;
+  std::vector<v8impl::RefTracker*> gc_pending_finalizers;
+  bool gc_finalization_scheduled = false;
 };
 
 using node_napi_env = node_napi_env__*;
