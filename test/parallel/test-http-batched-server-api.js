@@ -5,7 +5,10 @@ const assert = require('assert');
 const dns = require('dns');
 const net = require('net');
 const { checkSupportReusePort } = require('../common/net');
-const { createBatchedServer } = require('internal/http/batched');
+const {
+  createBatchedServer,
+  symbols: { kHandle },
+} = require('internal/http/batched');
 
 // The request, response and server API of the internal batched server.
 
@@ -22,8 +25,8 @@ function stop(server) {
   });
 }
 
-// Writes `data` to a raw connection and resolves with everything the server
-// sends until the connection closes.
+// Writes `data` to a raw connection, or calls it with the socket, and
+// resolves with everything the server sends until the connection closes.
 function raw(port, data) {
   return new Promise((resolve) => {
     const socket = net.connect(port, '127.0.0.1');
@@ -32,7 +35,11 @@ function raw(port, data) {
     socket.on('data', (chunk) => { received += chunk; });
     socket.on('error', () => {});
     socket.on('close', () => resolve(received));
-    socket.write(data);
+    if (typeof data === 'function') {
+      data(socket);
+    } else {
+      socket.write(data);
+    }
   });
 }
 
@@ -688,6 +695,252 @@ test('request heads that take too long get a 408 reply', async () => {
   const text = await raw(port, 'GET / HTTP/1.1\r\nHost: x\r\n');
   assert.match(text,
                /^HTTP\/1\.1 408 Request Timeout\r\nConnection: close\r\n\r\n$/);
+  await stop(server);
+});
+
+test('the Date header is the current time', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => res.end()));
+  const before = Date.now();
+  const date = /\r\nDate: (.*)\r\n/.exec(await raw(port, getAndClose))[1];
+  assert.strictEqual(new Date(date).toUTCString(), date);
+  // The header has a resolution of one second.
+  assert.ok(Date.parse(date) >= before - 1000, date);
+  assert.ok(Date.parse(date) <= Date.now(), date);
+  await stop(server);
+});
+
+test('responses without a body and with the framing of the user', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    switch (req.url) {
+      case '/head-chunked':
+        res.setHeader('Transfer-Encoding', 'chunked');
+        res.end('x');
+        break;
+      case '/length':
+        res.setHeader('Content-Length', '5');
+        res.end('hello');
+        break;
+      case '/head-stream':
+        res.writeHead(200);
+        res.write('x');
+        res.end();
+        break;
+      case '/chunked-stream':
+        res.setHeader('Transfer-Encoding', 'chunked');
+        res.write('ab');
+        res.end();
+        break;
+      case '/informational':
+        res.statusCode = 102;
+        res.end('x');
+        break;
+    }
+  }, 5));
+  const request = (method, path) => raw(
+    port, `${method} ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`);
+  const parts = (text) => {
+    const end = text.indexOf('\r\n\r\n');
+    return { head: text.slice(0, end), body: text.slice(end + 4) };
+  };
+
+  let { head, body } = parts(await request('HEAD', '/head-chunked'));
+  assert.match(head, /\r\nTransfer-Encoding: chunked\r\n/);
+  assert.doesNotMatch(head, /Content-Length/);
+  assert.strictEqual(body, '');
+
+  ({ head, body } = parts(await request('GET', '/length')));
+  assert.strictEqual(head.match(/Content-Length: 5/g).length, 1);
+  assert.strictEqual(body, 'hello');
+
+  ({ head, body } = parts(await request('HEAD', '/head-stream')));
+  assert.doesNotMatch(head, /Transfer-Encoding|Content-Length/);
+  assert.strictEqual(body, '');
+
+  ({ head, body } = parts(await request('GET', '/chunked-stream')));
+  assert.strictEqual(head.match(/Transfer-Encoding: chunked/g).length, 1);
+  assert.strictEqual(body, '2\r\nab\r\n0\r\n\r\n');
+
+  ({ head, body } = parts(await request('GET', '/informational')));
+  assert.match(head, /^HTTP\/1\.1 102 Processing\r\n/);
+  assert.doesNotMatch(head, /Transfer-Encoding|Content-Length/);
+  assert.strictEqual(body, '');
+  await stop(server);
+});
+
+test('upgrade requests are answered like any other and end the connection', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    assert.strictEqual(req.headers.upgrade, 'example');
+    res.end('ok');
+  }));
+  const text = await raw(port, 'GET / HTTP/1.1\r\nHost: x\r\n' +
+                               'Connection: Upgrade\r\nUpgrade: example\r\n\r\n');
+  assert.match(text, /^HTTP\/1\.1 200 OK\r\n/);
+  assert.match(text, /\r\nConnection: close\r\n/);
+  assert.match(text, /\r\n\r\nok$/);
+  await stop(server);
+});
+
+test('100 Continue is sent for HTTP/1.1 requests with a body', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.end('ok');
+  }, 3));
+  // Without a body.
+  let text = await raw(port, 'GET / HTTP/1.1\r\nHost: x\r\n' +
+                             'Expect: 100-continue\r\nConnection: close\r\n\r\n');
+  assert.match(text, /^HTTP\/1\.1 200 OK\r\n/);
+  // HTTP/1.0 has no interim responses.
+  text = await raw(port, 'POST / HTTP/1.0\r\nExpect: 100-continue\r\n' +
+                         'Content-Length: 2\r\n\r\nhi');
+  assert.match(text, /^HTTP\/1\.1 200 OK\r\n/);
+  // The name of the header in any case.
+  text = await raw(port, 'POST / HTTP/1.1\r\nHost: x\r\neXPECT: 100-continue\r\n' +
+                         'Content-Length: 2\r\nConnection: close\r\n\r\nhi');
+  assert.match(text, /^HTTP\/1\.1 100 Continue\r\n\r\nHTTP\/1\.1 200 OK\r\n/);
+  await stop(server);
+});
+
+test('a parse error after a pipelined request aborts it', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    req.on('aborted', common.mustCall(() => {
+      // The connection is no longer in a state to answer on.
+      res.end('too late');
+    }));
+  }));
+  const text = await raw(port, `${get}not a request\r\n\r\n`);
+  assert.strictEqual(text, 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+  await stop(server);
+});
+
+test('a parse error after the response started only ends the connection', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    req.on('aborted', common.mustCall());
+    res.writeHead(200);
+    res.write('partial');
+  }));
+  const text = await raw(port, (socket) => {
+    socket.write('POST / HTTP/1.1\r\nHost: x\r\n' +
+                 'Transfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n');
+    // Not a chunk size.
+    socket.once('data', () => socket.write('zz\r\n'));
+  });
+  assert.match(text, /^HTTP\/1\.1 200 OK\r\n/);
+  assert.match(text, /\r\n\r\n7\r\npartial\r\n$/);
+  await stop(server);
+});
+
+test('a request cut short after its response is not reported', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    req.on('aborted', common.mustNotCall());
+    res.end('early');
+  }, 2));
+  const text = await raw(port, (socket) => {
+    socket.write('POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nhello');
+    socket.once('data', () => socket.destroy());
+  });
+  assert.match(text, /\r\n\r\nearly$/);
+  assert.strictEqual(await fetch(`http://127.0.0.1:${port}/`).then((r) => r.text()),
+                     'early');
+  await stop(server);
+});
+
+test('large writes in separate turns are sent in order', async () => {
+  const kLarge = 16 * 1024 * 1024;
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.write(Buffer.alloc(kLarge, 'a'));
+    setImmediate(common.mustCall(() => {
+      res.write(Buffer.alloc(kLarge, 'b'));
+      res.end();
+    }));
+  }));
+  const socket = net.connect(port, '127.0.0.1');
+  socket.write(getAndClose);
+  let length = 0;
+  let tail;
+  socket.on('data', (chunk) => {
+    length += chunk.length;
+    tail = chunk;
+  });
+  await new Promise((resolve) => socket.on('close', resolve));
+  assert.ok(length > 2 * kLarge);
+  assert.strictEqual(tail.toString('latin1').slice(-8), 'b\r\n0\r\n\r\n');
+  await stop(server);
+});
+
+test('a reset while the last response of a connection is written', async () => {
+  let pending;
+  const { server, port } = await start(common.mustCall((req, res) => {
+    if (req.url === '/settled') return res.end();
+    res.setHeader('Connection', 'close');
+    res.end(Buffer.alloc(16 * 1024 * 1024));
+    pending = true;
+  }, 3));
+  const settled = () => raw(port, 'GET /settled HTTP/1.1\r\nHost: x\r\n' +
+                                  'Connection: close\r\n\r\n');
+  const socket = net.connect(port, '127.0.0.1');
+  socket.pause();
+  socket.on('error', () => {});
+  socket.write(get);
+  await settled();
+  assert.strictEqual(pending, true);
+  socket.resetAndDestroy();
+  await new Promise((resolve) => socket.on('close', resolve));
+  // The server noticed once it serves other connections again.
+  await settled();
+  await new Promise((resolve) => server.close(resolve));
+});
+
+test('a connection that goes away behind a pipelined response', async () => {
+  for (const leave of ['destroy', 'end']) {
+    const answered = Promise.withResolvers();
+    const aborted = Promise.withResolvers();
+    const { server, port } = await start(common.mustCall((req, res) => {
+      // The first request is never answered, and the response to the second
+      // one waits for it.
+      if (req.url === '/1') return req.on('aborted', aborted.resolve);
+      req.on('aborted', common.mustNotCall());
+      res.end('two');
+      answered.resolve();
+    }, 2));
+    const text = await raw(port, common.mustCall(async (socket) => {
+      socket.write('GET /1 HTTP/1.1\r\nHost: x\r\n\r\n' +
+                   'GET /2 HTTP/1.1\r\nHost: x\r\n\r\n');
+      await answered.promise;
+      socket[leave]();
+    }));
+    assert.strictEqual(text, '');
+    await aborted.promise;
+    await stop(server);
+  }
+});
+
+test('timeouts leave connections that are written to alone', async () => {
+  const kLarge = 16 * 1024 * 1024;
+  const { server, port } = await start(common.mustCall((req, res) => {
+    if (req.url === '/settled') return res.end();
+    if (req.url === '/close') res.setHeader('Connection', 'close');
+    res.end(Buffer.alloc(kLarge));
+  }, 3));
+  const slow = ['/', '/close'].map((path) => {
+    const socket = net.connect(port, '127.0.0.1');
+    socket.pause();
+    socket.write(`GET ${path} HTTP/1.1\r\nHost: x\r\n\r\n`);
+    return socket;
+  });
+  const late = raw(port, (socket) => socket.write('GET / HTTP/1.1\r\n'));
+  await raw(port, 'GET /settled HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+
+  // Keep-alive and headers timeouts of 1 ms: the request that is late
+  // tells that the connections were checked.
+  server[kHandle].setTimeouts(1, 1, 0, 0, 1, 0, 0);
+  assert.match(await late, /^HTTP\/1\.1 408 Request Timeout\r\n/);
+  for (const socket of slow) {
+    let length = 0;
+    socket.on('data', (chunk) => { length += chunk.length; });
+    socket.resume();
+    // The connection that is kept alive is closed for being idle.
+    await new Promise((resolve) => socket.on('close', resolve));
+    assert.ok(length > kLarge);
+  }
   await stop(server);
 });
 

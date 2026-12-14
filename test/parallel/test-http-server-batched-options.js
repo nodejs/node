@@ -1,3 +1,4 @@
+// Flags: --verify-base-objects
 'use strict';
 const common = require('../common');
 const assert = require('assert');
