@@ -89,7 +89,9 @@ bool RandomBytesTraits::DeriveBits(Environment* env,
 }
 
 void RandomPrimeConfig::MemoryInfo(MemoryTracker* tracker) const {
-  tracker->TrackFieldWithSize("prime", prime ? bits * 8 : 0);
+  // The job may still be generating the prime on the thread pool, so derive
+  // the size from the requested bit length rather than reading the BIGNUM.
+  tracker->TrackFieldWithSize("prime", prime ? NumBitsToBytes(bits) : 0);
 }
 
 MaybeLocal<Value> RandomPrimeTraits::EncodeOutput(
