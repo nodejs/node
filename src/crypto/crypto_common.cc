@@ -1,29 +1,18 @@
 #include "crypto/crypto_common.h"
-#include "base_object-inl.h"
 #include "crypto/crypto_util.h"
 #include "crypto/crypto_x509.h"
 #include "env-inl.h"
-#include "memory_tracker-inl.h"
-#include "nbytes.h"
 #include "ncrypto.h"
 #include "node.h"
 #include "node_buffer.h"
 #include "node_crypto.h"
-#include "node_internals.h"
-#include "string_bytes.h"
 #include "v8.h"
 
 #include <openssl/ec.h>
-#include <openssl/ecdh.h>
 #include <openssl/evp.h>
-#include <openssl/pem.h>
 #include <openssl/x509v3.h>
-#include <openssl/hmac.h>
-#include <openssl/rand.h>
-#include <openssl/pkcs12.h>
 
 #include <string>
-#include <unordered_map>
 
 namespace node {
 

@@ -1,7 +1,6 @@
 #include "crypto/crypto_rsa.h"
 #include "async_wrap-inl.h"
 #include "base_object-inl.h"
-#include "crypto/crypto_bio.h"
 #include "crypto/crypto_keys.h"
 #include "crypto/crypto_util.h"
 #include "env-inl.h"
@@ -9,7 +8,6 @@
 #include "threadpoolwork-inl.h"
 #include "v8.h"
 
-#include <openssl/bn.h>
 #include <openssl/rsa.h>
 
 namespace node {

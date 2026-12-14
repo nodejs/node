@@ -18,7 +18,6 @@
 #include <openssl/comp.h>
 #endif
 #include <openssl/evp.h>
-#include <openssl/rand.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #ifdef __APPLE__
