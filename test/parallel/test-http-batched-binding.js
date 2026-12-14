@@ -78,7 +78,7 @@ function exchange(port, data = get) {
     socket.setEncoding('latin1');
     socket.on('data', (chunk) => { received += chunk; });
     socket.on('close', () => resolve(received));
-    socket.write(data);
+    if (data !== '') socket.write(data);
   });
 }
 
@@ -275,7 +275,8 @@ test('adopted connections over the limit are dropped', {
     socket.destroy();
   }));
   await new Promise((resolve) => acceptor.listen(0, '127.0.0.1', resolve));
-  assert.strictEqual(await exchange(acceptor.address().port), '');
+  // The client sends nothing: closing a connection with unread data resets it.
+  assert.strictEqual(await exchange(acceptor.address().port, ''), '');
   acceptor.close();
   server.handle.close();
   await server.closed;
@@ -296,7 +297,7 @@ test('connections adopted while closing are closed', {
   const id = await request;
   // The connection of the request keeps the binding open.
   server.handle.close();
-  assert.strictEqual(await exchange(acceptor.address().port), '');
+  assert.strictEqual(await exchange(acceptor.address().port, ''), '');
   apply(server.handle, record(kOpComplete, id, ok));
   assert.match(await first, /\r\n\r\nok$/);
   acceptor.close();
