@@ -1576,9 +1576,7 @@ void Connection::OnCiphertext(const char* data, size_t len) {
 #endif
 
 void Connection::StartReading() {
-  if (reading || closing || user_paused || write_paused || (read_eof && !raw))
-    return;
-  if (read_eof) return;
+  if (reading || closing || user_paused || write_paused || read_eof) return;
   if (uv_read_start(stream(), OnAlloc, OnRead) == 0) reading = true;
 }
 
@@ -2042,19 +2040,17 @@ void BatchServer::ProcessEof() {
     // An upgraded connection ends when JavaScript ends it.
     if (conn->closing || conn->raw) continue;
     if (conn->exchanges.empty()) {
-      if (conn->pending_input.empty() || conn->parse_stopped ||
-          !conn->CanParseMore()) {
-        conn->Shutdown();
-        continue;
-      }
-    } else if (conn->exchanges.front().delivered &&
-               !conn->exchanges.front().response_done) {
+      // What is left of the input waits for a write to finish. Like in
+      // node:http, requests not read when the client ends are not served.
+      conn->Shutdown();
+      continue;
+    }
+    if (conn->exchanges.front().delivered) {
       if (conn->eof_grace) {
         conn->AbortAll();
         // The client is gone and nothing is left to send: closing now tells
         // JavaScript in this pass instead of after a shutdown round trip.
-        if (conn->writes_in_flight == 0 && conn->PendingOutput() == 0 &&
-            !conn->IsSecure()) {
+        if (conn->writes_in_flight == 0 && !conn->IsSecure()) {
           conn->Close(true);
         } else {
           conn->Shutdown();
@@ -2125,25 +2121,21 @@ void BatchServer::UpdateDate() {
   date_time_ = now;
   // Civil date from days since the epoch (Howard Hinnant's algorithm), to
   // avoid gmtime_r portability issues and locale-dependent formatting.
-  int64_t secs = static_cast<int64_t>(now);
-  int64_t days = secs / 86400;
-  int64_t rem = secs % 86400;
-  if (rem < 0) {
-    rem += 86400;
-    days--;
-  }
-  int weekday = static_cast<int>((days + 4) % 7);
-  if (weekday < 0) weekday += 7;
-  int64_t z = days + 719468;
-  int64_t era = (z >= 0 ? z : z - 146096) / 146097;
-  int64_t doe = z - era * 146097;
-  int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-  int64_t y = yoe + era * 400;
-  int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-  int64_t mp = (5 * doy + 2) / 153;
-  int64_t d = doy - (153 * mp + 2) / 5 + 1;
-  int64_t m = mp < 10 ? mp + 3 : mp - 9;
-  if (m <= 2) y++;
+  // The clock is past 1970, which keeps the arithmetic unsigned.
+  uint64_t secs = static_cast<uint64_t>(now);
+  uint64_t days = secs / 86400;
+  uint64_t rem = secs % 86400;
+  uint64_t weekday = (days + 4) % 7;
+  uint64_t z = days + 719468;
+  uint64_t era = z / 146097;
+  uint64_t doe = z - era * 146097;
+  uint64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  uint64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  // Months count from March: January and February belong to the next year.
+  uint64_t mp = (5 * doy + 2) / 153;
+  uint64_t d = doy - (153 * mp + 2) / 5 + 1;
+  uint64_t m = (mp + 2) % 12 + 1;
+  uint64_t y = yoe + era * 400 + (m <= 2);
   char buf[64];
   snprintf(buf,
            sizeof(buf),
@@ -2168,8 +2160,7 @@ void BatchServer::WriteHead(Connection* conn,
                             bool complete) {
   OutQueue& out = conn->Target(ex);
   ex->response_started = true;
-  const bool status_no_body =
-      status == 204 || status == 304 || (status >= 100 && status < 200);
+  const bool status_no_body = status == 204 || status == 304 || status < 200;
   ex->response_no_body = status_no_body || ex->head_method;
   out.append(reinterpret_cast<const char*>(head), head_length);
   if (!(flags & kUserDate)) out.append(date_);
@@ -2250,7 +2241,7 @@ static inline void AppendChunk(OutQueue* out, Exchange* ex, const Body& body) {
 }
 
 static inline void EndResponse(OutQueue* out, Exchange* ex) {
-  if (ex->chunked && !ex->response_no_body) out->append("0\r\n\r\n");
+  if (ex->chunked) out->append("0\r\n\r\n");
   ex->response_done = true;
 }
 
@@ -2544,8 +2535,7 @@ void BatchServer::Sweep() {
     // Like node:http, a new connection waits for its first request head
     // from the moment it is accepted.
     const bool awaiting_head =
-        conn->in_message ||
-        (!conn->seen_request && conn->exchanges.empty() && !conn->is_pipe);
+        conn->in_message || (!conn->seen_request && !conn->is_pipe);
     const bool receiving = awaiting_head || Parsing(conn) != nullptr;
     const bool headers_expired = awaiting_head && headers_timeout_ != 0 &&
                                  now - conn->message_start >= headers_timeout_;
