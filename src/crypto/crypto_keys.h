@@ -329,11 +329,6 @@ class NativeCryptoKey : public BaseObject {
       v8::Local<v8::Context> context,
       v8::ValueDeserializer* deserializer) override;
 
-  const KeyObjectData& handle_data() const { return handle_data_; }
-  const KeyObjectData& secondary_handle_data() const {
-    return secondary_handle_data_;
-  }
-
  private:
   NativeCryptoKey(Environment* env,
                   v8::Local<v8::Object> wrap,

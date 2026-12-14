@@ -10,7 +10,6 @@
 #include "v8.h"
 
 namespace node::crypto {
-constexpr unsigned kChaCha20Poly1305AuthTagLength = 16;
 
 struct ChaCha20Poly1305CipherConfig final : public MemoryRetainer {
   ncrypto::Cipher cipher;

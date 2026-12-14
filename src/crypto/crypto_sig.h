@@ -26,7 +26,6 @@ class SignBase : public BaseObject {
     PrivateKey,
     PublicKey,
     MalformedSignature,
-    ContextUnsupported,
   };
 
   SignBase(Environment* env, v8::Local<v8::Object> wrap);
