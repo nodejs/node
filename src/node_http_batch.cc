@@ -2179,7 +2179,8 @@ void BatchServer::WriteHead(Connection* conn,
     ex->chunked = false;
     if ((flags & kUserTransferEncoding) && !ex->response_no_body) {
       ex->chunked = true;
-    } else if (!(flags & kUserContentLength) && !status_no_body) {
+    } else if (!(flags & (kUserContentLength | kUserTransferEncoding)) &&
+               !status_no_body) {
       out.append("Content-Length: ");
       AppendDecimal(&out, body_length);
       out.append("\r\n");
