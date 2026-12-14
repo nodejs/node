@@ -178,9 +178,9 @@ int NewSessionCallback(SSL* s, SSL_SESSION* sess) {
   if (!w->has_session_callbacks()) [[unlikely]]
     return 0;
 
-  // Check if session is small enough to be stored
+  // Check if session can be encoded and is small enough to be stored
   int size = i2d_SSL_SESSION(sess, nullptr);
-  if (size > SecureContext::kMaxSessionSize) [[unlikely]]
+  if (size <= 0 || size > SecureContext::kMaxSessionSize) [[unlikely]]
     return 0;
 
   // Serialize session
