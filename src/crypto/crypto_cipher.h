@@ -8,6 +8,7 @@
 #include "base_object.h"
 #include "env.h"
 #include "memory_tracker.h"
+#include "v8-fast-api-calls.h"
 #include "v8.h"
 
 #include <climits>
@@ -15,6 +16,8 @@
 
 namespace node {
 namespace crypto {
+struct CachedCipherEntry;
+
 class CipherBase : public BaseObject {
  public:
   static void GetSSLCiphers(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -28,6 +31,21 @@ class CipherBase : public BaseObject {
   SET_MEMORY_INFO_NAME(CipherBase)
   SET_SELF_SIZE(CipherBase)
 
+  enum ModeFlags : uint16_t {
+    kModeNone = 0,
+    kModeAuthenticated = 1 << 0,
+    kModeGcm = 1 << 1,
+    kModeCcm = 1 << 2,
+    kModeSiv = 1 << 3,
+    kModeGcmSiv = 1 << 4,
+    kModeCts = 1 << 5,
+    kModeXts = 1 << 6,
+    kModeWrap = 1 << 7,
+    kModeChaCha20Poly1305 = 1 << 8,
+    kModeOcb = 1 << 9,
+    kModeOneShot = kModeSiv | kModeGcmSiv | kModeCts | kModeXts | kModeWrap,
+  };
+
  protected:
   enum CipherKind {
     kCipher,
@@ -36,7 +54,8 @@ class CipherBase : public BaseObject {
   enum UpdateResult {
     kSuccess,
     kErrorMessageSize,
-    kErrorState
+    kErrorState,
+    kNeedsSlowPath
   };
   enum AuthTagState {
     kAuthTagUnknown,
@@ -46,8 +65,8 @@ class CipherBase : public BaseObject {
   static const unsigned kNoAuthTagLength = static_cast<unsigned>(-1);
   static constexpr unsigned int kMaxSivAADComponents = 126;
 
-  void CommonInit(const char* cipher_type,
-                  const ncrypto::Cipher& cipher,
+  void CommonInit(v8::Local<v8::Value> cipher_name_val,
+                  const CachedCipherEntry& entry,
                   const unsigned char* key,
                   int key_len,
                   const unsigned char* iv,
@@ -55,44 +74,102 @@ class CipherBase : public BaseObject {
                   unsigned int auth_tag_len,
                   const char* cts_mode,
                   const char* xts_standard);
-  void InitIv(const char* cipher_type,
-              const ByteSource& key_buf,
-              const ArrayBufferOrViewContents<unsigned char>& iv_buf,
+  void InitIv(v8::Local<v8::Value> cipher_name_val,
+              int32_t cipher_id,
+              v8::Local<v8::Object> cipher_cache,
+              const unsigned char* key,
+              size_t key_len,
+              const unsigned char* iv,
+              size_t iv_len,
               unsigned int auth_tag_len,
               const char* cts_mode,
               const char* xts_standard);
-  bool InitAuthenticated(const char* cipher_type,
+  bool InitAuthenticated(v8::Local<v8::Value> cipher_name_val,
                          int iv_len,
                          unsigned int auth_tag_len);
   bool CheckCCMMessageLength(int message_len);
-  UpdateResult Update(const char* data, size_t len,
-                      std::unique_ptr<v8::BackingStore>* out);
-  bool Final(std::unique_ptr<v8::BackingStore>* out);
+  UpdateResult Update(const char* data,
+                      size_t len,
+                      unsigned char* scratch,
+                      size_t scratch_len,
+                      std::unique_ptr<v8::BackingStore>* out,
+                      int* out_len,
+                      bool scratch_only = false);
+  bool Final(unsigned char* scratch,
+             size_t scratch_len,
+             int* out_len);
   bool SetAutoPadding(bool auto_padding);
 
-  bool IsAuthenticatedMode() const;
-  bool SetAAD(const ArrayBufferOrViewContents<unsigned char>& data,
-              int plaintext_len);
+  inline bool IsAuthenticatedMode() const {
+    return (mode_flags_ & kModeAuthenticated) != 0;
+  }
+  bool SetAAD(const unsigned char* data, size_t len, int plaintext_len);
+  bool SetAuthTagValue(v8::Local<v8::Value> tag_val);
+  bool SetAADValue(v8::Local<v8::Value> aad_val, int32_t plaintext_len);
+  int32_t GetAuthTagToScratch();
+  int32_t FinalToScratch();
 
   static void New(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Update(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void UpdateSmall(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static int32_t FastUpdateSmall(
+      v8::Local<v8::Object> receiver,
+      v8::Local<v8::Value> data,
+      // NOLINTNEXTLINE(runtime/references)
+      v8::FastApiCallbackOptions& options);
   static void Final(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static int32_t FastFinal(
+      v8::Local<v8::Object> receiver,
+      // NOLINTNEXTLINE(runtime/references)
+      v8::FastApiCallbackOptions& options);
   static void SetAutoPadding(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static bool FastSetAutoPadding(
+      v8::Local<v8::Object> receiver,
+      bool auto_padding,
+      // NOLINTNEXTLINE(runtime/references)
+      v8::FastApiCallbackOptions& options);
 
   static void GetAuthTag(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static int32_t FastGetAuthTag(
+      v8::Local<v8::Object> receiver,
+      // NOLINTNEXTLINE(runtime/references)
+      v8::FastApiCallbackOptions& options);
   static void SetAuthTag(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static bool FastSetAuthTag(
+      v8::Local<v8::Object> receiver,
+      v8::Local<v8::Value> tag,
+      // NOLINTNEXTLINE(runtime/references)
+      v8::FastApiCallbackOptions& options);
   static void SetAAD(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static bool FastSetAAD(
+      v8::Local<v8::Object> receiver,
+      v8::Local<v8::Value> aad,
+      int32_t plaintext_len,
+      // NOLINTNEXTLINE(runtime/references)
+      v8::FastApiCallbackOptions& options);
+
+  static v8::CFunction fast_update_small_;
+  static v8::CFunction fast_final_;
+  static v8::CFunction fast_set_auto_padding_;
+  static v8::CFunction fast_get_auth_tag_;
+  static v8::CFunction fast_set_auth_tag_;
+  static v8::CFunction fast_set_aad_;
 
   CipherBase(Environment* env, v8::Local<v8::Object> wrap, CipherKind kind);
 
  private:
   ncrypto::CipherCtxPointer ctx_;
   const CipherKind kind_;
+  uint16_t mode_flags_;
+  int block_size_;
   AuthTagState auth_tag_state_;
   unsigned int auth_tag_len_;
   char auth_tag_[ncrypto::Cipher::MAX_AUTH_TAG_LENGTH];
   bool pending_auth_failed_;
   bool has_one_shot_update_;
+  bool auto_padding_;
+  bool exact_block_sizing_;
+  size_t pending_bytes_;
   unsigned int siv_aad_components_;
   int max_message_size_;
 };

@@ -79,6 +79,8 @@ namespace node {
 
 #if HAVE_OPENSSL
 namespace crypto {
+struct CipherMetaCache;
+void FreeCipherMetaCache(CipherMetaCache* cache);
 struct RootCertStore;
 void FreeRootCertStore(RootCertStore* root_certs);
 }  // namespace crypto
@@ -677,6 +679,7 @@ struct EnvSerializeInfo {
   performance::PerformanceState::SerializeInfo performance_state;
   AliasedBufferIndex exit_info;
   AliasedBufferIndex stream_base_state;
+  AliasedBufferIndex cipher_scratch;
   AliasedBufferIndex should_abort_on_uncaught_toggle;
 
   RealmSerializeInfo principal_realm;
@@ -919,6 +922,8 @@ class Environment final : public MemoryRetainer {
   inline AliasedUint32Array& should_abort_on_uncaught_toggle();
 
   inline AliasedInt32Array& stream_base_state();
+  inline AliasedUint8Array& cipher_scratch();
+  static constexpr size_t kCipherScratchSize = 96;
 
   // The necessary API for async_hooks.
   inline double new_async_id();
@@ -1302,6 +1307,9 @@ class Environment final : public MemoryRetainer {
   uint64_t hash_cache_generation = 0;
   std::unique_ptr<ncrypto::DigestCache> provider_digest_cache;
   std::unique_ptr<ncrypto::CipherCache> provider_cipher_cache;
+  uint64_t cipher_cache_generation = 0;
+  DeleteFnPtr<crypto::CipherMetaCache, crypto::FreeCipherMetaCache>
+      cipher_meta_cache;
   std::vector<std::string> supported_hash_algorithms;
   uint64_t mac_cache_generation = 0;
   std::unique_ptr<ncrypto::MacCache> provider_mac_cache;
@@ -1418,6 +1426,7 @@ class Environment final : public MemoryRetainer {
   std::unique_ptr<TrackingTraceStateObserver> trace_state_observer_;
 
   AliasedInt32Array stream_base_state_;
+  AliasedUint8Array cipher_scratch_;
 
   // As PerformanceNodeTiming is exposed in worker_threads, the per_process
   // time origin is exposed in the worker threads. This is an intentional

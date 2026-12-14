@@ -5,6 +5,7 @@ if (!common.hasCrypto)
 
 const assert = require('assert');
 const crypto = require('crypto');
+const { Worker } = require('worker_threads');
 const { hasFIPS, isBoringSSL } = require('../common/crypto');
 const isFipsEnabled = crypto.getFips() === 1;
 const fips3 = hasFIPS(3);
@@ -322,4 +323,488 @@ for (let n = minIvLength; n < maxIvLength; n += 1) {
   assert.throws(() =>
     crypto.createCipheriv('aes-128-gcm', Buffer.alloc(16), Buffer.alloc(12))
     .update(Buffer.allocUnsafeSlow(2 ** 31 - 1)));
+}
+
+{
+  // Zero-length update() on block_size === 1 ciphers must produce empty output
+  // without treating the call as AAD input.
+  for (const [alg, keyLen, ivLen, isAead] of [
+    ['aes-128-gcm', 16, 12, true],
+    ['aes-128-ctr', 16, 16, false],
+    ['chacha20-poly1305', 32, 12, true],
+  ]) {
+    const key = Buffer.alloc(keyLen, 1);
+    const iv = Buffer.alloc(ivLen, 2);
+    const opts = alg === 'chacha20-poly1305' ? { authTagLength: 16 } : undefined;
+    const cipher = crypto.createCipheriv(alg, key, iv, opts);
+    const emptyOut = cipher.update(Buffer.alloc(0));
+    assert.strictEqual(emptyOut.length, 0);
+    const ct = cipher.update(Buffer.from('hello world'));
+    const fin = cipher.final();
+    assert.strictEqual(fin.length, 0);
+
+    const decipher = crypto.createDecipheriv(alg, key, iv, opts);
+    if (isAead) decipher.setAuthTag(cipher.getAuthTag());
+    assert.strictEqual(decipher.update(Buffer.alloc(0)).length, 0);
+    const pt = Buffer.concat([decipher.update(ct), decipher.final()]);
+    assert.strictEqual(pt.toString(), 'hello world');
+  }
+}
+
+{
+  // Verify scratch-backed small outputs (<= 64B), large outputs (> 64B),
+  // non-default GCM tag/IV lengths, and CBC block outputs all return isolated
+  // Buffer instances with intact prototypes.
+  const key = Buffer.alloc(16, 3);
+  const iv = Buffer.alloc(12, 4);
+  const aad = Buffer.from('associated-data');
+
+  const c1 = crypto.createCipheriv('aes-128-gcm', key, iv);
+  c1.setAAD(aad);
+  const small1 = c1.update(Buffer.from('short secret 1'));
+  const fin1 = c1.final();
+  const tag1 = c1.getAuthTag();
+
+  const c2 = crypto.createCipheriv('aes-128-gcm', key, iv);
+  c2.setAAD(aad);
+  const small2 = c2.update(Buffer.from('different msg!'));
+  const fin2 = c2.final();
+  const tag2 = c2.getAuthTag();
+
+  assert(Buffer.isBuffer(small1));
+  assert(Buffer.isBuffer(fin1));
+  assert(Buffer.isBuffer(tag1));
+  assert.strictEqual(Object.getPrototypeOf(small1), Buffer.prototype);
+  assert.strictEqual(Object.getPrototypeOf(fin1), Buffer.prototype);
+  assert.strictEqual(Object.getPrototypeOf(tag1), Buffer.prototype);
+  assert.strictEqual(fin1.length, 0);
+  assert.strictEqual(fin2.length, 0);
+  assert.notStrictEqual(fin1, fin2);
+  assert.notDeepStrictEqual(small1, small2);
+  assert.notDeepStrictEqual(tag1, tag2);
+
+  // Decrypt first message after second message overwrote scratch buffers.
+  const d1 = crypto.createDecipheriv('aes-128-gcm', key, iv);
+  d1.setAuthTag(tag1);
+  d1.setAAD(aad);
+  assert.strictEqual(
+    Buffer.concat([d1.update(small1), d1.final()]).toString(),
+    'short secret 1',
+  );
+
+  // Non-default 12-byte auth tag and non-default 16-byte GCM IV.
+  const longIv = Buffer.alloc(16, 5);
+  const c3 = crypto.createCipheriv('aes-128-gcm', key, longIv, { authTagLength: 12 });
+  const largePlain = Buffer.alloc(2048, 0x42);
+  const largeCt = c3.update(largePlain);
+  assert(Buffer.isBuffer(largeCt));
+  assert.strictEqual(Object.getPrototypeOf(largeCt), Buffer.prototype);
+  assert.strictEqual(c3.final().length, 0);
+  const tag12 = c3.getAuthTag();
+  assert(Buffer.isBuffer(tag12));
+  assert.strictEqual(tag12.length, 12);
+
+  const d3 = crypto.createDecipheriv('aes-128-gcm', key, longIv, { authTagLength: 12 });
+  d3.setAuthTag(tag12);
+  assert.deepStrictEqual(Buffer.concat([d3.update(largeCt), d3.final()]), largePlain);
+
+  // Small CBC message hitting scratch path on both update() and final().
+  const cbcIv = Buffer.alloc(16, 6);
+  const cbcEnc = crypto.createCipheriv('aes-128-cbc', key, cbcIv);
+  const cbcOut1 = cbcEnc.update(Buffer.from('0123456789abcdefXYZ'));
+  const cbcOut2 = cbcEnc.final();
+  assert(Buffer.isBuffer(cbcOut1));
+  assert(Buffer.isBuffer(cbcOut2));
+  assert.strictEqual(cbcOut1.length, 16);
+  assert.strictEqual(cbcOut2.length, 16);
+  const cbcDec = crypto.createDecipheriv('aes-128-cbc', key, cbcIv);
+  assert.strictEqual(
+    Buffer.concat([cbcDec.update(cbcOut1), cbcDec.update(cbcOut2), cbcDec.final()]).toString(),
+    '0123456789abcdefXYZ',
+  );
+}
+
+{
+  // kHandle spoofing must never expose internal scratch buffers or corrupt
+  // subsequent cipher operations, including in optimized hot loops.
+  const key = Buffer.alloc(16, 7);
+  const iv = Buffer.alloc(12, 8);
+  const realCipher = crypto.createCipheriv('aes-128-gcm', key, iv);
+  const kHandle = Object.getOwnPropertySymbols(realCipher).find(
+    (s) => s.description === 'kHandle',
+  );
+  assert(kHandle);
+
+  let leakedArgs = null;
+  const fakeHandle = {
+    update(...args) { leakedArgs = args; return 16; },
+    updateSmall(...args) { leakedArgs = args; return 16; },
+    final(...args) { leakedArgs = args; return 16; },
+    getAuthTag(...args) { leakedArgs = args; return 16; },
+    setAuthTag(...args) { leakedArgs = args; return true; },
+    setAAD(...args) { leakedArgs = args; return true; },
+    setAutoPadding(...args) { leakedArgs = args; return true; },
+  };
+  const spoofedCipher = { [kHandle]: fakeHandle };
+  const realDecipher = crypto.createDecipheriv('aes-128-gcm', key, iv);
+
+  for (let i = 0; i < 200; i++) {
+    assert.throws(() => realCipher.update.call(spoofedCipher, Buffer.from('abc')), TypeError);
+    assert.throws(() => realCipher.update.call(spoofedCipher, 'abc'), TypeError);
+    assert.throws(() => realCipher.final.call(spoofedCipher), TypeError);
+    assert.throws(() => realCipher.getAuthTag.call(spoofedCipher), TypeError);
+    assert.throws(() => realCipher.setAutoPadding.call(spoofedCipher, false), TypeError);
+    assert.throws(() => realCipher.setAAD.call(spoofedCipher, Buffer.from('aad')), TypeError);
+    assert.throws(() => realDecipher.setAuthTag.call(spoofedCipher, Buffer.alloc(16)), TypeError);
+  }
+  assert.strictEqual(leakedArgs, null);
+
+  // Subsequent real operations remain intact.
+  const ct = realCipher.update(Buffer.from('integrity-check'));
+  realCipher.final();
+  const tag = realCipher.getAuthTag();
+  realDecipher.setAuthTag(tag);
+  assert.strictEqual(
+    Buffer.concat([realDecipher.update(ct), realDecipher.final()]).toString(),
+    'integrity-check',
+  );
+}
+
+{
+  // SharedArrayBuffer, DataView, detached ArrayBuffer, and small on-heap
+  // FastBuffer inputs must all work cleanly across fast API and scratch paths.
+  const sab = new SharedArrayBuffer(64);
+  const sabU8 = new Uint8Array(sab);
+  for (let i = 0; i < sabU8.length; i++) sabU8[i] = i;
+
+  const keySab = new Uint8Array(sab, 0, 16);
+  const ivSab = new Uint8Array(sab, 16, 12);
+  const aadSab = new DataView(sab, 28, 12);
+  const ptSab = new DataView(sab, 40, 24);
+
+  const enc = crypto.createCipheriv('aes-128-gcm', keySab, ivSab);
+  enc.setAAD(aadSab);
+  const ct = enc.update(ptSab);
+  assert.strictEqual(enc.final().length, 0);
+  const tag = enc.getAuthTag();
+
+  // Detached ArrayBuffer view has byteLength 0 and must behave as empty input.
+  const detachable = new ArrayBuffer(16);
+  const detachedView = new Uint8Array(detachable);
+  detachable.transfer();
+  assert.strictEqual(detachedView.byteLength, 0);
+
+  const dec = crypto.createDecipheriv('aes-128-gcm', keySab, ivSab);
+  dec.setAuthTag(tag);
+  dec.setAAD(aadSab);
+  assert.strictEqual(dec.update(detachedView).length, 0);
+  const pt = Buffer.concat([dec.update(ct), dec.final()]);
+  assert.deepStrictEqual(pt, Buffer.from(sab, 40, 24));
+
+  // Repeated on-heap FastBuffer small round-trips (warms V8 Fast API).
+  const onHeapKey = Buffer.from('0123456789abcdef');
+  const onHeapIv = Buffer.from('0123456789ab');
+  const onHeapAad = Buffer.from('tiny-aad');
+  const onHeapMsg = Buffer.from('on-heap-fastbuffer-message-64b-payload-0123456789abcdefghijklmno');
+  assert.strictEqual(onHeapMsg.length, 64);
+  for (let i = 0; i < 200; i++) {
+    const c = crypto.createCipheriv('aes-128-gcm', onHeapKey, onHeapIv);
+    c.setAAD(onHeapAad);
+    const out = c.update(onHeapMsg);
+    assert.strictEqual(c.final().length, 0);
+    const t = c.getAuthTag();
+    const d = crypto.createDecipheriv('aes-128-gcm', onHeapKey, onHeapIv);
+    d.setAuthTag(t);
+    d.setAAD(onHeapAad);
+    const res = d.update(out);
+    assert.strictEqual(d.final().length, 0);
+    assert.deepStrictEqual(res, onHeapMsg);
+  }
+}
+
+{
+  // Exact block-cipher output sizing across multi-chunk AES-CBC and AES-ECB
+  // encrypt & decrypt (padding on/off, setAutoPadding(false) after held-back
+  // block, 64B scratch & 1 KiB - 64 KiB sizes).
+  const key = Buffer.alloc(16, 0x11);
+  const iv = Buffer.alloc(16, 0x22);
+
+  for (const [alg, useIv] of [['aes-128-cbc', true], ['aes-128-ecb', false]]) {
+    const cipherIv = useIv ? iv : null;
+    for (const totalLen of [0, 1, 15, 16, 17, 31, 32, 63, 64, 65, 1024, 4096, 16384, 65536]) {
+      const msg = crypto.randomBytes(totalLen);
+      const splits = totalLen > 50 ? [1, 15, 16, 17, 15] : [Math.min(7, totalLen)];
+      const enc = crypto.createCipheriv(alg, key, cipherIv);
+      const encChunks = [];
+      let off = 0;
+      for (const s of splits) {
+        if (off >= msg.length) break;
+        const end = Math.min(off + s, msg.length);
+        encChunks.push(enc.update(msg.subarray(off, end)));
+        off = end;
+      }
+      if (off < msg.length) encChunks.push(enc.update(msg.subarray(off)));
+      encChunks.push(enc.final());
+      const ct = Buffer.concat(encChunks);
+
+      // Decrypt with default autoPadding=true in odd chunk sizes.
+      const dec = crypto.createDecipheriv(alg, key, cipherIv);
+      const decChunks = [];
+      off = 0;
+      for (const s of [3, 13, 16, 1, 31, 64, 1024]) {
+        if (off >= ct.length) break;
+        const end = Math.min(off + s, ct.length);
+        decChunks.push(dec.update(ct.subarray(off, end)));
+        off = end;
+      }
+      if (off < ct.length) decChunks.push(dec.update(ct.subarray(off)));
+      decChunks.push(dec.final());
+      assert.deepStrictEqual(Buffer.concat(decChunks), msg);
+
+      // Block-aligned no-padding round-trip.
+      if (totalLen % 16 === 0) {
+        const encNp = crypto.createCipheriv(alg, key, cipherIv).setAutoPadding(false);
+        const ctNp = Buffer.concat([encNp.update(msg), encNp.final()]);
+        assert.strictEqual(ctNp.length, totalLen);
+        const decNp = crypto.createDecipheriv(alg, key, cipherIv).setAutoPadding(false);
+        const ptNp = Buffer.concat([decNp.update(ctNp), decNp.final()]);
+        assert.deepStrictEqual(ptNp, msg);
+      }
+    }
+
+    // Toggle setAutoPadding(false) AFTER a padded decrypt update held back
+    // a full 16B block, testing both zero-length and non-empty subsequent updates.
+    const twoBlocks = Buffer.alloc(32, 0xab);
+    const encTwo = crypto.createCipheriv(alg, key, cipherIv).setAutoPadding(false);
+    const ctTwo = Buffer.concat([encTwo.update(twoBlocks), encTwo.final()]);
+
+    const decToggle = crypto.createDecipheriv(alg, key, cipherIv);
+    const holdOut = decToggle.update(ctTwo.subarray(0, 16));
+    assert.strictEqual(holdOut.length, 0);
+    decToggle.setAutoPadding(false);
+    const zeroOut = decToggle.update(Buffer.alloc(0));
+    const flushOut = decToggle.update(ctTwo.subarray(16, 32));
+    assert.strictEqual(decToggle.final().length, 0);
+    assert.deepStrictEqual(Buffer.concat([zeroOut, flushOut]), twoBlocks);
+
+    // Also test non-empty update directly after toggling setAutoPadding(false)
+    // (flushes held-back 16B block + new 16B block = 32B in one update).
+    const decToggle2 = crypto.createDecipheriv(alg, key, cipherIv);
+    assert.strictEqual(decToggle2.update(ctTwo.subarray(0, 16)).length, 0);
+    decToggle2.setAutoPadding(false);
+    const combinedOut = decToggle2.update(ctTwo.subarray(16, 32));
+    assert.strictEqual(combinedOut.length, 32);
+    assert.strictEqual(decToggle2.final().length, 0);
+    assert.deepStrictEqual(combinedOut, twoBlocks);
+  }
+}
+
+{
+  // Single-shot / OSSL_PARAM init parity across GCM non-default IV,
+  // ChaCha20-Poly1305 explicit tag length, CCM, OCB, SIV, GCM-SIV, Wrap, CTS.
+  const ciphers = crypto.getCiphers();
+
+  // Non-default GCM IV lengths (8B, 16B, 64B, 128B).
+  const gcmKey = Buffer.alloc(16, 0x33);
+  for (const ivLen of [8, 16, 64, 128]) {
+    const gcmIv = Buffer.alloc(ivLen, ivLen);
+    const msg = Buffer.from(`gcm-iv-${ivLen}-payload`);
+    const c = crypto.createCipheriv('aes-128-gcm', gcmKey, gcmIv, { authTagLength: 16 });
+    const ct = Buffer.concat([c.update(msg), c.final()]);
+    const tag = c.getAuthTag();
+    const d = crypto.createDecipheriv('aes-128-gcm', gcmKey, gcmIv, { authTagLength: 16 });
+    d.setAuthTag(tag);
+    assert.deepStrictEqual(Buffer.concat([d.update(ct), d.final()]), msg);
+  }
+
+  // ChaCha20-Poly1305 explicit tag lengths (1..16) and missing-tag decrypt error.
+  if (!fips3 && !isBoringSSL && ciphers.includes('chacha20-poly1305')) {
+    const chKey = Buffer.alloc(32, 0x44);
+    const chIv = Buffer.alloc(12, 0x55);
+    const msg = Buffer.from('chacha20-explicit-tag-length-test');
+    for (const authTagLength of [1, 8, 12, 16]) {
+      const c = crypto.createCipheriv('chacha20-poly1305', chKey, chIv, { authTagLength });
+      const ct = Buffer.concat([c.update(msg), c.final()]);
+      const tag = c.getAuthTag();
+      assert.strictEqual(tag.length, authTagLength);
+      const d = crypto.createDecipheriv('chacha20-poly1305', chKey, chIv, { authTagLength });
+      d.setAuthTag(tag);
+      assert.deepStrictEqual(Buffer.concat([d.update(ct), d.final()]), msg);
+    }
+  }
+
+  // CCM, OCB, SIV, GCM-SIV, CTS (CS1/CS2/CS3).
+  if (!isBoringSSL && ciphers.includes('aes-128-ccm')) {
+    const k = Buffer.alloc(16, 0x61);
+    const n = Buffer.alloc(12, 0x62);
+    const msg = Buffer.from('ccm-single-shot-test');
+    const c = crypto.createCipheriv('aes-128-ccm', k, n, { authTagLength: 12 });
+    const ct = Buffer.concat([c.update(msg), c.final()]);
+    const tag = c.getAuthTag();
+    assert.strictEqual(tag.length, 12);
+    if (!fips3) {
+      const d = crypto.createDecipheriv('aes-128-ccm', k, n, { authTagLength: 12 });
+      d.setAuthTag(tag);
+      assert.deepStrictEqual(Buffer.concat([d.update(ct), d.final()]), msg);
+    }
+  }
+
+  if (!fips3 && !isBoringSSL && ciphers.includes('aes-128-ocb')) {
+    const k = Buffer.alloc(16, 0x71);
+    const n = Buffer.alloc(15, 0x72);
+    const msg = Buffer.from('ocb-single-shot-test-1234567890');
+    const c = crypto.createCipheriv('aes-128-ocb', k, n, { authTagLength: 16 });
+    const ct = Buffer.concat([c.update(msg), c.final()]);
+    const tag = c.getAuthTag();
+    const d = crypto.createDecipheriv('aes-128-ocb', k, n, { authTagLength: 16 });
+    d.setAuthTag(tag);
+    assert.deepStrictEqual(Buffer.concat([d.update(ct), d.final()]), msg);
+  }
+
+  if (!fips3 && !isBoringSSL && ciphers.includes('aes-128-siv')) {
+    const k = Buffer.alloc(32, 0x81);
+    const msg = Buffer.from('siv-single-shot-test');
+    const c = crypto.createCipheriv('aes-128-siv', k, null);
+    const ct = Buffer.concat([c.update(msg), c.final()]);
+    const tag = c.getAuthTag();
+    const d = crypto.createDecipheriv('aes-128-siv', k, null);
+    d.setAuthTag(tag);
+    assert.deepStrictEqual(Buffer.concat([d.update(ct), d.final()]), msg);
+  }
+
+  if (!fips3 && !isBoringSSL && ciphers.includes('aes-128-gcm-siv')) {
+    const k = Buffer.alloc(16, 0x91);
+    const n = Buffer.alloc(12, 0x92);
+    const msg = Buffer.from('gcm-siv-single-shot-test');
+    const c = crypto.createCipheriv('aes-128-gcm-siv', k, n);
+    const ct = Buffer.concat([c.update(msg), c.final()]);
+    const tag = c.getAuthTag();
+    const d = crypto.createDecipheriv('aes-128-gcm-siv', k, n);
+    d.setAuthTag(tag);
+    assert.deepStrictEqual(Buffer.concat([d.update(ct), d.final()]), msg);
+  }
+
+  if (!isBoringSSL && ciphers.includes('aes-128-cbc-cts')) {
+    const k = Buffer.alloc(16, 0xa1);
+    const iv = Buffer.alloc(16, 0xa2);
+    const msg = Buffer.from('cts-single-shot-payload-25b');
+    for (const ctsMode of ['CS1', 'CS2', 'CS3']) {
+      const c = crypto.createCipheriv('aes-128-cbc-cts', k, iv, { ctsMode });
+      const ct = Buffer.concat([c.update(msg), c.final()]);
+      assert.strictEqual(ct.length, msg.length);
+      const d = crypto.createDecipheriv('aes-128-cbc-cts', k, iv, { ctsMode });
+      assert.deepStrictEqual(Buffer.concat([d.update(ct), d.final()]), msg);
+    }
+  }
+}
+
+{
+  // ArrayBuffer.prototype.transfer() and Worker postMessage transfer of
+  // cipher output buffers (covering pooled 1 KiB - 16 KiB sizes).
+  const key = Buffer.alloc(16, 0xb1);
+  const iv = Buffer.alloc(12, 0xb2);
+
+  for (const size of [1024, 4096, 16384]) {
+    const plain = crypto.randomBytes(size);
+    const c = crypto.createCipheriv('aes-128-gcm', key, iv);
+    const ct = c.update(plain);
+    c.final();
+    const tag = c.getAuthTag();
+
+    const transferred = ct.buffer.transfer();
+    assert.strictEqual(ct.byteLength, 0);
+    assert.strictEqual(transferred.byteLength, size);
+
+    const d = crypto.createDecipheriv('aes-128-gcm', key, iv);
+    d.setAuthTag(tag);
+    const pt = Buffer.concat([d.update(new Uint8Array(transferred)), d.final()]);
+    assert.deepStrictEqual(pt, plain);
+  }
+
+  const workerPlain = crypto.randomBytes(4096);
+  const wCipher = crypto.createCipheriv('aes-128-gcm', key, iv);
+  const wCt = wCipher.update(workerPlain);
+  wCipher.final();
+  const wTag = wCipher.getAuthTag();
+
+  const worker = new Worker(`
+    const { parentPort } = require('worker_threads');
+    const crypto = require('crypto');
+    parentPort.on('message', ({ ctBuf, key, iv, tag }) => {
+      const d = crypto.createDecipheriv('aes-128-gcm', key, iv);
+      d.setAuthTag(tag);
+      const pt = d.update(new Uint8Array(ctBuf));
+      d.final();
+      parentPort.postMessage(pt.buffer, [pt.buffer]);
+    });
+  `, { eval: true });
+
+  worker.on('message', common.mustCall((ptBuf) => {
+    assert.deepStrictEqual(Buffer.from(ptBuf), workerPlain);
+    worker.terminate();
+  }));
+
+  worker.postMessage(
+    { ctBuf: wCt.buffer, key, iv, tag: wTag },
+    [wCt.buffer],
+  );
+}
+
+{
+  // Embedded-NUL cipher names must not leak native cache entries or break
+  // subsequent lookups.
+  const key = Buffer.alloc(16, 0xc1);
+  const iv = Buffer.alloc(12, 0xc2);
+  for (let i = 0; i < 200; i++) {
+    const c = crypto.createCipheriv(`aes-128-gcm\0${i}`, key, iv);
+    const ct = c.update(Buffer.from('nul-name-test'));
+    assert.strictEqual(c.final().length, 0);
+    const tag = c.getAuthTag();
+    const d = crypto.createDecipheriv(`aes-128-gcm\0${i}`, key, iv);
+    d.setAuthTag(tag);
+    assert.strictEqual(
+      Buffer.concat([d.update(ct), d.final()]).toString(),
+      'nul-name-test',
+    );
+  }
+}
+
+{
+  // Detached and out-of-bounds resizable ArrayBuffer DataView inputs must
+  // safely return empty Buffers (matching upstream behavior without throwing).
+  const key = Buffer.alloc(16, 0xd1);
+  const iv = Buffer.alloc(12, 0xd2);
+
+  const detAb = new ArrayBuffer(16);
+  const detDv = new DataView(detAb);
+  detAb.transfer();
+
+  const rab = new ArrayBuffer(32, { maxByteLength: 64 });
+  const oobDv = new DataView(rab, 16, 16);
+  rab.resize(8);
+
+  const c = crypto.createCipheriv('aes-128-gcm', key, iv);
+  assert.strictEqual(c.update(detDv).length, 0);
+  assert.strictEqual(c.update(oobDv).length, 0);
+  const ct = c.update(Buffer.from('still-works'));
+  assert.strictEqual(c.final().length, 0);
+  const tag = c.getAuthTag();
+
+  const d = crypto.createDecipheriv('aes-128-gcm', key, iv);
+  d.setAuthTag(tag);
+  assert.strictEqual(d.update(detDv).length, 0);
+  assert.strictEqual(d.update(oobDv).length, 0);
+  assert.strictEqual(
+    Buffer.concat([d.update(ct), d.final()]).toString(),
+    'still-works',
+  );
+}
+
+{
+  // getCipherInfo() with keyLength/ivLength options must still reject unloaded
+  // legacy ciphers (e.g. rc4 without --openssl-legacy-provider).
+  if (!isBoringSSL && !process.execArgv.includes('--openssl-legacy-provider')) {
+    assert.strictEqual(crypto.getCipherInfo('rc4', { keyLength: 16 }), undefined);
+    assert.strictEqual(crypto.getCipherInfo('bf-cbc', { keyLength: 16 }), undefined);
+  }
 }

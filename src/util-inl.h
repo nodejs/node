@@ -615,16 +615,20 @@ ArrayBufferViewContents<T, S>::ArrayBufferViewContents(
 template <typename T, size_t S>
   requires(sizeof(T) == 1)
 void ArrayBufferViewContents<T, S>::Read(v8::Local<v8::ArrayBufferView> abv) {
-  was_detached_ = abv->GetBuffer()->WasDetached();
   length_ = abv->ByteLength();
-  if (length_ > sizeof(stack_storage_) || abv->HasBuffer()) {
-    auto buf_data = abv->GetBuffer()->Data();
-    data_ = buf_data != nullptr ? static_cast<T*>(buf_data) + abv->ByteOffset()
-                                : stack_storage_;
-  } else {
-    abv->CopyContents(stack_storage_, sizeof(stack_storage_));
+  if (length_ <= sizeof(stack_storage_) && !abv->HasBuffer()) {
+    was_detached_ = false;
+    if (length_ > 0) {
+      abv->CopyContents(stack_storage_, length_);
+    }
     data_ = stack_storage_;
+    return;
   }
+  v8::Local<v8::ArrayBufferBase> buf = abv->GetBuffer();
+  was_detached_ = buf->WasDetached();
+  auto buf_data = buf->Data();
+  data_ = buf_data != nullptr ? static_cast<T*>(buf_data) + abv->ByteOffset()
+                              : stack_storage_;
 }
 
 template <typename T, size_t S>

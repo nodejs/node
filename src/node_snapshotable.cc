@@ -139,6 +139,7 @@ std::ostream& operator<<(std::ostream& output, const EnvSerializeInfo& i) {
          << "// -- performance_state ends --\n"
          << i.exit_info << ",  // exit_info\n"
          << i.stream_base_state << ",  // stream_base_state\n"
+         << i.cipher_scratch << ",  // cipher_scratch\n"
          << i.should_abort_on_uncaught_toggle
          << ",  // should_abort_on_uncaught_toggle\n"
          << "// -- principal_realm begins --\n"
@@ -518,6 +519,7 @@ EnvSerializeInfo SnapshotDeserializer::Read() {
       Read<performance::PerformanceState::SerializeInfo>();
   result.exit_info = ReadArithmetic<AliasedBufferIndex>();
   result.stream_base_state = ReadArithmetic<AliasedBufferIndex>();
+  result.cipher_scratch = ReadArithmetic<AliasedBufferIndex>();
   result.should_abort_on_uncaught_toggle = ReadArithmetic<AliasedBufferIndex>();
   result.principal_realm = Read<RealmSerializeInfo>();
   return result;
@@ -539,6 +541,7 @@ size_t SnapshotSerializer::Write(const EnvSerializeInfo& data) {
       data.performance_state);
   written_total += WriteArithmetic<AliasedBufferIndex>(data.exit_info);
   written_total += WriteArithmetic<AliasedBufferIndex>(data.stream_base_state);
+  written_total += WriteArithmetic<AliasedBufferIndex>(data.cipher_scratch);
   written_total +=
       WriteArithmetic<AliasedBufferIndex>(data.should_abort_on_uncaught_toggle);
   written_total += Write<RealmSerializeInfo>(data.principal_realm);

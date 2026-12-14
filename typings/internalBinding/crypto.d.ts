@@ -698,9 +698,13 @@ declare namespace InternalCryptoBinding {
   }
 
   interface CipherBaseHandle {
-    update(data: ByteSource, inputEncoding?: string): Buffer;
-    final(): Buffer;
-    getAuthTag(): Buffer;
+    update(
+      data: ByteSource,
+      inputEncoding?: string,
+    ): ArrayBuffer | number | undefined;
+    updateSmall(data: NodeJS.ArrayBufferView): number;
+    final(): number;
+    getAuthTag(): number;
     setAuthTag(tag: ByteSource): boolean;
     setAAD(aad: ByteSource, plaintextLength?: number): boolean;
     setAutoPadding(autoPadding: boolean): boolean;
@@ -929,10 +933,13 @@ export interface CryptoBinding {
     cipher: string,
     credential: InternalCryptoBinding.PreparedSecretKeyData,
     iv: InternalCryptoBinding.ByteSource | null,
-    authTagLength?: number,
+    authTagLength: number,
+    cipherId: number,
+    cipherCache: Record<string, number>,
     ctsMode?: 'CS1' | 'CS2' | 'CS3',
     xtsStandard?: 'GB' | 'IEEE',
   ) => InternalCryptoBinding.CipherBaseHandle;
+  cipherScratch: Uint8Array;
   DiffieHellman: new (
     sizeOrKey: number | InternalCryptoBinding.ByteSource,
     generator?: number | InternalCryptoBinding.ByteSource,
