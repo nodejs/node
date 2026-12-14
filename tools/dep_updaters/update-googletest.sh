@@ -64,37 +64,32 @@ FILES_TO_COPY="LICENSE googletest/include googletest/src"
   done
   tar -C "$WORKSPACE" -xzf "$LOCAL_TARBALL" --wildcards "$@"
 )
-LOCAL_COPY="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
-for p in $FILES_TO_COPY; do
-  replace_dir "$DEPS_DIR/googletest/$(basename "$p")" "$LOCAL_COPY/$p"
-done
-echo "$NEW_VERSION" > "$DEPS_DIR/googletest/VERSION"
+STAGING_DIR="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 
-echo "Updating googletest.gyp"
+echo "Generating googletest.gyp"
 
 GTEST_SOURCE=$(
-  cd "$DEPS_DIR/googletest"
-  find include src -type f \( -iname '*.h' -o -iname '*.cc' \)
+  cd "$STAGING_DIR/googletest" && \
+  find include src -type f \( -iname '*.h' -o -iname '*.cc' \) \
+  | LANG=C LC_ALL=C sort --stable
 )
-GTEST_SOURCE_SORTED=$(LANG=C LC_ALL=C sort --stable <<EOF
-$GTEST_SOURCE
-EOF
-)
-NEW_GYP=$(
+{
   sed "/'googletest_sources': \[/q" "$DEPS_DIR/googletest/googletest.gyp"
   while IFS= read -r f; do
-    if [ "$(basename "$f")" != "gtest_main.cc" ] &&
-       [ "$(basename "$f")" != "gtest-all.cc" ] &&
-       [ "$(basename "$f")" != "gtest_prod.h" ] ; then
-      echo "      '$f',"
-    fi
+    case "$(basename "$f")" in
+      gtest_main.cc|gtest-all.cc|gtest_prod.h) ;;
+      *) echo "      '$f'," ;;
+    esac
   done <<EOF
-$GTEST_SOURCE_SORTED
+$GTEST_SOURCE
 EOF
   sed -ne '/\]/,$ p' "$DEPS_DIR/googletest/googletest.gyp"
-)
+} > "$STAGING_DIR/googletest.gyp"
 
-echo "$NEW_GYP" >"$DEPS_DIR/googletest/googletest.gyp"
+for p in $FILES_TO_COPY googletest.gyp; do
+  replace_dir "$DEPS_DIR/googletest/$(basename "$p")" "$STAGING_DIR/$p"
+done
+echo "$NEW_VERSION" > "$DEPS_DIR/googletest/VERSION"
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need
