@@ -2,5 +2,5 @@
 // Refer to tools/dep_updaters/update-amaro.sh
 #ifndef SRC_AMARO_VERSION_H_
 #define SRC_AMARO_VERSION_H_
-#define AMARO_VERSION "1.3.0"
+#define AMARO_VERSION "2.0.1"
 #endif  // SRC_AMARO_VERSION_H_
