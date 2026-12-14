@@ -1,3 +1,5 @@
+#if HAVE_YAML
+
 #include "env-inl.h"
 #include "node_errors.h"
 #include "node_external_reference.h"
@@ -613,3 +615,5 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
 
 NODE_BINDING_CONTEXT_AWARE_INTERNAL(yaml, node::yaml::Initialize)
 NODE_BINDING_EXTERNAL_REFERENCE(yaml, node::yaml::RegisterExternalReferences)
+
+#endif  // HAVE_YAML

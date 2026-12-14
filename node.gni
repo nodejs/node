@@ -50,6 +50,9 @@ declare_args() {
   # Build node with SQLite support.
   node_use_sqlite = true
 
+  # Build node with YAML support.
+  node_use_yaml = true
+
   # Build node with FFI support.
   # Disabled in GN builds. The unofficial GN build does not support node:ffi.
   node_use_ffi = false

@@ -20,6 +20,7 @@
   withSQLite ? true,
   withSSL ? true,
   withTemporal ? true,
+  withYAML ? true,
   sharedLibDeps ? (
     import ./tools/nix/sharedLibDeps.nix {
       inherit
@@ -139,6 +140,7 @@ pkgs.mkShell {
       ++ pkgs.lib.optional withQuic "--experimental-quic"
       ++ pkgs.lib.optional (!withSQLite) "--without-sqlite"
       ++ pkgs.lib.optional (!withFFI) "--without-ffi"
+      ++ pkgs.lib.optional (!withYAML) "--without-yaml"
       ++ pkgs.lib.optional (!withSSL) "--without-ssl"
       ++ pkgs.lib.optional loadJSBuiltinsDynamically "--node-builtin-modules-path=${builtins.toString ./.}"
       ++ pkgs.lib.optional (useSeparateDerivationForV8 != false) "--without-bundled-v8"

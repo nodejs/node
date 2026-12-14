@@ -37,6 +37,11 @@ template("node_gn_build") {
     } else {
       defines += [ "HAVE_FFI=0" ]
     }
+    if (node_use_yaml) {
+      defines += [ "HAVE_YAML=1" ]
+    } else {
+      defines += [ "HAVE_YAML=0" ]
+    }
     if (node_use_amaro) {
       defines += [ "HAVE_AMARO=1" ]
     } else {
@@ -170,7 +175,6 @@ template("node_gn_build") {
       "deps/brotli",
       "deps/cares",
       "deps/histogram",
-      "deps/igname",
       "deps/llhttp",
       "deps/merve",
       "deps/nbytes",
@@ -213,6 +217,10 @@ template("node_gn_build") {
     if (node_use_sqlite) {
       deps += [ "deps/sqlite" ]
       sources += gypi_values.node_sqlite_sources
+    }
+    if (node_use_yaml) {
+      deps += [ "deps/igname" ]
+      sources += gypi_values.node_yaml_sources
     }
     if (node_enable_inspector) {
       deps += [
