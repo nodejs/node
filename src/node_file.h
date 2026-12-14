@@ -560,6 +560,11 @@ int SyncCallAndThrowOnError(Environment* env,
                             FSReqWrapSync* req_wrap,
                             Func fn,
                             Args... args);
+
+// Defined in node_file_lock.cc.
+void CreateFileLockPerIsolateProperties(IsolateData* isolate_data,
+                                        v8::Local<v8::ObjectTemplate> target);
+void RegisterFileLockExternalReferences(ExternalReferenceRegistry* registry);
 }  // namespace fs
 
 }  // namespace node

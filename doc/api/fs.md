@@ -382,6 +382,34 @@ added: v10.0.0
 
 * Type: {number} The numeric file descriptor managed by the {FileHandle} object.
 
+#### `filehandle.lock([options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1 - Experimental
+
+* `options` {Object}
+  * `mode` {string} `'exclusive'` or `'shared'`. **Default:** `'exclusive'`.
+  * `signal` {AbortSignal} Allows aborting a pending wait.
+* Returns: {Promise} Fulfills with `undefined` once the lock is held.
+
+Places an advisory lock on the file. If another open file holds a conflicting
+lock, waits until it is released. See [File locking][].
+
+```mjs
+import { open } from 'node:fs/promises';
+
+await using file = await open('app.lock', 'w');
+await file.lock();
+// The lock is released when `file` is closed, or by `file.unlock()`.
+```
+
+Aborting `options.signal` rejects the promise with an `AbortError`. On
+Windows, it also interrupts the wait. On other platforms, the wait goes on in
+the background and releases the lock if it acquires it.
+
 #### `filehandle.pull([...transforms][, options])`
 
 <!-- YAML
@@ -894,6 +922,38 @@ If the file previously was shorter than `len` bytes, it is extended, and the
 extended part is filled with null bytes (`'\0'`):
 
 If `len` is negative then `0` will be used.
+
+#### `filehandle.tryLock([options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1 - Experimental
+
+* `options` {Object}
+  * `mode` {string} `'exclusive'` or `'shared'`. **Default:** `'exclusive'`.
+* Returns: {Promise} Fulfills with `true` if the lock is now held, or `false`
+  if another open file holds a conflicting lock.
+
+Places an advisory lock on the file without waiting. See [File locking][].
+
+While a [`filehandle.lock()`][] call on the same `FileHandle` is pending, this
+fulfills with `false`. On platforms other than Windows, this includes a wait
+that was aborted, until that wait would have acquired the lock.
+
+#### `filehandle.unlock()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1 - Experimental
+
+* Returns: {Promise} Fulfills with `undefined` upon success.
+
+Releases the lock held on the file. Releasing a file that isn't locked
+succeeds. See [File locking][].
 
 #### `filehandle.utimes(atime, mtime)`
 
@@ -3978,6 +4038,23 @@ Creates a new link from the `existingPath` to the `newPath`. See the POSIX
 link(2) documentation for more detail. No arguments other than a possible
 exception are given to the completion callback.
 
+### `fs.lock(fd[, options], callback)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1 - Experimental
+
+* `fd` {integer}
+* `options` {Object}
+  * `mode` {string} `'exclusive'` or `'shared'`. **Default:** `'exclusive'`.
+* `callback` {Function}
+  * `err` {Error}
+
+Places an advisory lock on the file. If another open file holds a conflicting
+lock, waits until it is released, then calls `callback`. See [File locking][].
+
 ### `fs.lstat(path[, options], callback)`
 
 <!-- YAML
@@ -5387,6 +5464,24 @@ in the future.
 
 See the POSIX truncate(2) documentation for more details.
 
+### `fs.tryLock(fd[, options], callback)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1 - Experimental
+
+* `fd` {integer}
+* `options` {Object}
+  * `mode` {string} `'exclusive'` or `'shared'`. **Default:** `'exclusive'`.
+* `callback` {Function}
+  * `err` {Error}
+  * `acquired` {boolean} `false` if another open file holds a conflicting
+    lock.
+
+Places an advisory lock on the file without waiting. See [File locking][].
+
 ### `fs.unlink(path, callback)`
 
 <!-- YAML
@@ -5431,6 +5526,21 @@ unlink('path/file.txt', (err) => {
 directory, use [`fs.rmdir()`][].
 
 See the POSIX unlink(2) documentation for more details.
+
+### `fs.unlock(fd, callback)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1 - Experimental
+
+* `fd` {integer}
+* `callback` {Function}
+  * `err` {Error}
+
+Releases the lock held on the file. Releasing a file that isn't locked
+succeeds. See [File locking][].
 
 ### `fs.unwatchFile(filename[, listener])`
 
@@ -6658,6 +6768,21 @@ changes:
 Creates a new link from the `existingPath` to the `newPath`. See the POSIX
 link(2) documentation for more detail. Returns `undefined`.
 
+### `fs.lockSync(fd[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1 - Experimental
+
+* `fd` {integer}
+* `options` {Object}
+  * `mode` {string} `'exclusive'` or `'shared'`. **Default:** `'exclusive'`.
+
+Places an advisory lock on the file. If another open file holds a conflicting
+lock, blocks until it is released. See [File locking][].
+
 ### `fs.lstatSync(path[, options])`
 
 <!-- YAML
@@ -7342,6 +7467,21 @@ passed as the first argument. In this case, `fs.ftruncateSync()` is called.
 Passing a file descriptor is deprecated and may result in an error being thrown
 in the future.
 
+### `fs.tryLockSync(fd[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1 - Experimental
+
+* `fd` {integer}
+* `options` {Object}
+  * `mode` {string} `'exclusive'` or `'shared'`. **Default:** `'exclusive'`.
+* Returns: {boolean} `false` if another open file holds a conflicting lock.
+
+Places an advisory lock on the file without waiting. See [File locking][].
+
 ### `fs.unlinkSync(path)`
 
 <!-- YAML
@@ -7356,6 +7496,19 @@ changes:
 * `path` {string|Buffer|URL}
 
 Synchronous unlink(2). Returns `undefined`.
+
+### `fs.unlockSync(fd)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1 - Experimental
+
+* `fd` {integer}
+
+Releases the lock held on the file. Releasing a file that isn't locked
+succeeds. See [File locking][].
 
 ### `fs.utimesSync(path, atime, mtime)`
 
@@ -9832,10 +9985,85 @@ try {
 }
 ```
 
+### File locking
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1 - Experimental
+
+[`filehandle.lock()`][], [`fs.lock()`][] and the related functions place an
+advisory lock on a whole file. Processes and threads that lock the same file
+exclude each other. A lock doesn't stop anyone from reading or writing the
+file.
+
+* An exclusive lock conflicts with any other lock on the file. Shared locks
+  only conflict with exclusive ones.
+* A lock belongs to the open file, not to the process. Two opens of the same
+  file conflict, even in one process or in different worker threads. A file
+  descriptor duplicated from another one in the same process shares its lock.
+* Child processes don't inherit files that Node.js opens. On Unix, a file
+  descriptor passed to a child process in the [`options.stdio`][] of
+  [`child_process.spawn()`][] shares its lock, and the lock is released only
+  once both processes have closed the file. On Windows, the child doesn't
+  share the lock: its lock calls on that file conflict with the parent's lock,
+  and the lock is released when the parent closes the file.
+* Closing an unrelated file descriptor for the same file doesn't release the
+  lock.
+* The lock is released by an unlock call, when the file is closed, or when the
+  process exits, including when it crashes.
+* Locking a file again through the same open file replaces its lock, for
+  example to change a shared lock into an exclusive one. This isn't atomic:
+  the old lock is released first, and another process may take the lock in
+  between. If the new lock is never taken, for example because the wait for
+  it was aborted, the file is left unlocked.
+* A wait for a lock runs on its own thread, not on the libuv threadpool.
+* On Windows, other calls on a file descriptor or `FileHandle` that is waiting
+  for a lock, such as `stat()` or `read()`, wait until the lock is acquired or
+  the wait is aborted. A call made from the libuv threadpool holds its thread
+  for that time. Use a separately opened file for other I/O during the wait.
+* A file opened with any flags can be locked on Unix, including read-only
+  (`'r'`) and append-only (`'a'`) files. On Windows, the file must be opened
+  for reading or writing: a file opened with `'a'` fails to lock, so use
+  `'a+'` to create a lock file that may not exist yet.
+
+To guard data that is replaced or deleted, such as a file written by renaming
+a temporary file over it, lock a separate file that stays in place instead:
+
+```mjs
+import { open, rename, writeFile } from 'node:fs/promises';
+
+await using lock = await open('data.json.lock', 'a+');
+await lock.lock();
+await writeFile('data.json.tmp', JSON.stringify({ updated: Date.now() }));
+await rename('data.json.tmp', 'data.json');
+```
+
+Don't delete a lock file, even after unlocking it. A process waiting on the
+deleted file would get the lock while another process creates a new file at
+the same path and locks that, so both would hold a lock.
+
+On Unix, locks use flock(2), and interoperate with other programs that use
+flock(2) on the same file. On Windows, locks use `LockFileEx()` on a single
+byte far past the end of the file, so they don't block reads and writes.
+Locks are not available on AIX and IBM i.
+
+Locks on network file systems, such as NFS and SMB, may not work as
+described. On Linux, NFS implements flock(2) with fcntl(2) locks, which closing
+any file descriptor for the file releases. The wait for a held lock closes a
+file descriptor of its own when it ends, so on NFS a lock acquired by waiting
+is released right away. Locks on an SMB share depend on the
+server, and may not conflict with locks that other machines take.
+
+Files in a [`node:vfs`][] virtual file system can't be locked. Locking one fails with
+`ENOTSUP`.
+
 ### Threadpool usage
 
 All callback and promise-based file system APIs (with the exception of
-`fs.FSWatcher()`) use libuv's threadpool. This can have surprising and negative
+`fs.FSWatcher()` and waits for a [file lock][File locking]) use libuv's
+threadpool. This can have surprising and negative
 performance implications for some applications. See the
 [`UV_THREADPOOL_SIZE`][] documentation for more information.
 
@@ -9935,6 +10163,7 @@ the file contents.
 [Common System Errors]: errors.md#common-system-errors
 [FS constants]: #fs-constants
 [File access constants]: #file-access-constants
+[File locking]: #file-locking
 [File modes]: #file-modes
 [File timestamp constants]: #file-timestamp-constants
 [Glob patterns]: #glob-patterns
@@ -9950,9 +10179,11 @@ the file contents.
 [`ReadDirectoryChangesW`]: https://docs.microsoft.com/en-us/windows/desktop/api/winbase/nf-winbase-readdirectorychangesw
 [`UV_THREADPOOL_SIZE`]: cli.md#uv_threadpool_sizesize
 [`await using`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/await_using
+[`child_process.spawn()`]: child_process.md#child_processspawncommand-args-options
 [`event ports`]: https://illumos.org/man/port_create
 [`filehandle.createReadStream()`]: #filehandlecreatereadstreamoptions
 [`filehandle.createWriteStream()`]: #filehandlecreatewritestreamoptions
+[`filehandle.lock()`]: #filehandlelockoptions
 [`filehandle.pull()`]: #filehandlepulltransforms-options
 [`filehandle.writeFile()`]: #filehandlewritefiledata-options
 [`fs.access()`]: #fsaccesspath-mode-callback
@@ -9969,6 +10200,7 @@ the file contents.
 [`fs.futimes()`]: #fsfutimesfd-atime-mtime-callback
 [`fs.glob()`]: #fsglobpattern-options-callback
 [`fs.globSync()`]: #fsglobsyncpattern-options
+[`fs.lock()`]: #fslockfd-options-callback
 [`fs.lstat()`]: #fslstatpath-options-callback
 [`fs.lutimes()`]: #fslutimespath-atime-mtime-callback
 [`fs.mkdir()`]: #fsmkdirpath-options-callback
@@ -10010,6 +10242,8 @@ the file contents.
 [`kqueue(2)`]: https://www.freebsd.org/cgi/man.cgi?query=kqueue&sektion=2
 [`minimatch`]: https://github.com/isaacs/minimatch
 [`node:stream/iter`]: stream_iter.md
+[`node:vfs`]: vfs.md
+[`options.stdio`]: child_process.md#optionsstdio
 [`path.matchesGlob()`]: path.md#pathmatchesglobpath-pattern
 [`statfs.bsize`]: #statfsbsize
 [`stream.getDefaultHighWaterMark()`]: stream.md#streamgetdefaulthighwatermarkobjectmode
