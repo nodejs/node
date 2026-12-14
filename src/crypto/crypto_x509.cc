@@ -1826,8 +1826,7 @@ MaybeLocal<Object> X509Certificate::GetPeerCert(Environment* env,
   OPENSSL_SIZE_T issuers_start = 0;
 
   X509Pointer cert;
-  if ((flag & GetPeerCertificateFlag::SERVER) ==
-      GetPeerCertificateFlag::SERVER) {
+  if (flag == GetPeerCertificateFlag::SERVER) {
     cert = X509Pointer::PeerFrom(ssl);
   }
 

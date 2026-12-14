@@ -203,10 +203,6 @@ void CheckThrow(Environment* env, SignBase::Error error) {
     case SignBase::Error::MalformedSignature:
       return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Malformed signature");
 
-    case SignBase::Error::ContextUnsupported:
-      return THROW_ERR_CRYPTO_OPERATION_FAILED(
-          env, "Context parameter is unsupported");
-
     case SignBase::Error::Init:
     case SignBase::Error::Update:
     case SignBase::Error::PrivateKey:

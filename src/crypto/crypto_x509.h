@@ -30,9 +30,7 @@ class ManagedX509 final : public MemoryRetainer {
   ManagedX509(const ManagedX509&) = delete;
   ManagedX509& operator=(const ManagedX509&) = delete;
 
-  inline operator bool() const { return !!cert_; }
   inline X509* get() { return cert_.get(); }
-  inline ncrypto::X509View view() const { return cert_; }
   inline operator ncrypto::X509View() const { return cert_; }
 
   void MemoryInfo(MemoryTracker* tracker) const override;
@@ -176,20 +174,6 @@ class X509Certificate final : public BaseObject {
   size_t snapshot_index_ = 0;
   BaseObjectPtr<X509Certificate> issuer_cert_;
 };
-
-inline X509Certificate::GetPeerCertificateFlag operator|(
-    X509Certificate::GetPeerCertificateFlag lhs,
-    X509Certificate::GetPeerCertificateFlag rhs) {
-  return static_cast<X509Certificate::GetPeerCertificateFlag>(
-      static_cast<int>(lhs) | static_cast<int>(rhs));
-}
-
-inline X509Certificate::GetPeerCertificateFlag operator&(
-    X509Certificate::GetPeerCertificateFlag lhs,
-    X509Certificate::GetPeerCertificateFlag rhs) {
-  return static_cast<X509Certificate::GetPeerCertificateFlag>(
-      static_cast<int>(lhs) & static_cast<int>(rhs));
-}
 
 }  // namespace crypto
 }  // namespace node

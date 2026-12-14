@@ -54,7 +54,6 @@ constexpr size_t kSizeOf_EVP_CIPHER_CTX = 168;
 constexpr size_t kSizeOf_EVP_MAC_CTX = 16;
 constexpr size_t kSizeOf_EVP_MD_CTX = 48;
 constexpr size_t kSizeOf_EVP_PKEY = 72;
-constexpr size_t kSizeOf_EVP_PKEY_CTX = 80;
 constexpr size_t kSizeOf_HMAC_CTX = 32;
 constexpr size_t kSizeOf_SSL_CTX = 240;
 constexpr size_t kSizeOf_X509 = 128;
@@ -110,12 +109,10 @@ void Decode(const v8::FunctionCallbackInfo<v8::Value>& args,
   V(CONTEXT_UNSUPPORTED, "Context parameter is unsupported")                   \
   V(DECAPSULATION_FAILED, "Decapsulation failed")                              \
   V(DERIVING_BITS_FAILED, "Deriving bits failed")                              \
-  V(ECDH_FAILED, "ECDH key agreement failed")                                  \
   V(ENCAPSULATION_FAILED, "Encapsulation failed")                              \
   V(HKDF_FAILED, "HKDF derivation failed")                                     \
   V(INVALID_KEY_TYPE, "Invalid key type")                                      \
   V(KEY_GENERATION_JOB_FAILED, "Key generation job failed")                    \
-  V(KMAC_FAILED, "KMAC derivation failed")                                     \
   V(OK, "Ok")                                                                  \
   V(PBKDF2_FAILED, "PBKDF2 derivation failed")                                 \
   V(SCRYPT_FAILED, "scrypt derivation failed")                                 \
