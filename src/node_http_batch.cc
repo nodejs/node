@@ -2786,7 +2786,9 @@ void BatchServer::Adopt(const FunctionCallbackInfo<Value>& args) {
     server->env()->CloseHandle(conn->handle(), OnConnectionClosed);
     return args.GetReturnValue().Set(err != 0 ? err : UV_ENOMEM);
   }
-  if (server->connections_ != nullptr) server->RestartSweep();
+  // Restarting the timer for every connection would keep it from firing.
+  if (!uv_is_active(reinterpret_cast<uv_handle_t*>(server->sweep_)))
+    server->RestartSweep();
   args.GetReturnValue().Set(0);
 #endif
 }
@@ -2928,7 +2930,7 @@ void BatchServer::SetTimeouts(const FunctionCallbackInfo<Value>& args) {
   server->checking_interval_ = values[4];
   server->default_timeout_ = values[5];
   server->handshake_timeout_ = values[6];
-  if (server->listener_ != nullptr) server->RestartSweep();
+  server->RestartSweep();
 }
 
 void BatchServer::ConnectionCount(const FunctionCallbackInfo<Value>& args) {
