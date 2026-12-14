@@ -148,12 +148,18 @@ class TrackedStringResource : private RefTracker {
   }
 
  protected:
-  // The only time Finalize() gets called before destructor is if the
+  // Once V8 has disposed of this resource, Finalize() runs on the JS thread
+  // from the env's GC finalizer queue, or from env teardown, and deletes it.
+  // Otherwise Finalize() gets called before the destructor only if the
   // environment is dying. Finalize() expects that the item will be unlinked,
   // so we do it here. V8 will still call destructor on us later, so we don't do
   // any deleting here. We just null out env to avoid passing a stale pointer
   // to the user's finalizer when V8 does finally call destructor.
   void Finalize() override {
+    if (disposed_) {
+      delete this;
+      return;
+    }
     Unlink();
     finalizer_.ResetEnv();
   }
@@ -163,8 +169,23 @@ class TrackedStringResource : private RefTracker {
     finalizer_.CallFinalizer();
   }
 
+  // Called from Dispose(), which V8 may run on a GC worker thread, or on the JS
+  // thread with garbage collection disallowed. The user finalizer has to run on
+  // the JS thread outside of that, so hand this over to the env. Once the env
+  // is gone, the finalizer runs here with a null env, as documented.
+  void ScheduleDelete() {
+    napi_env env = finalizer_.env();
+    if (env == nullptr) {
+      delete this;
+      return;
+    }
+    disposed_ = true;
+    env->EnqueueFinalizerFromGC(this);
+  }
+
  private:
   Finalizer finalizer_;
+  bool disposed_ = false;
 };
 
 class ExternalOneByteStringResource final
@@ -184,6 +205,8 @@ class ExternalOneByteStringResource final
   size_t length() const override { return length_; }
 
  private:
+  void Dispose() override { ScheduleDelete(); }
+
   const char* string_;
   const size_t length_;
 };
@@ -204,6 +227,8 @@ class ExternalStringResource final : public v8::String::ExternalStringResource,
   size_t length() const override { return length_; }
 
  private:
+  void Dispose() override { ScheduleDelete(); }
+
   const uint16_t* string_;
   const size_t length_;
 };
