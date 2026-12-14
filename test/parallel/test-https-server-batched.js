@@ -6,6 +6,7 @@ const assert = require('assert');
 const https = require('https');
 const net = require('net');
 const tls = require('tls');
+const { Duplex } = require('stream');
 const fixtures = require('../common/fixtures');
 const { untrustedLeafErrorCode } = require('../common/tls');
 
@@ -302,6 +303,19 @@ test('ALPNProtocols and ALPNCallback', async () => {
                                     { ALPNProtocols: ['a', 'b'] });
   assert.strictEqual(alpn, 'b');
   await stop(withCallback);
+
+  // No protocols to pick from: none is selected.
+  const without = https.createServer({
+    batched: true,
+    ...tlsOptions,
+    ALPNProtocols: [],
+  }, common.mustCall((req, res) => res.end('ok')));
+  await new Promise((resolve) => without.listen(0, '127.0.0.1', resolve));
+  assert.strictEqual(
+    (await tlsRequest(without.address().port,
+                      { ALPNProtocols: ['http/1.1'] })).alpn,
+    false);
+  await stop(without);
 });
 
 test('keylog and tlsClientError', async () => {
@@ -602,14 +616,21 @@ test('a connection reset during the handshake is a tlsClientError', async () => 
   const server = https.createServer({
     batched: true,
     ...tlsOptions,
-    // The handshake waits for a context that never comes.
-    SNICallback: common.mustCall(() => transport.resetAndDestroy()),
-  }, common.mustNotCall());
+    // The handshake waits for a context that never comes, and what the
+    // client sends in the meantime waits with it.
+    SNICallback: common.mustCall(() => {
+      transport.write('more', common.mustCall(async () => {
+        assert.strictEqual((await request(port, false, '/')).data, 'ok');
+        transport.resetAndDestroy();
+      }));
+    }),
+  }, common.mustCall((req, res) => res.end('ok')));
   const error = new Promise((resolve) => {
     server.on('tlsClientError', common.mustCall(resolve));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  transport = net.connect(server.address().port, '127.0.0.1');
+  const { port } = server.address();
+  transport = net.connect(port, '127.0.0.1');
   const socket = tls.connect({
     socket: transport,
     servername: 'a.example',
@@ -619,6 +640,152 @@ test('a connection reset during the handshake is a tlsClientError', async () => 
   const err = await error;
   assert.strictEqual(err.code, 'ECONNRESET');
   assert.strictEqual(err.message, 'socket hang up');
+  await stop(server);
+});
+
+test('connections that end before the handshake starts are not errors', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.end('ok');
+  }));
+  server.on('tlsClientError', common.mustNotCall());
+  const connected = () => new Promise((resolve) => {
+    const socket = net.connect(port, '127.0.0.1', () => resolve(socket));
+    socket.on('error', () => {});
+  });
+  // The server answers the end of the stream with its own.
+  const ended = await connected();
+  ended.end();
+  await new Promise((resolve) => ended.on('close', resolve));
+
+  const reset = await connected();
+  reset.resetAndDestroy();
+  assert.strictEqual((await request(port, false, '/')).data, 'ok');
+  await stop(server);
+});
+
+test('connections that break once they are secure just close', async () => {
+  const { server, port } = await start(common.mustNotCall());
+  server.on('tlsClientError', common.mustNotCall());
+  const breaks = [
+    (transport) => transport.resetAndDestroy(),
+    // Not a TLS record.
+    (transport) => transport.write(Buffer.alloc(64, 0xff)),
+  ];
+  for (const breakIt of breaks) {
+    const transport = net.connect(port, '127.0.0.1');
+    const closed = new Promise((resolve) => {
+      server.once('secureConnection', common.mustCall((socket) => {
+        socket.on('close', resolve);
+        breakIt(transport);
+      }));
+    });
+    const socket = tls.connect({ socket: transport, rejectUnauthorized: false });
+    socket.on('error', () => {});
+    await closed;
+    transport.destroy();
+  }
+  await stop(server);
+});
+
+test('an alert during the handshake is a tlsClientError', async () => {
+  const { server, port } = await start(common.mustNotCall());
+  const error = new Promise((resolve) => {
+    server.on('tlsClientError', common.mustCall(resolve));
+  });
+  const transport = net.connect(port, '127.0.0.1');
+  transport.on('error', () => {});
+  // The client side of the handshake, whose records go out as they are,
+  // and which never sees the answer of the server.
+  const wire = new Duplex({
+    read() {},
+    write(chunk, encoding, callback) { transport.write(chunk, callback); },
+  });
+  const socket = tls.connect({
+    socket: wire,
+    maxVersion: 'TLSv1.2',
+    rejectUnauthorized: false,
+  });
+  socket.on('error', () => {});
+  // A fatal unknown_ca alert in place of the rest of the handshake.
+  transport.once('data', common.mustCall(() => {
+    transport.write(Buffer.from([0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x30]));
+  }));
+  assert.strictEqual((await error).code, 'ERR_SSL_TLSV1_ALERT_UNKNOWN_CA');
+  transport.destroy();
+  wire.destroy();
+  await stop(server);
+});
+
+test('writes before the connection is secure close it', async () => {
+  const { server, port } = await start(common.mustNotCall());
+  const closed = new Promise((resolve) => {
+    server.on('connection', common.mustCall((socket) => {
+      socket.on('close', resolve);
+      socket.write('too early');
+    }));
+  });
+  const socket = tls.connect({
+    port,
+    host: '127.0.0.1',
+    rejectUnauthorized: false,
+  }, common.mustNotCall());
+  socket.on('error', () => {});
+  await Promise.all([
+    closed,
+    new Promise((resolve) => socket.on('close', resolve)),
+  ]);
+  await stop(server);
+});
+
+test('a socket timeout set before the connection is secure is kept', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.end('ok');
+  }));
+  server.setTimeout(1, common.mustNotCall());
+  server.on('connection', common.mustCall((socket) => {
+    socket.setTimeout(60_000);
+  }));
+  const closed = new Promise((resolve) => {
+    server.on('secureConnection', common.mustCall((socket) => {
+      socket.on('close', resolve);
+    }));
+  });
+  assert.strictEqual((await tlsRequest(port)).body, 'ok');
+  await closed;
+  await stop(server);
+});
+
+test('only the handshake has a time limit until a connection is secure', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.end('ok');
+  }));
+  server.on('tlsClientError', common.mustNotCall());
+  let open = true;
+  const stalled = net.connect(port, '127.0.0.1');
+  stalled.on('error', () => {});
+  stalled.on('close', () => { open = false; });
+  // The server has accepted the first connection by now.
+  assert.strictEqual((await request(port, false, '/')).data, 'ok');
+
+  server.connectionsCheckingInterval = 1;
+  server.headersTimeout = 1;
+  server.requestTimeout = 1;
+  // A request head that takes too long tells that connections were checked.
+  const text = await new Promise((resolve) => {
+    const socket = tls.connect({
+      port,
+      host: '127.0.0.1',
+      rejectUnauthorized: false,
+    }, () => socket.write('GET / HTTP/1.1\r\n'));
+    let received = '';
+    socket.setEncoding('latin1');
+    socket.on('data', (chunk) => { received += chunk; });
+    socket.on('error', () => {});
+    socket.on('close', () => resolve(received));
+  });
+  assert.match(text, /^HTTP\/1\.1 408 Request Timeout\r\n/);
+  assert.strictEqual(open, true);
+  stalled.destroy();
   await stop(server);
 });
 
