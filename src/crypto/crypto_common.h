@@ -9,7 +9,9 @@
 #include "node_crypto.h"
 #include "v8.h"
 
+#include <optional>
 #include <string>
+#include <string_view>
 
 namespace node {
 namespace crypto {
@@ -29,6 +31,11 @@ v8::MaybeLocal<v8::Object> GetCipherInfo(Environment* env,
 
 v8::MaybeLocal<v8::Object> GetEphemeralKey(Environment* env,
                                            const ncrypto::SSLPointer& ssl);
+
+// Returns the name of the group negotiated for key agreement, or
+// std::nullopt before the handshake or when it is not known.
+std::optional<std::string_view> GetNegotiatedGroupName(
+    const ncrypto::SSLPointer& ssl);
 
 v8::MaybeLocal<v8::Value> GetPeerCert(Environment* env,
                                       const ncrypto::SSLPointer& ssl,
