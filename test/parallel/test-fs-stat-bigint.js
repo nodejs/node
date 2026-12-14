@@ -19,18 +19,23 @@ function getFilename() {
 }
 
 function verifyStats(bigintStats, numStats, allowableDelta) {
+  assert(bigintStats instanceof fs.Stats);
+  assert(numStats instanceof fs.Stats);
+
+  for (const key of ['atime', 'mtime', 'ctime', 'birthtime']) {
+    const time = numStats[key].getTime();
+    const time2 = bigintStats[key].getTime();
+    assert(
+      time - time2 <= allowableDelta,
+      `difference of ${key}.getTime() should <= ${allowableDelta}.\n` +
+      `Number version ${time}, BigInt version ${time2}`);
+  }
+
   // allowableDelta: It's possible that the file stats are updated between the
   // two stat() calls so allow for a small difference.
   for (const key of Object.keys(numStats)) {
     const val = numStats[key];
-    if (isDate(val)) {
-      const time = val.getTime();
-      const time2 = bigintStats[key].getTime();
-      assert(
-        time - time2 <= allowableDelta,
-        `difference of ${key}.getTime() should <= ${allowableDelta}.\n` +
-        `Number version ${time}, BigInt version ${time2}n`);
-    } else if (key === 'mode') {
+    if (key === 'mode') {
       assert.strictEqual(bigintStats[key], BigInt(val));
       assert.strictEqual(
         bigintStats.isBlockDevice(),
@@ -67,17 +72,28 @@ function verifyStats(bigintStats, numStats, allowableDelta) {
       const msFromBigIntNs = Number(nsFromBigInt / (10n ** 6n));
       const msFromNum = numStats[key];
 
+      assert.strictEqual(typeof msFromBigInt, 'number');
+      assert.strictEqual(typeof msFromNum, 'number');
+
       assert(
-        msFromNum - Number(msFromBigInt) <= allowableDelta,
+        msFromNum - msFromBigInt <= allowableDelta,
         `Number version ${key} = ${msFromNum}, ` +
-        `BigInt version ${key} = ${msFromBigInt}n, ` +
+        `BigInt version ${key} = ${msFromBigInt}, ` +
         `Allowable delta = ${allowableDelta}`);
 
       assert(
-        msFromNum - Number(msFromBigIntNs) <= allowableDelta,
+        msFromNum - msFromBigIntNs <= allowableDelta,
         `Number version ${key} = ${msFromNum}, ` +
         `BigInt version ${nsKey} = ${nsFromBigInt}n` +
         ` = ${msFromBigIntNs}ms, Allowable delta = ${allowableDelta}`);
+    } else if (key.endsWith('Ns')) {
+      assert.strictEqual(typeof bigintStats[key], 'bigint');
+      assert.strictEqual(typeof val, 'bigint');
+      assert(
+        Number((val - bigintStats[key]) / (10n ** 6n)) <= allowableDelta,
+        `Number version ${key} = ${val}n, ` +
+        `BigInt version ${key} = ${bigintStats[key]}n, ` +
+        `Allowable delta = ${allowableDelta}`);
     } else if (key === 'blocks') {
       // Some file systems (e.g. ZFS on SmartOS) update the block count of a
       // freshly written file asynchronously, so it can change between the
@@ -220,34 +236,25 @@ if (!common.isWindows) {
 })().then(common.mustCall());
 
 {
-  // These two tests have an equivalent in ./test-fs-stat.js
+  // This test has an equivalent in ./test-fs-stat.js
 
-  // BigIntStats Date properties can be set before reading them
+  // BigInt Stats Date and Temporal.Instant properties are read-only getters and cached
   fs.stat(__filename, { bigint: true }, common.mustSucceed((s) => {
-    s.atime = 2;
-    s.mtime = 3;
-    s.ctime = 4;
-    s.birthtime = 5;
+    for (const k of ['atime', 'mtime', 'ctime', 'birthtime']) {
+      const date = s[k];
+      assert.ok(isDate(date));
+      assert.strictEqual(s[k], date);
+      assert.throws(() => { s[k] = 2; }, { name: 'TypeError' });
+      assert.strictEqual(s[k], date);
+    }
 
-    assert.strictEqual(s.atime, 2);
-    assert.strictEqual(s.mtime, 3);
-    assert.strictEqual(s.ctime, 4);
-    assert.strictEqual(s.birthtime, 5);
-  }));
-
-  // BigIntStats Date properties can be set after reading them
-  fs.stat(__filename, { bigint: true }, common.mustSucceed((s) => {
-    // eslint-disable-next-line no-unused-expressions
-    s.atime, s.mtime, s.ctime, s.birthtime;
-
-    s.atime = 2;
-    s.mtime = 3;
-    s.ctime = 4;
-    s.birthtime = 5;
-
-    assert.strictEqual(s.atime, 2);
-    assert.strictEqual(s.mtime, 3);
-    assert.strictEqual(s.ctime, 4);
-    assert.strictEqual(s.birthtime, 5);
+    for (const k of ['atimeInstant', 'mtimeInstant', 'ctimeInstant', 'birthtimeInstant']) {
+      assert.throws(() => { s[k] = 2; }, { name: 'TypeError' });
+      if (common.hasTemporal) {
+        const instant = s[k];
+        assert.ok(instant instanceof globalThis.Temporal.Instant);
+        assert.strictEqual(s[k], instant);
+      }
+    }
   }));
 }

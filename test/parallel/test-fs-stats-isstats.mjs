@@ -24,6 +24,7 @@ for (const value of [
   Symbol(),
   {},
   { __proto__: null },
+  { __proto__: Stats.prototype },
   [],
   Promise.resolve(),
   class Stats {},

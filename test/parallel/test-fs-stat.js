@@ -85,6 +85,7 @@ fs.stat(__filename, common.mustSucceed((s) => {
     'gid', 'rdev', 'blksize', 'ino', 'size', 'blocks',
     'atime', 'mtime', 'ctime', 'birthtime',
     'atimeMs', 'mtimeMs', 'ctimeMs', 'birthtimeMs',
+    'atimeNs', 'mtimeNs', 'ctimeNs', 'birthtimeNs',
   ].forEach(function(k) {
     assert.ok(k in s, `${k} should be in Stats`);
     assert.notStrictEqual(s[k], undefined, `${k} should not be undefined`);
@@ -94,7 +95,12 @@ fs.stat(__filename, common.mustSucceed((s) => {
     'dev', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'blksize', 'ino', 'size',
     'blocks', 'atimeMs', 'mtimeMs', 'ctimeMs', 'birthtimeMs',
   ].forEach((k) => {
+    assert.ok(Object.hasOwn(s, k), `${k} should be an own property`);
     assert.strictEqual(typeof s[k], 'number', `${k} should be a number`);
+  });
+  ['atimeNs', 'mtimeNs', 'ctimeNs', 'birthtimeNs'].forEach((k) => {
+    assert.ok(Object.hasOwn(s, k), `${k} should be an own property`);
+    assert.strictEqual(typeof s[k], 'bigint', `${k} should be a bigint`);
   });
   ['atime', 'mtime', 'ctime', 'birthtime'].forEach((k) => {
     assert.ok(s[k] instanceof Date, `${k} should be a Date`);
@@ -161,45 +167,51 @@ fs.lstat(__filename, undefined, common.mustCall());
     code: 'ERR_ILLEGAL_CONSTRUCTOR',
     name: 'TypeError',
   };
-  assert.throws(() => fs.Stats(), illegalConstructor);
+  assert.throws(() => fs.Stats(), { name: 'TypeError' });
   assert.throws(() => new fs.Stats(), illegalConstructor);
   assert.throws(() => new fs.Stats(0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                                    0, 0, 0, 0, 0, 0, 0, 0), illegalConstructor);
 
   // The class remains exported so that instanceof checks keep working.
   assert(fs.statSync(__filename) instanceof fs.Stats);
+  assert(fs.statSync(__filename, { bigint: true }) instanceof fs.Stats);
 }
 
 {
-  // These two tests have an equivalent in ./test-fs-stat-bigint.js
+  // This test has an equivalent in ./test-fs-stat-bigint.js
 
-  // Stats Date properties can be set before reading them
+  // Stats Date and Temporal.Instant properties are read-only getters and cached
   fs.stat(__filename, common.mustSucceed((s) => {
-    s.atime = 2;
-    s.mtime = 3;
-    s.ctime = 4;
-    s.birthtime = 5;
+    for (const k of ['atime', 'mtime', 'ctime', 'birthtime']) {
+      assert.ok(!Object.hasOwn(s, k));
+      const desc = Object.getOwnPropertyDescriptor(fs.Stats.prototype, k);
+      assert.strictEqual(typeof desc.get, 'function');
+      assert.strictEqual(desc.set, undefined);
+      assert.strictEqual(desc.enumerable, true);
 
-    assert.strictEqual(s.atime, 2);
-    assert.strictEqual(s.mtime, 3);
-    assert.strictEqual(s.ctime, 4);
-    assert.strictEqual(s.birthtime, 5);
-  }));
+      const date = s[k];
+      assert.ok(date instanceof Date);
+      assert.ok(!Object.hasOwn(s, k));
+      assert.strictEqual(s[k], date);
+      assert.throws(() => { s[k] = 2; }, { name: 'TypeError' });
+      assert.strictEqual(s[k], date);
+    }
 
-  // Stats Date properties can be set after reading them
-  fs.stat(__filename, common.mustSucceed((s) => {
-    // eslint-disable-next-line no-unused-expressions
-    s.atime, s.mtime, s.ctime, s.birthtime;
+    for (const k of ['atimeInstant', 'mtimeInstant', 'ctimeInstant', 'birthtimeInstant']) {
+      assert.ok(!Object.hasOwn(s, k));
+      const desc = Object.getOwnPropertyDescriptor(fs.Stats.prototype, k);
+      assert.strictEqual(typeof desc.get, 'function');
+      assert.strictEqual(desc.set, undefined);
+      assert.strictEqual(desc.enumerable, true);
+      assert.throws(() => { s[k] = 2; }, { name: 'TypeError' });
 
-    s.atime = 2;
-    s.mtime = 3;
-    s.ctime = 4;
-    s.birthtime = 5;
-
-    assert.strictEqual(s.atime, 2);
-    assert.strictEqual(s.mtime, 3);
-    assert.strictEqual(s.ctime, 4);
-    assert.strictEqual(s.birthtime, 5);
+      if (common.hasTemporal) {
+        const instant = s[k];
+        assert.ok(instant instanceof globalThis.Temporal.Instant);
+        assert.ok(!Object.hasOwn(s, k));
+        assert.strictEqual(s[k], instant);
+      }
+    }
   }));
 }
 
@@ -210,6 +222,29 @@ fs.lstat(__filename, undefined, common.mustCall());
       code: 'ERR_INVALID_ARG_TYPE',
     },
   );
+}
+
+{
+  // Test toJSON() omits *Ns properties and converts bigint properties to number
+  for (const bigint of [false, true]) {
+    const stats = fs.statSync(__filename, { bigint });
+    stats.customProp = 'hello';
+    stats.customBigInt = 42n;
+    const json = stats.toJSON();
+    for (const k of ['atimeNs', 'mtimeNs', 'ctimeNs', 'birthtimeNs']) {
+      assert.strictEqual(Object.hasOwn(json, k), false);
+    }
+    for (const k of [
+      'dev', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'blksize', 'ino', 'size',
+      'blocks', 'atimeMs', 'mtimeMs', 'ctimeMs', 'birthtimeMs',
+    ]) {
+      assert.strictEqual(typeof json[k], 'number');
+      assert.strictEqual(json[k], Number(stats[k]));
+    }
+    assert.strictEqual(json.customProp, 'hello');
+    assert.strictEqual(json.customBigInt, 42);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(stats)), json);
+  }
 }
 
 {

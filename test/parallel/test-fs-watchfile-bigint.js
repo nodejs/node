@@ -5,32 +5,13 @@
 const common = require('../common');
 
 const assert = require('assert');
-const { BigIntStats } = require('internal/fs/utils');
+const { getStatsFromBinding } = require('internal/fs/utils');
 const fs = require('fs');
 
 const tmpdir = require('../common/tmpdir');
 
 const enoentFile = tmpdir.resolve('non-existent-file');
-const expectedStatObject = new BigIntStats(
-  0n,                                        // dev
-  0n,                                        // mode
-  0n,                                        // nlink
-  0n,                                        // uid
-  0n,                                        // gid
-  0n,                                        // rdev
-  0n,                                        // blksize
-  0n,                                        // ino
-  0n,                                        // size
-  0n,                                        // blocks
-  0n,                                        // atimeMs
-  0n,                                        // mtimeMs
-  0n,                                        // ctimeMs
-  0n,                                        // birthtimeMs
-  0n,                                        // atimeNs
-  0n,                                        // mtimeNs
-  0n,                                        // ctimeNs
-  0n                                         // birthtimeNs
-);
+const expectedStatObject = getStatsFromBinding(new BigInt64Array(18));
 
 tmpdir.refresh();
 

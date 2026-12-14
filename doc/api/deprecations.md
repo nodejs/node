@@ -4086,10 +4086,9 @@ changes:
 
 Type: End-of-Life
 
-Calling `fs.Stats` class directly with `Stats()` or `new Stats()` throws an
-`ERR_ILLEGAL_CONSTRUCTOR` error. The constructor is internal and not intended
-for public use. The class remains exported, so `fs.Stats.isStats()` checks
-continue to work.
+Calling `new fs.Stats()` throws an `ERR_ILLEGAL_CONSTRUCTOR` error. The
+constructor is internal and not intended for public use. The class remains
+exported, so `instanceof` checks continue to work.
 
 ### DEP0181: `Hmac` constructor
 
