@@ -2655,6 +2655,7 @@ void TLSWrap::RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(Renegotiate);
   registry->Register(RequestOCSP);
   registry->Register(SetALPNProtocols);
+  registry->Register(SetKeyCert);
   registry->Register(SetOCSPResponse);
   registry->Register(SetServername);
   registry->Register(SetSession);
