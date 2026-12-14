@@ -35,10 +35,8 @@ struct Argon2Config final : public MemoryRetainer {
   uint32_t keylen;
 
   Argon2Config() = default;
-
-  explicit Argon2Config(Argon2Config&& other) noexcept;
-
-  Argon2Config& operator=(Argon2Config&& other) noexcept;
+  Argon2Config(Argon2Config&& other) noexcept = default;
+  Argon2Config& operator=(Argon2Config&& other) noexcept = default;
 
   void MemoryInfo(MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(Argon2Config)
