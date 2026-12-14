@@ -64,8 +64,6 @@ class Sign final : public SignBase {
                        std::optional<int> saltlen,
                        DSASigEnc dsa_sig_enc);
 
-  static void SignSync(const v8::FunctionCallbackInfo<v8::Value>& args);
-
  protected:
   static void New(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SignInit(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -85,8 +83,6 @@ class Verify final : public SignBase {
                     int padding,
                     std::optional<int> saltlen,
                     bool* verify_result);
-
-  static void VerifySync(const v8::FunctionCallbackInfo<v8::Value>& args);
 
  protected:
   static void New(const v8::FunctionCallbackInfo<v8::Value>& args);
