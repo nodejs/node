@@ -15,8 +15,6 @@
 namespace node {
 namespace crypto {
 
-enum class KEMMode { Encapsulate, Decapsulate };
-
 struct KEMConfiguration final : public MemoryRetainer {
   KeyObjectData key;
   ByteSource ciphertext;
@@ -98,9 +96,6 @@ struct KEMDecapsulateTraits final {
 };
 
 using KEMDecapsulateJob = DeriveBitsJob<KEMDecapsulateTraits>;
-
-void InitializeKEM(Environment* env, v8::Local<v8::Object> target);
-void RegisterKEMExternalReferences(ExternalReferenceRegistry* registry);
 
 namespace KEM {
 void Initialize(Environment* env, v8::Local<v8::Object> target);
