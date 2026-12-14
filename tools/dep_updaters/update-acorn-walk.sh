@@ -36,21 +36,17 @@ cleanup () {
 
 trap cleanup INT TERM EXIT
 
-cd "$WORKSPACE"
-
 echo "Fetching acorn-walk source archive..."
 
-"$NODE" "$NPM" pack "acorn-walk@$NEW_VERSION"
+ACORN_WALK_TGZ=$WORKSPACE/$(cd "$WORKSPACE" && "$NODE" "$NPM" pack "acorn-walk@$NEW_VERSION")
 
-ACORN_WALK_TGZ="acorn-walk-$NEW_VERSION.tgz"
-
+# npm pack already verifies the integrity; logging the shasum in case it needs to be manually verified later.
 log_and_verify_sha256sum "acorn-walk" "$ACORN_WALK_TGZ"
 
-rm -r "$DEPS_DIR/acorn/acorn-walk"/*
+tar -C "$WORKSPACE" -xzf "$ACORN_WALK_TGZ"
 
-tar -xf "$ACORN_WALK_TGZ"
-
-mv package/* "$DEPS_DIR/acorn/acorn-walk"
+rm -r "$DEPS_DIR/acorn/acorn-walk"
+mv "$WORKSPACE/package" "$DEPS_DIR/acorn/acorn-walk"
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need
