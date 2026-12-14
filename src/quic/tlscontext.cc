@@ -4,6 +4,7 @@
 #include <base_object-inl.h>
 #include <crypto/crypto_context.h>
 #include <crypto/crypto_tls_certificates.h>
+#include <crypto/crypto_tls_negotiation.h>
 #include <crypto/crypto_util.h>
 #include <debug_utils-inl.h>
 #include <env-inl.h>
@@ -592,7 +593,7 @@ SSLCtxPointer TLSContext::Initialize(Environment* env) {
     return SSLCtxPointer();
   }
 
-  if (SSL_CTX_set1_groups_list(ctx.get(), options_.groups.c_str()) != 1) {
+  if (!crypto::SetGroups(ctx, options_.groups.c_str())) {
     validation_error_ = "Invalid cipher groups";
     return SSLCtxPointer();
   }

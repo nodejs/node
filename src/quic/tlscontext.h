@@ -211,7 +211,6 @@ class TLSContext final : public MemoryRetainer,
                                           "TLS_AES_256_GCM_SHA384:"
                                           "TLS_CHACHA20_POLY1305_"
                                           "SHA256:TLS_AES_128_CCM_SHA256";
-  static constexpr auto DEFAULT_GROUPS = "X25519:P-256:P-384:P-521";
 
   struct Options final : public MemoryRetainer {
     // The SNI servername to use for this session. This option is only used by
@@ -226,8 +225,8 @@ class TLSContext final : public MemoryRetainer,
     // The list of TLS ciphers to use for this session.
     std::string ciphers = DEFAULT_CIPHERS;
 
-    // The list of TLS groups to use for this session.
-    std::string groups = DEFAULT_GROUPS;
+    // The key exchange groups. "auto" keeps OpenSSL's defaults.
+    std::string groups = "auto";
 
     // TLS certificate compression (RFC 8879) preference, packed by the JS
     // layer as (length | alg0<<8 | alg1<<16 | alg2<<24). Algorithm IDs match

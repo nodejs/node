@@ -6808,10 +6808,18 @@ conn_recv_handshake_pkt(ngtcp2_conn *conn, const ngtcp2_path *path,
         if (nread2 < 0) {
           return nread2;
         }
+
+        return (ngtcp2_ssize)pktlen;
       }
 
-      /* Discard 0-RTT packet if we don't have a key to decrypt it. */
-      return (ngtcp2_ssize)pktlen;
+      /* Discard 0-RTT packet if we don't have a key to decrypt it and
+         the ClientHello has been processed.  Until then (the
+         ClientHello spans several Initial packets, or the TLS stack
+         interrupted the handshake), the 0-RTT key might still be
+         installed, so buffer the packet. */
+      if (!conn->hs_pktns || conn->hs_pktns->crypto.rx.ckm) {
+        return (ngtcp2_ssize)pktlen;
+      }
     }
 
     /* Buffer re-ordered 0-RTT packet. */
