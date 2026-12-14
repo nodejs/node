@@ -58,7 +58,6 @@ class SecureContext final : public BaseObject {
       Environment* env);
   static void Initialize(Environment* env, v8::Local<v8::Object> target);
   static void RegisterExternalReferences(ExternalReferenceRegistry* registry);
-  static SecureContext* Create(Environment* env);
 
   const ncrypto::SSLCtxPointer& ctx() const { return ctx_; }
   // True if CA certificates were added with addCACert(), as opposed to the
@@ -105,7 +104,6 @@ class SecureContext final : public BaseObject {
 
   v8::Maybe<void> AddCert(Environment* env, ncrypto::BIOPointer&& bio);
   v8::Maybe<void> SetCRL(Environment* env, const ncrypto::BIOPointer& bio);
-  v8::Maybe<void> UseKey(Environment* env, const KeyObjectData& key);
 
   void SetCACert(const ncrypto::BIOPointer& bio);
   void SetRootCerts();
