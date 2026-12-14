@@ -5,12 +5,16 @@
 // preferred advertised. Client should automatically migrate
 // to the preferred address without interupting data flow.
 
-import { hasQuic, skip, mustCall } from '../common/index.mjs';
+import { hasQuic, hasIPv6, skip, mustCall } from '../common/index.mjs';
 import assert from 'node:assert';
 import * as fixtures from '../common/fixtures.mjs';
 
 if (!hasQuic) {
   skip('QUIC is not enabled');
+}
+
+if (!hasIPv6) {
+  skip('IPv6 is not supported');
 }
 
 const { listen, connect } = await import('../common/quic.mjs');
