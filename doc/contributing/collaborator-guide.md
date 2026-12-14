@@ -85,12 +85,14 @@ update when an item remains relevant or close it when it does not.
 A pull request is _author ready_ when:
 
 * There is a CI run in progress or completed.
-* There is at least one collaborator approval.
+* There is at least one collaborator approval (or two TSC approvals for
+  `semver-major` pull requests).
 * There are no outstanding review comments.
 * There are no conflicts with the base branch.
 
 Please always add the `author ready` label to the pull request in that case.
-Please always remove it again as soon as the conditions are not met anymore.
+Please always remove it again if these conditions no longer hold,
+for example if CI fails or a new outstanding review comment is posted.
 
 When approving a pull request that qualifies, add `author ready` and, if a
 Jenkins CI run is required but has not started, `request-ci`. When the pull
@@ -297,10 +299,9 @@ affect the `node` binary:
 * `lib/`
 * `src/`
 * `test/`
-* `tools/code_cache/`
 * `tools/gyp/`
 * `tools/icu/`
-* `tools/inspector-protocol/`
+* `tools/inspector_protocol/`
 * `tools/msvs/`
 * `tools/snapshot/`
 * `tools/v8_gypfiles/`
@@ -319,8 +320,9 @@ files also qualify as affecting the `node` binary:
 </details>
 
 If there are GitHub Actions CI failures unrelated to the change in the pull
-request, try the "🔄 Re-run all jobs" button, on the right-hand side of the
-"Checks" tab.
+request, select "Re-run failed jobs" from the "Re-run jobs" dropdown menu
+on the workflow run page. Select "Re-run all jobs" if the entire workflow
+needs to run again.
 
 If there are Jenkins CI failures unrelated to the change in the pull
 request, try "Resume Build".  It is in the left navigation of the relevant
@@ -973,7 +975,7 @@ might impact an LTS release.
 | `lib/cluster`                         | [@nodejs/cluster][]                                                                                                       |
 | `lib/{crypto,tls,https}`              | [@nodejs/crypto][]                                                                                                        |
 | `lib/dgram`                           | [@nodejs/dgram][]                                                                                                         |
-| `lib/domains`                         | [@nodejs/domains][]                                                                                                       |
+| `lib/domain`                          | [@nodejs/domains][]                                                                                                       |
 | `lib/fs`, `src/{fs,file}`             | [@nodejs/fs][]                                                                                                            |
 | `lib/{_}http{*}`                      | [@nodejs/http][]                                                                                                          |
 | `lib/inspector.js`, `src/inspector_*` | [@nodejs/v8-inspector][]                                                                                                  |
@@ -1011,6 +1013,7 @@ If you cannot find who to cc for a file, `git shortlog -n -s <file>` can help.
 
 ### General labels
 
+* `author ready`: See [Author ready pull requests](#author-ready-pull-requests)
 * `confirmed-bug`: Bugs you have verified
 * `commit-queue`: Pull requests queued for automated landing. See the
   [commit queue guide][commit-queue.md]
@@ -1033,18 +1036,6 @@ If you cannot find who to cc for a file, `git shortlog -n -s <file>` can help.
   [Stale issues and pull requests](#stale-issues-and-pull-requests)
 * `tsc-agenda`: Open issues and pull requests with this label will be added to
   the Technical Steering Committee meeting agenda
-
-***
-
-* `author ready` - A pull request is _author ready_ when:
-  * There is a CI run in progress or completed.
-  * There is at least one collaborator approval (or two TSC approvals for
-    semver-major pull requests).
-  * There are no outstanding review comments.
-
-Please always add the `author ready` label to pull requests that qualify.
-Please always remove it again as soon as the conditions are not met anymore,
-such as if the CI run fails or a new outstanding review comment is posted.
 
 ***
 
@@ -1158,7 +1149,7 @@ need to be attached anymore, as only important bugfixes will be included.
 [git-username]: https://help.github.com/articles/setting-your-username-in-git/
 [large pull requests]: large-pull-requests.md
 [macos]: https://github.com/orgs/nodejs/teams/platform-macos
-[node-core-utils-credentials]: https://github.com/nodejs/node-core-utils#setting-up-credentials
+[node-core-utils-credentials]: https://github.com/nodejs/node-core-utils#setting-up-github-credentials
 [node-core-utils-issues]: https://github.com/nodejs/node-core-utils/issues
 [ppc]: https://github.com/orgs/nodejs/teams/platform-ppc
 [s390]: https://github.com/orgs/nodejs/teams/platform-s390
