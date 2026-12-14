@@ -1876,6 +1876,8 @@ static void InfoCallback(const SSL* ssl, int where, int ret) {
       return;
     }
     conn->reneg_window_start = uv_now(conn->server->loop());
+    // The first request head is awaited from now on.
+    conn->message_start = conn->reneg_window_start;
     if (conn->timeout_ms == 0 && conn->server->default_timeout() != 0)
       conn->SetTimeout(conn->server->default_timeout());
     if (conn->server->flag(kAnnounceSecure)) {
@@ -2527,11 +2529,14 @@ void BatchServer::Sweep() {
       continue;
     }
 #if HAVE_OPENSSL
-    if (conn->ssl && !conn->handshake_done && handshake_timeout_ != 0 &&
-        now - conn->accepted_at >= handshake_timeout_) {
-      conn->ReportTlsError("ERR_TLS_HANDSHAKE_TIMEOUT",
-                           "TLS handshake timeout");
-      conn->Close(true);
+    // Until a connection is secure only the handshake has a time limit.
+    if (conn->ssl && !conn->handshake_done) {
+      if (handshake_timeout_ != 0 &&
+          now - conn->accepted_at >= handshake_timeout_) {
+        conn->ReportTlsError("ERR_TLS_HANDSHAKE_TIMEOUT",
+                             "TLS handshake timeout");
+        conn->Close(true);
+      }
       conn = next;
       continue;
     }
