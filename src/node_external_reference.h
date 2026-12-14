@@ -117,8 +117,7 @@ class ExternalReferenceRegistry {
   V(v8)                                                                        \
   V(zlib)                                                                      \
   V(wasm_web_api)                                                              \
-  V(worker)                                                                    \
-  V(yaml)
+  V(worker)
 
 #if NODE_HAVE_I18N_SUPPORT
 #define EXTERNAL_REFERENCE_BINDING_LIST_I18N(V) V(icu)
@@ -146,12 +145,19 @@ class ExternalReferenceRegistry {
 #define EXTERNAL_REFERENCE_BINDING_LIST_QUIC(V)
 #endif
 
+#if HAVE_YAML
+#define EXTERNAL_REFERENCE_BINDING_LIST_YAML(V) V(yaml)
+#else
+#define EXTERNAL_REFERENCE_BINDING_LIST_YAML(V)
+#endif  // HAVE_YAML
+
 #define EXTERNAL_REFERENCE_BINDING_LIST(V)                                     \
   EXTERNAL_REFERENCE_BINDING_LIST_BASE(V)                                      \
   EXTERNAL_REFERENCE_BINDING_LIST_INSPECTOR(V)                                 \
   EXTERNAL_REFERENCE_BINDING_LIST_I18N(V)                                      \
   EXTERNAL_REFERENCE_BINDING_LIST_CRYPTO(V)                                    \
-  EXTERNAL_REFERENCE_BINDING_LIST_QUIC(V)
+  EXTERNAL_REFERENCE_BINDING_LIST_QUIC(V)                                      \
+  EXTERNAL_REFERENCE_BINDING_LIST_YAML(V)
 
 }  // namespace node
 

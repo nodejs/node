@@ -473,6 +473,11 @@
     }, {
       'defines': [ 'HAVE_FFI=0' ]
     }],
+    [ 'node_use_yaml=="true"', {
+      'defines': [ 'HAVE_YAML=1' ],
+    }, {
+      'defines': [ 'HAVE_YAML=0' ]
+    }],
     [ 'node_shared_ffi=="true"', {
       'defines': [ 'NODE_SHARED_FFI=1' ],
     }, {

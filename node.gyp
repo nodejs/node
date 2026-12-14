@@ -48,6 +48,7 @@
     'node_use_dtls%': 'false',
     'node_use_sqlite%': 'true',
     'node_use_ffi%': 'false',
+    'node_use_yaml%': 'true',
     'node_use_v8_platform%': 'true',
     'node_enable_v8_vtunejit%': 'false',
     'node_v8_options%': '',
@@ -197,7 +198,6 @@
       'src/node_wasm_web_api.cc',
       'src/node_watchdog.cc',
       'src/node_worker.cc',
-      'src/node_yaml.cc',
       'src/node_zlib.cc',
       'src/path.cc',
       'src/permission/env_permission.cc',
@@ -521,6 +521,9 @@
       'src/node_sqlite.h',
       'src/node_sqlite_vfs.h',
       'src/node_webstorage.h',
+    ],
+    'node_yaml_sources': [
+      'src/node_yaml.cc',
     ],
     'node_ffi_sources': [
       'src/node_ffi.cc',
@@ -856,7 +859,6 @@
       ],
       'dependencies': [
         'node_js2c#host',
-        'deps/igname/igname.gyp:igname',
       ],
 
       'sources': [
@@ -941,6 +943,14 @@
                 'deps/libffi/libffi.gyp:libffi',
               ],
             }],
+          ],
+        }],
+        [ 'node_use_yaml=="true"', {
+          'sources': [
+            '<@(node_yaml_sources)',
+          ],
+          'dependencies': [
+            'deps/igname/igname.gyp:igname',
           ],
         }],
         [ 'v8_use_perfetto==1', {
