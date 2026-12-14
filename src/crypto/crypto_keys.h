@@ -376,7 +376,6 @@ enum WebCryptoKeyFormat {
   kWebCryptoKeyFormatRaw,
   kWebCryptoKeyFormatPKCS8,
   kWebCryptoKeyFormatSPKI,
-  kWebCryptoKeyFormatJWK
 };
 
 namespace Keys {
