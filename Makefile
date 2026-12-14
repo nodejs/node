@@ -924,6 +924,11 @@ else ifeq ($(OSTYPE),os400)
 # TODO(@nodejs/web-infra): IBMi is currently hanging during HTML minification
 $(apidoc_outputs):
 	@echo "Skipping $@ (not currently supported by $(OSTYPE) machines)"
+else ifeq ($(OSTYPE),sunos)
+# Rolldown/lightningcss have no native SmartOS bindings, and the wasm fallback
+# is not installable on non-wasm32 hosts (cpu: wasm32).
+$(apidoc_outputs):
+	@echo "Skipping $@ (not currently supported by $(OSTYPE) machines)"
 else ifeq ($(ARCHTYPE),riscv64)
 # Many riscv64 environments (except qemu) fail on the wasm steps here
 # https://github.com/nodejs/build/issues/4099#issuecomment-4038743335
