@@ -33,15 +33,13 @@ const secondDone = Promise.withResolvers();
 
 const serverEndpoint = await listen(mustCall((ss) => {
   const num = ++serverSessionCount;
-  ss.onstream = mustCall(async (stream) => {
+  ss.onstream = mustCall((stream) => {
     if (num === 2) {
       // Resolve with the stream so we can check stream.early after
       // data has been received (the early flag is set after
       // nghttp3 processes the 0-RTT headers, not at stream creation).
       secondDone.resolve(stream);
     }
-    await stream.closed;
-    ss.close();
   });
 }, 2), {
   sni: { '*': { keys: [key], certs: [cert] } },
@@ -88,7 +86,8 @@ const s1 = cs1.createBidirectionalStream({
 });
 const body1 = await bytes(s1);
 assert.strictEqual(decoder.decode(body1), '/first');
-await Promise.all([s1.closed, cs1.closed]);
+await s1.closed;
+await cs1.close();
 
 // Session ticket should have been received.
 assert.ok(savedTicket);
@@ -103,17 +102,22 @@ const cs2 = await connect(serverEndpoint.address, {
 });
 
 // Send H3 request BEFORE handshake completes — true 0-RTT.
+const earlyBody = new Uint8Array(8000);
 const s2 = cs2.createBidirectionalStream({
   headers: {
-    ':method': 'GET',
+    ':method': 'POST',
     ':path': '/early',
     ':scheme': 'https',
     ':authority': 'localhost',
   },
+  body: earlyBody,
   onheaders: mustCall(function(headers) {
     assert.strictEqual(headers[':status'], 200);
   }),
 });
+
+// Check all request bytes were sent immediately (no packet pacing):
+assert.ok(cs2.stats.bytesSent > earlyBody.length);
 
 const info2 = await cs2.opened;
 assert.strictEqual(info2.earlyDataAttempted, true);
@@ -126,5 +130,5 @@ await s2.closed;
 const earlyStream = await secondDone.promise;
 assert.strictEqual(earlyStream.early, true);
 
-await cs2.closed;
+await cs2.close();
 await serverEndpoint.close();
