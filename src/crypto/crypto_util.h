@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <array>
 #include <climits>
-#include <cstdio>
 #include <memory>
 #include <optional>
 #include <string>

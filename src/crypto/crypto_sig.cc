@@ -1,15 +1,12 @@
 #include "crypto/crypto_sig.h"
 #include "async_wrap-inl.h"
 #include "base_object-inl.h"
-#include "crypto/crypto_ec.h"
 #include "crypto/crypto_hash.h"
 #include "crypto/crypto_keys.h"
 #include "crypto/crypto_util.h"
 #include "env-inl.h"
 #include "memory_tracker-inl.h"
-#include "openssl/ec.h"
 #if !NCRYPTO_USE_BORINGSSL
-#include <openssl/core_names.h>
 #include <openssl/evp.h>
 #endif
 #include "threadpoolwork-inl.h"

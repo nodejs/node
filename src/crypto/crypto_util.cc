@@ -17,7 +17,6 @@
 #include <atomic>
 #include <deque>
 #include <mutex>
-#include "math.h"
 
 #ifndef OPENSSL_IS_BORINGSSL
 #include <openssl/core_names.h>
