@@ -97,6 +97,7 @@
         '<(ABSEIL_ROOT)/absl/container/hash_container_defaults.h',
         '<(ABSEIL_ROOT)/absl/container/inlined_vector.h',
         '<(ABSEIL_ROOT)/absl/container/internal/btree.h',
+        '<(ABSEIL_ROOT)/absl/container/internal/btree.cc',
         '<(ABSEIL_ROOT)/absl/container/internal/btree_container.h',
         '<(ABSEIL_ROOT)/absl/container/internal/common.h',
         '<(ABSEIL_ROOT)/absl/container/internal/common_policy_traits.h',
