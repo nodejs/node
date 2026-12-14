@@ -59,6 +59,7 @@ declare namespace primordials {
   export const AtomicsWait: typeof Atomics.wait
   export const AtomicsWaitAsync: typeof Atomics.waitAsync
   export const AtomicsXor: typeof Atomics.xor
+  export const JSONIsRawJSON: (value: unknown) => boolean
   export const JSONParse: typeof JSON.parse
   export const JSONStringify: typeof JSON.stringify
   export const MathAbs: typeof Math.abs
