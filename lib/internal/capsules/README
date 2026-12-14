@@ -12,5 +12,5 @@ is kept identical between this directory and `@fails-components/webtransport-cap
 To sync shared bodies from the `@fails-components/webtransport-capsules` package into
 this directory:
 
-  node lib/internal/capsules/sync.mjs <path/to/capsule/lib> [--check] [--dry-run]
+  node tools/sync-capsules.mjs <path/to/capsule/lib> [--check] [--dry-run]
 

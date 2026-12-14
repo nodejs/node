@@ -8,7 +8,13 @@ import { fileURLToPath } from 'node:url';
 
 const MARKER = '// === SHARED CAPSULE CODE ===';
 const SELF_NAME = path.basename(fileURLToPath(import.meta.url));
-const DEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DEST_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'lib',
+  'internal',
+  'capsules',
+);
 
 function printUsage() {
   console.log(
