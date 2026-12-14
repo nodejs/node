@@ -9,11 +9,7 @@
 #include "threadpoolwork-inl.h"
 #include "v8.h"
 
-#include <openssl/bn.h>
 #include <openssl/ec.h>
-#include <openssl/ecdh.h>
-
-#include <algorithm>
 
 namespace node {
 
