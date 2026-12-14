@@ -247,13 +247,31 @@ MaybeLocal<Object> GetEphemeralKey(Environment* env, const SSLPointer& ssl) {
     }
   }
   if (!found) {
-    if (auto name = ssl.getNegotiatedGroup()) {
+    if (auto name = GetNegotiatedGroupName(ssl)) {
       values[0] = env->tls_group_string();
-      values[1] = OneByteString(env->isolate(), name.value());
+      values[1] = OneByteString(env->isolate(), name->data(), name->length());
     }
   }
 
   return scope.EscapeMaybe(NewDictionaryInstance(env->context(), tmpl, values));
+}
+
+std::optional<std::string_view> GetNegotiatedGroupName(const SSLPointer& ssl) {
+  // Before the handshake there is no session. SSL_get0_group_name() before
+  // OpenSSL 4.1, and SSL_get_negotiated_group() in OpenSSL 3.0, read it
+  // without checking.
+  if (SSL_get_session(ssl.get()) == nullptr) return std::nullopt;
+
+  if (auto group = ssl.getNegotiatedGroup()) return group;
+
+#if !NCRYPTO_USE_BORINGSSL
+  // SSL_get0_group_name() requires OpenSSL 3.2.
+  const int nid = SSL_get_negotiated_group(ssl.get());
+  if (nid == NID_undef) return std::nullopt;
+  if (const char* name = SSL_group_to_name(ssl.get(), nid)) return name;
+#endif
+
+  return std::nullopt;
 }
 
 MaybeLocal<Object> ECPointToBuffer(Environment* env,
