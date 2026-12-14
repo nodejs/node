@@ -121,10 +121,6 @@ class X509Certificate final : public BaseObject {
                                                 const ncrypto::SSLPointer& ssl,
                                                 GetPeerCertificateFlag flag);
 
-  static v8::Local<v8::Object> Wrap(Environment* env,
-                                    v8::Local<v8::Object> object,
-                                    ncrypto::X509Pointer cert);
-
   inline BaseObjectPtr<X509Certificate> getIssuerCert() const {
     return issuer_cert_;
   }

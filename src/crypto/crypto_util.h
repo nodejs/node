@@ -75,8 +75,6 @@ void InstallFipsIndicatorCallback();
 bool InitCryptoOnce(v8::Isolate* isolate);
 void InitCryptoOnce();
 
-void InitCrypto(v8::Local<v8::Object> target);
-
 extern void UseExtraCaCerts(std::string_view file);
 void CleanupCachedRootCertificates();
 
