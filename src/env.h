@@ -1093,15 +1093,19 @@ class Environment final : public MemoryRetainer {
   }
   inline ReqWrapQueue* req_wrap_queue() { return &req_wrap_queue_; }
 
-  size_t active_fs_job_count(bool is_promise) const {
-    return is_promise ? active_fs_promise_jobs_ : active_fs_callback_jobs_;
+  enum class FsJobType : uint8_t { kCallback, kPromise };
+
+  size_t active_fs_job_count(FsJobType type) const {
+    return type == FsJobType::kPromise ? active_fs_promise_jobs_
+                                       : active_fs_callback_jobs_;
   }
-  void TrackFsJob(bool is_promise) {
-    ++(is_promise ? active_fs_promise_jobs_ : active_fs_callback_jobs_);
+  void TrackFsJob(FsJobType type) {
+    ++(type == FsJobType::kPromise ? active_fs_promise_jobs_
+                                   : active_fs_callback_jobs_);
   }
-  void UntrackFsJob(bool is_promise) {
-    size_t& count =
-        is_promise ? active_fs_promise_jobs_ : active_fs_callback_jobs_;
+  void UntrackFsJob(FsJobType type) {
+    size_t& count = type == FsJobType::kPromise ? active_fs_promise_jobs_
+                                                : active_fs_callback_jobs_;
     CHECK_GT(count, 0);
     --count;
   }

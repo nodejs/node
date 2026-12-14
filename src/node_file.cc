@@ -63,6 +63,8 @@ namespace node {
 
 namespace fs {
 
+using FsJobType = Environment::FsJobType;
+
 using v8::Array;
 using v8::ArrayBuffer;
 using v8::ArrayBufferView;
@@ -3651,11 +3653,11 @@ class ReadFileJob final : public AsyncWrap, public ThreadPoolWork {
       return;
     }
     job->scheduled_ = true;
-    job->is_promise_ = args[0]->IsTrue();
+    job->type_ = args[0]->IsTrue() ? FsJobType::kPromise : FsJobType::kCallback;
     // Keep the wrapper alive while the work is in flight.
     job->ClearWeak();
     FS_ASYNC_TRACE_BEGIN0(UV_FS_READ, job)
-    env->TrackFsJob(job->is_promise_);
+    env->TrackFsJob(job->type_);
     job->ScheduleWork();
   }
 
@@ -3752,7 +3754,7 @@ class ReadFileJob final : public AsyncWrap, public ThreadPoolWork {
   void AfterThreadPoolWork(int status) override {
     Environment* env = AsyncWrap::env();
     std::unique_ptr<ReadFileJob> self(this);
-    env->UntrackFsJob(is_promise_);
+    env->UntrackFsJob(type_);
     CHECK(status == 0 || status == UV_ECANCELED);
     FS_ASYNC_TRACE_END0(UV_FS_READ, this)
     if (status == UV_ECANCELED) {
@@ -3883,7 +3885,7 @@ class ReadFileJob final : public AsyncWrap, public ThreadPoolWork {
   uint64_t limit_;
   int flags_;
   bool track_fd_;
-  bool is_promise_ = false;
+  FsJobType type_ = FsJobType::kCallback;
   bool scheduled_ = false;
   // Results (written on the thread pool thread, read on the loop thread).
   uint64_t size_ = 0;
@@ -3938,10 +3940,10 @@ class WriteFileJob final : public AsyncWrap, public ThreadPoolWork {
       return;
     }
     job->scheduled_ = true;
-    job->is_promise_ = args[0]->IsTrue();
+    job->type_ = args[0]->IsTrue() ? FsJobType::kPromise : FsJobType::kCallback;
     job->ClearWeak();
     FS_ASYNC_TRACE_BEGIN0(UV_FS_WRITE, job)
-    env->TrackFsJob(job->is_promise_);
+    env->TrackFsJob(job->type_);
     job->ScheduleWork();
   }
 
@@ -3973,7 +3975,7 @@ class WriteFileJob final : public AsyncWrap, public ThreadPoolWork {
   void AfterThreadPoolWork(int status) override {
     Environment* env = AsyncWrap::env();
     std::unique_ptr<WriteFileJob> self(this);
-    env->UntrackFsJob(is_promise_);
+    env->UntrackFsJob(type_);
     CHECK(status == 0 || status == UV_ECANCELED);
     FS_ASYNC_TRACE_END0(UV_FS_WRITE, this)
     if (status == UV_ECANCELED || !env->can_call_into_js()) return;
@@ -4046,7 +4048,7 @@ class WriteFileJob final : public AsyncWrap, public ThreadPoolWork {
   size_t length_ = 0;
   const int flags_;
   const int mode_;
-  bool is_promise_ = false;
+  FsJobType type_ = FsJobType::kCallback;
   bool scheduled_ = false;
   int error_ = 0;
   const char* syscall_ = nullptr;
