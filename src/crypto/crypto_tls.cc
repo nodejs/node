@@ -573,9 +573,7 @@ void TLSWrap::InitSSL() {
   // NOTE: This could be overridden in SetVerifyMode
   SSL_set_verify(ssl_.get(), SSL_VERIFY_NONE, VerifyCallback);
 
-#ifdef SSL_MODE_RELEASE_BUFFERS
   SSL_set_mode(ssl_.get(), SSL_MODE_RELEASE_BUFFERS);
-#endif  // SSL_MODE_RELEASE_BUFFERS
 
   // Set SSL_MODE_AUTO_RETRY explicitly because Cycle() doesn't currently
   // re-call ClearIn() if SSL_read() returns SSL_ERROR_WANT_READ, so data can
@@ -2493,7 +2491,6 @@ void TLSWrap::Cycle() {
   }
 }
 
-#ifdef SSL_set_max_send_fragment
 void TLSWrap::SetMaxSendFragment(const FunctionCallbackInfo<Value>& args) {
   CHECK(args.Length() >= 1 && args[0]->IsNumber());
   Environment* env = Environment::GetCurrent(args);
@@ -2505,7 +2502,6 @@ void TLSWrap::SetMaxSendFragment(const FunctionCallbackInfo<Value>& args) {
     args.GetReturnValue().Set(ret);
   }
 }
-#endif  // SSL_set_max_send_fragment
 
 void TLSWrap::Initialize(
     Local<Object> target,
@@ -2598,9 +2594,7 @@ void TLSWrap::Initialize(
   SetProtoMethodNoSideEffect(isolate, t, "getTLSTicket", GetTLSTicket);
   SetProtoMethodNoSideEffect(isolate, t, "verifyError", VerifyError);
 
-#ifdef SSL_set_max_send_fragment
   SetProtoMethod(isolate, t, "setMaxSendFragment", SetMaxSendFragment);
-#endif  // SSL_set_max_send_fragment
 
 #ifndef OPENSSL_NO_PSK
   SetProtoMethod(isolate, t, "enablePskCallback", EnablePskCallback);
@@ -2664,9 +2658,7 @@ void TLSWrap::RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(VerifyError);
   registry->Register(WritesIssuedByPrevListenerDone);
 
-#ifdef SSL_set_max_send_fragment
   registry->Register(SetMaxSendFragment);
-#endif  // SSL_set_max_send_fragment
 
 #ifndef OPENSSL_NO_PSK
   registry->Register(EnablePskCallback);

@@ -295,10 +295,8 @@ class TLSWrap : public AsyncWrap,
   static void WritesIssuedByPrevListenerDone(
       const v8::FunctionCallbackInfo<v8::Value>& args);
 
-#ifdef SSL_set_max_send_fragment
   static void SetMaxSendFragment(
       const v8::FunctionCallbackInfo<v8::Value>& args);
-#endif  // SSL_set_max_send_fragment
 
 #ifndef OPENSSL_NO_PSK
   static void EnablePskCallback(
