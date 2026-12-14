@@ -40,7 +40,7 @@ class Mac final : public BaseObject {
   size_t output_size_ = 0;
   bool has_output_length_ = false;
 #elif defined(OPENSSL_IS_BORINGSSL)
-  Mac(Environment* env, v8::Local<v8::Object> wrap);
+  // MAC is not supported; Mac::New throws before constructing an instance.
 #else
 #error "Unsupported crypto backend"
 #endif
