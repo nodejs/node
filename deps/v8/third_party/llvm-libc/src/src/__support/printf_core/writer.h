@@ -10,6 +10,7 @@
 #define LLVM_LIBC_SRC___SUPPORT_PRINTF_CORE_WRITER_H
 
 #include "src/__support/CPP/string_view.h"
+#include "src/__support/macros/attributes.h"
 #include "src/__support/macros/config.h"
 #include "src/__support/macros/optimization.h"
 #include "src/__support/printf_core/core_structs.h"
@@ -230,7 +231,9 @@ public:
 
   LIBC_INLINE size_t get_chars_written() { return chars_written; }
 
-  LIBC_INLINE WriteBuffer<CharT> &get_write_buffer() { return wb; }
+  LIBC_INLINE WriteBuffer<CharT> &get_write_buffer() LIBC_LIFETIMEBOUND {
+    return wb;
+  }
 };
 
 // Class-template auto deduction helper.
@@ -239,7 +242,7 @@ Writer(CharT *, size_t, OverflowWriter<mode, CharT>) -> Writer<mode, CharT>;
 
 template <typename CharT>
 LIBC_INLINE Writer<Mode<OverflowMode::DROP_OVERFLOW>::value, CharT>
-make_drop_overflow_writer(CharT *buffer, size_t buffer_len) {
+make_drop_overflow_writer(CharT *buffer LIBC_LIFETIMEBOUND, size_t buffer_len) {
   return Writer(buffer, buffer_len,
                 OverflowWriter<Mode<OverflowMode::DROP_OVERFLOW>::value, CharT>(
                     overflow_write_drop_overflow<CharT>, nullptr));
@@ -247,8 +250,9 @@ make_drop_overflow_writer(CharT *buffer, size_t buffer_len) {
 
 template <typename CharT>
 LIBC_INLINE Writer<OverflowMode::CALLBACK, CharT>
-make_writer(CharT *buffer, size_t buffer_len, OverflowWriteFn<CharT> callback,
-            void *callback_state = nullptr) {
+make_writer(CharT *buffer LIBC_LIFETIMEBOUND, size_t buffer_len,
+            OverflowWriteFn<CharT> callback,
+            void *callback_state LIBC_LIFETIMEBOUND = nullptr) {
   return Writer(
       buffer, buffer_len,
       OverflowWriter<OverflowMode::CALLBACK, CharT>(callback, callback_state));

@@ -41,6 +41,7 @@ enum class CpuType {
   kIntelSapphirerapids,
   kIntelEmeraldrapids,
   kIntelGraniterapids,
+  kIntelDiamondrapids,
   kIntelSkylake,
   kIntelIvybridge,
   kIntelSandybridge,
@@ -54,6 +55,12 @@ enum class CpuType {
   kArmNeoverseN3,
   kArmNeoverseN4,
   kNvidiaGrace,
+  kNvidiaVera,
+  // Both 1st- and 2nd-gen Qualcomm Oryon share MIDR_EL1 part number 0x001;
+  // 3rd- and 4th-gen use 0x002 and 0x003 (matching pytorch/cpuinfo naming).
+  kQualcommOryon,
+  kQualcommOryonV3,
+  kQualcommOryonV4,
 };
 
 // Returns the type of host CPU this code is running on.  Returns kUnknown if
@@ -66,6 +73,12 @@ CpuType GetCpuType();
 // this to see if it's safe to use hardware acceleration, though without any
 // tuning.
 bool SupportsArmCRC32PMULL();
+
+// Returns whether the host CPU supports ARM SHA3 instructions (e.g., EOR3).
+bool SupportsArmSHA3();
+
+// Returns whether the host CPU and OS support AVX2 instructions.
+bool SupportsAvx2();
 
 // Returns whether the host CPU supports BMI2 instructions.
 bool SupportsBmi2();

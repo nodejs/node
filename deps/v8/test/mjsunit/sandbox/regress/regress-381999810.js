@@ -15,8 +15,8 @@ const kShiftedBufferSize = BigInt(kBufferSize) << BigInt(kBoundedSizeShift);
 
 let array = new Uint8Array(new ArrayBuffer(0));
 
-Sandbox.corruptObjectField(array, 'byte_offset', 0xffffffffffffffffn, 64);
-Sandbox.corruptObjectField(array, 'byte_length', kShiftedBufferSize, 64);
+Sandbox.corruptObjectField(array, 'raw_byte_offset', 0xffffffffffffffffn, 64);
+Sandbox.corruptObjectField(array, 'raw_byte_length', kShiftedBufferSize, 64);
 
 assertEquals(array.byteOffset, kMaxInSandboxBufferSize);
 assertEquals(array.byteLength, kBufferSize);

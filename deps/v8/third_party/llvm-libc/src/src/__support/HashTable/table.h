@@ -1,9 +1,14 @@
-//===-- Resizable Monotonic HashTable ---------------------------*- C++ -*-===//
+//===----------------------------------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
+//===----------------------------------------------------------------------===//
+///
+/// \file
+/// Resizable monotonic hash table implementation.
+///
 //===----------------------------------------------------------------------===//
 
 #ifndef LLVM_LIBC_SRC___SUPPORT_HASHTABLE_TABLE_H
@@ -121,20 +126,20 @@ private:
     return header_size + SafeMemSize::offset_to(header_size, table_alignment());
   }
 
-  LIBC_INLINE ENTRY &entry(size_t i) {
+  LIBC_INLINE ENTRY &entry(size_t i) LIBC_LIFETIMEBOUND {
     return reinterpret_cast<ENTRY *>(this)[-i - 1];
   }
 
-  LIBC_INLINE const ENTRY &entry(size_t i) const {
+  LIBC_INLINE const ENTRY &entry(size_t i) const LIBC_LIFETIMEBOUND {
     return reinterpret_cast<const ENTRY *>(this)[-i - 1];
   }
 
-  LIBC_INLINE uint8_t &control(size_t i) {
+  LIBC_INLINE uint8_t &control(size_t i) LIBC_LIFETIMEBOUND {
     uint8_t *ptr = reinterpret_cast<uint8_t *>(this) + offset_to_groups();
     return ptr[i];
   }
 
-  LIBC_INLINE const uint8_t &control(size_t i) const {
+  LIBC_INLINE const uint8_t &control(size_t i) const LIBC_LIFETIMEBOUND {
     const uint8_t *ptr =
         reinterpret_cast<const uint8_t *>(this) + offset_to_groups();
     return ptr[i];
@@ -277,16 +282,16 @@ public:
 
     void *mem = operator new(total_size, std::align_val_t{table_alignment()},
                              ac);
+    if (LIBC_UNLIKELY(!ac))
+      return nullptr;
 
     HashTable *table = reinterpret_cast<HashTable *>(
         static_cast<uint8_t *>(mem) + align_boundary);
-    if (ac) {
-      table->entries_mask = entries - 1u;
-      table->available_slots = entries / 8 * 7;
-      table->state = HashState{randomness};
-      __builtin_memset(&table->control(0), 0x80, ctrl_sizes);
-      __builtin_memset(mem, 0, table->offset_from_entries());
-    }
+    table->entries_mask = entries - 1u;
+    table->available_slots = entries / 8 * 7;
+    table->state = HashState{randomness};
+    __builtin_memset(&table->control(0), 0x80, ctrl_sizes);
+    __builtin_memset(mem, 0, table->offset_from_entries());
     return table;
   }
 
@@ -332,13 +337,18 @@ public:
 
   using value_type = ENTRY;
   using iterator = FullTableIterator;
-  iterator begin() const {
+  iterator begin() const LIBC_LIFETIMEBOUND {
     return {0, full_capacity() - available_slots,
             Group::load_aligned(&control(0)).occupied(), *this};
   }
-  iterator end() const { return {0, 0, {BitMask{0}}, *this}; }
+  iterator end() const LIBC_LIFETIMEBOUND {
+    return {0, 0, {BitMask{0}}, *this};
+  }
 
-  LIBC_INLINE ENTRY *find(const char *key) {
+  // The returned pointer is invalidated if a later insert() grows the table.
+  // LIBC_LIFETIMEBOUND does not catch this, since Clang cannot see that the
+  // table's heap storage is reallocated.
+  LIBC_INLINE ENTRY *find(const char *key) LIBC_LIFETIMEBOUND {
     uint64_t primary = oneshot_hash(key);
     ENTRY &entry = this->entry(find(key, primary));
     if (entry.key == nullptr)
@@ -346,6 +356,9 @@ public:
     return &entry;
   }
 
+  // May grow the table, reallocating it and updating |table|. This
+  // invalidates all ENTRY pointers and iterators previously obtained from the
+  // table, which LIBC_LIFETIMEBOUND cannot diagnose.
   LIBC_INLINE static ENTRY *insert(HashTable *&table, ENTRY item) {
     uint64_t primary = table->oneshot_hash(item.key);
     return insert(table, item, primary);

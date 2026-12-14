@@ -73,6 +73,12 @@ Node* Tree::CloneImpl(const Node* node, bool keep_ids) {
       n->name = Intern(n->name);
       break;
     }
+    case NodeKind::kBundleModule: {
+      auto* n = copy->Cast<BundleModule>();
+      n->name = Intern(n->name);
+      n->raw_text = Intern(n->raw_text);
+      break;
+    }
     case NodeKind::kExpressionStatement: {
       auto* n = copy->Cast<ExpressionStatement>();
       n->directive = Intern(n->directive);

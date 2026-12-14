@@ -12,6 +12,7 @@
 
 #include <stdarg.h>
 
+#include <array>
 #include <atomic>
 #include <vector>
 
@@ -280,6 +281,35 @@ class SimMemory {
     std::atomic_ref<T>(*reinterpret_cast<T*>(address))
         .store(value, std::memory_order_release);
   }
+
+  // Atomically replaces the value at `address` with `update(old)` and returns
+  // `old`.
+  template <typename T, typename F>
+    requires(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 ||
+             sizeof(T) == 8)
+  static T RelaxedAtomicUpdate(uintptr_t address, F update) {
+    address = AddressUntag(address);
+    DCHECK(IsAligned(address, sizeof(T)));
+    std::atomic_ref<T> location(*reinterpret_cast<T*>(address));
+    T old = location.load(std::memory_order_relaxed);
+    while (!location.compare_exchange_weak(old, update(old),
+                                           std::memory_order_relaxed)) {
+    }
+    return old;
+  }
+
+  // Atomically stores `desired` at `address` if it holds `expected`, and
+  // returns the value it held.
+  template <typename T>
+    requires(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 ||
+             sizeof(T) == 8)
+  static T RelaxedCompareAndSwap(uintptr_t address, T expected, T desired) {
+    address = AddressUntag(address);
+    DCHECK(IsAligned(address, sizeof(T)));
+    std::atomic_ref<T>(*reinterpret_cast<T*>(address))
+        .compare_exchange_strong(expected, desired, std::memory_order_relaxed);
+    return expected;
+  }
 };
 
 // The proper way to initialize a simulated system register (such as NZCV) is as
@@ -359,6 +389,16 @@ class SimRegisterBase {
               static_cast<unsigned>(kSizeInBytes));
     memcpy(&value_[lane * sizeof(new_value)], &new_value, sizeof(new_value));
     NotifyRegisterWrite();
+  }
+
+  // Clear the bytes of the register from offset onwards, leaving the ones
+  // below it unchanged.
+  void ClearFrom(unsigned offset) {
+    DCHECK_LE(offset, static_cast<unsigned>(kSizeInBytes));
+    if (offset < static_cast<unsigned>(kSizeInBytes)) {
+      memset(value_ + offset, 0, kSizeInBytes - offset);
+      NotifyRegisterWrite();
+    }
   }
 
   template <typename T>
@@ -542,10 +582,7 @@ class LogicVRegister {
   // When setting a result in a register of size less than Q, the top bits of
   // the Q register must be cleared.
   void ClearForWrite(VectorFormat vform) const {
-    unsigned size = RegisterSizeInBytesFromFormat(vform);
-    for (unsigned i = size; i < kQRegSize; i++) {
-      SetUint(kFormat16B, i, 0);
-    }
+    register_.ClearFrom(RegisterSizeInBytesFromFormat(vform));
   }
 
   // Saturation state for each lane of a vector.
@@ -672,9 +709,7 @@ class LogicVRegister {
   bool round_[kQRegSize];
 };
 
-// Using multiple inheritance here is permitted because {DecoderVisitor} is a
-// pure interface class with only pure virtual methods.
-class Simulator : public DecoderVisitor, public SimulatorBase {
+class Simulator : public SimulatorBase {
  public:
   static void SetRedirectInstruction(Instruction* instruction);
   static bool ICacheMatch(void* one, void* two) { return false; }
@@ -685,10 +720,9 @@ class Simulator : public DecoderVisitor, public SimulatorBase {
     USE(size);
   }
 
-  V8_EXPORT_PRIVATE explicit Simulator(
-      Decoder<DispatchingDecoderVisitor>* decoder, Isolate* isolate = nullptr,
-      FILE* stream = stderr);
-  Simulator();
+  // Creates a simulator that writes its traces and disassembly to stream.
+  V8_EXPORT_PRIVATE explicit Simulator(Isolate* isolate = nullptr,
+                                       FILE* stream = stderr);
   V8_EXPORT_PRIVATE ~Simulator();
 
   // System functions.
@@ -813,8 +847,6 @@ class Simulator : public DecoderVisitor, public SimulatorBase {
     pc_modified_ = false;
   }
 
-  virtual void Decode(Instruction* instr) { decoder_->Decode(instr); }
-
   // Branch Target Identification (BTI)
   //
   // Executing an instruction updates PSTATE.BTYPE, as described in the table
@@ -917,9 +949,10 @@ class Simulator : public DecoderVisitor, public SimulatorBase {
   }
 
   void CheckBType() {
+    DCHECK(btype() != DefaultBType);
     // On guarded pages, if BType is not zero, take an exception on any
     // instruction other than BTI, PACI[AB]SP, HLT or BRK.
-    if (PcIsInGuardedPage() && (btype() != DefaultBType)) {
+    if (PcIsInGuardedPage()) {
       if (pc_->IsPAuth()) {
         CheckBTypeForPAuth();
       } else if (pc_->IsBti()) {
@@ -973,33 +1006,6 @@ class Simulator : public DecoderVisitor, public SimulatorBase {
     nzcv().SetZ(0);
     nzcv().SetC(1);  // Indicates "option B" implementation.
     nzcv().SetV(0);
-  }
-
-  void ExecuteInstruction() {
-    DCHECK(IsAligned(reinterpret_cast<uintptr_t>(pc_), kInstrSize));
-#ifdef V8_USE_ADDRESS_SANITIZER
-    if (V8_ENABLE_SANDBOX_BOOL) {
-      uintptr_t current_pc = reinterpret_cast<uintptr_t>(pc_);
-      // Check if PC falls into non-canonical address range or kernel range.
-      if (current_pc >= 0x1'0000'0000'0000ULL) [[unlikely]] {
-        // Trigger SEGFAULT by accessing memory exactly at PC address.
-        // This is necessary because regular access to current instruction
-        // below would trigger SEGFAULT at corresponding ASan's shadow memory
-        // address which might produce false positive "sandbox violation"
-        // report if the shadow memory address falls into canonical address
-        // range.
-        NoSanitizeProbeMemory(current_pc);
-      }
-    }
-#endif  // V8_USE_ADDRESS_SANITIZER
-    CheckBType();
-    ResetBType();
-    CheckBreakNext();
-    Decode(pc_);
-    last_instr_ = pc_;
-    increment_pc();
-    LogAllWrittenRegisters();
-    CheckBreakpoints();
   }
 
 // Declare all Visitor functions.
@@ -1265,7 +1271,7 @@ class Simulator : public DecoderVisitor, public SimulatorBase {
   // instruction it meets.
   bool break_on_next_;
   // Check if the Simulator should insert a break after the current instruction
-  // for the 'next' command.
+  // for the 'next' command. Only called when break_on_next_ is set.
   void CheckBreakNext();
 
   // Disassemble instruction at the given address.
@@ -1467,17 +1473,6 @@ class Simulator : public DecoderVisitor, public SimulatorBase {
   int log_parameters() { return log_parameters_; }
   void set_log_parameters(int new_parameters) {
     log_parameters_ = new_parameters;
-    if (!decoder_) {
-      if (new_parameters & LOG_DISASM) {
-        PrintF("Run --debug-sim to dynamically turn on disassembler\n");
-      }
-      return;
-    }
-    if (new_parameters & LOG_DISASM) {
-      decoder_->InsertVisitorBefore(print_disasm_, this);
-    } else {
-      decoder_->RemoveVisitor(print_disasm_);
-    }
   }
 
   // Helper functions for register tracing.
@@ -1527,6 +1522,27 @@ class Simulator : public DecoderVisitor, public SimulatorBase {
     return HasTBI(ptr, type) ? 55 : 63;
   }
 
+  // Remembers recently computed pointer authentication codes. Functions sign
+  // their return address on entry and authenticate the same address with the
+  // same stack pointer when they return, so most codes are needed twice.
+  class PACCache {
+   public:
+    V8_EXPORT_PRIVATE uint64_t ComputePAC(uint64_t data, uint64_t context,
+                                          PACKey key);
+
+   private:
+    struct Entry {
+      uint64_t data;
+      uint64_t context;
+      uint64_t key_high;
+      uint64_t key_low;
+      uint64_t pac;
+      bool valid = false;
+    };
+    static constexpr int kSizeLog2 = 6;
+    std::array<Entry, 1 << kSizeLog2> entries_{};
+  };
+
   // Armv8.3 Pointer authentication helpers.
   V8_EXPORT_PRIVATE static uint64_t CalculatePACMask(uint64_t ptr,
                                                      PointerType type,
@@ -1534,9 +1550,11 @@ class Simulator : public DecoderVisitor, public SimulatorBase {
   V8_EXPORT_PRIVATE static uint64_t ComputePAC(uint64_t data, uint64_t context,
                                                PACKey key);
   V8_EXPORT_PRIVATE static uint64_t AuthPAC(uint64_t ptr, uint64_t context,
-                                            PACKey key, PointerType type);
+                                            PACKey key, PointerType type,
+                                            PACCache* cache = nullptr);
   V8_EXPORT_PRIVATE static uint64_t AddPAC(uint64_t ptr, uint64_t context,
-                                           PACKey key, PointerType type);
+                                           PACKey key, PointerType type,
+                                           PACCache* cache = nullptr);
   V8_EXPORT_PRIVATE static uint64_t StripPAC(uint64_t ptr, PointerType type);
 
  protected:
@@ -1611,7 +1629,17 @@ class Simulator : public DecoderVisitor, public SimulatorBase {
                                       AddrMode addr_mode);
   void NEONLoadStoreSingleStructHelper(const Instruction* instr,
                                        AddrMode addr_mode);
-  void CheckMemoryAccess(uintptr_t address, uintptr_t stack);
+  // Accesses below the stack pointer (but above the platform stack limit) are
+  // not allowed in the ABI.
+  void CheckMemoryAccess(uintptr_t address, uintptr_t stack) {
+    address = SimMemory::AddressUntag(address);
+    stack = SimMemory::AddressUntag(stack);
+    if (V8_UNLIKELY((address >= stack_limit_) && (address < stack))) {
+      ReportAccessBelowStackPointer(address, stack);
+    }
+  }
+  [[noreturn]] V8_NOINLINE void ReportAccessBelowStackPointer(uintptr_t address,
+                                                              uintptr_t stack);
 
   // "Probe" if an address range can be read. This is currently implemented
   // by doing a 1-byte read of the last accessed byte, since the assumption is
@@ -2128,6 +2156,8 @@ class Simulator : public DecoderVisitor, public SimulatorBase {
                      bool is_src1_signed, bool is_src2_signed);
   LogicVRegister sdot(VectorFormat vform, LogicVRegister dst,
                       const LogicVRegister& src1, const LogicVRegister& src2);
+  LogicVRegister udot(VectorFormat vform, LogicVRegister dst,
+                      const LogicVRegister& src1, const LogicVRegister& src2);
   LogicVRegister sqdmulh(VectorFormat vform, LogicVRegister dst,
                          const LogicVRegister& src1,
                          const LogicVRegister& src2);
@@ -2478,9 +2508,6 @@ class Simulator : public DecoderVisitor, public SimulatorBase {
   // Added in Simulator::StackLimit()
   static const int kAdditionalStackMargin = 20 * KB;
 
-  Decoder<DispatchingDecoderVisitor>* decoder_;
-  Decoder<DispatchingDecoderVisitor>* disassembler_decoder_;
-
   // Indicates if the pc has been modified by the instruction and should not be
   // automatically incremented.
   bool pc_modified_;
@@ -2615,8 +2642,13 @@ class Simulator : public DecoderVisitor, public SimulatorBase {
   GlobalMonitor::Processor global_monitor_processor_;
   GlobalMonitor* global_monitor_;
 
+  PACCache pac_cache_;
+
  private:
   void Init(FILE* stream);
+
+  // Simulates the instruction at pc_.
+  inline void ExecuteInstruction();
 
   V8_EXPORT_PRIVATE void CallImpl(Address entry, CallArgument* args);
 

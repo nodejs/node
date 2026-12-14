@@ -18,7 +18,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <numeric>
 #include <utility>
 
 #include "absl/base/config.h"
@@ -51,14 +50,15 @@ uint8_t CappedDamerauLevenshteinDistance(absl::string_view s1,
     return static_cast<uint8_t>(s2.size());
 
   // Lower diagonal bound: y = x - lower_diag
-  const uint8_t lower_diag =
-      _cutoff - static_cast<uint8_t>(s2.size() - s1.size());
+  const size_t lower_diag = _cutoff - (s2.size() - s1.size());
   // Upper diagonal bound: y = x + upper_diag
-  const uint8_t upper_diag = _cutoff;
+  const size_t upper_diag = _cutoff;
 
   // d[i][j] is the number of edits required to convert s1[0, i] to s2[0, j]
   std::array<std::array<uint8_t, MAX_SIZE + 2>, MAX_SIZE + 2> d;
-  std::iota(d[0].begin(), d[0].begin() + upper_diag + 1, 0);
+  for (size_t j = 0; j <= upper_diag; ++j) {
+    d[0][j] = static_cast<uint8_t>(j);
+  }
   d[0][cutoff_plus_1] = cutoff_plus_1;
   for (size_t i = 1; i <= s1.size(); ++i) {
     // Deduce begin of relevant window.

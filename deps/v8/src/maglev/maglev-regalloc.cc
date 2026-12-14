@@ -77,14 +77,9 @@ ControlNode* NearestPostDominatingHole(ControlNode* node) {
   // If the node is a Jump, it may be a hole, but only if it is not a
   // fallthrough (jump to the immediately next block). Otherwise, it will point
   // to the nearest post-dominating hole in its own "next" field.
-  if (node->Is<Jump>() || node->Is<CheckpointedJump>()) {
-    BasicBlock* target;
-    if (auto jmp = node->TryCast<Jump>()) {
-      target = jmp->target();
-    } else {
-      target = node->Cast<CheckpointedJump>()->target();
-    }
-    if (IsTargetOfNodeFallthrough(node, target)) {
+  DCHECK(!node->Is<CheckpointedJump>());
+  if (Jump* jmp = node->TryCast<Jump>()) {
+    if (IsTargetOfNodeFallthrough(node, jmp->target())) {
       return node->next_post_dominating_hole();
     }
   }
@@ -243,14 +238,14 @@ StraightForwardRegisterAllocator::StraightForwardRegisterAllocator(
       untagged_stack_slots += source_frame_size - target_frame_size;
     }
   }
-#ifdef V8_TARGET_ARCH_ARM64
+#if defined(V8_TARGET_ARCH_ARM64) || V8_X64_16BYTE_STACK_ALIGNMENT_BOOL
   // Due to alignment constraints, we add one untagged slot if
   // stack_slots + fixed_slot_count is odd.
   static_assert(StandardFrameConstants::kFixedSlotCount % 2 == 1);
   if ((tagged_stack_slots + untagged_stack_slots) % 2 == 0) {
     untagged_stack_slots++;
   }
-#endif  // V8_TARGET_ARCH_ARM64
+#endif
   graph_->set_tagged_stack_slots(tagged_stack_slots);
   graph_->set_untagged_stack_slots(untagged_stack_slots);
 }
@@ -529,31 +524,6 @@ void StraightForwardRegisterAllocator::AllocateRegisters() {
                                         << phi->result().operand() << std::endl;
               }
             }
-          } else if (phi->owner().is_parameter() &&
-                     phi->owner().is_receiver() && !block->is_inline()) {
-            // The receiver is a special case for a fairly silly reason:
-            // OptimizedJSFrame::Summarize requires the receiver (and the
-            // function) to be in a stack slot, since its value must be
-            // available even though we're not deoptimizing (and thus register
-            // states are not available).
-            //
-            // Note that this is skipped for inlined functions / nested graph
-            // generation, since this a) wouldn't work (there's no receiver
-            // stack slot); and b) isn't necessary (Summarize only looks at
-            // noninlined functions).
-            phi->regalloc_info()->Spill(compiler::AllocatedOperand(
-                compiler::AllocatedOperand::STACK_SLOT,
-                MachineRepresentation::kTagged,
-                (StandardFrameConstants::kExpressionsOffset -
-                 UnoptimizedFrameConstants::kRegisterFileFromFp) /
-                        kSystemPointerSize +
-                    interpreter::Register::receiver().index()));
-            phi->result().SetAllocated(phi->regalloc_info()->spill_slot());
-#ifdef V8_COMPRESS_POINTERS
-            phi->SetTaggedResultNeedsDecompress();
-#endif
-            // Break once both accumulator and receiver have been processed.
-            break;
           }
         }
       }
@@ -1872,7 +1842,7 @@ void StraightForwardRegisterAllocator::EnsureFreeRegisterAtEnd(
     return;
   }
   // Only search in the used-blocked list, since we don't want to assign the
-  // result register to a temporary (free + blocked).
+  // result register to a temporary or clobbered input (free + blocked).
   for (RegisterT reg : (registers.blocked() - registers.free())) {
     if (IsCurrentNodeLastUseOf(registers.GetValue(reg))) {
       DropRegisterValueAtEnd(reg);
@@ -1880,10 +1850,12 @@ void StraightForwardRegisterAllocator::EnsureFreeRegisterAtEnd(
     }
   }
 
-  // Pick any input-blocked register based on regular heuristics.
-  RegisterT reg = hint.IsInvalid()
-                      ? PickRegisterToFree<RegisterT>(registers.empty())
-                      : GetRegisterHint<RegisterT>(hint);
+  // Pick any used register based on regular heuristics, avoiding free + blocked
+  // registers (temporaries and clobbered inputs).
+  RegisterT reg = registers.used().has(hint_reg)
+                      ? hint_reg
+                      : PickRegisterToFree<RegisterT>(registers.empty());
+  DCHECK(registers.used().has(reg));
   DropRegisterValueAtEnd(reg);
 }
 
@@ -1891,11 +1863,25 @@ compiler::AllocatedOperand
 StraightForwardRegisterAllocator::AllocateRegisterAtEnd(ValueNode* node) {
   auto hint = node->regalloc_info()->hint();
   if (node->use_double_register()) {
+#ifdef DEBUG
+    DoubleRegList blocked_free =
+        double_registers_.free() & double_registers_.blocked();
+#endif
     EnsureFreeRegisterAtEnd<DoubleRegister>(hint);
-    return double_registers_.AllocateRegister(node, hint);
+    compiler::AllocatedOperand res =
+        double_registers_.AllocateRegister(node, hint);
+    DCHECK(!blocked_free.has(res.GetDoubleRegister()));
+    return res;
   } else {
+#ifdef DEBUG
+    RegList blocked_free =
+        general_registers_.free() & general_registers_.blocked();
+#endif
     EnsureFreeRegisterAtEnd<Register>(hint);
-    return general_registers_.AllocateRegister(node, hint);
+    compiler::AllocatedOperand res =
+        general_registers_.AllocateRegister(node, hint);
+    DCHECK(!blocked_free.has(res.GetRegister()));
+    return res;
   }
 }
 
@@ -2156,9 +2142,9 @@ void StraightForwardRegisterAllocator::ClearRegisterValues() {
 
   // All registers should be free by now.
   DCHECK_EQ(general_registers_.unblocked_free(),
-            MaglevAssembler::GetAllocatableRegisters());
+            AllocatableRegisters<Register>::kRegisters);
   DCHECK_EQ(double_registers_.unblocked_free(),
-            MaglevAssembler::GetAllocatableDoubleRegisters());
+            AllocatableRegisters<DoubleRegister>::kRegisters);
 }
 
 void StraightForwardRegisterAllocator::InitializeRegisterValues(

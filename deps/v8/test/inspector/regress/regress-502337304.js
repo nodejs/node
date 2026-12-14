@@ -23,18 +23,25 @@ const corruptSource = head + paramTail + tail;
 function corrupt() {
   if (typeof Sandbox === 'undefined') return;
 
+  let kSfiOffset = Sandbox.getFieldOffset(
+      Sandbox.getInstanceTypeIdFor('JS_FUNCTION_TYPE'), 'shared_function_info');
+  let kScriptOffset = Sandbox.getFieldOffset(
+      Sandbox.getInstanceTypeIdFor('SHARED_FUNCTION_INFO_TYPE'), 'script');
+  let kSourceOffset = Sandbox.getFieldOffset(
+      Sandbox.getInstanceTypeIdFor('SCRIPT_TYPE'), 'source');
+
   let victim_addr = Sandbox.getAddressOf(victim);
   let view = new DataView(new Sandbox.MemoryView(victim_addr, 32));
-  let sfi_ptr = view.getUint32(16, true);
+  let sfi_ptr = view.getUint32(kSfiOffset, true);
   let sfi_addr = sfi_ptr - 1;
 
   let sfi_view = new DataView(new Sandbox.MemoryView(sfi_addr, 32));
-  let script_ptr = sfi_view.getUint32(20, true);
+  let script_ptr = sfi_view.getUint32(kScriptOffset, true);
   let script_addr = script_ptr - 1;
 
   let script_view = new DataView(new Sandbox.MemoryView(script_addr, 32));
   let corrupt_source_addr = Sandbox.getAddressOf(corruptSource);
-  script_view.setUint32(4, corrupt_source_addr | 1, true);
+  script_view.setUint32(kSourceOffset, corrupt_source_addr | 1, true);
 }
 `, 0, 0, 'setup.js');
 

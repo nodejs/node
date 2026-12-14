@@ -112,7 +112,17 @@ static void **NextStackFrame(void **old_frame_pointer, const void *uc,
 #if defined(__linux__)
   if (WITH_CONTEXT && uc != nullptr) {
     // Check to see if next frame's return address is __kernel_rt_sigreturn.
-    if (old_frame_pointer[1] == GetKernelRtSigreturnAddress()) {
+    // Strip pointer metadata (e.g. PAC-RET signature bits) before comparing
+    // against the raw VDSO address.
+    const unsigned char *const return_address =
+        reinterpret_cast<const unsigned char *>(
+            absl::debugging_internal::StripPointerMetadata(
+                old_frame_pointer[1]));
+    // Check for null after stripping pointer metadata so both raw and
+    // PAC-signed null return addresses stop unwinding and cannot false-match
+    // GetKernelRtSigreturnAddress() returning nullptr when no VDSO is present.
+    if (return_address == nullptr) return nullptr;
+    if (return_address == GetKernelRtSigreturnAddress()) {
       const ucontext_t *ucv = static_cast<const ucontext_t *>(uc);
       // old_frame_pointer[0] is not suitable for unwinding, look at
       // ucontext to discover frame pointer before signal.
@@ -193,12 +203,12 @@ static void **NextStackFrame(void **old_frame_pointer, const void *uc,
 }
 
 template <bool IS_STACK_FRAMES, bool IS_WITH_CONTEXT>
-// We count on the bottom frame being this one. See the comment
-// at prev_return_address
-ABSL_ATTRIBUTE_NOINLINE
 ABSL_ATTRIBUTE_NO_SANITIZE_ADDRESS  // May read random elements from stack.
 ABSL_ATTRIBUTE_NO_SANITIZE_MEMORY   // May read random elements from stack.
 ABSL_ATTRIBUTE_NO_SANITIZE_THREAD   // May read random elements from stack.
+// We count on the bottom frame being this one. See the comment
+// at prev_return_address
+ABSL_ATTRIBUTE_NOINLINE
 static int UnwindImpl(void **result, uintptr_t *frames, int *sizes,
                       int max_depth, int skip_count, const void *ucp,
                       int *min_dropped_frames) {

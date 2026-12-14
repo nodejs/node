@@ -50,7 +50,10 @@ void GapResolver::Resolve(ParallelMove* moves) {
   size_t nmoves = moves->size();
   for (size_t i = 0; i < nmoves;) {
     MoveOperands* move = (*moves)[i];
-    if (move->IsRedundant()) {
+    // Skip redundant moves and narrowing stack self-moves (which preserve the
+    // lower slots in place and only exist before codegen for
+    // liveness/aliasing).
+    if (move->IsRedundantForCodegen()) {
       nmoves--;
       if (i < nmoves) (*moves)[i] = (*moves)[nmoves];
       continue;
@@ -204,7 +207,7 @@ MoveOperands* GapResolver::PerformMoveHelper(
   // again.
 
   DCHECK(!move->IsPending());
-  DCHECK(!move->IsRedundant());
+  DCHECK(!move->IsRedundantForCodegen());
 
   // Clear this move's destination to indicate a pending move.  The actual
   // destination is saved on the side.

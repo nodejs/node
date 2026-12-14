@@ -712,10 +712,9 @@ TEST_F(IdentityMapTest, ExplicitGC) {
 
 TEST_F(IdentityMapTest, GCShortCutting) {
   if (v8_flags.single_generation) return;
-  // We don't create ThinStrings immediately when using the forwarding table.
-  if (v8_flags.always_use_string_forwarding_table) return;
-  v8_flags.shortcut_strings_with_stack = true;
-  v8_flags.scavenger_precise_object_pinning = false;
+  v8_flags.shortcut_strings.Set(true);
+  v8_flags.shortcut_strings_with_stack.Set(true);
+  v8_flags.scavenger_precise_object_pinning.Set(false);
   ManualGCScope manual_gc_scope(isolate());
   IdentityMapTester t(isolate()->heap(), zone());
   Factory* factory = isolate()->factory();
@@ -742,7 +741,7 @@ TEST_F(IdentityMapTest, GCShortCutting) {
     t.map.Insert(internalized_string, &internalized_string);
 
     // Do an explicit, real GC, this should short-cut the thin string to point
-    // to the internalized string (this is not implemented for MinorMS).
+    // to the internalized string.
     {
       // If CSS pins a this string, it will not be considered as a candidate
       // for shortcutting.
@@ -750,7 +749,7 @@ TEST_F(IdentityMapTest, GCShortCutting) {
           isolate()->heap());
       InvokeMinorGC();
     }
-    DCHECK_IMPLIES(!v8_flags.minor_ms && !v8_flags.optimize_for_size,
+    DCHECK_IMPLIES(!v8_flags.optimize_for_size,
                    *thin_string == *internalized_string);
 
     // Check that getting the object points to one of the handles.
@@ -855,7 +854,7 @@ using IdentityMapTestWithSharedHeap =
 TEST_F(IdentityMapTestWithSharedHeap, IdentityMapOnClientIsolate) {
   if (!v8_flags.shared_string_table) return;
 
-  v8_flags.manual_evacuation_candidates_selection = true;
+  v8_flags.manual_evacuation_candidates_selection.Set(true);
   ManualGCScope manual_gc_scope(i_isolate());
 
   HandleScope handle_scope(i_isolate());

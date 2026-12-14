@@ -80,7 +80,9 @@ class AssemblerRISCVC : public AssemblerRiscvBase {
   static bool IsCJal(Instr instr);
 
   inline int16_t cjump_offset(Label* L) {
-    return static_cast<int16_t>(branch_offset_helper(L, OffsetSize::kOffset11));
+    // c.j carries a 12-bit offset (11 encoded bits plus the implicit zero
+    // bit), the same width as kCJalOffsetBits, not 11.
+    return static_cast<int16_t>(branch_offset_helper(L, OffsetSize::kOffset12));
   }
   inline int32_t cbranch_offset(Label* L) {
     return branch_offset_helper(L, OffsetSize::kOffset9);

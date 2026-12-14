@@ -35,6 +35,7 @@
 #include "src/compiler/common-operator.h"
 #include "src/compiler/globals.h"
 #include "src/compiler/js-heap-broker.h"
+#include "src/compiler/linkage.h"
 #include "src/compiler/simplified-operator.h"
 #include "src/compiler/turboshaft/access-builder.h"
 #include "src/compiler/turboshaft/builtin-call-descriptors.h"
@@ -64,9 +65,10 @@
 #include "src/objects/oddball.h"
 #include "src/objects/property-cell.h"
 #include "src/objects/scope-info.h"
-#include "src/objects/swiss-name-dictionary.h"
 #include "src/objects/tagged.h"
+#include "src/objects/trusted-object.h"
 #include "src/objects/turbofan-types.h"
+#include "src/sandbox/trusted-pointer.h"
 #include "src/utils/ostreams.h"
 #include "src/utils/utils.h"
 
@@ -1445,38 +1447,44 @@ class ReducerBase : public Next {
       // and reenable this DCHECK.
       // DCHECK(effects.is_required_when_unused());
       effects = effects.RequiredWhenUnused();
-      has_catch_block = CatchIfInCatchScope(raw_call);
+      has_catch_block = CatchIfInCatchScope(raw_call, effects);
     }
     return ReduceDidntThrow(raw_call, has_catch_block, &descriptor->out_reps,
                             effects);
   }
 
   OpIndex REDUCE(FastApiCall)(
-      V<LazyFrameState> frame_state, V<Object> data_argument,
+      V<LazyFrameState> frame_state,
+      OptionalV<EagerFrameState> eager_frame_state, V<Object> data_argument,
       V<Context> context, base::Vector<const OpIndex> arguments,
       const FastApiCallParameters* parameters,
       base::Vector<const RegisterRepresentation> out_reps) {
-    OpIndex raw_call = Next::ReduceFastApiCall(
-        frame_state, data_argument, context, arguments, parameters, out_reps);
-    bool has_catch_block = CatchIfInCatchScope(raw_call);
+    OpIndex raw_call =
+        Next::ReduceFastApiCall(frame_state, eager_frame_state, data_argument,
+                                context, arguments, parameters, out_reps);
+    OpEffects effects = OpEffects().CanCallAnything();
+    bool has_catch_block = CatchIfInCatchScope(raw_call, effects);
     return ReduceDidntThrow(raw_call, has_catch_block,
                             &Asm()
                                  .output_graph()
                                  .Get(raw_call)
                                  .template Cast<FastApiCallOp>()
                                  .out_reps,
-                            OpEffects().CanCallAnything());
+                            effects);
   }
 
-#define REDUCE_THROWING_OP(Name)                                             \
-  template <typename... Args>                                                \
-  V<Any> Reduce##Name(Args... args) {                                        \
-    OpIndex raw_op_index = Next::Reduce##Name(args...);                      \
-    bool has_catch_block = CatchIfInCatchScope(raw_op_index);                \
-    const Name##Op& raw_op =                                                 \
-        Asm().output_graph().Get(raw_op_index).template Cast<Name##Op>();    \
-    return ReduceDidntThrow(raw_op_index, has_catch_block, &raw_op.kOutReps, \
-                            raw_op.Effects());                               \
+#define REDUCE_THROWING_OP(Name)                                       \
+  template <typename... Args>                                          \
+  V<Any> Reduce##Name(Args... args) {                                  \
+    OpIndex raw_op_index = Next::Reduce##Name(args...);                \
+    OpEffects effects = Asm()                                          \
+                            .output_graph()                            \
+                            .Get(raw_op_index)                         \
+                            .template Cast<Name##Op>()                 \
+                            .Effects();                                \
+    bool has_catch_block = CatchIfInCatchScope(raw_op_index, effects); \
+    return ReduceDidntThrow(raw_op_index, has_catch_block,             \
+                            &Name##Op::kOutReps, effects);             \
   }
   TURBOSHAFT_THROWING_STATIC_OUTPUTS_OPERATIONS_LIST(REDUCE_THROWING_OP)
 #undef REDUCE_THROWING_OP
@@ -1488,13 +1496,15 @@ class ReducerBase : public Next {
   using Next::ReduceDidntThrow;
   V<None> REDUCE(CheckException)(V<Any> throwing_operation, Block* successor,
                                  Block* catch_block,
-                                 base::Vector<EffectHandler> effect_handlers) {
+                                 base::Vector<EffectHandler> effect_handlers,
+                                 OpEffects throwing_op_effects) {
     // {successor} and {catch_block} should never be the same.  AddPredecessor
     // and SplitEdge rely on this.
     DCHECK_NE(successor, catch_block);
     Block* saved_current_block = Asm().current_block();
-    V<None> new_opindex = Next::ReduceCheckException(
-        throwing_operation, successor, catch_block, effect_handlers);
+    V<None> new_opindex =
+        Next::ReduceCheckException(throwing_operation, successor, catch_block,
+                                   effect_handlers, throwing_op_effects);
     Asm().AddPredecessor(saved_current_block, successor, true);
     DCHECK(catch_block || !effect_handlers.empty());
     if (catch_block) {
@@ -1508,13 +1518,14 @@ class ReducerBase : public Next {
     return new_opindex;
   }
 
-  bool CatchIfInCatchScope(OpIndex throwing_operation) {
+  bool CatchIfInCatchScope(OpIndex throwing_operation,
+                           OpEffects throwing_op_effects) {
     if (Asm().current_catch_block() ||
         !Asm().effect_handlers_for_next_call().empty()) {
       Block* successor = Asm().NewBlock();
-      ReduceCheckException(throwing_operation, successor,
-                           Asm().current_catch_block(),
-                           Asm().effect_handlers_for_next_call());
+      ReduceCheckException(
+          throwing_operation, successor, Asm().current_catch_block(),
+          Asm().effect_handlers_for_next_call(), throwing_op_effects);
       Asm().BindReachable(successor);
       return true;
     }
@@ -1558,6 +1569,71 @@ auto BuildResultTuple(bool bound, Iterable&& iterable, LoopLabel&& loop_header,
                               std::move(current_values),
                               std::make_index_sequence<sizeof...(Values)>{});
 }
+
+struct IsolateFieldLoadInfo {
+  MemoryRepresentation rep;
+  LoadOp::Kind kind;
+};
+
+// V(FieldId, MemRep, IsolateDataExpr, [LoadKindModifier])
+// V_UNCHECKED(FieldId, MemRep, [LoadKindModifier]) is for fields without a
+// public IsolateData accessor or member to check their byte width against.
+//
+// JsLimit and NoHeapWriteInterruptRequest use NotLoadEliminable() because they
+// can be modified by another thread. RealJsLimit is main-thread-owned, but
+// marked NotLoadEliminable() to match wasm-wrappers-inl.h and avoid reusing a
+// cached limit across stack switches.
+#define TURBOSHAFT_LOADABLE_ISOLATE_FIELD_LIST(V, V_UNCHECKED)                 \
+  IF_WASM(V, ActiveStack, UintPtr, active_stack())                             \
+  IF_WASM(V, WasmFXArgBuffer, UintPtr, wasmfx_arg_buffer())                    \
+  IF_WASM(V, ActiveSuspender, AnyUncompressedTagged, active_suspender())       \
+  V(CentralStackLimit, UintPtr, thread_local_top().central_stack_limit_)       \
+  V(CentralStackSP, UintPtr, thread_local_top().central_stack_sp_)             \
+  IF_COMPRESS_POINTERS(V_UNCHECKED, SharedExternalPointerTable, UintPtr)       \
+  V(ContinuationPreservedEmbedderData, AnyUncompressedTagged,                  \
+    continuation_preserved_embedder_data())                                    \
+  V(Exception, AnyUncompressedTagged, thread_local_top().exception_)           \
+  V(IsOnCentralStackFlag, Uint8, thread_local_top().is_on_central_stack_flag_) \
+  V(JsLimit, UintPtr, stack_guard()->jslimit(), NotLoadEliminable())           \
+  V(RealJsLimit, UintPtr, stack_guard()->real_jslimit(), NotLoadEliminable())  \
+  V_UNCHECKED(NoHeapWriteInterruptRequest, Uint8, NotLoadEliminable())
+
+constexpr IsolateFieldLoadInfo IsolateFieldLoadInfoFor(IsolateFieldId id) {
+  switch (id) {
+#define CASE(FieldId, MemRep, Expr, ...)                         \
+  case IsolateFieldId::k##FieldId:                               \
+    static_assert(sizeof(std::declval<IsolateData>().Expr) ==    \
+                  MemoryRepresentation::MemRep().SizeInBytes()); \
+    return {MemoryRepresentation::MemRep(),                      \
+            LoadOp::Kind::RawAligned() __VA_OPT__(.__VA_ARGS__)};
+#define CASE_UNCHECKED(FieldId, MemRep, ...) \
+  case IsolateFieldId::k##FieldId:           \
+    return {MemoryRepresentation::MemRep(),  \
+            LoadOp::Kind::RawAligned() __VA_OPT__(.__VA_ARGS__)};
+    TURBOSHAFT_LOADABLE_ISOLATE_FIELD_LIST(CASE, CASE_UNCHECKED)
+#undef CASE_UNCHECKED
+#undef CASE
+    default:
+      UNREACHABLE();
+  }
+}
+
+#undef TURBOSHAFT_LOADABLE_ISOLATE_FIELD_LIST
+
+template <IsolateFieldId id>
+struct IsolateFieldValueType {
+  static constexpr MemoryRepresentation kRep = IsolateFieldLoadInfoFor(id).rep;
+  static_assert(kRep == MemoryRepresentation::UintPtr() ||
+                kRep == MemoryRepresentation::Uint8() ||
+                kRep == MemoryRepresentation::AnyUncompressedTagged());
+  using type = std::conditional_t<
+      kRep == MemoryRepresentation::UintPtr(), WordPtr,
+      std::conditional_t<kRep == MemoryRepresentation::Uint8(), Word32,
+                         Object>>;
+};
+
+template <IsolateFieldId id>
+using isolate_field_type_t = typename IsolateFieldValueType<id>::type;
 
 }  // namespace detail
 
@@ -2039,6 +2115,27 @@ class AssemblerOpInterface : public Next {
   DECL_SINGLE_REP_UNARY_V(Word32SignExtend16, WordUnary, SignExtend16, Word32)
   DECL_SINGLE_REP_UNARY_V(Word64SignExtend16, WordUnary, SignExtend16, Word64)
 
+  V<Word64> Word64SignExtendLower32(ConstOrV<Word64> input) {
+    return ChangeInt32ToInt64(TruncateWord64ToWord32(input));
+  }
+
+  V<Float32> Float32CopySign(ConstOrV<Float32> lhs, ConstOrV<Float32> rhs) {
+    V<Word32> lhs_without_sign =
+        __ Word32BitwiseAnd(__ BitcastFloat32ToWord32(lhs), 0x7fffffff);
+    V<Word32> rhs_sign =
+        __ Word32BitwiseAnd(__ BitcastFloat32ToWord32(rhs), 0x80000000);
+    return __ BitcastWord32ToFloat32(
+        __ Word32BitwiseOr(lhs_without_sign, rhs_sign));
+  }
+  V<Float64> Float64CopySign(ConstOrV<Float64> lhs, ConstOrV<Float64> rhs) {
+    V<Word64> lhs_without_sign =
+        __ Word64BitwiseAnd(__ BitcastFloat64ToWord64(lhs), 0x7fffffffffffffff);
+    V<Word64> rhs_sign =
+        __ Word64BitwiseAnd(__ BitcastFloat64ToWord64(rhs), 0x8000000000000000);
+    return __ BitcastWord64ToFloat64(
+        __ Word64BitwiseOr(lhs_without_sign, rhs_sign));
+  }
+
   V<turboshaft::Tuple<Word, Word32>> OverflowCheckedUnary(
       V<Word> input, OverflowCheckedUnaryOp::Kind kind,
       WordRepresentation rep) {
@@ -2096,6 +2193,12 @@ class AssemblerOpInterface : public Next {
   DECL_SINGLE_REP_BINOP_DEOPT_OVERFLOW(UnsignedMod, Word32)
 #undef DECL_SINGLE_REP_BINOP_DEOPT_OVERFLOW
 
+  V<Word32> Word32SignedModTruncating(ConstOrV<Word32> left,
+                                      ConstOrV<Word32> right) {
+    return ReduceIfReachableWord32SignedModTruncating(resolve(left),
+                                                      resolve(right));
+  }
+
   V<Float64> BitcastWord32PairToFloat64(ConstOrV<Word32> high_word32,
                                         ConstOrV<Word32> low_word32) {
     return ReduceIfReachableBitcastWord32PairToFloat64(resolve(high_word32),
@@ -2113,12 +2216,15 @@ class AssemblerOpInterface : public Next {
                          TaggedBitcastOp::Kind::kind);      \
   }
   DECL_TAGGED_BITCAST(Smi, Word32, kSmi)
-  DECL_TAGGED_BITCAST(Word32, Smi, kSmi)
   DECL_TAGGED_BITCAST(Smi, WordPtr, kSmi)
   DECL_TAGGED_BITCAST(WordPtr, Smi, kSmi)
   DECL_TAGGED_BITCAST(WordPtr, HeapObject, kHeapObject)
   DECL_TAGGED_BITCAST(HeapObject, WordPtr, kHeapObject)
 #undef DECL_TAGGED_BITCAST
+
+  V<Smi> BitcastWord32ToSmi(V<Word32> input) {
+    return BitcastWordPtrToSmi(ChangeUint32ToUintPtr(input));
+  }
   template <typename T = Object>
   V<T> BitcastWordPtrToTagged(ConstOrV<WordPtr> input) {
     return TaggedBitcast(resolve(input), V<WordPtr>::rep, V<T>::rep,
@@ -2267,7 +2373,7 @@ class AssemblerOpInterface : public Next {
     return V<Number>::Cast(ConvertUntaggedToJSPrimitive(
         input, ConvertUntaggedToJSPrimitiveOp::JSPrimitiveKind::kNumber,
         RegisterRepresentation::Float64(),
-        ConvertUntaggedToJSPrimitiveOp::InputInterpretation::kSigned,
+        ConvertUntaggedToJSPrimitiveOp::InputInterpretation::kDouble,
         minus_zero_mode));
   }
 
@@ -2581,7 +2687,6 @@ class AssemblerOpInterface : public Next {
         TryChange(input, TryChangeOp::Kind::kind, V<from>::rep, V<to>::rep)); \
   }
 
-  DECL_CHANGE_V(BitcastWord32ToWord64, kBitcast, kNoAssumption, Word32, Word64)
   DECL_CHANGE_V(BitcastFloat32ToWord32, kBitcast, kNoAssumption, Float32,
                 Word32)
   DECL_CHANGE_V(BitcastWord32ToFloat32, kBitcast, kNoAssumption, Word32,
@@ -2801,8 +2906,6 @@ class AssemblerOpInterface : public Next {
     // Do shift on 32bit values if Smis are stored in the lower word.
     if constexpr (Is64() && SmiValuesAre31Bits()) {
       V<Word32> shifted = Word32ShiftLeft(resolve(input), kSmiShiftBits);
-      // In pointer compression, we smi-corrupt. Then, the upper bits are not
-      // important.
       return BitcastWord32ToSmi(shifted);
     } else {
       return BitcastWordPtrToSmi(
@@ -2935,6 +3038,17 @@ class AssemblerOpInterface : public Next {
                 rep.SizeInBytesLog2());
   }
 
+  // Loads the value stored in the given IsolateData field (as opposed to
+  // IsolateField, which returns the field's address). `id` must be listed in
+  // TURBOSHAFT_LOADABLE_ISOLATE_FIELD_LIST, which also specifies per-field
+  // LoadOp::Kind flags (such as NotLoadEliminable()).
+  template <IsolateFieldId id>
+  V<detail::isolate_field_type_t<id>> LoadIsolateField() {
+    constexpr detail::IsolateFieldLoadInfo info =
+        detail::IsolateFieldLoadInfoFor(id);
+    return Load(IsolateField(id), info.kind, info.rep);
+  }
+
   // Load a protected (trusted -> trusted) pointer field. The read value is
   // either a Smi or a TrustedObject.
   V<Object> LoadProtectedPointerField(
@@ -2955,9 +3069,13 @@ class AssemblerOpInterface : public Next {
     return LoadProtectedPointerField(base, OpIndex::Invalid(), kind, offset);
   }
 
-  // Load a trusted (indirect) pointer. Returns Smi or ExposedTrustedObject.
-  V<Object> LoadTrustedPointer(V<HeapObject> base, LoadOp::Kind kind,
-                               TrustedPointerTagRange tag_range, int offset) {
+  // Load a trusted (indirect) pointer. Returns an ExposedTrustedObject.
+  // TODO(dmercadier): Remove this non-templated overload (moving its body into
+  // the templated overload below) once TurboFan is removed.
+  V<ExposedTrustedObject> LoadTrustedPointer(V<HeapObject> base,
+                                             LoadOp::Kind kind,
+                                             TrustedPointerTagRange tag_range,
+                                             int offset) {
 #if V8_ENABLE_SANDBOX
     static_assert(COMPRESS_POINTERS_BOOL);
     V<WordPtr> table_address =
@@ -2966,32 +3084,31 @@ class AssemblerOpInterface : public Next {
         Load(table_address, LoadOp::Kind::RawAligned().Immutable(),
              MemoryRepresentation::UintPtr(),
              Internals::kExternalEntityTableBasePointerOffset);
-    return LoadTrustedPointer(base, table, kind, tag_range, offset);
+    return ReduceIfReachableLoadTrustedPointer(base, table, kind, tag_range,
+                                               offset);
 #else
     return Load(base, kind, MemoryRepresentation::TaggedPointer(), offset);
 #endif  // V8_ENABLE_SANDBOX
   }
 
-#if V8_ENABLE_SANDBOX
-  V<Object> LoadTrustedPointer(V<HeapObject> base, V<WordPtr> table,
-                               LoadOp::Kind kind,
-                               TrustedPointerTagRange tag_range,
-                               int32_t offset) {
-    return ReduceIfReachableLoadTrustedPointer(base, table, kind, tag_range,
-                                               offset);
+  template <TrustedPointerTagRange tag_range>
+  V<TrustedTypeFor<tag_range>> LoadTrustedPointer(V<HeapObject> base,
+                                                  LoadOp::Kind kind,
+                                                  int offset) {
+    return V<TrustedTypeFor<tag_range>>::CastIfNeeded(
+        LoadTrustedPointer(base, kind, tag_range, offset));
   }
-#endif
 
   V<WordPtr> LoadExternalPointerFromObject(V<Object> object, int offset,
                                            ExternalPointerTag tag) {
-#ifdef V8_ENABLE_SANDBOX
+#ifdef V8_COMPRESS_POINTERS
     V<Word32> handle = __ Load(object, LoadOp::Kind::TaggedBase(),
                                MemoryRepresentation::Uint32(), offset);
     return __ LoadExternalPointer(handle, tag);
 #else
     return __ Load(object, LoadOp::Kind::TaggedBase(),
                    MemoryRepresentation::UintPtr(), offset);
-#endif  // V8_ENABLE_SANDBOX
+#endif  // V8_COMPRESS_POINTERS
   }
 
   V<Object> LoadFixedArrayElement(V<FixedArray> array, int index) {
@@ -3033,20 +3150,6 @@ class AssemblerOpInterface : public Next {
         ProtectedFixedArray::OffsetOfElementAt(index));
   }
 
-  V<Object> LoadTrustedFixedArrayElement(V<TrustedFixedArray> array,
-                                         V<WordPtr> index) {
-    return Load(array, index, LoadOp::Kind::TaggedBase(),
-                MemoryRepresentation::AnyTagged(),
-                TrustedFixedArray::OffsetOfElementAt(0), kTaggedSizeLog2);
-  }
-
-  V<Object> LoadTrustedFixedArrayElement(V<TrustedFixedArray> array,
-                                         int index) {
-    return Load(array, LoadOp::Kind::TaggedBase(),
-                MemoryRepresentation::AnyTagged(),
-                TrustedFixedArray::OffsetOfElementAt(index));
-  }
-
   V<Word32> DecodeWord32(V<Word32> word32, uint32_t shift, uint32_t mask) {
     DCHECK_EQ((mask >> shift) << shift, mask);
     if ((std::numeric_limits<uint32_t>::max() >> shift) ==
@@ -3063,8 +3166,13 @@ class AssemblerOpInterface : public Next {
     return DecodeWord32(word32, BitField::kShift, BitField::kMask);
   }
 
+  // `IsNonZero` converts any non-0 value into 1.
+  V<Word32> IsNonZero(V<Word32> value) {
+    return Word32Equal(Word32Equal(value, 0), 0);
+  }
+
   V<Word32> IsSetWord32(V<Word32> word32, uint32_t mask) {
-    return Word32Equal(Word32Equal(Word32BitwiseAnd(word32, mask), 0), 0);
+    return IsNonZero(Word32BitwiseAnd(word32, mask));
   }
 
   template <typename BitField>
@@ -3103,25 +3211,13 @@ class AssemblerOpInterface : public Next {
   void Store(
       OpIndex base, OptionalOpIndex index, OpIndex value, StoreOp::Kind kind,
       MemoryRepresentation stored_rep, WriteBarrierKind write_barrier,
-      std::optional<AtomicMemoryOrder> memory_order, int32_t offset = 0,
-      uint8_t element_size_log2 = 0,
-      bool maybe_initializing_or_transitioning = false,
-      TrustedPointerTag maybe_trusted_pointer_tag = kTrustedPointerNullTag) {
-    DCHECK_EQ(kind.is_atomic, memory_order.has_value());
-    ReduceIfReachableStore(base, index, value, kind, stored_rep, write_barrier,
-                           memory_order, offset, element_size_log2,
-                           maybe_initializing_or_transitioning,
-                           maybe_trusted_pointer_tag);
-  }
-  void Store(
-      OpIndex base, OptionalOpIndex index, OpIndex value, StoreOp::Kind kind,
-      MemoryRepresentation stored_rep, WriteBarrierKind write_barrier,
       int32_t offset = 0, uint8_t element_size_log2 = 0,
       bool maybe_initializing_or_transitioning = false,
       TrustedPointerTag maybe_trusted_pointer_tag = kTrustedPointerNullTag) {
-    Store(base, index, value, kind, stored_rep, write_barrier, std::nullopt,
-          offset, element_size_log2, maybe_initializing_or_transitioning,
-          maybe_trusted_pointer_tag);
+    ReduceIfReachableStore(base, index, value, kind, stored_rep, write_barrier,
+                           offset, element_size_log2,
+                           maybe_initializing_or_transitioning,
+                           maybe_trusted_pointer_tag);
   }
   void Store(
       OpIndex base, OpIndex value, StoreOp::Kind kind,
@@ -3130,17 +3226,6 @@ class AssemblerOpInterface : public Next {
       TrustedPointerTag maybe_trusted_pointer_tag = kTrustedPointerNullTag) {
     Store(base, OpIndex::Invalid(), value, kind, stored_rep, write_barrier,
           offset, 0, maybe_initializing_or_transitioning,
-          maybe_trusted_pointer_tag);
-  }
-  void Store(
-      OpIndex base, OpIndex value, StoreOp::Kind kind,
-      MemoryRepresentation stored_rep, WriteBarrierKind write_barrier,
-      std::optional<AtomicMemoryOrder> memory_order, int32_t offset = 0,
-      uint8_t element_size_log2 = 0,
-      bool maybe_initializing_or_transitioning = false,
-      TrustedPointerTag maybe_trusted_pointer_tag = kTrustedPointerNullTag) {
-    Store(base, OpIndex::Invalid(), value, kind, stored_rep, write_barrier,
-          memory_order, offset, 0, maybe_initializing_or_transitioning,
           maybe_trusted_pointer_tag);
   }
 
@@ -3194,28 +3279,39 @@ class AssemblerOpInterface : public Next {
     }
     MemoryRepresentation rep =
         MemoryRepresentation::FromMachineType(machine_type);
-#ifdef V8_ENABLE_SANDBOX
-    bool is_sandboxed_external =
+#ifdef V8_COMPRESS_POINTERS
+    bool is_external_pointer_handle =
         access.type.Is(compiler::Type::ExternalPointer());
-    if (is_sandboxed_external) {
-      // Fields for sandboxed external pointer contain a 32-bit handle, not a
+#ifndef V8_ENABLE_SANDBOX
+    // When the sandbox is disabled, SandboxedPointer fields (e.g.
+    // JSTypedArray::external_pointer_ and JSDataView::data_pointer_) are
+    // represented as raw pointers with Type::ExternalPointer() and
+    // kExternalPointerNullTag rather than ExternalPointerTable handles.
+    if (access.external_pointer_tag == kExternalPointerNullTag) {
+      is_external_pointer_handle = false;
+    }
+#endif  // !V8_ENABLE_SANDBOX
+    if (is_external_pointer_handle) {
+      // Fields in the external pointer table contain a 32-bit handle, not a
       // 64-bit raw pointer.
       rep = MemoryRepresentation::Uint32();
     }
-#endif  // V8_ENABLE_SANDBOX
+#endif  // V8_COMPRESS_POINTERS
     LoadOp::Kind kind = LoadOp::Kind::Aligned(access.base_is_tagged);
     if (access.is_immutable) {
       kind = kind.Immutable();
     }
     if (access.shared_base) kind = kind.SharedBase();
     V<Rep> value = Load(object, kind, rep, access.offset);
-#ifdef V8_ENABLE_SANDBOX
-    if (is_sandboxed_external) {
+#ifdef V8_COMPRESS_POINTERS
+    if (is_external_pointer_handle) {
       value = V<Rep>::CastIfNeeded(LoadExternalPointer(
           V<Word32>::CastIfNeeded(value), access.external_pointer_tag));
     }
+#endif  // V8_COMPRESS_POINTERS
+#ifdef V8_ENABLE_SANDBOX
     if (access.is_bounded_size_access) {
-      DCHECK(!is_sandboxed_external);
+      DCHECK(!is_external_pointer_handle);
       value = V<Rep>::CastIfNeeded(
           ShiftRightLogical(V<WordPtr>::CastIfNeeded(value), kBoundedSizeShift,
                             WordRepresentation::WordPtr()));
@@ -3300,7 +3396,9 @@ class AssemblerOpInterface : public Next {
     }
     // External pointer must never be stored by optimized code.
     DCHECK(!access.type.Is(compiler::Type::ExternalPointer()) ||
-           !V8_ENABLE_SANDBOX_BOOL);
+           !COMPRESS_POINTERS_BOOL ||
+           (!V8_ENABLE_SANDBOX_BOOL &&
+            access.external_pointer_tag == kExternalPointerNullTag));
     // SandboxedPointers are not currently stored by optimized code.
     DCHECK(!access.type.Is(compiler::Type::SandboxedPointer()));
 
@@ -3468,19 +3566,18 @@ class AssemblerOpInterface : public Next {
   V<HeapNumber> AllocateHeapNumberWithValue(V<Float64> value,
                                             Factory* factory) {
     auto result = __ template Allocate<HeapNumber>(
-        __ IntPtrConstant(sizeof(HeapNumber)), AllocationType::kYoung,
-        kTaggedAligned);
+        sizeof(HeapNumber), AllocationType::kYoung, kTaggedAligned);
     __ InitializeField(result, AccessBuilder::ForMap(),
                        __ HeapConstant(factory->heap_number_map()));
     __ InitializeField(result, AccessBuilder::ForHeapNumberValue(), value);
     return __ FinishInitialization(std::move(result));
   }
 
-#if V8_ENABLE_SANDBOX
+#ifdef V8_COMPRESS_POINTERS
   V<WordPtr> LoadExternalPointer(V<Word32> handle, ExternalPointerTag tag) {
     return ReduceIfReachableLoadExternalPointer(handle, tag);
   }
-#endif
+#endif  // V8_COMPRESS_POINTERS
 
 #if V8_ENABLE_WEBASSEMBLY
   void WasmStackCheck(WasmStackCheckOp::Kind kind) {
@@ -3593,7 +3690,7 @@ class AssemblerOpInterface : public Next {
 #define DEF_CMOVE(Rep, rep)                                              \
   V<Rep> Rep##CMove(ConstOrV<Word32> cond, ConstOrV<Rep> vtrue,          \
                     ConstOrV<Rep> vfalse) {                              \
-    DCHECK(SupportedOperations::rep##_select());                         \
+    DCHECK(SupportedOperations::rep##_cmove());                          \
     return Select<Rep>(resolve(cond), resolve(vtrue), resolve(vfalse),   \
                        RegisterRepresentation::Rep(), BranchHint::kNone, \
                        SelectOp::Implementation::kForceCMove);           \
@@ -3667,6 +3764,49 @@ class AssemblerOpInterface : public Next {
             OpEffects effects = OpEffects().CanCallAnything()) {
     return Call<R>(callee, OptionalV<LazyFrameState>::Nullopt(),
                    base::VectorOf(arguments), descriptor, effects);
+  }
+
+  // Calls a C function with a simplified C descriptor.
+  template <typename R = AnyOrNone>
+  V<R> CallC(const MachineSignature* sig, V<CallTarget> callee,
+             base::Vector<const OpIndex> arguments,
+             OpEffects effects = OpEffects().CanCallAnything()) {
+    if (V8_UNLIKELY(Asm().generating_unreachable_operations())) {
+      return V<R>::Invalid();
+    }
+    DCHECK_LE(sig->return_count(), 1);
+    DCHECK_EQ(sig->parameter_count(), arguments.size());
+    Zone* graph_zone = Asm().output_graph().graph_zone();
+    const CallDescriptor* call_descriptor =
+        Linkage::GetSimplifiedCDescriptor(graph_zone, sig);
+    const TSCallDescriptor* ts_call_descriptor = TSCallDescriptor::Create(
+        call_descriptor, CanThrow{false}, LazyDeoptOnThrow{false}, graph_zone);
+    return Call<R>(callee, OptionalV<LazyFrameState>::Nullopt(), arguments,
+                   ts_call_descriptor, effects);
+  }
+  template <typename R = AnyOrNone>
+  V<R> CallC(const MachineSignature* sig, V<CallTarget> callee,
+             std::initializer_list<OpIndex> arguments,
+             OpEffects effects = OpEffects().CanCallAnything()) {
+    return CallC<R>(sig, callee, base::VectorOf(arguments), effects);
+  }
+  template <typename R = AnyOrNone>
+  V<R> CallC(const MachineSignature* sig, ExternalReference target,
+             base::Vector<const OpIndex> arguments,
+             OpEffects effects = OpEffects().CanCallAnything()) {
+    return CallC<R>(sig, ExternalConstant(target), arguments, effects);
+  }
+  template <typename R = AnyOrNone>
+  V<R> CallC(const MachineSignature* sig, ExternalReference target,
+             std::initializer_list<OpIndex> arguments,
+             OpEffects effects = OpEffects().CanCallAnything()) {
+    return CallC<R>(sig, ExternalConstant(target), base::VectorOf(arguments),
+                    effects);
+  }
+  template <typename R = AnyOrNone>
+  V<R> CallC(const MachineSignature* sig, ExternalReference target, OpIndex arg,
+             OpEffects effects = OpEffects().CanCallAnything()) {
+    return CallC<R>(sig, target, {arg}, effects);
   }
 
   template <typename Descriptor>
@@ -4367,7 +4507,7 @@ class AssemblerOpInterface : public Next {
               int line, SourceLocation loc = SourceLocation::CurrentIfDebug()) {
     Isolate* isolate = Asm().data()->isolate();
     DCHECK_NOT_NULL(isolate);
-    DCHECK_EQ(ThreadId::Current(), isolate->thread_id());
+    DCHECK_EQ(base::ThreadId::Current(), isolate->thread_id());
     if (v8_flags.debug_code) {
       Check(condition(), message, file, line, loc);
     }
@@ -4380,7 +4520,7 @@ class AssemblerOpInterface : public Next {
     Isolate* isolate = Asm().data()->isolate();
     USE(isolate);
     DCHECK_NOT_NULL(isolate);
-    DCHECK_EQ(ThreadId::Current(), isolate->thread_id());
+    DCHECK_EQ(base::ThreadId::Current(), isolate->thread_id());
 
     if (message != nullptr) {
       CodeComment({"[ Assert: ", loc}, message);
@@ -4416,7 +4556,7 @@ class AssemblerOpInterface : public Next {
 
     Isolate* isolate = Asm().data()->isolate();
     DCHECK_NOT_NULL(isolate);
-    DCHECK_EQ(ThreadId::Current(), isolate->thread_id());
+    DCHECK_EQ(base::ThreadId::Current(), isolate->thread_id());
     const std::string str = stream.str();
     Handle<String> internalized_string =
         isolate->factory()->InternalizeString(str);
@@ -4669,7 +4809,7 @@ class AssemblerOpInterface : public Next {
         Isolate* isolate = Asm().data()->isolate();
         // If we don't have a broker, we can only allocate the string on the
         // main thread.
-        DCHECK_EQ(ThreadId::Current(), isolate->thread_id());
+        DCHECK_EQ(base::ThreadId::Current(), isolate->thread_id());
         internalized_string = isolate->factory()->InternalizeString(label);
         CanonicalizeEmbeddedBuiltinsConstantIfNeeded(internalized_string);
       }
@@ -4695,7 +4835,7 @@ class AssemblerOpInterface : public Next {
       Isolate* isolate = Asm().data()->isolate();
       // If we don't have a broker, we can only allocate the string on the main
       // thread.
-      DCHECK_EQ(ThreadId::Current(), isolate->thread_id());
+      DCHECK_EQ(base::ThreadId::Current(), isolate->thread_id());
       internalized_string = isolate->factory()->InternalizeString(str);
       CanonicalizeEmbeddedBuiltinsConstantIfNeeded(internalized_string);
     }
@@ -4841,23 +4981,26 @@ class AssemblerOpInterface : public Next {
   }
 
 #ifdef V8_INTL_SUPPORT
-  V<String> StringToCaseIntl(V<String> string, V<LazyFrameState> frame_state,
-                             V<Context> context,
-                             StringToCaseIntlOp::Kind kind) {
+  V<String> StringToCaseIntl(
+      V<String> string, V<LazyFrameState> frame_state, V<Context> context,
+      StringToCaseIntlOp::Kind kind,
+      LazyDeoptOnThrow lazy_deopt_on_throw = LazyDeoptOnThrow{false}) {
     return ReduceIfReachableStringToCaseIntl(string, frame_state, context, kind,
-                                             LazyDeoptOnThrow{false});
+                                             lazy_deopt_on_throw);
   }
-  V<String> StringToLowerCaseIntl(V<String> string,
-                                  V<LazyFrameState> frame_state,
-                                  V<Context> context) {
+  V<String> StringToLowerCaseIntl(
+      V<String> string, V<LazyFrameState> frame_state, V<Context> context,
+      LazyDeoptOnThrow lazy_deopt_on_throw = LazyDeoptOnThrow{false}) {
     return StringToCaseIntl(string, frame_state, context,
-                            StringToCaseIntlOp::Kind::kLower);
+                            StringToCaseIntlOp::Kind::kLower,
+                            lazy_deopt_on_throw);
   }
-  V<String> StringToUpperCaseIntl(V<String> string,
-                                  V<LazyFrameState> frame_state,
-                                  V<Context> context) {
+  V<String> StringToUpperCaseIntl(
+      V<String> string, V<LazyFrameState> frame_state, V<Context> context,
+      LazyDeoptOnThrow lazy_deopt_on_throw = LazyDeoptOnThrow{false}) {
     return StringToCaseIntl(string, frame_state, context,
-                            StringToCaseIntlOp::Kind::kUpper);
+                            StringToCaseIntlOp::Kind::kUpper,
+                            lazy_deopt_on_throw);
   }
   V<Smi> StringLocaleCompareIntl(V<JSFunction> locale_compare_fn,
                                  V<Object> left, V<Object> right,
@@ -5047,12 +5190,15 @@ class AssemblerOpInterface : public Next {
     return ReduceIfReachableFloat64SameValue(resolve(left), resolve(right));
   }
 
-  OpIndex FastApiCall(V<LazyFrameState> frame_state, V<Object> data_argument,
-                      V<Context> context, base::Vector<const OpIndex> arguments,
+  OpIndex FastApiCall(V<LazyFrameState> frame_state,
+                      OptionalV<EagerFrameState> eager_frame_state,
+                      V<Object> data_argument, V<Context> context,
+                      base::Vector<const OpIndex> arguments,
                       const FastApiCallParameters* parameters,
                       base::Vector<const RegisterRepresentation> out_reps) {
-    return ReduceIfReachableFastApiCall(frame_state, data_argument, context,
-                                        arguments, parameters, out_reps);
+    return ReduceIfReachableFastApiCall(frame_state, eager_frame_state,
+                                        data_argument, context, arguments,
+                                        parameters, out_reps);
   }
 
   V<None> RuntimeAbort(AbortReason reason) {
@@ -5114,7 +5260,7 @@ class AssemblerOpInterface : public Next {
   template <RootIndex index>
   V<root_type_t<index>> LoadRoot() {
     using RootObjectType = root_type_t<index>;
-    Isolate* isolate = __ data() -> isolate();
+    Isolate* isolate = __ data()->isolate();
     if (RootsTable::IsImmortalImmovable(index)) {
       if (isolate != nullptr) {
         Handle<Object> root = isolate->root_handle(index);
@@ -5191,15 +5337,19 @@ class AssemblerOpInterface : public Next {
     return ReduceIfReachableIsNull(input, type);
   }
 
-  V<Object> AssertNotNull(V<Object> object, wasm::ValueType type,
-                          TrapId trap_id) {
+  template <typename T>
+  V<T> AssertNotNull(V<T> object, wasm::ValueType type, TrapId trap_id)
+    requires(is_subtype_v<T, Object>)
+  {
     return ReduceIfReachableAssertNotNull(object, OptionalV<EagerFrameState>{},
                                           type, trap_id);
   }
 
-  V<Object> AssertNotNull(V<Object> object,
-                          OptionalV<EagerFrameState> frame_state,
-                          wasm::ValueType type, TrapId trap_id) {
+  template <typename T>
+  V<T> AssertNotNull(V<T> object, OptionalV<EagerFrameState> frame_state,
+                     wasm::ValueType type, TrapId trap_id)
+    requires(is_subtype_v<T, Object>)
+  {
     return ReduceIfReachableAssertNotNull(object, frame_state, type, trap_id);
   }
 
@@ -5409,13 +5559,21 @@ class AssemblerOpInterface : public Next {
     return ReduceIfReachableWasmRefFunc(wasm_instance, function_index);
   }
 
+  V<Smi> WasmRefI31(ConstOrV<Word32> input, SharedFlag is_shared) {
+    return ReduceIfReachableWasmRefI31(resolve(input), is_shared);
+  }
+
+  V<Word32> WasmI31Get(V<Smi> input, bool is_signed) {
+    return ReduceIfReachableWasmI31Get(input, is_signed);
+  }
+
   V<String> StringAsWtf16(V<String> string) {
     return ReduceIfReachableStringAsWtf16(string);
   }
 
   V<turboshaft::Tuple<Object, WordPtr, Word32>> StringPrepareForGetCodeUnit(
-      V<Object> string) {
-    return ReduceIfReachableStringPrepareForGetCodeUnit(string);
+      V<Object> string, SharedFlag shared_base) {
+    return ReduceIfReachableStringPrepareForGetCodeUnit(string, shared_base);
   }
 
   V<Object> LoadWasmTypeInfo(V<Map> map) {
@@ -5607,8 +5765,8 @@ class AssemblerOpInterface : public Next {
   //   compile-time constant instance from the PipelineData and embed it.
   V<WasmTrustedInstanceData> WasmInstanceData() {
     if (Asm().data()->is_wasm()) {
-      return Parameter(wasm::kWasmInstanceDataParameterIndex,
-                       RegisterRepresentation::Tagged());
+      return Parameter<WasmTrustedInstanceData>(
+          wasm::kWasmInstanceDataParameterIndex);
     } else {
       DCHECK(!Asm().data()->wasm_instance().is_null());
       return HeapConstant(Asm().data()->wasm_instance());
@@ -5624,8 +5782,6 @@ class AssemblerOpInterface : public Next {
   V<None> WasmIncCoverageCounter(Address counter_addr) {
     return ReduceIfReachableWasmIncCoverageCounter(counter_addr);
   }
-
-  V<WordPtr> WasmFXArgBuffer() { return ReduceIfReachableWasmFXArgBuffer(); }
 #endif  // V8_ENABLE_WEBASSEMBLY
 
 #ifdef V8_ENABLE_CONTINUATION_PRESERVED_EMBEDDER_DATA
@@ -5659,7 +5815,7 @@ class AssemblerOpInterface : public Next {
   }
 
   void CanonicalizeEmbeddedBuiltinsConstantIfNeeded(Handle<HeapObject> object) {
-    Isolate* isolate = __ data() -> isolate();
+    Isolate* isolate = __ data()->isolate();
     if (!isolate) return;
     if (!isolate->IsGeneratingEmbeddedBuiltins()) return;
     CanonicalizeEmbeddedBuiltinsConstantIfNeededImpl(isolate, object);

@@ -1,0 +1,3 @@
+Debugger.pause inside kNoHeapWrites loop.
+Paused in: bound target
+Evaluated: 2

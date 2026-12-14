@@ -25,19 +25,21 @@ class AsyncFunctionBuiltinsAssembler : public AsyncBuiltinsAssembler {
   template <typename Descriptor>
   void AsyncFunctionAwait();
 
+  void AsyncFunctionResume(TNode<Context> context,
+                           TNode<JSAsyncFunctionObject> async_function_object,
+                           TNode<Object> sent_value,
+                           JSGeneratorObject::ResumeMode resume_mode);
+
   void AsyncFunctionAwaitResumeClosure(
       const TNode<Context> context, const TNode<Object> sent_value,
       JSGeneratorObject::ResumeMode resume_mode);
 };
 
-void AsyncFunctionBuiltinsAssembler::AsyncFunctionAwaitResumeClosure(
-    TNode<Context> context, TNode<Object> sent_value,
-    JSGeneratorObject::ResumeMode resume_mode) {
+void AsyncFunctionBuiltinsAssembler::AsyncFunctionResume(
+    TNode<Context> context, TNode<JSAsyncFunctionObject> async_function_object,
+    TNode<Object> sent_value, JSGeneratorObject::ResumeMode resume_mode) {
   DCHECK(resume_mode == JSGeneratorObject::kNext ||
          resume_mode == JSGeneratorObject::kThrow);
-
-  TNode<JSAsyncFunctionObject> async_function_object =
-      CAST(LoadContextElementNoCell(context, Context::EXTENSION_INDEX));
 
   // Inline version of GeneratorPrototypeNext / GeneratorPrototypeReturn with
   // unnecessary runtime checks removed.
@@ -55,8 +57,16 @@ void AsyncFunctionBuiltinsAssembler::AsyncFunctionAwaitResumeClosure(
                                  SmiConstant(resume_mode));
 
   // Resume the {receiver} using our trampoline.
-  CallBuiltin(Builtin::kResumeGeneratorTrampoline, context, sent_value,
-              async_function_object);
+  CallResumeGeneratorTrampolineAndCatch(context, async_function_object,
+                                        sent_value);
+}
+
+void AsyncFunctionBuiltinsAssembler::AsyncFunctionAwaitResumeClosure(
+    TNode<Context> context, TNode<Object> sent_value,
+    JSGeneratorObject::ResumeMode resume_mode) {
+  TNode<JSAsyncFunctionObject> async_function_object =
+      CAST(LoadContextElementNoCell(context, Context::EXTENSION_INDEX));
+  AsyncFunctionResume(context, async_function_object, sent_value, resume_mode);
 
   // The resulting Promise is a throwaway, so it doesn't matter what it
   // resolves to. What is important is that we don't end up keeping the
@@ -115,9 +125,9 @@ TF_BUILTIN(AsyncFunctionEnter, AsyncFunctionBuiltinsAssembler) {
   StoreObjectFieldNoWriteBarrier(async_function_object,
                                  offsetof(JSAsyncFunctionObject, receiver_),
                                  receiver);
-  StoreObjectFieldNoWriteBarrier(
-      async_function_object,
-      offsetof(JSAsyncFunctionObject, input_or_debug_pos_), SmiConstant(0));
+  StoreObjectFieldRoot(async_function_object,
+                       offsetof(JSAsyncFunctionObject, input_),
+                       RootIndex::kUndefinedValue);
   StoreObjectFieldNoWriteBarrier(async_function_object,
                                  offsetof(JSAsyncFunctionObject, resume_mode_),
                                  SmiConstant(JSAsyncFunctionObject::kNext));
@@ -131,9 +141,6 @@ TF_BUILTIN(AsyncFunctionEnter, AsyncFunctionBuiltinsAssembler) {
   StoreObjectFieldNoWriteBarrier(async_function_object,
                                  offsetof(JSAsyncFunctionObject, promise_),
                                  promise);
-  StoreObjectFieldRoot(async_function_object,
-                       offsetof(JSAsyncFunctionObject, yielded_value_),
-                       RootIndex::kUndefinedValue);
 
   // Initialize closure fields to undefined. They will be lazily allocated
   // on first await. This saves memory for async functions that never suspend
@@ -203,6 +210,20 @@ TF_BUILTIN(AsyncFunctionAwaitResolveClosure, AsyncFunctionBuiltinsAssembler) {
 
   AsyncFunctionAwaitResumeClosure(context, sentValue, JSGeneratorObject::kNext);
   Return(UndefinedConstant());
+}
+
+// AsyncModules in V8 are built on top of JSAsyncFunctionObjects with an initial
+// yield, so this builtin resumes the underlying JSAsyncFunctionObject owned by
+// an AsyncModule.
+TF_BUILTIN(AsyncModuleEvaluate, AsyncFunctionBuiltinsAssembler) {
+  auto argc = UncheckedParameter<Int32T>(Descriptor::kJSActualArgumentsCount);
+  CodeStubArguments args(this, argc);
+  TNode<JSAsyncFunctionObject> async_function = CAST(args.GetReceiver());
+  auto context = Parameter<Context>(Descriptor::kContext);
+
+  AsyncFunctionResume(context, async_function, UndefinedConstant(),
+                      JSGeneratorObject::kNext);
+  args.PopAndReturn(UndefinedConstant());
 }
 
 // ES#abstract-ops-async-function-await

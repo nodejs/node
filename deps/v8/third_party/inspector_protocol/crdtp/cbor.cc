@@ -5,6 +5,7 @@
 #include "cbor.h"
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstring>
@@ -203,19 +204,20 @@ bool IsCBORMessage(span<uint8_t> msg) {
            msg[2] == kInitialByteFor32BitLengthByteString));
 }
 
-Status CheckCBORMessage(span<uint8_t> msg) {
+StatusOr<size_t> CheckCBORMessage(span<uint8_t> msg) {
+  using Ret = StatusOr<size_t>;
   if (msg.empty())
-    return Status(Error::CBOR_UNEXPECTED_EOF_IN_ENVELOPE, 0);
+    return Ret(Status(Error::CBOR_UNEXPECTED_EOF_IN_ENVELOPE, 0));
   if (msg[0] != kInitialByteForEnvelope)
-    return Status(Error::CBOR_INVALID_START_BYTE, 0);
+    return Ret(Status(Error::CBOR_INVALID_START_BYTE, 0));
   StatusOr<EnvelopeHeader> status_or_header = EnvelopeHeader::Parse(msg);
   if (!status_or_header.ok())
-    return status_or_header.status();
+    return Ret(status_or_header.status());
   const size_t pos = (*status_or_header).header_size();
   assert(pos < msg.size());  // EnvelopeParser would not allow empty envelope.
   if (msg[pos] != EncodeIndefiniteLengthMapStart())
-    return Status(Error::CBOR_MAP_START_EXPECTED, pos);
-  return Status();
+    return Ret(Status(Error::CBOR_MAP_START_EXPECTED, pos));
+  return Ret((*status_or_header).outer_size());
 }
 
 // =============================================================================
@@ -563,7 +565,7 @@ Status CBORTokenizer::Status() const {
 }
 
 // The following accessor functions ::GetInt32, ::GetDouble,
-// ::GetString8, ::GetString16WireRep, ::GetBinary, ::GetEnvelopeContents
+// ::GetString8, ::GetString16View, ::GetBinary, ::GetEnvelopeContents
 // assume that a particular token was recognized in ::ReadNextToken.
 // That's where all the error checking is done. By design,
 // the accessors (assuming the token was recognized) never produce
@@ -595,10 +597,33 @@ span<uint8_t> CBORTokenizer::GetString8() const {
   return bytes_.subspan(status_.pos + (token_byte_length_ - length), length);
 }
 
-span<uint8_t> CBORTokenizer::GetString16WireRep() const {
+span<uint16_t> CBORTokenizer::GetString16View() const {
   assert(token_tag_ == CBORTokenTag::STRING16);
-  auto length = static_cast<size_t>(token_start_internal_value_);
-  return bytes_.subspan(status_.pos + (token_byte_length_ - length), length);
+  auto byte_length = static_cast<size_t>(token_start_internal_value_);
+  if (byte_length == 0) {
+    return span<uint16_t>();
+  }
+  span<uint8_t> raw = bytes_.subspan(
+      status_.pos + (token_byte_length_ - byte_length), byte_length);
+  if constexpr (std::endian::native == std::endian::little) {
+    if (reinterpret_cast<uintptr_t>(raw.data()) % alignof(uint16_t) == 0) {
+      return span<uint16_t>(reinterpret_cast<const uint16_t*>(raw.data()),
+                            byte_length / 2);
+    }
+  }
+  if (string16_buffer_.empty()) {
+    const size_t char_count = byte_length / 2;
+    string16_buffer_.resize(char_count);
+    if constexpr (std::endian::native == std::endian::little) {
+      std::memcpy(string16_buffer_.data(), raw.data(), byte_length);
+    } else {
+      for (size_t i = 0; i < char_count; ++i) {
+        string16_buffer_[i] = static_cast<uint16_t>(
+            raw[i * 2] | (static_cast<unsigned>(raw[i * 2 + 1]) << 8));
+      }
+    }
+  }
+  return SpanFrom(string16_buffer_);
 }
 
 span<uint8_t> CBORTokenizer::GetBinary() const {
@@ -653,6 +678,7 @@ void CBORTokenizer::ReadNextToken() {
   status_.pos += token_byte_length_;
   status_.error = Error::OK;
   envelope_header_ = EnvelopeHeader();
+  string16_buffer_.clear();
   if (status_.pos >= bytes_.size()) {
     token_tag_ = CBORTokenTag::DONE;
     return;
@@ -829,11 +855,8 @@ bool ParseValue(int32_t stack_depth,
                 ParserHandler* out);
 
 void ParseUTF16String(CBORTokenizer* tokenizer, ParserHandler* out) {
-  std::vector<uint16_t> value;
-  span<uint8_t> rep = tokenizer->GetString16WireRep();
-  for (size_t ii = 0; ii < rep.size(); ii += 2)
-    value.push_back((rep[ii + 1] << 8) | rep[ii]);
-  out->HandleString16(value);
+  assert(tokenizer->TokenTag() == CBORTokenTag::STRING16);
+  out->HandleString16(tokenizer->GetString16View());
   tokenizer->Next();
 }
 
@@ -1075,18 +1098,132 @@ Status AppendString8EntryToCBORMap(span<uint8_t> string8_key,
   return Status();
 }
 
-span<uint8_t> GetString8ValueFromMap(span<uint8_t> message,
-                                     span<uint8_t> string8_key) {
+namespace {
+// Returns true if |chars| is well-formed UTF8. Rejects overlong encodings,
+// surrogates, and code points above U+10FFFF.
+bool IsValidUTF8(span<uint8_t> chars) {
+  for (size_t ii = 0; ii < chars.size();) {
+    uint8_t c = chars[ii];
+    if (c <= 0x7f) {
+      ++ii;
+      continue;
+    }
+    size_t num_bytes;
+    uint32_t codepoint;
+    uint32_t min_codepoint;
+    if ((c & 0xe0) == 0xc0) {  // 2 byte utf8 sequence
+      num_bytes = 2;
+      codepoint = c & 0x1f;
+      min_codepoint = 0x80;
+    } else if ((c & 0xf0) == 0xe0) {  // 3 byte utf8 sequence
+      num_bytes = 3;
+      codepoint = c & 0x0f;
+      min_codepoint = 0x800;
+    } else if ((c & 0xf8) == 0xf0) {  // 4 byte utf8 sequence
+      num_bytes = 4;
+      codepoint = c & 0x07;
+      min_codepoint = 0x10000;
+    } else {
+      return false;  // invalid leading byte
+    }
+    if (chars.size() - ii < num_bytes) {
+      return false;
+    }
+    for (size_t jj = 1; jj < num_bytes; ++jj) {
+      c = chars[ii + jj];
+      // Check the next byte is a continuation byte, that is 10xx xxxx.
+      if ((c & 0xc0) != 0x80) {
+        return false;
+      }
+      codepoint = (codepoint << 6) | (c & 0x3f);
+    }
+    if (codepoint < min_codepoint || codepoint > 0x10ffff ||
+        (codepoint >= 0xd800 && codepoint <= 0xdfff)) {
+      return false;
+    }
+    ii += num_bytes;
+  }
+  return true;
+}
+
+// Returns true if the current token of |tokenizer| is a STRING8 that is not
+// well-formed UTF8. Lenient decoders drop the ill-formed bytes (e.g.
+// json::ConvertCBORToJSON), so the decoded string can equal a different key.
+bool IsInvalidUTF8String8(const CBORTokenizer& tokenizer) {
+  return tokenizer.TokenTag() == CBORTokenTag::STRING8 &&
+         !IsValidUTF8(tokenizer.GetString8());
+}
+
+// Returns true if each byte of |chars| is a 7 bit ASCII character.
+bool IsASCII(span<uint8_t> chars) {
+  for (uint8_t c : chars) {
+    if (c > 127) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Returns true if the current token of |tokenizer| is a string that equals
+// |key|. A STRING8 token matches on equal bytes. A STRING16 token matches only
+// an ASCII |key|, with each UTF16 code unit equal to one byte of |key|.
+bool IsMatchingMapKey(const CBORTokenizer& tokenizer, span<uint8_t> key) {
+  if (tokenizer.TokenTag() == CBORTokenTag::STRING8) {
+    return SpanEquals(tokenizer.GetString8(), key);
+  }
+  if (tokenizer.TokenTag() != CBORTokenTag::STRING16) {
+    return false;
+  }
+  span<uint16_t> rep = tokenizer.GetString16View();
+  if (rep.size() != key.size()) {
+    return false;
+  }
+  for (size_t ii = 0; ii < key.size(); ++ii) {
+    if (key[ii] > 127 || rep[ii] != key[ii]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Walks the top-level entries of |message|, a CBOR map wrapped in an envelope.
+// Calls |on_value| with the tokenizer at the value of the entry that has the
+// STRING8 key |string8_key|. Does not call |on_value| if no entry has this
+// key.
+// Returns false if decoders can disagree on the entry for |string8_key|, or
+// if the map contains nested maps/arrays that are not wrapped in envelopes.
+// Also returns false if |string8_key| is not 7 bit ASCII, for each message.
+// Also returns false for these messages, which the full parser (ParseCBOR)
+// rejects:
+// - a top-level key is not a STRING8 or a STRING16;
+// - the last key of the map has no value;
+// - the map does not end at the end of its envelope;
+// - |message| has bytes after the envelope.
+// The caller must discard the value if the result is false.
+// This function does not examine the contents of nested envelopes.
+template <typename OnValue>
+bool VisitString8KeyValueInMap(span<uint8_t> message,
+                               span<uint8_t> string8_key,
+                               OnValue on_value) {
+  // IsMatchingMapKey does not match a STRING16 key with a |string8_key| that
+  // is not 7 bit ASCII. A decoder that converts the STRING16 key to UTF8 can
+  // read it as |string8_key|, so the walk cannot give a safe result.
+  if (!IsASCII(string8_key)) {
+    return false;
+  }
   CBORTokenizer tokenizer(message);
   if (tokenizer.TokenTag() != CBORTokenTag::ENVELOPE) {
-    return {};
+    return false;
   }
+  // EnterEnvelope() does not limit the tokenizer to the envelope, so save the
+  // position that the tokenizer must have after the STOP of the map.
+  const size_t pos_past_envelope =
+      tokenizer.Status().pos + tokenizer.GetEnvelopeHeader().outer_size();
   tokenizer.EnterEnvelope();
   if (tokenizer.TokenTag() != CBORTokenTag::MAP_START) {
-    return {};
+    return false;
   }
   tokenizer.Next();
-  span<uint8_t> result;
   bool found_key = false;
   bool found_value = false;
   bool is_key = true;
@@ -1095,76 +1232,87 @@ span<uint8_t> GetString8ValueFromMap(span<uint8_t> message,
          tokenizer.TokenTag() != CBORTokenTag::ERROR_VALUE) {
     if (tokenizer.TokenTag() == CBORTokenTag::MAP_START ||
         tokenizer.TokenTag() == CBORTokenTag::ARRAY_START) {
-      return {};
+      return false;
     }
     if (is_key) {
-      if (tokenizer.TokenTag() == CBORTokenTag::STRING8 &&
-          SpanEquals(tokenizer.GetString8(), string8_key)) {
+      // The full parser accepts only strings as map keys.
+      if (tokenizer.TokenTag() != CBORTokenTag::STRING8 &&
+          tokenizer.TokenTag() != CBORTokenTag::STRING16) {
+        return false;
+      }
+      // A decoder can read an ill-formed UTF8 key as |string8_key|.
+      if (IsInvalidUTF8String8(tokenizer)) {
+        return false;
+      }
+      if (IsMatchingMapKey(tokenizer, string8_key)) {
+        // Some decoders read a STRING16 key as |string8_key| and some do not
+        // find it. The encoder never writes a 7 bit key as STRING16.
+        if (tokenizer.TokenTag() != CBORTokenTag::STRING8) {
+          return false;
+        }
         if (found_key) {
-          return {};  // Duplicate key
+          return false;  // Duplicate key
         }
         found_key = true;
       }
     } else if (found_key && !found_value) {
-      if (tokenizer.TokenTag() == CBORTokenTag::STRING8) {
-        result = tokenizer.GetString8();
-      }
+      on_value(tokenizer);
       found_value = true;
     }
     tokenizer.Next();
     is_key = !is_key;
   }
-  if (tokenizer.TokenTag() != CBORTokenTag::STOP) {
-    return {};
-  }
-  return result;
-}
-
-bool HasKeyInMap(span<uint8_t> message, span<uint8_t> key) {
-  CBORTokenizer tokenizer(message);
-  if (tokenizer.TokenTag() != CBORTokenTag::ENVELOPE) {
-    return false;
-  }
-  tokenizer.EnterEnvelope();
-  if (tokenizer.TokenTag() != CBORTokenTag::MAP_START) {
+  // If |is_key| is false, the last key of the map has no value.
+  if (tokenizer.TokenTag() != CBORTokenTag::STOP || !is_key) {
     return false;
   }
   tokenizer.Next();
-  bool is_key = true;
-  size_t nested_depth = 0;
-  while (tokenizer.TokenTag() != CBORTokenTag::DONE &&
-         tokenizer.TokenTag() != CBORTokenTag::ERROR_VALUE) {
-    if (tokenizer.TokenTag() == CBORTokenTag::STOP) {
-      if (nested_depth == 0) {
-        break;
-      }
-      nested_depth--;
-      if (nested_depth == 0) {
-        is_key = !is_key;
-      }
-      tokenizer.Next();
-      continue;
-    }
-    if (tokenizer.TokenTag() == CBORTokenTag::MAP_START ||
-        tokenizer.TokenTag() == CBORTokenTag::ARRAY_START) {
-      nested_depth++;
-      tokenizer.Next();
-      continue;
-    }
-    if (nested_depth > 0) {
-      tokenizer.Next();
-      continue;
-    }
-    if (is_key) {
-      if (tokenizer.TokenTag() == CBORTokenTag::STRING8 &&
-          SpanEquals(tokenizer.GetString8(), key)) {
-        return true;
-      }
-    }
-    tokenizer.Next();
-    is_key = !is_key;
+  // The STOP of the map must be the last byte of the envelope.
+  if (tokenizer.Status().pos != pos_past_envelope) {
+    return false;
   }
-  return false;
+  // The envelope must be the last item of |message|.
+  return tokenizer.TokenTag() == CBORTokenTag::DONE;
+}
+}  // namespace
+
+span<uint8_t> GetString8ValueFromMap(span<uint8_t> message,
+                                     span<uint8_t> string8_key) {
+  span<uint8_t> result;
+  const bool ok = VisitString8KeyValueInMap(
+      message, string8_key, [&result](const CBORTokenizer& tokenizer) {
+        // A decoder can read an ill-formed UTF8 value as a different string.
+        if (tokenizer.TokenTag() == CBORTokenTag::STRING8 &&
+            IsValidUTF8(tokenizer.GetString8())) {
+          result = tokenizer.GetString8();
+        }
+      });
+  return ok ? result : span<uint8_t>();
+}
+
+std::optional<int32_t> GetInt32ValueFromMap(span<uint8_t> message,
+                                            span<uint8_t> string8_key) {
+  std::optional<int32_t> result;
+  const bool ok = VisitString8KeyValueInMap(
+      message, string8_key, [&result](const CBORTokenizer& tokenizer) {
+        // The tokenizer reports each CBOR integer in the int32_t range as
+        // INT32, for all encoded widths. A decoder can read a DOUBLE with an
+        // integral value as an integer, so do not accept it.
+        if (tokenizer.TokenTag() == CBORTokenTag::INT32) {
+          result = tokenizer.GetInt32();
+        }
+      });
+  return ok ? result : std::nullopt;
+}
+
+bool MayHaveKeyInMap(span<uint8_t> message, span<uint8_t> key) {
+  bool found = false;
+  const bool ok = VisitString8KeyValueInMap(
+      message, key, [&found](const CBORTokenizer&) { found = true; });
+  // If the walk fails, it did not examine all the top-level keys, or decoders
+  // can disagree on the entry for |key|. A decoder can then read |key|, so
+  // report it.
+  return !ok || found;
 }
 }  // namespace cbor
 }  // namespace v8_crdtp

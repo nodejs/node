@@ -1,0 +1,25 @@
+Tests WasmValueObject normalization and descriptor prototype isolation
+
+Running test: setup
+
+Running test: testObjectPrototypeDescriptorPollution
+local $x: writable=false, enumerable=true, configurable=false, wasThrown=false
+local $x: subtype=wasmvalue, description="i32", type="i32", value=42
+stack[0]: writable=false, enumerable=true, configurable=false, wasThrown=false
+stack[0]: subtype=wasmvalue, description="i32", type="i32", value=42
+global $g0: writable=false, enumerable=true, configurable=false, wasThrown=false
+global $g0: subtype=wasmvalue, description="i32", type="i32", value=7
+descriptor check: {"local":{"writable":false,"enumerable":true,"configurable":false,"type":"i32","value":42},"stack":{"writable":false,"enumerable":true,"configurable":false,"type":"i32","value":42},"polluted":false}
+side-effect-free descriptor: i32:42, threw=false
+
+Running test: testWasmValueObjectNormalizedAsPrototype
+Object.create(wvo): subtype=wasmvalue, description="i32", type="i32", value=42
+
+Running test: testWasmValueObjectFastMapTransition
+OnePrivateField(wvo): subtype=wasmvalue, description="i32", type="i32", value=42
+
+Running test: testWasmValueObjectNormalizedWithPrivateFields
+ManyPrivateFields(wvo): subtype=wasmvalue, description="i32", type="i32", value=42
+
+Running test: testWasmValueObjectSlowToFastOutOfObject
+SlowToFast(wvo): subtype=wasmvalue, description="i32", type="i32", value=42

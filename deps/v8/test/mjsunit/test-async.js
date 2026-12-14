@@ -44,11 +44,14 @@ var testAsync;
       this.expectedAsserts_ = expectedAsserts;
     }
 
-    fail(expectedText, found) {
-      let message = formatFailureText(expectedText, found);
-      message += "\nin test:" + this.name_
+    abort_(message) {
+      message += "\nin test: " + this.name_;
       message += "\n" + Function.prototype.toString.apply(this.test_);
       %AbortJS(message);
+    }
+
+    fail(expectedText, found, name_opt) {
+      this.abort_(formatFailureText(expectedText, found, name_opt));
     }
 
     equals(expected, found, name_opt) {
@@ -58,10 +61,63 @@ var testAsync;
       }
     }
 
+    throwsAsync(promise, type_opt, cause_opt) {
+      if (arguments.length > 1 && type_opt === undefined) {
+        this.abort_(
+            "invalid use of assert.throwsAsync, unknown type_opt given");
+        return;
+      }
+      if (type_opt !== undefined && typeof type_opt !== "function") {
+        this.abort_(
+            "invalid use of assert.throwsAsync, type_opt must be a function");
+        return;
+      }
+      let msg = "Promise did not throw exception";
+      if (type_opt !== undefined && type_opt.name !== undefined) {
+        msg += ", expected " + type_opt.name;
+      }
+      const formatError = e => e instanceof Error ? String(e.stack) : String(e);
+      if (typeof promise === "function") {
+        try {
+          promise = promise();
+        } catch (e) {
+          this.abort_(
+              "Promise function threw synchronously:\n" + formatError(e));
+          return;
+        }
+      }
+      let then;
+      try {
+        then = promise?.then;
+      } catch (e) {
+        this.abort_(
+            "Getting .then on promise threw synchronously:\n" + formatError(e));
+        return;
+      }
+      if (typeof then !== "function") {
+        this.abort_("Expected a thenable, found " + prettyPrinted(promise));
+        return;
+      }
+      try {
+        return then.call(
+            promise,
+            res => this.fail("<throw>", res, msg),
+            err => {
+              this.actualAsserts_++;
+              try {
+                assertException(err, type_opt, cause_opt);
+              } catch (e) {
+                this.abort_(e?.message ?? String(e));
+              }
+            });
+      } catch (e) {
+        this.abort_(
+            "Calling .then on promise threw synchronously:\n" + formatError(e));
+      }
+    }
+
     unreachable() {
-      let message = "Failure: unreachable in test: " + this.name_;
-      message += "\n" + Function.prototype.toString.apply(this.test_);
-      %AbortJS(message);
+      this.abort_("Failure: unreachable");
     }
 
     unexpectedRejection(details) {
@@ -93,9 +149,7 @@ var testAsync;
       if (this.expectedAsserts_ !== this.actualAsserts_) {
         let message = "Expected asserts: " + this.expectedAsserts_;
         message += ", Actual asserts: " + this.actualAsserts_;
-        message += "\nin test: " + this.name_;
-        message += "\n" + Function.prototype.toString.apply(this.test_);
-        %AbortJS(message);
+        this.abort_(message);
       }
     }
   }

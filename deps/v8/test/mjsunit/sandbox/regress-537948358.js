@@ -41,9 +41,9 @@ function zeroArityLazyDonor() {
 }
 carrier();
 
-const jsFunctionType = Sandbox.getInstanceTypeIdFor('JS_FUNCTION');
+const jsFunctionType = Sandbox.getInstanceTypeIdFor('JS_FUNCTION_TYPE');
 const sharedFunctionInfoType =
-    Sandbox.getInstanceTypeIdFor('SHARED_FUNCTION_INFO');
+    Sandbox.getInstanceTypeIdFor('SHARED_FUNCTION_INFO_TYPE');
 const dispatchHandleOffset =
     Sandbox.getFieldOffset(jsFunctionType, 'dispatch_handle');
 const sharedFunctionInfoOffset =
@@ -51,7 +51,7 @@ const sharedFunctionInfoOffset =
 const trustedFunctionDataOffset =
     Sandbox.getFieldOffset(sharedFunctionInfoType, 'trusted_function_data');
 const functionDataOffset =
-    Sandbox.getFieldOffset(sharedFunctionInfoType, 'function_data');
+    Sandbox.getFieldOffset(sharedFunctionInfoType, 'untrusted_function_data');
 
 const carrierPtr = getPtr(carrier);
 const donorPtr = getPtr(zeroArityLazyDonor);

@@ -36,14 +36,13 @@
 #include "src/heap/new-spaces.h"
 #include "src/heap/normal-page.h"
 #include "src/heap/parallel-work-item.h"
-#include "src/heap/pretenuring-handler-inl.h"
 #include "src/heap/remembered-set-inl.h"
 #include "src/heap/slot-set.h"
 #include "src/heap/sweeper.h"
 #include "src/heap/zapping.h"
 #include "src/objects/casting-inl.h"
 #include "src/objects/data-handler-inl.h"
-#include "src/objects/embedder-data-array-inl.h"
+#include "src/objects/free-space-inl.h"
 #include "src/objects/heap-object-set-map-inl.h"
 #include "src/objects/js-array-buffer-inl.h"
 #include "src/objects/js-weak-refs.h"
@@ -67,9 +66,15 @@ using SurvivingNewLargeObjectsMap =
 
 namespace {
 
+// Kept out-of-line so hot visitors like
+// IteratePointers<ScavengerPromotedObjectVisitor> stay small enough to inline
+// into Scavenger::Process. Uses the normal calling convention (not
+// preserve_most) so it can tail-call RememberedSet::Insert without saving
+// volatile registers; callers in HandleSlot already cross ScavengeObject.
 template <RememberedSetType kType>
-void AddToRememberedSet(const Heap* heap, const Tagged<HeapObject> host,
-                        Address slot) {
+V8_NOINLINE void AddToRememberedSet(const Heap* heap,
+                                    const Tagged<HeapObject> host,
+                                    Address slot) {
   MemoryChunk* chunk = MemoryChunk::FromHeapObject(host);
   MutablePage* page = SbxCast<MutablePage>(chunk->Metadata(heap->isolate()));
   RememberedSet<kType>::template Insert<AccessMode::ATOMIC>(
@@ -80,15 +85,20 @@ bool HeapObjectWillBeOld(const Heap* heap, Tagged<HeapObject> object) {
   if (!HeapLayout::InYoungGeneration(object)) {
     return true;
   }
-  if (HeapLayout::InAnyLargeSpace(object)) {
+  // During scavenging, young large pages are flipped to FROM_PAGE (and
+  // surviving ones are promoted to old space) and pinned pages stay in
+  // FROM_PAGE until quarantining, so a TO_PAGE object is always a regular
+  // young survivor.
+  if (Heap::InToPage(object)) {
+    DCHECK(!TrustedHeapLayout::InAnyLargeSpace(heap->isolate(), object));
+    return false;
+  }
+  DCHECK(Heap::InFromPage(object));
+  const BasePage* page = BasePage::FromHeapObject(heap->isolate(), object);
+  if (page->is_large()) {
     return true;
   }
-  if (HeapLayout::IsSelfForwarded(object) &&
-      BasePage::FromHeapObject(heap->isolate(), object)->will_be_promoted()) {
-    DCHECK(Heap::InFromPage(object));
-    return true;
-  }
-  return false;
+  return HeapLayout::IsSelfForwarded(object) && page->will_be_promoted();
 }
 
 V8_INLINE bool IsUnscavengedHeapObject(Tagged<Object> object) {
@@ -190,13 +200,9 @@ class ScavengerWeakObjectsProcessor final {
         // old-to-new remembered set.
         DCHECK(!HeapLayout::InWritableSharedSpace(new_object));
         slot.store(new_object);
-        if (HeapObjectWillBeOld(heap, host)) {
-          if (V8_UNLIKELY(!HeapObjectWillBeOld(heap, new_object))) {
-            AddToRememberedSet<OLD_TO_NEW>(heap, host, slot.address());
-          } else if (V8_UNLIKELY(
-                         HeapLayout::InWritableSharedSpace(new_object))) {
-            AddToRememberedSet<OLD_TO_SHARED>(heap, host, slot.address());
-          }
+        if (HeapObjectWillBeOld(heap, host) &&
+            V8_UNLIKELY(!HeapObjectWillBeOld(heap, new_object))) {
+          AddToRememberedSet<OLD_TO_NEW>(heap, host, slot.address());
         }
       }
     }
@@ -299,7 +305,8 @@ class Scavenger {
             EphemeronRememberedSet::TableList* ephemeron_table_list,
             ScavengerWeakObjectsProcessor::JSWeakRefsList* js_weak_refs_list,
             ScavengerWeakObjectsProcessor::WeakCellsList* weak_cells_list,
-            bool should_handle_weak_objects_weakly);
+            bool should_handle_weak_objects_weakly,
+            bool promote_all_young_objects);
 
   // Entry point for scavenging an old generation page. For scavenging single
   // objects see RootScavengingVisitor and ScavengerCopiedObjectVisitor below.
@@ -324,9 +331,9 @@ class Scavenger {
 
   size_t bytes_copied() const { return copied_size_; }
   size_t bytes_promoted() const { return promoted_size_; }
+  bool promote_all_young_objects() const { return promote_all_young_objects_; }
 
  private:
-  enum PromotionHeapChoice { kPromoteIntoLocalHeap, kPromoteIntoSharedHeap };
   enum class AllowShortcutCandidate { kYes, kNo };
 
   // Number of objects to process before interrupting for potentially waking
@@ -362,29 +369,25 @@ class Scavenger {
                                            Tagged<HeapObject> object);
 
   // Tries to allocate a new target and migrate `object` over to it. Returns
-  // false if the space could not be allocated. Will return true if the object
-  // was migrated and the `slot` was updated, independent of whether this
+  // std::nullopt if the space could not be allocated. Otherwise returns whether
+  // the updated slot needs a remembered-set entry, independent of whether this
   // migrate operation copied the object or some other racing operation
   // succeeded.
   template <typename THeapObjectSlot, typename OnSuccessCallback>
-  V8_INLINE bool TryMigrateObject(Tagged<Map> map, THeapObjectSlot slot,
-                                  Tagged<HeapObject> object,
-                                  SafeHeapObjectSize object_size,
-                                  AllocationSpace space,
-                                  OnSuccessCallback on_success);
+  V8_INLINE std::optional<SlotCallbackResult> TryMigrateObject(
+      Tagged<Map> map, THeapObjectSlot slot, Tagged<HeapObject> object,
+      SafeHeapObjectSize object_size, AllocationSpace space,
+      OnSuccessCallback on_success);
 
   template <typename THeapObjectSlot>
-  V8_INLINE bool SemiSpaceCopyObject(Tagged<Map> map, THeapObjectSlot slot,
-                                     Tagged<HeapObject> object,
-                                     SafeHeapObjectSize object_size,
-                                     ObjectFields object_fields);
+  V8_INLINE std::optional<SlotCallbackResult> SemiSpaceCopyObject(
+      Tagged<Map> map, THeapObjectSlot slot, Tagged<HeapObject> object,
+      SafeHeapObjectSize object_size, ObjectFields object_fields);
 
-  template <typename THeapObjectSlot,
-            PromotionHeapChoice promotion_heap_choice = kPromoteIntoLocalHeap>
-  V8_INLINE bool PromoteObject(Tagged<Map> map, THeapObjectSlot slot,
-                               Tagged<HeapObject> object,
-                               SafeHeapObjectSize object_size,
-                               ObjectFields object_fields);
+  template <typename THeapObjectSlot>
+  V8_INLINE std::optional<SlotCallbackResult> PromoteObject(
+      Tagged<Map> map, THeapObjectSlot slot, Tagged<HeapObject> object,
+      SafeHeapObjectSize object_size, ObjectFields object_fields);
 
   template <typename THeapObjectSlot,
             AllowShortcutCandidate allow_shortcut_candidate =
@@ -398,8 +401,7 @@ class Scavenger {
                                    ObjectFields object_fields);
 
   // Different cases for object evacuation.
-  template <typename THeapObjectSlot,
-            PromotionHeapChoice promotion_heap_choice = kPromoteIntoLocalHeap>
+  template <typename THeapObjectSlot>
   V8_INLINE SlotCallbackResult EvacuateObjectDefault(
       Tagged<Map> map, THeapObjectSlot slot, Tagged<HeapObject> object,
       SafeHeapObjectSize object_size, ObjectFields object_fields);
@@ -414,11 +416,6 @@ class Scavenger {
   inline SlotCallbackResult EvacuateShortcutCandidate(
       Tagged<Map> map, THeapObjectSlot slot, Tagged<ConsString> object,
       SafeHeapObjectSize object_size);
-
-  template <typename THeapObjectSlot>
-  inline SlotCallbackResult EvacuateInPlaceInternalizableString(
-      Tagged<Map> map, THeapObjectSlot slot, Tagged<String> string,
-      SafeHeapObjectSize object_size, ObjectFields object_fields);
 
   void RememberPromotedEphemeron(Tagged<EphemeronHashTable> table, int index);
 
@@ -440,7 +437,7 @@ class Scavenger {
   template <ObjectAge>
   void RecordWeakCellIfNeeded(Tagged<WeakCell> weak_cell);
 
-  bool ShouldBePromoted(Address object_address);
+  V8_INLINE bool ShouldBePromoted(Address object_address);
 
   Heap* const heap_;
   EmptyChunksList::Local local_empty_chunks_;
@@ -449,7 +446,6 @@ class Scavenger {
   EphemeronRememberedSet::TableList::Local local_ephemeron_table_list_;
   ScavengerWeakObjectsProcessor::JSWeakRefsList::Local local_js_weak_refs_list_;
   ScavengerWeakObjectsProcessor::WeakCellsList::Local local_weak_cells_list_;
-  PretenuringHandler::PretenuringFeedbackMap local_pretenuring_feedback_;
   EphemeronRememberedSet::TableMap local_ephemeron_remembered_set_;
   SurvivingNewLargeObjectsMap local_surviving_new_large_objects_;
   size_t copied_size_{0};
@@ -458,10 +454,9 @@ class Scavenger {
   std::optional<base::RandomNumberGenerator> rng_;
 
   const bool is_logging_;
-  const bool shared_string_table_;
-  const bool mark_shared_heap_;
   const bool shortcut_strings_;
   const bool should_handle_weak_objects_weakly_;
+  const bool promote_all_young_objects_;
 
   friend class RootScavengeVisitor;
   template <typename ConcreteVisitor, ObjectAge>
@@ -482,18 +477,27 @@ class ScavengerObjectVisitorBase : public NewSpaceVisitor<ConcreteVisitor> {
   V8_INLINE static constexpr bool UsePrecomputedObjectSize() { return true; }
 
   V8_INLINE void VisitPointers(Tagged<HeapObject> host, ObjectSlot start,
-                               ObjectSlot end) override {
+                               ObjectSlot end) final {
     return VisitPointersImpl(host, start, end);
   }
 
   V8_INLINE void VisitPointers(Tagged<HeapObject> host, MaybeObjectSlot start,
-                               MaybeObjectSlot end) override {
+                               MaybeObjectSlot end) final {
     return VisitPointersImpl(host, start, end);
+  }
+
+  V8_INLINE void VisitPointer(Tagged<HeapObject> host, ObjectSlot p) final {
+    VisitPointersImpl(host, p, p + 1);
+  }
+
+  V8_INLINE void VisitPointer(Tagged<HeapObject> host,
+                              MaybeObjectSlot p) final {
+    VisitPointersImpl(host, p, p + 1);
   }
 
   V8_INLINE void VisitCustomWeakPointers(Tagged<HeapObject> host,
                                          ObjectSlot start,
-                                         ObjectSlot end) override {
+                                         ObjectSlot end) final {
     if (scavenger_->ShouldHandleWeakObjectsWeakly()) {
       DCHECK(IsJSWeakRef(host) || IsWeakCell(host) ||
              IsJSFinalizationRegistry(host));
@@ -503,17 +507,18 @@ class ScavengerObjectVisitorBase : public NewSpaceVisitor<ConcreteVisitor> {
     VisitPointersImpl(host, start, end);
   }
 
+  V8_INLINE void VisitCustomWeakPointer(Tagged<HeapObject> host,
+                                        ObjectSlot p) final {
+    VisitCustomWeakPointers(host, p, p + 1);
+  }
+
   V8_INLINE void VisitExternalPointer(Tagged<HeapObject> host,
-                                      ExternalPointerSlot slot) override {
+                                      ExternalPointerSlot slot) final {
 #ifdef V8_COMPRESS_POINTERS
     DCHECK(!slot.tag_range().IsEmpty());
     DCHECK(!IsSharedExternalPointerType(slot.tag_range()));
     DCHECK_IMPLIES(kExpectedObjectAge == ObjectAge::kYoung,
                    HeapLayout::InYoungGeneration(host));
-
-    // TODO(chromium:337580006): Remove when pointer compression always uses
-    // EPT.
-    if (!slot.HasExternalPointerHandle()) return;
 
     ExternalPointerHandle handle = slot.Relaxed_LoadHandle();
     Heap* heap = scavenger_->heap();
@@ -525,16 +530,12 @@ class ScavengerObjectVisitorBase : public NewSpaceVisitor<ConcreteVisitor> {
       table.Mark(heap->young_external_pointer_space(), handle, slot.address(),
                  slot.tag_range());
     } else {
-      // When promoting, we just evacuate the entry from new to old space.
-      // Usually the entry will be unmarked, unless the slot was initialized
-      // since the last GC (external pointer tags have the mark bit set), in
-      // which case it may be marked already. In any case, transfer the color
-      // from new to old EPT space.
-      handle = table.Evacuate(
-          heap->young_external_pointer_space(),
-          heap->old_external_pointer_space(), handle, slot.address(),
-          ExternalPointerTable::EvacuateMarkMode::kTransferMark,
-          slot.tag_range());
+      // When promoting, we evacuate the entry from new to old space.
+      // Entries in the young EPT space are allocated unmarked and Scavenger
+      // never runs during incremental marking, so the entry must be unmarked.
+      handle = table.Evacuate(heap->young_external_pointer_space(),
+                              heap->old_external_pointer_space(), handle,
+                              slot.address(), slot.tag_range());
     }
 
     ArrayBufferExtension* array_buffer_extension =
@@ -651,7 +652,8 @@ class ScavengerPromotedObjectVisitor final
                                         ObjectAge::kOld> {
  public:
   explicit ScavengerPromotedObjectVisitor(Scavenger* scavenger)
-      : ScavengerObjectVisitorBase(scavenger) {}
+      : ScavengerObjectVisitorBase(scavenger),
+        record_old_to_shared_slots_(heap_->isolate()->has_shared_space()) {}
 
   V8_INLINE void VisitEphemeron(Tagged<HeapObject> obj, int entry,
                                 ObjectSlot key, ObjectSlot value) final {
@@ -680,25 +682,38 @@ class ScavengerPromotedObjectVisitor final
 
     if (Heap::InFromPage(target)) {
       SlotCallbackResult result = scavenger_->ScavengeObject(slot, target);
-      bool success = (*slot).GetHeapObject(&target);
-      USE(success);
-      DCHECK(success);
-
-      DCHECK(!MarkCompactCollector::IsOnEvacuationCandidate(target));
+#ifdef DEBUG
+      Tagged<HeapObject> new_target;
+      DCHECK((*slot).GetHeapObject(&new_target));
+      SLOW_DCHECK(IsHeapObject(new_target));
+      DCHECK(!MarkCompactCollector::IsOnEvacuationCandidate(new_target));
+#endif  // DEBUG
       if (result == KEEP_SLOT) {
-        SLOW_DCHECK(IsHeapObject(target));
-        DCHECK(!HeapLayout::InWritableSharedSpace(target));
+        DCHECK(!HeapLayout::InWritableSharedSpace(new_target));
         // Sweeper is stopped during scavenge, so we can directly
         // insert into its remembered set here.
         AddToRememberedSet<OLD_TO_NEW>(heap_, host, slot.address());
         return;
       }
+      if (!record_old_to_shared_slots_) [[likely]] {
+        DCHECK(!HeapLayout::InWritableSharedSpace(new_target));
+        return;
+      }
+      // A young ConsString may have been shortcutted directly to a writable
+      // shared string, so reload `*slot` before checking OLD_TO_SHARED.
+      bool success = (*slot).GetHeapObject(&target);
+      USE(success);
+      DCHECK(success);
     }
 
-    if (HeapLayout::InWritableSharedSpace(target)) {
-      AddToRememberedSet<OLD_TO_SHARED>(heap_, host, slot.address());
+    if (record_old_to_shared_slots_) [[unlikely]] {
+      if (HeapLayout::InWritableSharedSpace(target)) {
+        AddToRememberedSet<OLD_TO_SHARED>(heap_, host, slot.address());
+      }
     }
   }
+
+  const bool record_old_to_shared_slots_;
 
   friend class ScavengerObjectVisitorBase<ScavengerPromotedObjectVisitor,
                                           ObjectAge::kOld>;
@@ -945,39 +960,26 @@ class GlobalHandlesWeakRootsUpdatingVisitor final : public RootVisitor {
     CHECK(first_word.IsForwardingAddress());
     Tagged<HeapObject> dest = first_word.ToForwardingAddress(heap_object);
     if (heap_object == dest) {
-      DCHECK(HeapLayout::InAnyLargeSpace(heap_object) ||
+      DCHECK(TrustedHeapLayout::InAnyLargeSpace(heap_object) ||
              BasePage::FromHeapObject(Isolate::Current(), heap_object)
                  ->is_quarantined());
       return;
     }
-    UpdateHeapObjectReferenceSlot(FullHeapObjectSlot(p), dest);
+    // Use a relaxed store as another worker thread in ClearWeaknessProcessor
+    // may concurrently read this TracedNode slot via EqualHandles().
+    p.Relaxed_Store(dest);
     // The destination object should be in the "to" space. However, it could
-    // also be a large string if the original object was a shortcut candidate.
+    // also be a large string or a pinned object on a quarantined page if the
+    // original object was a shortcut candidate.
     DCHECK_IMPLIES(
         HeapLayout::InYoungGeneration(dest),
         Heap::InToPage(dest) ||
-            (HeapLayout::InAnyLargeSpace(dest) && Heap::InFromPage(dest) &&
-             dest->map_word(kRelaxedLoad).IsForwardingAddress()));
+            (Heap::InFromPage(dest) && HeapLayout::IsSelfForwarded(dest) &&
+             (TrustedHeapLayout::InAnyLargeSpace(dest) ||
+              BasePage::FromHeapObject(Isolate::Current(), dest)
+                  ->is_quarantined())));
   }
 };
-
-}  // namespace
-
-// Remove this crashkey after chromium:1010312 is fixed.
-class V8_NODISCARD ScopedFullHeapCrashKey {
- public:
-  explicit ScopedFullHeapCrashKey(Isolate* isolate) : isolate_(isolate) {
-    isolate_->AddCrashKey(v8::CrashKeyId::kDumpType, "heap");
-  }
-  ~ScopedFullHeapCrashKey() {
-    isolate_->AddCrashKey(v8::CrashKeyId::kDumpType, "");
-  }
-
- private:
-  Isolate* isolate_ = nullptr;
-};
-
-namespace {
 
 // A conservative stack scanning visitor implementation that:
 // 1) Filters out non-young objects, and
@@ -991,31 +993,25 @@ class YoungGenerationConservativeStackVisitor
       : ConservativeStackVisitorBase(isolate, root_visitor), isolate_(isolate) {
     DCHECK_NE(isolate->heap()->ConservativeStackScanningModeForMinorGC(),
               Heap::StackScanMode::kNone);
-    DCHECK(!v8_flags.minor_ms);
-    DCHECK(!v8_flags.sticky_mark_bits);
-    DCHECK(std::all_of(
-        isolate_->heap()->semi_space_new_space()->to_space().begin(),
-        isolate_->heap()->semi_space_new_space()->to_space().end(),
-        [](const NormalPage* page) {
-          return page->marking_bitmap()->IsClean();
-        }));
-    DCHECK(std::all_of(
-        isolate_->heap()->semi_space_new_space()->from_space().begin(),
-        isolate_->heap()->semi_space_new_space()->from_space().end(),
-        [](const NormalPage* page) {
-          return page->marking_bitmap()->IsClean();
-        }));
+    DCHECK(std::all_of(isolate_->heap()->new_space()->to_space().begin(),
+                       isolate_->heap()->new_space()->to_space().end(),
+                       [](const NormalPage* page) {
+                         return page->marking_bitmap()->IsClean();
+                       }));
+    DCHECK(std::all_of(isolate_->heap()->new_space()->from_space().begin(),
+                       isolate_->heap()->new_space()->from_space().end(),
+                       [](const NormalPage* page) {
+                         return page->marking_bitmap()->IsClean();
+                       }));
   }
 
   ~YoungGenerationConservativeStackVisitor() {
-    DCHECK(std::all_of(
-        isolate_->heap()->semi_space_new_space()->to_space().begin(),
-        isolate_->heap()->semi_space_new_space()->to_space().end(),
-        [](const NormalPage* page) {
-          return page->marking_bitmap()->IsClean();
-        }));
-    for (NormalPage* page :
-         isolate_->heap()->semi_space_new_space()->from_space()) {
+    DCHECK(std::all_of(isolate_->heap()->new_space()->to_space().begin(),
+                       isolate_->heap()->new_space()->to_space().end(),
+                       [](const NormalPage* page) {
+                         return page->marking_bitmap()->IsClean();
+                       }));
+    for (NormalPage* page : isolate_->heap()->new_space()->from_space()) {
       page->marking_bitmap()->Clear<AccessMode::NON_ATOMIC>();
     }
   }
@@ -1092,10 +1088,6 @@ class ObjectPinningVisitorBase : public RootVisitor {
     DCHECK(!HasWeakHeapObjectTag(object));
     DCHECK(!MapWord::IsPacked(object.ptr()));
     DCHECK(!HeapLayout::IsSelfForwarded(object));
-    if (IsAllocationMemento(object)) {
-      // Don't pin allocation mementos since they should not survive a GC.
-      return;
-    }
     if (scavenger_.PromoteIfLargeObject(object)) {
       // Large objects are not moved and thus don't require pinning. Instead,
       // we scavenge large pages eagerly to keep them from being reclaimed (if
@@ -1122,7 +1114,8 @@ class ObjectPinningVisitorBase : public RootVisitor {
     if (!metadata->is_quarantined()) {
       metadata->set_is_quarantined(true);
       if (v8_flags.scavenger_promote_quarantined_pages &&
-          heap_->semi_space_new_space()->ShouldPageBePromoted(chunk)) {
+          (scavenger_.promote_all_young_objects() ||
+           heap_->new_space()->ShouldPageBePromoted(chunk))) {
         metadata->set_will_be_promoted(true);
       }
     }
@@ -1251,7 +1244,7 @@ void PinObjectsPrecise(Heap* heap, Scavenger& scavenger,
   heap->IterateRootsForPrecisePinning(&left_trim_visitor);
 }
 
-void RestorePinnedObjects(SemiSpaceNewSpace& new_space,
+void RestorePinnedObjects(NewSpace& new_space,
                           const PinnedObjects& pinned_objects) {
   // Restore the maps of quarantined objects. We use the iteration over
   // quarantined objects to split them based on pages. This will be used below
@@ -1274,7 +1267,7 @@ void RestorePinnedObjects(SemiSpaceNewSpace& new_space,
   new_space.SetQuarantinedSize(quarantined_objects_size);
 }
 
-void QuarantinePinnedPages(SemiSpaceNewSpace& new_space) {
+void QuarantinePinnedPages(NewSpace& new_space) {
   NormalPage* next_page = new_space.from_space().first_page();
   while (next_page) {
     NormalPage* current_page = next_page;
@@ -1392,7 +1385,8 @@ void ScavengerCollector::QuarantinedPageSweeper::JobTask::
   if (should_zap) {
     heap::ZapBlock(address, size, heap::ZapValue());
   }
-  heap->CreateFillerObjectAt(address, static_cast<int>(size));
+  FreeSpace::InitializeFiller(
+      heap, WritableFreeSpace::ForNonExecutableMemory(address, size));
 }
 
 // static
@@ -1580,6 +1574,21 @@ void SweepArrayBufferExtensions(Heap* heap) {
           : ArrayBufferSweeper::TreatAllYoungAsPromoted::kNo);
 }
 
+// Returns true if all surviving young objects should be promoted in this
+// scavenge. If most of the young generation survived the previous scavenge,
+// objects surviving this scavenge are likely to survive the next one too.
+// Promoting them right away avoids copying them first within the young
+// generation and later again into the old generation.
+bool ShouldPromoteAllYoungObjects(Heap* heap) {
+  if (!v8_flags.scavenger_high_survival_promotion) return false;
+  if (v8_flags.scavenger_chaos_mode) return false;
+  if (!heap->HasHighYoungGenerationSurvivalRate()) return false;
+  if (heap->ShouldReduceMemory() || heap->ShouldOptimizeForMemoryUsage()) {
+    return false;
+  }
+  return heap->CanPromoteYoungAndExpandOldGeneration(0);
+}
+
 int NumberOfScavengeTasks(Heap* heap) {
   // The maximum number of scavenger tasks including the main thread. The actual
   // number of tasks is determined at runtime.
@@ -1589,10 +1598,7 @@ int NumberOfScavengeTasks(Heap* heap) {
     return 1;
   }
   const int num_scavenge_tasks =
-      static_cast<int>(
-          SemiSpaceNewSpace::From(heap->new_space())->TotalCapacity()) /
-          MB +
-      1;
+      static_cast<int>(heap->new_space()->TotalCapacity()) / MB + 1;
   static int num_cores = V8::GetCurrentPlatform()->NumberOfWorkerThreads() + 1;
   int tasks = std::max(
       1, std::min({num_scavenge_tasks, kMaxScavengerTasks, num_cores}));
@@ -1604,11 +1610,13 @@ int NumberOfScavengeTasks(Heap* heap) {
   return tasks;
 }
 
-void HandleSurvivingNewLargeObjects(
-    Heap* heap, const std::vector<SurvivingNewLargeObjectsMap>
+// Returns the size of all surviving new large objects.
+size_t HandleSurvivingNewLargeObjects(
+    Heap* heap, const std::vector<SurvivingNewLargeObjectsMap>&
                     surviving_new_large_objects) {
   DCHECK(!heap->incremental_marking()->IsMarking());
 
+  size_t surviving_size = 0;
   for (const auto& surviving_object_map : surviving_new_large_objects) {
     for (const auto& update_info : surviving_object_map) {
       Tagged<HeapObject> object = update_info.first;
@@ -1617,6 +1625,7 @@ void HandleSurvivingNewLargeObjects(
       // Order is important here. We have to re-install the map to have access
       // to meta-data like size during page promotion.
       object->set_map_word(map, kRelaxedStore);
+      surviving_size += object->SafeSizeFromMap(map).value();
 
       LargePage* page = LargePage::FromHeapObject(heap->isolate(), object);
       SBXCHECK(page->is_large());
@@ -1625,17 +1634,16 @@ void HandleSurvivingNewLargeObjects(
     }
   }
   heap->new_lo_space()->set_objects_size(0);
+  return surviving_size;
 }
 
 }  // namespace
 
 void ScavengerCollector::CollectGarbage() {
-  Isolate* const isolate = heap_->isolate();
-  ScopedFullHeapCrashKey collect_full_heap_dump_if_crash(isolate);
-
   DCHECK(!quarantined_page_sweeper_->IsSweeping());
+  DCHECK(!heap_->array_buffer_sweeper()->sweeping_in_progress());
 
-  SemiSpaceNewSpace* new_space = SemiSpaceNewSpace::From(heap_->new_space());
+  NewSpace* new_space = heap_->new_space();
   new_space->GarbageCollectionPrologue();
   new_space->SwapSemiSpaces();
 
@@ -1665,7 +1673,9 @@ void ScavengerCollector::CollectGarbage() {
       !is_using_conservative_stack_scanning && !is_using_precise_pinning;
 
   const int num_scavenge_tasks = NumberOfScavengeTasks(heap_);
+  Isolate* const isolate = heap_->isolate();
   const bool is_logging = isolate->log_object_relocation();
+  const bool promote_all_young_objects = ShouldPromoteAllYoungObjects(heap_);
 
   // Create a separate scavenger for the main thread to use during root
   // iteration. This runs in parallel with background threads, so it needs
@@ -1673,7 +1683,7 @@ void ScavengerCollector::CollectGarbage() {
   Scavenger main_thread_scavenger(
       heap_, is_logging, &empty_chunks, &copied_list, &promoted_list,
       &ephemeron_table_list, &js_weak_refs_list, &weak_cells_list,
-      should_handle_weak_objects_weakly);
+      should_handle_weak_objects_weakly, promote_all_young_objects);
 
   // Create scavengers for the parallel job (background threads + joining
   // thread).
@@ -1683,7 +1693,7 @@ void ScavengerCollector::CollectGarbage() {
     scavengers.emplace_back(std::make_unique<Scavenger>(
         heap_, is_logging, &empty_chunks, &copied_list, &promoted_list,
         &ephemeron_table_list, &js_weak_refs_list, &weak_cells_list,
-        should_handle_weak_objects_weakly));
+        should_handle_weak_objects_weakly, promote_all_young_objects));
   }
 
   {
@@ -1700,14 +1710,28 @@ void ScavengerCollector::CollectGarbage() {
     // hides them from the iteration.
     TRACE_GC(heap_->tracer(),
              GCTracer::Scope::SCAVENGER_SCAVENGE_COLLECT_OLD_TO_NEW_PAGES);
+    // The heap tracks pages that may contain old-to-new slots. This avoids
+    // iterating all pages of the old generation here.
+    for (MutablePage* chunk : heap_->CollectPagesWithOldToNewSlots()) {
+      old_to_new_chunks.emplace_back(ParallelWorkItem{}, chunk);
+    }
+#ifdef DEBUG
+    // Check that the tracked pages are exactly the pages with old-to-new
+    // slots in the old generation.
+    absl::flat_hash_set<MutablePage*> expected_chunks;
     OldGenerationMemoryChunkIterator::ForAll(
-        heap_, [&old_to_new_chunks](MutablePage* chunk) {
+        heap_, [&expected_chunks](MutablePage* chunk) {
           if (chunk->slot_set<OLD_TO_NEW>() ||
               chunk->typed_slot_set<OLD_TO_NEW>() ||
               chunk->slot_set<OLD_TO_NEW_BACKGROUND>()) {
-            old_to_new_chunks.emplace_back(ParallelWorkItem{}, chunk);
+            expected_chunks.insert(chunk);
           }
         });
+    DCHECK_EQ(expected_chunks.size(), old_to_new_chunks.size());
+    for (const auto& entry : old_to_new_chunks) {
+      DCHECK(expected_chunks.contains(entry.second));
+    }
+#endif  // DEBUG
   }
 
   // Pinning objects must be the first step and must happen before
@@ -1795,6 +1819,7 @@ void ScavengerCollector::CollectGarbage() {
         &visitor, &IsUnscavengedHeapObjectSlot);
   }
 
+  size_t surviving_new_large_objects_size = 0;
   {
     // Finalize parallel scavenging.
     TRACE_GC(heap_->tracer(), GCTracer::Scope::SCAVENGER_SCAVENGE_FINALIZE);
@@ -1809,18 +1834,13 @@ void ScavengerCollector::CollectGarbage() {
 #ifdef V8_COMPRESS_POINTERS
     // Sweep the external pointer table.
     DCHECK(heap_->concurrent_marking()->IsStopped());
-    DCHECK(!heap_->incremental_marking()->IsMajorMarking());
+    DCHECK(!heap_->incremental_marking()->IsMarking());
     isolate->external_pointer_table().Sweep(
         heap_->young_external_pointer_space(), isolate->counters());
 #endif  // V8_COMPRESS_POINTERS
 
-    HandleSurvivingNewLargeObjects(heap_,
-                                   std::move(surviving_new_large_objects));
-  }
-
-  // Update references into new space
-  if (V8_UNLIKELY(v8_flags.always_use_string_forwarding_table)) {
-    isolate->string_forwarding_table()->UpdateAfterYoungEvacuation();
+    surviving_new_large_objects_size =
+        HandleSurvivingNewLargeObjects(heap_, surviving_new_large_objects);
   }
 
   ScavengerEphemeronProcessor::Process(heap_, &ephemeron_table_list);
@@ -1888,6 +1908,10 @@ void ScavengerCollector::CollectGarbage() {
 
   // Update how much has survived scavenge.
   heap_->IncrementYoungSurvivorsCounter(heap_->SurvivedYoungObjectSize());
+  // Large objects are not considered as they are not copied by the scavenger.
+  DCHECK_LE(surviving_new_large_objects_size, heap_->SurvivedYoungObjectSize());
+  heap_->UpdateHighYoungGenerationSurvivalRate(
+      heap_->SurvivedYoungObjectSize() - surviving_new_large_objects_size);
 
   {
     TRACE_GC(heap_->tracer(), GCTracer::Scope::SCAVENGER_RESIZE_NEW_SPACE);
@@ -1909,7 +1933,7 @@ Scavenger::Scavenger(
     EphemeronRememberedSet::TableList* ephemeron_table_list,
     ScavengerWeakObjectsProcessor::JSWeakRefsList* js_weak_refs_list,
     ScavengerWeakObjectsProcessor::WeakCellsList* weak_cells_list,
-    bool should_handle_weak_objects_weakly)
+    bool should_handle_weak_objects_weakly, bool promote_all_young_objects)
     : heap_(heap),
       local_empty_chunks_(*empty_chunks),
       local_copied_list_(*copied_list),
@@ -1917,15 +1941,12 @@ Scavenger::Scavenger(
       local_ephemeron_table_list_(*ephemeron_table_list),
       local_js_weak_refs_list_(*js_weak_refs_list),
       local_weak_cells_list_(*weak_cells_list),
-      local_pretenuring_feedback_(PretenuringHandler::kInitialFeedbackCapacity),
       allocator_(heap, CompactionSpaceKind::kCompactionSpaceForScavenge),
       is_logging_(is_logging),
-      shared_string_table_(v8_flags.shared_string_table &&
-                           heap->isolate()->has_shared_space()),
-      mark_shared_heap_(heap->isolate()->is_shared_space_isolate()),
       shortcut_strings_(
           heap->CanShortcutStringsDuringGC(GarbageCollector::SCAVENGER)),
-      should_handle_weak_objects_weakly_(should_handle_weak_objects_weakly) {
+      should_handle_weak_objects_weakly_(should_handle_weak_objects_weakly),
+      promote_all_young_objects_(promote_all_young_objects) {
   DCHECK(!heap->incremental_marking()->IsMarking());
   if (V8_UNLIKELY(v8_flags.scavenger_chaos_mode)) {
     rng_.emplace(heap_->isolate()->fuzzer_rng()->NextInt64());
@@ -1952,12 +1973,27 @@ void Scavenger::SynchronizePageAccess(Tagged<MaybeObject> object) const {
 #endif
 }
 
+namespace {
+// Only needed on the rare CAS-loss path in TryMigrateObject, where another
+// worker may have placed the object in a different space (e.g. under chaos
+// mode, after semi-space allocation failure, or via ConsString shortcutting).
+V8_NOINLINE V8_PRESERVE_MOST SlotCallbackResult
+RememberedSetEntryNeededForTarget(Heap* heap, Tagged<HeapObject> heap_object) {
+  DCHECK(!TrustedHeapLayout::InAnyLargeSpace(heap->isolate(), heap_object));
+  const bool should_keep_slot =
+      Heap::InToPage(heap_object) ||
+      (Heap::InFromPage(heap_object) &&
+       !BasePage::FromHeapObject(heap->isolate(), heap_object)
+            ->will_be_promoted());
+  return should_keep_slot ? KEEP_SLOT : REMOVE_SLOT;
+}
+}  // namespace
+
 template <typename THeapObjectSlot, typename OnSuccessCallback>
-bool Scavenger::TryMigrateObject(Tagged<Map> map, THeapObjectSlot slot,
-                                 Tagged<HeapObject> source,
-                                 SafeHeapObjectSize object_size,
-                                 AllocationSpace space,
-                                 OnSuccessCallback on_success) {
+std::optional<SlotCallbackResult> Scavenger::TryMigrateObject(
+    Tagged<Map> map, THeapObjectSlot slot, Tagged<HeapObject> source,
+    SafeHeapObjectSize object_size, AllocationSpace space,
+    OnSuccessCallback on_success) {
   // GCMole suppression: TryMigrateObject runs inside Scavenger GC and
   // cannot trigger re-entrant GC.
   DisableGCMole no_gcmole;
@@ -1969,7 +2005,7 @@ bool Scavenger::TryMigrateObject(Tagged<Map> map, THeapObjectSlot slot,
            .Allocate(space, object_size,
                      HeapObject::RequiredAlignment(space, map))
            .To(&target)) [[unlikely]] {
-    return false;
+    return std::nullopt;
   }
   DCHECK(heap()->marking_state()->IsUnmarked(target));
 
@@ -1982,10 +2018,11 @@ bool Scavenger::TryMigrateObject(Tagged<Map> map, THeapObjectSlot slot,
     // Other task migrated the object.
     allocator_.FreeLast(space, target, object_size);
     const MapWord map_word = source->map_word(kRelaxedLoad);
-    UpdateHeapObjectReferenceSlot(slot, map_word.ToForwardingAddress(source));
+    Tagged<HeapObject> forwarded = map_word.ToForwardingAddress(source);
+    UpdateHeapObjectReferenceSlot(slot, forwarded);
     SynchronizePageAccess(*slot);
     DCHECK(!Heap::InFromPage(*slot));
-    return true;
+    return RememberedSetEntryNeededForTarget(heap_, forwarded);
   }
 
   // Copy the content of source to target. Note that we do this on purpose
@@ -2005,24 +2042,23 @@ bool Scavenger::TryMigrateObject(Tagged<Map> map, THeapObjectSlot slot,
 
   UpdateHeapObjectReferenceSlot(slot, target);
   on_success(target);
-  return true;
+  const SlotCallbackResult result =
+      space == NEW_SPACE ? KEEP_SLOT : REMOVE_SLOT;
+  DCHECK_EQ(result, RememberedSetEntryNeededForTarget(heap_, target));
+  return result;
 }
 
 template <typename THeapObjectSlot>
-bool Scavenger::SemiSpaceCopyObject(Tagged<Map> map, THeapObjectSlot slot,
-                                    Tagged<HeapObject> object,
-                                    SafeHeapObjectSize object_size,
-                                    ObjectFields object_fields) {
+std::optional<SlotCallbackResult> Scavenger::SemiSpaceCopyObject(
+    Tagged<Map> map, THeapObjectSlot slot, Tagged<HeapObject> object,
+    SafeHeapObjectSize object_size, ObjectFields object_fields) {
   static_assert(std::is_same_v<THeapObjectSlot, FullHeapObjectSlot> ||
                     std::is_same_v<THeapObjectSlot, HeapObjectSlot>,
                 "Only FullHeapObjectSlot and HeapObjectSlot are expected here");
   DCHECK(heap()->AllowedToBeMigrated(map, object, NEW_SPACE));
   return TryMigrateObject(
       map, slot, object, object_size, NEW_SPACE,
-      [this, map, object_fields, object,
-       object_size](Tagged<HeapObject> target) {
-        PretenuringHandler::UpdateAllocationSite(
-            heap_, map, object, object_size, &local_pretenuring_feedback_);
+      [this, map, object_fields, object_size](Tagged<HeapObject> target) {
         copied_size_ += object_size.value();
         if (object_fields == ObjectFields::kMaybePointers) {
           local_copied_list_.Push({target, map, object_size});
@@ -2030,21 +2066,17 @@ bool Scavenger::SemiSpaceCopyObject(Tagged<Map> map, THeapObjectSlot slot,
       });
 }
 
-template <typename THeapObjectSlot,
-          Scavenger::PromotionHeapChoice promotion_heap_choice>
-bool Scavenger::PromoteObject(Tagged<Map> map, THeapObjectSlot slot,
-                              Tagged<HeapObject> object,
-                              SafeHeapObjectSize object_size,
-                              ObjectFields object_fields) {
+template <typename THeapObjectSlot>
+std::optional<SlotCallbackResult> Scavenger::PromoteObject(
+    Tagged<Map> map, THeapObjectSlot slot, Tagged<HeapObject> object,
+    SafeHeapObjectSize object_size, ObjectFields object_fields) {
   static_assert(std::is_same_v<THeapObjectSlot, FullHeapObjectSlot> ||
                     std::is_same_v<THeapObjectSlot, HeapObjectSlot>,
                 "Only FullHeapObjectSlot and HeapObjectSlot are expected here");
   DCHECK_GE(object_size.value(),
             Heap::kMinObjectSizeInTaggedWords * kTaggedSize);
-  AllocationSpace target_space =
-      promotion_heap_choice == kPromoteIntoLocalHeap ? OLD_SPACE : SHARED_SPACE;
   return TryMigrateObject(
-      map, slot, object, object_size, target_space,
+      map, slot, object, object_size, OLD_SPACE,
       [this, map, object_fields, object_size](Tagged<HeapObject> target) {
         promoted_size_ += object_size.value();
         if (object_fields == ObjectFields::kMaybePointers) {
@@ -2056,23 +2088,18 @@ bool Scavenger::PromoteObject(Tagged<Map> map, THeapObjectSlot slot,
 bool Scavenger::HandleLargeObject(Tagged<Map> map, Tagged<HeapObject> object,
                                   SafeHeapObjectSize object_size,
                                   ObjectFields object_fields) {
-  // Quick check first: A large object is the first (and only) object on a data
-  // page (code pages have a different offset but are never young). This check
-  // avoids the page flag access.
-  if (MemoryChunk::AddressToOffset(object.address()) !=
-      MemoryChunkLayout::ObjectStartOffsetInDataPage()) [[likely]] {
+  if (!MemoryChunkLayout::MaybeIsLargeDataObject(object)) [[likely]] {
     return false;
   }
 
-  // Most objects are already filtered out. Use page flags to filter out regular
-  // objects at the beginning of a page.
-  if (!MemoryChunk::FromHeapObject(object)->InNewLargeObjectSpace()) {
+  // Most objects are already filtered out. Use trusted page metadata to filter
+  // out regular objects at the beginning of a page.
+  const BasePage* page = BasePage::FromHeapObject(heap_->isolate(), object);
+  if (page->owner_identity() != NEW_LO_SPACE) {
     return false;
   }
 
-  DCHECK_EQ(
-      NEW_LO_SPACE,
-      MutablePage::FromHeapObject(heap_->isolate(), object)->owner_identity());
+  DCHECK(page->is_large());
   if (object->relaxed_compare_and_swap_map_word_forwarded(MapWord::FromMap(map),
                                                           object)) {
     local_surviving_new_large_objects_.insert({object, map});
@@ -2085,34 +2112,17 @@ bool Scavenger::HandleLargeObject(Tagged<Map> map, Tagged<HeapObject> object,
 }
 
 bool Scavenger::ShouldBePromoted(Address object_address) {
+  if (V8_UNLIKELY(promote_all_young_objects_)) return true;
   if (V8_UNLIKELY(v8_flags.scavenger_chaos_mode)) {
     DCHECK(rng_.has_value());
     DCHECK_LE(v8_flags.scavenger_chaos_mode_threshold, 100u);
     return v8_flags.scavenger_chaos_mode_threshold >
            static_cast<unsigned int>(rng_->NextInt(100));
   }
-  return heap_->semi_space_new_space()->ShouldBePromoted(object_address);
+  return heap_->new_space()->ShouldBePromoted(object_address);
 }
 
-namespace {
 template <typename THeapObjectSlot>
-SlotCallbackResult RememberedSetEntryNeeded(Heap* heap, THeapObjectSlot slot) {
-  Tagged<HeapObject> heap_object;
-  bool is_heap_object = (*slot).GetHeapObject(&heap_object);
-  USE(is_heap_object);
-  DCHECK(is_heap_object);
-  DCHECK(!HeapLayout::InAnyLargeSpace(heap_object));
-  const bool should_keep_slot =
-      Heap::InToPage(heap_object) ||
-      (Heap::InFromPage(heap_object) &&
-       !BasePage::FromHeapObject(heap->isolate(), heap_object)
-            ->will_be_promoted());
-  return should_keep_slot ? KEEP_SLOT : REMOVE_SLOT;
-}
-}  // namespace
-
-template <typename THeapObjectSlot,
-          Scavenger::PromotionHeapChoice promotion_heap_choice>
 SlotCallbackResult Scavenger::EvacuateObjectDefault(
     Tagged<Map> map, THeapObjectSlot slot, Tagged<HeapObject> object,
     SafeHeapObjectSize object_size, ObjectFields object_fields) {
@@ -2130,23 +2140,24 @@ SlotCallbackResult Scavenger::EvacuateObjectDefault(
   if (!ShouldBePromoted(object.address())) {
     // A semi-space copy may fail due to fragmentation. In that case, we
     // try to promote the object.
-    if (SemiSpaceCopyObject(map, slot, object, object_size, object_fields))
-        [[likely]] {
-      return RememberedSetEntryNeeded(heap_, slot);
+    if (auto result = SemiSpaceCopyObject(map, slot, object, object_size,
+                                          object_fields)) [[likely]] {
+      return *result;
     }
   }
 
   // We may want to promote this object if the object was already semi-space
   // copied in a previous young generation GC or if the semi-space copy above
   // failed.
-  if (PromoteObject<THeapObjectSlot, promotion_heap_choice>(
-          map, slot, object, object_size, object_fields)) [[likely]] {
-    return RememberedSetEntryNeeded(heap_, slot);
+  if (auto result = PromoteObject(map, slot, object, object_size,
+                                  object_fields)) [[likely]] {
+    return *result;
   }
 
   // If promotion failed, we try to copy the object to the other semi-space.
-  if (SemiSpaceCopyObject(map, slot, object, object_size, object_fields)) {
-    return RememberedSetEntryNeeded(heap_, slot);
+  if (auto result =
+          SemiSpaceCopyObject(map, slot, object, object_size, object_fields)) {
+    return *result;
   }
 
   heap()->FatalProcessOutOfMemory("Scavenger: semi-space copy");
@@ -2211,19 +2222,6 @@ SlotCallbackResult Scavenger::EvacuateShortcutCandidate(
                                ObjectFields::kMaybePointers);
 }
 
-template <typename THeapObjectSlot>
-SlotCallbackResult Scavenger::EvacuateInPlaceInternalizableString(
-    Tagged<Map> map, THeapObjectSlot slot, Tagged<String> object,
-    SafeHeapObjectSize object_size, ObjectFields object_fields) {
-  DCHECK(String::IsInPlaceInternalizable(map->instance_type()));
-  DCHECK_EQ(object_fields, Map::ObjectFieldsFrom(map->visitor_id()));
-  if (shared_string_table_) {
-    return EvacuateObjectDefault<THeapObjectSlot, kPromoteIntoSharedHeap>(
-        map, slot, object, object_size, object_fields);
-  }
-  return EvacuateObjectDefault(map, slot, object, object_size, object_fields);
-}
-
 template <typename THeapObjectSlot,
           Scavenger::AllowShortcutCandidate allow_shortcut_candidate>
 SlotCallbackResult Scavenger::EvacuateObject(THeapObjectSlot slot,
@@ -2253,14 +2251,6 @@ SlotCallbackResult Scavenger::EvacuateObject(THeapObjectSlot slot,
       }
       return EvacuateObjectDefault(map, slot, source, size,
                                    Map::ObjectFieldsFrom(visitor_id));
-    case kVisitSeqOneByteString:
-    case kVisitSeqTwoByteString:
-      DCHECK(String::IsInPlaceInternalizable(map->instance_type()));
-      static_assert(Map::ObjectFieldsFrom(kVisitSeqOneByteString) ==
-                    Map::ObjectFieldsFrom(kVisitSeqTwoByteString));
-      return EvacuateInPlaceInternalizableString(
-          map, slot, UncheckedCast<String>(source), size,
-          Map::ObjectFieldsFrom(kVisitSeqOneByteString));
     default:
       return EvacuateObjectDefault(map, slot, source, size,
                                    Map::ObjectFieldsFrom(visitor_id));
@@ -2313,13 +2303,19 @@ SlotCallbackResult Scavenger::ScavengeObject(THeapObjectSlot p,
     // This load forces us to have memory ordering for the map load above. We
     // need to have the page header properly initialized.
     MemoryChunk* chunk = MemoryChunk::FromHeapObject(dest);
-    return !chunk->InYoungGeneration() || chunk->IsLargePage() ? REMOVE_SLOT
-                                                               : KEEP_SLOT;
+    if (!chunk->IsFromPage()) [[likely]] {
+      // During scavenge, young large pages are flipped to FROM_PAGE, so a
+      // TO_PAGE is never a large page.
+      return chunk->IsToPage() ? KEEP_SLOT : REMOVE_SLOT;
+    }
+    // Rare case: shortcutted ConsString pointing to a NEW_LO_SPACE string or a
+    // pinned object on a quarantined page.
+    return BasePage::FromHeapObject(heap()->isolate(), dest)->is_large()
+               ? REMOVE_SLOT
+               : KEEP_SLOT;
   }
 
   Tagged<Map> map = first_word.ToMap();
-  // AllocationMementos are unrooted and shouldn't survive a scavenge
-  DCHECK_NE(ReadOnlyRoots(heap()).allocation_memento_map(), map);
   // Call the slow part of scavenge object.
   return EvacuateObject<THeapObjectSlot, allow_shortcut_candidate>(p, map,
                                                                    object);
@@ -2341,8 +2337,8 @@ SlotCallbackResult Scavenger::CheckAndScavengeObject(Heap* heap, TSlot slot) {
     DCHECK_IMPLIES(
         result == REMOVE_SLOT,
         !HeapLayout::InYoungGeneration((*slot).GetHeapObject()) ||
-            MemoryChunk::FromHeapObject((*slot).GetHeapObject())
-                ->IsLargePage() ||
+            BasePage::FromHeapObject(heap->isolate(), (*slot).GetHeapObject())
+                ->is_large() ||
             BasePage::FromHeapObject(heap->isolate(), (*slot).GetHeapObject())
                 ->will_be_promoted());
     return result;
@@ -2456,8 +2452,8 @@ void Scavenger::ScavengePage(MutablePage* page) {
         page,
         [this, chunk, page, record_old_to_shared_slots](MaybeObjectSlot slot) {
           SlotCallbackResult result = CheckAndScavengeObject(heap_, slot);
-          // A new space string might have been promoted into the shared heap
-          // during GC.
+          // A ConsString might have been shortcutted to a shared string during
+          // GC.
           DCHECK_IMPLIES(IsObjectInSlotShared(slot), result == REMOVE_SLOT);
           if (result == REMOVE_SLOT && record_old_to_shared_slots) {
             CheckOldToNewSlotForSharedUntyped(chunk, page, slot);
@@ -2525,8 +2521,8 @@ void Scavenger::ScavengePage(MutablePage* page) {
         page,
         [this, chunk, page, record_old_to_shared_slots](MaybeObjectSlot slot) {
           SlotCallbackResult result = CheckAndScavengeObject(heap_, slot);
-          // A new space string might have been promoted into the shared heap
-          // during GC.
+          // A ConsString might have been shortcutted to a shared string during
+          // GC.
           DCHECK_IMPLIES(IsObjectInSlotShared(slot), result == REMOVE_SLOT);
           if (result == REMOVE_SLOT && record_old_to_shared_slots) {
             CheckOldToNewSlotForSharedUntyped(chunk, page, slot);
@@ -2571,8 +2567,6 @@ void Scavenger::Process(JobDelegate* delegate) {
 
 void Scavenger::Finalize(
     std::vector<SurvivingNewLargeObjectsMap>& surviving_new_large_objects) {
-  heap()->pretenuring_handler()->MergeAllocationSitePretenuringFeedback(
-      local_pretenuring_feedback_);
   for (const auto& it : local_ephemeron_remembered_set_) {
     // The ephemeron objects in the remembered set should be either large
     // objects, promoted to old space, or pinned objects on quarantined pages
@@ -2651,8 +2645,6 @@ void Scavenger::PinAndPushObject(MutablePage* metadata,
   DCHECK_EQ(map_word, object->map_word(kRelaxedLoad));
   Tagged<Map> map = map_word.ToMap();
   const auto object_size = object->SafeSizeFromMap(map);
-  PretenuringHandler::UpdateAllocationSite(heap_, map, object, object_size,
-                                           &local_pretenuring_feedback_);
   object->set_map_word_forwarded(object, kRelaxedStore);
   DCHECK(object->map_word(kRelaxedLoad).IsForwardingAddress());
   DCHECK(HeapLayout::IsSelfForwarded(object));

@@ -214,6 +214,20 @@ def IsWindows():
   return GuessOS() == 'windows'
 
 
+def IsCetShadowStackSupported():
+  if not IsWindows():
+    return False
+  import ctypes
+  is_user_cet_available = getattr(ctypes.windll.kernel32,
+                                  'IsUserCetAvailableInEnvironment', None)
+  if not is_user_cet_available:
+    return False
+  is_user_cet_available.argtypes = [ctypes.c_uint32]
+  is_user_cet_available.restype = ctypes.c_int
+  # USER_CET_ENVIRONMENT_WIN32_PROCESS = 0x00000000UL
+  return bool(is_user_cet_available(0))
+
+
 class FrozenDict(dict):
   def __setitem__(self, *args, **kwargs):
     raise Exception('Tried to mutate a frozen dict')

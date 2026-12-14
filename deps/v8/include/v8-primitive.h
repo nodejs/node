@@ -10,6 +10,7 @@
 #include "v8-data.h"          // NOLINT(build/include_directory)
 #include "v8-internal.h"      // NOLINT(build/include_directory)
 #include "v8-local-handle.h"  // NOLINT(build/include_directory)
+#include "v8-sandbox.h"       // NOLINT(build/include_directory)
 #include "v8-value.h"         // NOLINT(build/include_directory)
 #include "v8config.h"         // NOLINT(build/include_directory)
 
@@ -21,8 +22,8 @@ class String;
 
 namespace internal {
 class ExternalString;
+class ExternalStringResourceWrapper;
 class ScopedExternalStringLock;
-class StringForwardingTable;
 }  // namespace internal
 
 /**
@@ -360,9 +361,12 @@ class V8_EXPORT String : public Name {
 
    private:
     friend class internal::ExternalString;
+    friend class internal::ExternalStringResourceWrapper;
     friend class v8::String;
-    friend class internal::StringForwardingTable;
     friend class internal::ScopedExternalStringLock;
+
+    // Returns the payload size of the string in bytes.
+    virtual size_t ByteLength() const { return 0; }
   };
 
   /**
@@ -411,6 +415,7 @@ class V8_EXPORT String : public Name {
 
    private:
     void CheckCachedDataInvariants() const;
+    size_t ByteLength() const final { return length() * sizeof(uint16_t); }
 
     const uint16_t* cached_data_ = nullptr;
   };
@@ -464,6 +469,7 @@ class V8_EXPORT String : public Name {
 
    private:
     void CheckCachedDataInvariants() const;
+    size_t ByteLength() const final { return length() * sizeof(char); }
 
     const char* cached_data_ = nullptr;
   };
@@ -732,6 +738,10 @@ class V8_EXPORT String : public Name {
  private:
   void VerifyExternalStringResourceBase(const ExternalStringResourceBase* v,
                                         Encoding encoding) const;
+  // Reads the resource of the external string at {obj}. Generally returns a
+  // resource unless corruption results in sandbox violations.
+  V8_INLINE static ExternalStringResourceBase* ReadExternalStringResource(
+      v8::Isolate* isolate, internal::Address obj);
   ExternalStringResource* GetExternalStringResourceSlow() const;
   const ExternalOneByteStringResource* GetExternalOneByteStringResourceSlow()
       const;
@@ -990,6 +1000,22 @@ Local<String> String::Empty(Isolate* isolate) {
   return Local<String>::FromSlot(slot);
 }
 
+// static
+String::ExternalStringResourceBase* String::ReadExternalStringResource(
+    v8::Isolate* isolate, internal::Address obj) {
+  using A = internal::Address;
+  using I = internal::Internals;
+  // The resource field references a cppgc wrapper object (through the
+  // CppHeapPointerTable when pointer compression is enabled), which in turn
+  // holds the resource. The wrapper is nullptr if the type check fails.
+  A wrapper = reinterpret_cast<A>(internal::ReadCppHeapPointerField<void>(
+      isolate, obj, I::kStringResourceOffset,
+      CppHeapPointerTag::kExternalStringResourceTag));
+  if (wrapper == internal::kNullAddress) return nullptr;
+  return *reinterpret_cast<ExternalStringResourceBase* const*>(
+      wrapper + I::kExternalStringResourceWrapperResourceOffset);
+}
+
 String::ExternalStringResource* String::GetExternalStringResource() const {
   using A = internal::Address;
   using I = internal::Internals;
@@ -997,10 +1023,9 @@ String::ExternalStringResource* String::GetExternalStringResource() const {
 
   ExternalStringResource* result;
   if (I::IsExternalTwoByteString(I::GetInstanceType(obj))) {
-    Isolate* isolate = I::GetCurrentIsolateForSandbox();
-    A value = I::ReadExternalPointerField<internal::kExternalStringResourceTag>(
-        isolate, obj, I::kStringResourceOffset);
-    result = reinterpret_cast<String::ExternalStringResource*>(value);
+    Isolate* isolate = I::GetCurrentIsolate();
+    result = static_cast<ExternalStringResource*>(
+        ReadExternalStringResource(isolate, obj));
   } else {
     result = GetExternalStringResourceSlow();
   }
@@ -1017,10 +1042,9 @@ String::GetExternalOneByteStringResource() const {
   A obj = internal::ValueHelper::ValueAsAddress(this);
   const ExternalOneByteStringResource* result;
   if (I::IsExternalOneByteString(I::GetInstanceType(obj))) {
-    Isolate* isolate = I::GetCurrentIsolateForSandbox();
-    A value = I::ReadExternalPointerField<internal::kExternalStringResourceTag>(
-        isolate, obj, I::kStringResourceOffset);
-    result = reinterpret_cast<String::ExternalOneByteStringResource*>(value);
+    Isolate* isolate = I::GetCurrentIsolate();
+    result = static_cast<const ExternalOneByteStringResource*>(
+        ReadExternalStringResource(isolate, obj));
   } else {
     result = GetExternalOneByteStringResourceSlow();
   }
@@ -1040,9 +1064,7 @@ String::ExternalStringResourceBase* String::GetExternalStringResourceBase(
   ExternalStringResourceBase* resource;
   if (type == I::kExternalOneByteRepresentationTag ||
       type == I::kExternalTwoByteRepresentationTag) {
-    A value = I::ReadExternalPointerField<internal::kExternalStringResourceTag>(
-        isolate, obj, I::kStringResourceOffset);
-    resource = reinterpret_cast<ExternalStringResourceBase*>(value);
+    resource = ReadExternalStringResource(isolate, obj);
   } else {
     resource = GetExternalStringResourceBaseSlow(encoding_out);
   }
@@ -1054,7 +1076,7 @@ String::ExternalStringResourceBase* String::GetExternalStringResourceBase(
 
 String::ExternalStringResourceBase* String::GetExternalStringResourceBase(
     String::Encoding* encoding_out) const {
-  Isolate* isolate = internal::Internals::GetCurrentIsolateForSandbox();
+  Isolate* isolate = internal::Internals::GetCurrentIsolate();
   return GetExternalStringResourceBase(isolate, encoding_out);
 }
 

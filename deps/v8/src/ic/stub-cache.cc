@@ -4,12 +4,15 @@
 
 #include "src/ic/stub-cache.h"
 
+#include <algorithm>
+
 #include "src/ast/ast.h"
 #include "src/base/bits.h"
 #include "src/heap/heap-inl.h"  // For InYoungGeneration().
 #include "src/ic/ic-inl.h"
 #include "src/logging/counters.h"
 #include "src/objects/tagged-value-inl.h"
+#include "src/sandbox/sandbox-malloc.h"
 
 namespace v8 {
 namespace internal {
@@ -20,18 +23,12 @@ StubCache::StubCache(Isolate* isolate) : isolate_(isolate) {
   DCHECK(!IC::IsHandler(Tagged<MaybeObject>()));
 }
 
-void StubCache::Initialize() {
-  DCHECK(base::bits::IsPowerOfTwo(kPrimaryTableSize));
-  DCHECK(base::bits::IsPowerOfTwo(kSecondaryTableSize));
-  Clear();
-}
-
 // Hash algorithm for the primary table. This algorithm is replicated in
 // the AccessorAssembler.  Returns an index into the table that
 // is scaled by 1 << kCacheIndexShift.
 int StubCache::PrimaryOffset(Tagged<Name> name, Tagged<Map> map) {
   // Compute the hash of the name (use entire hash field).
-  uint32_t field = name->RawHash();
+  uint32_t field = name->raw_hash_field();
   DCHECK(Name::IsHashFieldComputed(field));
   // Using only the low bits in 64-bit mode is unlikely to increase the
   // risk of collision even if the heap is spread over an area larger than
@@ -93,15 +90,9 @@ void StubCache::Set(Tagged<Name> name, Tagged<Map> map,
   // Compute the primary entry.
   int primary_offset = PrimaryOffset(name, map);
   Entry* primary = entry(primary_, primary_offset);
-  Tagged<MaybeObject> old_handler(
-      TaggedValue::ToMaybeObject(isolate(), primary->value));
   // If the primary entry has useful data in it, we retire it to the
   // secondary cache before overwriting it.
-  // We need SafeEquals here while Builtin Code objects still live in the RO
-  // space inside the sandbox.
-  static_assert(!kAllCodeObjectsLiveInTrustedSpace);
-  if (!old_handler.SafeEquals(isolate()->builtins()->code(Builtin::kIllegal)) &&
-      !primary->map.IsSmi()) {
+  if (!primary->map.IsSmi()) {
     Tagged<Map> old_map =
         Cast<Map>(StrongTaggedValue::ToObject(isolate(), primary->map));
     Tagged<Name> old_name =
@@ -134,18 +125,34 @@ Tagged<MaybeObject> StubCache::Get(Tagged<Name> name, Tagged<Map> map) {
 }
 
 void StubCache::Clear() {
-  Tagged<MaybeObject> empty = isolate_->builtins()->code(Builtin::kIllegal);
-  Tagged<Name> empty_string = ReadOnlyRoots(isolate()).empty_string();
-  for (int i = 0; i < kPrimaryTableSize; i++) {
-    primary_[i].key = StrongTaggedValue(empty_string);
-    primary_[i].map = StrongTaggedValue(Smi::zero());
-    primary_[i].value = TaggedValue(empty);
+  std::ranges::fill(primary_, Entry{});
+  std::ranges::fill(secondary_, Entry{});
+}
+
+// static
+PrototypeHasCache* PrototypeHasCache::New() {
+#ifdef V8_ENABLE_SANDBOX_HARDWARE_SUPPORT
+  // KeyedHasIC_Megamorphic writes directly to this table from sandboxed
+  // builtin code, so allocate it inside the sandbox when hardware sandbox
+  // support is enabled. Any future C++ reader must treat entries as untrusted.
+  uint8_t* raw = SandboxAllocArray<uint8_t>(sizeof(PrototypeHasCache));
+  DCHECK(IsAligned(reinterpret_cast<Address>(raw), alignof(PrototypeHasCache)));
+  return new (raw) PrototypeHasCache();
+#else
+  return new PrototypeHasCache();
+#endif  // V8_ENABLE_SANDBOX_HARDWARE_SUPPORT
+}
+
+// static
+void PrototypeHasCache::Delete(PrototypeHasCache* cache) {
+#ifdef V8_ENABLE_SANDBOX_HARDWARE_SUPPORT
+  if (cache != nullptr) {
+    cache->~PrototypeHasCache();
+    SandboxFree(cache);
   }
-  for (int j = 0; j < kSecondaryTableSize; j++) {
-    secondary_[j].key = StrongTaggedValue(empty_string);
-    secondary_[j].map = StrongTaggedValue(Smi::zero());
-    secondary_[j].value = TaggedValue(empty);
-  }
+#else
+  delete cache;
+#endif  // V8_ENABLE_SANDBOX_HARDWARE_SUPPORT
 }
 
 }  // namespace internal

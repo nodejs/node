@@ -58,6 +58,7 @@ cc_library(
     srcs = [
         "discrete_distribution.cc",
         "gaussian_distribution.cc",
+        "poisson_distribution.cc",
     ],
     hdrs = [
         "bernoulli_distribution.h",
@@ -76,7 +77,7 @@ cc_library(
     linkopts = ABSL_DEFAULT_LINKOPTS,
     visibility = ["//visibility:public"],
     deps = [
-        "//absl/base:base_internal",
+        "//absl/algorithm:container",
         "//absl/base:config",
         "//absl/base:core_headers",
         "//absl/meta:type_traits",
@@ -135,7 +136,6 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":mocking_access",
-        ":random",
         "//absl/base:config",
         "//absl/base:core_headers",
         "//absl/base:fast_type_id",
@@ -203,6 +203,7 @@ cc_test(
     deps = [
         ":distributions",
         ":random",
+        "//absl/random/internal:distribution_test_util",
         "//absl/random/internal:pcg_engine",
         "//absl/random/internal:sequence_urbg",
         "@googletest//:gtest",
@@ -288,6 +289,7 @@ cc_test(
         ":random",
         "//absl/base:core_headers",
         "//absl/log",
+        "//absl/numeric:int128",
         "//absl/random/internal:distribution_test_util",
         "//absl/random/internal:pcg_engine",
         "//absl/random/internal:sequence_urbg",
@@ -340,6 +342,7 @@ cc_test(
         "//absl/base:core_headers",
         "//absl/container:flat_hash_map",
         "//absl/log",
+        "//absl/numeric:int128",
         "//absl/random/internal:distribution_test_util",
         "//absl/random/internal:pcg_engine",
         "//absl/random/internal:sequence_urbg",

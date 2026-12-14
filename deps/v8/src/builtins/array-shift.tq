@@ -2,29 +2,37 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+namespace runtime {
+extern runtime ArrayShift(implicit context: Context)(JSArray): JSAny;
+}  // namespace runtime
+
 namespace array {
 // These are technically all js-implicit parameters, but we don't currently
 // support supplying these in tail calls (where we have to supply them).
 extern javascript builtin ArrayShift(
     Context, JSFunction, JSAny, int32, DispatchHandle): JSAny;
 
-macro TryFastArrayShift(implicit context: Context)(receiver: JSAny): JSAny
-    labels Slow, Runtime {
-  const array: FastJSArray = Cast<FastJSArray>(receiver) otherwise Slow;
-  let witness = NewFastJSArrayWitness(array);
-
-  witness.EnsureArrayPushable() otherwise Slow;
-
-  if (array.length == 0) {
+macro FastArrayShiftImpl<FixedArrayType : type extends FixedArrayBase>(
+    implicit context: Context)(array: FastJSArray,
+    kind: constexpr ElementsKind): JSAny
+    labels Runtime {
+  const length = array.length;
+  if (length == 0) {
     return Undefined;
   }
 
-  const newLength = array.length - 1;
+  // Double elements are never copy-on-write.
+  if constexpr (!IsDoubleElementsKind(kind)) {
+    EnsureWriteableFastElements(array);
+  }
+
+  const newLength = length - 1;
+  const elements = UnsafeCast<FixedArrayType>(array.elements);
 
   // Check that we're not supposed to right-trim the backing store, as
   // implemented in elements.cc:ElementsAccessorBase::SetLengthImpl.
   if (Convert<intptr>(newLength + newLength + kMinAddedElementsCapacity) <
-      array.elements.length_intptr) {
+      elements.length_intptr) {
     goto Runtime;
   }
 
@@ -32,11 +40,61 @@ macro TryFastArrayShift(implicit context: Context)(receiver: JSAny): JSAny
   // implemented in elements.cc:FastElementsAccessor::MoveElements.
   if (newLength > kMaxCopyElements) goto Runtime;
 
-  const result = witness.LoadElementOrUndefined(0);
-  witness.ChangeLength(newLength);
-  witness.MoveElements(0, 1, Convert<intptr>(newLength));
-  witness.StoreHole(newLength);
+  const result = LoadElementOrUndefined(elements, 0);
+  array.length = newLength;
+  MoveElements(kind, elements, 0, 1, Convert<intptr>(newLength));
+  StoreArrayHole(elements, newLength);
   return result;
+}
+
+macro TryFastArrayShift(implicit context: Context)(receiver: JSAny): JSAny
+    labels Slow, Runtime {
+  const array: FastJSArray = Cast<FastJSArray>(receiver) otherwise Slow;
+  const map = array.map;
+  EnsureArrayPushable(map) otherwise Slow;
+
+  const kind = map.elements_kind;
+  if (IsDoubleElementsKind(kind)) {
+    return FastArrayShiftImpl<FixedDoubleArray>(
+        array, ElementsKind::HOLEY_DOUBLE_ELEMENTS) otherwise Runtime;
+  } else if (
+      IsElementsKindLessThanOrEqual(kind, ElementsKind::HOLEY_SMI_ELEMENTS)) {
+    return FastArrayShiftImpl<FixedArray>(
+        array, ElementsKind::HOLEY_SMI_ELEMENTS) otherwise Runtime;
+  } else {
+    return FastArrayShiftImpl<FixedArray>(array, ElementsKind::HOLEY_ELEMENTS)
+        otherwise Runtime;
+  }
+}
+
+transitioning builtin FastArrayShiftSmi(
+    implicit context: Context)(array: FastJSArray): JSAny {
+  try {
+    return FastArrayShiftImpl<FixedArray>(
+        array, ElementsKind::HOLEY_SMI_ELEMENTS) otherwise Runtime;
+  } label Runtime {
+    return runtime::ArrayShift(array);
+  }
+}
+
+transitioning builtin FastArrayShiftObject(
+    implicit context: Context)(array: FastJSArray): JSAny {
+  try {
+    return FastArrayShiftImpl<FixedArray>(array, ElementsKind::HOLEY_ELEMENTS)
+        otherwise Runtime;
+  } label Runtime {
+    return runtime::ArrayShift(array);
+  }
+}
+
+transitioning builtin FastArrayShiftDouble(
+    implicit context: Context)(array: FastJSArray): JSAny {
+  try {
+    return FastArrayShiftImpl<FixedDoubleArray>(
+        array, ElementsKind::HOLEY_DOUBLE_ELEMENTS) otherwise Runtime;
+  } label Runtime {
+    return runtime::ArrayShift(array);
+  }
 }
 
 transitioning macro GenericArrayShift(

@@ -175,13 +175,9 @@ class PropertyCallbackArguments final : public Relocatable {
 
   // Converts the result of Setter/Definer/Deleter interceptor callback to
   // Maybe<InterceptorResult>.
-  // Currently, in certain scenarios the actual boolean result returned by
-  // the Setter/Definer operation is ignored and thus we don't need to process
-  // the actual return value.
   inline Maybe<InterceptorResult> GetBooleanReturnValue(
       Isolate* isolate, v8::Intercepted intercepted,
-      const char* callback_kind_for_error_message,
-      bool ignore_return_value = false);
+      const char* callback_kind_for_error_message);
 
   // TODO(ishell): cleanup this hack by embedding the PropertyCallbackInfo
   // into PropertyCallbackArguments object.

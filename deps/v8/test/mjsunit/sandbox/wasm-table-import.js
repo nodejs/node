@@ -48,6 +48,8 @@ let $t_imp =
 const kHeapObjectTag = 1;
 const kWasmTableType = Sandbox.getInstanceTypeIdFor('WASM_TABLE_OBJECT_TYPE');
 const kWasmTableEntriesOffset = Sandbox.getFieldOffset(kWasmTableType, 'entries');
+const kFixedArrayObjectsOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('FIXED_ARRAY_TYPE'), 'objects');
 let memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 function getPtr(obj) {
   return Sandbox.getAddressOf(obj) + kHeapObjectTag;
@@ -61,9 +63,9 @@ function setField(obj, offset, value) {
 
 // Set table1.entries[0] = table0.entries[0].
 let t0_entries = getField(getPtr(table0), kWasmTableEntriesOffset);
-let t0_entry = getField(t0_entries, 8);
+let t0_entry = getField(t0_entries, kFixedArrayObjectsOffset);
 let t1_entries = getField(getPtr(table1), kWasmTableEntriesOffset);
-setField(t1_entries, 8, t0_entry);
+setField(t1_entries, kFixedArrayObjectsOffset, t0_entry);
 
 // All checks pass - table type already equivalent, but entry replaced.
 let instance1 = builder.instantiate({'import': {'table': table1}});

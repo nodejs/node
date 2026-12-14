@@ -1,10 +1,9 @@
 // Copyright 2026 the V8 project authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
-//
-// Flags: --enable-queue-microtask
 
-// d8 version of wpt/html/webappapis/microtask-queuing/queue-microtask-cross-realm-callback-report-exception.html
+// d8 version of WPT html/webappapis/microtask-queuing/
+// queue-microtask-cross-realm-callback-report-exception.html
 
 // Simulate 3 iframes.
 frames = [];
@@ -20,11 +19,17 @@ frames[1].onerror = () => { onerrorCalls.push("frame1"); };
 frames[2].onerror = () => { onerrorCalls.push("frame2"); };
 
 (function test() {
+  const throwingInFrame1 =
+      new frames[1].Function(`throw new parent.frames[2].Error("PASS");`);
+  frames[0].queueMicrotask(throwingInFrame1);
+  // Proxy created in frame0 wrapping frame1's function should report in frame1.
+  frames[0].queueMicrotask(new frames[0].Proxy(throwingInFrame1, {}));
+  // Bound function created in frame0 wrapping frame1's function should report
+  // in frame1.
   frames[0].queueMicrotask(
-    new frames[1].Function(`throw new parent.frames[2].Error("PASS");`),
-  );
+      frames[0].Function.prototype.bind.call(throwingInFrame1, null));
 
   setTimeout(() => {
-    assertArrayEquals(onerrorCalls, ["frame1"]);
+    assertArrayEquals(onerrorCalls, ["frame1", "frame1", "frame1"]);
   });
 })();

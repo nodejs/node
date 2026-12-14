@@ -8,8 +8,10 @@
 #include <memory>
 #include <utility>
 
+#include "include/cppgc/heap-state.h"
 #include "include/v8-platform.h"
 #include "src/flags/flags.h"
+#include "src/heap/cppgc-js/cpp-heap.h"
 #include "src/heap/heap-controller.h"
 #include "src/heap/heap-inl.h"
 #include "src/heap/incremental-marking.h"
@@ -20,6 +22,8 @@
 
 namespace v8 {
 namespace internal {
+
+namespace memory_reducer_unittest {
 
 MemoryReducer::Event MarkCompactEvent(double time_ms,
                                       bool next_gc_likely_to_collect_more,
@@ -371,8 +375,8 @@ class MemoryReducerMockPlatform final : public v8::platform::DefaultPlatform {
     // The MemoryReducer is constructed alongside the Heap, which happens
     // before the test bodies are run. So, we choose which MemoryReducer we use
     // here.
-    v8_flags.memory_reducer_limit_based = true;
-    v8_flags.stress_incremental_marking = false;
+    v8_flags.memory_reducer_limit_based.Set(true);
+    v8_flags.stress_incremental_marking.Set(false);
     EnsureBackgroundTaskRunnerInitialized();
     V8::SetPlatformForTesting(this);
   }
@@ -426,9 +430,9 @@ using LimitBasedMemoryReducerTest =                              //
 
 TEST_F(LimitBasedMemoryReducerTest, LimitBasedMemoryReducerTriggersGC) {
   if (!v8_flags.incremental_marking) return;
-  v8_flags.stress_concurrent_allocation = false;  // For SimulateFullSpace.
-  v8_flags.stress_incremental_marking = false;
-  v8_flags.memory_reducer_delay_ms = 0;
+  v8_flags.stress_concurrent_allocation.Set(false);  // For SimulateFullSpace.
+  v8_flags.stress_incremental_marking.Set(false);
+  v8_flags.memory_reducer_delay_ms.Set(0);
 
   Isolate* i_isolate = this->i_isolate();
   Heap* heap = this->heap();
@@ -446,21 +450,25 @@ TEST_F(LimitBasedMemoryReducerTest, LimitBasedMemoryReducerTriggersGC) {
 
   SimulateFullSpace(heap->old_space());
   i_isolate->factory()->NewFixedArray(
-      V8HeapTrait::kMinimumAllocationLimitGrowingStep, AllocationType::kOld);
+      V8HeapTrait::kMinimumAllocationLimitGrowingStep / kTaggedSize,
+      AllocationType::kOld);
 
   // Run the MemoryReducer task.
   platform.PerformTask();
 
   // Check that we do a GC here, and reschedule memory reducer.
   CHECK(!marking->IsStopped());
+  CHECK(heap->ShouldReduceMemory());
   CHECK(platform.PendingTask());
   CHECK(!memory_reducer->is_scheduled());
 
-  CHECK(marking->IsMajorMarking());
-  while (marking->IsMajorMarking()) {
+  CHECK(marking->IsMarking());
+  while (marking->IsMarking()) {
     platform.PerformTask();
   }
   CHECK(marking->IsStopped());
+  CHECK_EQ(cppgc::EmbedderStackState::kNoHeapPointers,
+           heap->cpp_heap()->stack_state_of_prev_gc());
 
   // We did a GC, so memory reducer should be rescheduled.
   CHECK(platform.PendingTask());
@@ -477,7 +485,7 @@ TEST_F(LimitBasedMemoryReducerTest, LimitBasedMemoryReducerTriggersGC) {
 
 TEST_F(LimitBasedMemoryReducerTest, LimitBasedMemoryReducerNotifyMarkCompact) {
   if (v8_flags.single_generation || !v8_flags.memory_reducer) return;
-  v8_flags.memory_reducer_delay_ms = 0;
+  v8_flags.memory_reducer_delay_ms.Set(0);
 
   ManualGCScope manual_gc_scope(i_isolate());
   Heap* heap = this->heap();
@@ -486,7 +494,10 @@ TEST_F(LimitBasedMemoryReducerTest, LimitBasedMemoryReducerNotifyMarkCompact) {
   auto* memory_reducer =
       static_cast<LimitBasedMemoryReducer*>(heap->memory_reducer());
 
-  heap->limits()->UpdateConsumedAfterGC();
+  InvokeMajorGC();
+  CHECK(memory_reducer->is_scheduled());
+  CHECK(platform.PendingTask());
+  platform.PerformTask();
 
   CHECK(!platform.PendingTask());
   CHECK(!memory_reducer->is_scheduled());
@@ -505,7 +516,7 @@ TEST_F(LimitBasedMemoryReducerTest, LimitBasedMemoryReducerNotifyMarkCompact) {
 
 TEST_F(LimitBasedMemoryReducerTest, LimitBasedMemoryReducerBackgrounded) {
   if (v8_flags.single_generation || !v8_flags.memory_reducer) return;
-  v8_flags.memory_reducer_delay_ms = 0;
+  v8_flags.memory_reducer_delay_ms.Set(0);
 
   ManualGCScope manual_gc_scope(i_isolate());
   Isolate* isolate = i_isolate();
@@ -515,7 +526,10 @@ TEST_F(LimitBasedMemoryReducerTest, LimitBasedMemoryReducerBackgrounded) {
   auto* memory_reducer =
       static_cast<LimitBasedMemoryReducer*>(heap->memory_reducer());
 
-  heap->limits()->UpdateConsumedAfterGC();
+  InvokeMajorGC();
+  CHECK(memory_reducer->is_scheduled());
+  CHECK(platform.PendingTask());
+  platform.PerformTask();
 
   CHECK(!memory_reducer->is_scheduled());
   CHECK(!platform.PendingTask());
@@ -546,7 +560,7 @@ TEST_F(LimitBasedMemoryReducerTest, LimitBasedMemoryReducerBackgrounded) {
 
 TEST_F(LimitBasedMemoryReducerTest, LimitBasedMemoryReducerOvershoot) {
   if (v8_flags.single_generation || !v8_flags.memory_reducer) return;
-  v8_flags.memory_reducer_delay_ms = 0;
+  v8_flags.memory_reducer_delay_ms.Set(0);
 
   ManualGCScope manual_gc_scope(i_isolate());
   Isolate* isolate = i_isolate();
@@ -557,25 +571,37 @@ TEST_F(LimitBasedMemoryReducerTest, LimitBasedMemoryReducerOvershoot) {
   auto* memory_reducer =
       static_cast<LimitBasedMemoryReducer*>(heap->memory_reducer());
 
-  heap->limits()->UpdateConsumedAfterGC();
-
-  // Allocate 20MB in old space after the simulated GC and start major
-  // incremental marking.
-  v8_flags.memory_reducer_for_small_heaps = false;
+  // Keep 20MB alive across a major GC so limits are computed from a non-trivial
+  // live set, then drain the reducer task scheduled by that GC.
+  v8_flags.memory_reducer_for_small_heaps.Set(false);
+  HandleScope scope(isolate);
+  DirectHandle<FixedArray> retained =
+      isolate->factory()->NewFixedArray(20, AllocationType::kOld);
   for (int i = 0; i < 20; i++) {
+    retained->set(i, *isolate->factory()->NewFixedArray(
+                         1024 * 1024 / kTaggedSize, AllocationType::kOld));
+  }
+  InvokeMajorGC();
+  CHECK(memory_reducer->is_scheduled());
+  CHECK(platform.PendingTask());
+  platform.PerformTask();
+  CHECK(!memory_reducer->is_scheduled());
+  CHECK(!platform.PendingTask());
+
+  // Allocate 4MB in old space after the GC and start incremental marking.
+  for (int i = 0; i < 4; i++) {
     isolate->factory()->NewFixedArray(1024 * 1024 / kTaggedSize,
                                       AllocationType::kOld);
   }
   heap->StartIncrementalMarking(GCFlag::kNoFlags,
                                 GarbageCollectionReason::kTesting);
-  CHECK(marking->IsMajorMarking());
+  CHECK(marking->IsMarking());
 
   size_t limit_before = heap->limits()->old_generation_allocation_limit();
   size_t consumed = heap->OldGenerationConsumedBytes();
   CHECK_GE(limit_before, consumed);
 
-  // Send to background while major marking is running, which schedules
-  // MemoryReducer.
+  // Send to background while marking is running, which schedules MemoryReducer.
   isolate->SetPriority(v8::Isolate::Priority::kBestEffort);
   CHECK(!memory_reducer->is_scheduled());
   CHECK(platform.PendingTask());
@@ -585,14 +611,16 @@ TEST_F(LimitBasedMemoryReducerTest, LimitBasedMemoryReducerOvershoot) {
   CHECK(memory_reducer->is_scheduled());
   CHECK(platform.PendingTask());
 
-  // Run LimitBasedMemoryReducer::TimerTask while major marking is running.
+  // Run LimitBasedMemoryReducer::TimerTask while marking is running.
   platform.PerformTask();
   CHECK(!memory_reducer->is_scheduled());
 
-  // Limits must not be shrunk while major incremental marking is running.
+  // Limits must not be shrunk while incremental marking is running.
   CHECK_EQ(limit_before, heap->limits()->old_generation_allocation_limit());
   CHECK_GE(heap->limits()->old_generation_allocation_limit(), consumed);
 }
+
+}  // namespace memory_reducer_unittest
 
 }  // namespace internal
 }  // namespace v8

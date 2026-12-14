@@ -1,23 +1,22 @@
 # Copyright 2026 the V8 project authors. All rights reserved.
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
-"""Object layout extraction from the parsed translation unit.
+"""Extracts object layouts from the parsed translation unit.
 
-Consumes the ParsedTU produced by cpp_hier.scan_cpp and produces
-layout_ir.ClassLayout objects for declarations that represent V8
-heap-object types (see represents_heap_object_type).
+Takes the ParsedTU from parse.parse_driver and returns a
+layout_ir.ClassLayout for each heap object class (see
+represents_heap_object_type).
 
-A class's exported fields are all data members at offsets in
-[sizeof(base), sizeof(class)), where base is the nearest ancestor with
-an exported layout. This includes members of intermediate template
-bases such as TaggedArrayBase. V8 heap objects use
-single, non-virtual inheritance, so a member's offset within its
-declaring class equals its offset within the derived class; the
-ClassLayout contiguity validation checks that assumption.
+The fields of a class are all data members at offsets in
+[sizeof(base), sizeof(class)), where base is the nearest ancestor that
+has a layout. This includes the members of template bases in between,
+such as TaggedArrayBase. Heap objects use single, non-virtual
+inheritance, so a member has the same offset in its declaring class and
+in a derived class. ClassLayout checks this: fields must be contiguous.
 
-Every problem is fatal: an unknown member type, a missing offset, a
-malformed annotation, or more than one flexible tail raises LayoutError
-and metagen exits without output.
+Any problem raises LayoutError and metagen exits without output:
+an unknown member type, a missing offset, a malformed annotation, or
+more than one flexible tail.
 """
 
 from __future__ import annotations
@@ -26,16 +25,21 @@ import re
 
 import clang.cindex as cindex
 
-from metagen import extract
+from metagen import cursors
 from metagen.layout_ir import (ANNOTATION_PREFIX, Annotation, BitFieldEntry,
                                ClassLayout, Config, Field, LayoutError, CppType,
-                               StorageType, Tail, named_type, union_type)
+                               StorageType, Tail, TaggedType,
+                               canonical_tagged_type_order, named_type,
+                               union_type)
 
-# Class templates allowed as wrapper arguments. The record names the
-# template and its payload, so a consumer can map an instantiation to a
-# type of its own (for Torque, kClassTemplateNames in
-# src/torque/layout-loader.cc). Must be kept in sync with that list.
+# Class templates allowed as wrapper arguments. The layout records the
+# template and its argument, and the consumer maps them to a type of its
+# own. Keep in sync with kClassTemplateNames in
+# src/torque/layout-loader.cc.
 _CLASS_TEMPLATE_ARGUMENTS = frozenset({"CppGCManaged"})
+
+_SUPPORTED_TYPES_HINT = ("Supported types are handled in _storage_type_of in "
+                         "tools/metagen/layout_extract.py.")
 
 # Annotation arguments are not parsed here; Torque parses them.
 _TQ_PAYLOAD_RE = re.compile(r"^(V8_TQ_[A-Za-z0-9_]+)(?:\((.*)\))?$")
@@ -61,8 +65,8 @@ _UNSIGNED_KINDS = frozenset({
 _POINTER_WIDTH_ALIASES = frozenset(
     {"intptr_t", "uintptr_t", "size_t", "ptrdiff_t", "Address"})
 
-# C++ classes/structs represented as struct fields by layout consumers.
-# Reject others so an unknown storage wrapper cannot fall through to a struct.
+# C++ classes and structs that are stored as struct fields. Other classes
+# are rejected, so that an unknown member wrapper is an error.
 _STRUCT_TYPES = frozenset({
     "v8::internal::CoverageInfoSlot",
     "v8::internal::DescriptorArray::Entry",
@@ -78,12 +82,22 @@ _POINTER_TAG_TYPES = frozenset({
     "v8::internal::TrustedPointerTag",
 })
 
+# Tagged types that are not heap object classes.
+_TAGGED_ATOMS = frozenset({"Smi", "TaggedIndex"})
+
+# Templates whose aliases are extracted as tagged types.
+_TAGGED_TEMPLATES = frozenset({
+    "v8::internal::Union",
+    "v8::internal::Weak",
+    "v8::internal::ReadOnly",
+})
+
 
 def _parse_annotations(payloads, where: str) -> tuple[Annotation, ...]:
-  """The V8_TQ_ annotations among `payloads`, name split from argument.
+  """The V8_TQ_ annotations among `payloads`, split into name and argument.
 
-  Anything not of the form V8_TQ_<name> or V8_TQ_<name>(arg) is
-  malformed and fails here. Torque defines what the names mean.
+  Raises unless an annotation has the form V8_TQ_<name> or
+  V8_TQ_<name>(arg). The names are not checked here; Torque does that.
   """
   out = []
   for payload in payloads:
@@ -91,7 +105,7 @@ def _parse_annotations(payloads, where: str) -> tuple[Annotation, ...]:
       continue
     m = _TQ_PAYLOAD_RE.match(payload)
     if m is None:
-      raise LayoutError(f"{where}: malformed annotation payload {payload!r}")
+      raise LayoutError(f"{where}: malformed annotation {payload!r}")
     out.append(Annotation(name=m.group(1), arg=m.group(2)))
   names = [a.name for a in out]
   dupes = sorted({n for n in names if names.count(n) > 1})
@@ -101,13 +115,12 @@ def _parse_annotations(payloads, where: str) -> tuple[Annotation, ...]:
 
 
 def _alias_annotations(cursor: cindex.Cursor) -> list[str]:
-  """Annotation payloads on the class's alias declarations only.
+  """The annotations on the class itself.
 
-  extract.class_annotations collects attributes from every member,
-  which for layout classes also includes the per-field V8_TQ_
-  annotations on data members. Class-level annotations (V8_TQ_TAIL_*)
-  expand to `using ... = void` aliases, so restricting to
-  TYPE_ALIAS_DECL children separates the two.
+  Class annotations such as V8_TQ_TAIL_LENGTH expand to
+  `using ... = void` aliases, so only alias members are read.
+  cursors.class_annotations would also return the annotations on data
+  members.
   """
   out: list[str] = []
   for child in cursor.get_children():
@@ -124,11 +137,6 @@ def _where(cursor: cindex.Cursor) -> str:
   if loc.file is None:
     return "<unknown>"
   return f"{loc.file.name}:{loc.line}"
-
-
-def mark_visited(parsed, cursor: cindex.Cursor | None) -> None:
-  if cursor is not None:
-    parsed.visited.add(cursor)
 
 
 def _decl_of(t: cindex.Type):
@@ -161,9 +169,11 @@ def _cpp_class_scoped_name(decl: cindex.Cursor) -> str:
 
 
 def _template_args(t: cindex.Type) -> list[cindex.Type]:
-  """Type template arguments of a specialization, preferring the
-  as-written (sugared) type so aliases like MaybeObject survive, and
-  falling back to the canonical type."""
+  """The type template arguments of a specialization.
+
+  Read from the type as written if possible, so that aliases like
+  MaybeObject are kept, and from the canonical type otherwise.
+  """
   n = t.get_num_template_arguments()
   if n <= 0:
     t = t.get_canonical()
@@ -173,19 +183,20 @@ def _template_args(t: cindex.Type) -> list[cindex.Type]:
   args = []
   for i in range(n):
     arg = t.get_template_argument_type(i)
-    # Non-type arguments come back as invalid types; skip them (the
-    # callers that need them read DECL_REF_EXPR children instead).
+    # Non-type arguments have an invalid type. Skip them.
     if arg.kind != cindex.TypeKind.INVALID:
       args.append(arg)
   return args
 
 
 def _pointer_tag_names(field: cindex.Cursor) -> list[str]:
-  """Names of the pointer-tag constants referenced in the field's
-  declared type (e.g. kFooTrustedPointerTag, or a kFoo...TagRange
-  constant). The reference can sit below an implicit conversion, so
-  walk the whole subtree; the filter keeps unrelated references (array
-  extents, defaults) out."""
+  """The pointer tag constants that the field's declaration refers to,
+  e.g. kFooTrustedPointerTag or a TagRange constant.
+
+  A reference can be nested in an implicit conversion, so all descendants
+  are searched. Other references, such as array extents, are filtered out
+  by their type.
+  """
   out = []
   for child in field.walk_preorder():
     if child.kind != cindex.CursorKind.DECL_REF_EXPR:
@@ -196,18 +207,95 @@ def _pointer_tag_names(field: cindex.Cursor) -> list[str]:
     if ref.kind == cindex.CursorKind.ENUM_CONSTANT_DECL:
       parent = ref.semantic_parent
       if (parent is not None and
-          extract.qualified_name(parent) in _POINTER_TAG_TYPES):
+          cursors.qualified_name(parent) in _POINTER_TAG_TYPES):
         out.append(ref.spelling)
     elif ref.kind == cindex.CursorKind.VAR_DECL:
       tag_type = ref.type.get_canonical()
       type_decl = tag_type.get_declaration()
-      if (extract.qualified_name(type_decl) == "v8::internal::TagRange" and
-          tag_type.get_num_template_arguments() == 1 and extract.qualified_name(
+      if (cursors.qualified_name(type_decl) == "v8::internal::TagRange" and
+          tag_type.get_num_template_arguments() == 1 and cursors.qualified_name(
               tag_type.get_template_argument_type(0).get_declaration())
           in _POINTER_TAG_TYPES):
         out.append(ref.spelling)
-  # A tag can be referenced more than once through conversions.
+  # Conversions can refer to the same tag more than once.
   return list(dict.fromkeys(out))
+
+
+def _payload_type(t: cindex.Type) -> CppType:
+  """The single argument of an allowed class template. It is a plain C++
+  type, not a heap object, and has no layout."""
+  args = _template_args(t.get_canonical())
+  if len(args) != 1:
+    raise LayoutError(f"class template {t.spelling!r} without one argument")
+  parts = args[0].get_canonical().spelling.split("::")
+  return named_type(parts[-1], namespaces=tuple(parts[:-1]))
+
+
+def _cpp_type_of(t: cindex.Type) -> CppType:
+  """The CppType of a wrapper's type argument.
+
+  Aliases keep their name, e.g. MaybeObject. Union and UnionOf are
+  flattened, as in C++, where union.h forbids nested unions. Weak<T> stays
+  a template.
+  """
+  decl = _decl_of(t)
+  if decl is None:
+    raise LayoutError(f"cannot resolve type {t.spelling!r}")
+  name = decl.spelling
+
+  if decl.kind in (cindex.CursorKind.TYPEDEF_DECL,
+                   cindex.CursorKind.TYPE_ALIAS_DECL):
+    # Keep the name of a namespace-scope alias like MaybeObject. Expand an
+    # alias declared in a class (SharedFunctionInfo::NameOrScopeInfoT),
+    # since its name means nothing outside of the class.
+    parent = decl.semantic_parent
+    if parent is not None and parent.kind in (cindex.CursorKind.CLASS_DECL,
+                                              cindex.CursorKind.STRUCT_DECL,
+                                              cindex.CursorKind.CLASS_TEMPLATE):
+      return _cpp_type_of(t.get_canonical())
+    return named_type(name)
+
+  if name in ("Union", "UnionOf"):
+    # An alias template like MaybeWeak<T> has fewer arguments than the
+    # Union it stands for. The canonical type has all of them.
+    args = _template_args(t)
+    if len(args) < 2:
+      args = _template_args(t.get_canonical())
+    # A member as written can itself be a union, as in
+    # UnionOf<Smi, MaybeWeak<Map>>. Flatten it and drop duplicates, as
+    # UnionOf does.
+    members = []
+    for a in args:
+      member = _cpp_type_of(a)
+      splice = member.members if member.kind == "union" else (member,)
+      members.extend(m for m in splice if m not in members)
+    if len(members) < 2:
+      raise LayoutError(f"union type {t.spelling!r} with < 2 members")
+    return union_type(*members)
+
+  if name == "Weak":
+    args = _template_args(t)
+    if len(args) != 1:
+      raise LayoutError(f"Weak type {t.spelling!r} without one argument")
+    return named_type("Weak", _cpp_type_of(args[0]))
+
+  if decl.kind in (cindex.CursorKind.CLASS_DECL, cindex.CursorKind.STRUCT_DECL,
+                   cindex.CursorKind.CLASS_TEMPLATE):
+    if t.get_canonical().get_num_template_arguments() > 0:
+      if name not in _CLASS_TEMPLATE_ARGUMENTS:
+        raise LayoutError(f"unsupported class template argument "
+                          f"{t.spelling!r}. Add {name} to "
+                          f"_CLASS_TEMPLATE_ARGUMENTS in "
+                          f"tools/metagen/layout_extract.py and to "
+                          f"kClassTemplateNames in "
+                          f"src/torque/layout-loader.cc.")
+      return named_type(name, _payload_type(t))
+    return named_type(name)
+
+  if decl.kind == cindex.CursorKind.ENUM_DECL:
+    return named_type(name)
+
+  raise LayoutError(f"unsupported type argument {t.spelling!r} ({decl.kind})")
 
 
 class _Extractor:
@@ -215,35 +303,37 @@ class _Extractor:
   def __init__(self, parsed, v8_root: str):
     self.parsed = parsed
     self.v8_root = v8_root
+    self._layouts: dict[str, ClassLayout] = {}
 
   def _position(self, cursor: cindex.Cursor) -> str:
-    pos = extract.position(cursor, self.v8_root)
+    pos = cursors.position(cursor, self.v8_root)
     if pos is None:
       raise LayoutError(f"{cursor.spelling}: declaration without a location")
     return pos
 
   def _pointer_width_alias(self, t: cindex.Type) -> str | None:
-    """The pointer-width C++ alias an integral member is written
-    through, if any; the outermost one wins, so a member written
-    Address does not report as uintptr_t. The width alone cannot tell,
-    since on a 32-bit target it equals that of a plain uint32_t."""
+    """The pointer-width alias that an integer member is declared with,
+    or None.
+
+    The outermost alias is returned: Address, not the uintptr_t it
+    stands for. The size cannot be used to detect these types, since on a
+    32-bit target it is that of uint32_t.
+    """
     while True:
       decl = _decl_of(t)
       if decl is None or decl.kind not in (cindex.CursorKind.TYPEDEF_DECL,
                                            cindex.CursorKind.TYPE_ALIAS_DECL):
         return None
-      mark_visited(self.parsed, decl)
       if decl.spelling in _POINTER_WIDTH_ALIASES:
         return decl.spelling
       t = decl.underlying_typedef_type
 
   def _cpp_int_type_of(self, t: cindex.Type) -> CppType:
-    """Preserve known pointer-width aliases; name other integers by size
-    and signedness using <cstdint> names.
+    """The CppType of an integer type.
 
-    For example, uintptr_t stays uintptr_t even on a 32-bit target.
-    An unsigned long becomes uint32_t or uint64_t, depending on its
-    size in the target ABI.
+    Pointer-width aliases keep their name: uintptr_t stays uintptr_t on
+    a 32-bit target. Other integers get the <cstdint> name for their size
+    and signedness: unsigned long becomes uint32_t or uint64_t.
     """
     alias = self._pointer_width_alias(t)
     if alias is not None:
@@ -252,81 +342,6 @@ class _Extractor:
     is_signed = canonical.kind in _SIGNED_KINDS
     return named_type(f"{'' if is_signed else 'u'}int"
                       f"{canonical.get_size() * 8}_t")
-
-  def _cpp_type_of(self, t: cindex.Type) -> CppType:
-    """The structured C++ type of a wrapper's type argument. Aliases
-    keep their name (MaybeObject stays MaybeObject); Union/UnionOf
-    flatten, which is what they mean in C++ (union.h forbids a union of
-    unions); Weak<T> keeps its template shape."""
-    decl = _decl_of(t)
-    if decl is None:
-      raise LayoutError(f"cannot resolve type {t.spelling!r}")
-    mark_visited(self.parsed, decl)
-    name = decl.spelling
-
-    if decl.kind in (cindex.CursorKind.TYPEDEF_DECL,
-                     cindex.CursorKind.TYPE_ALIAS_DECL):
-      # Keep a namespace-scope alias like MaybeObject rather than
-      # expanding it to its canonical union. A class-scoped alias
-      # (SharedFunctionInfo::NameOrScopeInfoT) is not visible outside
-      # its class, so expand it.
-      parent = decl.semantic_parent
-      if parent is not None and parent.kind in (
-          cindex.CursorKind.CLASS_DECL, cindex.CursorKind.STRUCT_DECL,
-          cindex.CursorKind.CLASS_TEMPLATE):
-        return self._cpp_type_of(t.get_canonical())
-      return named_type(name)
-
-    if name in ("Union", "UnionOf"):
-      # An alias template like MaybeWeak<T> resolves to Union's decl
-      # but has fewer arguments than the flattened union; the canonical
-      # type has them all.
-      args = _template_args(t)
-      if len(args) < 2:
-        args = _template_args(t.get_canonical())
-      # Sugared members can themselves be unions (UnionOf<Smi,
-      # MaybeWeak<Map>, ...>); flatten the way UnionOf itself does,
-      # keeping first occurrences.
-      members = []
-      for a in args:
-        member = self._cpp_type_of(a)
-        splice = member.members if member.kind == "union" else (member,)
-        members.extend(m for m in splice if m not in members)
-      if len(members) < 2:
-        raise LayoutError(f"union type {t.spelling!r} with < 2 members")
-      return union_type(*members)
-
-    if name == "Weak":
-      args = _template_args(t)
-      if len(args) != 1:
-        raise LayoutError(f"Weak type {t.spelling!r} without one argument")
-      return named_type("Weak", self._cpp_type_of(args[0]))
-
-    if decl.kind in (cindex.CursorKind.CLASS_DECL,
-                     cindex.CursorKind.STRUCT_DECL,
-                     cindex.CursorKind.CLASS_TEMPLATE):
-      if t.get_canonical().get_num_template_arguments() > 0:
-        if name not in _CLASS_TEMPLATE_ARGUMENTS:
-          raise LayoutError(f"unsupported class template argument "
-                            f"{t.spelling!r}; add {name} to "
-                            f"_CLASS_TEMPLATE_ARGUMENTS and to each consumer")
-        return named_type(name, self._payload_type(t))
-      return named_type(name)
-
-    if decl.kind == cindex.CursorKind.ENUM_DECL:
-      return named_type(name)
-
-    raise LayoutError(f"unsupported type argument {t.spelling!r} ({decl.kind})")
-
-  def _payload_type(self, t: cindex.Type) -> CppType:
-    """The sole argument of an allowed class template, named but not
-    visited: a payload is a plain C++ type, not a heap object, so it has
-    no layout of its own to harvest."""
-    args = _template_args(t.get_canonical())
-    if len(args) != 1:
-      raise LayoutError(f"class template {t.spelling!r} without one argument")
-    parts = args[0].get_canonical().spelling.split("::")
-    return named_type(parts[-1], namespaces=tuple(parts[:-1]))
 
   def _bitfield_storage(self,
                         field: cindex.Cursor,
@@ -367,20 +382,20 @@ class _Extractor:
         bits=tuple(bits))
 
   def _bit_field_type(self, t: cindex.Type) -> str:
-    """The C++ name of one bit field's value type. A base::StrongAlias
-    (SharedFlag, ResizableFlag, ...) is its underlying type; Torque
-    declares such fields as that type."""
+    """The C++ name of a bit field's value type.
+
+    For a base::StrongAlias such as SharedFlag this is the underlying
+    type, which is what Torque declares the field as.
+    """
     canonical = t.get_canonical()
     if canonical.kind == cindex.TypeKind.BOOL:
       return "bool"
     if canonical.kind == cindex.TypeKind.ENUM:
       decl = canonical.get_declaration()
-      mark_visited(self.parsed, decl)
       return _cpp_class_scoped_name(decl)
     if canonical.kind == cindex.TypeKind.RECORD:
       decl = _decl_of(canonical)
       if decl is not None and decl.spelling == "StrongAlias":
-        mark_visited(self.parsed, decl)
         args = _template_args(canonical)
         if len(args) == 2:
           return self._bit_field_type(args[1])
@@ -391,22 +406,19 @@ class _Extractor:
 
   def _is_trusted_space_scheme(self, field: cindex.Cursor,
                                scheme: cindex.Type) -> bool:
-    """Whether a TaggedMember's compression scheme is the trusted-space
-    one, which makes the slot a protected pointer.
+    """Whether a TaggedMember uses the trusted space compression scheme,
+    which makes it a protected pointer.
 
     With the sandbox the scheme is an alias for
-    V8HeapCompressionSchemeImpl<TrustedCage>; without it, it is a
-    distinct struct of its own (globals.h keeps it distinct so that
-    is_same_v dispatch behaves the same either way). An unrecognized
-    scheme is fatal: falling through to a plain tagged slot would
-    record the wrong representation.
+    V8HeapCompressionSchemeImpl<TrustedCage>. Without it, it is a struct
+    of its own. Returns False for V8HeapCompressionSchemeImpl<MainCage> and
+    raises for any other scheme.
     """
     canonical = scheme.get_canonical()
     decl = _decl_of(canonical)
     if decl is None:
       raise LayoutError(f"{_where(field)}: cannot resolve compression "
                         f"scheme {scheme.spelling!r}")
-    mark_visited(self.parsed, decl)
     if decl.spelling == "TrustedSpaceCompressionScheme":
       return True
     if decl.spelling == "V8HeapCompressionSchemeImpl":
@@ -415,7 +427,6 @@ class _Extractor:
       if cage is None:
         raise LayoutError(f"{_where(field)}: V8HeapCompressionSchemeImpl "
                           f"without a cage argument")
-      mark_visited(self.parsed, cage)
       if cage.spelling in ("TrustedCage", "MainCage"):
         return cage.spelling == "TrustedCage"
       raise LayoutError(f"{_where(field)}: unsupported compression cage "
@@ -425,16 +436,16 @@ class _Extractor:
 
   def _member_tags(self, field: cindex.Cursor,
                    elem_type: cindex.Type) -> list[str]:
-    """Pointer-tag constants for a tagged member wrapper. Normally
-    referenced from the field's own declared type; when the member is
-    declared through an alias (CodePointerMember), the reference lives
-    on the alias declaration instead."""
+    """The pointer tag constants of a member.
+
+    The field's declaration usually refers to them. If the member type is
+    an alias such as CodePointerMember, the alias declaration does.
+    """
     tags = _pointer_tag_names(field)
     if not tags:
       alias = _decl_of(elem_type)
       if alias is not None and alias.kind in (
           cindex.CursorKind.TYPEDEF_DECL, cindex.CursorKind.TYPE_ALIAS_DECL):
-        mark_visited(self.parsed, alias)
         tags = _pointer_tag_names(alias)
     return tags
 
@@ -452,22 +463,20 @@ class _Extractor:
     decl = _decl_of(canonical)
     if decl is not None and decl.kind in (cindex.CursorKind.CLASS_DECL,
                                           cindex.CursorKind.STRUCT_DECL):
-      mark_visited(self.parsed, decl)
       return named_type(decl.spelling)
     raise LayoutError(f"{_where(field)}: unsupported "
                       f"UnalignedValueMember<{arg.spelling}>")
 
   def _storage_type_of(self, field: cindex.Cursor,
                        elem_type: cindex.Type) -> StorageType:
-    """Storage for one member (with any constant-array extent
-    already peeled off by the caller)."""
+    """The storage of one member. For an array member, `elem_type` is the
+    element type."""
     canonical = elem_type.get_canonical()
     decl = _decl_of(canonical)
 
-    # A bare TrustedPointerHandle member (always atomic-wrapped in
-    # practice) is an object's own pointer-table entry -- physically
-    # the same slot a TrustedPointerMember holds, minus pointee and
-    # tag.
+    # A TrustedPointerHandle member is the object's own pointer table
+    # entry. It is stored like a TrustedPointerMember but has no pointee
+    # type and no tag.
     handle_alias = self.parsed.aliases.get("TrustedPointerHandle")
     if handle_alias is None:
       raise LayoutError(
@@ -475,40 +484,36 @@ class _Extractor:
           "update trusted-pointer storage classification")
     written = _decl_of(elem_type)
     if written == handle_alias:
-      mark_visited(self.parsed, written)
       return StorageType(kind="trusted_pointer")
 
     if decl is not None:
       base = _bit_field_group_base(decl)
       if base is not None:
-        mark_visited(self.parsed, decl)
         return self._bitfield_storage(field, _cpp_class_scoped_name(decl), decl,
                                       base)
 
     if decl is not None and decl.kind in (cindex.CursorKind.CLASS_DECL,
                                           cindex.CursorKind.STRUCT_DECL):
-      mark_visited(self.parsed, decl)
       name = decl.spelling
       if name == "atomic":
-        # std::atomic<T> has T's size and alignment; the atomicity is
-        # accessor semantics, not layout. Prefer the sugared argument
-        # so aliases like TrustedPointerHandle stay recognizable.
+        # std::atomic<T> is laid out like T. Read the argument as written
+        # if possible, so that TrustedPointerHandle is recognized above.
         args = _template_args(elem_type) or _template_args(canonical)
         if len(args) != 1:
           raise LayoutError(f"{_where(field)}: atomic member without one "
                             f"type argument ({elem_type.spelling})")
         return self._storage_type_of(field, args[0])
       if name == "TaggedMember":
-        # The written type usually has one argument and defaults the
-        # compression scheme; the canonical type has both. Prefer the
-        # sugared first argument so aliases survive.
+        # The type as written usually omits the compression scheme
+        # argument. The canonical type has both, but the type as written
+        # keeps aliases in the first one.
         sugared = _template_args(elem_type)
         args = sugared if len(sugared) == 2 else _template_args(canonical)
         if len(args) != 2:
           raise LayoutError(f"{_where(field)}: TaggedMember with "
                             f"{len(args)} type arguments")
         value_arg = sugared[0] if sugared else args[0]
-        arg_type = self._cpp_type_of(value_arg)
+        arg_type = _cpp_type_of(value_arg)
         if self._is_trusted_space_scheme(field, args[1]):
           return StorageType(kind="protected_tagged", arg=arg_type)
         return StorageType(kind="tagged", arg=arg_type)
@@ -519,7 +524,6 @@ class _Extractor:
         if base is None:
           raise LayoutError(f"{_where(field)}: SmiBitFieldMember argument "
                             f"is not a BitFieldGroup")
-        mark_visited(self.parsed, group)
         return self._bitfield_storage(
             field, _cpp_class_scoped_name(group), group, base, smi=True)
       if name == "TrustedPointerMember":
@@ -527,7 +531,7 @@ class _Extractor:
         if not args:
           raise LayoutError(
               f"{_where(field)}: TrustedPointerMember without arguments")
-        pointee = self._cpp_type_of(args[0])
+        pointee = _cpp_type_of(args[0])
         tags = self._member_tags(field, elem_type)
         if len(tags) != 1:
           raise LayoutError(
@@ -542,8 +546,8 @@ class _Extractor:
               f"{name}, found {tags}")
         return StorageType(kind="external_pointer", tag=tags[0])
       if name == "CppHeapPointerMember":
-        # Not tagged at the member: cpp_heap_wrappable slots share
-        # embedder tag ranges, so the tag is a call-site argument.
+        # The member has no tag. Callers pass one, since
+        # cpp_heap_wrappable slots share the embedder's tag ranges.
         return StorageType(kind="cpp_heap_pointer")
       if name == "JSDispatchHandleMember":
         return StorageType(kind="js_dispatch_handle")
@@ -556,18 +560,16 @@ class _Extractor:
               f"{_where(field)}: UnalignedValueMember without arguments")
         return StorageType(
             kind="unaligned", arg=self._unaligned_arg_type(field, args[0]))
-      if extract.qualified_name(decl) not in _STRUCT_TYPES:
+      if cursors.qualified_name(decl) not in _STRUCT_TYPES:
         raise LayoutError(f"{_where(field)}: unsupported member class "
-                          f"{extract.qualified_name(decl)!r} "
-                          f"({elem_type.spelling})")
-      # A plain nested struct (CoverageInfoSlot, DoubleStringCache's
-      # Entry). The size is what matters for the layout; `name` is the
-      # C++ struct name, which a consumer maps to its own struct type.
+                          f"{cursors.qualified_name(decl)!r} "
+                          f"({elem_type.spelling}). {_SUPPORTED_TYPES_HINT}")
+      # A struct member, e.g. CoverageInfoSlot. The consumer maps the C++
+      # struct name to its own struct type.
       return StorageType(kind="struct", name=name, width=canonical.get_size())
 
     if canonical.kind == cindex.TypeKind.ENUM:
       enum_decl = canonical.get_declaration()
-      mark_visited(self.parsed, enum_decl)
       underlying = enum_decl.enum_type.get_canonical()
       width = underlying.get_size()
       return StorageType(
@@ -589,7 +591,8 @@ class _Extractor:
           pointer_width_alias=self._pointer_width_alias(elem_type))
 
     raise LayoutError(
-        f"{_where(field)}: unsupported member type {elem_type.spelling!r}")
+        f"{_where(field)}: unsupported member type {elem_type.spelling!r}. "
+        f"{_SUPPORTED_TYPES_HINT}")
 
   def _member_annotations(self, cursor: cindex.Cursor) -> tuple:
     """The V8_TQ_ annotations written on a data member."""
@@ -651,21 +654,19 @@ class _Extractor:
 
   def _collect_members(self, class_type: cindex.Type, stop_base: str | None,
                        out: list) -> None:
-    """Collect the fields of `class_type` and of every base between it
-    and the base named `stop_base` (exclusive).
+    """Collect the fields of `class_type` and of its bases up to, but not
+    including, `stop_base`.
 
-    For `template <typename T> class Base { T value_; }`, the type of
-    `Base<int>` exposes `value_` as an int field through get_fields().
-    Its declaration cursor's get_children() is empty, so walk the
-    instantiated types with get_bases() and get_fields().
+    Types are walked with get_bases() and get_fields(), not cursors with
+    get_children(): for `template <typename T> class Base { T value_; }`,
+    only the type `Base<int>` has `value_` as an int field.
 
-    `out` receives (offset_bytes, cursor) pairs; a flexible-array
-    member is included with its zero-length array type.
+    Appends (offset in bytes, cursor) pairs to `out`. A flexible array
+    member is included.
     """
     for base in class_type.get_bases():
       canonical = base.type.get_canonical()
       base_decl = canonical.get_declaration()
-      mark_visited(self.parsed, base_decl)
       base_name = base_decl.spelling or base.type.spelling
       if base_name.startswith("TorqueGenerated"):
         raise LayoutError(
@@ -678,10 +679,8 @@ class _Extractor:
                                 cindex.CursorKind.STRUCT_DECL):
         raise LayoutError(
             f"{_where(base_decl)}: cannot resolve base {base.type.spelling!r}")
-      # Single, non-virtual inheritance: the base subobject is at
-      # offset 0, so member offsets within the base are valid within
-      # the derived class too. ClassLayout's contiguity validation
-      # checks this.
+      # The base is at offset 0, so its member offsets are also valid in
+      # the derived class. See the module comment.
       self._collect_members(canonical, stop_base, out)
     for child in class_type.get_fields():
       offset_bits = child.get_field_offsetof()
@@ -701,7 +700,8 @@ class _Extractor:
 
   def extract_class_layout(self, name: str, cursor: cindex.Cursor,
                            layout_cursors: dict) -> ClassLayout:
-    mark_visited(self.parsed, cursor)
+    if name in self._layouts:
+      return self._layouts[name]
     size = cursor.type.get_size()
     if size <= 0:
       raise LayoutError(f"{_where(cursor)}: {name}: sizeof failed ({size})")
@@ -709,22 +709,20 @@ class _Extractor:
     if align <= 0:
       raise LayoutError(f"{_where(cursor)}: {name}: alignof failed ({align})")
 
-    if name == extract.HEAP_OBJECT_ROOT:
+    if name == cursors.HEAP_OBJECT_ROOT:
       base_name = None
       base_size = 0
     else:
-      base_name = extract.resolve_logical_base(
+      base_name = cursors.resolve_logical_base(
           cursor,
           set(layout_cursors.keys()),
-          templates=self.parsed.templates_idx,
-          visited=self.parsed.visited)
+          templates=self.parsed.templates_idx)
       if base_name is None or base_name not in layout_cursors:
         raise LayoutError(
             f"{_where(cursor)}: {name}: no ancestor with an exported layout")
-      base_cursor = layout_cursors[base_name]
-      base_size = base_cursor.type.get_size()
-      if base_size <= 0:
-        raise LayoutError(f"{name}: sizeof({base_name}) failed ({base_size})")
+      base_size = self.extract_class_layout(base_name,
+                                            layout_cursors[base_name],
+                                            layout_cursors).size
 
     members: list = []
     self._collect_members(cursor.type, base_name, members)
@@ -739,8 +737,8 @@ class _Extractor:
           member.type.kind == cindex.TypeKind.CONSTANTARRAY and
           member.type.get_array_size() == 0)
       # A zero-length array at sizeof(class) is the flexible tail
-      # (FLEXIBLE_ARRAY_MEMBER); anywhere else it is the zero-size
-      # padding idiom (`char padding_[0]` under config guards).
+      # (FLEXIBLE_ARRAY_MEMBER). Anywhere else it is zero-size padding,
+      # e.g. `char padding_[0]`.
       if is_zero_array and offset != size:
         fields.append(self._make_zero_field(member, offset))
         continue
@@ -753,10 +751,22 @@ class _Extractor:
       else:
         fields.append(self._make_field(member, offset))
 
+    # In the Microsoft C++ ABI, #pragma pack does not lower an explicit
+    # alignas(N), so sizeof(class) can include up to alignof(class) - 1
+    # bytes of trailing padding.
+    packed_size = base_size + sum(f.size for f in fields)
+    if packed_size < size < packed_size + align:
+      if tail is not None or (fields and fields[-1].size == 0):
+        raise LayoutError(
+            f"{_where(cursor)}: {name}: fields end at offset {packed_size} "
+            f"but sizeof({name}) is {size}. Add {size - packed_size} bytes "
+            f"of padding before the FLEXIBLE_ARRAY_MEMBER.")
+      size = packed_size
+
     qualified = f"v8::internal::{name}"
     qualified_base = (f"v8::internal::{base_name}"
                       if base_name is not None else None)
-    return ClassLayout(
+    layout = ClassLayout(
         cpp_name=qualified,
         position=self._position(cursor),
         base_cpp_name=qualified_base,
@@ -766,10 +776,11 @@ class _Extractor:
         fields=tuple(fields),
         tail=tail,
         annotations=ann)
+    self._layouts[name] = layout
+    return layout
 
 
-# Read configuration sizes from the aliases that define them in the parsed
-# translation unit. Flags and similarly sized types are not reliable proxies.
+# The aliases whose sizes are recorded as the build configuration.
 _CONFIG_ALIASES = {
     "Tagged_t": "tagged_size",
     "Address": "pointer_size",
@@ -789,7 +800,6 @@ def extract_config(parsed) -> Config:
     size = alias.underlying_typedef_type.get_size()
     if size <= 0:
       raise LayoutError(f"{_where(alias)}: sizeof({name}) failed ({size})")
-    mark_visited(parsed, alias)
     sizes[field] = size
   missing = sorted(set(_CONFIG_ALIASES.values()) - set(sizes))
   if missing:
@@ -801,13 +811,96 @@ def extract_config(parsed) -> Config:
 
 
 def represents_heap_object_type(cursor: cindex.Cursor) -> bool:
-  """Whether the declaration represents a V8 heap-object type.
-
-  Class templates are inheritance machinery rather than object types of
-  their own.
-  """
+  """Whether the declaration is a heap object class and not a class
+  template. Templates are only used as base classes."""
   return cursor.kind in (cindex.CursorKind.CLASS_DECL,
                          cindex.CursorKind.STRUCT_DECL)
+
+
+def _uses_normalized(t: CppType, names: set[str]) -> bool:
+  """Whether `t` references any type in `names` (directly or in a wrapper)."""
+  if t.kind == "union":
+    return any(_uses_normalized(m, names) for m in t.members)
+  return (not (t.args or t.namespaces) and t.name in names) or any(
+      _uses_normalized(a, names) for a in t.args)
+
+
+def _normalized_types(parsed) -> dict[str, CppType]:
+  """The `type` of each explicit v8::internal::detail::normalize_type<T>
+  specialization, keyed by the name of T (Object, FieldType)."""
+  out: dict[str, CppType] = {}
+  for cur in parsed.normalize_types:
+    if cur.type.get_num_template_arguments() != 1:
+      raise LayoutError(f"{_where(cur)}: normalize_type specialization without "
+                        f"one template argument ({cur.type.spelling!r})")
+    target_type = cur.type.get_template_argument_type(0).get_canonical()
+    target_decl = _decl_of(target_type)
+    if (target_decl is None or cursors.qualified_name(target_decl)
+        != f"v8::internal::{target_decl.spelling}" or
+        target_type.get_num_template_arguments() > 0):
+      continue
+    name = target_decl.spelling
+    type_alias = next((ch for ch in cur.get_children() if ch.kind in (
+        cindex.CursorKind.TYPE_ALIAS_DECL,
+        cindex.CursorKind.TYPEDEF_DECL) and ch.spelling == "type"), None)
+    if type_alias is None:
+      raise LayoutError(
+          f"{_where(cur)}: normalize_type<{name}> declares no `type` alias")
+    if name in out:
+      raise LayoutError(
+          f"{_where(cur)}: duplicate normalize_type<{name}> specialization")
+    out[name] = _cpp_type_of(type_alias.underlying_typedef_type.get_canonical())
+  normalized_names = set(out)
+  for name, t in out.items():
+    if _uses_normalized(t, normalized_names):
+      raise LayoutError(f"normalize_type<{name}> names a type that is itself "
+                        f"normalized")
+  return out
+
+
+def _expand_normalized(t: CppType, normalized: dict[str, CppType]) -> CppType:
+  """Replace Object and FieldType by what normalize_type maps them to."""
+  members: list[CppType] = []
+  for m in t.members if t.kind == "union" else (t,):
+    if any(_expand_normalized(a, normalized) != a for a in m.args):
+      # Weak<Object> would need Weak distributed over the union.
+      raise LayoutError(f"{m.name} wraps a non-atomic union type")
+    plain = not (m.args or m.namespaces)
+    repl = normalized.get(m.name, m) if plain else m
+    splice = repl.members if repl.kind == "union" else (repl,)
+    members.extend(x for x in splice if x not in members)
+  return members[0] if len(members) == 1 else union_type(*members)
+
+
+def extract_tagged_types(parsed) -> list[TaggedType]:
+  """The tagged type aliases declared directly in v8::internal, and the
+  detail::normalize_type<T> specializations, with unions flattened to
+  their members."""
+  normalized = _normalized_types(parsed)
+  tagged_atoms = _TAGGED_ATOMS | set(normalized) | {
+      name for name, cur in parsed.heap_classes.items()
+      if represents_heap_object_type(cur)
+  }
+
+  tagged = [
+      TaggedType(cpp_name=f"v8::internal::{name}", type=t)
+      for name, t in normalized.items()
+  ]
+  for name, cur in parsed.aliases.items():
+    canonical = cur.underlying_typedef_type.get_canonical()
+    decl = _decl_of(canonical)
+    if decl is None:
+      continue
+    qn = cursors.qualified_name(decl)
+    if qn not in _TAGGED_TEMPLATES and not (
+        qn == f"v8::internal::{decl.spelling}" and decl.spelling in tagged_atoms
+        and canonical.get_num_template_arguments() <= 0):
+      continue
+    tagged.append(
+        TaggedType(
+            cpp_name=f"v8::internal::{name}",
+            type=_expand_normalized(_cpp_type_of(canonical), normalized)))
+  return canonical_tagged_type_order(tagged)
 
 
 def extract_layouts(parsed, v8_root: str) -> list[ClassLayout]:

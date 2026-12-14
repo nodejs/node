@@ -33,6 +33,21 @@ DEF_ACQUIRE_GETTER(HeapObject, map, Tagged<Map>) {
   return map_word(kAcquireLoad).ToMap();
 }
 
+int HeapObject::SizeFromMap(Tagged<Map> map) const {
+  int instance_size = map->instance_size();
+  if (V8_LIKELY(instance_size != kVariableSizeSentinel)) {
+    return instance_size;
+  }
+  return SizeFromMapSlow(map);
+}
+
+SafeHeapObjectSize HeapObject::SafeSizeFromMap(Tagged<Map> map) const {
+  // The uint32_t cast may convert a negative number into any index within 4G.
+  // Subsequently converting this size to other unsigned sizes is safe as
+  // there's just extensions with zeros.
+  return SafeHeapObjectSize(static_cast<uint32_t>(SizeFromMap(map)));
+}
+
 int HeapObject::Size() const { return SizeFromMap(map()); }
 
 SafeHeapObjectSize HeapObject::SafeSize() const {
@@ -57,12 +72,14 @@ INSTANCE_TYPE_CHECKERS(TYPE_CHECKER)
 #undef TYPE_CHECKER
 
 DEF_HEAP_OBJECT_PREDICATE(IsDependentCode) { return IsWeakArrayList(obj); }
+DEF_HEAP_OBJECT_PREDICATE(IsDescriptorLookupTable) { return IsByteArray(obj); }
 DEF_HEAP_OBJECT_PREDICATE(IsSmiStringCache) { return IsFixedArray(obj); }
 
 DEF_CAST_TRAITS(ArrayList)
 DEF_CAST_TRAITS(ByteArray)
 DEF_CAST_TRAITS(ConsString)
 DEF_CAST_TRAITS(DependentCode)
+DEF_CAST_TRAITS(DescriptorLookupTable)
 DEF_CAST_TRAITS(DoubleStringCache)
 DEF_CAST_TRAITS(ExternalOneByteString)
 DEF_CAST_TRAITS(ExternalString)

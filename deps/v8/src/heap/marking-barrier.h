@@ -19,17 +19,14 @@ namespace v8 {
 namespace internal {
 
 class Heap;
-class IncrementalMarking;
 class LocalHeap;
-class PagedSpace;
-class NewSpace;
 
 class MarkingBarrier {
  public:
   explicit MarkingBarrier(LocalHeap*);
   ~MarkingBarrier();
 
-  void Activate(bool is_compacting, MarkingMode marking_mode);
+  void Activate(bool is_compacting);
   void Deactivate();
   void PublishIfNeeded();
 
@@ -41,13 +38,10 @@ class MarkingBarrier {
   static void DeactivateAll(Heap* heap);
   V8_EXPORT_PRIVATE static void PublishAll(Heap* heap);
 
-  static void ActivateYoung(Heap* heap);
-  static void DeactivateYoung(Heap* heap);
-  V8_EXPORT_PRIVATE static void PublishYoung(Heap* heap);
-
   template <typename TSlot, RecordYoungSlot kRecordYoung = RecordYoungSlot::kNo>
   void Write(Tagged<HeapObject> host, TSlot slot, Tagged<HeapObject> value);
-  void Write(Tagged<HeapObject> host, TrustedPointerSlot slot);
+  void Write(Isolate* isolate, Tagged<HeapObject> host,
+             TrustedPointerSlot slot);
   void Write(Tagged<InstructionStream> host, RelocInfo*,
              Tagged<HeapObject> value);
   void Write(Tagged<JSArrayBuffer> host, ArrayBufferExtension*);
@@ -57,18 +51,11 @@ class MarkingBarrier {
 
   inline void MarkValue(Tagged<HeapObject> host, Tagged<HeapObject> value);
 
-  bool is_minor() const { return marking_mode_ == MarkingMode::kMinorMarking; }
+  bool is_activated() const { return worklists_.has_value(); }
 
-  bool is_not_major() const {
-    switch (marking_mode_) {
-      case MarkingMode::kMajorMarking:
-        return false;
-      case MarkingMode::kNoMarking:
-      case MarkingMode::kMinorMarking:
-        return true;
-    }
-    UNREACHABLE();
-  }
+  // True for client isolates iff incremental marking is enabled on the main
+  // isolate.
+  bool is_shared() const { return shared_heap_worklists_.has_value(); }
 
   Heap* heap() const { return heap_; }
 
@@ -88,33 +75,25 @@ class MarkingBarrier {
   void RecordRelocSlot(Tagged<InstructionStream> host, RelocInfo* rinfo,
                        Tagged<HeapObject> target);
 
-  bool IsCurrentMarkingBarrier(Tagged<HeapObject> verification_candidate);
+  bool IsCurrentMarkingBarrier();
 
   template <typename TSlot>
   inline void MarkRange(Tagged<HeapObject> value, TSlot start, TSlot end);
 
   inline bool IsCompacting(Tagged<HeapObject> object) const;
 
-  bool is_major() const { return marking_mode_ == MarkingMode::kMajorMarking; }
-
   Isolate* isolate() const;
 
   Heap* heap_;
-  MarkCompactCollector* major_collector_;
-  MinorMarkSweepCollector* minor_collector_;
-  IncrementalMarking* incremental_marking_;
-  std::unique_ptr<MarkingWorklists::Local> current_worklists_;
+  std::optional<MarkingWorklists::Local> worklists_;
   std::optional<MarkingWorklists::Local> shared_heap_worklists_;
-  MarkingState marking_state_;
   std::unordered_map<MutablePage*, std::unique_ptr<TypedSlots>,
                      base::hash<MutablePage*>>
       typed_slots_map_;
   bool is_compacting_ = false;
-  bool is_activated_ = false;
   const bool is_main_thread_barrier_;
   const bool uses_shared_heap_;
   const bool is_shared_space_isolate_;
-  MarkingMode marking_mode_ = MarkingMode::kNoMarking;
 };
 
 }  // namespace internal

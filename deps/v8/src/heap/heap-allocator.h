@@ -9,6 +9,7 @@
 #include <optional>
 #include <type_traits>
 
+#include "include/v8-callbacks.h"
 #include "include/v8config.h"
 #include "src/base/functional/function-ref.h"
 #include "src/base/macros.h"
@@ -112,11 +113,11 @@ class V8_EXPORT_PRIVATE HeapAllocator final {
 #endif  // DEBUG
 
   // Mark/Unmark all LABs except for new and shared space. Use for black
-  // allocation with sticky mark bits.
+  // allocation.
   void MarkLinearAllocationAreasBlack();
 
   // Mark/Unmark linear allocation areas in shared heap black. Used for black
-  // allocation with sticky mark bits.
+  // allocation.
   void MarkSharedLinearAllocationAreasBlack();
 
   // Free linear allocation areas and reset free-lists.
@@ -148,12 +149,14 @@ class V8_EXPORT_PRIVATE HeapAllocator final {
     return &shared_space_allocator_.value();
   }
 
-  bool RetryCustomAllocate(CustomAllocationFunction allocate,
-                           AllocationType allocation,
-                           GarbageCollectionReason gc_reason);
-  void RetryCustomAllocateOrFail(CustomAllocationFunction allocate,
-                                 AllocationType allocation,
-                                 GarbageCollectionReason gc_reason);
+  bool RetryCustomAllocate(
+      CustomAllocationFunction allocate, AllocationType allocation,
+      GarbageCollectionReason gc_reason,
+      GCCallbackFlags gc_callback_flags = kNoGCCallbackFlags);
+  void RetryCustomAllocateOrFail(
+      CustomAllocationFunction allocate, AllocationType allocation,
+      GarbageCollectionReason gc_reason,
+      GCCallbackFlags gc_callback_flags = kNoGCCallbackFlags);
 
 #if V8_VERIFY_WRITE_BARRIERS
   bool IsMostRecentYoungAllocation(Address object_address);
@@ -189,9 +192,10 @@ class V8_EXPORT_PRIVATE HeapAllocator final {
   void UpdatePendingLargeObject(Tagged<HeapObject> object,
                                 AllocationType allocation);
 
-  bool RetryCustomAllocateLight(CustomAllocationFunction allocate,
-                                AllocationType allocation,
-                                GarbageCollectionReason gc_reason);
+  bool RetryCustomAllocateLight(
+      CustomAllocationFunction allocate, AllocationType allocation,
+      GarbageCollectionReason gc_reason,
+      GCCallbackFlags gc_callback_flags = kNoGCCallbackFlags);
 
   V8_WARN_UNUSED_RESULT Tagged<HeapObject> AllocateRawSlowPath(
       AllocationRetryMode retry_mode, int size, AllocationType allocation,
@@ -199,15 +203,16 @@ class V8_EXPORT_PRIVATE HeapAllocator final {
       AllocationHint hint);
 
   void CollectGarbage(AllocationType allocation,
-                      PerformHeapLimitCheck perform_heap_limit_check,
-                      GarbageCollectionReason gc_reason);
+                      GarbageCollectionReason gc_reason,
+                      GCCallbackFlags gc_callback_flags);
   void CollectAllAvailableGarbage(AllocationType allocation);
 
   // Performs a GC and retries the allocation in a loop. The caller of this
   // method needs to perform the heap limit check.
   bool CollectGarbageAndRetryAllocation(CustomAllocationFunction,
                                         AllocationType allocation,
-                                        GarbageCollectionReason gc_reason);
+                                        GarbageCollectionReason gc_reason,
+                                        GCCallbackFlags gc_callback_flags);
 
   bool ReachedAllocationTimeout();
 
@@ -224,18 +229,21 @@ class V8_EXPORT_PRIVATE HeapAllocator final {
   YoungPendingAllocations* young_pending_allocations_ = nullptr;
   int max_regular_code_object_size_ = 0;
   Space* spaces_[LAST_SPACE + 1];
-  ReadOnlySpace* read_only_space_;
+  ReadOnlySpace* read_only_space_ = nullptr;
 
   std::optional<MainAllocator> new_space_allocator_;
   std::optional<MainAllocator> old_space_allocator_;
   std::optional<MainAllocator> trusted_space_allocator_;
   std::optional<MainAllocator> code_space_allocator_;
 
-  // Allocators for the shared spaces.
+  // Allocators and large-object spaces for the shared spaces. Remain
+  // std::nullopt / nullptr when `!isolate->has_shared_space()`; nullptr
+  // initialization is required so unexpected shared allocations triggered by
+  // in-sandbox corruption fail safely on a null dereference.
   std::optional<MainAllocator> shared_space_allocator_;
   std::optional<MainAllocator> shared_trusted_space_allocator_;
-  OldLargeObjectSpace* shared_lo_space_;
-  SharedTrustedLargeObjectSpace* shared_trusted_lo_space_;
+  OldLargeObjectSpace* shared_lo_space_ = nullptr;
+  SharedTrustedLargeObjectSpace* shared_trusted_lo_space_ = nullptr;
 
   std::optional<Address> last_young_allocation_;
   Address* last_young_allocation_pointer_ = nullptr;

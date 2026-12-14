@@ -11,6 +11,7 @@
 
 #include "limits.h"
 #include "src/__support/common.h"
+#include "src/__support/macros/attributes.h"
 #include "src/__support/macros/config.h"
 
 #include <stddef.h>
@@ -28,7 +29,7 @@ using wstring_view = basic_string_view<wchar_t>;
 // expected to do the checks before invoking the methods.
 //
 // This class will be extended as needed in future.
-template <typename CharT> class basic_string_view {
+template <typename CharT> class LIBC_GSL_POINTER basic_string_view {
 private:
   const CharT *Data;
   size_t Len;
@@ -76,11 +77,12 @@ public:
   // Assumes Str is a null-terminated string. The length of the string does
   // not include the terminating null character.
   // Preconditions: [Str, Str + ​length(Str)) is a valid range.
-  LIBC_INLINE constexpr basic_string_view(const CharT *Str)
+  LIBC_INLINE constexpr basic_string_view(const CharT *Str LIBC_LIFETIMEBOUND)
       : Data(Str), Len(length(Str)) {}
 
   // Preconditions: [Str, Str + N) is a valid range.
-  LIBC_INLINE constexpr basic_string_view(const CharT *Str, size_t N)
+  LIBC_INLINE constexpr basic_string_view(const CharT *Str LIBC_LIFETIMEBOUND,
+                                          size_t N)
       : Data(Str), Len(N) {}
 
   LIBC_INLINE constexpr const CharT *data() const { return Data; }

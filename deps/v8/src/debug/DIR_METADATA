@@ -10,3 +10,9 @@ team_email: "devtools-dev@chromium.org"
 buganizer_public: {
   component_id: 1457055
 }
+agentic_review {
+  capability_groups {
+    path_expression: "src/debug/.*\\.(?:cc|h)"
+    rules: "knowledge_base/rules/inspector/side-effect-and-termination.md"
+  }
+}

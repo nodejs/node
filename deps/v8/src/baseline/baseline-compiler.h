@@ -5,7 +5,9 @@
 #ifndef V8_BASELINE_BASELINE_COMPILER_H_
 #define V8_BASELINE_BASELINE_COMPILER_H_
 
+#include <cstdint>
 #include <optional>
+#include <vector>
 
 #include "src/base/logging.h"
 #include "src/base/numerics/checked_math.h"
@@ -23,6 +25,7 @@
 #include "src/objects/map.h"
 #include "src/objects/tagged-index.h"
 #include "src/utils/bit-vector.h"
+#include "src/zone/zone-containers.h"
 
 namespace v8 {
 namespace internal {
@@ -30,6 +33,114 @@ namespace internal {
 class BytecodeArray;
 
 namespace baseline {
+
+// BaselineCompiler::label_tags_ layout: two bits per bytecode offset, one for
+// "has a label" (a jump target) and one for "is an indirect jump target".
+constexpr int kLabelTagsPerOffset = 2;
+constexpr int JumpTargetTag(int offset) { return offset * kLabelTagsPerOffset; }
+constexpr int IndirectJumpTargetTag(int offset) {
+  return offset * kLabelTagsPerOffset + 1;
+}
+inline bool IsAnyJumpTarget(const BitVector& label_tags, int offset) {
+  return label_tags.Contains(JumpTargetTag(offset)) ||
+         label_tags.Contains(IndirectJumpTargetTag(offset));
+}
+
+#ifdef V8_ENABLE_SPARKPLUG_REG_CACHE
+// At bytecode `offset`, pool entry `pool_index` starts caching `reg`.
+struct RegCacheSlotRemap {
+  uint32_t offset;
+  uint8_t pool_index;
+  interpreter::Register reg;
+};
+// Sorted by offset.
+using RegCacheSlotRemaps = SmallZoneVector<RegCacheSlotRemap, 16>;
+
+// Compile-time analysis that picks which bytecode registers the cache holds.
+// Exposed for unit tests.
+namespace reg_cache {
+
+// Maps register indices (parameters are negative) onto a dense [0, size).
+class V8_EXPORT_PRIVATE RegisterIndexSpace {
+ public:
+  explicit RegisterIndexSpace(Handle<BytecodeArray> bytecode);
+  RegisterIndexSpace(int lo, int hi) : lo_(lo), hi_(hi) {}
+
+  int size() const { return hi_ - lo_; }
+  // `reg_index` must lie in the frame.
+  int Dense(int reg_index) const {
+    DCHECK(reg_index >= lo_ && reg_index < hi_);
+    return reg_index - lo_;
+  }
+  int Sparse(int dense) const { return dense + lo_; }
+
+ private:
+  int lo_;
+  int hi_;
+};
+
+// Collects one window's copies via Open/Hit/Settle; EndWindow() assigns them
+// to pool entries and emits RegCacheSlotRemaps.
+class V8_EXPORT_PRIVATE WindowAllocator {
+ public:
+  WindowAllocator(const RegisterIndexSpace& space, int pool_size,
+                  RegCacheSlotRemaps* remaps, Zone* zone);
+
+  bool IsOpen(int reg_index) const {
+    return open_[space_.Dense(reg_index)].hits >= 0;
+  }
+  // Starts a copy of `reg_index` at a store.
+  void Open(int reg_index, int offset, int bc_index);
+  // Counts a read of an open copy.
+  void Hit(int reg_index, int bc_index);
+  // Ends the open copy's live range, e.g. on overwrite.
+  void Settle(int reg_index);
+  // Call once per window, including the last one.
+  void EndWindow() {
+    // Most windows have nothing to allocate.
+    if (open_regs_.empty() && live_ranges_.empty()) return;
+    FlushWindow();
+  }
+
+ private:
+  // hits < 0 means no copy is open.
+  struct OpenEvent {
+    int hits;
+    int open_offset;
+    int open_bc_index;
+    int last_hit_bc_index;
+    // Index into open_regs_ while open.
+    int open_regs_pos;
+  };
+  struct LiveRange {
+    int open_bc;
+    int last_hit_bc;
+    uint32_t open_offset;
+    int reg_index;
+  };
+
+  void FlushWindow();
+  void RecordLiveRange(const OpenEvent& ev, int reg_index);
+  void Allocate();
+
+  const RegisterIndexSpace& space_;
+  const int pool_size_;
+  RegCacheSlotRemaps* const remaps_;
+  ZoneVector<OpenEvent> open_;
+  SmallZoneVector<int, 16> open_regs_;
+  SmallZoneVector<LiveRange, 16> live_ranges_;
+};
+
+// Cuts the bytecode into windows and records the copies worth caching.
+// Every jump, switch and handler target must be tagged in `label_tags`
+// (see IsAnyJumpTarget). Walks `it` to the end; the caller resets it.
+V8_EXPORT_PRIVATE void ScanRegCacheWindows(
+    Handle<BytecodeArray> bytecode, interpreter::BytecodeArrayIterator& it,
+    int pool_size, const BitVector& label_tags, RegCacheSlotRemaps* remaps,
+    Zone* zone);
+
+}  // namespace reg_cache
+#endif  // V8_ENABLE_SPARKPLUG_REG_CACHE
 
 class BytecodeOffsetTableBuilder {
  public:
@@ -192,6 +303,9 @@ class BaselineCompiler {
   template <Builtin kGenericBuiltin, typename LhsArg, typename RhsArg>
   void BuildExponentiate(LhsArg lhs, RhsArg rhs);
 
+  template <Builtin kBuiltin>
+  void BuildToNumberOrNumeric();
+
 #ifdef V8_TRACE_UNOPTIMIZED
   void TraceBytecode(Runtime::FunctionId function_id);
 #endif
@@ -234,8 +348,8 @@ class BaselineCompiler {
                      MarkAsIndirectJumpTarget mark = MarkAsIndirectJumpTarget{
                          false}) {
     Label* label = &labels_[offset];
-    if (!label_tags_.Contains(offset * 2)) {
-      label_tags_.Add(offset * 2);
+    if (!label_tags_.Contains(JumpTargetTag(offset))) {
+      label_tags_.Add(JumpTargetTag(offset));
       new (label) Label();
     }
     if (mark) {
@@ -244,15 +358,30 @@ class BaselineCompiler {
     return label;
   }
   bool IsJumpTarget(int offset) const {
-    return label_tags_.Contains(offset * 2);
+    return label_tags_.Contains(JumpTargetTag(offset));
   }
   bool IsIndirectJumpTarget(int offset) const {
-    return label_tags_.Contains(offset * 2 + 1);
+    return label_tags_.Contains(IndirectJumpTargetTag(offset));
   }
-  void MarkIndirectJumpTarget(int offset) { label_tags_.Add(offset * 2 + 1); }
+  void MarkIndirectJumpTarget(int offset) {
+    label_tags_.Add(IndirectJumpTargetTag(offset));
+  }
 
   Label* labels_;
   BitVector label_tags_;
+
+  // Bytecode-register cache window analysis. Must run after PreVisit, whose
+  // label_tags_ provide the window boundaries.
+  void SelectRegCacheSlots();
+
+#ifdef V8_ENABLE_SPARKPLUG_REG_CACHE
+  // Chosen before PreVisit; if non-empty, PreVisit labels all jump targets.
+  BaselineAssembler::RegCachePoolChoice reg_cache_pool_;
+
+  // Consumed with a monotonic cursor.
+  RegCacheSlotRemaps reg_cache_remaps_{&zone_};
+  size_t reg_cache_remap_cursor_ = 0;
+#endif  // V8_ENABLE_SPARKPLUG_REG_CACHE
 
 #ifdef DEBUG
   friend class SaveAccumulatorScope;

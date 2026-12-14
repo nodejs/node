@@ -759,7 +759,22 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         Constant constant = i.ToConstant(instr->InputAt(0));
         Address wasm_code = static_cast<Address>(constant.ToInt32());
         if (DetermineStubCallMode() == StubCallMode::kCallWasmRuntimeStub) {
-          __ wasm_call(wasm_code, constant.rmode());
+          if (RelocInfo::IsWasmStubCall(constant.rmode()) &&
+              Builtins::BypassesReturnAddressPrediction(
+                  static_cast<Builtin>(wasm_code))) {
+            // Push the return address without pushing onto the return stack
+            // buffer (`PushPC` emits `call +0`, which modern x86 CPUs treat as
+            // a get-PC idiom), and adjust [esp] in place to avoid clobbering
+            // any GP register (all GP registers may be live at WasmFXSwitch).
+            __ PushPC();
+            int before_add = masm()->pc_offset();
+            constexpr int kAddAndJmpBytes = 4 + 5;
+            __ add(Operand(esp, 0), Immediate(kAddAndJmpBytes));
+            __ jmp(wasm_code, constant.rmode());
+            CHECK_EQ(masm()->pc_offset() - before_add, kAddAndJmpBytes);
+          } else {
+            __ wasm_call(wasm_code, constant.rmode());
+          }
         } else {
           __ call(wasm_code, constant.rmode());
         }
@@ -894,7 +909,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         pc_offset = __ CallCFunction(func, num_parameters,
                                      set_isolate_data_slots, &return_location);
       }
-      RecordSafepoint(instr->reference_map(), pc_offset);
+      RecordSafepoint(instr, pc_offset);
 
       if (instr->HasCallDescriptorFlag(CallDescriptor::kHasExceptionHandler)) {
         handlers_.push_back({nullptr, pc_offset});
@@ -999,10 +1014,17 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       // the contained unoptimized frames.
       Register lhs_register = esp;
       uint32_t offset;
+      Label underflow;
+      const bool has_offset = ShouldApplyOffsetToStackCheck(instr, &offset);
 
-      if (ShouldApplyOffsetToStackCheck(instr, &offset)) {
+      if (has_offset) {
+        DCHECK(is_int32(offset));
         lhs_register = i.TempRegister(0);
-        __ lea(lhs_register, Operand(esp, -1 * static_cast<int32_t>(offset)));
+        __ mov(lhs_register, esp);
+        __ sub(lhs_register, Immediate(static_cast<int32_t>(offset)));
+        // If esp < offset (CF == 1, ZF == 0), skip cmp so CF remains 1; both
+        // `above` (false) and `below_equal` (true) evaluate accurately.
+        __ j(carry, &underflow, Label::kNear);
       }
 
       constexpr size_t kValueIndex = 0;
@@ -1010,6 +1032,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ cmp(lhs_register, i.MemoryOperand(kValueIndex));
       } else {
         __ cmp(lhs_register, i.InputRegister(kValueIndex));
+      }
+      if (has_offset) {
+        __ bind(&underflow);
       }
       break;
     }
@@ -1059,9 +1084,18 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       if (mode > RecordWriteMode::kValueIsPointer) {
         __ JumpIfSmi(value, ool->exit());
       }
-      __ CheckPageFlag(object, scratch,
-                       MemoryChunk::kPointersFromHereAreInterestingMask,
-                       not_zero, ool->entry());
+      if (mode == RecordWriteMode::kValueIsMap) {
+        // Maps are never allocated in the young generation, so storing a map
+        // never requires the generational barrier. The barrier is thus only
+        // needed while marking. Checking the marking flag instead of the page
+        // flags of the host object avoids jumping to the out-of-line code for
+        // each map store into an old object.
+        __ JumpIfMarking(ool->entry());
+      } else {
+        __ CheckPageFlag(object, scratch,
+                         MemoryChunk::kPointersFromHereAreInterestingMask,
+                         not_zero, ool->entry());
+      }
       __ bind(ool->exit());
       break;
     }
@@ -1081,10 +1115,15 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       }
 
       DCHECK(v8_flags.verify_write_barriers);
-      auto ool = zone()->New<OutOfLineVerifySkippedWriteBarrier>(
-          this, object, value, scratch);
-      __ JumpIfNotSmi(value, ool->entry());
-      __ bind(ool->exit());
+      if (CheckSmiField::decode(instr->opcode())) {
+        Condition is_smi = __ CheckSmi(value);
+        __ Check(is_smi, AbortReason::kTaggedSignedNotSmi);
+      } else {
+        auto ool = zone()->New<OutOfLineVerifySkippedWriteBarrier>(
+            this, object, value, scratch);
+        __ JumpIfNotSmi(value, ool->entry());
+        __ bind(ool->exit());
+      }
 
       if (arch_opcode == kArchStoreSkippedWriteBarrier ||
           AtomicMemoryOrderField::decode(instr->opcode()) ==

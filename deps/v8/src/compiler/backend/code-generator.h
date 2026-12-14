@@ -103,7 +103,7 @@ class V8_EXPORT_PRIVATE CodeGenerator final : public GapResolver::Assembler {
 
 #if V8_ENABLE_WEBASSEMBLY
   base::UniqueArray<uint8_t> GenerateWasmDeoptimizationData();
-  base::UniqueArray<uint8_t> GenerateWasmEffectHandlers();
+  base::UniqueArray<wasm::EffectHandlerEntry> GenerateWasmEffectHandlers();
 #endif
 
   base::UniqueArray<uint8_t> GetSourcePositionTable();
@@ -126,10 +126,10 @@ class V8_EXPORT_PRIVATE CodeGenerator final : public GapResolver::Assembler {
   void AssembleSourcePosition(Instruction* instr);
   void AssembleSourcePosition(SourcePosition source_position);
 
-  // Record a safepoint with the given pointer map. When pc_offset is 0, then
-  // the current pc is used to define the safepoint. Otherwise the provided
-  // pc_offset is used.
-  void RecordSafepoint(ReferenceMap* references, int pc_offset = 0);
+  // Record a safepoint with the instruction's tagged spill slots. When
+  // pc_offset is 0, then the current pc is used to define the safepoint.
+  // Otherwise the provided pc_offset is used.
+  void RecordSafepoint(const Instruction* instr, int pc_offset = 0);
   // In special cases (such as stack checks before initializing the frame),
   // tagged slots are not yet initialized and hence not safe to visit, so any
   // safepoints should not include them.
@@ -198,6 +198,11 @@ class V8_EXPORT_PRIVATE CodeGenerator final : public GapResolver::Assembler {
   CodeGenResult AssembleInstruction(int instruction_index,
                                     const InstructionBlock* block);
   void AssembleGaps(Instruction* instr);
+
+  // Returns true if {instr}, a compare, is the first code of a block whose
+  // only predecessor ends by branching on the same compare, so that the flags
+  // already hold its result and the compare can be skipped.
+  bool FlagsAlreadySet(Instruction* instr);
 
   // Compute branch info from given instruction. Returns a valid rpo number
   // if the branch is redundant, the returned rpo number point to the target

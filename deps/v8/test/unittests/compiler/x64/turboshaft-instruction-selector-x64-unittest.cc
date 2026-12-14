@@ -511,6 +511,21 @@ TEST_F(TurboshaftInstructionSelectorTest, Int32AddConstantAsLeaSingle) {
   EXPECT_TRUE(s[0]->InputAt(1)->IsImmediate());
 }
 
+TEST_F(TurboshaftInstructionSelectorTest,
+       Int32AddTruncatedConstantAndBitcastConstantAsLea) {
+  StreamBuilder m(this, MachineType::Int32());
+  OpIndex const lhs = m.TruncateWord64ToWord32(m.Int64Constant(42));
+  OpIndex const rhs = m.BitcastFloat32ToWord32(m.Float32Constant(1.5f));
+  m.Return(m.Word32Add(lhs, rhs));
+  Stream s = m.Build();
+  ASSERT_EQ(2U, s.size());
+  EXPECT_EQ(kX64Lea32, s[1]->arch_opcode());
+  EXPECT_EQ(kMode_MRI, s[1]->addressing_mode());
+  ASSERT_EQ(2U, s[1]->InputCount());
+  EXPECT_EQ(s.ToVreg(rhs), s.ToVreg(s[1]->InputAt(0)));
+  EXPECT_EQ(42, s.ToInt32(s[1]->InputAt(1)));
+}
+
 TEST_F(TurboshaftInstructionSelectorTest, Int32AddConstantAsAdd) {
   StreamBuilder m(this, MachineType::Int32(), MachineType::Int32());
   OpIndex const p0 = m.Parameter(0);
@@ -1472,6 +1487,131 @@ TEST_F(TurboshaftInstructionSelectorTest, LoadAdd64) {
   EXPECT_EQ(kX64Lea, s[1]->arch_opcode());
 }
 
+namespace {
+
+// For graphs without stores, every non-LEA instruction with a memory addressing
+// mode performs a memory read.
+size_t CountMemoryReads(const TurboshaftInstructionSelectorTest::Stream& s) {
+  size_t memory_reads = 0;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i]->arch_opcode() != kX64Lea && s[i]->arch_opcode() != kX64Lea32 &&
+        s[i]->addressing_mode() != kMode_None) {
+      ++memory_reads;
+    }
+  }
+  return memory_reads;
+}
+
+}  // namespace
+
+TEST_F(TurboshaftInstructionSelectorTest, LoadUsedByLeaAndBranchOnAdd) {
+  StreamBuilder m(this, MachineType::Int64(), MachineType::Pointer(),
+                  MachineType::Int64());
+  OpIndex const load = m.Load(MachineType::Int64(), m.Parameter(0));
+  OpIndex const scaled = m.Word64ShiftLeft(m.Parameter(1), m.Int32Constant(2));
+  OpIndex const sum = m.Word64Add(scaled, load);
+  Block* zero = m.NewBlock();
+  Block* nonzero = m.NewBlock();
+  m.Branch(m.Word64Equal(sum, m.Int64Constant(0)), zero, nonzero);
+  m.Bind(zero);
+  m.Return(m.Int64Constant(0));
+  m.Bind(nonzero);
+  m.Return(m.Word64Add(sum, m.Int64Constant(4096)));
+
+  // Selecting the final add as an LEA peers into {sum} and marks {load} as
+  // used in a register. The add setting branch flags must reuse that register
+  // instead of folding {load} into a second memory read.
+  EXPECT_EQ(1u, CountMemoryReads(m.Build()));
+}
+
+TEST_F(TurboshaftInstructionSelectorTest, LoadUsedAsSelectConditionAndValue) {
+  StreamBuilder m(this, MachineType::Int32(), MachineType::Pointer(),
+                  MachineType::Int32());
+  OpIndex load = m.Load(MachineType::Int32(), m.Parameter(0));
+  m.Return(m.Word32CMove(load, m.Parameter(1), load));
+
+  EXPECT_EQ(1u, CountMemoryReads(m.Build()));
+}
+
+TEST_F(TurboshaftInstructionSelectorTest,
+       LoadComparedForSelectConditionAndValue) {
+  StreamBuilder m(this, MachineType::Int32(), MachineType::Pointer(),
+                  MachineType::Int32());
+  OpIndex load = m.Load(MachineType::Int64(), m.Parameter(0));
+  OpIndex cond = m.Word64Equal(load, m.Int64Constant(0));
+  m.Return(m.Word32CMove(cond, m.Parameter(1), cond));
+
+  EXPECT_EQ(1u, CountMemoryReads(m.Build()));
+}
+
+TEST_F(TurboshaftInstructionSelectorTest, LoadUsedOnBothSidesOfComparison) {
+  StreamBuilder m(this, MachineType::Int32(), MachineType::Pointer());
+  OpIndex load = m.Load(MachineType::Uint64(), m.Parameter(0));
+  m.Return(m.Uint64LessThan(load, load));
+
+  EXPECT_EQ(1u, CountMemoryReads(m.Build()));
+}
+
+TEST_F(TurboshaftInstructionSelectorTest,
+       SingleUseLoadMemoryOperandFoldingPreserved) {
+  // Single-use load in a compare-zero branch (without LEA peering into load)
+  // still folds into kX64Add.
+  {
+    StreamBuilder m(this, MachineType::Int64(), MachineType::Pointer(),
+                    MachineType::Int64());
+    Block* zero = m.NewBlock();
+    Block* nonzero = m.NewBlock();
+    OpIndex load = m.Load(MachineType::Int64(), m.Parameter(0));
+    OpIndex sum = m.Word64Add(
+        m.Word64ShiftLeft(m.Parameter(1), m.Int32Constant(2)), load);
+    m.Branch(m.Word64Equal(sum, m.Int64Constant(0)), zero, nonzero);
+    m.Bind(zero);
+    m.Return(m.Int64Constant(0));
+    m.Bind(nonzero);
+    m.Return(sum);
+
+    Stream s = m.Build();
+    EXPECT_EQ(1u, CountMemoryReads(s));
+    size_t memory_adds = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+      if (s[i]->arch_opcode() == kX64Add &&
+          s[i]->addressing_mode() != kMode_None) {
+        ++memory_adds;
+        EXPECT_EQ(kFlags_branch, s[i]->flags_mode());
+      }
+    }
+    EXPECT_EQ(1u, memory_adds);
+  }
+
+  // Single-use Word32Equal(load, 0) feeding only Select's condition still folds
+  // load into kX64Cmp32.
+  {
+    StreamBuilder m(this, MachineType::Int32(), MachineType::Pointer(),
+                    MachineType::Int32(), MachineType::Int32());
+    OpIndex load = m.Load(MachineType::Int32(), m.Parameter(0));
+    OpIndex cond = m.Word32Equal(load, m.Int32Constant(0));
+    m.Return(m.Word32CMove(cond, m.Parameter(1), m.Parameter(2)));
+    Stream s = m.Build();
+    ASSERT_EQ(1u, s.size());
+    EXPECT_EQ(kX64Cmp32, s[0]->arch_opcode());
+    EXPECT_NE(kMode_None, s[0]->addressing_mode());
+    EXPECT_EQ(kFlags_select, s[0]->flags_mode());
+  }
+
+  // Single-use 1-hop Word32BitwiseAnd(load8, 0xff) still folds load8 into
+  // kX64Cmp8.
+  {
+    StreamBuilder m(this, MachineType::Int32(), MachineType::Pointer());
+    OpIndex load = m.Load(MachineType::Uint8(), m.Parameter(0));
+    OpIndex masked = m.Word32BitwiseAnd(load, m.Int32Constant(0xff));
+    m.Return(m.Uint32LessThanOrEqual(masked, m.Int32Constant(42)));
+    Stream s = m.Build();
+    ASSERT_EQ(1u, s.size());
+    EXPECT_EQ(kX64Cmp8, s[0]->arch_opcode());
+    EXPECT_NE(kMode_None, s[0]->addressing_mode());
+  }
+}
+
 TEST_F(TurboshaftInstructionSelectorTest, LoadSub64) {
   StreamBuilder m(this, MachineType::Int64(), MachineType::Int64(),
                   MachineType::Int64());
@@ -1785,7 +1925,7 @@ TEST_P(TurboshaftInstructionSelectorBranchIfOverflowTest,
   m.Bind(loop_header);
   OpIndex phi = m.PendingLoopPhi(v1, phi_repr);
   OpIndex binop = m.Emit(ovf_binop.op, v1, v2);
-  m.Branch(m.Word32Equal(m.Projection(binop, 1), m.Word32Constant(0)), b1, b2);
+  m.Branch(m.Word32Equal(m.Projection(binop, 1), 0), b1, b2);
   m.Bind(b2);
   m.Goto(loop_header);
   m.Bind(b1);
@@ -2288,6 +2428,28 @@ TEST_P(TurboshaftInstructionSelectorAddSub128Test,
   EXPECT_EQ(kMode_MR1, mode);
 }
 
+TEST_P(TurboshaftInstructionSelectorAddSub128Test,
+       Word64AddSub128UsesSameLoadForBothHalves) {
+  const AddOrSub128 param = GetParam();
+  StreamBuilder m(this, MachineType::Uint64(), MachineType::Uint64(),
+                  MachineType::Uint64(), MachineType::Pointer());
+  V<Word64> low = m.Parameter<Word64>(0);
+  V<Word64> high = m.Parameter<Word64>(1);
+  V<Word64> load = m.Load(MachineType::Uint64(), m.Parameter(2));
+  V<Word64Pair> res = m.Word64AddSub128Binop(low, high, load, load, param.kind);
+  m.Return(m.Projection(res, 1));
+
+  Stream s = m.Build();
+  ASSERT_EQ(2U, s.size());
+  EXPECT_EQ(kX64Movq, s[0]->arch_opcode());
+  EXPECT_EQ(param.expected, s[1]->arch_opcode());
+  EXPECT_EQ(kMode_None, s[1]->addressing_mode());
+  AddressingMode high_mode =
+      static_cast<AddressingMode>(MiscField::decode(s[1]->opcode()));
+  EXPECT_EQ(kMode_None, high_mode);
+  EXPECT_EQ(s.ToVreg(s[1]->InputAt(1)), s.ToVreg(s[1]->InputAt(3)));
+}
+
 INSTANTIATE_TEST_SUITE_P(TurboshaftInstructionSelectorTest,
                          TurboshaftInstructionSelectorAddSub128Test,
                          ::testing::ValuesIn(kAddOrSub128));
@@ -2519,7 +2681,7 @@ TEST_F(TurboshaftInstructionSelectorTest, CcmpBranchCascadeIneligible) {
     Block *t = m.NewBlock(), *b = m.NewBlock(), *f = m.NewBlock();
     m.Branch(m.Word32Equal(x, m.Int32Constant(1)), t, b);
     m.Bind(b);
-    m.Store(MachineRepresentation::kWord32, mem, m.Int32Constant(0), x,
+    m.Store(MachineRepresentation::kWord32, mem, m.IntPtrConstant(0), x,
             WriteBarrierKind::kNoWriteBarrier);
     m.Branch(m.Word32Equal(x, m.Int32Constant(2)), t, f);
     m.Bind(t);
@@ -2815,50 +2977,6 @@ INSTANTIATE_TEST_SUITE_P(TurboshaftInstructionSelectorTest,
                          TurboshaftInstructionSelectorSIMDArchShuffleTest,
                          ::testing::ValuesIn(kArchShuffles));
 
-// TODO(dmercadier): port to Turboshaft once Turboshaft supports Simd256
-// shuffles.
-#if 0
-
-struct ArchShuffle256 {
-  uint8_t shuffle[kSimd256Size];
-  ArchOpcode arch_opcode;
-  size_t input_count;
-};
-
-static constexpr ArchShuffle256 kArchShuffles256[] = {
-    {{4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 0,  1,  2,  3,
-      20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 16, 17, 18, 19},
-     kX64Vpshufd,
-     2}};
-
-using TurboshaftInstructionSelectorSIMDArchShuffle256Test =
-    TurboshaftInstructionSelectorTestWithParam<ArchShuffle256>;
-
-TEST_P(TurboshaftInstructionSelectorSIMDArchShuffle256Test,
-       SIMDArchShuffle256) {
-  MachineType type = MachineType::Simd128();
-  {
-    // Tests various shuffle optimizations
-    StreamBuilder m(this, type, type, type);
-    auto param = GetParam();
-    auto shuffle = param.shuffle;
-    const Operator* op = m.machine()->I8x32Shuffle(shuffle);
-    OpIndex n = m.AddNode(op, m.Parameter(0), m.Parameter(1));
-    m.Return(n);
-    Stream s = m.Build();
-    ASSERT_EQ(1U, s.size());
-    EXPECT_EQ(param.arch_opcode, s[0]->arch_opcode());
-    ASSERT_EQ(param.input_count, s[0]->InputCount());
-    EXPECT_EQ(1U, s[0]->OutputCount());
-  }
-}
-
-INSTANTIATE_TEST_SUITE_P(TurboshaftInstructionSelectorTest,
-                         TurboshaftInstructionSelectorSIMDArchShuffle256Test,
-                         ::testing::ValuesIn(kArchShuffles256));
-
-#endif
-
 struct ShuffleWithZeroInput {
   uint8_t shuffle_mask[kSimd128Size];
   ArchOpcode arch_opcode;
@@ -2956,10 +3074,10 @@ INSTANTIATE_TEST_SUITE_P(TurboshaftInstructionSelectorTest,
 TEST_F(TurboshaftInstructionSelectorTest,
        F64x2PromoteLowF32x4WithS128Load64Zero) {
   StreamBuilder m(this, MachineType::Simd128(), MachineType::Int64());
-  V<Simd128> const load = m.Simd128LoadTransform(
-      m.Parameter(0), m.Int64Constant(2),
-      Simd128LoadTransformOp::LoadKind::RawAligned().Trapping(),
-      Simd128LoadTransformOp::TransformKind::k64Zero, 0);
+  V<Simd128> const load =
+      m.Simd128LoadTransform(m.Parameter(0), m.Int64Constant(2),
+                             Simd128LoadTransformOp::LoadKind::Trapping(),
+                             Simd128LoadTransformOp::TransformKind::k64Zero, 0);
   V<Simd128> const promote = m.F64x2PromoteLowF32x4(load);
   m.Return(promote);
   Stream s = m.Build();
@@ -3062,7 +3180,326 @@ TEST_F(TurboshaftInstructionSelectorTest, F16x8SubFallback) {
   }
 }
 
+TEST_F(TurboshaftInstructionSelectorTest, F16x8MulFallback) {
 #ifdef V8_ENABLE_AVX10_1
+  FlagScope<bool> disable_avx10(&v8_flags.enable_avx10_1, false);
+#endif
+  StreamBuilder builder(this, MachineType::Simd128(), MachineType::Simd128(),
+                        MachineType::Simd128());
+  V<Simd128> lhs = builder.Parameter<Simd128>(0);
+  V<Simd128> rhs = builder.Parameter<Simd128>(1);
+  builder.Return(builder.F16x8Mul(lhs, rhs));
+  Stream stream = builder.Build();
+
+  ASSERT_EQ(1U, stream.size());
+  EXPECT_EQ(kX64FMul, stream[0]->arch_opcode());
+  EXPECT_EQ(LaneSize::kL16, LaneSizeField::decode(stream[0]->opcode()));
+  EXPECT_EQ(VectorLength::kV128,
+            VectorLengthField::decode(stream[0]->opcode()));
+  ASSERT_EQ(2U, stream[0]->InputCount());
+  EXPECT_EQ(1U, stream[0]->OutputCount());
+  EXPECT_EQ(2U, stream[0]->TempCount());
+  EXPECT_EQ(stream.ToVreg(lhs), stream.ToVreg(stream[0]->InputAt(0)));
+  EXPECT_EQ(stream.ToVreg(rhs), stream.ToVreg(stream[0]->InputAt(1)));
+  for (size_t index = 0; index < 2; ++index) {
+    const auto* input = UnallocatedOperand::cast(stream[0]->InputAt(index));
+    EXPECT_TRUE(input->HasRegisterPolicy());
+    EXPECT_FALSE(input->IsUsedAtStart());
+  }
+}
+
+TEST_F(TurboshaftInstructionSelectorTest, F16x8DivFallback) {
+#ifdef V8_ENABLE_AVX10_1
+  FlagScope<bool> disable_avx10(&v8_flags.enable_avx10_1, false);
+#endif
+  StreamBuilder builder(this, MachineType::Simd128(), MachineType::Simd128(),
+                        MachineType::Simd128());
+  V<Simd128> lhs = builder.Parameter<Simd128>(0);
+  V<Simd128> rhs = builder.Parameter<Simd128>(1);
+  builder.Return(builder.F16x8Div(lhs, rhs));
+  Stream stream = builder.Build();
+
+  ASSERT_EQ(1U, stream.size());
+  EXPECT_EQ(kX64FDiv, stream[0]->arch_opcode());
+  EXPECT_EQ(LaneSize::kL16, LaneSizeField::decode(stream[0]->opcode()));
+  EXPECT_EQ(VectorLength::kV128,
+            VectorLengthField::decode(stream[0]->opcode()));
+  ASSERT_EQ(2U, stream[0]->InputCount());
+  EXPECT_EQ(1U, stream[0]->OutputCount());
+  EXPECT_EQ(2U, stream[0]->TempCount());
+  EXPECT_EQ(stream.ToVreg(lhs), stream.ToVreg(stream[0]->InputAt(0)));
+  EXPECT_EQ(stream.ToVreg(rhs), stream.ToVreg(stream[0]->InputAt(1)));
+  for (size_t index = 0; index < 2; ++index) {
+    const auto* input = UnallocatedOperand::cast(stream[0]->InputAt(index));
+    EXPECT_TRUE(input->HasRegisterPolicy());
+    EXPECT_FALSE(input->IsUsedAtStart());
+  }
+}
+
+TEST_F(TurboshaftInstructionSelectorTest, F16x8RoundModes) {
+  for (RoundingMode mode :
+       {kRoundToNearest, kRoundDown, kRoundUp, kRoundToZero}) {
+    StreamBuilder builder(this, MachineType::Simd128(), MachineType::Simd128());
+    V<Simd128> input = builder.Parameter<Simd128>(0);
+    auto round = [&](V<Simd128> value) {
+      switch (mode) {
+        case kRoundToNearest:
+          return builder.F16x8NearestInt(value);
+        case kRoundDown:
+          return builder.F16x8Floor(value);
+        case kRoundUp:
+          return builder.F16x8Ceil(value);
+        case kRoundToZero:
+          return builder.F16x8Trunc(value);
+        default:
+          UNREACHABLE();
+      }
+    };
+    V<Simd128> result = round(input);
+    builder.Return(round(result));
+    Stream stream = builder.Build();
+
+    ASSERT_EQ(2U, stream.size());
+    for (size_t index = 0; index < stream.size(); ++index) {
+      EXPECT_EQ(kX64F16x8Round, stream[index]->arch_opcode());
+      EXPECT_EQ(mode, MiscField::decode(stream[index]->opcode()));
+      ASSERT_EQ(1U, stream[index]->InputCount());
+      EXPECT_EQ(1U, stream[index]->OutputCount());
+      EXPECT_EQ(0U, stream[index]->TempCount());
+      EXPECT_TRUE(UnallocatedOperand::cast(stream[index]->InputAt(0))
+                      ->HasRegisterPolicy());
+      EXPECT_TRUE(
+          UnallocatedOperand::cast(stream[index]->InputAt(0))->IsUsedAtStart());
+      EXPECT_TRUE(UnallocatedOperand::cast(stream[index]->Output())
+                      ->HasRegisterPolicy());
+    }
+    EXPECT_EQ(stream.ToVreg(input), stream.ToVreg(stream[0]->InputAt(0)));
+    EXPECT_EQ(stream.ToVreg(stream[0]->Output()),
+              stream.ToVreg(stream[1]->InputAt(0)));
+  }
+}
+
+TEST_F(TurboshaftInstructionSelectorTest, F16x8SqrtFallback) {
+#ifdef V8_ENABLE_AVX10_1
+  FlagScope<bool> disable_avx10(&v8_flags.enable_avx10_1, false);
+#endif
+  StreamBuilder builder(this, MachineType::Simd128(), MachineType::Simd128());
+  V<Simd128> input = builder.Parameter<Simd128>(0);
+  builder.Return(builder.F16x8Sqrt(input));
+  Stream stream = builder.Build();
+
+  ASSERT_EQ(1U, stream.size());
+  EXPECT_EQ(kX64FSqrt, stream[0]->arch_opcode());
+  EXPECT_EQ(LaneSize::kL16, LaneSizeField::decode(stream[0]->opcode()));
+  EXPECT_EQ(VectorLength::kV128,
+            VectorLengthField::decode(stream[0]->opcode()));
+  ASSERT_EQ(1U, stream[0]->InputCount());
+  EXPECT_EQ(1U, stream[0]->OutputCount());
+  EXPECT_EQ(0U, stream[0]->TempCount());
+  EXPECT_EQ(stream.ToVreg(input), stream.ToVreg(stream[0]->InputAt(0)));
+  EXPECT_TRUE(
+      UnallocatedOperand::cast(stream[0]->InputAt(0))->HasRegisterPolicy());
+  EXPECT_TRUE(UnallocatedOperand::cast(stream[0]->InputAt(0))->IsUsedAtStart());
+}
+
+#ifdef V8_ENABLE_AVX10_1
+TEST_F(TurboshaftInstructionSelectorTest, F16x8SqrtAVX10_1) {
+  if (!UseAvx10_1()) GTEST_SKIP() << "AVX10.1 must be supported and enabled";
+
+  StreamBuilder builder(this, MachineType::Simd128(), MachineType::Simd128());
+  V<Simd128> input = builder.Parameter<Simd128>(0);
+  builder.Return(builder.F16x8Sqrt(input));
+  Stream stream = builder.Build();
+
+  ASSERT_EQ(1U, stream.size());
+  EXPECT_EQ(kX64FSqrt, stream[0]->arch_opcode());
+  EXPECT_EQ(LaneSize::kL16, LaneSizeField::decode(stream[0]->opcode()));
+  EXPECT_EQ(VectorLength::kV128,
+            VectorLengthField::decode(stream[0]->opcode()));
+  ASSERT_EQ(1U, stream[0]->InputCount());
+  EXPECT_EQ(1U, stream[0]->OutputCount());
+  EXPECT_EQ(0U, stream[0]->TempCount());
+  EXPECT_EQ(stream.ToVreg(input), stream.ToVreg(stream[0]->InputAt(0)));
+  EXPECT_TRUE(
+      UnallocatedOperand::cast(stream[0]->InputAt(0))->HasRegisterPolicy());
+  EXPECT_TRUE(UnallocatedOperand::cast(stream[0]->InputAt(0))->IsUsedAtStart());
+  EXPECT_TRUE(
+      UnallocatedOperand::cast(stream[0]->Output())->HasRegisterPolicy());
+}
+
+TEST_F(TurboshaftInstructionSelectorTest, F16x8SqrtChainedAVX10_1) {
+  if (!UseAvx10_1()) GTEST_SKIP() << "AVX10.1 must be supported and enabled";
+
+  StreamBuilder builder(this, MachineType::Simd128(), MachineType::Simd128());
+  V<Simd128> input = builder.Parameter<Simd128>(0);
+  V<Simd128> root = builder.F16x8Sqrt(input);
+  builder.Return(builder.F16x8Sqrt(root));
+  Stream stream = builder.Build();
+
+  ASSERT_EQ(2U, stream.size());
+  for (size_t index = 0; index < stream.size(); ++index) {
+    EXPECT_EQ(kX64FSqrt, stream[index]->arch_opcode());
+    EXPECT_EQ(LaneSize::kL16, LaneSizeField::decode(stream[index]->opcode()));
+    EXPECT_EQ(VectorLength::kV128,
+              VectorLengthField::decode(stream[index]->opcode()));
+    ASSERT_EQ(1U, stream[index]->InputCount());
+    EXPECT_EQ(1U, stream[index]->OutputCount());
+    EXPECT_EQ(0U, stream[index]->TempCount());
+    EXPECT_TRUE(
+        UnallocatedOperand::cast(stream[index]->Output())->HasRegisterPolicy());
+    EXPECT_TRUE(UnallocatedOperand::cast(stream[index]->InputAt(0))
+                    ->HasRegisterPolicy());
+    EXPECT_TRUE(
+        UnallocatedOperand::cast(stream[index]->InputAt(0))->IsUsedAtStart());
+  }
+  EXPECT_EQ(stream.ToVreg(input), stream.ToVreg(stream[0]->InputAt(0)));
+  EXPECT_EQ(stream.ToVreg(stream[0]->Output()),
+            stream.ToVreg(stream[1]->InputAt(0)));
+}
+#endif  // V8_ENABLE_AVX10_1
+
+TEST_F(TurboshaftInstructionSelectorTest, F16x8MinMaxRegisterConstraints) {
+  for (bool is_min : {true, false}) {
+    for (bool repeated_input : {false, true}) {
+      StreamBuilder builder(this, MachineType::Simd128(),
+                            MachineType::Simd128(), MachineType::Simd128());
+      V<Simd128> lhs = builder.Parameter<Simd128>(0);
+      V<Simd128> rhs = repeated_input ? lhs : builder.Parameter<Simd128>(1);
+      V<Simd128> result =
+          is_min ? builder.F16x8Min(lhs, rhs) : builder.F16x8Max(lhs, rhs);
+      builder.Return(is_min ? builder.F16x8Min(result, lhs)
+                            : builder.F16x8Max(result, lhs));
+      Stream stream = builder.Build();
+
+      ASSERT_EQ(2U, stream.size());
+      for (size_t index = 0; index < stream.size(); ++index) {
+        EXPECT_EQ(is_min ? kX64FMin : kX64FMax, stream[index]->arch_opcode());
+        EXPECT_EQ(LaneSize::kL16,
+                  LaneSizeField::decode(stream[index]->opcode()));
+        EXPECT_EQ(VectorLength::kV128,
+                  VectorLengthField::decode(stream[index]->opcode()));
+        ASSERT_EQ(2U, stream[index]->InputCount());
+        EXPECT_EQ(1U, stream[index]->OutputCount());
+        EXPECT_EQ(2U, stream[index]->TempCount());
+        EXPECT_TRUE(UnallocatedOperand::cast(stream[index]->Output())
+                        ->HasRegisterPolicy());
+        for (size_t operand = 0; operand < 2; ++operand) {
+          const auto* input =
+              UnallocatedOperand::cast(stream[index]->InputAt(operand));
+          EXPECT_TRUE(input->HasRegisterPolicy());
+          EXPECT_FALSE(input->IsUsedAtStart());
+        }
+      }
+      EXPECT_EQ(stream.ToVreg(lhs), stream.ToVreg(stream[0]->InputAt(0)));
+      EXPECT_EQ(stream.ToVreg(rhs), stream.ToVreg(stream[0]->InputAt(1)));
+      EXPECT_EQ(stream.ToVreg(stream[0]->Output()),
+                stream.ToVreg(stream[1]->InputAt(0)));
+      EXPECT_EQ(stream.ToVreg(lhs), stream.ToVreg(stream[1]->InputAt(1)));
+    }
+  }
+}
+
+TEST_F(TurboshaftInstructionSelectorTest, F16x8PminPmaxFallback) {
+#ifdef V8_ENABLE_AVX10_1
+  FlagScope<bool> disable_avx10(&v8_flags.enable_avx10_1, false);
+#endif
+  for (bool is_min : {true, false}) {
+    StreamBuilder builder(this, MachineType::Simd128(), MachineType::Simd128(),
+                          MachineType::Simd128());
+    V<Simd128> lhs = builder.Parameter<Simd128>(0);
+    V<Simd128> rhs = builder.Parameter<Simd128>(1);
+    builder.Return(is_min ? builder.F16x8Pmin(lhs, rhs)
+                          : builder.F16x8Pmax(lhs, rhs));
+    Stream stream = builder.Build();
+
+    ASSERT_EQ(1U, stream.size());
+    EXPECT_EQ(is_min ? kX64Minph : kX64Maxph, stream[0]->arch_opcode());
+    EXPECT_EQ(VectorLength::kV128,
+              VectorLengthField::decode(stream[0]->opcode()));
+    ASSERT_EQ(2U, stream[0]->InputCount());
+    EXPECT_EQ(1U, stream[0]->OutputCount());
+    EXPECT_EQ(2U, stream[0]->TempCount());
+    EXPECT_TRUE(
+        UnallocatedOperand::cast(stream[0]->Output())->HasRegisterPolicy());
+    EXPECT_EQ(stream.ToVreg(rhs), stream.ToVreg(stream[0]->InputAt(0)));
+    EXPECT_EQ(stream.ToVreg(lhs), stream.ToVreg(stream[0]->InputAt(1)));
+    for (size_t index = 0; index < 2; ++index) {
+      const auto* input = UnallocatedOperand::cast(stream[0]->InputAt(index));
+      EXPECT_TRUE(input->HasRegisterPolicy());
+      EXPECT_FALSE(input->IsUsedAtStart());
+    }
+  }
+}
+
+#ifdef V8_ENABLE_AVX10_1
+TEST_F(TurboshaftInstructionSelectorTest, F16x8PminPmaxAVX10_1) {
+  if (!UseAvx10_1()) GTEST_SKIP() << "AVX10.1 must be supported and enabled";
+
+  for (bool is_min : {true, false}) {
+    StreamBuilder builder(this, MachineType::Simd128(), MachineType::Simd128(),
+                          MachineType::Simd128());
+    V<Simd128> lhs = builder.Parameter<Simd128>(0);
+    V<Simd128> rhs = builder.Parameter<Simd128>(1);
+    builder.Return(is_min ? builder.F16x8Pmin(lhs, rhs)
+                          : builder.F16x8Pmax(lhs, rhs));
+    Stream stream = builder.Build();
+
+    ASSERT_EQ(1U, stream.size());
+    EXPECT_EQ(is_min ? kX64Minph : kX64Maxph, stream[0]->arch_opcode());
+    EXPECT_EQ(VectorLength::kV128,
+              VectorLengthField::decode(stream[0]->opcode()));
+    ASSERT_EQ(2U, stream[0]->InputCount());
+    EXPECT_EQ(1U, stream[0]->OutputCount());
+    EXPECT_EQ(0U, stream[0]->TempCount());
+    EXPECT_TRUE(
+        UnallocatedOperand::cast(stream[0]->Output())->HasRegisterPolicy());
+    EXPECT_EQ(stream.ToVreg(rhs), stream.ToVreg(stream[0]->InputAt(0)));
+    EXPECT_EQ(stream.ToVreg(lhs), stream.ToVreg(stream[0]->InputAt(1)));
+    for (size_t index = 0; index < 2; ++index) {
+      const auto* input = UnallocatedOperand::cast(stream[0]->InputAt(index));
+      EXPECT_TRUE(input->HasRegisterPolicy());
+      EXPECT_TRUE(input->IsUsedAtStart());
+    }
+  }
+}
+
+TEST_F(TurboshaftInstructionSelectorTest, F16x8PminPmaxRepeatedInputAVX10_1) {
+  if (!UseAvx10_1()) GTEST_SKIP() << "AVX10.1 must be supported and enabled";
+
+  for (bool is_min : {true, false}) {
+    StreamBuilder builder(this, MachineType::Simd128(), MachineType::Simd128());
+    V<Simd128> input = builder.Parameter<Simd128>(0);
+    V<Simd128> result = is_min ? builder.F16x8Pmin(input, input)
+                               : builder.F16x8Pmax(input, input);
+    builder.Return(is_min ? builder.F16x8Pmin(input, result)
+                          : builder.F16x8Pmax(input, result));
+    Stream stream = builder.Build();
+
+    ASSERT_EQ(2U, stream.size());
+    for (size_t index = 0; index < stream.size(); ++index) {
+      EXPECT_EQ(is_min ? kX64Minph : kX64Maxph, stream[index]->arch_opcode());
+      EXPECT_EQ(VectorLength::kV128,
+                VectorLengthField::decode(stream[index]->opcode()));
+      ASSERT_EQ(2U, stream[index]->InputCount());
+      EXPECT_EQ(1U, stream[index]->OutputCount());
+      EXPECT_EQ(0U, stream[index]->TempCount());
+      EXPECT_TRUE(UnallocatedOperand::cast(stream[index]->Output())
+                      ->HasRegisterPolicy());
+      for (size_t operand = 0; operand < 2; ++operand) {
+        const auto* input_operand =
+            UnallocatedOperand::cast(stream[index]->InputAt(operand));
+        EXPECT_TRUE(input_operand->HasRegisterPolicy());
+        EXPECT_TRUE(input_operand->IsUsedAtStart());
+      }
+    }
+    EXPECT_EQ(stream.ToVreg(input), stream.ToVreg(stream[0]->InputAt(0)));
+    EXPECT_EQ(stream.ToVreg(input), stream.ToVreg(stream[0]->InputAt(1)));
+    EXPECT_EQ(stream.ToVreg(stream[0]->Output()),
+              stream.ToVreg(stream[1]->InputAt(0)));
+    EXPECT_EQ(stream.ToVreg(input), stream.ToVreg(stream[1]->InputAt(1)));
+  }
+}
+
 TEST_F(TurboshaftInstructionSelectorTest, F16x8SubAVX10_1) {
   if (!UseAvx10_1()) GTEST_SKIP() << "AVX10.1 must be supported and enabled";
 
@@ -3104,6 +3541,128 @@ TEST_F(TurboshaftInstructionSelectorTest, F16x8SubRepeatedInputAVX10_1) {
   ASSERT_EQ(2U, stream.size());
   for (size_t index = 0; index < stream.size(); ++index) {
     EXPECT_EQ(kX64FSub, stream[index]->arch_opcode());
+    EXPECT_EQ(LaneSize::kL16, LaneSizeField::decode(stream[index]->opcode()));
+    EXPECT_EQ(VectorLength::kV128,
+              VectorLengthField::decode(stream[index]->opcode()));
+    ASSERT_EQ(2U, stream[index]->InputCount());
+    EXPECT_EQ(1U, stream[index]->OutputCount());
+    EXPECT_EQ(0U, stream[index]->TempCount());
+    EXPECT_TRUE(
+        UnallocatedOperand::cast(stream[index]->Output())->HasRegisterPolicy());
+    EXPECT_TRUE(
+        UnallocatedOperand::cast(stream[index]->InputAt(0))->IsUsedAtStart());
+    EXPECT_TRUE(
+        UnallocatedOperand::cast(stream[index]->InputAt(1))->IsUsedAtStart());
+  }
+  EXPECT_EQ(stream.ToVreg(input), stream.ToVreg(stream[0]->InputAt(0)));
+  EXPECT_EQ(stream.ToVreg(input), stream.ToVreg(stream[0]->InputAt(1)));
+  EXPECT_EQ(stream.ToVreg(input), stream.ToVreg(stream[1]->InputAt(0)));
+  EXPECT_EQ(stream.ToVreg(stream[0]->Output()),
+            stream.ToVreg(stream[1]->InputAt(1)));
+}
+
+TEST_F(TurboshaftInstructionSelectorTest, F16x8MulAVX10_1) {
+  if (!UseAvx10_1()) GTEST_SKIP() << "AVX10.1 must be supported and enabled";
+
+  StreamBuilder builder(this, MachineType::Simd128(), MachineType::Simd128(),
+                        MachineType::Simd128());
+  V<Simd128> lhs = builder.Parameter<Simd128>(0);
+  V<Simd128> rhs = builder.Parameter<Simd128>(1);
+  builder.Return(builder.F16x8Mul(lhs, rhs));
+  Stream stream = builder.Build();
+
+  ASSERT_EQ(1U, stream.size());
+  EXPECT_EQ(kX64FMul, stream[0]->arch_opcode());
+  EXPECT_EQ(LaneSize::kL16, LaneSizeField::decode(stream[0]->opcode()));
+  EXPECT_EQ(VectorLength::kV128,
+            VectorLengthField::decode(stream[0]->opcode()));
+  ASSERT_EQ(2U, stream[0]->InputCount());
+  EXPECT_EQ(1U, stream[0]->OutputCount());
+  EXPECT_EQ(0U, stream[0]->TempCount());
+  EXPECT_TRUE(
+      UnallocatedOperand::cast(stream[0]->Output())->HasRegisterPolicy());
+  EXPECT_EQ(stream.ToVreg(lhs), stream.ToVreg(stream[0]->InputAt(0)));
+  EXPECT_EQ(stream.ToVreg(rhs), stream.ToVreg(stream[0]->InputAt(1)));
+  for (size_t index = 0; index < 2; ++index) {
+    const auto* input = UnallocatedOperand::cast(stream[0]->InputAt(index));
+    EXPECT_TRUE(input->HasRegisterPolicy());
+    EXPECT_TRUE(input->IsUsedAtStart());
+  }
+}
+
+TEST_F(TurboshaftInstructionSelectorTest, F16x8MulRepeatedInputAVX10_1) {
+  if (!UseAvx10_1()) GTEST_SKIP() << "AVX10.1 must be supported and enabled";
+
+  StreamBuilder builder(this, MachineType::Simd128(), MachineType::Simd128());
+  V<Simd128> input = builder.Parameter<Simd128>(0);
+  V<Simd128> product = builder.F16x8Mul(input, input);
+  builder.Return(builder.F16x8Mul(input, product));
+  Stream stream = builder.Build();
+
+  ASSERT_EQ(2U, stream.size());
+  for (size_t index = 0; index < stream.size(); ++index) {
+    EXPECT_EQ(kX64FMul, stream[index]->arch_opcode());
+    EXPECT_EQ(LaneSize::kL16, LaneSizeField::decode(stream[index]->opcode()));
+    EXPECT_EQ(VectorLength::kV128,
+              VectorLengthField::decode(stream[index]->opcode()));
+    ASSERT_EQ(2U, stream[index]->InputCount());
+    EXPECT_EQ(1U, stream[index]->OutputCount());
+    EXPECT_EQ(0U, stream[index]->TempCount());
+    EXPECT_TRUE(
+        UnallocatedOperand::cast(stream[index]->Output())->HasRegisterPolicy());
+    EXPECT_TRUE(
+        UnallocatedOperand::cast(stream[index]->InputAt(0))->IsUsedAtStart());
+    EXPECT_TRUE(
+        UnallocatedOperand::cast(stream[index]->InputAt(1))->IsUsedAtStart());
+  }
+  EXPECT_EQ(stream.ToVreg(input), stream.ToVreg(stream[0]->InputAt(0)));
+  EXPECT_EQ(stream.ToVreg(input), stream.ToVreg(stream[0]->InputAt(1)));
+  EXPECT_EQ(stream.ToVreg(input), stream.ToVreg(stream[1]->InputAt(0)));
+  EXPECT_EQ(stream.ToVreg(stream[0]->Output()),
+            stream.ToVreg(stream[1]->InputAt(1)));
+}
+
+TEST_F(TurboshaftInstructionSelectorTest, F16x8DivAVX10_1) {
+  if (!UseAvx10_1()) GTEST_SKIP() << "AVX10.1 must be supported and enabled";
+
+  StreamBuilder builder(this, MachineType::Simd128(), MachineType::Simd128(),
+                        MachineType::Simd128());
+  V<Simd128> lhs = builder.Parameter<Simd128>(0);
+  V<Simd128> rhs = builder.Parameter<Simd128>(1);
+  builder.Return(builder.F16x8Div(lhs, rhs));
+  Stream stream = builder.Build();
+
+  ASSERT_EQ(1U, stream.size());
+  EXPECT_EQ(kX64FDiv, stream[0]->arch_opcode());
+  EXPECT_EQ(LaneSize::kL16, LaneSizeField::decode(stream[0]->opcode()));
+  EXPECT_EQ(VectorLength::kV128,
+            VectorLengthField::decode(stream[0]->opcode()));
+  ASSERT_EQ(2U, stream[0]->InputCount());
+  EXPECT_EQ(1U, stream[0]->OutputCount());
+  EXPECT_EQ(0U, stream[0]->TempCount());
+  EXPECT_TRUE(
+      UnallocatedOperand::cast(stream[0]->Output())->HasRegisterPolicy());
+  EXPECT_EQ(stream.ToVreg(lhs), stream.ToVreg(stream[0]->InputAt(0)));
+  EXPECT_EQ(stream.ToVreg(rhs), stream.ToVreg(stream[0]->InputAt(1)));
+  for (size_t index = 0; index < 2; ++index) {
+    const auto* input = UnallocatedOperand::cast(stream[0]->InputAt(index));
+    EXPECT_TRUE(input->HasRegisterPolicy());
+    EXPECT_TRUE(input->IsUsedAtStart());
+  }
+}
+
+TEST_F(TurboshaftInstructionSelectorTest, F16x8DivRepeatedInputAVX10_1) {
+  if (!UseAvx10_1()) GTEST_SKIP() << "AVX10.1 must be supported and enabled";
+
+  StreamBuilder builder(this, MachineType::Simd128(), MachineType::Simd128());
+  V<Simd128> input = builder.Parameter<Simd128>(0);
+  V<Simd128> quotient = builder.F16x8Div(input, input);
+  builder.Return(builder.F16x8Div(input, quotient));
+  Stream stream = builder.Build();
+
+  ASSERT_EQ(2U, stream.size());
+  for (size_t index = 0; index < stream.size(); ++index) {
+    EXPECT_EQ(kX64FDiv, stream[index]->arch_opcode());
     EXPECT_EQ(LaneSize::kL16, LaneSizeField::decode(stream[index]->opcode()));
     EXPECT_EQ(VectorLength::kV128,
               VectorLengthField::decode(stream[index]->opcode()));
@@ -3376,6 +3935,107 @@ TEST_F(TurboshaftInstructionSelectorTest, S256SelectAVX10_1) {
 #endif  // V8_ENABLE_SIMD256
 #endif  // V8_ENABLE_AVX10_1
 
+TEST_F(TurboshaftInstructionSelectorTest, SimdBinopStackSlotOperand) {
+  auto check = [&]<typename SimdType>(MachineType machine_type,
+                                      ArchOpcode expected_opcode, bool flipped,
+                                      bool use_avx, auto emit_binop) {
+    // Distinct inputs: RHS may be allocated to a stack slot (with NONE policy
+    // so registers remain preferred) under AVX, or under Legacy SSE when
+    // 16-byte stack alignment is enabled.
+    {
+      StreamBuilder m(this, machine_type, machine_type, machine_type);
+      V<SimdType> lhs = m.Parameter<SimdType>(0);
+      V<SimdType> rhs = m.Parameter<SimdType>(1);
+      m.Return(emit_binop(m, lhs, rhs));
+      Stream s = use_avx ? m.Build(AVX) : m.Build();
+      ASSERT_EQ(1U, s.size());
+      EXPECT_EQ(expected_opcode, s[0]->arch_opcode());
+      ASSERT_EQ(2U, s[0]->InputCount());
+      const auto* output = UnallocatedOperand::cast(s[0]->Output());
+      if (use_avx) {
+        EXPECT_TRUE(output->HasRegisterPolicy());
+      } else {
+        EXPECT_TRUE(output->HasSameAsInputPolicy());
+        EXPECT_EQ(0, output->input_index());
+      }
+      const auto* in0 = UnallocatedOperand::cast(s[0]->InputAt(0));
+      const auto* in1 = UnallocatedOperand::cast(s[0]->InputAt(1));
+      EXPECT_TRUE(in0->HasRegisterPolicy());
+      const bool allow_slot = use_avx || V8_X64_16BYTE_STACK_ALIGNMENT_BOOL;
+      EXPECT_EQ(!allow_slot, in1->HasRegisterPolicy());
+      if (allow_slot) {
+        EXPECT_EQ(UnallocatedOperand::NONE, in1->extended_policy());
+        EXPECT_TRUE(in1->IsUsedAtStart());
+      }
+      EXPECT_EQ(s.ToVreg(flipped ? rhs : lhs), s.ToVreg(in0));
+      EXPECT_EQ(s.ToVreg(flipped ? lhs : rhs), s.ToVreg(in1));
+    }
+    // Repeated input stays in a single register.
+    {
+      StreamBuilder m(this, machine_type, machine_type);
+      V<SimdType> x = m.Parameter<SimdType>(0);
+      m.Return(emit_binop(m, x, x));
+      Stream s = use_avx ? m.Build(AVX) : m.Build();
+      ASSERT_EQ(1U, s.size());
+      EXPECT_EQ(expected_opcode, s[0]->arch_opcode());
+      ASSERT_EQ(2U, s[0]->InputCount());
+      EXPECT_TRUE(
+          UnallocatedOperand::cast(s[0]->InputAt(0))->HasRegisterPolicy());
+      EXPECT_TRUE(
+          UnallocatedOperand::cast(s[0]->InputAt(1))->HasRegisterPolicy());
+      EXPECT_EQ(s.ToVreg(s[0]->InputAt(0)), s.ToVreg(s[0]->InputAt(1)));
+    }
+  };
+
+  const struct {
+    Simd128BinopOp::Kind kind;
+    ArchOpcode expected_opcode;
+    bool flipped;
+  } kSimd128Cases[] = {
+      {Simd128BinopOp::Kind::kI32x4Add, kX64IAdd, false},
+      {Simd128BinopOp::Kind::kF32x4Add, kX64FAdd, false},
+      {Simd128BinopOp::Kind::kS128AndNot, kX64SAndNot, true},
+      {Simd128BinopOp::Kind::kF32x4Pmin, kX64Minps, true},
+      {Simd128BinopOp::Kind::kF32x4RelaxedMin, kX64Minps, false},
+      {Simd128BinopOp::Kind::kI32x4DotI16x8S, kX64I32x4DotI16x8S, false},
+      {Simd128BinopOp::Kind::kI16x8SConvertI32x4, kX64I16x8SConvertI32x4,
+       false},
+  };
+  for (const auto& tc : kSimd128Cases) {
+    for (bool use_avx : {false, true}) {
+      check.operator()<Simd128>(
+          MachineType::Simd128(), tc.expected_opcode, tc.flipped, use_avx,
+          [&](StreamBuilder& m, V<Simd128> lhs, V<Simd128> rhs) {
+            return m.Simd128Binop(lhs, rhs, tc.kind);
+          });
+    }
+  }
+
+#ifdef V8_ENABLE_SIMD256
+  const struct {
+    Simd256BinopOp::Kind kind;
+    ArchOpcode expected_opcode;
+    bool flipped;
+  } kSimd256Cases[] = {
+      {Simd256BinopOp::Kind::kI32x8Add, kX64IAdd, false},
+      {Simd256BinopOp::Kind::kF32x8Add, kX64FAdd, false},
+      {Simd256BinopOp::Kind::kS256AndNot, kX64SAndNot, true},
+      {Simd256BinopOp::Kind::kF32x8Pmin, kX64F32x8Pmin, true},
+      {Simd256BinopOp::Kind::kI32x8DotI16x16S, kX64I32x8DotI16x16S, false},
+      {Simd256BinopOp::Kind::kI16x16SConvertI32x8, kX64I16x16SConvertI32x8,
+       false},
+  };
+  for (const auto& tc : kSimd256Cases) {
+    check.operator()<Simd256>(
+        MachineType::Simd256(), tc.expected_opcode, tc.flipped,
+        /*use_avx=*/true,
+        [&](StreamBuilder& m, V<Simd256> lhs, V<Simd256> rhs) {
+          return m.Simd256Binop(lhs, rhs, tc.kind);
+        });
+  }
+#endif  // V8_ENABLE_SIMD256
+}
+
 TEST_F(TurboshaftInstructionSelectorTest,
        WasmIsolateFieldUsesRootRelativeAddressing) {
   wasm::ValueType kTypes[] = {wasm::kWasmI64};
@@ -3390,16 +4050,159 @@ TEST_F(TurboshaftInstructionSelectorTest,
   EXPECT_EQ(kMode_Root, s[0]->addressing_mode());
 }
 
+#if V8_ENABLE_SANDBOX
+TEST_F(TurboshaftInstructionSelectorTest,
+       WasmTaggedReturnDecompressionAndCallBufferReuse) {
+  // 4 tagged returns (2 in GP registers, 2 in caller frame stack slots).
+  constexpr wasm::ValueType kMultiRetTypes[] = {
+      wasm::kWasmExternRef, wasm::kWasmExternRef, wasm::kWasmExternRef,
+      wasm::kWasmExternRef};
+  wasm::FunctionSig multi_ret_sig(4, 0, kMultiRetTypes);
+  constexpr wasm::ValueType kI32RetTypes[] = {wasm::kWasmI32};
+  wasm::FunctionSig i32_ret_sig(1, 0, kI32RetTypes);
+
+  StreamBuilder m(this, GetWasmCallDescriptor(zone(), &multi_ret_sig));
+  OpIndex instance = m.Parameter(0);
+  OpIndex callee = m.RelocatableWasmBuiltinCallTarget(Builtin::kWasmTrap);
+
+  const TSCallDescriptor* multi_desc =
+      TSCallDescriptor::Create(GetWasmCallDescriptor(zone(), &multi_ret_sig),
+                               CanThrow{true}, LazyDeoptOnThrow{false}, zone());
+  const TSCallDescriptor* i32_desc =
+      TSCallDescriptor::Create(GetWasmCallDescriptor(zone(), &i32_ret_sig),
+                               CanThrow{true}, LazyDeoptOnThrow{false}, zone());
+
+  // Earlier call in the same block returning i32. Because InstructionSelector
+  // visits operations bottom-up, this call is selected *after* `call1`,
+  // ensuring CallBuffer::InitializeFor clears `outputs_to_decompress`.
+  m.Call(callee, {instance}, i32_desc);
+
+  // Later call: mixed Tagged() and Compressed() projections across register
+  // and stack return slots (simulating DecompressionOptimization marking
+  // projections 1 and 3 as Compressed).
+  OpIndex call1 = m.Call(callee, {instance}, multi_desc);
+  OpIndex r0 = m.Projection(call1, 0);
+  OpIndex r1 = m.Projection(call1, 1);
+  OpIndex r2 = m.Projection(call1, 2);
+  OpIndex r3 = m.Projection(call1, 3);
+  m.output_graph().Get(r1).Cast<ProjectionOp>().rep =
+      RegisterRepresentation::Compressed();
+  m.output_graph().Get(r3).Cast<ProjectionOp>().rep =
+      RegisterRepresentation::Compressed();
+
+  m.Return(m.Word32Constant(0), base::VectorOf({r0, r1, r2, r3}));
+  Stream s = m.Build(kAllExceptNopInstructions);
+
+  // Expected order:
+  //   earlier i32 call (kArchCallWasmFunction) -- no stale decompression ops
+  //   call1 (kArchCallWasmFunction)
+  //   r0 decompress (kX64MovqDecompressTagged)
+  //   r1 zero-extend (kX64Movl)
+  //   r2 peek + decompress (kX64Peek, kX64MovqDecompressTagged)
+  //   r3 peek + zero-extend (kX64Peek, kX64Movl)
+  //   return (kArchRet)
+  ASSERT_EQ(9U, s.size());
+  EXPECT_EQ(kArchCallWasmFunction, s[0]->arch_opcode());
+  EXPECT_EQ(kArchCallWasmFunction, s[1]->arch_opcode());
+  EXPECT_EQ(kX64MovqDecompressTagged, s[2]->arch_opcode());
+  EXPECT_EQ(kX64Movl, s[3]->arch_opcode());
+  EXPECT_EQ(kX64Peek, s[4]->arch_opcode());
+  EXPECT_EQ(kX64MovqDecompressTagged, s[5]->arch_opcode());
+  EXPECT_EQ(kX64Peek, s[6]->arch_opcode());
+  EXPECT_EQ(kX64Movl, s[7]->arch_opcode());
+  EXPECT_EQ(kArchRet, s[8]->arch_opcode());
+}
+#endif  // V8_ENABLE_SANDBOX
+
+TEST_F(TurboshaftInstructionSelectorTest,
+       WasmIsolateFieldLoadAndWord64ShiftRight32) {
+  const int32_t field_offset = static_cast<int32_t>(
+      ExternalReference::Create(IsolateFieldId::kNewAllocationInfoTop)
+          .offset_from_root_register());
+  for (int32_t load_offset : {0, 8}) {
+    wasm::ValueType kTypes[] = {wasm::kWasmI64};
+    wasm::FunctionSig sig(1, 0, kTypes);
+    StreamBuilder m(this, GetWasmCallDescriptor(zone(), &sig));
+    V<WordPtr> top_addr = m.IsolateField(IsolateFieldId::kNewAllocationInfoTop);
+    OpIndex const load =
+        m.LoadOffHeap(top_addr, load_offset, MemoryRepresentation::Uint64());
+    m.Return(m.Word64ShiftRightLogical(load, m.Int32Constant(32)));
+    Stream s = m.Build();
+
+    ASSERT_EQ(1U, s.size());
+    EXPECT_EQ(kX64Movl, s[0]->arch_opcode());
+    EXPECT_EQ(kMode_Root, s[0]->addressing_mode());
+    ASSERT_EQ(1U, s[0]->InputCount());
+    EXPECT_EQ(field_offset + load_offset + 4, s.ToInt32(s[0]->InputAt(0)));
+  }
+}
+
 #endif  // V8_ENABLE_WEBASSEMBLY
+
+TEST_F(TurboshaftInstructionSelectorTest,
+       LoadFromRootRegisterAndWord64ShiftRight32) {
+  for (int32_t load_offset : {0, 8}) {
+    StreamBuilder m(this, MachineType::Uint64());
+    OpIndex const load =
+        m.Load(m.LoadRootRegister(), LoadOp::Kind::RawAligned(),
+               MemoryRepresentation::Uint64(), load_offset);
+    m.Return(m.Word64ShiftRightLogical(load, m.Int32Constant(32)));
+    Stream s = m.Build();
+
+    ASSERT_EQ(1U, s.size());
+    EXPECT_EQ(kX64Movl, s[0]->arch_opcode());
+    EXPECT_EQ(kMode_Root, s[0]->addressing_mode());
+    ASSERT_EQ(1U, s[0]->InputCount());
+    EXPECT_EQ(load_offset + 4, s.ToInt32(s[0]->InputAt(0)));
+  }
+}
+
+TEST_F(TurboshaftInstructionSelectorTest,
+       LoadFromConstantBaseAndWord64ShiftRight32) {
+  const int32_t kBase = 0x1000;
+  for (int32_t load_offset : {0, 8}) {
+    StreamBuilder m(this, MachineType::Uint64(), MachineType::Uint64());
+    OpIndex const index = m.Parameter(0);
+    OpIndex const load =
+        m.Load(m.Int64Constant(kBase), index, LoadOp::Kind::RawAligned(),
+               MemoryRepresentation::Uint64(), load_offset);
+    m.Return(m.Word64ShiftRightLogical(load, m.Int32Constant(32)));
+    Stream s = m.Build();
+
+    ASSERT_EQ(1U, s.size());
+    EXPECT_EQ(kX64Movl, s[0]->arch_opcode());
+    EXPECT_EQ(kMode_MRI, s[0]->addressing_mode());
+    ASSERT_EQ(2U, s[0]->InputCount());
+    EXPECT_EQ(s.ToVreg(index), s.ToVreg(s[0]->InputAt(0)));
+    EXPECT_EQ(kBase + load_offset + 4, s.ToInt32(s[0]->InputAt(1)));
+  }
+}
+
+TEST_F(TurboshaftInstructionSelectorTest,
+       LoadAndWord64ShiftRight32WithLargeOffset) {
+  // The offset of the upper half does not fit into an immediate.
+  const int32_t kOffset = std::numeric_limits<int32_t>::max() - 3;
+  StreamBuilder m(this, MachineType::Uint64(), MachineType::Uint64());
+  OpIndex const load = m.Load(m.Parameter(0), LoadOp::Kind::RawAligned(),
+                              MemoryRepresentation::Uint64(), kOffset);
+  m.Return(m.Word64ShiftRightLogical(load, m.Int32Constant(32)));
+  Stream s = m.Build();
+
+  ASSERT_EQ(2U, s.size());
+  EXPECT_EQ(kX64Movq, s[0]->arch_opcode());
+  EXPECT_EQ(kOffset, s.ToInt32(s[0]->InputAt(1)));
+  EXPECT_EQ(kX64Shr, s[1]->arch_opcode());
+}
 
 TEST_F(TurboshaftInstructionSelectorTest, AtomicStoreWithWriteBarrier) {
   if (v8_flags.disable_write_barriers) return;
   StreamBuilder m(this, MachineType::Int32(), MachineType::Pointer(),
                   MachineType::Pointer(), MachineType::AnyTagged());
   m.Store(m.Parameter(0), m.Parameter(1), m.Parameter(2),
-          StoreOp::Kind::Aligned(BaseTaggedness::kTaggedBase).Atomic(),
+          StoreOp::Kind::Aligned(BaseTaggedness::kTaggedBase)
+              .Atomic(AtomicMemoryOrder::kSeqCst),
           MemoryRepresentation::TaggedPointer(),
-          WriteBarrierKind::kFullWriteBarrier, AtomicMemoryOrder::kSeqCst);
+          WriteBarrierKind::kFullWriteBarrier);
   m.Return(m.Int32Constant(0));
   Stream s = m.Build(kAllExceptNopInstructions);
   ASSERT_EQ(2U, s.size());

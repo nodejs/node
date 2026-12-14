@@ -6,24 +6,50 @@
 
 #include <vector>
 
+#include "absl/container/flat_hash_set.h"
 #include "src/compiler/js-heap-broker-inl.h"
 #include "src/heap/local-factory-inl.h"
 #include "src/maglev/maglev-deopt-frame-visitor.h"
 #include "src/maglev/maglev-graph-printer.h"
+#include "src/maglev/maglev-ir-inl.h"
 #include "src/maglev/maglev-ir.h"
 #include "src/objects/function-kind.h"
 #include "src/objects/objects-inl.h"
 
+#if defined(V8_FUZZILLI) || defined(V8_REDLINE)
+#include "src/base/hashing.h"
+#endif
+#if defined(V8_REDLINE)
+#include "experimental/redline/d8/cov.h"  // nogncheck
+#elif defined(V8_FUZZILLI)
+#include "src/fuzzilli/cov.h"
+#endif
+
 namespace v8::internal::maglev {
 
+// TODO(crbug.com/542023485): Remove in the follow-up CL once
+// ValueNode::use_count_ is replaced by reachability (AnyUseMarkingProcessor
+// will unwrap deopt frames in place).
 void Graph::UnwrapDeoptFrames() {
-  for (DeoptFrame* top_frame : eager_deopt_top_frames_) {
-    EagerDeoptInfo(zone(), top_frame, {}).Unwrap();
-  }
-  for (auto [top_frame, result_location] : lazy_deopt_top_frames_) {
-    LazyDeoptInfo(zone(), top_frame, result_location.first,
-                  result_location.second, {})
-        .Unwrap();
+  absl::flat_hash_set<const DeoptFrame*> visited_frames;
+  DeoptFrame* last_eager_top_frame = nullptr;
+  auto noop = [](ValueNode*) {};
+  for (BasicBlock* block : blocks_) {
+    if (block->is_dead()) continue;
+    block->ForEachNodeAndControl([&](NodeBase* node) {
+      if (node->properties().has_eager_deopt_info()) {
+        EagerDeoptInfo* info = node->eager_deopt_info();
+        if (&info->top_frame() != last_eager_top_frame) {
+          last_eager_top_frame = &info->top_frame();
+          DeoptInfoVisitor<EagerDeoptInfo>::VisitDeduplicated(
+              info, visited_frames, noop);
+        }
+      }
+      if (node->properties().can_lazy_deopt()) {
+        DeoptInfoVisitor<LazyDeoptInfo>::VisitDeduplicated(
+            node->lazy_deopt_info(), visited_frames, noop);
+      }
+    });
   }
 }
 
@@ -38,7 +64,8 @@ HeapConstant* Graph::GetHeapNumberConstant(double constant) {
             ->NewHeapNumberFromBits<AllocationType::kOld>(bits);
     compiler::HeapNumberRef number_ref =
         MakeRef(broker(), broker()->CanonicalPersistentHandle(number));
-    HeapConstant* node = CreateNewConstantNode<HeapConstant>(0, number_ref);
+    HeapConstant* node = CreateNewConstantNode<HeapConstant>(
+        0, number_ref, NodeType::kHeapNumber);
     heap_number_constants_.emplace(bits, node);
     return node;
   }
@@ -129,6 +156,47 @@ void Graph::RemoveUnreachableBlocks() {
   set_may_have_unreachable_blocks(false);
 }
 
+Jump* Graph::FoldBranch(BasicBlock* block, bool if_true) {
+  CHECK(block->control_node()->Is<BranchControlNode>());
+  BranchControlNode* branch_node =
+      block->control_node()->Cast<BranchControlNode>();
+  BasicBlock* target =
+      if_true ? branch_node->if_true() : branch_node->if_false();
+  BasicBlock* unreachable_block =
+      if_true ? branch_node->if_false() : branch_node->if_true();
+  DCHECK_NE(target, unreachable_block);
+
+  // Remove predecessor from unreachable block.
+  if (!unreachable_block->has_state()) {
+    unreachable_block->set_predecessor(nullptr);
+  } else {
+    // Split-edge form guarantees that {unreachable_block} has a single
+    // predecessor, which is {block}.
+    DCHECK_EQ(unreachable_block->predecessor_count(), 1);
+    DCHECK_EQ(unreachable_block->predecessor_at(0), block);
+    unreachable_block->state()->RemovePredecessorAt(0);
+  }
+
+  // Update control node.
+  branch_node->ClearInputs();
+  Jump* new_control_node = branch_node->OverwriteWith<Jump>();
+  new_control_node->set_target(target);
+
+  // Cache predecessor id from the target in the unconditional jump.
+  constexpr int kPredecessorId = 0;
+#ifdef DEBUG
+  if (target->has_state()) {
+    // Split-edge form guarantees that {target} has a single predecessor, which
+    // is {block}.
+    DCHECK_EQ(target->predecessor_count(), 1);
+    DCHECK_EQ(target->predecessor_at(kPredecessorId), block);
+  }
+#endif
+  new_control_node->set_predecessor_id(kPredecessorId);
+  set_may_have_unreachable_blocks(true);
+  return new_control_node;
+}
+
 ValueNode* Graph::GetConstant(compiler::ObjectRef ref) {
   if (ref.IsSmi()) {
     return GetSmiConstant(ref.AsSmi());
@@ -148,7 +216,7 @@ ValueNode* Graph::GetConstant(compiler::ObjectRef ref) {
     }
   }
 
-  return GetOrAddNewConstantNode(heap_constants_, ref.AsHeapObject());
+  return GetOrAddNewConstantNode(heap_constants_, constant, broker());
 }
 
 #ifdef DEBUG
@@ -181,5 +249,48 @@ ValueNode* Graph::GetTrustedConstant(compiler::HeapObjectRef ref,
   return GetConstant(ref);
 #endif
 }
+
+#if defined(V8_FUZZILLI) || defined(V8_REDLINE)
+namespace {
+void CollectOptimizedCodeCoverageFromNode(
+    NodeBase* node, size_t steps_to_go, size_t hash_so_far,
+    std::set<uint32_t>& accumulated_hashes) {
+  v8::base::Hasher hasher(hash_so_far);
+  hasher.Add(node->opcode());
+
+  bool has_recursed = false;
+  if (steps_to_go > 0) {
+    int input_count = node->input_count();
+    for (int i = 0; i < input_count; ++i) {
+      has_recursed = true;
+      ValueNode* input = node->input_node(i);
+      CollectOptimizedCodeCoverageFromNode(input, steps_to_go - 1,
+                                           hasher.hash(), accumulated_hashes);
+    }
+  }
+  if (!has_recursed) {
+    accumulated_hashes.insert(static_cast<uint32_t>(hasher.hash()));
+  }
+}
+}  // namespace
+
+void Graph::ExtractOptimizedCodeCoverage() {
+  // We extract information from each node and its input up to this depth:
+  constexpr size_t kMaxPathLength = 2;
+  std::set<uint32_t> hashes;
+  size_t initial_hash =
+      v8::base::Hasher::Combine(compilation_info_->is_turbolev());
+
+  for (BasicBlock* block : *this) {
+    if (block->is_dead()) continue;
+    block->ForEachNodeAndControl([&](NodeBase* node) {
+      CollectOptimizedCodeCoverageFromNode(node, kMaxPathLength, initial_hash,
+                                           hashes);
+    });
+  }
+
+  cov_add_optimized_code_coverage_edges(hashes);
+}
+#endif
 
 }  // namespace v8::internal::maglev

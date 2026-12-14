@@ -2,9 +2,15 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "simdutf.h"
+#include <algorithm>
+#include <array>
+#include <memory>
+
+#include "simdutf.h"  // NOLINT(build/include_directory)
 #include "src/base/logging.h"
 #include "src/base/macros.h"
+#include "src/base/memcopy.h"
+#include "src/base/vector.h"
 #include "src/builtins/builtins-utils-inl.h"
 #include "src/builtins/builtins.h"
 #include "src/common/message-template.h"
@@ -16,6 +22,7 @@
 #include "src/objects/objects-inl.h"
 #include "src/objects/option-utils.h"
 #include "src/objects/simd.h"
+#include "src/sandbox/check.h"
 
 namespace v8::internal {
 
@@ -502,43 +509,197 @@ MessageTemplate ToMessageTemplate(simdutf::error_code error) {
   }
 }
 
-template <typename T>
+template <typename CharT>
+simdutf::result DecodeBase64Chunk(
+    base::Vector<const CharT> input, char* output, size_t& output_length,
+    simdutf::base64_options alphabet,
+    simdutf::last_chunk_handling_options last_chunk_handling,
+    SharedFlag is_shared) {
+  const size_t output_capacity = output_length;
+  simdutf::result r;
+  if (is_shared) {
+    r = simdutf::atomic_base64_to_binary_safe(
+        input.data(), input.size(), output, output_length, alphabet,
+        last_chunk_handling, /*decode_up_to_bad_char*/ true);
+  } else {
+    r = simdutf::base64_to_binary_safe(
+        input.data(), input.size(), output, output_length, alphabet,
+        last_chunk_handling, /*decode_up_to_bad_char*/ true);
+  }
+  if (r.error == simdutf::error_code::SUCCESS && r.count < input.size() &&
+      output_length < output_capacity &&
+      last_chunk_handling !=
+          simdutf::last_chunk_handling_options::only_full_chunks) {
+    // ECMA-262 FromBase64 counts trailing ASCII whitespace at EOF in `read`
+    // while output capacity remains, whereas simdutf's SIMD loop returns
+    // `srclen` (excluding trailing whitespace) when the non-whitespace length
+    // is an exact multiple of 64.
+    size_t end = r.count;
+    while (end < input.size() &&
+           simdutf::base64_ignorable(input[end], alphabet)) {
+      ++end;
+    }
+    if (end == input.size()) {
+      r.count = input.size();
+    }
+  }
+  return r;
+}
+
+template <typename CharT>
+simdutf::result DecodeBase64Streaming(
+    base::Vector<const CharT> input, char* output, size_t& output_length,
+    simdutf::base64_options alphabet,
+    simdutf::last_chunk_handling_options last_chunk_handling,
+    SharedFlag is_shared, base::Vector<CharT> chunk) {
+  constexpr size_t kMaxCarryLength = 4;
+  DCHECK_GE(chunk.size(), 64 + kMaxCarryLength);
+
+  const size_t input_length = input.size();
+  const size_t output_capacity = output_length;
+  size_t total_written = 0;
+  size_t total_read = 0;
+  size_t input_pos = 0;
+  size_t carry_len = 0;
+
+  while (true) {
+    const size_t to_copy =
+        std::min(chunk.size() - carry_len, input_length - input_pos);
+    base::MemCopy(chunk.data() + carry_len, input.data() + input_pos,
+                  to_copy * sizeof(CharT));
+    const size_t chunk_input_start = input_pos;
+    input_pos += to_copy;
+    const size_t chunk_len = carry_len + to_copy;
+    const bool is_last = (input_pos == input_length);
+
+    const simdutf::last_chunk_handling_options chunk_handling =
+        is_last ? last_chunk_handling
+                : simdutf::last_chunk_handling_options::only_full_chunks;
+
+    size_t chunk_written = output_capacity - total_written;
+    simdutf::result r =
+        DecodeBase64Chunk(base::Vector<const CharT>(chunk.data(), chunk_len),
+                          output + total_written, chunk_written, alphabet,
+                          chunk_handling, is_shared);
+    total_written += chunk_written;
+
+    size_t consumed = r.count;
+    if (!is_last) {
+      // Defer committing trailing whitespace until the next chunk confirms it
+      // does not precede an unconsumed tail.
+      while (consumed > carry_len &&
+             simdutf::base64_ignorable(chunk[consumed - 1], alphabet)) {
+        --consumed;
+      }
+    }
+    if (consumed > carry_len) {
+      total_read = chunk_input_start + (consumed - carry_len);
+    }
+
+    if (r.error != simdutf::error_code::SUCCESS || is_last) {
+      output_length = total_written;
+      return {r.error, total_read};
+    }
+
+    // Compact unconsumed non-ignorable characters to the front of `chunk`. When
+    // `only_full_chunks` succeeds, at most 4 non-ignorable characters remain
+    // (1-3 base64 characters or a padded 4-character final group), ensuring
+    // forward progress even across long whitespace runs.
+    size_t new_carry_len = 0;
+    for (size_t i = r.count; i < chunk_len; ++i) {
+      if (!simdutf::base64_ignorable(chunk[i], alphabet)) {
+        chunk[new_carry_len++] = chunk[i];
+      }
+    }
+    CHECK_LE(new_carry_len, kMaxCarryLength);
+    carry_len = new_carry_len;
+  }
+}
+
+template <typename CharT>
+V8_NOINLINE simdutf::result DecodeBase64StreamingLarge(
+    base::Vector<const CharT> input, char* output, size_t& output_length,
+    simdutf::base64_options alphabet,
+    simdutf::last_chunk_handling_options last_chunk_handling,
+    SharedFlag is_shared) {
+  // Stream the in-sandbox input through a fixed-size 4 KB out-of-sandbox stack
+  // buffer so concurrent mutations of sandbox memory cannot affect decoding,
+  // while avoiding large heap allocations and excessive stack usage (a 4 KB
+  // 1-byte chunk decodes to <= 3072 bytes, fitting inside
+  // atomic_base64_to_binary_safe's 4 KB temp buffer in a single pass).
+  constexpr size_t kChunkBytes = 4 * KB;
+  constexpr size_t kChunkCapacity = kChunkBytes / sizeof(CharT);
+  static_assert(kChunkCapacity >= 64 + 4);
+  std::array<CharT, kChunkCapacity> chunk;
+  return DecodeBase64Streaming(input, output, output_length, alphabet,
+                               last_chunk_handling, is_shared,
+                               base::VectorOf(chunk));
+}
+
+template <typename CharT>
+simdutf::result DecodeBase64SandboxSafe(
+    base::Vector<const CharT> input, char* output, size_t& output_length,
+    simdutf::base64_options alphabet,
+    simdutf::last_chunk_handling_options last_chunk_handling,
+    SharedFlag is_shared) {
+  DCHECK_NE(last_chunk_handling,
+            simdutf::last_chunk_handling_options::only_full_chunks);
+  if constexpr (!V8_ENABLE_SANDBOX_BOOL) {
+    return DecodeBase64Chunk(input, output, output_length, alphabet,
+                             last_chunk_handling, is_shared);
+  } else {
+    // Use a 256-byte stack buffer for short inputs or small output targets to
+    // avoid `-ftrivial-auto-var-init` and excess copy overhead on the 4 KB
+    // streaming buffer.
+    constexpr size_t kSmallBufferBytes = 256;
+    constexpr size_t kSmallBufferCapacity = kSmallBufferBytes / sizeof(CharT);
+    static_assert(kSmallBufferCapacity >= 64 + 4);
+    if (input.size() <= kSmallBufferCapacity ||
+        output_length < (kSmallBufferCapacity / 4) * 3) {
+      std::array<CharT, kSmallBufferCapacity> small_buf;
+      if (input.size() <= kSmallBufferCapacity) {
+        base::MemCopy(small_buf.data(), input.data(),
+                      input.size() * sizeof(CharT));
+        return DecodeBase64Chunk(
+            base::Vector<const CharT>(small_buf.data(), input.size()), output,
+            output_length, alphabet, last_chunk_handling, is_shared);
+      }
+      return DecodeBase64Streaming(input, output, output_length, alphabet,
+                                   last_chunk_handling, is_shared,
+                                   base::VectorOf(small_buf));
+    }
+    return DecodeBase64StreamingLarge(input, output, output_length, alphabet,
+                                      last_chunk_handling, is_shared);
+  }
+}
+
+template <typename CharT>
 std::unique_ptr<char[]> ArrayBufferFromBase64(
-    T input_vector, size_t input_length, simdutf::base64_options alphabet,
+    base::Vector<const CharT> input, simdutf::base64_options alphabet,
     simdutf::last_chunk_handling_options last_chunk_handling,
     simdutf::result& simd_result, size_t& output_length) {
-  output_length = simdutf::maximal_binary_length_from_base64(
-      reinterpret_cast<const T>(input_vector), input_length);
+  // Derive the upper bound strictly from `input.size()` rather than reading
+  // trailing padding characters from mutable in-sandbox memory.
+  const size_t remainder = input.size() % 4;
+  output_length = (input.size() / 4) * 3 + (remainder <= 1 ? 0 : remainder - 1);
   std::unique_ptr<char[]> output = std::make_unique<char[]>(output_length);
-  simd_result = simdutf::base64_to_binary_safe(
-      reinterpret_cast<const T>(input_vector), input_length, output.get(),
-      output_length, alphabet, last_chunk_handling,
-      /*decode_up_to_bad_char*/ true);
-
+  simd_result =
+      DecodeBase64SandboxSafe(input, output.get(), output_length, alphabet,
+                              last_chunk_handling, SharedFlag{false});
+  DCHECK_NE(simd_result.error, simdutf::error_code::OUTPUT_BUFFER_TOO_SMALL);
   return output;
 }
 
-template <typename T>
+template <typename CharT>
 simdutf::result ArrayBufferSetFromBase64(
-    T input_vector, size_t input_length, size_t array_length,
+    base::Vector<const CharT> input, size_t array_length,
     simdutf::base64_options alphabet,
     simdutf::last_chunk_handling_options last_chunk_handling,
     DirectHandle<JSTypedArray> typed_array, size_t& output_length) {
   output_length = array_length;
-  simdutf::result simd_result;
-  if (typed_array->buffer()->is_shared()) {
-    simd_result = simdutf::atomic_base64_to_binary_safe(
-        reinterpret_cast<const T>(input_vector), input_length,
-        reinterpret_cast<char*>(typed_array->DataPtr()), output_length,
-        alphabet, last_chunk_handling, /*decode_up_to_bad_char*/ true);
-  } else {
-    simd_result = simdutf::base64_to_binary_safe(
-        reinterpret_cast<const T>(input_vector), input_length,
-        reinterpret_cast<char*>(typed_array->DataPtr()), output_length,
-        alphabet, last_chunk_handling, /*decode_up_to_bad_char*/ true);
-  }
-
-  return simd_result;
+  return DecodeBase64SandboxSafe(
+      input, reinterpret_cast<char*>(typed_array->DataPtr()), output_length,
+      alphabet, last_chunk_handling, typed_array->buffer()->is_shared());
 }
 
 }  // namespace
@@ -572,8 +733,11 @@ BUILTIN(Uint8ArrayFromBase64) {
   ASSIGN_RETURN_FAILURE_ON_EXCEPTION(isolate, options_pair,
                                      HandleOptionsBag(isolate, options));
 
+  if (StackLimitCheck(isolate).HasOverflowed()) {
+    return isolate->StackOverflow();
+  }
+
   // 9. Let result be ? FromBase64(string, alphabet, lastChunkHandling).
-  size_t input_length;
   size_t output_length = 0;
   simdutf::result simd_result;
   DirectHandle<JSArrayBuffer> buffer;
@@ -581,18 +745,20 @@ BUILTIN(Uint8ArrayFromBase64) {
   {
     DisallowGarbageCollection no_gc;
     String::FlatContent input_content = input_string->GetFlatContent(no_gc);
+    SBXCHECK(input_content.IsFlat());
+#ifdef V8_ENABLE_SANDBOX
+    // DecodeBase64SandboxSafe tolerates concurrent in-sandbox character
+    // mutations by copying chunks out-of-sandbox before decoding.
+    input_content.UnsafeDisableChecksumVerification();
+#endif
     if (input_content.IsOneByte()) {
-      const unsigned char* input_vector =
-          input_content.ToOneByteVector().data();
-      input_length = input_content.ToOneByteVector().size();
       output = ArrayBufferFromBase64(
-          reinterpret_cast<const char*>(input_vector), input_length,
+          base::Vector<const char>::cast(input_content.ToOneByteVector()),
           options_pair.first, options_pair.second, simd_result, output_length);
     } else {
-      const base::uc16* input_vector = input_content.ToUC16Vector().data();
-      input_length = input_content.ToUC16Vector().size();
+      DCHECK(input_content.IsTwoByte());
       output = ArrayBufferFromBase64(
-          reinterpret_cast<const char16_t*>(input_vector), input_length,
+          base::Vector<const char16_t>::cast(input_content.ToUC16Vector()),
           options_pair.first, options_pair.second, simd_result, output_length);
     }
   }
@@ -695,31 +861,36 @@ BUILTIN(Uint8ArrayPrototypeSetFromBase64) {
         handle(Smi::zero(), isolate), handle(Smi::zero(), isolate));
   }
 
+  if (StackLimitCheck(isolate).HasOverflowed()) {
+    return isolate->StackOverflow();
+  }
+
   // 14. Let result be FromBase64(string, alphabet, lastChunkHandling,
   //     byteLength).
   // 15. Let bytes be result.[[Bytes]].
   // 16. Let written be the length of bytes.
   // 17. NOTE: FromBase64 does not invoke any user code, so the ArrayBuffer
   //     backing into cannot have been detached or shrunk.
-  size_t input_length;
   size_t output_length;
   simdutf::result simd_result;
   {
     DisallowGarbageCollection no_gc;
     String::FlatContent input_content = input_string->GetFlatContent(no_gc);
+    SBXCHECK(input_content.IsFlat());
+#ifdef V8_ENABLE_SANDBOX
+    // DecodeBase64SandboxSafe tolerates concurrent in-sandbox character
+    // mutations by copying chunks out-of-sandbox before decoding.
+    input_content.UnsafeDisableChecksumVerification();
+#endif
     if (input_content.IsOneByte()) {
-      const unsigned char* input_vector =
-          input_content.ToOneByteVector().data();
-      input_length = input_content.ToOneByteVector().size();
       simd_result = ArrayBufferSetFromBase64(
-          reinterpret_cast<const char*>(input_vector), input_length,
+          base::Vector<const char>::cast(input_content.ToOneByteVector()),
           array_length, options_pair.first, options_pair.second, uint8array,
           output_length);
     } else {
-      const base::uc16* input_vector = input_content.ToUC16Vector().data();
-      input_length = input_content.ToUC16Vector().size();
+      DCHECK(input_content.IsTwoByte());
       simd_result = ArrayBufferSetFromBase64(
-          reinterpret_cast<const char16_t*>(input_vector), input_length,
+          base::Vector<const char16_t>::cast(input_content.ToUC16Vector()),
           array_length, options_pair.first, options_pair.second, uint8array,
           output_length);
     }

@@ -11,6 +11,8 @@ const kDispatchHandleOffset =
     Sandbox.getFieldOffset(kJSFunctionType, 'dispatch_handle');
 const kFeedbackCellOffset =
     Sandbox.getFieldOffset(kJSFunctionType, 'feedback_cell');
+const kCodeWrapperCodeOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('CODE_WRAPPER_TYPE'), 'code');
 
 const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 const getPtr = (obj) => Sandbox.getAddressOf(obj) + kHeapObjectTag;
@@ -135,9 +137,9 @@ const start_wrapper_code_handle = 0x380601; // also happens to be the export's i
 for (let i = 0x1000000; i < 0x10c0000; i += 4) {
   if (
     memory.getUint32(i, true) == kCodeWrapperMap &&
-    memory.getUint32(i + 4, true) == start_wrapper_code_handle
+    memory.getUint32(i + kCodeWrapperCodeOffset, true) == start_wrapper_code_handle
   ) {
-    memory.setUint32(i + 4, fake_start_code_handle, true);
+    memory.setUint32(i + kCodeWrapperCodeOffset, fake_start_code_handle, true);
   }
 }
 

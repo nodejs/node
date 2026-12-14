@@ -2,7 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <algorithm>
+
 #include "include/libplatform/libplatform.h"
+#include "include/v8-initialization.h"
 #include "include/v8-profiler.h"
 #include "src/api/api-inl.h"
 #include "src/base/vector.h"
@@ -105,6 +108,12 @@ class MockPlatform final : public v8::Platform {
 
   void ExecuteTasks() { task_runner_->ExecuteTasks(); }
   void ExecuteNestedTasks() { task_runner_->ExecuteNestedTasks(); }
+
+  size_t NumValidJobHandles() const {
+    return std::count_if(
+        job_handles_.begin(), job_handles_.end(),
+        [](MockJobHandle* handle) { return handle->IsValid(); });
+  }
 
  private:
   class MockTaskRunner final : public TaskRunner {
@@ -378,12 +387,10 @@ using StreamingCompilationTest = WithIsolateScopeMixin<WithIsolateMixin<
 #define STREAM_TEST(name)                                                  \
   void RunStream_##name(MockPlatform*, v8::Isolate*);                      \
   TEST_F(StreamingCompilationTest, Async##name) {                          \
-    if (i::v8_flags.memory_balancer) return;                               \
     RUN_STREAM(name);                                                      \
   }                                                                        \
                                                                            \
   TEST_F(StreamingCompilationTest, SingleThreaded##name) {                 \
-    if (i::v8_flags.memory_balancer) return;                               \
     i::FlagScope<bool> single_threaded_scope(&i::v8_flags.single_threaded, \
                                              true);                        \
     RUN_STREAM(name);                                                      \
@@ -395,11 +402,10 @@ constexpr const char* kExportNames[] = {"a", "b", "c"};
 // Create a valid module with 3 functions.
 ZoneBuffer GetValidModuleBytes(Zone* zone) {
   ZoneBuffer buffer(zone);
-  TestSignatures sigs;
   WasmModuleBuilder builder(zone);
   uint8_t i = 0;
   for (const char* export_name : kExportNames) {
-    WasmFunctionBuilder* f = builder.AddFunction(sigs.i_iii());
+    WasmFunctionBuilder* f = builder.AddFunction(TestSignatures::i_iii());
     f->EmitCode({kExprLocalGet, i, kExprEnd});
     CHECK_GE(3, ++i);
     builder.AddExport(export_name, f);
@@ -548,20 +554,19 @@ STREAM_TEST(TestCutAfterOneFunctionCompilerFinishesFirst) {
 // Create a module with an invalid global section.
 ZoneBuffer GetModuleWithInvalidSection(Zone* zone) {
   ZoneBuffer buffer(zone);
-  TestSignatures sigs;
   WasmModuleBuilder builder(zone);
   // Add an invalid global to the module. The decoder will fail there.
   builder.AddGlobal(kWasmVoid, true, WasmInitExpr::GlobalGet(12));
   {
-    WasmFunctionBuilder* f = builder.AddFunction(sigs.i_iii());
+    WasmFunctionBuilder* f = builder.AddFunction(TestSignatures::i_iii());
     f->EmitCode({kExprLocalGet, 0, kExprEnd});
   }
   {
-    WasmFunctionBuilder* f = builder.AddFunction(sigs.i_iii());
+    WasmFunctionBuilder* f = builder.AddFunction(TestSignatures::i_iii());
     f->EmitCode({kExprLocalGet, 1, kExprEnd});
   }
   {
-    WasmFunctionBuilder* f = builder.AddFunction(sigs.i_iii());
+    WasmFunctionBuilder* f = builder.AddFunction(TestSignatures::i_iii());
     f->EmitCode({kExprLocalGet, 2, kExprEnd});
   }
   builder.WriteTo(&buffer);
@@ -1297,11 +1302,10 @@ STREAM_TEST(TestModuleWithDataSection) {
 STREAM_TEST(TestModuleWithImportedFunction) {
   StreamTester tester(isolate);
   ZoneBuffer buffer(tester.zone());
-  TestSignatures sigs;
   WasmModuleBuilder builder(tester.zone());
-  builder.AddImport("Test", sigs.i_iii());
+  builder.AddImport("Test", TestSignatures::i_iii());
   {
-    WasmFunctionBuilder* f = builder.AddFunction(sigs.i_iii());
+    WasmFunctionBuilder* f = builder.AddFunction(TestSignatures::i_iii());
     f->EmitCode({kExprLocalGet, 0, kExprEnd});
   }
   builder.WriteTo(&buffer);
@@ -1329,13 +1333,12 @@ STREAM_TEST(TestIncrementalCaching) {
       });
 
   ZoneBuffer buffer(tester.zone());
-  TestSignatures sigs;
   WasmModuleBuilder builder(tester.zone());
   builder.AddMemory(1);
 
   std::string_view function_names[] = {"f0", "f1", "f2"};
   for (int i = 0; i < 3; ++i) {
-    WasmFunctionBuilder* f = builder.AddFunction(sigs.v_v());
+    WasmFunctionBuilder* f = builder.AddFunction(TestSignatures::v_v());
 
     constexpr int64_t val = 0x123456789abc;
     constexpr int index = 0x1234;
@@ -1906,7 +1909,7 @@ STREAM_TEST(RegressCachingTimeoutStuckAfterHardThreshold) {
 
   // Set the hard threshold to 2x a single function's code size, so that a
   // single function stays below it while two or more functions reach it.
-  v8_flags.wasm_caching_hard_threshold = static_cast<int>(2 * one_func_size);
+  v8_flags.wasm_caching_hard_threshold.Set(static_cast<int>(2 * one_func_size));
 
   // Step 2: Before the timeout expires, tier up more functions such that the
   // hard threshold is reached. This triggers caching immediately and resets
@@ -2045,9 +2048,8 @@ STREAM_TEST(TestProfilingMidStreaming) {
   // Build module with one exported (named) function.
   ZoneBuffer buffer(zone);
   {
-    TestSignatures sigs;
     WasmModuleBuilder builder(zone);
-    WasmFunctionBuilder* f = builder.AddFunction(sigs.v_v());
+    WasmFunctionBuilder* f = builder.AddFunction(TestSignatures::v_v());
     f->EmitCode({kExprEnd});
     builder.AddExport("foo", f);
     builder.WriteTo(&buffer);
@@ -2085,10 +2087,9 @@ STREAM_TEST(TierDownWithError) {
 
   ZoneBuffer buffer(zone);
   {
-    TestSignatures sigs;
     WasmModuleBuilder builder(zone);
     // Type error at i32.add.
-    builder.AddFunction(sigs.v_v())->Emit(kExprI32Add);
+    builder.AddFunction(TestSignatures::v_v())->Emit(kExprI32Add);
     builder.WriteTo(&buffer);
   }
 
@@ -2111,22 +2112,27 @@ STREAM_TEST(Regress1334651) {
 }
 
 STREAM_TEST(StreamingErrorCrashKeyReused) {
-  static int alloc_count = 0;
+  struct State {
+    int alloc_count = 0;
+    int set_count = 0;
+    std::string last_value;
+  };
   static int dummy_key = 0;
-  int set_count = 0;
-  std::string last_value;
+  static State* state = nullptr;
+  State local_state;
+  state = &local_state;
 
-  isolate->SetCrashKeyStringCallbacks(
+  v8::V8::SetCrashKeyCallbacks(
       [](const char key[], v8::CrashKeySize size) -> v8::CrashKey {
         CHECK_EQ(0, strcmp(key, "v8-wasm-streaming-error"));
         CHECK_EQ(v8::CrashKeySize::Size1024, size);
-        ++alloc_count;
+        ++state->alloc_count;
         return &dummy_key;
       },
-      [&](v8::CrashKey key, const std::string_view value) {
+      [](v8::CrashKey key, std::string_view value) {
         CHECK_EQ(&dummy_key, key);
-        ++set_count;
-        last_value = std::string(value);
+        ++state->set_count;
+        state->last_value = std::string(value);
       });
 
   {
@@ -2136,9 +2142,9 @@ STREAM_TEST(StreamingErrorCrashKeyReused) {
     tester.FinishStream();
     tester.RunCompilerTasks();
     CHECK(tester.IsPromiseRejected());
-    CHECK_EQ(1, alloc_count);
-    CHECK_EQ(1, set_count);
-    CHECK_EQ("StreamingDecoder failed", last_value);
+    CHECK_EQ(1, local_state.alloc_count);
+    CHECK_EQ(1, local_state.set_count);
+    CHECK_EQ("StreamingDecoder failed", local_state.last_value);
   }
 
   {
@@ -2149,12 +2155,161 @@ STREAM_TEST(StreamingErrorCrashKeyReused) {
     tester.FinishStream();
     tester.RunCompilerTasks();
     CHECK(tester.IsPromiseRejected());
-    CHECK_EQ(1, alloc_count);
-    CHECK_EQ(2, set_count);
-    CHECK(last_value.starts_with("ModuleDecoder: "));
+    CHECK_EQ(1, local_state.alloc_count);
+    CHECK_EQ(2, local_state.set_count);
+    CHECK(local_state.last_value.starts_with("ModuleDecoder: "));
   }
 
-  isolate->SetCrashKeyStringCallbacks(nullptr, nullptr);
+  // A secondary (e.g. worker) Isolate uses the process-wide callbacks
+  // registered via V8::SetCrashKeyCallbacks.
+  {
+    std::unique_ptr<v8::ArrayBuffer::Allocator> allocator(
+        v8::ArrayBuffer::Allocator::NewDefaultAllocator());
+    v8::Isolate::CreateParams create_params;
+    create_params.array_buffer_allocator = allocator.get();
+    v8::Isolate* worker_isolate = v8::Isolate::New(create_params);
+    {
+      v8::Isolate::Scope isolate_scope(worker_isolate);
+      v8::HandleScope handle_scope(worker_isolate);
+      v8::Local<v8::Context> worker_context = v8::Context::New(worker_isolate);
+      v8::Context::Scope context_scope(worker_context);
+
+      StreamTester tester(worker_isolate);
+      const uint8_t truncated_header[] = {0x00, 0x01, 0x02, 0x03};
+      tester.OnBytesReceived(truncated_header, arraysize(truncated_header));
+      tester.FinishStream();
+      tester.RunCompilerTasks();
+      CHECK(tester.IsPromiseRejected());
+      CHECK_EQ(1, local_state.alloc_count);
+      CHECK_EQ(3, local_state.set_count);
+      CHECK_EQ("StreamingDecoder failed", local_state.last_value);
+    }
+    worker_isolate->Dispose();
+  }
+
+  // Eager baseline compilation failing after OnFinishedStream (via
+  // CompilationStateCallback -> DoSync<Fail>() in async mode, or synchronously
+  // in OnFinishedStream in single-threaded mode).
+  if (!i::v8_flags.wasm_jitless) {
+    i::FlagScope<bool> eager_compile(&i::v8_flags.wasm_lazy_compilation, false);
+    i::FlagScope<int> tasks_scope(&i::v8_flags.wasm_num_compilation_tasks,
+                                  i::v8_flags.single_threaded
+                                      ? 0
+                                      : i::v8_flags.wasm_num_compilation_tasks);
+    StreamTester tester(isolate);
+    ZoneBuffer buffer(tester.zone());
+    WasmModuleBuilder builder(tester.zone());
+    builder.AddFunction(TestSignatures::v_v())->Emit(kExprI32Add);
+    builder.WriteTo(&buffer);
+    tester.OnBytesReceived(buffer.begin(), buffer.size());
+    tester.FinishStream();
+    tester.RunCompilerTasks();
+    CHECK(tester.IsPromiseRejected());
+    CHECK_EQ(1, local_state.alloc_count);
+    CHECK_EQ(4, local_state.set_count);
+    const char* expected_reason = i::v8_flags.wasm_num_compilation_tasks == 0
+                                      ? "CompilationState failed"
+                                      : "CompilationStateCallback failed";
+    CHECK_EQ(expected_reason, local_state.last_value);
+  }
+
+  // Lazy validation failing during streaming (via ValidateFunctionsStreamingJob
+  // -> OnFinishedStream).
+  {
+    i::FlagScope<bool> lazy_compile(&i::v8_flags.wasm_lazy_compilation, true);
+    StreamTester tester(isolate);
+    ZoneBuffer buffer(tester.zone());
+    WasmModuleBuilder builder(tester.zone());
+    builder.AddFunction(TestSignatures::v_v())->Emit(kExprI32Add);
+    builder.WriteTo(&buffer);
+    tester.OnBytesReceived(buffer.begin(), buffer.size());
+    tester.FinishStream();
+    tester.RunCompilerTasks();
+    CHECK(tester.IsPromiseRejected());
+    CHECK_EQ(1, local_state.alloc_count);
+    CHECK_EQ(i::v8_flags.wasm_jitless ? 4 : 5, local_state.set_count);
+    CHECK(local_state.last_value.starts_with("FunctionValidation: "));
+    CHECK(local_state.last_value.ends_with(" [revalidation failed]"));
+  }
+
+  v8::V8::SetCrashKeyCallbacks(nullptr, nullptr);
+  state = nullptr;
+  CHECK(!i::V8::HasCrashKeyCallbacks());
+}
+
+STREAM_TEST(TestCompilationHintsInliningDuringStreaming) {
+  if (i::v8_flags.wasm_jitless) return;
+  EXPERIMENTAL_FLAG_SCOPE(compilation_hints);
+  FLAG_VALUE_SCOPE(liftoff_only, false);
+
+  const uint8_t caller_code[] = {
+      ADD_COUNT(U32V_1(0),                     // locals count
+                kExprLocalGet, 0,              // local.get 0
+                kExprCallFunction, U32V_1(1),  // call 1
+                kExprEnd)                      // end
+  };
+  const uint8_t callee_code[] = {
+      ADD_COUNT(U32V_1(0),                   // locals count
+                kExprLocalGet, 0, kExprEnd)  // local.get 0; end
+  };
+
+  struct TestConfig {
+    bool use_liftoff;
+    int tier_mask;
+  };
+  const TestConfig configs[] = {
+      {.use_liftoff = true, .tier_mask = 0},
+      {.use_liftoff = true, .tier_mask = 1},
+      {.use_liftoff = false, .tier_mask = 0},
+  };
+  for (size_t i = 0; i < arraysize(configs); ++i) {
+    FLAG_VALUE_SCOPE(liftoff, configs[i].use_liftoff);
+    FLAG_VALUE_SCOPE(wasm_tier_mask_for_testing, configs[i].tier_mask);
+    StreamTester tester(isolate);
+
+    const uint8_t bytes_before_bodies[] = {
+        WASM_MODULE_HEADER,
+        SECTION(Type, ENTRY_COUNT(1), SIG_ENTRY_x_x(kI32Code, kI32Code)),
+        SECTION(Function, ENTRY_COUNT(2), SIG_INDEX(0), SIG_INDEX(0)),
+        // Vary the export name so each iteration has a distinct prefix hash.
+        SECTION(Export, ENTRY_COUNT(1),
+                ADD_COUNT(static_cast<uint8_t>('a' + i)), kExternalFunction,
+                FUNC_INDEX(0)),
+        SECTION(Unknown,
+                ADD_COUNT('m', 'e', 't', 'a', 'd', 'a', 't', 'a', '.', 'c', 'o',
+                          'd', 'e', '.', 'c', 'o', 'm', 'p', 'i', 'l', 'a', 't',
+                          'i', 'o', 'n', '_', 'p', 'r', 'i', 'o', 'r', 'i', 't',
+                          'y'),
+                ENTRY_COUNT(1), 0 /* func_index */, 0 /* byte_offset */,
+                ADD_COUNT(0 /* compilation_priority */,
+                          0 /* optimization_priority */)),
+        SECTION(Unknown,
+                ADD_COUNT('m', 'e', 't', 'a', 'd', 'a', 't', 'a', '.', 'c', 'o',
+                          'd', 'e', '.', 'i', 'n', 's', 't', 'r', '_', 'f', 'r',
+                          'e', 'q'),
+                ENTRY_COUNT(2),                                  // 2 functions
+                0 /* func_index */, ENTRY_COUNT(1),              // 1 hint
+                3 /* byte_offset */, ADD_COUNT(64 /* freq */),   // call 1
+                1 /* func_index */, ENTRY_COUNT(1),              // 1 hint
+                1 /* byte_offset */, ADD_COUNT(64 /* freq */)),  // local.get 0
+        kCodeSectionCode,
+        U32V_1(1 + arraysize(caller_code) + arraysize(callee_code)),
+        U32V_1(2),
+    };
+
+    // Receive module header, sections, and caller body, then run compiler
+    // tasks before callee's body has arrived.
+    tester.OnBytesReceived(bytes_before_bodies, arraysize(bytes_before_bodies));
+    tester.OnBytesReceived(caller_code, arraysize(caller_code));
+    tester.RunCompilerTasks();
+    CHECK(tester.IsPromisePending());
+
+    // Now deliver callee's body and finish the stream.
+    tester.OnBytesReceived(callee_code, arraysize(callee_code));
+    tester.FinishStream();
+    tester.RunCompilerTasks();
+    CHECK(tester.IsPromiseFulfilled());
+  }
 }
 
 // Regression test for crbug.com/580857997: finishing a stream (success,
@@ -2170,9 +2325,9 @@ STREAM_TEST(FinishStreamInApiInterruptIsDeferred) {
   ZoneBuffer invalid_bytes = GetModuleWithInvalidSection(&zone);
   ZoneBuffer invalid_code_bytes(&zone);
   {
-    TestSignatures sigs;
     WasmModuleBuilder builder(&zone);
-    builder.AddFunction(sigs.v_v())->EmitCode({kExprI32Add, kExprEnd});
+    builder.AddFunction(TestSignatures::v_v())
+        ->EmitCode({kExprI32Add, kExprEnd});
     builder.WriteTo(&invalid_code_bytes);
   }
 
@@ -2390,6 +2545,70 @@ STREAM_TEST(TestDestroyDuringDeserializationFinish) {
         compilation.reset();
       });
   CHECK(resolved);
+}
+
+STREAM_TEST(Regress591224147) {
+  FLAG_VALUE_SCOPE(wasm_native_module_cache, true);
+
+  // Module without a code section: OnFinishedStream looks it up directly in the
+  // NativeModuleCache rather than going through ProcessCodeSectionHeader.
+  const uint8_t bytes[] = {WASM_MODULE_HEADER};
+
+  // First compile with wasm_num_compilation_tasks > 0 so the cached
+  // NativeModule retains valid blocking compile job handles.
+  StreamTester tester1(isolate);
+  {
+    FLAG_VALUE_SCOPE(wasm_num_compilation_tasks, 1);
+    tester1.OnBytesReceived(bytes, arraysize(bytes));
+    size_t valid_handles_before = platform->NumValidJobHandles();
+    tester1.FinishStream();
+    CHECK_GT(platform->NumValidJobHandles(), valid_handles_before);
+    tester1.RunCompilerTasks();
+    CHECK(tester1.IsPromiseFulfilled());
+  }
+
+  // Subsequent streaming compilations with wasm_num_compilation_tasks == 0
+  // that hit the NativeModuleCache must not join the cached module's compile
+  // jobs, since JobHandle::Join() is not thread-safe across concurrent cache
+  // hits. Bracket FinishStream() directly (before RunCompilerTasks()
+  // allocates on the heap) so unrelated GC jobs do not affect
+  // NumValidJobHandles().
+  {
+    FLAG_VALUE_SCOPE(wasm_num_compilation_tasks, 0);
+    StreamTester tester2(isolate);
+    tester2.OnBytesReceived(bytes, arraysize(bytes));
+    size_t valid_handles_before = platform->NumValidJobHandles();
+    CHECK_GT(valid_handles_before, 0u);
+    tester2.FinishStream();
+    CHECK_EQ(valid_handles_before, platform->NumValidJobHandles());
+    tester2.RunCompilerTasks();
+    CHECK(tester2.IsPromiseFulfilled());
+    CHECK_EQ(tester1.native_module().raw(), tester2.native_module().raw());
+  }
+
+  // Also test a cache hit when the cached module's blocking compile jobs have
+  // already been joined (via SyncCompile).
+  const uint8_t bytes2[] = {WASM_MODULE_HEADER, SECTION(Unknown, 0)};
+  {
+    FLAG_VALUE_SCOPE(wasm_num_compilation_tasks, 0);
+    Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate);
+    ErrorThrower thrower(i_isolate, "Regress591224147");
+    DirectHandle<WasmModuleObject> sync_module =
+        GetWasmEngine()
+            ->SyncCompile(i_isolate,
+                          WasmEnabledFeatures::FromIsolate(i_isolate),
+                          CompileTimeImports{}, &thrower,
+                          base::UniqueCopyOf(base::VectorOf(bytes2)))
+            .ToHandleChecked();
+    CHECK(!thrower.error());
+
+    StreamTester tester3(isolate);
+    tester3.OnBytesReceived(bytes2, arraysize(bytes2));
+    tester3.FinishStream();
+    tester3.RunCompilerTasks();
+    CHECK(tester3.IsPromiseFulfilled());
+    CHECK_EQ(sync_module->native_module().raw(), tester3.native_module().raw());
+  }
 }
 
 #undef STREAM_TEST

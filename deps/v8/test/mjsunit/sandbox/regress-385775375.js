@@ -22,9 +22,11 @@ function corruptInBackground(address, valueA, valueB) {
   return new Worker(workerCode, { type: 'function' });
 }
 
+let kMapBitField2Offset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('MAP_TYPE'), 'bit_field2');
 let ar_addr = Sandbox.getAddressOf(ar);
-let ar_map = sbx_memory.getUint32(ar_addr, true);
-let bit_field2_addr = ar_map + 10;
+let ar_map = sbx_memory.getUint32(ar_addr, true) - 1;
+let bit_field2_addr = ar_map + kMapBitField2Offset;
 let bit_field2_val = sbx_memory.getUint8(bit_field2_addr);
 
 let worker = corruptInBackground(

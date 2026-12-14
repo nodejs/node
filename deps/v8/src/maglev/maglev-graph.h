@@ -75,17 +75,15 @@ class Graph final : public ZoneObject {
         holey_float64_constants_(zone()),
         heap_number_constants_(zone()),
         parameters_(zone()),
-        eager_deopt_top_frames_(zone()),
-        lazy_deopt_top_frames_(zone()),
         inlineable_calls_(zone()),
         peelable_loops_(zone()),
-        allocations_escape_map_(zone()),
         allocations_elide_map_(zone()),
         register_inputs_(),
         heap_constants_(zone()),
         trusted_constants_(zone()),
         inlined_functions_(zone()),
-        inlining_tree_debug_info_(nullptr) {}
+        inlining_tree_debug_info_(nullptr),
+        kna_pool_(zone()) {}
 
   BasicBlock* operator[](int i) { return blocks_[i]; }
   const BasicBlock* operator[](int i) const { return blocks_[i]; }
@@ -130,6 +128,11 @@ class Graph final : public ZoneObject {
   void set_blocks(ZoneVector<BasicBlock*> blocks) { blocks_ = blocks; }
 
   void RemoveUnreachableBlocks();
+
+  // Constant-folds |block|'s BranchControlNode into an unconditional Jump to
+  // the taken target, unlinks |block| from the non-taken successor, and marks
+  // the graph as potentially having unreachable blocks.
+  Jump* FoldBranch(BasicBlock* block, bool if_true);
 
   uint32_t tagged_stack_slots() const { return tagged_stack_slots_; }
   uint32_t untagged_stack_slots() const { return untagged_stack_slots_; }
@@ -209,44 +212,16 @@ class Graph final : public ZoneObject {
 
   MaglevPeelableLoops& peelable_loops() { return peelable_loops_; }
 
-  const ZoneAbslFlatHashSet<DeoptFrame*>& eager_deopt_top_frames() const {
-    return eager_deopt_top_frames_;
-  }
-  void AddEagerTopFrame(DeoptFrame* frame) {
-    eager_deopt_top_frames_.insert(frame);
-  }
-
-  const ZoneAbslFlatHashMap<DeoptFrame*, std::pair<interpreter::Register, int>>&
-  lazy_deopt_top_frames() const {
-    return lazy_deopt_top_frames_;
-  }
-  void AddLazyTopFrame(DeoptFrame* frame, interpreter::Register result_location,
-                       int result_size) {
-    auto it = lazy_deopt_top_frames_.find(frame);
-    if (it == lazy_deopt_top_frames_.end()) {
-      lazy_deopt_top_frames_.emplace(
-          frame, std::make_pair(result_location, result_size));
-    }
-  }
-
-  void ClearRecordedFrames() {
-    eager_deopt_top_frames_.clear();
-    lazy_deopt_top_frames_.clear();
-  }
-
   void UnwrapDeoptFrames();
 
   // Running JS2, 99.99% of the cases, we have less than 2 dependencies.
-  using SmallAllocationVector = SmallZoneVector<InlinedAllocation*, 2>;
+  using SmallAllocationVector = SmallZoneVector<Allocation*, 2>;
 
-  // If the key K of the map escape, all the set allocations_escape_map[K] must
-  // also escape.
-  ZoneMap<InlinedAllocation*, SmallAllocationVector>& allocations_escape_map() {
-    return allocations_escape_map_;
-  }
+  bool has_allocations() const { return has_allocations_; }
+  void set_has_allocations() { has_allocations_ = true; }
   // The K of the map can be elided if it hasn't escaped and all the set
   // allocations_elide_map[K] can also be elided.
-  ZoneMap<InlinedAllocation*, SmallAllocationVector>& allocations_elide_map() {
+  ZoneMap<Allocation*, SmallAllocationVector>& allocations_elide_map() {
     return allocations_elide_map_;
   }
 
@@ -255,6 +230,10 @@ class Graph final : public ZoneObject {
   ZoneVector<OptimizedCompilationInfo::InlinedFunctionHolder>&
   inlined_functions() {
     return inlined_functions_;
+  }
+  bool HasReachedMaxInliningId() const {
+    return static_cast<int>(inlined_functions_.size()) >
+           SourcePosition::MaxInliningId();
   }
   InliningTreeDebugInfo* inlining_tree_debug_info() const {
     return inlining_tree_debug_info_;
@@ -359,7 +338,7 @@ class Graph final : public ZoneObject {
     return dead_value;
   }
 
-  ValueNode* GetConstant(compiler::ObjectRef ref);
+  V8_EXPORT_PRIVATE ValueNode* GetConstant(compiler::ObjectRef ref);
 
   ValueNode* GetTrustedConstant(compiler::HeapObjectRef ref,
                                 TrustedPointerTag tag);
@@ -382,6 +361,12 @@ class Graph final : public ZoneObject {
 
   MaglevCompilationInfo* compilation_info() const { return compilation_info_; }
 
+#if defined(V8_FUZZILLI) || defined(V8_REDLINE)
+  void ExtractOptimizedCodeCoverage();
+#endif
+
+  KnownNodeAspects::KNAPool* kna_pool() { return &kna_pool_; }
+
  private:
   MaglevCompilationInfo* compilation_info_;
   uint32_t tagged_stack_slots_ = kMaxUInt32;
@@ -401,13 +386,9 @@ class Graph final : public ZoneObject {
   ZoneMap<uint64_t, HoleyFloat64Constant*> holey_float64_constants_;
   ZoneMap<uint64_t, HeapConstant*> heap_number_constants_;
   ZoneVector<ValueNode*> parameters_;
-  ZoneAbslFlatHashSet<DeoptFrame*> eager_deopt_top_frames_;
-  ZoneAbslFlatHashMap<DeoptFrame*, std::pair<interpreter::Register, int>>
-      lazy_deopt_top_frames_;
   MaglevCallSiteCandidates inlineable_calls_;
   MaglevPeelableLoops peelable_loops_;
-  ZoneMap<InlinedAllocation*, SmallAllocationVector> allocations_escape_map_;
-  ZoneMap<InlinedAllocation*, SmallAllocationVector> allocations_elide_map_;
+  ZoneMap<Allocation*, SmallAllocationVector> allocations_elide_map_;
   RegList register_inputs_;
   compiler::ZoneRefMap<compiler::HeapObjectRef, HeapConstant*> heap_constants_;
   compiler::ZoneRefMap<compiler::HeapObjectRef, TrustedConstant*>
@@ -415,7 +396,9 @@ class Graph final : public ZoneObject {
   ZoneVector<OptimizedCompilationInfo::InlinedFunctionHolder>
       inlined_functions_;
   InliningTreeDebugInfo* inlining_tree_debug_info_;
+  KnownNodeAspects::KNAPool kna_pool_;
 
+  bool has_allocations_ = false;
   bool has_recursive_calls_ = false;
   int total_inlined_bytecode_size_ = 0;
   int total_inlined_bytecode_size_small_ = 0;
@@ -444,11 +427,13 @@ class Graph final : public ZoneObject {
     return node;
   }
 
-  template <typename NodeT, typename T>
-  NodeT* GetOrAddNewConstantNode(ZoneMap<T, NodeT*>& container, T constant) {
+  template <typename NodeT, typename T, typename... Args>
+  NodeT* GetOrAddNewConstantNode(ZoneMap<T, NodeT*>& container, T constant,
+                                 Args&&... args) {
     auto it = container.find(constant);
     if (it == container.end()) {
-      NodeT* node = CreateNewConstantNode<NodeT>(0, constant);
+      NodeT* node = CreateNewConstantNode<NodeT>(0, constant,
+                                                 std::forward<Args>(args)...);
       container.emplace(constant, node);
       return node;
     }

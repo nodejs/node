@@ -379,8 +379,20 @@ V8_OBJECT class SharedFunctionInfo : public HeapObject {
   inline int32_t unique_id() const;
   inline void set_unique_id(int32_t value);
 
+  // [feedback_slot]: ClosureFeedbackCellArray slot index in the enclosing
+  // function for closures assigned in a consecutive prototype assignment
+  // sequence (SetPrototypeProperties), used for lazy closure instantiation
+  // (see InstantiateLazyClosureGetter). Stored shifted by +1 in feedback_slot_
+  // so kNoFeedbackSlot (0) means unset.
+  static constexpr uint16_t kNoFeedbackSlot = 0;
+  static constexpr int kMaxFeedbackSlot = kMaxUInt16 - 1;
+
+  // Returns true if a prototype closure feedback slot was assigned at compile
+  // time.
+  inline bool has_feedback_slot() const;
+  // Returns the 0-based ClosureFeedbackCellArray slot index. Requires
+  // has_feedback_slot().
   inline uint16_t feedback_slot() const;
-  inline void set_feedback_slot(uint16_t value);
 
   // Initializes the SharedFunctionInfo after allocation. Leaves the
   // SharedFunctionInfo in a state where it is safe for the GC to visit it.
@@ -388,7 +400,7 @@ V8_OBJECT class SharedFunctionInfo : public HeapObject {
   // Important: These constructors MUST not allocate.
   SharedFunctionInfo(const AllocationWitness& witness, int unique_id);
   SharedFunctionInfo(const AllocationWitness& witness,
-                     Tagged<SharedFunctionInfo> other,
+                     Tagged<SharedFunctionInfo> other, int unique_id,
                      IsolateForSandbox isolate);
 
   V8_EXPORT_PRIVATE static constexpr Tagged<Smi> const kNoSharedNameSentinel =
@@ -397,6 +409,11 @@ V8_OBJECT class SharedFunctionInfo : public HeapObject {
   // [name]: Returns shared name if it exists or an empty string otherwise.
   inline Tagged<String> Name() const;
   inline void SetName(Tagged<String> name);
+
+  // For wrapped functions (created via ScriptCompiler::CompileFunction),
+  // returns the number of outer WITH_SCOPE context extensions in the outer
+  // ScopeInfo chain.
+  inline uint32_t context_extension_count() const;
 
   // Get the code object which represents the execution of this function.
   V8_EXPORT_PRIVATE Tagged<Code> GetCode(Isolate* isolate) const;
@@ -413,10 +430,18 @@ V8_OBJECT class SharedFunctionInfo : public HeapObject {
                                    int function_literal_id,
                                    bool reset_preparsed_scope_data = true);
 
-  // Copy the data from another SharedFunctionInfo. Used for copying data into
-  // and out of a placeholder SharedFunctionInfo, for off-thread compilation
-  // which is not allowed to touch a main-thread-visible SharedFunctionInfo.
-  void CopyFrom(Tagged<SharedFunctionInfo> other, IsolateForSandbox isolate);
+  // Copy compiled data from another SharedFunctionInfo onto `this`, preserving
+  // `script_` and `unique_id_`. Immutable identity fields (`length_`,
+  // `formal_parameter_count_`, `function_token_offset_`, and
+  // `function_literal_id_`) must already match. Never mutates `other` itself
+  // (since `CloneSharedFunctionInfo` calls `CopyFrom` off-thread with live
+  // main-thread `other`); when `this` has an inline `v8::Function::SetName`
+  // and `other` has a non-RO `ScopeInfo`, propagates the inline name onto
+  // `other`'s `ScopeInfo::FunctionName` and recomputes `this`'s
+  // `function_map_index`. Used when cloning SFIs or installing merged or
+  // background-compiled data onto an existing main-thread SharedFunctionInfo.
+  V8_EXPORT_PRIVATE void CopyFrom(Tagged<SharedFunctionInfo> other,
+                                  IsolateForSandbox isolate);
 
   // Layout description of the optimized code map.
   static const int kEntriesStart = 0;
@@ -442,6 +467,31 @@ V8_OBJECT class SharedFunctionInfo : public HeapObject {
   inline void set_raw_scope_info(Tagged<ScopeInfo> scope_info,
                                  WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
+  // Controls whether `ReuseScopeInfo` backfills unset sentinel/undefined name
+  // slots on `scope_info`. Only safe when no live SFI already owns
+  // `scope_info` (e.g. a ScopeInfo leaked via a child SFI's `outer_scope_info`
+  // from an aborted parallel compile); when an existing SFI owns `scope_info`,
+  // mutating `FunctionName` would desync that SFI's `function_map_index`.
+  using BackfillUnsetNames =
+      base::StrongAlias<struct BackfillUnsetNamesTag, bool>;
+
+  // Attach an existing ScopeInfo without overwriting already-initialized name
+  // slots (optionally backfilling unset sentinel/undefined slots when no live
+  // SFI owns `scope_info`), and update function_map_index to match the
+  // ScopeInfo's shared name. `BackfillUnsetNames{true}` must only be used on
+  // the main thread inside `DisallowGarbageCollection`.
+  inline void ReuseScopeInfo(Tagged<ScopeInfo> scope_info,
+                             BackfillUnsetNames backfill_unset_names,
+                             WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
+
+  // Detach compiled data, outer scope/feedback metadata, and ScopeInfo from a
+  // discarded new-script SFI (e.g. a deserialized or streamed SFI not published
+  // into the cached Script) so it neither shares a BytecodeArray with the
+  // surviving SFI (which GC bytecode flushing would morph in place using
+  // missing source positions) nor shares a live ScopeInfo whose FunctionName
+  // mutations could desync function_map_index before GC sweeps it.
+  inline void ClearOnDiscard();
+
   inline void SetScopeInfo(Tagged<ScopeInfo> scope_info,
                            WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
@@ -463,8 +513,19 @@ V8_OBJECT class SharedFunctionInfo : public HeapObject {
   // Get the outer scope info whether this function is compiled or not.
   inline bool HasOuterScopeInfo() const;
   inline Tagged<ScopeInfo> GetOuterScopeInfo() const;
-  inline Tagged<ScopeInfo> TryGetScopeInfoForMerge() const;
-  inline Tagged<ScopeInfo> TryGetOuterScopeInfo() const;
+  enum class MergeScopeInfoKind {
+    kOwn,
+    kOuter,
+    kEmpty,
+  };
+  // Concurrently-safe read of the own ScopeInfo (setting `*kind` to kOwn) or
+  // outer ScopeInfo (if uncompiled without own ScopeInfo, setting `*kind` to
+  // kOuter) for background merging. Re-reads and returns the newly installed
+  // own ScopeInfo if a concurrent compile overwrites raw outer scope info with
+  // FeedbackMetadata, and returns empty_scope_info (setting `*kind` to kEmpty)
+  // only if neither is present.
+  inline Tagged<ScopeInfo> TryGetScopeInfoForMerge(
+      MergeScopeInfoKind* kind) const;
 
   // [feedback metadata] Metadata template for feedback vectors of instances of
   // this function.
@@ -597,7 +658,8 @@ V8_OBJECT class SharedFunctionInfo : public HeapObject {
       WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
   DECL_GETTER(HasBaselineCode, bool)
   DECL_RELEASE_ACQUIRE_ACCESSORS(baseline_code, Tagged<Code>)
-  inline void FlushBaselineCode();
+  // Returns the baseline code that was flushed.
+  inline Tagged<Code> FlushBaselineCode();
   struct BytecodeArrays {
     Tagged<BytecodeArray> original;
     Tagged<BytecodeArray> active;
@@ -655,7 +717,7 @@ V8_OBJECT class SharedFunctionInfo : public HeapObject {
 
   // All DebugInfo accessors forward to the Debug object which stores DebugInfo
   // objects in a sidetable.
-  bool HasDebugInfo(Isolate* isolate) const;
+  V8_EXPORT_PRIVATE bool HasDebugInfo(Isolate* isolate) const;
   V8_EXPORT_PRIVATE Tagged<DebugInfo> GetDebugInfo(Isolate* isolate) const;
   V8_EXPORT_PRIVATE std::optional<Tagged<DebugInfo>> TryGetDebugInfo(
       Isolate* isolate) const;
@@ -789,7 +851,8 @@ V8_OBJECT class SharedFunctionInfo : public HeapObject {
 
   // Disable (further) attempted optimization of all functions sharing this
   // shared function info.
-  void DisableOptimization(Isolate* isolate, BailoutReason reason);
+  V8_EXPORT_PRIVATE void DisableOptimization(Isolate* isolate,
+                                             BailoutReason reason);
 
   // This class constructor needs to call out to an instance fields
   // initializer. This flag is set when creating the
@@ -970,14 +1033,14 @@ V8_OBJECT class SharedFunctionInfo : public HeapObject {
   static_assert(Flags::FunctionSyntaxKindBits::is_valid(
       FunctionSyntaxKind::kLastFunctionSyntaxKind));
 
-  // Sets the bytecode in {shared}'s DebugInfo as the bytecode to
+  // Sets the bytecode in {debug_info} as the bytecode to
   // be returned by following calls to GetActiveBytecodeArray. Stores a
   // reference to the original bytecode in the DebugInfo.
-  static void InstallDebugBytecode(DirectHandle<SharedFunctionInfo> shared,
+  static void InstallDebugBytecode(DirectHandle<DebugInfo> debug_info,
                                    Isolate* isolate);
   // Removes the debug bytecode and restores the original bytecode to be
   // returned by following calls to GetActiveBytecodeArray.
-  static void UninstallDebugBytecode(Tagged<SharedFunctionInfo> shared,
+  static void UninstallDebugBytecode(Tagged<DebugInfo> debug_info,
                                      Isolate* isolate);
 
 #ifdef DEBUG
@@ -1019,19 +1082,17 @@ V8_OBJECT class SharedFunctionInfo : public HeapObject {
   FRIEND_TEST(PreParserTest, LazyFunctionLength);
 
   inline Tagged<BytecodeArray> GetBytecodeArrayInternal(Isolate* isolate) const;
+  // Sets the 0-based ClosureFeedbackCellArray slot index for lazy prototype
+  // closure instantiation. Must only be called once during SharedFunctionInfo
+  // initialization.
+  inline void set_feedback_slot(int slot);
 
  public:
   V8_TQ_CUSTOM_WEAK
   TrustedPointerMember<ExposedTrustedObject, kTrustedDataTrustedPointerRange>
       trusted_function_data_;
-  // Set the function data to the "illegal" builtin by default. Ideally we'd use
-  // some sort of "uninitialized" marker here, but it's cheaper to use a valid
-  // builtin and avoid having to do uninitialized checks elsewhere.
-  TaggedMember<Object> untrusted_function_data_{
-      Smi::FromEnum(Builtin::kIllegal)};
-  // Set the name to the no-name sentinel, this can be updated later.
-  TaggedMember<UnionOf<Smi, String, ScopeInfo>> name_or_scope_info_{
-      kNoSharedNameSentinel};
+  TaggedMember<Object> untrusted_function_data_;
+  TaggedMember<UnionOf<Smi, String, ScopeInfo>> name_or_scope_info_;
   TaggedMember<UnionOf<ScopeInfo, FeedbackMetadata, TheHole>>
       outer_scope_info_or_feedback_metadata_;
   TaggedMember<HeapObject> script_ V8_TQ_TYPE(Script | Undefined);
@@ -1046,7 +1107,7 @@ V8_OBJECT class SharedFunctionInfo : public HeapObject {
   std::atomic<int32_t> function_literal_id_ = kInvalidInfoId;
   int32_t unique_id_;
   std::atomic<uint16_t> age_ = 0;
-  std::atomic<uint16_t> feedback_slot_ = 0;
+  uint16_t feedback_slot_ = kNoFeedbackSlot;
 } V8_OBJECT_END;
 
 inline constexpr int SharedFunctionInfo::kEndOfStrongFieldsOffset =

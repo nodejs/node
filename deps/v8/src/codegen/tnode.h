@@ -106,7 +106,7 @@ struct JSDispatchHandleT : Uint32T {
   static constexpr MachineType kMachineType = MachineType::Uint32();
 };
 
-#ifdef V8_ENABLE_SANDBOX
+#ifdef V8_COMPRESS_POINTERS
 struct ExternalPointerT : Uint32T {
   static constexpr MachineType kMachineType = MachineType::Uint32();
 };
@@ -114,7 +114,7 @@ struct ExternalPointerT : Uint32T {
 struct ExternalPointerT : UntaggedT {
   static constexpr MachineType kMachineType = MachineType::Pointer();
 };
-#endif
+#endif  // V8_COMPRESS_POINTERS
 
 #ifdef V8_COMPRESS_POINTERS
 struct CppHeapPointerT : Uint32T {
@@ -162,16 +162,6 @@ struct BoolT : Word32T {
 // Value type of a Turbofan node with two results.
 template <class T1, class T2>
 struct PairT {};
-
-struct Simd128T : UntaggedT {
-  static const MachineRepresentation kMachineRepresentation =
-      MachineRepresentation::kSimd128;
-  static constexpr MachineType kMachineType = MachineType::Simd128();
-};
-
-struct I8x16T : Simd128T {};
-struct I16x8T : Simd128T {};
-struct I32x2T : Simd128T {};
 
 inline constexpr MachineType CommonMachineType(MachineType type1,
                                                MachineType type2) {

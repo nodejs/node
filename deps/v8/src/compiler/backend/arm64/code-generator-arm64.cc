@@ -74,7 +74,7 @@ class Arm64OperandConverter final : public InstructionOperandConverter {
       DCHECK_EQ(0, base::bit_cast<int64_t>(InputDouble(index)));
       return xzr;
     }
-    DCHECK(instr_->InputAt(index)->IsDoubleRegister());
+    DCHECK(instr_->InputAt(index)->IsFPRegister());
     return InputDoubleRegister(index);
   }
 
@@ -167,6 +167,8 @@ class Arm64OperandConverter final : public InstructionOperandConverter {
         return Operand(InputRegister32(index), SXTH);
       case kMode_Operand2_R_SXTW:
         return Operand(InputRegister32(index), SXTW);
+      case kMode_Operand2_R_UXTW:
+      case kMode_Operand2_R_UXTW_I:
       case kMode_MRI:
       case kMode_MRR:
       case kMode_Root:
@@ -197,6 +199,9 @@ class Arm64OperandConverter final : public InstructionOperandConverter {
         return Operand(InputRegister64(index), SXTH);
       case kMode_Operand2_R_SXTW:
         return Operand(InputRegister64(index), SXTW);
+      case kMode_Operand2_R_UXTW:
+        return Operand(InputRegister64(index), UXTW);
+      case kMode_Operand2_R_UXTW_I:
       case kMode_MRI:
       case kMode_MRR:
       case kMode_Root:
@@ -216,12 +221,16 @@ class Arm64OperandConverter final : public InstructionOperandConverter {
       case kMode_Operand2_R_SXTB:
       case kMode_Operand2_R_SXTH:
       case kMode_Operand2_R_SXTW:
+      case kMode_Operand2_R_UXTW:
         break;
       case kMode_Root:
         return MemOperand(kRootRegister, InputInt64(index));
       case kMode_Operand2_R_LSL_I:
         return MemOperand(InputRegister(index + 0), InputRegister(index + 1),
                           LSL, InputInt32(index + 2));
+      case kMode_Operand2_R_UXTW_I:
+        return MemOperand(InputRegister(index + 0), InputRegister32(index + 1),
+                          UXTW, InputInt32(index + 2));
       case kMode_MRI:
         return MemOperand(InputRegister(index + 0), InputInt32(index + 1));
       case kMode_MRR:
@@ -304,6 +313,29 @@ class Arm64OperandConverter final : public InstructionOperandConverter {
 };
 
 namespace {
+
+class OutOfLineTruncateDoubleToI final : public OutOfLineCode {
+ public:
+  OutOfLineTruncateDoubleToI(CodeGenerator* gen, Register result,
+                             DoubleRegister input, StubCallMode stub_mode)
+      : OutOfLineCode(gen),
+        result_(result),
+        input_(input),
+        stub_mode_(stub_mode),
+        lr_status_(gen->frame_access_state()->has_frame()
+                       ? kLRHasBeenSaved
+                       : kLRHasNotBeenSaved) {}
+
+  void Generate() final {
+    __ CallDoubleToI(result_, input_, stub_mode_, lr_status_);
+  }
+
+ private:
+  Register const result_;
+  DoubleRegister const input_;
+  StubCallMode const stub_mode_;
+  LinkRegisterStatus const lr_status_;
+};
 
 class OutOfLineRecordWrite final : public OutOfLineCode {
  public:
@@ -891,12 +923,33 @@ void CodeGenerator::AssembleDispatchHandleRegisterCheck() {
 
 void CodeGenerator::AssertNotDeoptimized() { __ AssertNotDeoptimized(); }
 
+namespace {
+
+bool IsFlagSettingCompare(ArchOpcode opcode) {
+  switch (opcode) {
+    case kArm64Cmp:
+    case kArm64Cmp32:
+    case kArm64Cmn:
+    case kArm64Cmn32:
+    case kArm64Tst:
+    case kArm64Tst32:
+      return true;
+    default:
+      return false;
+  }
+}
+
+}  // namespace
+
 // Assembles an instruction after register allocation, producing machine code.
 CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     Instruction* instr) {
   Arm64OperandConverter i(this, instr);
   InstructionCode opcode = instr->opcode();
   ArchOpcode arch_opcode = ArchOpcodeField::decode(opcode);
+  if (IsFlagSettingCompare(arch_opcode) && FlagsAlreadySet(instr)) {
+    return kSuccess;
+  }
   switch (arch_opcode) {
     case kArchCallCodeObject: {
       CodeEntrypointTag tag =
@@ -1125,7 +1178,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         pc_offset = __ CallCFunction(func, num_gp_parameters, num_fp_parameters,
                                      set_isolate_data_slots, &return_location);
       }
-      RecordSafepoint(instr->reference_map(), pc_offset);
+      RecordSafepoint(instr, pc_offset);
 
       if (instr->HasCallDescriptorFlag(CallDescriptor::kHasExceptionHandler)) {
         handlers_.push_back({nullptr, pc_offset});
@@ -1238,28 +1291,46 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
 
       Register lhs_register = sp;
       uint32_t offset;
+      const bool has_offset = ShouldApplyOffsetToStackCheck(instr, &offset);
 
-      if (ShouldApplyOffsetToStackCheck(instr, &offset)) {
+      if (has_offset) {
         lhs_register = i.TempRegister(0);
-        __ Sub(lhs_register, sp, offset);
+        __ Subs(lhs_register, sp, offset);
       }
 
       constexpr size_t kValueIndex = 0;
       DCHECK(instr->InputAt(kValueIndex)->IsRegister());
-      __ Cmp(lhs_register, i.InputRegister(kValueIndex));
+      if (has_offset) {
+        __ Ccmp(lhs_register, i.InputRegister(kValueIndex), NoFlag, hs);
+      } else {
+        __ Cmp(lhs_register, i.InputRegister(kValueIndex));
+      }
       break;
     }
     case kArchStackCheckOffset:
       __ Move(i.OutputRegister(), Smi::FromInt(GetStackCheckOffset()));
       break;
-    case kArchTruncateDoubleToI:
-      __ TruncateDoubleToI(isolate(), zone(), i.OutputRegister(),
-                           i.InputDoubleRegister(0), DetermineStubCallMode(),
-                           frame_access_state()->has_frame()
-                               ? kLRHasBeenSaved
-                               : kLRHasNotBeenSaved);
-
+    case kArchTruncateDoubleToI: {
+      Register result = i.OutputRegister();
+      DoubleRegister input = i.InputDoubleRegister(0);
+      if (CpuFeatures::IsSupported(JSCVT)) {
+        __ Fjcvtzs(result.W(), input);
+        break;
+      }
+      auto ool = zone()->New<OutOfLineTruncateDoubleToI>(
+          this, result, input, DetermineStubCallMode());
+      // The low 32 bits of the int64 conversion are the ToInt32 result unless
+      // the conversion saturated. Fcvtzs saturates to INT64_MIN or INT64_MAX,
+      // the top two bits of which differ, so doubling the result overflows.
+      // This also sends other values outside [-2^62, 2^62) to the builtin,
+      // which handles every input.
+      __ Fcvtzs(result.X(), input);
+      __ Cmn(result.X(), result.X());
+      __ B(vs, ool->entry());
+      __ Uxtw(result.W(), result.W());
+      __ Bind(ool->exit());
       break;
+    }
     case kArchStoreWithWriteBarrier: {
       RecordWriteMode mode = RecordWriteModeField::decode(instr->opcode());
       // Indirect pointer writes must use a different opcode.
@@ -1291,8 +1362,18 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       if (mode > RecordWriteMode::kValueIsTrustedPointer) {
         __ JumpIfSmi(value, ool->exit());
       }
-      __ CheckPageFlag(object, MemoryChunk::kPointersFromHereAreInterestingMask,
-                       ne, ool->entry());
+      if (mode == RecordWriteMode::kValueIsMap) {
+        // Maps are never allocated in the young generation, so storing a map
+        // never requires the generational barrier. The barrier is thus only
+        // needed while marking. Checking the marking flag instead of the page
+        // flags of the host object avoids jumping to the out-of-line code for
+        // each map store into an old object.
+        __ JumpIfMarking(ool->entry());
+      } else {
+        __ CheckPageFlag(object,
+                         MemoryChunk::kPointersFromHereAreInterestingMask, ne,
+                         ool->entry());
+      }
       __ Bind(ool->exit());
       break;
     }
@@ -1317,12 +1398,17 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       }
 
       DCHECK(v8_flags.verify_write_barriers);
-      Register scratch = i.TempRegister(0);
-      auto ool = zone()->New<OutOfLineVerifySkippedWriteBarrier>(
-          this, object, value, scratch, &unwinding_info_writer_);
-      __ MaybeJumpIfReadOnlyOrSmallSmi(value, ool->exit());
-      __ JumpIfNotSmi(value, ool->entry());
-      __ bind(ool->exit());
+      if (CheckSmiField::decode(instr->opcode())) {
+        Condition is_smi = __ CheckSmi(value);
+        __ Check(is_smi, AbortReason::kTaggedSignedNotSmi);
+      } else {
+        Register scratch = i.TempRegister(0);
+        auto ool = zone()->New<OutOfLineVerifySkippedWriteBarrier>(
+            this, object, value, scratch, &unwinding_info_writer_);
+        __ MaybeJumpIfReadOnlyOrSmallSmi(value, ool->exit());
+        __ JumpIfNotSmi(value, ool->entry());
+        __ bind(ool->exit());
+      }
 
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       __ StoreTaggedField(value, MemOperand(object, offset));
@@ -1368,12 +1454,17 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       __ Add(temp, object, offset);
 
       DCHECK(v8_flags.verify_write_barriers);
-      Register scratch = i.TempRegister(1);
-      auto ool = zone()->New<OutOfLineVerifySkippedWriteBarrier>(
-          this, object, value, scratch, &unwinding_info_writer_);
-      __ MaybeJumpIfReadOnlyOrSmallSmi(value, ool->exit());
-      __ JumpIfNotSmi(value, ool->entry());
-      __ bind(ool->exit());
+      if (CheckSmiField::decode(instr->opcode())) {
+        Condition is_smi = __ CheckSmi(value);
+        __ Check(is_smi, AbortReason::kTaggedSignedNotSmi);
+      } else {
+        Register scratch = i.TempRegister(1);
+        auto ool = zone()->New<OutOfLineVerifySkippedWriteBarrier>(
+            this, object, value, scratch, &unwinding_info_writer_);
+        __ MaybeJumpIfReadOnlyOrSmallSmi(value, ool->exit());
+        __ JumpIfNotSmi(value, ool->entry());
+        __ bind(ool->exit());
+      }
 
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       if (COMPRESS_POINTERS_BOOL) {
@@ -2050,6 +2141,37 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       }
       break;
     }
+    case kArm64ClaimPoke: {
+      // Claim the stack space and store into its lowest slot.
+      int count = i.InputInt32(1);
+      DCHECK_EQ(count % 2, 0);
+      __ AssertSpAligned();
+      MemOperand operand(sp, -count * kSystemPointerSize, PreIndex);
+      if (instr->InputAt(0)->IsSimd128Register()) {
+        __ Str(i.InputSimd128Register(0), operand);
+      } else if (instr->InputAt(0)->IsFPRegister()) {
+        __ Str(i.InputFloat64Register(0), operand);
+      } else {
+        __ Str(i.InputOrZeroRegister64(0), operand);
+      }
+      frame_access_state()->IncreaseSPDelta(count);
+      break;
+    }
+    case kArm64ClaimPokePair: {
+      // Claim the stack space and store into its two lowest slots.
+      int count = i.InputInt32(2);
+      DCHECK_EQ(count % 2, 0);
+      __ AssertSpAligned();
+      MemOperand operand(sp, -count * kSystemPointerSize, PreIndex);
+      if (instr->InputAt(0)->IsFPRegister()) {
+        __ Stp(i.InputFloat64Register(1), i.InputFloat64Register(0), operand);
+      } else {
+        __ Stp(i.InputOrZeroRegister64(1), i.InputOrZeroRegister64(0),
+               operand);
+      }
+      frame_access_state()->IncreaseSPDelta(count);
+      break;
+    }
     case kArm64Poke: {
       Operand operand(i.InputInt32(1) * kSystemPointerSize);
       if (instr->InputAt(0)->IsSimd128Register()) {
@@ -2340,6 +2462,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kArm64Float64Fnmul:
       __ Fnmul(i.OutputDoubleRegister(), i.InputDoubleRegister(0),
                i.InputDoubleRegister(1));
+      break;
+    case kArm64Float16ToFloat32:
+      __ Fcvt(i.OutputDoubleRegister().S(), i.InputDoubleRegister(0).H());
+      break;
+    case kArm64Float32ToFloat16:
+      __ Fcvt(i.OutputDoubleRegister().H(), i.InputDoubleRegister(0).S());
       break;
     case kArm64Float32ToFloat64:
       __ Fcvt(i.OutputDoubleRegister(), i.InputDoubleRegister(0).S());
@@ -2668,47 +2796,43 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       __ StoreSandboxedPointerField(i.InputOrZeroRegister64(0),
                                     i.MemoryOperand(1));
       break;
-    case kArm64LdrH: {
+    case kArm64LdrVb:
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ Ldr(i.OutputDoubleRegister().B(), i.MemoryOperand());
+      break;
+    case kArm64LdrVh:
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       __ Ldr(i.OutputDoubleRegister().H(), i.MemoryOperand());
-      __ Fcvt(i.OutputDoubleRegister().S(), i.OutputDoubleRegister().H());
       break;
-    }
-    case kArm64StrH: {
-      if (instr->InputAt(0)->IsImmediate()) {
-        DCHECK_EQ(0, base::bit_cast<int32_t>(i.InputFloat32(0)));
-        RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-        __ Strh(wzr, i.MemoryOperand(1));
-        break;
-      }
-      UseScratchRegisterScope temps(masm());
-      VRegister tmp_h = temps.AcquireH();
-      __ Fcvt(tmp_h, i.InputFloatRegister(0).S());
-      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-      __ Str(tmp_h, i.MemoryOperand(1));
-      break;
-    }
-    case kArm64LdrS:
+    case kArm64LdrVs:
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       __ Ldr(i.OutputDoubleRegister().S(), i.MemoryOperand());
       break;
-    case kArm64StrS:
-      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-      __ Str(i.InputFloat32OrZeroRegister(0), i.MemoryOperand(1));
-      break;
-    case kArm64LdrD:
+    case kArm64LdrVd:
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       __ Ldr(i.OutputDoubleRegister(), i.MemoryOperand());
       break;
-    case kArm64StrD:
-      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-      __ Str(i.InputFloat64OrZeroRegister(0), i.MemoryOperand(1));
-      break;
-    case kArm64LdrQ:
+    case kArm64LdrVq:
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       __ Ldr(i.OutputSimd128Register(), i.MemoryOperand());
       break;
-    case kArm64StrQ:
+    case kArm64StrVb:
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ Str(i.InputDoubleRegister(0).B(), i.MemoryOperand(1));
+      break;
+    case kArm64StrVh:
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ Str(i.InputDoubleRegister(0).H(), i.MemoryOperand(1));
+      break;
+    case kArm64StrVs:
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ Str(i.InputFloat32OrZeroRegister(0), i.MemoryOperand(1));
+      break;
+    case kArm64StrVd:
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ Str(i.InputFloat64OrZeroRegister(0), i.MemoryOperand(1));
+      break;
+    case kArm64StrVq:
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       __ Str(i.InputSimd128Register(0), i.MemoryOperand(1));
       break;
@@ -3475,6 +3599,15 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
               i.InputSimd128Register(1).V16B());
       break;
     }
+    case kArm64I32x4DotI8x16AddU: {
+      DCHECK(CpuFeatures::IsSupported(DOTPROD));
+      CpuFeatureScope scope(masm(), DOTPROD);
+
+      DCHECK_EQ(i.OutputSimd128Register(), i.InputSimd128Register(2));
+      __ Udot(i.OutputSimd128Register().V4S(), i.InputSimd128Register(0).V16B(),
+              i.InputSimd128Register(1).V16B());
+      break;
+    }
     case kArm64IExtractLaneU: {
       VectorFormat f =
           VectorFormatFillQ(LaneSizeBits(LaneSizeField::decode(opcode)));
@@ -3966,15 +4099,14 @@ void CodeGenerator::AssembleArchJumpRegardlessOfAssemblyOrder(
 void CodeGenerator::AssembleArchTrap(Instruction* instr,
                                      FlagsCondition condition) {
   auto ool = zone()->New<WasmOutOfLineTrap>(this, instr);
-  Label* tlabel = ool->entry();
-  Condition cc = FlagsConditionToCondition(condition);
+  BranchInfo branch;
+  branch.condition = condition;
+  branch.true_label = ool->entry();
+  branch.false_label = nullptr;
   // Assume traps aren't taken, so they're consistent.
-  if (CpuFeatures::IsSupported(HBC)) {
-    CpuFeatureScope scope(masm(), HBC);
-    __ Bc(cc, tlabel);
-  } else {
-    __ B(cc, tlabel);
-  }
+  branch.hinted = true;
+  branch.fallthru = true;
+  AssembleArchBranch(instr, &branch);
 }
 #endif  // V8_ENABLE_WEBASSEMBLY
 
@@ -4383,16 +4515,20 @@ void CodeGenerator::AssembleConstructFrame() {
     // exhaustion.
     Label done;
     // If the frame is bigger than the stack, we throw the stack overflow
-    // exception unconditionally. Thereby we can avoid the integer overflow
-    // check in the condition code.
+    // exception unconditionally.
     if (stack_space < static_cast<size_t>(v8_flags.stack_size) * KB) {
       UseScratchRegisterScope temps(masm());
-      Register stack_limit = temps.AcquireX();
-      __ LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
       if (stack_space > 0) {
-        __ Add(stack_limit, stack_limit, stack_space);
+        Register sp_minus_space = temps.AcquireX();
+        __ Subs(sp_minus_space, sp, stack_space);
+        Register stack_limit = temps.AcquireX();
+        __ LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
+        __ Ccmp(sp_minus_space, stack_limit, NoFlag, hs);
+      } else {
+        Register stack_limit = temps.AcquireX();
+        __ LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
+        __ Cmp(sp, stack_limit);
       }
-      __ Cmp(sp, stack_limit);
       __ B(hs, &done);
     }
 
@@ -4768,11 +4904,11 @@ void CodeGenerator::SetPendingMove(MoveOperands* move) {
     // Offset doesn't fit into the immediate field so the assembler will emit
     // two instructions and use a second temp register.
     if ((src.IsImmediateOffset() &&
-         !masm()->IsImmLSScaled(src_offset, src_size_log2) &&
-         !masm()->IsImmLSUnscaled(src_offset)) ||
+         !internal::Assembler::IsImmLSScaled(src_offset, src_size_log2) &&
+         !internal::Assembler::IsImmLSUnscaled(src_offset)) ||
         (dst.IsImmediateOffset() &&
-         !masm()->IsImmLSScaled(dst_offset, dst_size_log2) &&
-         !masm()->IsImmLSUnscaled(dst_offset))) {
+         !internal::Assembler::IsImmLSScaled(dst_offset, dst_size_log2) &&
+         !internal::Assembler::IsImmLSUnscaled(dst_offset))) {
       Register temp = temps.AcquireX();
       move_cycle_.scratch_regs.set(temp);
     }

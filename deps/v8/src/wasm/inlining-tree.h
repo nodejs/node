@@ -47,13 +47,17 @@ class InliningTree : public ZoneObject {
     InliningTree* tree = zone->New<InliningTree>(
         zone->New<Data>(zone, module, wire_bytes, function_index),
         function_index,
-        1.0,         // Relative call count
-        0,           // Wire byte size. `0` causes the root node to always get
-                     // expanded, regardless of budget.
-        -1, -1, -1,  // Caller, feedback slot, case.
-        0            // Inlining depth.
+        1.0,                   // Relative call count
+        0,                     // Wire byte size. `0` causes the root node to
+                               // always get expanded, regardless of budget.
+        -1, -1, -1,            // Caller, feedback slot, case.
+        0,                     // Inlining depth.
+        CallSiteMayDeopt::kNo  // Root is not a deopting call site.
     );
     tree->FullyExpand();
+    if (v8_flags.wasm_deopt && tree->is_inlined()) {
+      tree->ComputeMayDeopt();
+    }
     return tree;
   }
 
@@ -76,7 +80,7 @@ class InliningTree : public ZoneObject {
   }
 
   double score() const {
-    // '0' can only happen for imported functions. Every valid declared
+    // '0' can only happen for imported functions. Every valid defined
     // function has to have size at least 2 (locals count, kExprEnd).
     DCHECK_IMPLIES(wire_byte_size_ == 0,
                    function_index_ < data_->module->num_imported_functions);
@@ -108,11 +112,14 @@ class InliningTree : public ZoneObject {
   }
   bool feedback_found() { return feedback_found_; }
   bool is_inlined() { return is_inlined_; }
+  bool may_deopt() const { return may_deopt_; }
   uint32_t function_index() { return function_index_; }
   Mode mode() { return mode_; }
 
  private:
   friend class v8::internal::Zone;  // For `zone->New<InliningTree>`.
+
+  enum class CallSiteMayDeopt : bool { kNo, kYes };
 
   static double BudgetScaleFactor(const WasmModule* module) {
     // If there are few small functions, that indicates that the toolchain
@@ -124,7 +131,7 @@ class InliningTree : public ZoneObject {
     //   sfp >= 50%: use "high" budget
     //   25% < sfp < 50%: interpolate linearly between both budgets.
     double small_function_percentage =
-        module->num_small_functions * 100.0 / module->num_declared_functions;
+        module->num_small_functions * 100.0 / module->num_defined_functions;
     if (small_function_percentage <= 25) {
       return 0;
     } else if (small_function_percentage >= 50) {
@@ -180,11 +187,12 @@ class InliningTree : public ZoneObject {
   InliningTree(Data* shared, uint32_t function_index,
                double relative_call_count, int wire_byte_size,
                uint32_t caller_index, int feedback_slot, int the_case,
-               uint32_t depth)
+               uint32_t depth, CallSiteMayDeopt call_site_may_deopt)
       : data_(shared),
         function_index_(function_index),
         relative_call_count_(relative_call_count),
         wire_byte_size_(wire_byte_size),
+        call_site_may_deopt_(call_site_may_deopt),
         function_calls_map_(shared->zone),
         has_non_inlineable_targets_map_(shared->zone),
         depth_(depth),
@@ -201,6 +209,11 @@ class InliningTree : public ZoneObject {
   // Mark this function call as inline and initialize `function_calls_` based
   // on the `module_->type_feedback`.
   void Inline();
+  // Computes `may_deopt_` bottom-up for every inlined node in this tree.
+  // Returns true if this function or any inlined callee may emit a speculative
+  // deoptimization (conservative over-approximation: in Mode::kVector, tail
+  // indirect calls share the same feedback sentinels as non-tail calls).
+  bool ComputeMayDeopt();
   bool SmallEnoughToInline(size_t initial_wire_byte_size,
                            size_t inlined_wire_byte_count);
 
@@ -211,6 +224,12 @@ class InliningTree : public ZoneObject {
   int wire_byte_size_;
   bool is_inlined_ = false;
   bool feedback_found_ = false;
+  // Whether this function or any inlined callee may emit a speculative deopt
+  // (populated by `ComputeMayDeopt()` under `--wasm-deopt`).
+  bool may_deopt_ = false;
+  // Whether the parent call site that created this node can emit a speculative
+  // deopt. Identical across all sibling cases in a `CasesPerCallSite`.
+  CallSiteMayDeopt call_site_may_deopt_;
 
   base::Vector<CasesPerCallSite> function_calls_{};
   ZoneMap<uint32_t, CasesPerCallSite> function_calls_map_;
@@ -247,6 +266,12 @@ void InliningTree::Inline() {
             type_feedback[i].num_cases());
         has_non_inlineable_targets_[i] =
             type_feedback[i].has_non_inlineable_targets();
+        uint32_t target = feedback.call_targets[i];
+        CallSiteMayDeopt call_site_may_deopt =
+            (target == FunctionTypeFeedback::kCallRef ||
+             target == FunctionTypeFeedback::kCallIndirect)
+                ? CallSiteMayDeopt::kYes
+                : CallSiteMayDeopt::kNo;
         for (int the_case = 0; the_case < type_feedback[i].num_cases();
              the_case++) {
           uint32_t callee_index = type_feedback[i].function_index(the_case);
@@ -260,7 +285,8 @@ void InliningTree::Inline() {
               // Propagate relative call counts into the nested InliningTree.
               relative_call_count * relative_call_count_,
               data_->module->functions[callee_index].code.length(),
-              function_index_, static_cast<int>(i), the_case, depth_ + 1);
+              function_index_, static_cast<int>(i), the_case, depth_ + 1,
+              call_site_may_deopt);
         }
       }
       return;
@@ -309,7 +335,9 @@ void InliningTree::Inline() {
         }
         break;
       }
-      switch (decoder.consume_u8()) {
+      CallSiteMayDeopt call_site_may_deopt = CallSiteMayDeopt::kNo;
+      uint8_t opcode = decoder.consume_u8();
+      switch (opcode) {
         case kExprCallFunction:
         case kExprReturnCall: {
           // For direct calls, find the call target in the wire bytes.
@@ -371,6 +399,11 @@ void InliningTree::Inline() {
             PrintF("(function %d: found indirect call at offset %d)\n",
                    function_index_, offset);
           }
+          // Only non-tail indirect calls emit speculative deopts; tail indirect
+          // calls fall back to a generic tail call without deoptimizing.
+          if (opcode == kExprCallIndirect || opcode == kExprCallRef) {
+            call_site_may_deopt = CallSiteMayDeopt::kYes;
+          }
           call_targets_for_call_site =
               (*call_targets)[call_targets_index].second;
           break;
@@ -428,13 +461,55 @@ void InliningTree::Inline() {
             // too, is this something we want?
             relative_call_count_for_call * relative_call_count_, code_length,
             function_index_, instruction_frequencies_index, static_cast<int>(i),
-            depth_ + 1);
+            depth_ + 1, call_site_may_deopt);
       }
       function_calls_map_.emplace(offset, function_calls);
       has_non_inlineable_targets_map_.emplace(offset,
                                               has_non_inlineable_targets);
     }
   }
+}
+
+bool InliningTree::ComputeMayDeopt() {
+  DCHECK(is_inlined_);
+  bool may_deopt = false;
+  auto check_call_site = [&](CasesPerCallSite cases,
+                             bool has_non_inlineable_targets) {
+    bool all_cases_inlined = !cases.empty() && !has_non_inlineable_targets;
+    for (InliningTree* child : cases) {
+      if (child != nullptr && child->is_inlined()) {
+        may_deopt |= child->ComputeMayDeopt();
+      } else {
+        all_cases_inlined = false;
+      }
+    }
+    if (all_cases_inlined &&
+        cases[0]->call_site_may_deopt_ == CallSiteMayDeopt::kYes) {
+      may_deopt = true;
+    }
+  };
+  switch (mode_) {
+    case Mode::kUninitialized:
+      break;
+    case Mode::kVector:
+      for (size_t i = 0; i < function_calls_.size(); ++i) {
+        check_call_site(function_calls_[i], has_non_inlineable_targets_[i]);
+      }
+      break;
+    case Mode::kMap: {
+      DCHECK_EQ(function_calls_map_.size(),
+                has_non_inlineable_targets_map_.size());
+      auto non_inlineable_it = has_non_inlineable_targets_map_.begin();
+      for (auto [offset, cases] : function_calls_map_) {
+        DCHECK_EQ(non_inlineable_it->first, offset);
+        check_call_site(cases, non_inlineable_it->second);
+        ++non_inlineable_it;
+      }
+      break;
+    }
+  }
+  may_deopt_ = may_deopt;
+  return may_deopt;
 }
 
 struct TreeNodeOrdering {

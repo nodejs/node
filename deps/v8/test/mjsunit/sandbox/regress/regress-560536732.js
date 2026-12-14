@@ -5,7 +5,6 @@
 // Flags: --sandbox-testing --allow-natives-syntax
 
 const kOffsetOfPropertyX = 12;
-const kHeapNumberValueOffset = 4;
 
 const holder = { x: 1.1 };
 const heap_number =
@@ -14,7 +13,7 @@ const heap_number =
 // Corrupt the kConst double field's HeapNumber with the hole NaN bit pattern.
 const kHoleNaN =
     (BigInt(%GetHoleNaNUpper()) << 32n) | BigInt(%GetHoleNaNLower() >>> 0);
-Sandbox.corruptObjectField(heap_number, kHeapNumberValueOffset, kHoleNaN, 64);
+Sandbox.corruptObjectField(heap_number, 'value', kHoleNaN, 64);
 
 let test_id = 0;
 function test(optimize) {

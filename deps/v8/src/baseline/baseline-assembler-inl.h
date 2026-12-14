@@ -64,11 +64,13 @@ void BaselineAssembler::AssertInSandboxedExecutionMode() {
 #endif  // V8_ENABLE_SANDBOX_HARDWARE_SUPPORT
 void BaselineAssembler::CallRuntime(Runtime::FunctionId function, int nargs) {
   __ CallRuntime(function, nargs);
+  InvalidateRegCache();  // Calls may clobber the pool or move objects (GC).
 }
 
 void BaselineAssembler::CallBuiltin(Builtin builtin) {
   // BaselineAssemblerOptions defines how builtin calls are generated.
   __ CallBuiltin(builtin);
+  InvalidateRegCache();
 }
 
 void BaselineAssembler::TailCallBuiltin(Builtin builtin) {
@@ -94,8 +96,38 @@ void BaselineAssembler::LoadNativeContextSlot(Register output, uint32_t index) {
 }
 
 void BaselineAssembler::Move(Register output, interpreter::Register source) {
-  return __ Move(output, RegisterFrameOperand(source));
+#ifdef V8_ENABLE_SPARKPLUG_REG_CACHE
+  // Copies are only made on stores, so a miss just reads the slot.
+  Register cached = RegCacheLookup(source);
+  if (cached.is_valid()) return __ Move(output, cached);
+#endif  // V8_ENABLE_SPARKPLUG_REG_CACHE
+  __ Move(output, RegisterFrameOperand(source));
 }
+#ifdef V8_ENABLE_SPARKPLUG_REG_CACHE
+void BaselineAssembler::ConfigureRegCachePool(const RegCachePoolChoice& pool) {
+  reg_cache_count_ = pool.size;
+  reg_cache_valid_mask_ = 0;
+  reg_cache_reuse_mask_ = 0;
+  for (int i = 0; i < pool.size; ++i) {
+    reg_cache_reg_[i] = pool.regs[i];
+    reg_cache_slot_[i] = interpreter::Register::invalid_value();
+  }
+}
+
+void BaselineAssembler::Move(interpreter::Register output, Register source) {
+  // Write-through; mirror into the cache only if this bytecode is selected to.
+  Move(RegisterFrameOperand(output), source);
+  int idx = RegCacheIndex(output);
+  if (idx < 0) return;
+  if (reg_should_cache(idx)) {
+    __ Move(reg_cache_reg_[idx], source);
+    set_reg_cache_valid(idx);
+  } else {
+    clear_reg_cache_valid(idx);
+  }
+}
+#endif  // V8_ENABLE_SPARKPLUG_REG_CACHE
+
 void BaselineAssembler::Move(Register output, RootIndex source) {
   return __ LoadRoot(output, source);
 }

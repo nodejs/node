@@ -13,10 +13,10 @@
 #include "src/base/macros.h"
 #include "src/base/platform/mutex.h"
 #include "src/base/strong-alias.h"
+#include "src/base/synchronization-point-support.h"
 #include "src/builtins/builtins.h"
 #include "src/codegen/optimized-compilation-info.h"
 #include "src/common/globals.h"
-#include "src/common/synchronization-point-support.h"
 #include "src/handles/handles-inl.h"
 #include "src/heap/heap-write-barrier-inl.h"
 #include "src/objects/abstract-code.h"
@@ -291,11 +291,17 @@ void SharedFunctionInfo::set_expected_nof_properties(uint8_t value) {
 }
 int32_t SharedFunctionInfo::unique_id() const { return unique_id_; }
 void SharedFunctionInfo::set_unique_id(int32_t value) { unique_id_ = value; }
-uint16_t SharedFunctionInfo::feedback_slot() const {
-  return feedback_slot_.load(std::memory_order_relaxed);
+bool SharedFunctionInfo::has_feedback_slot() const {
+  return feedback_slot_ != kNoFeedbackSlot;
 }
-void SharedFunctionInfo::set_feedback_slot(uint16_t value) {
-  feedback_slot_.store(value, std::memory_order_relaxed);
+uint16_t SharedFunctionInfo::feedback_slot() const {
+  CHECK(has_feedback_slot());
+  return feedback_slot_ - 1;
+}
+void SharedFunctionInfo::set_feedback_slot(int slot) {
+  DCHECK(!has_feedback_slot());
+  DCHECK(base::IsInRange(slot, 0, kMaxFeedbackSlot));
+  feedback_slot_ = static_cast<uint16_t>(slot + 1);
 }
 
 uint16_t SharedFunctionInfo::internal_formal_parameter_count_with_receiver()
@@ -377,14 +383,9 @@ bool SharedFunctionInfo::HasSharedName() const {
 }
 
 Tagged<String> SharedFunctionInfo::Name() const {
-  if (!HasSharedName()) return GetReadOnlyRoots().empty_string();
   Tagged<Object> value = name_or_scope_info(kAcquireLoad);
-  if (IsScopeInfo(value)) {
-    if (Cast<ScopeInfo>(value)->HasFunctionName()) {
-      return Cast<String>(Cast<ScopeInfo>(value)->FunctionName());
-    }
-    return GetReadOnlyRoots().empty_string();
-  }
+  if (IsScopeInfo(value)) value = Cast<ScopeInfo>(value)->FunctionName();
+  if (value == kNoSharedNameSentinel) return GetReadOnlyRoots().empty_string();
   return Cast<String>(value);
 }
 
@@ -700,6 +701,7 @@ void SharedFunctionInfo::SetScopeInfo(Tagged<ScopeInfo> scope_info,
   // Move the existing name onto the ScopeInfo.
   Tagged<NameOrScopeInfoT> name_or_scope_info =
       this->name_or_scope_info(kAcquireLoad);
+  if (name_or_scope_info == scope_info) return;
   Tagged<UnionOf<Smi, String>> name;
   if (IsScopeInfo(name_or_scope_info)) {
     name = Cast<ScopeInfo>(name_or_scope_info)->FunctionName();
@@ -722,9 +724,56 @@ void SharedFunctionInfo::SetScopeInfo(Tagged<ScopeInfo> scope_info,
   set_name_or_scope_info(scope_info, kReleaseStore, mode);
 }
 
+void SharedFunctionInfo::ReuseScopeInfo(Tagged<ScopeInfo> scope_info,
+                                        BackfillUnsetNames backfill_unset_names,
+                                        WriteBarrierMode mode) {
+  DCHECK(!scope_info->IsEmpty());
+  Tagged<NameOrScopeInfoT> old_name_or_scope = name_or_scope_info(kAcquireLoad);
+  if (old_name_or_scope == scope_info) return;
+  if (backfill_unset_names.value()) {
+    // A reused ScopeInfo with no owning live SFI can still have unset name
+    // slots if a child SFI held onto it after an aborted compile before
+    // `SetScopeInfo` ran. Backfill only unset sentinel/undefined slots so we
+    // never overwrite an already-initialized name (such as
+    // `v8::Function::SetName`) or a ConsString inferred name.
+    if (scope_info->HasFunctionName() &&
+        scope_info->FunctionName() == kNoSharedNameSentinel) {
+      Tagged<UnionOf<Smi, String>> name =
+          IsScopeInfo(old_name_or_scope)
+              ? Cast<ScopeInfo>(old_name_or_scope)->FunctionName()
+              : Cast<UnionOf<Smi, String>>(old_name_or_scope);
+      if (IsString(name)) {
+        scope_info->SetFunctionName(name);
+      }
+    }
+    if (scope_info->HasInferredFunctionName() &&
+        IsUndefined(scope_info->InferredFunctionName()) && HasInferredName() &&
+        inferred_name()->length() != 0) {
+      scope_info->SetInferredFunctionName(inferred_name());
+    }
+  }
+  set_raw_scope_info(scope_info, mode);
+  UpdateFunctionMapIndex();
+}
+
+void SharedFunctionInfo::ClearOnDiscard() {
+  DCHECK(!construct_as_builtin());
+  // Preserve `script_` for both `used_new_sfis` and `planned_copies`:
+  // `FinalizeUnoptimizedCompilation` checks `shared_info->script() == *script`,
+  // skipping discarded `planned_copies` (whose `script_` remains `new_script`)
+  // and resolving discarded `used_new_sfis` to the surviving SFI in
+  // `cached_script->infos()` by literal id.
+  SetUntrustedData(Smi::FromEnum(Builtin::kCompileLazy), SKIP_WRITE_BARRIER);
+  set_raw_outer_scope_info_or_feedback_metadata(
+      GetReadOnlyRoots().the_hole_value(), SKIP_WRITE_BARRIER);
+  set_name_or_scope_info(kNoSharedNameSentinel, kReleaseStore,
+                         SKIP_WRITE_BARRIER);
+  UpdateFunctionMapIndex();
+}
+
 void SharedFunctionInfo::set_raw_scope_info(Tagged<ScopeInfo> scope_info,
                                             WriteBarrierMode mode) {
-  name_or_scope_info_.store(this, scope_info, mode);
+  set_name_or_scope_info(scope_info, kReleaseStore, mode);
 }
 
 DEF_GETTER(SharedFunctionInfo, outer_scope_info,
@@ -758,33 +807,50 @@ Tagged<ScopeInfo> SharedFunctionInfo::GetOuterScopeInfo() const {
   return Cast<ScopeInfo>(outer_scope_info());
 }
 
-Tagged<ScopeInfo> SharedFunctionInfo::TryGetScopeInfoForMerge() const {
+uint32_t SharedFunctionInfo::context_extension_count() const {
+  DCHECK(is_wrapped());
+  if (!HasOuterScopeInfo()) return 0;
+  uint32_t count = 0;
+  Tagged<ScopeInfo> scope_info = GetOuterScopeInfo();
+  while (true) {
+    DCHECK_EQ(scope_info->scope_type(), WITH_SCOPE);
+    count++;
+    if (!scope_info->HasOuterScopeInfo()) break;
+    scope_info = scope_info->OuterScopeInfo();
+  }
+  return count;
+}
+
+Tagged<ScopeInfo> SharedFunctionInfo::TryGetScopeInfoForMerge(
+    MergeScopeInfoKind* kind) const {
   Tagged<Object> maybe_scope_info = name_or_scope_info(kAcquireLoad);
   if (IsScopeInfo(maybe_scope_info)) {
+    *kind = MergeScopeInfoKind::kOwn;
     return Cast<ScopeInfo>(maybe_scope_info);
   }
+  // Always-on sync point (replacing the removed `BeforeGetOuterScopeInfo`) used
+  // by `MergeThatCompilesLazyFunctionWithOuterScopeInfo` and
+  // `ConcurrentLazyCompileDuringTryGetScopeInfoForMerge` in standard builds.
+  SYNCHRONIZATION_POINT("BeforeGetScopeInfoForMerge");
   Tagged<Object> maybe_outer_scope_info_or_feedback =
       raw_outer_scope_info_or_feedback_metadata(kAcquireLoad);
   if (IsScopeInfo(maybe_outer_scope_info_or_feedback)) {
+    *kind = MergeScopeInfoKind::kOuter;
     return Cast<ScopeInfo>(maybe_outer_scope_info_or_feedback);
   }
-  return GetReadOnlyRoots().empty_scope_info();
-}
-
-Tagged<ScopeInfo> SharedFunctionInfo::TryGetOuterScopeInfo() const {
-  if (Tagged<ScopeInfo> scope_info;
-      TryCast(name_or_scope_info(kAcquireLoad), &scope_info)) {
-    if (scope_info->HasOuterScopeInfo()) {
-      return scope_info->OuterScopeInfo();
-    }
-    return GetReadOnlyRoots().empty_scope_info();
+  // If `raw_outer_scope_info_or_feedback_metadata` transitioned to
+  // `FeedbackMetadata` due to concurrent compilation on the main thread,
+  // `SetScopeInfo(kReleaseStore)` has already completed before
+  // `set_feedback_metadata(kReleaseStore)`. Re-reading `name_or_scope_info`
+  // with `kAcquireLoad` is therefore guaranteed to observe the installed
+  // `ScopeInfo`.
+  maybe_scope_info = name_or_scope_info(kAcquireLoad);
+  if (IsScopeInfo(maybe_scope_info)) {
+    *kind = MergeScopeInfoKind::kOwn;
+    return Cast<ScopeInfo>(maybe_scope_info);
   }
-  SYNCHRONIZATION_POINT("BeforeGetOuterScopeInfo");
-  if (Tagged<ScopeInfo> outer_scope_info;
-      TryCast(raw_outer_scope_info_or_feedback_metadata(kAcquireLoad),
-              &outer_scope_info)) {
-    return outer_scope_info;
-  }
+  DCHECK(IsTheHole(maybe_outer_scope_info_or_feedback));
+  *kind = MergeScopeInfoKind::kEmpty;
   return GetReadOnlyRoots().empty_scope_info();
 }
 
@@ -920,11 +986,7 @@ bool SharedFunctionInfo::has_simple_parameters() const {
 }
 
 bool SharedFunctionInfo::CanCollectSourcePosition(Isolate* isolate) {
-  // This function is called during heap iteration and so might see
-  // dead-but-inconsistent SFIs, e.g. those referencing an unpublished trusted
-  // object, so we need to check for that here.
-  return v8_flags.enable_lazy_source_positions &&
-         !HasUnpublishedTrustedData(isolate) && HasBytecodeArray() &&
+  return v8_flags.enable_lazy_source_positions && HasBytecodeArray() &&
          !GetBytecodeArray(isolate)->HasSourcePositionTable();
 }
 
@@ -1077,12 +1139,13 @@ void SharedFunctionInfo::set_baseline_code(Tagged<Code> baseline_code,
   SetTrustedData(baseline_code, mode);
 }
 
-void SharedFunctionInfo::FlushBaselineCode() {
+Tagged<Code> SharedFunctionInfo::FlushBaselineCode() {
   DCHECK(HasBaselineCode());
-  Tagged<TrustedObject> new_data =
-      baseline_code(kAcquireLoad)->bytecode_or_interpreter_data();
+  Tagged<Code> code = baseline_code(kAcquireLoad);
+  Tagged<TrustedObject> new_data = code->bytecode_or_interpreter_data();
   DCHECK(IsBytecodeArray(new_data) || IsInterpreterData(new_data));
   SetTrustedData(TrustedCast<ExposedTrustedObject>(new_data));
+  return code;
 }
 
 #if V8_ENABLE_WEBASSEMBLY

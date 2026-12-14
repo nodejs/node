@@ -76,6 +76,13 @@ const char* const
         "Store StubCache::secondary_->key",
         "Store StubCache::secondary_->value",
         "Store StubCache::secondary_->map",
+        "DefineOwn StubCache::primary_->key",
+        "DefineOwn StubCache::primary_->value",
+        "DefineOwn StubCache::primary_->map",
+        "DefineOwn StubCache::secondary_->key",
+        "DefineOwn StubCache::secondary_->value",
+        "DefineOwn StubCache::secondary_->map",
+        "PrototypeHasCache::entries_",
         // Native code counters:
         STATS_COUNTER_NATIVE_CODE_LIST(ADD_STATS_COUNTER_NAME)
 };
@@ -116,6 +123,12 @@ void ExternalReferenceTable::Init(Isolate* isolate) {
   AddStubCache(isolate, &index);
   AddNativeCodeStatsCounters(isolate, &index);
   CHECK_EQ(kSize, index);
+
+#ifdef DEBUG
+  // Ensure every entry in ref_addr_ has a matching name in ref_name_, since a
+  // missing name shifts later entries and leaves a nullptr at the end.
+  for (int i = 0; i < kSize; i++) DCHECK_NOT_NULL(name(i));
+#endif  // DEBUG
 
   is_initialized_ = kInitialized;
 }
@@ -324,6 +337,7 @@ void ExternalReferenceTable::AddStubCache(Isolate* isolate, int* index) {
     Add(stub_cache->value_reference(StubCache::kSecondary).address(), index);
     Add(stub_cache->map_reference(StubCache::kSecondary).address(), index);
   }
+  Add(isolate->prototype_has_cache()->table_reference().address(), index);
 
   CHECK_EQ(kSizeIsolateIndependent + kExternalReferenceCountIsolateDependent +
                kIsolateFieldReferenceCount + kStubCacheReferenceCount,

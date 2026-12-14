@@ -5,8 +5,8 @@
 // Flags: --sandbox-testing
 
 const kTAType = Sandbox.getInstanceTypeIdFor('JS_TYPED_ARRAY_TYPE');
-const kByteLenOff = Sandbox.getFieldOffset(kTAType, 'byte_length');
-const kByteOffOff = Sandbox.getFieldOffset(kTAType, 'byte_offset');
+const kByteLenOff = Sandbox.getFieldOffset(kTAType, 'raw_byte_length');
+const kByteOffOff = Sandbox.getFieldOffset(kTAType, 'raw_byte_offset');
 
 const mem = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 const r32 = (a) => mem.getUint32(a, true);

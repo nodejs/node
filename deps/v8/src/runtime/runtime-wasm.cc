@@ -19,7 +19,7 @@
 #include "src/handles/handles.h"
 #include "src/heap/factory.h"
 #include "src/heap/read-only-heap.h"
-#include "src/numbers/conversions.h"
+#include "src/numbers/conversions-inl.h"
 #include "src/objects/dictionary-inl.h"
 #include "src/objects/js-promise-inl.h"
 #include "src/objects/lookup-inl.h"
@@ -29,9 +29,11 @@
 #include "src/objects/objects-inl.h"
 #include "src/objects/property-descriptor.h"
 #include "src/runtime/runtime-utils.h"
+#include "src/sandbox/check.h"
 #include "src/strings/unicode-inl.h"
 #include "src/trap-handler/trap-handler.h"
 #include "src/wasm/module-compiler.h"
+#include "src/wasm/module-instantiate.h"
 #include "src/wasm/signature-hashing.h"
 #include "src/wasm/value-type.h"
 #include "src/wasm/wasm-code-manager.h"
@@ -395,19 +397,19 @@ namespace {
 Tagged<FixedArray> AllocateFeedbackVector(
     Isolate* isolate,
     DirectHandle<WasmTrustedInstanceData> trusted_instance_data,
-    int declared_func_index) {
+    int defined_func_index) {
   DCHECK(isolate->context().is_null());
   isolate->set_context(trusted_instance_data->native_context());
   const wasm::WasmModule* module =
       trusted_instance_data->native_module()->module();
 
-  int func_index = declared_func_index + module->num_imported_functions;
+  int func_index = defined_func_index + module->num_imported_functions;
   int num_slots = NumFeedbackSlots(module, func_index);
   DirectHandle<FixedArray> vector =
       isolate->factory()->NewFixedArrayWithZeroes(num_slots);
-  DCHECK_EQ(trusted_instance_data->feedback_vectors()->get(declared_func_index),
+  DCHECK_EQ(trusted_instance_data->feedback_vectors()->get(defined_func_index),
             Smi::zero());
-  trusted_instance_data->feedback_vectors()->set(declared_func_index, *vector);
+  trusted_instance_data->feedback_vectors()->set(defined_func_index, *vector);
   isolate->set_context({});
   return *vector;
 }
@@ -420,7 +422,7 @@ RUNTIME_FUNCTION(Runtime_WasmAllocateFeedbackVector) {
   DCHECK(v8_flags.wasm_inlining);
   DirectHandle<WasmTrustedInstanceData> trusted_instance_data(
       TrustedCast<WasmTrustedInstanceData>(args[0]), isolate);
-  int declared_func_index = args.smi_value_at(1);
+  int defined_func_index = args.smi_value_at(1);
   wasm::NativeModule** native_module_stack_slot =
       reinterpret_cast<wasm::NativeModule**>(args.address_of_arg_at(2));
   wasm::NativeModule* native_module = trusted_instance_data->native_module();
@@ -428,7 +430,7 @@ RUNTIME_FUNCTION(Runtime_WasmAllocateFeedbackVector) {
   // triggers a GC and we need the module to scan LiftoffSetupFrame stack frame.
   *native_module_stack_slot = native_module;
   return AllocateFeedbackVector(isolate, trusted_instance_data,
-                                declared_func_index);
+                                defined_func_index);
 }
 
 RUNTIME_FUNCTION(Runtime_WasmLiftoffDeoptFinish) {
@@ -439,7 +441,7 @@ RUNTIME_FUNCTION(Runtime_WasmLiftoffDeoptFinish) {
   size_t i = 0;
 
   // For each liftoff frame, replace the smi in the feedback vector slot holding
-  // the declared function index with the actual feedback vector from the
+  // the defined function index with the actual feedback vector from the
   // WasmTrustedInstanceData. If it doesn't exist yet, it needs to be allocated
   // (which is also the reason why this wasn't done by the deoptimizer already.)
   for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
@@ -452,9 +454,9 @@ RUNTIME_FUNCTION(Runtime_WasmLiftoffDeoptFinish) {
           wasm_frame->fp() - WasmLiftoffFrameConstants::kFeedbackVectorOffset;
       Tagged<Object> feedback_slot_value(Memory<intptr_t>(vector_address));
       CHECK(feedback_slot_value.IsSmi());
-      int declared_func_index = Cast<Smi>(feedback_slot_value).value();
+      int defined_func_index = Cast<Smi>(feedback_slot_value).value();
       Tagged<Object> vector =
-          trusted_instance_data->feedback_vectors()->get(declared_func_index);
+          trusted_instance_data->feedback_vectors()->get(defined_func_index);
       // If the vector doesn't exist, allocate a new feedback vector. This
       // happens if the corresponding function wasn't executed in Liftoff yet
       // for this particular module instantiation.
@@ -463,7 +465,7 @@ RUNTIME_FUNCTION(Runtime_WasmLiftoffDeoptFinish) {
           wasm::WasmCodeRefScope code_ref_scope;
           const int module_func_index =
               trusted_instance_data->native_module()->num_imported_functions() +
-              declared_func_index;
+              defined_func_index;
           const wasm::WasmCode* code =
               trusted_instance_data->native_module()->GetCode(
                   module_func_index);
@@ -474,7 +476,7 @@ RUNTIME_FUNCTION(Runtime_WasmLiftoffDeoptFinish) {
               module_func_index);
         }
         vector = AllocateFeedbackVector(isolate, trusted_instance_data,
-                                        declared_func_index);
+                                        defined_func_index);
       }
       memcpy(reinterpret_cast<void*>(vector_address), &vector,
              sizeof(intptr_t));
@@ -518,12 +520,9 @@ RUNTIME_FUNCTION(Runtime_TierUpJSToWasmWrapper) {
   const wasm::CanonicalSig* sig =
       wasm::GetTypeCanonicalizer()->LookupFunctionSignature(sig_id);
 
-  Tagged<CodeWrapper> maybe_cached_wrapper =
+  Tagged<Code> wrapper_code =
       wasm::WasmExportWrapperCache::Get(isolate, sig_id);
-  Tagged<Code> wrapper_code;
-  if (!maybe_cached_wrapper.is_null()) {
-    wrapper_code = maybe_cached_wrapper->code(isolate);
-  } else {
+  if (wrapper_code.is_null()) {
     // Set the context on the isolate and open a handle scope for allocation of
     // new objects. Wrap {trusted_data} in a handle so it survives GCs.
     DCHECK(isolate->context().is_null());
@@ -536,7 +535,7 @@ RUNTIME_FUNCTION(Runtime_TierUpJSToWasmWrapper) {
                                                                      sig);
 
     // Compilation must have installed the wrapper into the cache.
-    DCHECK_EQ(new_wrapper_code->wrapper(),
+    DCHECK_EQ(*new_wrapper_code,
               wasm::WasmExportWrapperCache::Get(isolate, sig_id));
 
     // Reset raw pointers still needed outside the slow path.
@@ -598,19 +597,12 @@ RUNTIME_FUNCTION(Runtime_TierUpWasmToJSWrapper) {
   wasm::ResolvedWasmImport resolved({}, -1, callable, expected_type, sig,
                                     wasm::WellKnownImport::kUninstantiated);
   wasm::ImportCallKind kind = resolved.kind();
-  callable = resolved.callable();  // Update to ultimate target.
-  DCHECK_NE(wasm::ImportCallKind::kLinkError, kind);
-  int expected_arity = static_cast<int>(sig->parameter_count());
-  if (kind == wasm::ImportCallKind::kJSFunction) {
-    expected_arity = Cast<JSFunction>(callable)
-                         ->shared()
-                         ->internal_formal_parameter_count_without_receiver();
-  }
+  SBXCHECK(wasm::IsJSFunctionKind(kind));
 
   // Lookup or compile a wrapper. The returned wrapper handle is not needed
   // because GetCompiled updates the code pointer table entry in-place.
   wasm::WasmImportWrapperCache* cache = wasm::GetWasmImportWrapperCache();
-  cache->GetCompiled(isolate, {kind, sig, expected_arity, suspend});
+  cache->GetCompiled(isolate, {kind, sig, resolved.expected_arity(), suspend});
 
   cache->PublishCounterUpdates(isolate);
 
@@ -642,7 +634,7 @@ RUNTIME_FUNCTION(Runtime_WasmTriggerTierUp) {
       // We call this function when the tiering budget runs out, so reset that
       // budget to appropriately delay the next call.
       int array_index =
-          wasm::declared_function_index(trusted_data->module(), func_index);
+          wasm::defined_function_index(trusted_data->module(), func_index);
       trusted_data->tiering_budget_array()[array_index].store(
           v8_flags.wasm_tiering_budget, std::memory_order_relaxed);
     } else if (V8_UNLIKELY(v8_flags.wasm_generate_compilation_hints ||
@@ -655,9 +647,23 @@ RUNTIME_FUNCTION(Runtime_WasmTriggerTierUp) {
       // We call this function when the tiering budget runs out, so reset that
       // budget to appropriately delay the next call.
       int array_index =
-          wasm::declared_function_index(trusted_data->module(), func_index);
+          wasm::defined_function_index(trusted_data->module(), func_index);
       trusted_data->tiering_budget_array()[array_index].store(
           v8_flags.wasm_tiering_budget, std::memory_order_relaxed);
+    } else if (trusted_data->native_module()->HasCodeWithTier(
+                   func_index, wasm::ExecutionTier::kTurbofan)) {
+      // This Liftoff activation outlived the publication of top-tier code
+      // (e.g. an interpreter loop). It only needs to come back for
+      // interrupts (dynamic tiering omits loop stack checks), so refill a
+      // larger budget instead of requesting tier-up again.
+      constexpr int64_t kStaleLiftoffBudgetFactor = 16;
+      uint32_t budget = static_cast<uint32_t>(
+          std::min(int64_t{kMaxInt},
+                   kStaleLiftoffBudgetFactor * v8_flags.wasm_tiering_budget));
+      int array_index =
+          wasm::defined_function_index(trusted_data->module(), func_index);
+      trusted_data->tiering_budget_array()[array_index].store(
+          budget, std::memory_order_relaxed);
     } else {
       wasm::TriggerTierUp(isolate, trusted_data, func_index);
     }
@@ -681,30 +687,63 @@ RUNTIME_FUNCTION(Runtime_WasmTriggerTierUp) {
   return ReadOnlyRoots(isolate).undefined_value();
 }
 
+namespace {
+template <typename T>
+  requires(std::is_same_v<T, int32_t> || std::is_same_v<T, int64_t>)
+Tagged<Object> WasmAtomicWait(
+    Isolate* isolate, Tagged<WasmTrustedInstanceData> trusted_instance_data,
+    uint32_t memory_index, Tagged<Object> offset_obj, T expected_value,
+    int64_t timeout_ns) {
+  const wasm::WasmModule* module = trusted_instance_data->module();
+  DCHECK_LT(memory_index, module->memories.size());
+
+  // Trap if memory is not shared, or wait is not allowed on the isolate.
+  if (!module->memories[memory_index].is_shared ||
+      !isolate->allow_atomics_wait()) {
+    return ThrowWasmError(
+        isolate, MessageTemplate::kAtomicsOperationNotAllowed,
+        {isolate->factory()->NewStringFromAsciiChecked("Atomics.wait")});
+  }
+
+  // `offset_obj` can be a HeapNumber in the sandbox (allocated by
+  // `UintPtr53ToNumber` when the offset exceeds `Smi::kMaxValue`), which may be
+  // concurrently mutated by another thread. Re-validate its conversion to
+  // `size_t` here; `FutexEmulation::WaitWasm{32,64}`
+  // (`FutexWaitList::ToWaitLocation`) validates alignment and bounds against
+  // the trusted `BackingStore`.
+  size_t offset;
+  bool valid_offset = TryNumberToSize(offset_obj, &offset);
+  SBXCHECK(valid_offset);
+
+  std::shared_ptr<BackingStore> backing_store =
+      TrustedCast<TrustedManaged<BackingStore>>(
+          trusted_instance_data->shared_memory_backing_stores()->get(
+              memory_index))
+          ->get();
+
+  if constexpr (std::is_same_v<T, int32_t>) {
+    return FutexEmulation::WaitWasm32(isolate, backing_store.get(), offset,
+                                      expected_value, timeout_ns);
+  } else {
+    return FutexEmulation::WaitWasm64(isolate, backing_store.get(), offset,
+                                      expected_value, timeout_ns);
+  }
+}
+}  // namespace
+
 RUNTIME_FUNCTION(Runtime_WasmI32AtomicWait) {
   HandleScope scope(isolate);
   DCHECK_EQ(5, args.length());
   Tagged<WasmTrustedInstanceData> trusted_instance_data =
       TrustedCast<WasmTrustedInstanceData>(args[0]);
-  int memory_index = args.smi_value_at(1);
-  double offset_double = args.number_value_at(2);
-  uintptr_t offset = static_cast<uintptr_t>(offset_double);
+  uint32_t memory_index = args.positive_smi_value_at(1);
+  Tagged<Object> offset_obj = args[2];
   int32_t expected_value = NumberToInt32(args[3]);
   Tagged<BigInt> timeout_ns = Cast<BigInt>(args[4]);
 
-  CppGCManaged<BackingStore>::Ptr backing_store =
-      trusted_instance_data->memory_object(memory_index)->backing_store();
-  // Should have trapped if address was OOB.
-  DCHECK_LT(offset, backing_store->byte_length());
-
-  // Trap if memory is not shared, or wait is not allowed on the isolate
-  if (!backing_store->is_shared() || !isolate->allow_atomics_wait()) {
-    return ThrowWasmError(
-        isolate, MessageTemplate::kAtomicsOperationNotAllowed,
-        {isolate->factory()->NewStringFromAsciiChecked("Atomics.wait")});
-  }
-  return FutexEmulation::WaitWasm32(isolate, backing_store.raw(), offset,
-                                    expected_value, timeout_ns->AsInt64());
+  return WasmAtomicWait<int32_t>(isolate, trusted_instance_data, memory_index,
+                                 offset_obj, expected_value,
+                                 timeout_ns->AsInt64());
 }
 
 RUNTIME_FUNCTION(Runtime_WasmI64AtomicWait) {
@@ -712,26 +751,14 @@ RUNTIME_FUNCTION(Runtime_WasmI64AtomicWait) {
   DCHECK_EQ(5, args.length());
   Tagged<WasmTrustedInstanceData> trusted_instance_data =
       TrustedCast<WasmTrustedInstanceData>(args[0]);
-  int memory_index = args.smi_value_at(1);
-  double offset_double = args.number_value_at(2);
-  uintptr_t offset = static_cast<uintptr_t>(offset_double);
+  uint32_t memory_index = args.positive_smi_value_at(1);
+  Tagged<Object> offset_obj = args[2];
   Tagged<BigInt> expected_value = Cast<BigInt>(args[3]);
   Tagged<BigInt> timeout_ns = Cast<BigInt>(args[4]);
 
-  CppGCManaged<BackingStore>::Ptr backing_store =
-      trusted_instance_data->memory_object(memory_index)->backing_store();
-  // Should have trapped if address was OOB.
-  DCHECK_LT(offset, backing_store->byte_length());
-
-  // Trap if memory is not shared, or wait is not allowed on the isolate
-  if (!backing_store->is_shared() || !isolate->allow_atomics_wait()) {
-    return ThrowWasmError(
-        isolate, MessageTemplate::kAtomicsOperationNotAllowed,
-        {isolate->factory()->NewStringFromAsciiChecked("Atomics.wait")});
-  }
-  return FutexEmulation::WaitWasm64(isolate, backing_store.raw(), offset,
-                                    expected_value->AsInt64(),
-                                    timeout_ns->AsInt64());
+  return WasmAtomicWait<int64_t>(isolate, trusted_instance_data, memory_index,
+                                 offset_obj, expected_value->AsInt64(),
+                                 timeout_ns->AsInt64());
 }
 
 namespace {
@@ -857,7 +884,7 @@ RUNTIME_FUNCTION(Runtime_WasmFunctionTableGet) {
       TrustedCast<WasmTrustedInstanceData>(args[0]);
   uint32_t table_index = args.positive_smi_value_at(1);
   uint32_t entry_index = args.positive_smi_value_at(2);
-  DCHECK_LT(table_index, trusted_instance_data->tables()->ulength().value());
+  DCHECK_LT(table_index, trusted_instance_data->tables()->length().value());
   auto table = direct_handle(
       Cast<WasmTableObject>(trusted_instance_data->tables()->get(table_index)),
       isolate);
@@ -880,7 +907,7 @@ RUNTIME_FUNCTION(Runtime_WasmFunctionTableSet) {
   uint32_t table_index = args.positive_smi_value_at(1);
   uint32_t entry_index = args.positive_smi_value_at(2);
   DirectHandle<Object> element(args[3], isolate);
-  DCHECK_LT(table_index, trusted_instance_data->tables()->ulength().value());
+  DCHECK_LT(table_index, trusted_instance_data->tables()->length().value());
   auto table = direct_handle(
       Cast<WasmTableObject>(trusted_instance_data->tables()->get(table_index)),
       isolate);
@@ -1007,18 +1034,25 @@ bool ExecuteWasmDebugBreaks(
     Isolate* isolate,
     DirectHandle<WasmTrustedInstanceData> trusted_instance_data,
     WasmFrame* frame) {
+  // Just continue if breaks are disabled or a restart frame is scheduled.
+  if (isolate->debug()->break_disabled() ||
+      isolate->debug()->IsRestartFrameScheduled()) {
+    return false;
+  }
+
   DirectHandle<Script> script{trusted_instance_data->module_object()->script(),
                               isolate};
   auto* debug_info = trusted_instance_data->native_module()->GetDebugInfo();
 
   // Enter the debugger.
   DebugScope debug_scope(isolate->debug());
+  DisableBreak no_recursive_break(isolate->debug());
 
   // Check for instrumentation breakpoints first, but still execute regular
   // breakpoints afterwards.
   bool paused_on_instrumentation = false;
-  DCHECK_EQ(script->break_on_entry(),
-            !!trusted_instance_data->break_on_entry());
+  bool should_pause_after_instrumentation = false;
+  DCHECK_EQ(script->break_on_entry(), trusted_instance_data->break_on_entry());
   if (script->break_on_entry()) {
     MaybeDirectHandle<FixedArray> maybe_on_entry_breakpoints =
         WasmScript::CheckBreakPoints(isolate, script,
@@ -1037,39 +1071,91 @@ bool ExecuteWasmDebugBreaks(
     }
     DCHECK(!trusted_instance_data->break_on_entry());
     if (!maybe_on_entry_breakpoints.is_null()) {
-      isolate->debug()->OnInstrumentationBreak();
-      if (isolate->debug()->IsRestartFrameScheduled()) return true;
+      debug::DebugDelegate::ActionAfterInstrumentation action =
+          isolate->debug()->OnInstrumentationBreak();
+      if (!isolate->debug()->is_active()) return false;
+      if (isolate->debug()->has_scheduled_restart_frame()) return true;
+      switch (action) {
+        case debug::DebugDelegate::ActionAfterInstrumentation::kPause:
+          should_pause_after_instrumentation = true;
+          break;
+        case debug::DebugDelegate::ActionAfterInstrumentation::
+            kPauseIfBreakpointsHit:
+          should_pause_after_instrumentation = false;
+          break;
+        case debug::DebugDelegate::ActionAfterInstrumentation::kContinue:
+          return false;
+      }
       paused_on_instrumentation = true;
     }
   }
 
-  if (debug_info->IsStepping(frame) && !debug_info->IsFrameBlackboxed(frame)) {
-    debug_info->ClearStepping(isolate);
-    StepAction step_action = isolate->debug()->last_step_action();
-    v8::debug::BreakReasons break_reasons =
-        isolate->debug()->scheduled_break_on_next_function_call();
-    isolate->debug()->ClearStepping();
-    if (isolate->debug()->ContinueSteppingIfSkipped(step_action)) return true;
-    isolate->debug()->OnDebugBreak(isolate->factory()->empty_fixed_array(),
-                                   step_action, break_reasons);
-    return true;
-  }
-
-  // Check whether we hit a breakpoint.
+  // Check whether we hit a breakpoint or have a scheduled/break-on-next pause.
+  isolate->debug()->ClearMutedLocation();
+  bool has_break_points = false;
   DirectHandle<FixedArray> breakpoints;
-  if (WasmScript::CheckBreakPoints(isolate, script, frame->position(),
-                                   frame->id())
-          .ToHandle(&breakpoints)) {
+  const bool hit_breakpoints =
+      isolate->debug()->break_points_active() &&
+      WasmScript::CheckBreakPoints(isolate, script, frame->position(),
+                                   frame->id(), &has_break_points)
+          .ToHandle(&breakpoints);
+  if (!isolate->debug()->is_active()) return false;
+  const v8::debug::BreakReasons scheduled_break_reasons =
+      isolate->debug()->scheduled_break_on_next_function_call();
+  const bool is_oom_break =
+      scheduled_break_reasons.contains(v8::debug::BreakReason::kOOM);
+  const bool needs_blackbox_check =
+      (!hit_breakpoints && !is_oom_break &&
+       !should_pause_after_instrumentation &&
+       (isolate->debug()->scheduled_break_on_function_call() ||
+        isolate->debug()->break_on_next_function_call())) ||
+      debug_info->IsStepping(frame);
+  const bool is_blackboxed =
+      needs_blackbox_check && debug_info->IsFrameBlackboxed(frame);
+  const bool scheduled_break =
+      is_oom_break || should_pause_after_instrumentation ||
+      (!is_blackboxed &&
+       (isolate->debug()->scheduled_break_on_function_call() ||
+        isolate->debug()->break_on_next_function_call()));
+  if (hit_breakpoints || scheduled_break) {
     debug_info->ClearStepping(isolate);
     StepAction step_action = isolate->debug()->last_step_action();
+    v8::debug::BreakReasons break_reasons = scheduled_break_reasons;
+    if (should_pause_after_instrumentation) {
+      break_reasons.Add(v8::debug::BreakReason::kScheduled);
+    }
     isolate->debug()->ClearStepping();
-    if (isolate->debug()->break_points_active()) {
-      // We hit one or several breakpoints. Notify the debug listeners.
-      isolate->debug()->OnDebugBreak(breakpoints, step_action);
+    // We hit one or several breakpoints, or a scheduled pause. Notify the
+    // debug listeners.
+    isolate->debug()->OnDebugBreak(
+        hit_breakpoints ? breakpoints : isolate->factory()->empty_fixed_array(),
+        step_action, break_reasons);
+    if (!hit_breakpoints && has_break_points) {
+      isolate->debug()->SetMutedWasmLocation(script, frame->position());
     }
     return true;
   }
 
+  if (debug_info->IsStepping(frame) && !is_blackboxed) {
+    debug_info->ClearStepping(isolate);
+    StepAction step_action = isolate->debug()->last_step_action();
+    v8::debug::BreakReasons break_reasons = scheduled_break_reasons;
+    isolate->debug()->ClearStepping();
+    if (has_break_points) {
+      isolate->debug()->SetMutedWasmLocation(script, frame->position());
+    }
+    if (isolate->debug()->ContinueSteppingIfSkipped(step_action)) return true;
+    isolate->debug()->OnDebugBreak(isolate->factory()->empty_fixed_array(),
+                                   step_action, break_reasons);
+    if (has_break_points) {
+      isolate->debug()->SetMutedWasmLocation(script, frame->position());
+    }
+    return true;
+  }
+
+  if (has_break_points) {
+    isolate->debug()->SetMutedWasmLocation(script, frame->position());
+  }
   return paused_on_instrumentation;
 }
 }  // namespace
@@ -1077,6 +1163,9 @@ bool ExecuteWasmDebugBreaks(
 RUNTIME_FUNCTION(Runtime_WasmDebugBreak) {
   HandleScope scope(isolate);
   DCHECK_EQ(0, args.length());
+  if (isolate->debug()->IsRestartFrameScheduled()) {
+    return isolate->TerminateExecution();
+  }
   FrameFinder<WasmFrame> frame_finder(
       isolate, {StackFrame::EXIT, StackFrame::WASM_DEBUG_BREAK});
   WasmFrame* frame = frame_finder.frame();
@@ -1084,7 +1173,8 @@ RUNTIME_FUNCTION(Runtime_WasmDebugBreak) {
       frame->trusted_instance_data(), isolate};
   isolate->set_context(trusted_data->native_context());
 
-  if (!ExecuteWasmDebugBreaks(isolate, trusted_data, frame)) {
+  if (!isolate->debug()->break_disabled() &&
+      !ExecuteWasmDebugBreaks(isolate, trusted_data, frame)) {
     // We did not hit a breakpoint. If we are in stepping code, but the user did
     // not request stepping, clear this (to save further calls into this runtime
     // function).
@@ -1229,9 +1319,9 @@ RUNTIME_FUNCTION(Runtime_WasmArrayNewSegment) {
     // If the segment is initialized in the instance, we have to get its length
     // from there, as it might have been dropped. If the segment is
     // uninitialized, we need to fetch its length from the module.
-    uint32_t segment_length =
+    const uint32_t segment_length =
         IsFixedArray(*elem_segment_raw)
-            ? Cast<FixedArray>(elem_segment_raw)->ulength().value()
+            ? Cast<FixedArray>(elem_segment_raw)->length().value()
             : module_elem_segment->element_count;
     if (!base::IsInBounds<size_t>(offset, length, segment_length)) {
       return ThrowWasmError(
@@ -1299,9 +1389,9 @@ DISABLE_TSAN Tagged<Object> WasmArrayInitSegmentImpl(
     // If the segment is initialized in the instance, we have to get its length
     // from there, as it might have been dropped. If the segment is
     // uninitialized, we need to fetch its length from the module.
-    uint32_t segment_length =
+    const uint32_t segment_length =
         IsFixedArray(*elem_segment_raw)
-            ? Cast<FixedArray>(elem_segment_raw)->ulength().value()
+            ? Cast<FixedArray>(elem_segment_raw)->length().value()
             : module_elem_segment->element_count;
     if (!base::IsInBounds<size_t>(segment_offset, length, segment_length)) {
       return ThrowWasmError(
@@ -1382,7 +1472,7 @@ RUNTIME_FUNCTION(Runtime_WasmAllocateSuspender) {
   active_suspender->set_stack(isolate->isolate_data()->active_stack());
   suspender->set_parent(active_suspender);
   suspender->set_stack(target_stack.get());
-  // The active stack is updated in {Isolate::SwitchStacks}.
+  // The active stack is updated in {wasm::SwitchStacks}.
   isolate->isolate_data()->set_active_suspender(*suspender);
 
   target_stack->set_index(isolate->wasm_stacks().size());
@@ -1397,31 +1487,19 @@ RUNTIME_FUNCTION(Runtime_WasmAllocateSuspender) {
 
 namespace {
 int GetWasmFrameCount(Isolate* isolate, Tagged<WasmSuspenderObject> suspender) {
+  Tagged<WasmSuspenderObject> parent = suspender->parent();
+  wasm::StackMemory* end_stack = parent->stack();
+  DCHECK_NOT_NULL(end_stack);
   int count = 0;
-  for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
+  for (StackFrameIterator it(isolate);
+       !it.done() && it.wasm_stack() != end_stack; it.Advance()) {
     StackFrame* frame = it.frame();
-#ifdef DEBUG
-    Tagged<WasmSuspenderObject> parent = suspender->parent();
-    wasm::StackMemory* end_stack = parent->stack();
-    DCHECK_NOT_NULL(end_stack);
-    bool suspender_contains_frame = false;
-    for (wasm::StackMemory* stack = isolate->isolate_data()->active_stack();
-         stack != end_stack; stack = stack->jmpbuf()->parent) {
-      if (stack->Contains(frame->fp())) {
-        suspender_contains_frame = true;
-        break;
-      }
-    }
-#endif
     if (frame->is_wasm()) {
       WasmFrame* wasm_frame = WasmFrame::cast(frame);
       count += wasm_frame->Summarize().size();
-      DCHECK(suspender_contains_frame);
-    } else if (frame->is_javascript()) {
-      // By construction, the first JS frame must be the JSPI entry point and is
-      // outside of the captured stack. Stop the count.
-      DCHECK(!suspender_contains_frame);
-      break;
+      DCHECK(it.wasm_stack()->Contains(frame->fp()));
+    } else {
+      DCHECK(!frame->is_javascript());
     }
   }
   return count;
@@ -1524,6 +1602,35 @@ class PrototypesSetup : public wasm::Decoder {
         return ReadOnlyRoots(isolate()).exception();
       }
 
+      uint32_t parent_idx_offset = pc_offset();
+      int32_t parent_idx = consume_i32v("parentidx");
+      if (!ok()) break;
+      if (parent_idx >= 0 && static_cast<uint32_t>(parent_idx) < proto_index) {
+        if (prototype_is_null) {
+          isolate()->Throw(*isolate()->factory()->NewTypeError(
+              MessageTemplate::kCalledOnNullOrUndefined,
+              isolate()->factory()->NewStringFromAsciiChecked(
+                  "Object.setPrototypeOf")));
+          return ReadOnlyRoots(isolate()).exception();
+        }
+        // Previous entries in the prototypes array may have been overwritten
+        // since we last saw them, so we cannot make any assumptions about them.
+        DirectHandle<Object> parent =
+            PrototypeByIndex(static_cast<uint32_t>(parent_idx));
+        if (!JSReceiver::SetPrototype(isolate(), prototype, parent, true,
+                                      ShouldThrow::kThrowOnError)
+                 .FromMaybe(false)) {
+          DCHECK(isolate()->has_exception());
+          return ReadOnlyRoots(isolate()).exception();
+        }
+      } else if (parent_idx == -1) {
+        // No parent requested.
+      } else {
+        errorf(0u, "invalid parentidx %d at data+%u", parent_idx,
+               parent_idx_offset);
+        break;
+      }
+
       uint32_t has_constructor = consume_u32v("constructor");
       if (!ok()) break;
 
@@ -1592,37 +1699,30 @@ class PrototypesSetup : public wasm::Decoder {
         return ReadOnlyRoots(isolate()).exception();
       }
       // Important: installing {constructor} on {constructors} can invoke
-      // user code. Only determine fast path eligibility after that.
+      // user code. Only determine fast path eligibility and invalidate
+      // prototype chains after that.
       bool fast_path = false;
       DirectHandle<NameDictionary> dictionary;
       if (!prototype_is_null) {
-        if (IsJSObject(*prototype)) {
+        DCHECK_IMPLIES(IsJSObject(*prototype),
+                       Cast<JSObject>(prototype)->map()->is_prototype_map());
+        if (num_methods > 0 && IsJSObject(*prototype)) {
           DirectHandle<JSObject> proto = Cast<JSObject>(prototype);
-          if (!proto->map()->is_prototype_map()) {
-            // Important for correctness: switch to a non-shared map.
-            // Important for performance: switch to dictionary mode.
-            JSObject::OptimizeAsPrototype(proto);
-          } else {
-            // Prepare the fast path by invalidating any ICs that might already
-            // rely on this prototype.
-            JSObject::InvalidatePrototypeChains(proto->map());
-          }
           ToDictionaryMode(proto, num_methods);
           DisallowGarbageCollection using_plain_tagged_values;
           Tagged<Map> map = proto->map();
           if (map->instance_type() == JS_OBJECT_TYPE) {
-            if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-              // Support for swiss name dictionaries isn't implemented here yet.
-              UNIMPLEMENTED();
-            }
             // JS_OBJECT_TYPE implies no access checks or interceptors.
             DCHECK(!map->is_access_check_needed());
             DCHECK(!map->has_indexed_interceptor());
             DCHECK(!map->has_named_interceptor());
             DCHECK(!IsJSGlobalObject(*proto));
             DCHECK(map->is_dictionary_map());
-            dictionary = handle(proto->property_dictionary(), isolate_);
+            dictionary = direct_handle(proto->property_dictionary(), isolate_);
             if (map->is_extensible() && dictionary->NumberOfElements() == 0) {
+              // Prepare the fast path by invalidating any ICs that might
+              // already rely on this prototype.
+              JSObject::InvalidatePrototypeChains(map);
               fast_path = true;
             }
           }
@@ -1635,9 +1735,8 @@ class PrototypesSetup : public wasm::Decoder {
             isolate()->factory()->constructor_string()));
         return ReadOnlyRoots(isolate()).exception();
       }
-      base::Vector<const uint8_t> last_name;
-      DirectHandle<JSFunction> getter;
-      DirectHandle<JSFunction> setter;
+      base::Vector<const uint8_t> last_accessor_name;
+      DirectHandle<AccessorPair> last_accessor_pair;
       for (uint32_t i = 0; i < num_methods; i++) {
         Method method = NextMethod(false);
         if (!ok()) break;
@@ -1666,24 +1765,8 @@ class PrototypesSetup : public wasm::Decoder {
         // for storing their names.
 
         if (fast_path) {
-          bool bailout = MayBeArrayIndex(method.name);
-          // If we have pending accessors, and we're moving on to something
-          // else, install them now.
-          if ((!getter.is_null() || !setter.is_null()) &&
-              (method.name != last_name || method.kind == Method::kMethod ||
-               bailout)) {
-            if (!FastPath_AddAccessorProperty(prototype, dictionary, last_name,
-                                              getter, setter)
-                     .ToHandle(&dictionary)) {
-              DCHECK(isolate()->has_exception());
-              return ReadOnlyRoots(isolate()).exception();
-            }
-            getter = {};
-            setter = {};
-          }
-          if (bailout) {
+          if (MayBeArrayIndex(method.name)) {
             fast_path = false;
-            prototype->SetProperties(*dictionary);
             if (!InstallMethod(prototype, method, function)) {
               DCHECK(isolate()->has_exception());
               return ReadOnlyRoots(isolate()).exception();
@@ -1691,18 +1774,38 @@ class PrototypesSetup : public wasm::Decoder {
             continue;
           }
           if (method.kind == Method::kMethod) {
+            last_accessor_pair = {};
             if (!FastPath_AddDataProperty(prototype, dictionary, method.name,
                                           function)
                      .ToHandle(&dictionary)) {
               DCHECK(isolate()->has_exception());
               return ReadOnlyRoots(isolate()).exception();
             }
-          } else if (method.kind == Method::kGetter) {
-            getter = function;
-            last_name = method.name;
-          } else if (method.kind == Method::kSetter) {
-            setter = function;
-            last_name = method.name;
+          } else {
+            DCHECK(method.kind == Method::kGetter ||
+                   method.kind == Method::kSetter);
+            AccessorComponent component = method.kind == Method::kGetter
+                                              ? ACCESSOR_GETTER
+                                              : ACCESSOR_SETTER;
+            // Consecutive getter/setter entries for the same property can
+            // update the already-installed AccessorPair in place:
+            // {last_accessor_name} points into the immovable decoder buffer
+            // and was already UTF-8 validated when {last_accessor_pair} was
+            // installed (and cleared if a data property could have overwritten
+            // it).
+            if (!last_accessor_pair.is_null() &&
+                method.name == last_accessor_name) {
+              last_accessor_pair->set(component, *function, kReleaseStore);
+            } else {
+              if (!FastPath_AddAccessorProperty(prototype, dictionary,
+                                                method.name, component,
+                                                function, &last_accessor_pair)
+                       .ToHandle(&dictionary)) {
+                DCHECK(isolate()->has_exception());
+                return ReadOnlyRoots(isolate()).exception();
+              }
+              last_accessor_name = method.name;
+            }
           }
         } else {
           if (!InstallMethod(prototype, method, function)) {
@@ -1711,50 +1814,8 @@ class PrototypesSetup : public wasm::Decoder {
           }
         }
       }
-      // If we used the fast path, then the extended property dictionary
-      // hasn't been installed yet, and we may still have pending accessors.
-      if (fast_path) {
-        if (!getter.is_null() || !setter.is_null()) {
-          if (!FastPath_AddAccessorProperty(prototype, dictionary, last_name,
-                                            getter, setter)
-                   .ToHandle(&dictionary)) {
-            DCHECK(isolate()->has_exception());
-            return ReadOnlyRoots(isolate()).exception();
-          }
-        }
-        prototype->SetProperties(*dictionary);
-      }
 
       if (!ok()) break;
-
-      uint32_t parent_idx_offset = pc_offset();
-      int32_t parent_idx = consume_i32v("parentidx");
-      if (!ok()) break;
-      if (parent_idx >= 0 && static_cast<uint32_t>(parent_idx) < proto_index) {
-        if (prototype_is_null) {
-          isolate()->Throw(*isolate()->factory()->NewTypeError(
-              MessageTemplate::kCalledOnNullOrUndefined,
-              isolate()->factory()->NewStringFromAsciiChecked(
-                  "Object.setPrototypeOf")));
-          return ReadOnlyRoots(isolate()).exception();
-        }
-        // Previous entries in the prototypes array may have been overwritten
-        // since we last saw them, so we cannot make any assumptions about them.
-        DirectHandle<Object> parent =
-            PrototypeByIndex(static_cast<uint32_t>(parent_idx));
-        if (!JSReceiver::SetPrototype(isolate(), prototype, parent, true,
-                                      ShouldThrow::kThrowOnError)
-                 .FromMaybe(false)) {
-          DCHECK(isolate()->has_exception());
-          return ReadOnlyRoots(isolate()).exception();
-        }
-      } else if (parent_idx == -1) {
-        // No parent requested.
-      } else {
-        errorf(0u, "invalid parentidx %d at data+%u", parent_idx,
-               parent_idx_offset);
-        break;
-      }
     }
     if (HasMoreFunctions()) error("unconsumed functions");
     if (HasMorePrototypes()) error("unconsumed prototypes");
@@ -1815,15 +1876,14 @@ class PrototypesSetup : public wasm::Decoder {
     if (IsHeapObject(*maybe_proto)) {
       DirectHandle<HeapObject> heap_proto = Cast<HeapObject>(maybe_proto);
       if (IsJSObject(*heap_proto)) {
-        if (HeapLayout::InWritableSharedSpace(*heap_proto)) {
-          DCHECK(v8_flags.harmony_struct);
-          // Shared JS structs are not supported as prototypes, and probably
-          // never will be: we cannot change their maps to add new properties,
-          // and we cannot add pointers to non-shared methods to them.
-          ThrowWasmError(isolate_, MessageTemplate::kWasmTrapIllegalCast);
-          return {};
+        DirectHandle<JSObject> proto = Cast<JSObject>(heap_proto);
+        if (!proto->map()->is_prototype_map()) {
+          // Important for correctness: switch to a non-shared map before
+          // installing a constructor or methods.
+          // Important for performance: switch to dictionary mode.
+          JSObject::OptimizeAsPrototype(proto);
         }
-        return Cast<JSObject>(heap_proto);
+        return proto;
       }
       if (IsJSReceiver(*heap_proto)) {
         return Cast<JSReceiver>(heap_proto);
@@ -1942,6 +2002,7 @@ class PrototypesSetup : public wasm::Decoder {
       DirectHandle<JSReceiver> receiver,
       DirectHandle<NameDictionary> property_dictionary,
       base::Vector<const uint8_t> name_vec, DirectHandle<Object> value) {
+    DCHECK_EQ(receiver->property_dictionary(), *property_dictionary);
     DirectHandle<String> name;
     if (!ReadUtf8String(name_vec).To(&name)) return {};
     PropertyDetails details(PropertyKind::kData, DONT_ENUM,
@@ -1959,16 +2020,20 @@ class PrototypesSetup : public wasm::Decoder {
       return property_dictionary;
     }
     DCHECK(entry.is_not_found());
+    DirectHandle<NameDictionary> new_dictionary;
     if (!NameDictionary::Add(isolate_, property_dictionary, name, value,
                              details)
-             .ToHandle(&property_dictionary)) {
+             .ToHandle(&new_dictionary)) {
       return {};
     }
-    LookupIterator::UpdateProtector(isolate_, receiver, name, value);
     if (name->IsInteresting(isolate_)) {
-      property_dictionary->set_may_have_interesting_properties(true);
+      new_dictionary->set_may_have_interesting_properties(true);
     }
-    return property_dictionary;
+    if (!new_dictionary.is_identical_to(property_dictionary)) {
+      receiver->SetProperties(*new_dictionary);
+    }
+    LookupIterator::UpdateProtector(isolate_, receiver, name, value);
+    return new_dictionary;
   }
 
   // This is not fully generic: it doesn't need to handle overwriting arbitrary
@@ -1976,49 +2041,58 @@ class PrototypesSetup : public wasm::Decoder {
   MaybeDirectHandle<NameDictionary> FastPath_AddAccessorProperty(
       DirectHandle<JSReceiver> receiver,
       DirectHandle<NameDictionary> property_dictionary,
-      base::Vector<const uint8_t> name_vec, DirectHandle<JSFunction> getter,
-      DirectHandle<JSFunction> setter) {
+      base::Vector<const uint8_t> name_vec, AccessorComponent component,
+      DirectHandle<JSFunction> function, DirectHandle<AccessorPair>* out_pair) {
+    DCHECK_EQ(receiver->property_dictionary(), *property_dictionary);
     DirectHandle<String> name;
     if (!ReadUtf8String(name_vec).To(&name)) return {};
-    PropertyDetails details(PropertyKind::kAccessor, DONT_ENUM,
-                            PropertyCellType::kMutable);
-    DirectHandle<AccessorPair> pair = isolate_->factory()->NewAccessorPair();
-    if (!getter.is_null()) pair->set_getter(*getter);
-    if (!setter.is_null()) pair->set_setter(*setter);
     InternalIndex entry = property_dictionary->FindEntry(isolate_, name);
     if (entry.is_found()) [[unlikely]] {
       // This isn't expected to happen in practice, so from a performance
       // perspective it'd be fine to just bail out of the fast path; but the
       // code ends up being simpler if we just handle this and carry on.
-      PropertyDetails old_details = property_dictionary->DetailsAt(entry);
-      details = details.set_index(old_details.dictionary_index());
-      // When setting only one accessor, keep the other if it's already present.
-      if (getter.is_null() || setter.is_null()) {
-        Tagged<Object> old_value = property_dictionary->ValueAt(entry);
-        if (IsAccessorPair(old_value)) {
-          Tagged<AccessorPair> old_pair = Cast<AccessorPair>(old_value);
-          if (getter.is_null() && !IsNull(old_pair->getter())) {
-            pair->set_getter(old_pair->getter());
-          }
-          if (setter.is_null() && !IsNull(old_pair->setter())) {
-            pair->set_setter(old_pair->setter());
-          }
-        }
+      Tagged<Object> old_value = property_dictionary->ValueAt(entry);
+      if (IsAccessorPair(old_value)) {
+        DCHECK_EQ(property_dictionary->DetailsAt(entry).kind(),
+                  PropertyKind::kAccessor);
+        DCHECK_EQ(property_dictionary->DetailsAt(entry).attributes(),
+                  DONT_ENUM);
+        DirectHandle<AccessorPair> pair(Cast<AccessorPair>(old_value),
+                                        isolate_);
+        pair->set(component, *function, kReleaseStore);
+        *out_pair = pair;
+        return property_dictionary;
       }
+    }
+    DirectHandle<AccessorPair> pair = isolate_->factory()->NewAccessorPair();
+    pair->set(component, *function);
+    if (entry.is_found()) [[unlikely]] {
+      PropertyDetails old_details = property_dictionary->DetailsAt(entry);
+      PropertyDetails details(PropertyKind::kAccessor, DONT_ENUM,
+                              PropertyCellType::kMutable,
+                              old_details.dictionary_index());
       property_dictionary->DetailsAtPut(entry, details);
       property_dictionary->ValueAtPut(entry, *pair);
+      *out_pair = pair;
       return property_dictionary;
     }
     DCHECK(entry.is_not_found());
+    PropertyDetails details(PropertyKind::kAccessor, DONT_ENUM,
+                            PropertyCellType::kMutable);
+    DirectHandle<NameDictionary> new_dictionary;
     if (!NameDictionary::Add(isolate_, property_dictionary, name, pair, details)
-             .ToHandle(&property_dictionary)) {
+             .ToHandle(&new_dictionary)) {
       return {};
     }
-    LookupIterator::UpdateProtector(isolate_, receiver, name, pair);
     if (name->IsInteresting(isolate_)) {
-      property_dictionary->set_may_have_interesting_properties(true);
+      new_dictionary->set_may_have_interesting_properties(true);
     }
-    return property_dictionary;
+    if (!new_dictionary.is_identical_to(property_dictionary)) {
+      receiver->SetProperties(*new_dictionary);
+    }
+    LookupIterator::UpdateProtector(isolate_, receiver, name, pair);
+    *out_pair = pair;
+    return new_dictionary;
   }
 
  protected:
@@ -2220,7 +2294,7 @@ RUNTIME_FUNCTION(Runtime_WasmConfigureAllPrototypesOpt) {
     return ReadOnlyRoots(isolate).exception();
   }
   if (!base::IsInBounds<size_t>(prototypes_start, prototypes_length,
-                                prototypes_segment->ulength().value())) {
+                                prototypes_segment->length().value())) {
     return ThrowWasmError(isolate,
                           MessageTemplate::kWasmTrapElementSegmentOutOfBounds);
   }
@@ -2232,7 +2306,7 @@ RUNTIME_FUNCTION(Runtime_WasmConfigureAllPrototypesOpt) {
     return ReadOnlyRoots(isolate).exception();
   }
   if (!base::IsInBounds<size_t>(functions_start, functions_length,
-                                functions_segment->ulength().value())) {
+                                functions_segment->length().value())) {
     return ThrowWasmError(isolate,
                           MessageTemplate::kWasmTrapElementSegmentOutOfBounds);
   }
@@ -2261,14 +2335,12 @@ RUNTIME_FUNCTION(Runtime_WasmConfigureAllPrototypesOpt) {
     DirectHandle<Object> result;                                               \
     if (!(call).ToHandle(&result)) {                                           \
       DCHECK(isolate->has_exception());                                        \
-      /* Mark any exception as uncatchable by Wasm. */                         \
-      DirectHandle<JSObject> exception(Cast<JSObject>(isolate->exception()),   \
-                                       isolate);                               \
-      DirectHandle<Name> uncatchable =                                         \
-          isolate->factory()->wasm_uncatchable_symbol();                       \
-      LookupIterator it(isolate, exception, uncatchable, LookupIterator::OWN); \
-      if (!JSReceiver::HasProperty(&it).FromJust()) {                          \
-        JSObject::AddProperty(isolate, exception, uncatchable,                 \
+      /* Mark any catchable exception as uncatchable by Wasm. */               \
+      if (isolate->is_catchable_by_wasm(isolate->exception())) {               \
+        DirectHandle<JSObject> exception(Cast<JSObject>(isolate->exception()), \
+                                         isolate);                             \
+        JSObject::AddProperty(isolate, exception,                              \
+                              isolate->factory()->wasm_uncatchable_symbol(),   \
                               isolate->factory()->true_value(), NONE);         \
       }                                                                        \
       return ReadOnlyRoots(isolate).exception();                               \
@@ -2452,45 +2524,6 @@ RUNTIME_FUNCTION(Runtime_WasmStringConst) {
   return *isolate->factory()
               ->NewStringFromUtf8(string_bytes, unibrow::Utf8Variant::kWtf8)
               .ToHandleChecked();
-}
-
-RUNTIME_FUNCTION(Runtime_WasmStringNewSegmentWtf8) {
-  DCHECK_EQ(5, args.length());
-  HandleScope scope(isolate);
-  DirectHandle<WasmTrustedInstanceData> trusted_instance_data(
-      TrustedCast<WasmTrustedInstanceData>(args[0]), isolate);
-  uint32_t segment_index = args.positive_smi_value_at(1);
-  uint32_t offset = args.positive_smi_value_at(2);
-  uint32_t length = args.positive_smi_value_at(3);
-  unibrow::Utf8Variant variant =
-      static_cast<unibrow::Utf8Variant>(args.positive_smi_value_at(4));
-
-  wasm::WireBytesRef segment_source =
-      trusted_instance_data->data_segments()->get(segment_index);
-  if (!base::IsInBounds<uint32_t>(offset, length, segment_source.length())) {
-    return ThrowWasmError(isolate,
-                          MessageTemplate::kWasmTrapDataSegmentOutOfBounds);
-  }
-
-  base::Vector<const uint8_t> source =
-      trusted_instance_data->native_module()->wire_bytes().SubVector(
-          segment_source.offset() + offset,
-          segment_source.offset() + offset + length);
-
-  MaybeDirectHandle<String> result =
-      isolate->factory()->NewStringFromUtf8(source, variant);
-  if (variant == unibrow::Utf8Variant::kUtf8NoTrap) {
-    // If the input was invalid, then the decoder has failed silently, and
-    // the string.new_utf8_array_try instruction should return null.
-    // Only instructions from the stringref proposal can set variant
-    // kUtf8NoTrap, so WasmNull is appropriate here.
-    if (result.is_null() && !isolate->has_exception()) {
-      return *isolate->factory()->wasm_null();
-    }
-    // Fall through in case of a valid result, and in case of a pending
-    // exception because the requested string was too large.
-  }
-  RETURN_RESULT_OR_FAILURE(isolate, result);
 }
 
 namespace {
@@ -2721,18 +2754,15 @@ RUNTIME_FUNCTION(Runtime_WasmStringToUtf8Array) {
     return ThrowWasmError(isolate, MessageTemplate::kWasmTrapArrayTooLarge);
   }
   wasm::WasmValue initial_value(int8_t{0});
-  Tagged<WeakFixedArray> rtts = isolate->heap()->wasm_canonical_rtts();
-  // This function can only get called from Wasm code, so we can safely assume
-  // that the canonical RTT is still around.
-  DirectHandle<Map> map(
-      Cast<Map>(
-          rtts->get(
-                  shared
-                      ? wasm::TypeCanonicalizer::kPredefinedArrayI8SharedIndex
-                            .index
-                      : wasm::TypeCanonicalizer::kPredefinedArrayI8Index.index)
-              .GetHeapObjectAssumeWeak()),
-      isolate);
+  wasm::CanonicalTypeIndex canonical_type_index =
+      shared ? wasm::TypeCanonicalizer::kPredefinedArrayI8SharedIndex
+             : wasm::TypeCanonicalizer::kPredefinedArrayI8Index;
+  // A tail-call to this function may have dropped the last reference to the
+  // calling instance, allowing GC (e.g. during MeasureWtf8 -> String::Flatten)
+  // to clear the weak canonical RTT slot. Recreate it on demand if needed.
+  DirectHandle<Map> map = wasm::GetOrCreateCanonicalMap(
+      isolate, canonical_type_index, wasm::RefTypeKind::kArray,
+      SharedFlag{shared != 0}, {}, 0);
   AllocationType allocation =
       shared ? AllocationType::kSharedOld : AllocationType::kYoung;
   DirectHandle<WasmArray> array =
@@ -2825,8 +2855,7 @@ RUNTIME_FUNCTION(Runtime_WasmStringViewWtf8Encode) {
   DCHECK(utf8_variant_value <=
          static_cast<uint32_t>(unibrow::Utf8Variant::kLastUtf8Variant));
   DCHECK_LE(start, end);
-  DCHECK(
-      base::IsInBounds<size_t>(start, end - start, array->ulength().value()));
+  DCHECK(base::IsInBounds<size_t>(start, end - start, array->length().value()));
 
   auto utf8_variant = static_cast<unibrow::Utf8Variant>(utf8_variant_value);
   size_t length = end - start;
@@ -2870,8 +2899,7 @@ RUNTIME_FUNCTION(Runtime_WasmStringViewWtf8Slice) {
   uint32_t end = NumberToUint32(args[2]);
 
   DCHECK_LT(start, end);
-  DCHECK(
-      base::IsInBounds<size_t>(start, end - start, array->ulength().value()));
+  DCHECK(base::IsInBounds<size_t>(start, end - start, array->length().value()));
 
   // This can't throw because the result can't be too long if the input wasn't,
   // and encoding failures are ruled out too because {start}/{end} are aligned.
@@ -2989,18 +3017,55 @@ RUNTIME_FUNCTION(Runtime_WasmAllocateContinuation) {
       TrustedCast<WasmTrustedInstanceData>(args[0]), isolate);
   DirectHandle<WasmFuncRef> func_ref(Cast<WasmFuncRef>(args[1]), isolate);
   wasm::CanonicalTypeIndex sig_id{static_cast<uint32_t>(args.smi_value_at(2))};
-  std::unique_ptr<wasm::StackMemory> stack =
-      isolate->stack_pool().GetOrAllocate();
-  DirectHandle<WasmStackObject> stack_obj =
-      isolate->factory()->NewWasmStackObject(stack.get());
   const wasm::CanonicalSig* sig =
       wasm::GetTypeCanonicalizer()->LookupFunctionSignature(sig_id);
   auto [arg_buffer_size, alignment] =
       GetBufferSizeAndAlignmentFor(sig->parameters());
-#if V8_TARGET_ARCH_ARM64
+#if V8_TARGET_ARCH_ARM64 || V8_X64_16BYTE_STACK_ALIGNMENT
   // For stack alignment.
   alignment = RoundUp(alignment, 2 * kSystemPointerSize);
 #endif
+  wasm::StackEntryWrapperCacheKey key{sig};
+  std::shared_ptr<wasm::WasmWrapperHandle> wrapper =
+      wasm::GetWasmStackEntryWrapperCache()->GetCompiled(isolate, key);
+  const wasm::WasmCode* wrapper_code = wrapper->code();
+
+  // Ensure the initial stack segment has enough space above jslimit() for
+  // arg_buffer, its alignment padding, the initial return-address slot (on
+  // x64/ia32), the WasmStackEntryWrapper frame (including result_buffer and
+  // return slots), and outgoing stack parameters for the target call.
+#if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_IA32
+  constexpr size_t kReturnAddressSlotSize = kSystemPointerSize;
+#else
+  constexpr size_t kReturnAddressSlotSize = 0;
+#endif
+  size_t wrapper_frame_bytes =
+      static_cast<size_t>(wrapper_code->stack_slots()) * kSystemPointerSize;
+  // Over-approximate outgoing stack parameters (ignoring register params);
+  // kSimd128Size covers worst-case slot-alignment and call-padding overhead.
+  size_t outgoing_param_bytes = 0;
+  for (wasm::CanonicalValueType param : sig->parameters()) {
+    outgoing_param_bytes +=
+        RoundUp<kSystemPointerSize>(param.value_kind_full_size());
+  }
+  if (outgoing_param_bytes > 0) outgoing_param_bytes += kSimd128Size;
+  size_t min_usable_size = static_cast<size_t>(arg_buffer_size) + alignment +
+                           kReturnAddressSlotSize + wrapper_frame_bytes +
+                           outgoing_param_bytes;
+  std::unique_ptr<wasm::StackMemory> stack =
+      isolate->stack_pool().GetOrAllocate(min_usable_size);
+  if (!stack) {
+    if (isolate->context().is_null()) {
+      isolate->set_context(trusted_instance_data->native_context());
+    }
+    return isolate->StackOverflow();
+  }
+
+  trusted_instance_data->native_module()->RegisterStackEntryWrapper(
+      std::move(wrapper));
+
+  DirectHandle<WasmStackObject> stack_obj =
+      isolate->factory()->NewWasmStackObject(stack.get());
   stack->jmpbuf()->fp = kNullAddress;
   Address arg_buffer = RoundDown(stack->base() - arg_buffer_size, alignment);
   stack->set_arg_buffer(arg_buffer);
@@ -3009,21 +3074,20 @@ RUNTIME_FUNCTION(Runtime_WasmAllocateContinuation) {
   // Return address slot. The wrapper returns by switching to the parent
   // jump buffer and does not actually use this slot, but it is read by the
   // profiler.
-  stack->jmpbuf()->sp -= kSystemPointerSize;
+  stack->jmpbuf()->sp -= kReturnAddressSlotSize;
   base::Memory<Address>(stack->jmpbuf()->sp) = kNullAddress;
 #endif
+  DCHECK(stack->Contains(stack->jmpbuf()->sp));
+  DCHECK_GE(stack->jmpbuf()->sp, reinterpret_cast<Address>(stack->jslimit()) +
+                                     wrapper_frame_bytes +
+                                     outgoing_param_bytes);
   stack->jmpbuf()->state = wasm::JumpBuffer::Suspended;
   stack->jmpbuf()->stack_limit = stack->jslimit();
   stack->jmpbuf()->is_on_central_stack = false;
   stack->jmpbuf()->parent = nullptr;
   stack->set_index(isolate->wasm_stacks().size());
   // TODO(thibaudm): Store the WasmCodePointer instead.
-  wasm::StackEntryWrapperCacheKey key{sig};
-  std::shared_ptr<wasm::WasmWrapperHandle> wrapper =
-      wasm::GetWasmStackEntryWrapperCache()->GetCompiled(isolate, key);
-  stack->jmpbuf()->pc = wrapper->code()->instruction_start();
-  trusted_instance_data->native_module()->RegisterStackEntryWrapper(
-      std::move(wrapper));
+  stack->jmpbuf()->pc = wrapper_code->instruction_start();
   stack->set_param_types(sig->parameters());
   stack->set_signature_id(sig->index());
   DirectHandle<WasmContinuationObject> cont =

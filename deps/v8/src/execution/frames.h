@@ -354,13 +354,6 @@ class StackFrame {
   // Get the type of this frame.
   virtual Type type() const = 0;
 
-  // Get the code associated with this frame. The result might be a Code object
-  // or an empty value.
-  // This method is used by Isolate::PushStackTraceAndDie() for collecting a
-  // stack trace on fatal error and thus it might be called in the middle of GC
-  // and should be as safe as possible.
-  virtual Tagged<HeapObject> unchecked_code() const = 0;
-
   // Search for the code associated with this frame.
   V8_EXPORT_PRIVATE Tagged<Code> LookupCode() const;
   V8_EXPORT_PRIVATE std::pair<Tagged<Code>, int> LookupCodeAndOffset() const;
@@ -398,6 +391,10 @@ class StackFrame {
 
   // Compute the stack pointer for the calling frame.
   virtual Address GetCallerStackPointer() const = 0;
+
+  // Notify the owning wasm stack (if any) that a tagged value was written into
+  // a slot of this frame, so minor GC does not skip scanning this stack.
+  void NotifyStackSlotWritten(Tagged<Object> value) const;
 
   const StackFrameIteratorBase* const iterator_;
 
@@ -616,7 +613,7 @@ class V8_EXPORT_PRIVATE FrameSummary {
 #define FRAME_SUMMARY_CAST(kind_, type, field, desc)      \
   bool Is##desc() const { return base_.kind() == kind_; } \
   const type& As##desc() const {                          \
-    DCHECK_EQ(base_.kind(), kind_);                       \
+    CHECK_EQ(base_.kind(), kind_);                        \
     return field;                                         \
   }
   FRAME_SUMMARY_VARIANTS(FRAME_SUMMARY_CAST)
@@ -647,10 +644,29 @@ struct FrameSummaries {
   }
 
   int size() const { return static_cast<int>(frames.size()); }
+
+  // Maps a FrameSummaries index for a JavaScript summary to the JavaScript-only
+  // frame index expected by TranslatedState::GetFrameFromJSFrameIndex and
+  // TranslatedState::GetArgumentsInfoFromJSFrameIndex.
+  int GetJSFrameIndex(int frame_index) const {
+    DCHECK_GE(frame_index, 0);
+    DCHECK_LT(frame_index, size());
+    DCHECK(frames[frame_index].IsJavaScript());
+    int jsframe_index = 0;
+    for (int i = 0; i < frame_index; ++i) {
+      if (frames[i].IsJavaScript()) {
+        jsframe_index++;
+      }
+    }
+    return jsframe_index;
+  }
 };
 
 class CommonFrame : public StackFrame {
  public:
+  using CheckConstructCall =
+      base::StrongAlias<struct CheckConstructCallTag, bool>;
+
   // Accessors.
   virtual Tagged<Object> context()
       const;  // TODO(victorgomes): CommonFrames don't have context.
@@ -658,7 +674,7 @@ class CommonFrame : public StackFrame {
 
   // Access the expressions in the stack frame including locals.
   inline Tagged<Object> GetExpression(int index) const;
-  inline void SetExpression(int index, Tagged<Object> value);
+  void SetExpression(int index, Tagged<Object> value);
   int ComputeExpressionsCount() const;
 
   Address GetCallerStackPointer() const override;
@@ -667,7 +683,8 @@ class CommonFrame : public StackFrame {
   // The functions are ordered bottom-to-top (i.e. summaries.last() is the
   // top-most activation; caller comes before callee).
   virtual FrameSummaries Summarize(
-      AllowAllocation allow_allocation = AllowAllocation{true}) const;
+      AllowAllocation allow_allocation = AllowAllocation{true},
+      CheckConstructCall check_construct_call = CheckConstructCall{true}) const;
 
   static CommonFrame* cast(StackFrame* frame) {
     // It is always safe to cast to common.
@@ -701,7 +718,6 @@ class TurbofanStubWithContextFrame : public CommonFrame {
  public:
   Type type() const override { return TURBOFAN_STUB_WITH_CONTEXT; }
 
-  Tagged<HeapObject> unchecked_code() const override;
   void Iterate(RootVisitor* v) const override;
 
  protected:
@@ -714,7 +730,6 @@ class TurbofanStubWithContextFrame : public CommonFrame {
 
 class TypedFrame : public CommonFrame {
  public:
-  Tagged<HeapObject> unchecked_code() const override { return {}; }
   void Iterate(RootVisitor* v) const override;
 
   void IterateParamsOfGenericWasmToJSWrapper(RootVisitor* v) const;
@@ -722,6 +737,7 @@ class TypedFrame : public CommonFrame {
  protected:
   inline explicit TypedFrame(StackFrameIteratorBase* iterator);
 #if V8_ENABLE_WEBASSEMBLY
+  void ComputeCallerState(State* state) const override;
   void UnwindWasmReturnFromSegment(State* state) const;
 #endif
 };
@@ -737,8 +753,6 @@ class CommonFrameWithJSLinkage : public CommonFrame {
   virtual uint32_t ComputeParametersCount() const;
   virtual uint32_t GetActualArgumentCount() const;
 
-  Tagged<HeapObject> unchecked_code() const override;
-
   // Lookup exception handler for current {pc}, returns -1 if none found. Also
   // returns data associated with the handler site specific to the frame type:
   //  - OptimizedJSFrame  : Data is not used and will not return a value.
@@ -746,18 +760,23 @@ class CommonFrameWithJSLinkage : public CommonFrame {
   virtual int LookupExceptionHandlerInTable(
       int* data, HandlerTable::CatchPrediction* prediction);
 
-  // Check if this frame is a constructor frame invoked through 'new'.
-  virtual bool IsConstructor() const;
+  // Determines if this frame was invoked as a constructor — either via a
+  // physical CONSTRUCT / FAST_CONSTRUCT frame or directly from an optimized
+  // caller (Maglev / Turbolev) with an inlined construct stub. Safe to call
+  // under DisallowGarbageCollection and DisallowSandboxAccess.
+  bool IsConstructor() const;
 
   // Summarize Frame
-  FrameSummaries Summarize(AllowAllocation allow_allocation = AllowAllocation{
-                               true}) const override;
+  FrameSummaries Summarize(
+      AllowAllocation allow_allocation = AllowAllocation{true},
+      CheckConstructCall check_construct_call = CheckConstructCall{
+          true}) const override;
 
  protected:
   inline explicit CommonFrameWithJSLinkage(StackFrameIteratorBase* iterator);
 
-  // Determines if the standard frame for the given frame pointer is a
-  // construct frame.
+  // Determines if the frame for the given frame pointer is a CONSTRUCT or
+  // FAST_CONSTRUCT typed frame.
   static inline bool IsConstructFrame(Address fp);
   inline Address GetParameterSlot(int index) const;
 };
@@ -776,18 +795,16 @@ class JavaScriptFrame : public CommonFrameWithJSLinkage {
 
   // Accessors.
   Tagged<JSFunction> function() const override;
-  Tagged<Object> unchecked_function() const;
+  V8_EXPORT_PRIVATE Tagged<UnionOf<JSFunction, ArgumentsMarker>>
+  unchecked_function() const;
   Tagged<Script> script() const;
   Tagged<Object> context() const override;
   uint32_t GetActualArgumentCount() const override;
 
-  inline void set_receiver(Tagged<Object> value);
+  void set_receiver(Tagged<Object> value);
 
   // Debugger access.
   void SetParameterValue(int index, Tagged<Object> value) const;
-
-  // Check if this frame is a constructor frame invoked through 'new'.
-  bool IsConstructor() const override;
 
   // Garbage collection support.
   void Iterate(RootVisitor* v) const override;
@@ -867,8 +884,6 @@ class EntryFrame : public TypedFrame {
  public:
   Type type() const override { return ENTRY; }
 
-  Tagged<HeapObject> unchecked_code() const override;
-
   // Garbage collection support.
   void Iterate(RootVisitor* v) const override;
 
@@ -895,8 +910,6 @@ class EntryFrame : public TypedFrame {
 class ConstructEntryFrame : public EntryFrame {
  public:
   Type type() const override { return CONSTRUCT_ENTRY; }
-
-  Tagged<HeapObject> unchecked_code() const override;
 
   static ConstructEntryFrame* cast(StackFrame* frame) {
     DCHECK(frame->is_construct_entry());
@@ -963,8 +976,10 @@ class BuiltinExitFrame : public ExitFrame {
                  true}) const override;
 
   // Summarize Frame
-  FrameSummaries Summarize(AllowAllocation allow_allocation = AllowAllocation{
-                               true}) const override;
+  FrameSummaries Summarize(
+      AllowAllocation allow_allocation = AllowAllocation{true},
+      CheckConstructCall check_construct_call = CheckConstructCall{
+          true}) const override;
 
  protected:
   inline explicit BuiltinExitFrame(StackFrameIteratorBase* iterator);
@@ -991,8 +1006,8 @@ class ApiCallbackExitFrame : public ExitFrame {
 
   // In case function slot contains FunctionTemplateInfo, instantiate the
   // function, stores it in the function slot and returns JSFunction handle.
-  // Returns an empty handle if allow_allocation is kNever and instantiation
-  // would be required.
+  // Returns an empty handle if instantiation would be required and either
+  // allow_allocation is false or interrupt-handler side effects are disallowed.
   DirectHandle<JSFunction> GetFunction(
       AllowAllocation allow_allocation = AllowAllocation{true}) const;
 
@@ -1010,8 +1025,10 @@ class ApiCallbackExitFrame : public ExitFrame {
                  true}) const override;
 
   // Summarize Frame
-  FrameSummaries Summarize(AllowAllocation allow_allocation = AllowAllocation{
-                               true}) const override {
+  FrameSummaries Summarize(
+      AllowAllocation allow_allocation = AllowAllocation{true},
+      CheckConstructCall check_construct_call = CheckConstructCall{
+          true}) const override {
     return SummarizeApiFrame(false, allow_allocation);
   }
 
@@ -1053,8 +1070,10 @@ class ApiConstructExitFrame : public ApiCallbackExitFrame {
                  true}) const override;
 
   // Summarize Frame
-  FrameSummaries Summarize(AllowAllocation allow_allocation = AllowAllocation{
-                               true}) const override {
+  FrameSummaries Summarize(
+      AllowAllocation allow_allocation = AllowAllocation{true},
+      CheckConstructCall check_construct_call = CheckConstructCall{
+          true}) const override {
     return SummarizeApiFrame(true, allow_allocation);
   }
 
@@ -1081,8 +1100,10 @@ class ApiAccessorExitFrame : public ExitFrame {
   inline Tagged<Object> holder() const;
 
   // Summarize Frame
-  FrameSummaries Summarize(AllowAllocation allow_allocation = AllowAllocation{
-                               true}) const override;
+  FrameSummaries Summarize(
+      AllowAllocation allow_allocation = AllowAllocation{true},
+      CheckConstructCall check_construct_call = CheckConstructCall{
+          true}) const override;
 
   static ApiAccessorExitFrame* cast(StackFrame* frame) {
     DCHECK(frame->is_api_named_accessor_exit() ||
@@ -1154,14 +1175,14 @@ class StubFrame : public TypedFrame {
  public:
   Type type() const override { return STUB; }
 
-  Tagged<HeapObject> unchecked_code() const override;
-
   // Lookup exception handler for current {pc}, returns -1 if none found. Only
   // TurboFan stub frames are supported.
   int LookupExceptionHandlerInTable();
 
-  FrameSummaries Summarize(AllowAllocation allow_allocation = AllowAllocation{
-                               true}) const override;
+  FrameSummaries Summarize(
+      AllowAllocation allow_allocation = AllowAllocation{true},
+      CheckConstructCall check_construct_call = CheckConstructCall{
+          true}) const override;
 
  protected:
   inline explicit StubFrame(StackFrameIteratorBase* iterator);
@@ -1178,8 +1199,10 @@ class OptimizedJSFrame : public JavaScriptFrame {
   void GetFunctions(
       std::vector<Tagged<SharedFunctionInfo>>* functions) const override;
 
-  FrameSummaries Summarize(AllowAllocation allow_allocation = AllowAllocation{
-                               true}) const override;
+  FrameSummaries Summarize(
+      AllowAllocation allow_allocation = AllowAllocation{true},
+      CheckConstructCall check_construct_call = CheckConstructCall{
+          true}) const override;
 
   Tagged<DeoptimizationData> GetDeoptimizationData(Tagged<Code> code,
                                                    int* deopt_index) const;
@@ -1203,7 +1226,8 @@ class OptimizedJSFrame : public JavaScriptFrame {
   // path in Summarize() encounters frames it cannot handle (e.g.
   // wasm-inlined-into-JS frames).
   FrameSummaries SummarizeFull(Tagged<DeoptimizationData> data, int deopt_index,
-                               AllowAllocation allow_allocation) const;
+                               AllowAllocation allow_allocation,
+                               CheckConstructCall check_construct_call) const;
 
  protected:
   inline explicit OptimizedJSFrame(StackFrameIteratorBase* iterator);
@@ -1227,14 +1251,21 @@ class UnoptimizedJSFrame : public JavaScriptFrame {
   // Returns the frame's current bytecode array.
   Tagged<BytecodeArray> GetBytecodeArray() const;
 
+  // Returns the original (non-debug) BytecodeArray associated with this frame's
+  // SharedFunctionInfo after verifying that the frame's current BytecodeArray
+  // is consistent with it.
+  Tagged<BytecodeArray> GetOriginalBytecodeArray() const;
+
   // Access to the interpreter register file for this frame.
   Tagged<Object> ReadInterpreterRegister(int register_index) const;
 
-  inline void SetFeedbackVector(Tagged<FeedbackVector> feedback_vector);
+  void SetFeedbackVector(Tagged<FeedbackVector> feedback_vector);
 
   // Build a list with summaries for this frame including all inlined frames.
-  FrameSummaries Summarize(AllowAllocation allow_allocation = AllowAllocation{
-                               true}) const override;
+  FrameSummaries Summarize(
+      AllowAllocation allow_allocation = AllowAllocation{true},
+      CheckConstructCall check_construct_call = CheckConstructCall{
+          true}) const override;
 
   static UnoptimizedJSFrame* cast(StackFrame* frame) {
     DCHECK(frame->is_unoptimized_js());
@@ -1268,11 +1299,6 @@ class InterpretedFrame : public UnoptimizedJSFrame {
   // Updates the frame's BytecodeArray with |bytecode_array|. Used by the
   // debugger to swap execution onto a BytecodeArray patched with breakpoints.
   void PatchBytecodeArray(Tagged<BytecodeArray> bytecode_array);
-
-  // Returns the original (non-debug) BytecodeArray associated with this frame's
-  // SharedFunctionInfo after verifying that the frame's current BytecodeArray
-  // is consistent with it.
-  Tagged<BytecodeArray> GetOriginalBytecodeArray() const;
 
   static InterpretedFrame* cast(StackFrame* frame) {
     DCHECK(frame->is_interpreted());
@@ -1417,8 +1443,10 @@ class WasmFrame : public TypedFrame {
   Tagged<Object> context() const override;
   bool is_inspectable() const;
 
-  FrameSummaries Summarize(AllowAllocation allow_allocation = AllowAllocation{
-                               true}) const override;
+  FrameSummaries Summarize(
+      AllowAllocation allow_allocation = AllowAllocation{true},
+      CheckConstructCall check_construct_call = CheckConstructCall{
+          true}) const override;
 
   static WasmFrame* cast(StackFrame* frame) {
     DCHECK(frame->is_wasm()
@@ -1431,8 +1459,6 @@ class WasmFrame : public TypedFrame {
 
  protected:
   inline explicit WasmFrame(StackFrameIteratorBase* iterator);
-
-  void ComputeCallerState(State* state) const override;
 
  private:
   friend class StackFrameIteratorBase;
@@ -1467,11 +1493,10 @@ class WasmInterpreterEntryFrame final : public WasmFrame {
              AllowAllocation allow_allocation = AllowAllocation{
                  true}) const override;
 
-  FrameSummaries Summarize(AllowAllocation allow_allocation = AllowAllocation{
-                               true}) const override;
-
-  // Determine the code for the frame.
-  Tagged<HeapObject> unchecked_code() const override;
+  FrameSummaries Summarize(
+      AllowAllocation allow_allocation = AllowAllocation{true},
+      CheckConstructCall check_construct_call = CheckConstructCall{
+          true}) const override;
 
   // Accessors.
   V8_EXPORT_PRIVATE Tagged<WasmInstanceObject> wasm_instance() const override;
@@ -1614,7 +1639,7 @@ class WasmLiftoffSetupFrame : public TypedFrame {
   FullObjectSlot wasm_instance_data_slot() const;
 
   Address CallingPC() const;
-  int GetDeclaredFunctionIndex() const;
+  int GetDefinedFunctionIndex() const;
 
   wasm::NativeModule* GetNativeModule() const;
 
@@ -1969,6 +1994,7 @@ class StackFrameIteratorForProfiler : public StackFrameIteratorBase {
   bool IsValidStackAddress(Address addr) const {
     return low_bound_ <= addr && addr <= high_bound_;
   }
+  bool IsValidFramePointer(Address fp) const;
   bool IsValidState(const StackFrame::State& frame) const;
   bool HasValidExitIfEntryFrame(const StackFrame* frame) const;
   bool IsValidExitFrame(Address fp) const;
@@ -1993,7 +2019,7 @@ class StackFrameIteratorForProfiler : public StackFrameIteratorBase {
   Address top_link_register_;
 };
 
-// We cannot export 'StackFrameIteratorForProfiler' for cctests since the
+// We cannot export 'StackFrameIteratorForProfiler' for unittests since the
 // linker inserted symbol stub may cause a stack overflow
 // (https://crbug.com/1449195).
 // We subclass it and export the subclass instead.

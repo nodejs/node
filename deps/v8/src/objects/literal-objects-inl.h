@@ -158,7 +158,7 @@ ElementsKind ArrayBoilerplateDescription::elements_kind() const {
 }
 
 bool ArrayBoilerplateDescription::is_empty() const {
-  return constant_elements()->ulength().value() == 0;
+  return constant_elements()->length().value() == 0;
 }
 
 //

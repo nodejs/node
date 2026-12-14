@@ -296,12 +296,13 @@ uint32_t Assembler::GetSa3Field(Instr instr) { return instr & kSa3FieldMask; }
 
 // The link chain is terminated by a value in the instruction of 0,
 // which is an otherwise illegal value (branch 0 is inf loop).
-// The instruction 16-bit offset field addresses 32-bit words, but in
-// code is conv to an 18-bit value addressing bytes, hence the -4 value.
 
 const int kEndOfChain = 0;
 // Determines the end of the Jump chain (a subset of the label link chain).
 const int kEndOfJumpChain = 0;
+// Sentinel returned by target_at when the next link in the chain is at offset
+// 0.
+const int kFirstInstrLink = -4;
 
 bool Assembler::IsBranch(Instr instr) {
   uint32_t opcode = (instr >> 26) << 26;
@@ -424,9 +425,8 @@ static inline int32_t AddBranchOffset(int pos, Instr instr) {
     return kEndOfChain;
   } else {
     // Handle the case that next branch position is 0.
-    // TODO(LOONG_dev): Define -4 as a constant
     int32_t offset = pos + imm;
-    return offset == 0 ? -4 : offset;
+    return offset == 0 ? kFirstInstrLink : offset;
   }
 }
 
@@ -440,8 +440,8 @@ int Assembler::target_at(int pos, bool is_internal) {
       int64_t instr_address = reinterpret_cast<int64_t>(p);
       DCHECK(instr_address - address < INT_MAX);
       int delta = static_cast<int>(instr_address - address);
-      DCHECK(pos > delta);
-      return pos - delta;
+      DCHECK_GE(pos, delta);
+      return pos == delta ? kFirstInstrLink : pos - delta;
     }
   }
   Instr instr = instr_at(pos);
@@ -453,7 +453,8 @@ int Assembler::target_at(int pos, bool is_internal) {
       return kEndOfChain;
     } else {
       int32_t imm18 = ((instr & static_cast<int32_t>(kImm16Mask)) << 16) >> 14;
-      return (imm18 + pos);
+      int32_t offset = imm18 + pos;
+      return offset == 0 ? kFirstInstrLink : offset;
     }
   }
 
@@ -465,13 +466,15 @@ int Assembler::target_at(int pos, bool is_internal) {
     return AddBranchOffset(pos, instr);
   } else if (IsPcAddi(instr)) {
     // see LoadLabelRelative
-    int32_t si20;
-    si20 = (instr >> kRjShift) & 0xfffff;
+    int32_t si20 = (instr >> kRjShift) & 0xfffff;
     if (si20 == kEndOfJumpChain) {
       // EndOfChain sentinel is returned directly, not relative to pc or pos.
       return kEndOfChain;
     }
-    return pos + (si20 << 2);
+    int32_t imm22 =
+        static_cast<int32_t>(static_cast<uint32_t>(si20) << 12) >> 10;
+    int32_t offset = pos + imm22;
+    return offset == 0 ? kFirstInstrLink : offset;
   } else {
     UNREACHABLE();
   }
@@ -526,7 +529,7 @@ void Assembler::target_at_put(int pos, int target_pos, bool is_internal) {
     // For LoadLabelRelative function.
     int32_t imm = target_pos - pos;
     DCHECK_EQ(imm & 3, 0);
-    DCHECK(is_int22(imm));
+    CHECK(is_int22(imm));
     uint32_t siMask = 0xfffff << kRjShift;
     uint32_t si20 = ((imm >> 2) << kRjShift) & siMask;
     instr = (instr & ~siMask) | si20;
@@ -569,9 +572,7 @@ void Assembler::bind_to(Label* L, int pos) {
   bool is_internal = false;
   if (L->is_linked() && !trampoline_emitted_) {
     unbound_labels_count_--;
-    if (!is_internal_reference(L)) {
-      next_buffer_check_ += kTrampolineSlotsSize;
-    }
+    next_buffer_check_ += kTrampolineSlotsSize;
   }
 
   while (L->is_linked()) {
@@ -620,7 +621,7 @@ void Assembler::next(Label* L, bool is_internal) {
   int link = target_at(L->pos(), is_internal);
   if (link == kEndOfChain) {
     L->Unuse();
-  } else if (link == -4) {
+  } else if (link == kFirstInstrLink) {
     // Next position is pc_offset == 0
     L->link_to(0);
   } else {
@@ -1099,7 +1100,7 @@ int32_t Assembler::branch_offset_helper(Label* L, OffsetSize bits) {
   }
 
   int32_t offset = target_pos - pc_offset();
-  DCHECK(is_intn(offset, bits + 2));
+  CHECK(is_intn(offset, bits + 2));
   DCHECK_EQ(offset & 3, 0);
 
   return offset;
@@ -5591,25 +5592,6 @@ void Assembler::vpermi_w(VRegister vd, VRegister vj, uint32_t ui8) {
   GenImm(VPERMI_W, ui8, vj, vd, 8);
 }
 
-void Assembler::AdjustBaseAndOffset(MemOperand* src) {
-  // is_int12 must be passed a signed value, hence the static cast below.
-  if ((!src->hasIndexReg() && is_int12(src->offset())) || src->hasIndexReg()) {
-    return;
-  }
-  UseScratchRegisterScope temps(this);
-  Register scratch = temps.Acquire();
-  if (is_uint12(static_cast<int32_t>(src->offset()))) {
-    ori(scratch, zero_reg, src->offset() & kImm12Mask);
-  } else {
-    lu12i_w(scratch, src->offset() >> 12 & 0xfffff);
-    if (src->offset() & kImm12Mask) {
-      ori(scratch, scratch, src->offset() & kImm12Mask);
-    }
-  }
-  src->index_ = scratch;
-  src->offset_ = 0;
-}
-
 void Assembler::RelocateRelativeReference(
     RelocInfo::Mode rmode, Address pc, intptr_t pc_delta,
     WritableJitAllocation* jit_allocation) {
@@ -5699,8 +5681,11 @@ void Assembler::dd(Label* label) {
   if (label->is_bound()) {
     data = reinterpret_cast<uint64_t>(buffer_start_ + label->pos());
   } else {
+    if (!label->is_linked() && !trampoline_emitted_) {
+      unbound_labels_count_++;
+      next_buffer_check_ -= kTrampolineSlotsSize;
+    }
     data = jump_address(label);
-    unbound_labels_count_++;
     internal_reference_positions_.insert(label->pos());
   }
   RecordRelocInfo(RelocInfo::INTERNAL_REFERENCE);

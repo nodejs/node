@@ -17,6 +17,8 @@ const char* ScopeKindName(ScopeKind kind) {
   switch (kind) {
     case ScopeKind::kScript:
       return "script";
+    case ScopeKind::kModule:
+      return "module";
     case ScopeKind::kFunction:
       return "function";
     case ScopeKind::kArrow:
@@ -63,6 +65,8 @@ const char* BindingKindName(BindingKind kind) {
       return "function-name";
     case BindingKind::kClassName:
       return "class-name";
+    case BindingKind::kImport:
+      return "import";
     case BindingKind::kImplicit:
       return "implicit";
   }
@@ -70,7 +74,7 @@ const char* BindingKindName(BindingKind kind) {
 }
 
 bool Binding::safe_to_rename() const {
-  if (kind == BindingKind::kImplicit) {
+  if (kind == BindingKind::kImplicit || kind == BindingKind::kImport) {
     return false;
   }
   if (pinned || has_dynamic_reference) {
@@ -87,10 +91,10 @@ bool Binding::safe_to_rename() const {
   if (name == "arguments") {
     return false;
   }
-  // Script-level bindings are reachable by name from outside the program
-  // text: other scripts, `new Function` bodies, indirect eval, and for
-  // `var`/function declarations also as properties of the global object.
-  if (scope->kind == ScopeKind::kScript) {
+  // Script- and module-level bindings are reachable from outside: scripts
+  // share global bindings across evaluations, and modules expose bindings via
+  // exports.
+  if (scope->kind == ScopeKind::kScript || scope->kind == ScopeKind::kModule) {
     return false;
   }
   return true;
@@ -189,9 +193,33 @@ class ScopeBuilder {
     Scope* root = NewScope(ScopeKind::kScript, program);
     root->strict = program->strict;
     analysis_->root_ = root;
-    current_ = root;
-    for (Statement* statement : program->body) {
-      VisitStatement(statement);
+    if (program->is_bundle()) {
+      for (BundleModule* mod : program->modules) {
+        if (mod->part_kind == BundlePartKind::kRawModule) {
+          continue;
+        }
+        current_ = nullptr;
+        ScopeKind kind = mod->part_kind == BundlePartKind::kScript
+                             ? ScopeKind::kScript
+                             : ScopeKind::kModule;
+        Scope* mod_scope = NewScope(kind, mod);
+        mod_scope->strict = mod->strict;
+        if (kind == ScopeKind::kModule) {
+          mod_scope->is_async = true;
+        }
+        analysis_->roots_.push_back(mod_scope);
+        current_ = mod_scope;
+        for (Statement* statement : mod->body) {
+          VisitStatement(statement);
+        }
+      }
+      current_ = root;
+    } else {
+      analysis_->roots_.push_back(root);
+      current_ = root;
+      for (Statement* statement : program->body) {
+        VisitStatement(statement);
+      }
     }
     Resolve();
     PinAnnexBFunctions();
@@ -201,7 +229,9 @@ class ScopeBuilder {
       }
     }
     FillMissingScopes(program);
-    PropagateDynamic(root);
+    for (Scope* r : analysis_->roots_) {
+      PropagateDynamic(r);
+    }
   }
 
  private:
@@ -510,41 +540,122 @@ class ScopeBuilder {
         VisitForEach(s, s->left, s->right, s->body);
         break;
       }
-      case NodeKind::kFunctionDeclaration: {
-        auto* fn = statement->Cast<FunctionDeclaration>();
-        if (fn->name != nullptr) {
-          Binding* binding =
-              Declare(fn->name, BindingKind::kFunction, fn, current_);
-          Enter(fn->name);
-          // Annex B.3.3: in sloppy code a plain function declared in a block
-          // is also hoisted as a `var` to the enclosing function scope,
-          // unless a lexical declaration of the same name is in the way.
-          if (!current_->strict && !current_->is_var_scope() && !fn->is_async &&
-              !fn->is_generator) {
-            binding->pinned = true;
-            annex_b_functions_.push_back(
-                {current_->var_scope(), fn->name->name});
-          }
-        }
-        VisitFunction(fn, fn, /*is_arrow=*/false, /*is_expression=*/false);
+      case NodeKind::kFunctionDeclaration:
+        VisitFunctionDeclaration(statement->Cast<FunctionDeclaration>());
         break;
-      }
       case NodeKind::kVariableDeclaration:
         VisitVariableDeclaration(statement->Cast<VariableDeclaration>());
         break;
-      case NodeKind::kClassDeclaration: {
-        auto* cls = statement->Cast<ClassDeclaration>();
-        if (cls->name != nullptr) {
-          Declare(cls->name, BindingKind::kClass, cls, current_);
-          Enter(cls->name);
+      case NodeKind::kClassDeclaration:
+        VisitClassDeclaration(statement->Cast<ClassDeclaration>());
+        break;
+      case NodeKind::kImportDeclaration:
+        VisitImportDeclaration(statement->Cast<ImportDeclaration>());
+        break;
+      case NodeKind::kExportNamedDeclaration:
+        VisitExportNamedDeclaration(statement->Cast<ExportNamedDeclaration>());
+        break;
+      case NodeKind::kExportDefaultDeclaration:
+        VisitExportDefaultDeclaration(
+            statement->Cast<ExportDefaultDeclaration>());
+        break;
+      case NodeKind::kExportAllDeclaration: {
+        auto* decl = statement->Cast<ExportAllDeclaration>();
+        Enter(decl->exported);
+        Enter(decl->source);
+        for (ImportAttribute* attr : decl->attributes) {
+          Enter(attr);
         }
-        VisitClass(cls, cls, /*is_expression=*/false);
         break;
       }
       default:
         REDLINE_WARN("scope", "Unhandled statement kind %s",
                      NodeKindName(statement->kind));
         break;
+    }
+  }
+
+  void VisitFunctionDeclaration(FunctionDeclaration* fn) {
+    if (fn->name != nullptr) {
+      Binding* binding =
+          Declare(fn->name, BindingKind::kFunction, fn, current_);
+      Enter(fn->name);
+      // Annex B.3.3: in sloppy code a plain function declared in a block is
+      // also hoisted as a `var` to the enclosing function scope. This happens
+      // unless a lexical declaration of the same name is in the way.
+      if (!current_->strict && !current_->is_var_scope() && !fn->is_async &&
+          !fn->is_generator) {
+        binding->pinned = true;
+        annex_b_functions_.push_back({current_->var_scope(), fn->name->name});
+      }
+    }
+    VisitFunction(fn, fn, /*is_arrow=*/false, /*is_expression=*/false);
+  }
+
+  void VisitClassDeclaration(ClassDeclaration* cls) {
+    if (cls->name != nullptr) {
+      Declare(cls->name, BindingKind::kClass, cls, current_);
+      Enter(cls->name);
+    }
+    VisitClass(cls, cls, /*is_expression=*/false);
+  }
+
+  void VisitImportDeclaration(ImportDeclaration* decl) {
+    for (ImportSpecifier* spec : decl->specifiers) {
+      Enter(spec);
+      if (spec->local != nullptr) {
+        Binding* binding =
+            Declare(spec->local, BindingKind::kImport, spec, current_);
+        binding->pinned = true;
+        Enter(spec->local);
+      }
+      if (spec->imported != nullptr) {
+        Enter(spec->imported);
+      }
+    }
+    Enter(decl->source);
+    for (ImportAttribute* attr : decl->attributes) {
+      Enter(attr);
+    }
+  }
+
+  void VisitExportNamedDeclaration(ExportNamedDeclaration* decl) {
+    if (decl->declaration != nullptr) {
+      VisitStatement(decl->declaration);
+      return;
+    }
+    for (ExportSpecifier* spec : decl->specifiers) {
+      Enter(spec);
+      if (decl->source == nullptr && spec->local != nullptr &&
+          spec->local->Is<Identifier>()) {
+        Reference(spec->local->Cast<Identifier>(), /*is_write=*/false);
+      } else {
+        Enter(spec->local);
+      }
+      if (auto* id = spec->exported == nullptr
+                         ? nullptr
+                         : spec->exported->As<Identifier>()) {
+        NoteName(id->name);
+      }
+      Enter(spec->exported);
+    }
+    Enter(decl->source);
+    for (ImportAttribute* attr : decl->attributes) {
+      Enter(attr);
+    }
+  }
+
+  void VisitExportDefaultDeclaration(ExportDefaultDeclaration* decl) {
+    Node* d = decl->declaration;
+    if (d == nullptr) {
+      return;
+    }
+    if (d->Is<FunctionDeclaration>()) {
+      VisitFunctionDeclaration(d->Cast<FunctionDeclaration>());
+    } else if (d->Is<ClassDeclaration>()) {
+      VisitClassDeclaration(d->Cast<ClassDeclaration>());
+    } else {
+      VisitExpression(d->Cast<Expression>());
     }
   }
 
@@ -761,6 +872,7 @@ class ScopeBuilder {
       case NodeKind::kBigIntLiteral:
       case NodeKind::kStringLiteral:
       case NodeKind::kRegExpLiteral:
+      case NodeKind::kWasmBytesLiteral:
       case NodeKind::kThisExpression:
       case NodeKind::kSuper:
       case NodeKind::kMetaProperty:
@@ -952,6 +1064,8 @@ class ScopeBuilder {
   void VisitClass(ClassData* cls, Node* node, bool is_expression) {
     Scope* scope = NewScope(ScopeKind::kClass, node);
     scope->strict = true;
+    scope->is_async = false;
+    scope->is_generator = false;
     ScopeGuard guard(this, scope);
     if (is_expression && cls->name != nullptr) {
       Declare(cls->name, BindingKind::kClassName, node, scope);
@@ -1395,8 +1509,8 @@ std::string ScopeAnalysis::Dump() const {
       dump(child, indent + 1);
     }
   };
-  if (root_ != nullptr) {
-    dump(root_, 0);
+  for (const Scope* r : roots_) {
+    dump(r, 0);
   }
   if (!unresolved_.empty()) {
     absl::flat_hash_set<std::string_view> names;

@@ -96,6 +96,14 @@ macros:
     macro_header: fcntl-macros.h
   - macro_name: POSIX_FADV_NOREUSE
     macro_header: fcntl-macros.h
+  - macro_name: SPLICE_F_MOVE
+    macro_header: fcntl-macros.h
+  - macro_name: SPLICE_F_NONBLOCK
+    macro_header: fcntl-macros.h
+  - macro_name: SPLICE_F_MORE
+    macro_header: fcntl-macros.h
+  - macro_name: SPLICE_F_GIFT
+    macro_header: fcntl-macros.h
 types:
   - type_name: mode_t
   - type_name: off_t
@@ -174,3 +182,23 @@ functions:
       - type: int
       - type: off_t
       - type: off_t
+  - name: splice
+    standards:
+      - linux
+    return_type: ssize_t
+    arguments:
+      - type: int
+      - type: off64_t *
+      - type: int
+      - type: off64_t *
+      - type: size_t
+      - type: unsigned int
+  - name: tee
+    standards:
+      - linux
+    return_type: ssize_t
+    arguments:
+      - type: int
+      - type: int
+      - type: size_t
+      - type: unsigned int

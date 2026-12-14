@@ -1,0 +1,25 @@
+Name: HalfSipHash (SipHash reference implementation)
+Short Name: siphash
+URL: https://github.com/veorq/SipHash
+Version: N/A
+Date: 2019-01-09
+Update Mechanism: Static.HardFork (https://crbug.com/595422545)
+License: CC0-1.0
+License File: LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+Simplified HalfSipHash-2-4 implementation for hashing 32-bit integer values with
+a 64-bit seed, derived from the SipHash reference C implementation
+(halfsiphash.c). Used by V8's ComputeSeededHash when built with V8_USE_SIPHASH
+(v8_use_siphash GN arg, default false in Chromium) as optional protection
+against hash-flooding attacks, and unconditionally compiled into V8 and covered
+by unit tests.
+
+Local Modifications:
+- Stripped and specialized halfsiphash.c into an 80-line C++ implementation
+  (halfsiphash.cc / halfsiphash.h) hardcoded for fixed 4-byte uint32_t input,
+  8-byte uint64_t seed, 4-byte uint32_t output, and unrolled 2-4 rounds.
+- Added V8_EXPORT_PRIVATE visibility annotation and V8 header includes.
+- Permanently diverged from upstream and maintained in-tree by V8 authors.

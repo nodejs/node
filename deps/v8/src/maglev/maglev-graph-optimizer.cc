@@ -34,8 +34,7 @@ namespace {
 // need a deopt use each. Without it, reducing the current node can drop their
 // last regular use, letting dead node sweeping remove a node that the frame
 // still references.
-void AddDeoptUseToScopeData(const DeoptFrame::FrameData& data,
-                            const VirtualObjectList& virtual_objects) {
+void AddDeoptUseToScopeData(const DeoptFrame::FrameData& data) {
   switch (data.tag()) {
     case DeoptFrame::FrameType::kInterpretedFrame:
     case DeoptFrame::FrameType::kInlinedArgumentsFrame:
@@ -43,16 +42,16 @@ void AddDeoptUseToScopeData(const DeoptFrame::FrameData& data,
       UNREACHABLE();
     case DeoptFrame::FrameType::kConstructInvokeStubFrame:
       data.get<DeoptFrame::ConstructInvokeStubFrameData>()
-          .receiver->AddDeoptUse(virtual_objects);
-      data.get<DeoptFrame::ConstructInvokeStubFrameData>().context->AddDeoptUse(
-          virtual_objects);
+          .receiver->AddDeoptUse();
+      data.get<DeoptFrame::ConstructInvokeStubFrameData>()
+          .context->AddDeoptUse();
       break;
     case DeoptFrame::FrameType::kBuiltinContinuationFrame:
-      data.get<DeoptFrame::BuiltinContinuationFrameData>().context->AddDeoptUse(
-          virtual_objects);
+      data.get<DeoptFrame::BuiltinContinuationFrameData>()
+          .context->AddDeoptUse();
       for (ValueNode* node :
            data.get<DeoptFrame::BuiltinContinuationFrameData>().parameters) {
-        node->AddDeoptUse(virtual_objects);
+        node->AddDeoptUse();
       }
       break;
   }
@@ -60,11 +59,11 @@ void AddDeoptUseToScopeData(const DeoptFrame::FrameData& data,
 
 DeoptFrame* GetDeoptFrameForLazyDeoptHelper(
     Zone* zone, MaglevReducer<MaglevGraphOptimizer>::LazyDeoptFrameScope* scope,
-    DeoptFrame* parent, const VirtualObjectList& virtual_objects) {
+    DeoptFrame* parent) {
   if (scope == nullptr) return parent;
-  DeoptFrame* new_parent = GetDeoptFrameForLazyDeoptHelper(
-      zone, scope->parent(), parent, virtual_objects);
-  AddDeoptUseToScopeData(scope->data(), virtual_objects);
+  DeoptFrame* new_parent =
+      GetDeoptFrameForLazyDeoptHelper(zone, scope->parent(), parent);
+  AddDeoptUseToScopeData(scope->data());
   return zone->New<DeoptFrame>(scope->data(), new_parent);
 }
 
@@ -77,9 +76,8 @@ MaglevGraphOptimizer::GetDeoptFrameForLazyDeopt(bool can_throw) {
       current_node()->lazy_deopt_info()->GetFrameForCloning();
 
   if (reducer_.current_lazy_deopt_scope() != nullptr) {
-    frame = GetDeoptFrameForLazyDeoptHelper(graph()->zone(),
-                                            reducer_.current_lazy_deopt_scope(),
-                                            frame, frame->GetVirtualObjects());
+    frame = GetDeoptFrameForLazyDeoptHelper(
+        graph()->zone(), reducer_.current_lazy_deopt_scope(), frame);
     result_location = interpreter::Register::virtual_accumulator();
     result_size = 1;
   }
@@ -92,10 +90,9 @@ DeoptFrame* MaglevGraphOptimizer::GetDeoptFrameForEagerDeopt() {
 
   auto* eager_scope = reducer_.current_eager_deopt_scope();
   if (eager_scope != nullptr) {
-    const VirtualObjectList& virtual_objects = frame->GetVirtualObjects();
-    frame = GetDeoptFrameForLazyDeoptHelper(
-        graph()->zone(), eager_scope->parent(), frame, virtual_objects);
-    AddDeoptUseToScopeData(eager_scope->data(), virtual_objects);
+    frame = GetDeoptFrameForLazyDeoptHelper(graph()->zone(),
+                                            eager_scope->parent(), frame);
+    AddDeoptUseToScopeData(eager_scope->data());
     frame = graph()->zone()->New<DeoptFrame>(eager_scope->data(), frame);
   }
   return frame;
@@ -238,6 +235,7 @@ constexpr ValueRepresentation ValueRepresentationFromUse(
     case UseRepresentation::kHoleyFloat64:
       return ValueRepresentation::kHoleyFloat64;
     case UseRepresentation::kNonTruncated:
+    case UseRepresentation::kAnyUntagged:
       // Hint-only representation, never used as an actual conversion target.
       UNREACHABLE();
   }
@@ -258,15 +256,12 @@ Subgraph<MaglevGraphOptimizer>::Subgraph(
       blocks_(zone_),
       saved_block_(reducer->current_block()),
       saved_position_(reducer->current_block_position()),
-      saved_kna_(&reducer->known_node_aspects()),
+      saved_kna_(reducer->TakeKnownNodeAspects()),
       parent_(reducer->active_subgraph_),
       stashed_nodes_at_(zone_),
       stashed_nodes_at_end_(zone_) {
   reducer_->active_subgraph_ = this;
   if (parent_ == nullptr) {
-    DCHECK_IMPLIES(
-        reducer_->HasPendingSplice(),
-        reducer_->new_nodes_at_.empty() && reducer_->new_nodes_at_end_.empty());
     std::swap(stashed_nodes_at_, reducer_->new_nodes_at_);
     std::swap(stashed_nodes_at_end_, reducer_->new_nodes_at_end_);
   } else {
@@ -283,7 +278,7 @@ Subgraph<MaglevGraphOptimizer>::Subgraph(
 
   // Active KNA = clone of parent, so refinements inside the subgraph don't
   // leak back. Restored to parent_kna_ in the destructor.
-  reducer_->set_known_node_aspects(saved_kna_->Clone(zone_));
+  reducer_->set_known_node_aspects(saved_kna_->Clone());
 
   // We need to set a context, since this is unconditioned in the frame state.
   // It should never be used, since this will never be executed. Use a DeadValue
@@ -321,6 +316,9 @@ Subgraph<MaglevGraphOptimizer>::~Subgraph() {
     jump->set_owner(from);
     from->set_control_node(jump);
     entry_block->set_predecessor(from);
+    if (reducer_->has_graph_labeller()) {
+      reducer_->RegisterNode(jump);
+    }
   };
 
   if (!is_empty) {
@@ -332,7 +330,10 @@ Subgraph<MaglevGraphOptimizer>::~Subgraph() {
                               blocks_.end());
       reducer_->set_current_block(exit_block);
       reducer_->SetNewNodePosition(BasicBlockPosition::End());
-      // KNA stays as exit_block's merged aspects (set during Bind).
+      // KNA stays as exit_block's merged aspects (set during Bind); our
+      // saved_kna_ is automatically returned to the pool by ~Subgraph().
+      DCHECK_NE(saved_kna_.get(), parent_->saved_kna_.get());
+      DCHECK_NE(saved_kna_.get(), &reducer_->known_node_aspects());
       return;
     }
     if (reducer_->pending_splice_.has_value()) {
@@ -349,23 +350,23 @@ Subgraph<MaglevGraphOptimizer>::~Subgraph() {
   }
   reducer_->set_current_block(saved_block_);
   reducer_->SetNewNodePosition(saved_position_);
-  reducer_->set_known_node_aspects(saved_kna_);
+  DCHECK_NE(&reducer_->known_node_aspects(), saved_kna_.get());
+  reducer_->set_known_node_aspects(std::move(saved_kna_));
 
   if (parent_ == nullptr) {
     DCHECK(reducer_->new_nodes_at_.empty());
     DCHECK(reducer_->new_nodes_at_end_.empty());
     std::swap(stashed_nodes_at_, reducer_->new_nodes_at_);
     std::swap(stashed_nodes_at_end_, reducer_->new_nodes_at_end_);
-    if (!is_empty) {
-      reducer_->FlushNodesToBlock();
-    }
+    // Defer flushing to PostProcessBasicBlock so NodeMultiProcessor can forward
+    // pre-splice nodes first.
   }
 }
 
 void Subgraph<MaglevGraphOptimizer>::MergeIntoLabel(Label* label,
                                                     BasicBlock* predecessor) {
   // Borrow active KNA into variable_frame_ so the merge sees it.
-  variable_frame_.set_known_node_aspects(&reducer_->known_node_aspects());
+  variable_frame_.set_known_node_aspects(reducer_->TakeKnownNodeAspects());
   if (label->variable_merge_state_ == nullptr) {
     label->variable_merge_state_ = MergePointInterpreterFrameState::New(
         *dummy_unit_, variable_frame_, /*merge_offset=*/0,
@@ -376,7 +377,7 @@ void Subgraph<MaglevGraphOptimizer>::MergeIntoLabel(Label* label,
         reducer_->graph(), reducer_->is_tracing(), *dummy_unit_,
         variable_frame_, predecessor, std::nullopt);
   }
-  variable_frame_.clear_known_node_aspects();
+  reducer_->set_known_node_aspects(variable_frame_.TakeKnownNodeAspects());
 }
 
 void Subgraph<MaglevGraphOptimizer>::Goto(Label* label) {
@@ -403,13 +404,20 @@ void Subgraph<MaglevGraphOptimizer>::Bind(Label* label) {
   label->ref_.Bind(block);
   blocks_.push_back(block);
   merge_state->InitializeWithBasicBlock(block);
+  if (reducer_->has_graph_labeller()) {
+    for (Phi* phi : *merge_state->phis()) {
+      reducer_->RegisterNode(phi);
+    }
+  }
 
-  // Pull merged frame state + KNA back into variable_frame_, then move KNA
-  // onto the reducer as the active aspects.
+  // Pull merged frame state + cloned KNA into variable_frame_, then move the
+  // cloned KNA onto the reducer as the active aspects while preserving
+  // merge_state's unpolluted KNA for RecomputeKnownNodeAspectsProcessor when it
+  // later walks the spliced blocks.
   variable_frame_.CopyFrom(*dummy_unit_, *merge_state,
-                           /*preserve_known_node_aspects=*/true, zone_);
-  reducer_->set_known_node_aspects(variable_frame_.known_node_aspects());
-  variable_frame_.clear_known_node_aspects();
+                           /*preserve_known_node_aspects=*/true);
+  DCHECK_NE(&reducer_->known_node_aspects(), saved_kna_.get());
+  reducer_->set_known_node_aspects(variable_frame_.TakeKnownNodeAspects());
 
   // Set predecessor IDs on the predecessor blocks' control nodes.
   if (label->predecessor_count_ > 1) {
@@ -493,11 +501,8 @@ void MaglevGraphOptimizer::PostProcessGraph(Graph* graph) {
 
 BlockProcessResult MaglevGraphOptimizer::PreProcessBasicBlock(
     BasicBlock* block) {
-  // TODO(olivf): Support allocation folding across control flow.
-  reducer_.ClearCurrentAllocationBlock();
   reducer_.set_current_block(block);
-  // TODO(victorgomes): Consider propagating refinements downstream the control
-  // flow graph.
+  // Range analysis propagates these refinements to successor blocks.
   block_range_refinements_.clear();
   TRACE(TraceColor::kYellow << "Entering block b" << block->id());
   if (block->is_loop()) {
@@ -528,14 +533,6 @@ void MaglevGraphOptimizer::PreProcessNode(Node* node,
 }
 
 void MaglevGraphOptimizer::PostProcessNode(Node* node) {
-  if (auto* allocation_block = node->TryCast<AllocationBlock>()) {
-    // This allocation is now the most recent young allocation, so it is the
-    // only block that subsequent allocations may be folded into.
-    reducer_.SetCurrentAllocationBlock(allocation_block);
-  } else if (node->properties().can_allocate() ||
-             node->properties().can_deopt() || node->properties().can_throw()) {
-    reducer_.ClearCurrentAllocationBlock();
-  }
 #ifdef DEBUG
   reducer_.SetCurrentProvenance(MaglevGraphLabeller::Provenance{});
   reducer_.SetNewNodePosition(BasicBlockPosition::End());
@@ -551,11 +548,19 @@ void MaglevGraphOptimizer::PostProcessNode(Phi*) {}
 
 void MaglevGraphOptimizer::PreProcessNode(ControlNode* node,
                                           const ProcessingState& state) {
+  if (reducer_.has_graph_labeller()) {
+    reducer_.SetCurrentProvenance(
+        reducer_.graph_labeller()->GetNodeProvenance(node));
+  }
   reducer_.SetNewNodePosition(BasicBlockPosition::End());
   TRACE(TraceColor::kDarkCyan << "Processing " << PrintNodeLabel(node) << ": "
                               << PrintNode(node));
 }
-void MaglevGraphOptimizer::PostProcessNode(ControlNode*) {}
+void MaglevGraphOptimizer::PostProcessNode(ControlNode*) {
+#ifdef DEBUG
+  reducer_.SetCurrentProvenance(MaglevGraphLabeller::Provenance{});
+#endif  // DEBUG
+}
 
 compiler::JSHeapBroker* MaglevGraphOptimizer::broker() const {
   return reducer_.broker();
@@ -563,6 +568,7 @@ compiler::JSHeapBroker* MaglevGraphOptimizer::broker() const {
 
 std::optional<Range> MaglevGraphOptimizer::GetRange(ValueNode* node) {
   if (!ranges_) return {};
+  node = node->UnwrapAliases();
   Range range = ranges_->Get(reducer_.current_block(), node);
   auto it = block_range_refinements_.find(node);
   if (it == block_range_refinements_.end()) return range;
@@ -574,6 +580,7 @@ void MaglevGraphOptimizer::RecordBoundsCheckRefinement(
     AssertCondition condition, ValueNode* index, ValueNode* length) {
   if (condition != AssertCondition::kUnsignedLessThan) return;
   if (!ranges_) return;
+  index = index->UnwrapAliases();
   if (IsConstantNode(index->opcode())) return;
   Range length_range = ranges_->Get(reducer_.current_block(), length);
   if (!length_range.IsInt32()) return;
@@ -607,6 +614,19 @@ ProcessResult MaglevGraphOptimizer::OverwriteWith(Opcode opcode) {
   // and will thus wrongly treat it as a node of the old type instead of the new
   // one.
   return ProcessResult::kRevisit;
+}
+
+ProcessResult MaglevGraphOptimizer::OverwriteWithIfType(ValueNode* value,
+                                                        NodeType type,
+                                                        Opcode opcode) {
+  switch (reducer_.CheckType(value, type)) {
+    case CheckTypeResult::kEmpty:
+      return AbortAndTruncate();
+    case CheckTypeResult::kTrue:
+      return OverwriteWith(opcode);
+    case CheckTypeResult::kFalse:
+      return ProcessResult::kContinue;
+  }
 }
 
 ProcessResult MaglevGraphOptimizer::ReplaceWith(ValueNode* node) {
@@ -669,7 +689,7 @@ void MaglevGraphOptimizer::UnwrapInputs() {
   for (int i = 0; i < current_node()->input_count(); i++) {
     ValueNode* input = current_node()->input(i).node();
     if (!input) continue;
-    current_node()->change_input(i, input->UnwrapIdentitiesAndPhis());
+    current_node()->change_input(i, input->UnwrapAliases());
   }
 }
 
@@ -731,6 +751,7 @@ NodeType GuaranteedInputType(UseRepresentation repr, ValueNode* alt) {
     case UseRepresentation::kTaggedForNumberToString:
     case UseRepresentation::kUint32:
     case UseRepresentation::kNonTruncated:
+    case UseRepresentation::kAnyUntagged:
       UNREACHABLE();
   }
   UNREACHABLE();
@@ -744,7 +765,9 @@ bool MaglevGraphOptimizer::CanReuseAlternative(
   if (!assumed_input_type.has_value()) return true;
   // We cannot replace a stricter check with a weaker one, as subsequent
   // operations might rely on this node to deopt invalid inputs.
-  return reducer_.CheckType(node, *assumed_input_type) ||
+  CheckTypeResult res = reducer_.CheckType(node, *assumed_input_type);
+  DCHECK_NE(res, CheckTypeResult::kEmpty);
+  return res == CheckTypeResult::kTrue ||
          NodeTypeIs(GuaranteedInputType(repr, alt), *assumed_input_type);
 }
 
@@ -752,14 +775,12 @@ MaybeReduceResult MaglevGraphOptimizer::GetUntaggedValueWithRepresentation(
     ValueNode* node, UseRepresentation use_repr,
     std::optional<NodeType> assumed_input_type) {
   DCHECK_NE(use_repr, UseRepresentation::kTagged);
+  if (assumed_input_type.has_value() && reducer_.IsEmptyNodeType(node)) {
+    return reducer_.BuildAbort(AbortReason::kUnreachable);
+  }
   if (node->value_representation() == ValueRepresentationFromUse(use_repr) &&
       CanReuseAlternative(node, node, use_repr, assumed_input_type)) {
     return node;
-  }
-  if (node->Is<ReturnedValue>()) {
-    ValueNode* input = node->input_node(0);
-    return GetUntaggedValueWithRepresentation(input, use_repr,
-                                              assumed_input_type);
   }
   // We try getting constant before bailing out and/or calling the reducer,
   // since it does not emit a conversion node.
@@ -769,17 +790,23 @@ MaybeReduceResult MaglevGraphOptimizer::GetUntaggedValueWithRepresentation(
   }
   if (node->is_tagged()) {
     // Check if we already have a canonical conversion.
-    NodeInfo* node_info =
-        known_node_aspects().GetOrCreateInfoFor(broker(), node);
-    if (ValueNode* alternative = node_info->alternative().get(use_repr);
-        alternative &&
-        CanReuseAlternative(node, alternative, use_repr, assumed_input_type)) {
-      return alternative;
+    if (ValueNode* alternative =
+            known_node_aspects().TryGetAlternativeFor(node, use_repr)) {
+      if (CanReuseAlternative(node, alternative, use_repr,
+                              assumed_input_type)) {
+        return alternative;
+      }
     }
-    // If `node` is itself tagging an untagged value, convert that value
-    // directly instead of untagging the tagged result.
+    // If `node` is itself tagging an untagged value, reuse or convert that
+    // value directly instead of untagging the tagged result.
     if (node->is_conversion()) {
-      return GetUntaggedValueWithRepresentation(node->input_node(0), use_repr,
+      ValueNode* input = node->input_node(0)->UnwrapAliases();
+      if (input->value_representation() ==
+              ValueRepresentationFromUse(use_repr) &&
+          CanReuseAlternative(node, input, use_repr, assumed_input_type)) {
+        return input;
+      }
+      return GetUntaggedValueWithRepresentation(input, use_repr,
                                                 assumed_input_type);
     }
     return {};
@@ -818,17 +845,25 @@ MaybeReduceResult MaglevGraphOptimizer::GetUntaggedValueWithRepresentation(
 }
 
 template <typename NodeT>
-ValueNode* MaglevGraphOptimizer::TrySmiTag(Input input) {
-  auto cst = reducer_.TryGetInt32Constant(input.node());
-  if (cst.has_value() && Smi::IsValid(cst.value())) {
-    return reducer_.GetSmiConstant(cst.value());
-  }
-  if (auto range = GetRange(input.node())) {
-    if (range->IsSmi()) {
-      return reducer_.AddNewNodeNoInputConversion<NodeT>({input.node()});
+std::optional<ProcessResult> MaglevGraphOptimizer::TrySmiTag(ValueNode* input) {
+  if constexpr (std::is_same_v<NodeT, UnsafeSmiTagIntPtr>) {
+    auto cst = reducer_.TryGetIntPtrConstant(input);
+    if (cst.has_value() && Smi::IsValid(cst.value())) {
+      return ReplaceWith(
+          reducer_.GetSmiConstant(static_cast<int>(cst.value())));
+    }
+  } else {
+    auto cst = reducer_.TryGetInt32Constant(input);
+    if (cst.has_value() && Smi::IsValid(cst.value())) {
+      return ReplaceWith(reducer_.GetSmiConstant(cst.value()));
     }
   }
-  return nullptr;
+  if (auto range = GetRange(input)) {
+    if (range->IsSmi()) {
+      return OverwriteWith(NodeBase::opcode_of<NodeT>);
+    }
+  }
+  return {};
 }
 
 template <Operation kOperation>
@@ -892,44 +927,21 @@ std::optional<ProcessResult> MaglevGraphOptimizer::TryFoldFloat64Operation(
 Jump* MaglevGraphOptimizer::FoldBranch(BasicBlock* current,
                                        BranchControlNode* branch_node,
                                        bool if_true) {
-  BasicBlock* target =
-      if_true ? branch_node->if_true() : branch_node->if_false();
-  BasicBlock* unreachable_block =
-      if_true ? branch_node->if_false() : branch_node->if_true();
+  TRACE(TraceColor::kGreen
+        << "Folding branch " << PrintNodeLabel(branch_node) << " to b"
+        << (if_true ? branch_node->if_true() : branch_node->if_false())->id()
+        << " (unreachable b"
+        << (if_true ? branch_node->if_false() : branch_node->if_true())->id()
+        << ")");
 
-  TRACE(TraceColor::kGreen << "Folding branch " << PrintNodeLabel(branch_node)
-                           << " to b" << target->id() << " (unreachable b"
-                           << unreachable_block->id() << ")");
+  return reducer_.graph()->FoldBranch(current, if_true);
+}
 
-  // Remove predecessor from unreachable block.
-  if (!unreachable_block->has_state()) {
-    unreachable_block->set_predecessor(nullptr);
-  } else {
-    // Split-edge form guarantees that {unreachable_block} has a single
-    // predecessor, which is {current}.
-    DCHECK_EQ(unreachable_block->predecessor_count(), 1);
-    DCHECK_EQ(unreachable_block->predecessor_at(0), current);
-    unreachable_block->state()->RemovePredecessorAt(0);
-  }
-
-  // Update control node.
-  Jump* new_control_node = branch_node->OverwriteWith<Jump>();
-  new_control_node->set_target(target);
-
-  // Cache predecessor id from the target in the unconditional jump.
-  constexpr int kPredecessorId = 0;
-#ifdef DEBUG
-  if (target->has_state()) {
-    // Split-edge form guarantees that {target} has a single
-    // predecessor, which is {current}.
-    DCHECK_EQ(target->predecessor_count(), 1);
-    DCHECK_EQ(target->predecessor_at(kPredecessorId), current);
-  }
-#endif
-  new_control_node->set_predecessor_id(kPredecessorId);
-
+ProcessResult MaglevGraphOptimizer::AbortBlock(BasicBlock* block,
+                                               AbortReason reason) {
+  block->OverwriteControlWithAbort(reason);
   reducer_.graph()->set_may_have_unreachable_blocks(true);
-  return new_control_node;
+  return ProcessResult::kRevisit;
 }
 
 void MaglevGraphOptimizer::AttachExceptionHandlerInfo(NodeBase* node) {
@@ -1104,9 +1116,6 @@ ProcessResult MaglevGraphOptimizer::ProcessCheckMaps(NodeT* node,
     return ProcessResult::kTruncateBlock;
   }
   if (result.IsDone()) {
-    if (merger.emit_check_with_migration()) {
-      return ProcessResult::kContinue;
-    }
     return RemoveCurrentNode();
   }
   if constexpr (std::is_same_v<NodeT, CheckMaps> ||
@@ -1114,12 +1123,12 @@ ProcessResult MaglevGraphOptimizer::ProcessCheckMaps(NodeT* node,
                 std::is_same_v<NodeT, CheckMapsWithMigrationAndDeopt>) {
     NodeInfo* known_info =
         known_node_aspects().GetOrCreateInfoFor(broker(), object);
-    node->set_check_type(reducer_.GetCheckType(known_info->type()));
+    node->set_check_type(
+        MaglevReducer<MaglevGraphOptimizer>::GetCheckType(known_info->type()));
   }
 
-  if (!merger.UpdateKnownNodeAspects(object, known_node_aspects())) {
-    return DeoptAndTruncate(DeoptimizeReason::kWrongValue);
-  }
+  // The KNA processor records the checked maps once it has processed the
+  // node's side effects.
   return ProcessResult::kContinue;
 }
 
@@ -1178,7 +1187,14 @@ ProcessResult MaglevGraphOptimizer::VisitCheckNotUndefined(
 
 ProcessResult MaglevGraphOptimizer::VisitCheckHoleyFloat64NotHoleOrUndefined(
     CheckHoleyFloat64NotHoleOrUndefined* node, const ProcessingState& state) {
-  // TODO(b/424157317): Optimize.
+  ValueNode* input = node->input_node(0);
+  if (std::optional<Float64> cst = reducer_.TryGetHoleyFloat64Constant(
+          input, NodeType::kNumberOrOddball)) {
+    return RemoveCheckOrDeopt(!cst->is_undefined_or_hole_nan(),
+                              DeoptimizeReason::kHoleOrUndefined);
+  }
+  REMOVE_AND_RETURN_IF_DONE(reducer_.EnsureType(
+      input, NodeType::kNumber, DeoptimizeReason::kHoleOrUndefined));
   return ProcessResult::kContinue;
 }
 #define VISIT_CHECK(Type)                                 \
@@ -1250,12 +1266,10 @@ ProcessResult MaglevGraphOptimizer::VisitCheckValueEqualsString(
 ProcessResult MaglevGraphOptimizer::VisitCheckInstanceType(
     CheckInstanceType* node, const ProcessingState& state) {
   ValueNode* input = node->input_node(0);
-  if (input->Is<FastCreateClosure>()) {
-    if (node->first_instance_type() == FIRST_JS_FUNCTION_TYPE &&
-        node->last_instance_type() == LAST_JS_FUNCTION_TYPE) {
-      // Don't need to emit this check, we know it is a closure.
-      return RemoveCurrentNode();
-    }
+  if (node->first_instance_type() == FIRST_JS_FUNCTION_TYPE &&
+      node->last_instance_type() == LAST_JS_FUNCTION_TYPE) {
+    REMOVE_AND_RETURN_IF_DONE(reducer_.EnsureType(
+        input, NodeType::kJSFunction, DeoptimizeReason::kWrongInstanceType));
   }
 
   if (node->first_instance_type() == FIRST_JS_RECEIVER_TYPE &&
@@ -1361,6 +1375,12 @@ ProcessResult MaglevGraphOptimizer::VisitStoreFixedHoleyDoubleArrayElement(
   return ProcessResult::kContinue;
 }
 
+ProcessResult MaglevGraphOptimizer::VisitInitializeFixedHoleyDoubleArrayElement(
+    InitializeFixedHoleyDoubleArrayElement* node,
+    const ProcessingState& state) {
+  return ProcessResult::kContinue;
+}
+
 ProcessResult MaglevGraphOptimizer::VisitStoreFixedDoubleArrayElement(
     StoreFixedDoubleArrayElement* node, const ProcessingState& state) {
   REMOVE_AND_RETURN_IF_DONE(
@@ -1388,6 +1408,12 @@ ProcessResult MaglevGraphOptimizer::VisitStoreFixedDoubleArrayHole(
 
 ProcessResult MaglevGraphOptimizer::VisitStoreInt32(
     StoreInt32* node, const ProcessingState& state) {
+  // TODO(b/424157317): Optimize.
+  return ProcessResult::kContinue;
+}
+
+ProcessResult MaglevGraphOptimizer::VisitStoreUint32(
+    StoreUint32* node, const ProcessingState& state) {
   // TODO(b/424157317): Optimize.
   return ProcessResult::kContinue;
 }
@@ -1490,8 +1516,8 @@ ProcessResult MaglevGraphOptimizer::VisitReduceInterruptBudgetForLoop(
   return ProcessResult::kContinue;
 }
 
-ProcessResult MaglevGraphOptimizer::VisitReduceInterruptBudgetForReturn(
-    ReduceInterruptBudgetForReturn* node, const ProcessingState& state) {
+ProcessResult MaglevGraphOptimizer::VisitReduceInterruptBudgetForEntry(
+    ReduceInterruptBudgetForEntry* node, const ProcessingState& state) {
   // TODO(b/424157317): Optimize.
   return ProcessResult::kContinue;
 }
@@ -1595,10 +1621,14 @@ ProcessResult MaglevGraphOptimizer::VisitIdentity(
   return ProcessResult::kRemove;
 }
 
-ProcessResult MaglevGraphOptimizer::VisitAllocationBlock(
-    AllocationBlock* node, const ProcessingState& state) {
-  // TODO(b/424157317): Optimize.
-  return ProcessResult::kContinue;
+ProcessResult MaglevGraphOptimizer::VisitFoldedAllocation(
+    FoldedAllocation* node, const ProcessingState& state) {
+  UNREACHABLE();
+}
+
+ProcessResult MaglevGraphOptimizer::VisitSubAllocation(
+    SubAllocation* node, const ProcessingState& state) {
+  UNREACHABLE();
 }
 
 ProcessResult MaglevGraphOptimizer::VisitArgumentsElements(
@@ -1632,12 +1662,12 @@ ProcessResult MaglevGraphOptimizer::VisitCall(Call* node,
   }
 
   compiler::SharedFunctionInfoRef shared = target_function->shared(broker());
-  // Do not reduce calls to functions with break points.
-  if (shared.HasBreakInfo(broker())) return ProcessResult::kContinue;
   if (IsClassConstructor(shared.kind())) {
     // If we have a class constructor, we should raise an exception.
     return ThrowAndTruncate(Throw::kThrowConstructorNonCallableError, target);
   }
+  // Do not reduce calls to functions with break points.
+  if (shared.HasBreakInfo(broker())) return ProcessResult::kContinue;
 
   // Call's varargs slots are [receiver, arg0, arg1, ...]; CallKnownBuiltin
   // pulls receiver into a fixed input slot.
@@ -1650,9 +1680,13 @@ ProcessResult MaglevGraphOptimizer::VisitCall(Call* node,
   // callees, kNullOrUndefined receivers are replaced by the global proxy;
   // otherwise we emit a runtime ConvertReceiver. Already-known JSReceivers
   // pass through unchanged.
+  if (receiver->IsAnyHoleConstant()) return AbortAndTruncate();
   ConvertReceiverMode receiver_mode = node->receiver_mode();
   ReduceResult converted_receiver_result =
       reducer_.GetConvertReceiver(shared, receiver, receiver_mode);
+  if (converted_receiver_result.IsDoneWithAbort()) {
+    return ProcessResult::kTruncateBlock;
+  }
   if (!converted_receiver_result.IsDoneWithValue()) {
     return ProcessResult::kContinue;
   }
@@ -1724,12 +1758,13 @@ ProcessResult MaglevGraphOptimizer::VisitCall(Call* node,
   // TODO(victorgomes): Investigate if we can avoid this copy.
   auto arguments =
       reducer_.zone()->AllocateVector<ValueNode*>(node->num_args());
-  arguments[0] = converted_receiver;
+  arguments[0] = converted_receiver->Unwrap();
   for (int i = 1; i < node->num_args(); ++i) {
-    arguments[i] = node->arg(i).node();
+    arguments[i] = node->arg(i).node()->Unwrap();
   }
 
-  if (!reducer_.CanInlineCall(current_unit, shared, call_frequency, arguments,
+  if (!reducer_.CanInlineCall(current_unit, shared, feedback_cell,
+                              call_frequency, arguments,
                               new_call_node->use_repr_hints())) {
     return ReplaceWith(new_call_node);
   }
@@ -1751,13 +1786,12 @@ ProcessResult MaglevGraphOptimizer::VisitCall(Call* node,
   bool is_small_function =
       bytecode_length <
       reducer_.graph()->compilation_info()->flags().max_eager_inlined_bytecode;
-  KnownNodeAspects* call_aspects = known_node_aspects().Clone(reducer_.zone());
-  call_aspects->virtual_objects() =
-      new_call_node->lazy_deopt_info()->top_frame().GetVirtualObjects();
+  KnownNodeAspects::Ptr call_aspects = known_node_aspects().Clone();
   MaglevCallSiteInfo* call_site = reducer_.zone()->New<MaglevCallSiteInfo>(
       MaglevCallerDetails{
           base::VectorOf(arguments),
-          &new_call_node->lazy_deopt_info()->top_frame(), call_aspects,
+          &new_call_node->lazy_deopt_info()->top_frame(),
+          std::move(call_aspects),
           nullptr,  // loop_effects
           ZoneUnorderedMap<KnownNodeAspects::LoadedContextSlotsKey, Node*>(
               reducer_.zone()),  // unobserved_context_slot_stores
@@ -1767,6 +1801,7 @@ ProcessResult MaglevGraphOptimizer::VisitCall(Call* node,
           is_small_function, call_frequency,
           reducer_.graph()->inlining_tree_debug_info()},
       new_call_node, feedback_cell, score, bytecode_length);
+  call_site->caller_details.CheckArgumentsAreUnwrapped();
 
   reducer_.PushInlineCandidate(call_site);
 
@@ -1901,8 +1936,13 @@ ProcessResult MaglevGraphOptimizer::VisitConstruct(
 
 ProcessResult MaglevGraphOptimizer::VisitCheckConstructResult(
     CheckConstructResult* node, const ProcessingState& state) {
-  // TODO(b/424157317): Consider optimizing other cases, too.
-  if (node->ConstructResultInput().node()->IsUndefinedValue()) {
+  ValueNode* construct_result = node->ConstructResultInput().node();
+  NodeType type = reducer_.GetType(construct_result);
+  if (IsEmptyNodeType(type)) return AbortAndTruncate();
+  if (NodeTypeIs(type, NodeType::kJSReceiver, NodeTypeIsVariant::kDefault)) {
+    return ReplaceWith(construct_result);
+  }
+  if (!NodeTypeCanBe(type, NodeType::kJSReceiver)) {
     return ReplaceWith(node->ImplicitReceiverInput().node());
   }
   return ProcessResult::kContinue;
@@ -1910,7 +1950,15 @@ ProcessResult MaglevGraphOptimizer::VisitCheckConstructResult(
 
 ProcessResult MaglevGraphOptimizer::VisitCheckDerivedConstructResult(
     CheckDerivedConstructResult* node, const ProcessingState& state) {
-  // TODO(b/424157317): Optimize.
+  ValueNode* construct_result = node->ConstructResultInput().node();
+  NodeType type = reducer_.GetType(construct_result);
+  if (IsEmptyNodeType(type)) return AbortAndTruncate();
+  if (NodeTypeIs(type, NodeType::kJSReceiver, NodeTypeIsVariant::kDefault)) {
+    return ReplaceWith(construct_result);
+  }
+  if (!NodeTypeCanBe(type, NodeType::kJSReceiver)) {
+    return ThrowAndTruncate(Throw::kThrowConstructorReturnedNonObject);
+  }
   return ProcessResult::kContinue;
 }
 
@@ -1928,7 +1976,8 @@ ProcessResult MaglevGraphOptimizer::VisitConvertReceiver(
 
 ProcessResult MaglevGraphOptimizer::VisitConvertHoleToUndefined(
     ConvertHoleToUndefined* node, const ProcessingState& state) {
-  // TODO(b/424157317): Optimize.
+  REPLACE_AND_RETURN_IF_DONE(
+      reducer_.TryFoldConvertHoleToUndefined(node->ObjectInput().node()));
   return ProcessResult::kContinue;
 }
 
@@ -1998,8 +2047,8 @@ ProcessResult MaglevGraphOptimizer::VisitExtendPropertiesBackingStore(
   return ProcessResult::kContinue;
 }
 
-ProcessResult MaglevGraphOptimizer::VisitInlinedAllocation(
-    InlinedAllocation* node, const ProcessingState& state) {
+ProcessResult MaglevGraphOptimizer::VisitAllocation(
+    Allocation* node, const ProcessingState& state) {
   // TODO(b/424157317): Optimize.
   return ProcessResult::kContinue;
 }
@@ -2053,12 +2102,12 @@ ProcessResult MaglevGraphOptimizer::VisitHasInPrototypeChain(
 
 ProcessResult MaglevGraphOptimizer::VisitInitialValue(
     InitialValue* node, const ProcessingState& state) {
-  // Set the type for the `this` register in sloppy mode.
+  // Set the type for the `this` register in non-native sloppy mode.
   const MaglevCompilationUnit* unit =
       reducer_.graph()->compilation_info()->toplevel_compilation_unit();
   if (node->source() == interpreter::Register::FromParameterIndex(0) &&
-      is_sloppy(unit->shared_function_info().language_mode())) {
-    DCHECK(unit->shared_function_info().IsUserJavaScript());
+      is_sloppy(unit->shared_function_info().language_mode()) &&
+      !unit->shared_function_info().native()) {
     NodeInfo* node_info =
         known_node_aspects().GetOrCreateInfoFor(broker(), node);
     node_info->IntersectType(NodeType::kJSReceiver);
@@ -2079,25 +2128,68 @@ ProcessResult MaglevGraphOptimizer::VisitLoadTaggedField(
       }
     }
   }
+  auto record_and_replace = [&](ValueNode* replacement) {
+    // Keep the field's known type and map when dropping the load, or abort if
+    // this unreachable path contradicts what we already know.
+    if (reducer_
+            .RecordTypeAndStableMap(replacement, node->type(),
+                                    node->stable_field_map())
+            .IsDoneWithAbort()) {
+      return ProcessResult::kTruncateBlock;
+    }
+    return ReplaceWith(replacement);
+  };
   if (node->offset() == offsetof(JSFunction, feedback_cell_)) {
+    // TODO(victorgomes): Fold loads of immutable VirtualObject fields.
+    if (auto* alloc = node->input_node(0)->TryCast<Allocation>();
+        alloc != nullptr &&
+        alloc->object()->object_type() == vobj::ObjectType::kJSFunction) {
+      return record_and_replace(
+          alloc->object()->get(offsetof(JSFunction, feedback_cell_)));
+    }
     if (auto input = node->input_node(0)->TryCast<FastCreateClosure>()) {
-      return ReplaceWith(reducer_.GetConstant(input->feedback_cell()));
+      return record_and_replace(reducer_.GetConstant(input->feedback_cell()));
     }
     if (auto input = node->input_node(0)->TryCast<CreateClosure>()) {
-      return ReplaceWith(reducer_.GetConstant(input->feedback_cell()));
+      return record_and_replace(reducer_.GetConstant(input->feedback_cell()));
     }
   }
   if (node->offset() == offsetof(JSFunction, context_)) {
+    if (auto* alloc = node->input_node(0)->TryCast<Allocation>();
+        alloc != nullptr &&
+        alloc->object()->object_type() == vobj::ObjectType::kJSFunction) {
+      ValueNode* ctx = alloc->object()->context();
+      if (!ctx->Is<VirtualObject>()) {
+        if (auto* ctx_alloc = ctx->TryCast<Allocation>();
+            ctx_alloc == nullptr || !ctx_alloc->HasBeenAnalysed() ||
+            !ctx_alloc->HasBeenElided()) {
+          return record_and_replace(ctx);
+        }
+      }
+    }
     if (auto input = node->input_node(0)->TryCast<FastCreateClosure>()) {
-      return ReplaceWith(input->ContextInput().node());
+      return record_and_replace(input->ContextInput().node());
     }
     if (auto input = node->input_node(0)->TryCast<CreateClosure>()) {
-      return ReplaceWith(input->ContextInput().node());
+      return record_and_replace(input->ContextInput().node());
     }
   }
   if (!node->property_key().is_none()) {
-    REPLACE_AND_RETURN_IF_DONE(known_node_aspects().TryFindLoadedProperty(
-        node->ValueInput().node(), node->property_key(), node->constness()));
+    if (ValueNode* cached = known_node_aspects().TryFindLoadedProperty(
+            node->ValueInput().node(), node->property_key(),
+            node->constness())) {
+      if (!NodeTypeCanBe(node->type(), NodeType::kSmi) &&
+          NodeTypeCanBe(node->type(), NodeType::kHeapNumber) &&
+          NodeTypeCanBe(cached->GetStaticType(broker()), NodeType::kSmi)) {
+        // Tagging or retagging an untagged Smi-admitting value uses
+        // kCanonicalizeSmi, which can turn a Smi-ranged HeapNumber into a Smi
+        // after downstream uses omitted Smi checks.
+        // TODO(496266449): Remove once `kTagged` is split into `kTaggedSigned`
+        // and `kTaggedPointer` and Smi vs. HeapNumber is moved out of NodeType.
+        return ProcessResult::kContinue;
+      }
+      return record_and_replace(cached);
+    }
   }
   return ProcessResult::kContinue;
 }
@@ -2120,6 +2212,12 @@ ProcessResult MaglevGraphOptimizer::VisitLoadFloat64(
 
 ProcessResult MaglevGraphOptimizer::VisitLoadInt32(
     LoadInt32* node, const ProcessingState& state) {
+  // TODO(b/424157317): Optimize.
+  return ProcessResult::kContinue;
+}
+
+ProcessResult MaglevGraphOptimizer::VisitLoadUint32(
+    LoadUint32* node, const ProcessingState& state) {
   // TODO(b/424157317): Optimize.
   return ProcessResult::kContinue;
 }
@@ -2184,24 +2282,34 @@ ProcessResult MaglevGraphOptimizer::VisitLoadDoubleDataViewElement(
 ProcessResult MaglevGraphOptimizer::VisitLoadTypedArrayLength(
     LoadTypedArrayLength* node, const ProcessingState& state) {
   if (!IsRabGsabTypedArrayElementsKind(node->elements_kind())) {
-    REPLACE_AND_RETURN_IF_DONE(
-        known_node_aspects().TryFindLoadedConstantProperty(
-            node->ValueInput().node(), PropertyKey::TypedArrayLength()));
+    PropertyConstness constness = v8_flags.track_array_buffer_views
+                                      ? PropertyConstness::kMutable
+                                      : PropertyConstness::kConst;
+    REPLACE_AND_RETURN_IF_DONE(known_node_aspects().TryFindLoadedProperty(
+        node->ValueInput().node(), PropertyKey::TypedArrayLength(), constness));
   }
   return ProcessResult::kContinue;
 }
 
 ProcessResult MaglevGraphOptimizer::VisitLoadDataViewByteLength(
     LoadDataViewByteLength* node, const ProcessingState& state) {
-  REPLACE_AND_RETURN_IF_DONE(known_node_aspects().TryFindLoadedConstantProperty(
-      node->ValueInput().node(), PropertyKey::ArrayBufferViewByteLength()));
+  PropertyConstness constness = v8_flags.track_array_buffer_views
+                                    ? PropertyConstness::kMutable
+                                    : PropertyConstness::kConst;
+  REPLACE_AND_RETURN_IF_DONE(known_node_aspects().TryFindLoadedProperty(
+      node->ValueInput().node(), PropertyKey::ArrayBufferViewByteLength(),
+      constness));
   return ProcessResult::kContinue;
 }
 
 ProcessResult MaglevGraphOptimizer::VisitLoadDataViewDataPointer(
     LoadDataViewDataPointer* node, const ProcessingState& state) {
-  REPLACE_AND_RETURN_IF_DONE(known_node_aspects().TryFindLoadedConstantProperty(
-      node->ValueInput().node(), PropertyKey::ArrayBufferViewDataPointer()));
+  PropertyConstness constness = v8_flags.track_array_buffer_views
+                                    ? PropertyConstness::kMutable
+                                    : PropertyConstness::kConst;
+  REPLACE_AND_RETURN_IF_DONE(known_node_aspects().TryFindLoadedProperty(
+      node->ValueInput().node(), PropertyKey::ArrayBufferViewDataPointer(),
+      constness));
   return ProcessResult::kContinue;
 }
 
@@ -2416,6 +2524,14 @@ ProcessResult MaglevGraphOptimizer::VisitCheckedInternalizedString(
 
 ProcessResult MaglevGraphOptimizer::VisitCheckedObjectToIndex(
     CheckedObjectToIndex* node, const ProcessingState& state) {
+  // A Float64 index converts without a -0 check, unlike a generic Int32 use.
+  ValueNode* input = node->input_node(0)->UnwrapAliases();
+  if (input->is_tagged() && input->is_conversion()) {
+    input = input->input_node(0)->UnwrapAliases();
+  }
+  if (!input->is_tagged()) {
+    REPLACE_AND_RETURN_IF_DONE(reducer_.GetInt32ElementIndex(input));
+  }
   REPLACE_AND_RETURN_IF_DONE(GetUntaggedValueWithRepresentation(
       node->input_node(0), UseRepresentation::kInt32, {}));
   return ProcessResult::kContinue;
@@ -2451,8 +2567,17 @@ ProcessResult MaglevGraphOptimizer::VisitCheckedUint32ToInt32(
   // A uint32 value that provably fits in int32 converts without deopting.
   if (auto range = GetRange(node->input_node(0))) {
     if (range->IsInt32()) {
-      return ReplaceWith<TruncateUint32ToInt32>({node->input_node(0)});
+      return ReplaceWith<UnsafeUint32ToInt32>({node->input_node(0)});
     }
+  }
+  return ProcessResult::kContinue;
+}
+
+ProcessResult MaglevGraphOptimizer::VisitUnsafeUint32ToInt32(
+    UnsafeUint32ToInt32* node, const ProcessingState& state) {
+  if (auto constant = reducer_.TryGetUint32Constant(node->input_node(0))) {
+    return ReplaceWith(
+        reducer_.GetInt32Constant(static_cast<int32_t>(*constant)));
   }
   return ProcessResult::kContinue;
 }
@@ -2501,6 +2626,20 @@ ProcessResult MaglevGraphOptimizer::VisitChangeIntPtrToFloat64(
 
 ProcessResult MaglevGraphOptimizer::VisitCheckedFloat64ToInt32(
     CheckedFloat64ToInt32* node, const ProcessingState& state) {
+  if (ValueNode* int32_input = reducer_.TryGetInt32(node->input_node(0))) {
+    return ReplaceWith(int32_input);
+  }
+  return ProcessResult::kContinue;
+}
+
+ProcessResult MaglevGraphOptimizer::VisitCheckedFloat64ToIndex(
+    CheckedFloat64ToIndex* node, const ProcessingState& state) {
+  // TODO(b/424157317): Optimize.
+  return ProcessResult::kContinue;
+}
+
+ProcessResult MaglevGraphOptimizer::VisitCheckedHoleyFloat64ToIndex(
+    CheckedHoleyFloat64ToIndex* node, const ProcessingState& state) {
   // TODO(b/424157317): Optimize.
   return ProcessResult::kContinue;
 }
@@ -2535,15 +2674,34 @@ ProcessResult MaglevGraphOptimizer::VisitCheckedHoleyFloat64ToSmiSizedInt32(
   return ProcessResult::kContinue;
 }
 
-ProcessResult MaglevGraphOptimizer::VisitTruncateUint32ToInt32(
-    TruncateUint32ToInt32* node, const ProcessingState& state) {
-  // TODO(b/424157317): Optimize.
+ProcessResult MaglevGraphOptimizer::VisitBitcastUint32ToInt32(
+    BitcastUint32ToInt32* node, const ProcessingState& state) {
+  if (auto constant = reducer_.TryGetUint32Constant(node->input_node(0))) {
+    return ReplaceWith(
+        reducer_.GetInt32Constant(static_cast<int32_t>(*constant)));
+  }
+  return ProcessResult::kContinue;
+}
+
+ProcessResult MaglevGraphOptimizer::VisitBitcastInt32ToUint32(
+    BitcastInt32ToUint32* node, const ProcessingState& state) {
+  if (auto constant = reducer_.TryGetInt32Constant(node->input_node(0))) {
+    return ReplaceWith(
+        reducer_.GetUint32Constant(static_cast<uint32_t>(*constant)));
+  }
   return ProcessResult::kContinue;
 }
 
 ProcessResult MaglevGraphOptimizer::VisitTruncateFloat64ToInt32(
     TruncateFloat64ToInt32* node, const ProcessingState& state) {
-  // TODO(b/424157317): Optimize.
+  if (ValueNode* int32_input = reducer_.TryGetInt32(node->input_node(0))) {
+    return ReplaceWith(int32_input);
+  }
+  if (auto cst = reducer_.TryGetFloat64Constant(node->input_node(0),
+                                                NodeType::kNumberOrOddball)) {
+    return ReplaceWith(
+        reducer_.GetInt32Constant(DoubleToInt32(cst.value().get_scalar())));
+  }
   return ProcessResult::kContinue;
 }
 
@@ -2589,52 +2747,23 @@ ProcessResult MaglevGraphOptimizer::VisitCheckedNumberOrOddballToUint8Clamped(
   return ProcessResult::kContinue;
 }
 
-template <ValueRepresentation kRepresentation>
-void MaglevGraphOptimizer::RegisterUntaggedAlternative(ValueNode* tagged) {
-  ValueNode* input = tagged->input_node(0);
-  DCHECK_EQ(input->value_representation(), kRepresentation);
-  auto& alternative =
-      known_node_aspects().GetOrCreateInfoFor(broker(), tagged)->alternative();
-  switch (kRepresentation) {
-    case ValueRepresentation::kInt32:
-      if (!alternative.int32()) alternative.set_int32(input);
-      break;
-    case ValueRepresentation::kFloat64:
-      if (!alternative.float64()) alternative.set_float64(input);
-      break;
-    case ValueRepresentation::kHoleyFloat64:
-      if (!alternative.holey_float64()) alternative.set_holey_float64(input);
-      break;
-    case ValueRepresentation::kTagged:
-    case ValueRepresentation::kUint32:
-    case ValueRepresentation::kIntPtr:
-    case ValueRepresentation::kRawPtr:
-    case ValueRepresentation::kNone:
-      UNREACHABLE();
-  }
-}
-
 ProcessResult MaglevGraphOptimizer::VisitInt32ToNumber(
     Int32ToNumber* node, const ProcessingState& state) {
   if (node->conversion_mode() != NumberConversionMode::kForceHeapNumber) {
-    REPLACE_AND_RETURN_IF_DONE(
-        TrySmiTag<UnsafeSmiTagInt32>(node->ValueInput()));
+    RETURN_IF_SUCCESS(TrySmiTag<UnsafeSmiTagInt32>(node->input_node(0)));
   }
-  RegisterUntaggedAlternative<ValueRepresentation::kInt32>(node);
   return ProcessResult::kContinue;
 }
 
 ProcessResult MaglevGraphOptimizer::VisitUint32ToNumber(
     Uint32ToNumber* node, const ProcessingState& state) {
-  // No untagged alternative slot for uint32, so nothing to register.
-  REPLACE_AND_RETURN_IF_DONE(TrySmiTag<UnsafeSmiTagUint32>(node->ValueInput()));
+  RETURN_IF_SUCCESS(TrySmiTag<UnsafeSmiTagUint32>(node->input_node(0)));
   return ProcessResult::kContinue;
 }
 
 ProcessResult MaglevGraphOptimizer::VisitIntPtrToNumber(
     IntPtrToNumber* node, const ProcessingState& state) {
-  // No untagged alternative slot for intptr, so nothing to register.
-  REPLACE_AND_RETURN_IF_DONE(TrySmiTag<UnsafeSmiTagIntPtr>(node->ValueInput()));
+  RETURN_IF_SUCCESS(TrySmiTag<UnsafeSmiTagIntPtr>(node->input_node(0)));
   return ProcessResult::kContinue;
 }
 
@@ -2666,13 +2795,13 @@ ProcessResult MaglevGraphOptimizer::VisitIntPtrToBoolean(
 
 ProcessResult MaglevGraphOptimizer::VisitFloat64ToTagged(
     Float64ToTagged* node, const ProcessingState& state) {
-  RegisterUntaggedAlternative<ValueRepresentation::kFloat64>(node);
+  // TODO(b/424157317): Optimize.
   return ProcessResult::kContinue;
 }
 
 ProcessResult MaglevGraphOptimizer::VisitHoleyFloat64ToTagged(
     HoleyFloat64ToTagged* node, const ProcessingState& state) {
-  RegisterUntaggedAlternative<ValueRepresentation::kHoleyFloat64>(node);
+  // TODO(b/424157317): Optimize.
   return ProcessResult::kContinue;
 }
 
@@ -2713,10 +2842,8 @@ UNTAGGING_CASE(UnsafeNumberOrOddballToHoleyFloat64, HoleyFloat64,
       Node* node, const ProcessingState& state) {                     \
     REPLACE_AND_RETURN_IF_DONE(GetUntaggedValueWithRepresentation(    \
         node->input_node(0), UseRepresentation::k##Repr, ConvType));  \
-    if (reducer_.CheckType(node->input_node(0), ConvType)) {          \
-      return OverwriteWith(Opcode::k##UnsafeNode);                    \
-    }                                                                 \
-    return ProcessResult::kContinue;                                  \
+    return OverwriteWithIfType(node->input_node(0), ConvType,         \
+                               Opcode::k##UnsafeNode);                \
   }
 DOWNGRADABLE_UNTAGGING_CASE(TruncateCheckedNumberOrOddballToInt32,
                             TruncateUnsafeNumberOrOddballToInt32,
@@ -2765,10 +2892,8 @@ ProcessResult MaglevGraphOptimizer::VisitCheckedSmiUntag(
   //   return ProcessResult::kTruncateBlock;
   // }
   // DCHECK(maybe_input.IsFail());
-  if (reducer_.CheckType(node->input_node(0), NodeType::kSmi)) {
-    return OverwriteWith(Opcode::kUnsafeSmiUntag);
-  }
-  return ProcessResult::kContinue;
+  return OverwriteWithIfType(node->input_node(0), NodeType::kSmi,
+                             Opcode::kUnsafeSmiUntag);
 }
 
 ProcessResult MaglevGraphOptimizer::VisitCheckedNumberToFloat64(
@@ -2787,10 +2912,8 @@ ProcessResult MaglevGraphOptimizer::VisitCheckedNumberToFloat64(
   } else if (maybe_alt.IsDoneWithAbort()) {
     return ProcessResult::kTruncateBlock;
   }
-  if (reducer_.CheckType(node->input_node(0), NodeType::kNumber)) {
-    return OverwriteWith(Opcode::kUnsafeNumberToFloat64);
-  }
-  return ProcessResult::kContinue;
+  return OverwriteWithIfType(node->input_node(0), NodeType::kNumber,
+                             Opcode::kUnsafeNumberToFloat64);
 }
 
 ProcessResult MaglevGraphOptimizer::VisitCheckedHoleyFloat64ToFloat64(
@@ -2878,6 +3001,17 @@ ProcessResult MaglevGraphOptimizer::VisitStringLength(
   return ProcessResult::kContinue;
 }
 
+ProcessResult MaglevGraphOptimizer::VisitRegExpDataQuickCheckRejects(
+    RegExpDataQuickCheckRejects* node, const ProcessingState& state) {
+  return ProcessResult::kContinue;
+}
+
+ProcessResult MaglevGraphOptimizer::VisitRegExpExecQuickCheckRejects(
+    RegExpExecQuickCheckRejects* node, const ProcessingState& state) {
+  // TODO(b/424157317): Optimize.
+  return ProcessResult::kContinue;
+}
+
 ProcessResult MaglevGraphOptimizer::VisitStringIndexOf(
     StringIndexOf* node, const ProcessingState& state) {
   // TODO(b/424157317): Optimize.
@@ -2889,6 +3023,18 @@ ProcessResult MaglevGraphOptimizer::VisitStringLocaleCompareIntl(
     StringLocaleCompareIntl* node, const ProcessingState& state) {
   // Lowered to an inline ASCII fast path by Turboshaft (see
   // MachineLoweringReducer::REDUCE(StringLocaleCompareIntl)).
+  return ProcessResult::kContinue;
+}
+
+ProcessResult MaglevGraphOptimizer::VisitStringToLowerCaseIntl(
+    StringToLowerCaseIntl* node, const ProcessingState& state) {
+  // TODO(b/424157317): Optimize.
+  return ProcessResult::kContinue;
+}
+
+ProcessResult MaglevGraphOptimizer::VisitStringToUpperCaseIntl(
+    StringToUpperCaseIntl* node, const ProcessingState& state) {
+  // TODO(b/424157317): Optimize.
   return ProcessResult::kContinue;
 }
 #endif  // V8_INTL_SUPPORT
@@ -2973,8 +3119,15 @@ ProcessResult MaglevGraphOptimizer::VisitToName(ToName* node,
 
 ProcessResult MaglevGraphOptimizer::VisitToNumberOrNumeric(
     ToNumberOrNumeric* node, const ProcessingState& state) {
-  // TODO(b/424157317): Optimize.
-  return ProcessResult::kContinue;
+  ValueNode* input = node->input_node(0);
+  switch (reducer_.CheckType(input, NodeType::kNumber)) {
+    case CheckTypeResult::kEmpty:
+      return AbortAndTruncate();
+    case CheckTypeResult::kTrue:
+      return ReplaceWith(input);
+    case CheckTypeResult::kFalse:
+      return ProcessResult::kContinue;
+  }
 }
 
 ProcessResult MaglevGraphOptimizer::VisitToObject(
@@ -3122,6 +3275,38 @@ ProcessResult MaglevGraphOptimizer::VisitInt32MultiplyOverflownBits(
   return ProcessResult::kContinue;
 }
 
+ProcessResult MaglevGraphOptimizer::VisitInt32Min(
+    Int32Min* node, const ProcessingState& state) {
+  ValueNode* lhs = node->LeftInput().node();
+  ValueNode* rhs = node->RightInput().node();
+  REPLACE_AND_RETURN_IF_DONE(reducer_.TryFoldInt32Min(lhs, rhs));
+  if (IsRangeLessEqual(lhs, rhs)) return ReplaceWith(lhs);
+  if (IsRangeLessEqual(rhs, lhs)) return ReplaceWith(rhs);
+  if (auto lhs_range = GetRange(lhs)) {
+    if (auto rhs_range = GetRange(rhs)) {
+      if (*lhs_range <= *rhs_range) return ReplaceWith(lhs);
+      if (*rhs_range <= *lhs_range) return ReplaceWith(rhs);
+    }
+  }
+  return ProcessResult::kContinue;
+}
+
+ProcessResult MaglevGraphOptimizer::VisitInt32Max(
+    Int32Max* node, const ProcessingState& state) {
+  ValueNode* lhs = node->LeftInput().node();
+  ValueNode* rhs = node->RightInput().node();
+  REPLACE_AND_RETURN_IF_DONE(reducer_.TryFoldInt32Max(lhs, rhs));
+  if (IsRangeLessEqual(lhs, rhs)) return ReplaceWith(rhs);
+  if (IsRangeLessEqual(rhs, lhs)) return ReplaceWith(lhs);
+  if (auto lhs_range = GetRange(lhs)) {
+    if (auto rhs_range = GetRange(rhs)) {
+      if (*lhs_range <= *rhs_range) return ReplaceWith(rhs);
+      if (*rhs_range <= *lhs_range) return ReplaceWith(lhs);
+    }
+  }
+  return ProcessResult::kContinue;
+}
+
 ProcessResult MaglevGraphOptimizer::VisitInt32AddWithOverflow(
     Int32AddWithOverflow* node, const ProcessingState& state) {
   RETURN_IF_SUCCESS(TryFoldInt32Operation<Operation::kAdd>(node));
@@ -3178,24 +3363,37 @@ ProcessResult MaglevGraphOptimizer::VisitInt32DivideWithOverflow(
   return ProcessResult::kContinue;
 }
 
-ProcessResult MaglevGraphOptimizer::VisitInt32ModulusWithOverflow(
-    Int32ModulusWithOverflow* node, const ProcessingState& state) {
-  RETURN_IF_SUCCESS(TryFoldInt32Operation<Operation::kModulus>(node));
+std::optional<ProcessResult>
+MaglevGraphOptimizer::TryReduceInt32ModulusToBitwiseAnd(ValueNode* node) {
   // x % (2^k) == x & (2^k - 1) for x >= 0, and neither the minus-zero nor
   // the zero-divisor deopt can fire. The result of % follows the sign of the
   // dividend, so a negative divisor of the same magnitude reduces the same way.
-  if (auto rhs_cst = reducer_.TryGetInt32Constant(node->input_node(1))) {
-    int64_t abs_rhs = *rhs_cst < 0 ? -static_cast<int64_t>(*rhs_cst) : *rhs_cst;
-    if (base::bits::IsPowerOfTwo(abs_rhs)) {
-      if (auto lhs_range = GetRange(node->input_node(0))) {
-        if (lhs_range->IsInt32() && *lhs_range->min() >= 0) {
-          return ReplaceWith<Int32BitwiseAnd>(
-              {node->input_node(0),
-               reducer_.GetInt32Constant(static_cast<int32_t>(abs_rhs - 1))});
-        }
-      }
-    }
-  }
+  auto rhs_cst = reducer_.TryGetInt32Constant(node->input_node(1));
+  if (!rhs_cst) return {};
+
+  int64_t abs_rhs = *rhs_cst < 0 ? -static_cast<int64_t>(*rhs_cst) : *rhs_cst;
+  if (!base::bits::IsPowerOfTwo(abs_rhs)) return {};
+
+  auto lhs_range = GetRange(node->input_node(0));
+  if (!lhs_range || !lhs_range->IsInt32() || *lhs_range->min() < 0) return {};
+
+  return ReplaceWith<Int32BitwiseAnd>(
+      {node->input_node(0),
+       reducer_.GetInt32Constant(static_cast<int32_t>(abs_rhs - 1))});
+}
+
+ProcessResult MaglevGraphOptimizer::VisitInt32ModulusWithOverflow(
+    Int32ModulusWithOverflow* node, const ProcessingState& state) {
+  RETURN_IF_SUCCESS(TryFoldInt32Operation<Operation::kModulus>(node));
+  RETURN_IF_SUCCESS(TryReduceInt32ModulusToBitwiseAnd(node));
+  return ProcessResult::kContinue;
+}
+
+ProcessResult MaglevGraphOptimizer::VisitInt32Modulus(
+    Int32Modulus* node, const ProcessingState& state) {
+  // TryFoldInt32Operation folds the deopting modulus and can emit nodes that
+  // need an eager deopt point, which this node does not have.
+  RETURN_IF_SUCCESS(TryReduceInt32ModulusToBitwiseAnd(node));
   return ProcessResult::kContinue;
 }
 
@@ -3294,6 +3492,15 @@ ProcessResult MaglevGraphOptimizer::VisitInt32ToBoolean(
   return ProcessResult::kContinue;
 }
 
+ProcessResult MaglevGraphOptimizer::VisitUint32Compare(
+    Uint32Compare* node, const ProcessingState& state) {
+  if (auto result = reducer_.TryFoldUint32CompareOperation(
+          node->operation(), node->input_node(0), node->input_node(1))) {
+    return ReplaceWith(reducer_.GetBooleanConstant(*result));
+  }
+  return ProcessResult::kContinue;
+}
+
 ProcessResult MaglevGraphOptimizer::VisitFloat64Abs(
     Float64Abs* node, const ProcessingState& state) {
   if (auto cst = reducer_.TryGetFloat64Constant(node->input_node(0),
@@ -3348,18 +3555,17 @@ ProcessResult MaglevGraphOptimizer::VisitFloat64Negate(
 
 ProcessResult MaglevGraphOptimizer::VisitFloat64RoundToFloat32(
     Float64RoundToFloat32* node, const ProcessingState& state) {
-  if (auto cst = reducer_.TryGetFloat64Constant(node->ValueInput().node(),
-                                                NodeType::kNumberOrOddball)) {
-    float value = static_cast<float>(cst.value().get_scalar());
-    return ReplaceWith(reducer_.GetFloat64Constant(static_cast<double>(value)));
-  }
+  REPLACE_AND_RETURN_IF_DONE(
+      reducer_.TryFoldFloat64RoundToFloat32(node->ValueInput().node()));
   return ProcessResult::kContinue;
 }
 
 ProcessResult MaglevGraphOptimizer::VisitFloat64Round(
     Float64Round* node, const ProcessingState& state) {
-  if (auto cst = reducer_.TryGetFloat64Constant(node->input_node(0),
-                                                NodeType::kNumberOrOddball)) {
+  ValueNode* input = node->input_node(0);
+  if (input->Is<Float64Round>()) return ReplaceWith(input);
+  if (auto cst =
+          reducer_.TryGetFloat64Constant(input, NodeType::kNumberOrOddball)) {
     double value = cst.value().get_scalar();
     switch (node->kind()) {
       case Float64Round::Kind::kFloor:
@@ -3402,6 +3608,17 @@ ProcessResult MaglevGraphOptimizer::VisitFloat64SameValue(
       Object::SameNumberValue(left->get_scalar(), right->get_scalar())));
 }
 
+ProcessResult MaglevGraphOptimizer::VisitFloat64IsNan(
+    Float64IsNan* node, const ProcessingState& state) {
+  if (auto cst = reducer_.TryGetFloat64Constant(node->ValueInput().node(),
+                                                NodeType::kNumber)) {
+    bool is_nan = cst->is_nan();
+    return ReplaceWith(
+        reducer_.GetBooleanConstant(node->flip() ? !is_nan : is_nan));
+  }
+  return ProcessResult::kContinue;
+}
+
 ProcessResult MaglevGraphOptimizer::VisitFloat64ToBoolean(
     Float64ToBoolean* node, const ProcessingState& state) {
   if (auto cst = reducer_.TryGetFloat64Constant(node->input_node(0),
@@ -3416,15 +3633,31 @@ ProcessResult MaglevGraphOptimizer::VisitFloat64ToBoolean(
 
 ProcessResult MaglevGraphOptimizer::VisitFloat64Min(
     Float64Min* node, const ProcessingState& state) {
-  REPLACE_AND_RETURN_IF_DONE(reducer_.TryFoldFloat64Min(
-      node->LeftInput().node(), node->RightInput().node()));
+  ValueNode* lhs = node->LeftInput().node();
+  ValueNode* rhs = node->RightInput().node();
+  REPLACE_AND_RETURN_IF_DONE(reducer_.TryFoldFloat64Min(lhs, rhs));
+  if (ValueNode* lhs_int32 = reducer_.TryGetInt32(lhs)) {
+    if (ValueNode* rhs_int32 = reducer_.TryGetInt32(rhs)) {
+      ReduceResult int32_min = reducer_.BuildInt32Min(lhs_int32, rhs_int32);
+      CHECK(int32_min.IsDoneWithValue());
+      REPLACE_AND_RETURN_IF_DONE(reducer_.GetFloat64(int32_min.value()));
+    }
+  }
   return ProcessResult::kContinue;
 }
 
 ProcessResult MaglevGraphOptimizer::VisitFloat64Max(
     Float64Max* node, const ProcessingState& state) {
-  REPLACE_AND_RETURN_IF_DONE(reducer_.TryFoldFloat64Max(
-      node->LeftInput().node(), node->RightInput().node()));
+  ValueNode* lhs = node->LeftInput().node();
+  ValueNode* rhs = node->RightInput().node();
+  REPLACE_AND_RETURN_IF_DONE(reducer_.TryFoldFloat64Max(lhs, rhs));
+  if (ValueNode* lhs_int32 = reducer_.TryGetInt32(lhs)) {
+    if (ValueNode* rhs_int32 = reducer_.TryGetInt32(rhs)) {
+      ReduceResult int32_max = reducer_.BuildInt32Max(lhs_int32, rhs_int32);
+      CHECK(int32_max.IsDoneWithValue());
+      REPLACE_AND_RETURN_IF_DONE(reducer_.GetFloat64(int32_max.value()));
+    }
+  }
   return ProcessResult::kContinue;
 }
 
@@ -3639,12 +3872,32 @@ ProcessResult MaglevGraphOptimizer::VisitNewConsString(
 
 ProcessResult MaglevGraphOptimizer::VisitMapPrototypeGet(
     MapPrototypeGet* node, const ProcessingState& state) {
-  // TODO(b/424157317): Optimize.
+  if (ValueNode* int32_key =
+          reducer_.TryGetInt32(node->KeyInput().node()->Unwrap())) {
+    return ReplaceWith<MapPrototypeGetInt32Key>(
+        {node->TableInput().node(), int32_key});
+  }
   return ProcessResult::kContinue;
 }
 
 ProcessResult MaglevGraphOptimizer::VisitMapPrototypeGetInt32Key(
     MapPrototypeGetInt32Key* node, const ProcessingState& state) {
+  // TODO(b/424157317): Optimize.
+  return ProcessResult::kContinue;
+}
+
+ProcessResult MaglevGraphOptimizer::VisitMapPrototypeHas(
+    MapPrototypeHas* node, const ProcessingState& state) {
+  if (ValueNode* int32_key =
+          reducer_.TryGetInt32(node->KeyInput().node()->Unwrap())) {
+    return ReplaceWith<MapPrototypeHasInt32Key>(
+        {node->TableInput().node(), int32_key});
+  }
+  return ProcessResult::kContinue;
+}
+
+ProcessResult MaglevGraphOptimizer::VisitMapPrototypeHasInt32Key(
+    MapPrototypeHasInt32Key* node, const ProcessingState& state) {
   // TODO(b/424157317): Optimize.
   return ProcessResult::kContinue;
 }
@@ -3723,9 +3976,16 @@ ProcessResult MaglevGraphOptimizer::VisitSwitch(Switch* node,
 
 ProcessResult MaglevGraphOptimizer::VisitBranchIfSmi(
     BranchIfSmi* node, const ProcessingState& state) {
-  ValueNode* input = node->input_node(0);
-  if (input->Is<SmiConstant>()) {
+  NodeType input_type = reducer_.GetType(node->input_node(0));
+  if (IsEmptyNodeType(input_type)) {
+    return AbortBlock(state.block());
+  }
+  if (NodeTypeIs(input_type, NodeType::kSmi)) {
     FoldBranch(state.block(), node, true);
+    return ProcessResult::kRevisit;
+  }
+  if (!NodeTypeCanBe(input_type, NodeType::kSmi)) {
+    FoldBranch(state.block(), node, false);
     return ProcessResult::kRevisit;
   }
   return ProcessResult::kContinue;
@@ -3739,21 +3999,145 @@ ProcessResult MaglevGraphOptimizer::VisitBranchIfRootConstant(
     FoldBranch(state.block(), node, match);
     return ProcessResult::kRevisit;
   }
+  if (node->root_index() == RootIndex::kTrueValue ||
+      node->root_index() == RootIndex::kFalseValue) {
+    if (auto* is_nan = input->TryCast<Float64IsNan>()) {
+      bool swap =
+          (node->root_index() == RootIndex::kFalseValue) != is_nan->flip();
+      node->change_input(0, is_nan->ValueInput().node()->UnwrapAliases());
+      node->OverwriteWith<BranchIfFloat64IsNan>();
+      if (swap) node->SwapTargets();
+      return ProcessResult::kRevisit;
+    }
+    if (auto* test_typeof = input->TryCast<TestTypeOf>()) {
+      bool swap = node->root_index() == RootIndex::kFalseValue;
+      node->change_input(0, test_typeof->ValueInput().node()->UnwrapAliases());
+      node->OverwriteWith<BranchIfTypeOf>()->set_literal(
+          test_typeof->literal());
+      if (swap) node->SwapTargets();
+      return ProcessResult::kRevisit;
+    }
+  }
   return ProcessResult::kContinue;
 }
 
 ProcessResult MaglevGraphOptimizer::VisitBranchIfToBooleanTrue(
     BranchIfToBooleanTrue* node, const ProcessingState& state) {
-  if (IsConstantNode(node->input_node(0)->opcode())) {
-    // Holes shouldn't flow up to here: there should be either a ThrowXXXIfHole
-    // or a CheckNotHole before, which should have been constant-folded into
-    // unconditional deopt/throw if their input is a hole.
-    DCHECK_IMPLIES(node->input_node(0)->Is<HeapConstant>(),
-                   !node->input_node(0)->Cast<HeapConstant>()->IsAnyHole());
+  ValueNode* value = node->input_node(0)->Unwrap();
+  if (IsConstantNode(value->opcode())) {
+    std::optional<bool> condition =
+        FromConstantToBool(reducer_.local_isolate(), value);
+    if (!condition.has_value()) {
+      return AbortBlock(state.block());
+    }
 
-    bool condition =
-        FromConstantToBool(reducer_.local_isolate(), node->input_node(0));
-    FoldBranch(state.block(), node, condition);
+    FoldBranch(state.block(), node, *condition);
+    return ProcessResult::kRevisit;
+  }
+
+  switch (value->value_representation()) {
+    case ValueRepresentation::kUint32:
+      value =
+          reducer_.AddNewNodeNoInputConversion<BitcastUint32ToInt32>({value});
+      [[fallthrough]];
+    case ValueRepresentation::kInt32:
+      node->change_input(0, value);
+      node->OverwriteWith<BranchIfInt32ToBooleanTrue>();
+      return ProcessResult::kRevisit;
+    case ValueRepresentation::kIntPtr:
+      node->change_input(0, value);
+      node->OverwriteWith<BranchIfIntPtrToBooleanTrue>();
+      return ProcessResult::kRevisit;
+    case ValueRepresentation::kFloat64:
+      node->change_input(0, value);
+      node->OverwriteWith<BranchIfFloat64ToBooleanTrue>();
+      return ProcessResult::kRevisit;
+    case ValueRepresentation::kHoleyFloat64:
+      node->change_input(0, value);
+      node->OverwriteWith<BranchIfHoleyFloat64ToBooleanTrue>();
+      return ProcessResult::kRevisit;
+    case ValueRepresentation::kTagged:
+      break;
+    case ValueRepresentation::kRawPtr:
+    case ValueRepresentation::kNone:
+      UNREACHABLE();
+  }
+
+  if (const NodeInfo* node_info =
+          reducer_.known_node_aspects().TryGetInfoFor(value)) {
+    if (ValueNode* as_int32 = node_info->alternative().int32()) {
+      value->MaybeRecordUseReprHint(UseRepresentation::kInt32);
+      node->change_input(0, as_int32);
+      node->OverwriteWith<BranchIfInt32ToBooleanTrue>();
+      return ProcessResult::kRevisit;
+    }
+    if (ValueNode* as_float64 = node_info->alternative().float64()) {
+      value->MaybeRecordUseReprHint(UseRepresentation::kFloat64);
+      node->change_input(0, as_float64);
+      node->OverwriteWith<BranchIfFloat64ToBooleanTrue>();
+      return ProcessResult::kRevisit;
+    }
+    if (ValueNode* as_holey_float64 =
+            node_info->alternative().holey_float64()) {
+      value->MaybeRecordUseReprHint(UseRepresentation::kHoleyFloat64);
+      node->change_input(0, as_holey_float64);
+      node->OverwriteWith<BranchIfHoleyFloat64ToBooleanTrue>();
+      return ProcessResult::kRevisit;
+    }
+  }
+
+  NodeType node_type = reducer_.GetType(value);
+  if (IsEmptyNodeType(node_type)) {
+    return AbortBlock(state.block());
+  }
+  if (NodeTypeIs(node_type, NodeType::kSmi)) {
+    value->MaybeRecordUseReprHint(UseRepresentation::kInt32);
+    ValueNode* untagged =
+        reducer_.AddNewNodeNoInputConversion<UnsafeSmiUntag>({value});
+    node->change_input(0, untagged);
+    node->OverwriteWith<BranchIfInt32ToBooleanTrue>();
+    return ProcessResult::kRevisit;
+  }
+  if (NodeTypeIs(node_type, NodeType::kBoolean)) {
+    node->change_input(0, value);
+    node->OverwriteWith<BranchIfRootConstant>()->set_root_index(
+        RootIndex::kTrueValue);
+    return ProcessResult::kRevisit;
+  }
+  if (NodeTypeIs(node_type, NodeType::kString)) {
+    node->change_input(0, value);
+    node->OverwriteWith<BranchIfRootConstant>()->set_root_index(
+        RootIndex::kempty_string);
+    node->SwapTargets();
+    return ProcessResult::kRevisit;
+  }
+  if (TryFoldToBooleanForNodeType(
+          node_type, [&](bool cst) { FoldBranch(state.block(), node, cst); },
+          [&](RootIndex root) {
+            node->change_input(0, value);
+            node->OverwriteWith<BranchIfRootConstant>()->set_root_index(root);
+            node->SwapTargets();
+          },
+          [&]() {
+            node->change_input(0, value);
+            node->OverwriteWith<BranchIfUndefinedOrNull>();
+            node->SwapTargets();
+          })) {
+    return ProcessResult::kRevisit;
+  }
+  if (NodeTypeIs(node_type, NodeType::kJSReceiver)) {
+    MaybeReduceResult is_undetectable = reducer_.TryFoldTestUndetectable(value);
+    DCHECK(!is_undetectable.IsDoneWithAbort());
+    if (is_undetectable.HasValue()) {
+      std::optional<bool> cst =
+          FromConstantToBool(reducer_.local_isolate(), is_undetectable.value());
+      FoldBranch(state.block(), node, !cst.value());
+      return ProcessResult::kRevisit;
+    }
+    node->change_input(0, value);
+    node->OverwriteWith<BranchIfUndetectable>()->set_check_type(
+        CheckType::kOmitHeapObjectCheck);
+    node->SwapTargets();
     return ProcessResult::kRevisit;
   }
   return ProcessResult::kContinue;
@@ -3835,6 +4219,16 @@ ProcessResult MaglevGraphOptimizer::VisitBranchIfFloat64IsHole(
   if (auto cst = reducer_.TryGetHoleyFloat64Constant(
           node->input_node(0), NodeType::kNumberOrOddball)) {
     FoldBranch(state.block(), node, cst.value().is_undefined_or_hole_nan());
+    return ProcessResult::kRevisit;
+  }
+  return ProcessResult::kContinue;
+}
+
+ProcessResult MaglevGraphOptimizer::VisitBranchIfFloat64IsNan(
+    BranchIfFloat64IsNan* node, const ProcessingState& state) {
+  if (auto cst = reducer_.TryGetFloat64Constant(node->ConditionInput().node(),
+                                                NodeType::kNumber)) {
+    FoldBranch(state.block(), node, cst->is_nan());
     return ProcessResult::kRevisit;
   }
   return ProcessResult::kContinue;
@@ -3936,12 +4330,33 @@ ProcessResult MaglevGraphOptimizer::VisitBranchIfUndetectable(
   return ProcessResult::kContinue;
 }
 
+ProcessResult MaglevGraphOptimizer::VisitBranchIfTypeOf(
+    BranchIfTypeOf* node, const ProcessingState& state) {
+  if (IsEmptyNodeType(reducer_.GetType(node->input_node(0)))) {
+    return AbortBlock(state.block());
+  }
+  MaybeReduceResult folded =
+      reducer_.TryFoldTestTypeOf(node->input_node(0), node->literal());
+  DCHECK(!folded.IsDoneWithAbort());
+  if (folded.HasValue()) {
+    std::optional<bool> cst =
+        FromConstantToBool(reducer_.local_isolate(), folded.value());
+    FoldBranch(state.block(), node, cst.value());
+    return ProcessResult::kRevisit;
+  }
+  return ProcessResult::kContinue;
+}
+
 ProcessResult MaglevGraphOptimizer::VisitBranchIfJSReceiver(
     BranchIfJSReceiver* node, const ProcessingState& state) {
-  ValueNode* input = node->input_node(0);
-  if (auto cst = reducer_.TryGetConstant<HeapObject>(input)) {
-    bool match = cst->map(broker()).IsJSReceiverMap();
-    FoldBranch(state.block(), node, match);
+  NodeType type = reducer_.GetType(node->input_node(0));
+  if (IsEmptyNodeType(type)) return AbortBlock(state.block());
+  if (NodeTypeIs(type, NodeType::kJSReceiver, NodeTypeIsVariant::kDefault)) {
+    FoldBranch(state.block(), node, true);
+    return ProcessResult::kRevisit;
+  }
+  if (!NodeTypeCanBe(type, NodeType::kJSReceiver)) {
+    FoldBranch(state.block(), node, false);
     return ProcessResult::kRevisit;
   }
   return ProcessResult::kContinue;
@@ -4000,10 +4415,8 @@ ProcessResult MaglevGraphOptimizer::VisitTruncateCheckedNumberAsSafeIntToInt32(
   if (node->input_node(0)->Is<Int32ToNumber>()) {
     return ReplaceWith(node->input_node(0)->input_node(0));
   }
-  if (reducer_.CheckType(node->input_node(0), NodeType::kNumber)) {
-    return OverwriteWith(Opcode::kTruncateUnsafeNumberAsSafeIntToInt32);
-  }
-  return ProcessResult::kContinue;
+  return OverwriteWithIfType(node->input_node(0), NodeType::kNumber,
+                             Opcode::kTruncateUnsafeNumberAsSafeIntToInt32);
 }
 
 // TODO(victorgomes): Use UNTAGGING_CASE and investigating why Int32ToNumber as
@@ -4028,7 +4441,7 @@ ProcessResult MaglevGraphOptimizer::VisitJumpLoop(
       for (int i = 0; i < phi->input_count(); i++) {
         ValueNode* input = phi->input(i).node();
         if (!input) continue;
-        phi->change_input(i, input->UnwrapIdentities());
+        phi->change_input(i, input->UnwrapAliases());
       }
     }
   }
@@ -4040,9 +4453,7 @@ ProcessResult MaglevGraphOptimizer::VisitJumpLoop(
 ProcessResult MaglevGraphOptimizer::VisitDeadValue(
     DeadValue* node, const ProcessingState& state) {
   // DeadValues are unreachable, so we truncate the block now.
-  auto res = reducer_.BuildAbort(AbortReason::kUnreachable);
-  CHECK(res.IsDoneWithAbort());
-  return ProcessResult::kTruncateBlock;
+  return AbortAndTruncate();
 }
 
 // Nodes never emitted before Graph optimizer.

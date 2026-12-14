@@ -97,7 +97,7 @@ class V8_EXPORT_PRIVATE AccessBuilder final
   // field.
   static FieldAccess ForJSExternalObjectValue();
 
-#ifdef V8_ENABLE_SANDBOX
+#ifdef V8_COMPRESS_POINTERS
   // Provides access to JSExternalObject::value() field.
   static FieldAccess ForJSExternalObjectPointerHandle();
 #endif
@@ -132,8 +132,8 @@ class V8_EXPORT_PRIVATE AccessBuilder final
   // Provides access to JSGeneratorObject::continuation() field.
   static FieldAccess ForJSGeneratorObjectContinuation();
 
-  // Provides access to JSGeneratorObject::input_or_debug_pos() field.
-  static FieldAccess ForJSGeneratorObjectInputOrDebugPos();
+  // Provides access to JSGeneratorObject::input() field.
+  static FieldAccess ForJSGeneratorObjectInput();
 
   // Provides access to JSGeneratorObject::parameters_and_registers() field.
   static FieldAccess ForJSGeneratorObjectParametersAndRegisters();
@@ -146,9 +146,6 @@ class V8_EXPORT_PRIVATE AccessBuilder final
 
   // Provides access to JSGeneratorObject::resume_mode() field.
   static FieldAccess ForJSGeneratorObjectResumeMode();
-
-  // Provides access to JSGeneratorObject::yielded_value() field.
-  static FieldAccess ForJSGeneratorObjectYieldedValue();
 
   // Provides access to JSAsyncFunctionObject::promise() field.
   static FieldAccess ForJSAsyncFunctionObjectPromise();

@@ -231,7 +231,8 @@
       "variants": [
         {"name": "default", "flags": []},
         {"name": "jitless", "flags": ["--jitless"]},
-        {"name": "maglev", "flags": ["--maglev", "--no-turbofan"]},
+        {"name": "maglev", "flags": ["--maglev", "--no-turbofan"],
+         "archs": ["arm", "arm64", "riscv64", "x64"]},
         {"name": "turbofan", "flags": ["--no-maglev"]}
       ],
       "resources": ["accessors.js"],

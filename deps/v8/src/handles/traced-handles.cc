@@ -11,6 +11,7 @@
 #include "include/v8-traced-handle.h"
 #include "src/base/logging.h"
 #include "src/base/platform/memory.h"
+#include "src/base/synchronization-point-support.h"
 #include "src/common/globals.h"
 #include "src/handles/handles.h"
 #include "src/handles/traced-handles-inl.h"
@@ -42,7 +43,7 @@ void TracedNode::Release(Address zap_value) {
   // Clear all flags.
   flags_ = 0;
   clear_markbit();
-  set_raw_object(zap_value);
+  set_raw_object<AccessMode::ATOMIC>(zap_value);
   DCHECK(IsMetadataCleared());
 }
 
@@ -139,10 +140,10 @@ void TracedHandles::FreeNode(TracedNode* node, Address zap_value) {
   }
   block.FreeNode(node, zap_value);
   if (block.IsEmpty()) {
-    usable_blocks_.Remove(&block);
-    blocks_.Remove(&block);
+    TracedNodeBlock::UsableList::Remove(&block);
+    TracedNodeBlock::OverallList::Remove(&block);
     if (block.InYoungList()) {
-      young_blocks_.Remove(&block);
+      TracedNodeBlock::YoungList::Remove(&block);
       DCHECK(!block.InYoungList());
       num_young_blocks_--;
     }
@@ -172,7 +173,7 @@ TracedHandles::~TracedHandles() {
 
 void TracedHandles::Destroy(TracedNodeBlock& node_block, TracedNode& node) {
   DCHECK_IMPLIES(is_marking_, !is_sweeping_on_mutator_thread_);
-  DCHECK_IMPLIES(is_sweeping_on_mutator_thread_, !is_marking_);
+  DCHECK(!is_processing_weakness_);
 
   // If sweeping on the mutator thread is running then the handle destruction
   // may be a result of a Reset() call from a destructor. The node will be
@@ -214,6 +215,7 @@ bool IsTracedHandleZapValue(Address value) {
 }  // namespace
 
 void TracedHandles::Copy(const TracedNode& from_node, Address** to) {
+  DCHECK(!is_processing_weakness_);
   DCHECK(!IsTracedHandleZapValue(from_node.raw_object()));
   FullObjectSlot o =
       Create(from_node.raw_object(), reinterpret_cast<Address*>(to),
@@ -228,6 +230,7 @@ void TracedHandles::Copy(const TracedNode& from_node, Address** to) {
 }
 
 void TracedHandles::Move(TracedNode& from_node, Address** from, Address** to) {
+  DCHECK(!is_processing_weakness_);
   DCHECK(from_node.is_in_use());
 
   // Deal with old "to".
@@ -250,7 +253,7 @@ void TracedHandles::Move(TracedNode& from_node, Address** from, Address** to) {
   if (is_marking_) {
     // Write barrier needs to cover node as well as object.
     to_node->set_markbit();
-    WriteBarrier::MarkingFromTracedHandle(to_node->object());
+    WriteBarrier::MarkingFromTracedHandle(isolate_, to_node->object());
   } else if (auto* cpp_heap = GetCppHeapIfUnifiedYoungGC(isolate_)) {
     const bool object_is_young_and_not_yet_recorded =
         !from_node.has_old_host() &&
@@ -272,6 +275,11 @@ void TracedHandles::SetIsMarking(bool value) {
 void TracedHandles::SetIsSweepingOnMutatorThread(bool value) {
   DCHECK_EQ(is_sweeping_on_mutator_thread_, !value);
   is_sweeping_on_mutator_thread_ = value;
+}
+
+void TracedHandles::SetIsProcessingWeakness(bool value) {
+  DCHECK_EQ(is_processing_weakness_, !value);
+  is_processing_weakness_ = value;
 }
 
 const TracedHandles::NodeBounds TracedHandles::GetNodeBounds() const {
@@ -320,6 +328,25 @@ void TracedHandles::UpdateListOfYoungNodes() {
   }
 }
 
+void TracedHandles::ClearListOfYoungNodes() {
+  for (auto it = young_blocks_.begin(); it != young_blocks_.end();) {
+    TracedNodeBlock* const block = *it;
+    DCHECK(block->InYoungList());
+    for (auto* node : *block) {
+      if (!node->is_in_young_list()) continue;
+      DCHECK(node->is_in_use());
+      DCHECK(!HeapLayout::InYoungGeneration(node->object()));
+      node->set_is_in_young_list(false);
+      node->set_has_old_host(false);
+    }
+    it = young_blocks_.RemoveAt(it);
+    DCHECK(!block->InYoungList());
+    num_young_blocks_--;
+  }
+  CHECK(young_blocks_.empty());
+  DCHECK_EQ(0u, num_young_blocks_);
+}
+
 void TracedHandles::DeleteEmptyBlocks() {
   // Keep one node block around for fast allocation/deallocation patterns.
   if (empty_blocks_.size() <= 1) return;
@@ -356,7 +383,7 @@ void TracedHandles::ResetDeadNodes(
     }
 
     if (block->InYoungList()) {
-      young_blocks_.Remove(block);
+      TracedNodeBlock::YoungList::Remove(block);
       DCHECK(!block->InYoungList());
       num_young_blocks_--;
     }
@@ -575,6 +602,7 @@ class ClearWeaknessProcessor final
 
       const bool should_reset = should_reset_handle_(heap(), node->location());
       if (should_reset) {
+        SYNCHRONIZATION_POINT_TEST_ONLY("ClearWeaknessResetNode");
         FullObjectSlot slot = node->location();
         bool node_cleared = true;
         if constexpr (IsMainThread) {
@@ -586,13 +614,15 @@ class ClearWeaknessProcessor final
         }
         if (node_cleared) {
           // Mark as cleared due to weak semantics.
-          node->set_raw_object(kTracedHandleMinorGCWeakResetZapValue);
+          node->set_raw_object<AccessMode::ATOMIC>(
+              kTracedHandleMinorGCWeakResetZapValue);
           DCHECK(!node->is_in_use());
           DCHECK(!node->is_weak());
         } else {
           block->SetReprocessing(true);
         }
       } else {
+        SYNCHRONIZATION_POINT_TEST_ONLY("ClearWeaknessUpdateSurvivingNode");
         node->set_weak(false);
         if (visitor_) {
           visitor_->VisitRootPointer(Root::kTracedHandles, nullptr,
@@ -620,7 +650,7 @@ void TracedHandles::ProcessWeakYoungObjects(
 
   auto* heap = isolate_->heap();
   // ResetRoot() below should not trigger allocations in CppGC.
-  auto* cpp_heap = CppHeap::From(heap->cpp_heap());
+  auto* cpp_heap = heap->cpp_heap();
   cpp_heap->EnterDisallowGCScope();
   cpp_heap->EnterNoGCScope();
 
@@ -666,12 +696,12 @@ void TracedHandles::ProcessWeakYoungObjects(
       DCHECK(!block->NeedsReprocessing());
       if (usable_blocks_.Contains(block)) {
         DCHECK(block->InUsableList());
-        usable_blocks_.Remove(block);
+        TracedNodeBlock::UsableList::Remove(block);
         DCHECK(!block->InUsableList());
       }
-      blocks_.Remove(block);
+      TracedNodeBlock::OverallList::Remove(block);
       DCHECK(block->InYoungList());
-      young_blocks_.Remove(block);
+      TracedNodeBlock::YoungList::Remove(block);
       DCHECK(!block->InYoungList());
       num_young_blocks_--;
       empty_blocks_.push_back(block);

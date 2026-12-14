@@ -10,6 +10,7 @@
 #include "absl/container/flat_hash_set.h"
 #include "include/v8-internal.h"
 #include "src/common/globals.h"
+#include "src/heap/base/incremental-marking-schedule.h"
 #include "src/heap/marking-state.h"
 #include "src/heap/marking-visitor.h"
 #include "src/heap/marking-worklist.h"
@@ -144,6 +145,11 @@ class MarkCompactCollector final {
   V8_INLINE static void RecordSlot(MemoryChunk* source_chunk,
                                    THeapObjectSlot slot,
                                    Tagged<HeapObject> target);
+  template <typename THeapObjectSlot,
+            RecordYoungSlot kRecordYoung = RecordYoungSlot::kNo>
+  V8_NOINLINE V8_PRESERVE_MOST static void RecordSlotSlow(
+      MemoryChunk* source_chunk, const MemoryChunk* target_chunk,
+      THeapObjectSlot slot, Tagged<HeapObject> target);
 
   bool is_compacting() const { return compacting_; }
 
@@ -158,7 +164,7 @@ class MarkCompactCollector final {
   void VerifyMarking();
 #ifdef VERIFY_HEAP
   void VerifyMarkbitsAreClean();
-  void VerifyMarkbitsAreClean(PagedSpaceBase* space);
+  void VerifyMarkbitsAreClean(PagedSpace* space);
   void VerifyMarkbitsAreClean(NewSpace* space);
   void VerifyMarkbitsAreClean(LargeObjectSpace* space);
 #endif
@@ -191,8 +197,6 @@ class MarkCompactCollector final {
   ~MarkCompactCollector();
 
  private:
-  using ResizeNewSpaceMode = Heap::ResizeNewSpaceMode;
-
   void ComputeEvacuationHeuristics(size_t area_size,
                                    int* target_fragmentation_percent,
                                    size_t* max_evacuated_bytes);
@@ -360,7 +364,7 @@ class MarkCompactCollector final {
   void EvacuatePagesInParallel();
   void UpdatePointersAfterEvacuation();
 
-  void ReleasePage(PagedSpaceBase* space, NormalPage* page);
+  void ReleasePage(PagedSpace* space, NormalPage* page);
 
   // Returns number of aborted pages.
   size_t PostProcessAbortedEvacuationCandidates();
@@ -373,7 +377,6 @@ class MarkCompactCollector final {
 
   int NumberOfParallelEphemeronVisitingTasks(size_t elements);
 
-  void StartSweepNewSpace();
   void SweepLargeSpace(LargeObjectSpace* space);
 
   void ResetAndRelinkBlackAllocatedPage(PagedSpace*, NormalPage*);
@@ -448,8 +451,6 @@ class MarkCompactCollector final {
   // the start of each GC.
   base::EnumSet<CodeFlushMode> code_flush_mode_;
 
-  std::vector<NormalPage*> empty_new_space_pages_to_be_swept_;
-
   bool use_background_threads_in_cycle_ = false;
 
   bool in_conservative_stack_scanning_ = false;
@@ -458,7 +459,6 @@ class MarkCompactCollector final {
   friend class RecordMigratedSlotVisitor;
   friend class RootMarkingVisitor;
   friend class PrecisePagePinningVisitor;
-  friend class StringForwardingTableCleanerBase;
 };
 
 }  // namespace internal

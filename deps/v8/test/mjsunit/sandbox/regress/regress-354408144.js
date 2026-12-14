@@ -22,10 +22,14 @@ function getField(obj, offset) {
   return memory.getUint32(obj + offset - kHeapObjectTag, true);
 }
 
+const kByteArrayType = Sandbox.getInstanceTypeIdFor('BYTE_ARRAY_TYPE');
+const kByteArrayMapOffset = Sandbox.getFieldOffset(kByteArrayType, 'map');
+const kByteArrayValuesOffset = Sandbox.getFieldOffset(kByteArrayType, 'values');
+
 // find ByteArrayMap dynamically
 let dummy_tag = new WebAssembly.Tag({parameters: ['i64'], returns: []});
 let dummy_sig_ptr = Sandbox.readObjectField(dummy_tag, 'tag');
-let ByteArrayMap = getField(dummy_sig_ptr, 0);
+let ByteArrayMap = getField(dummy_sig_ptr, kByteArrayMapOffset);
 let dummy_tag_ptr = getPtr(dummy_tag);
 
 function fn(ptr, val) {
@@ -68,6 +72,7 @@ let needle = [
 // before the serialized sig).
 let serialized_sig_ptr = findObject(needle, dummy_tag_ptr);
 Sandbox.corruptObjectField(
-    Sandbox.getObjectAt(serialized_sig_ptr), 0xc /* offset of ref */, kI64);
+    Sandbox.getObjectAt(serialized_sig_ptr),
+    kByteArrayValuesOffset + 4 /* offset of ref */, kI64);
 
 boom(0x414141414141n, 0x42n);

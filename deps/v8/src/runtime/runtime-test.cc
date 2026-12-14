@@ -16,15 +16,17 @@
 #include "src/base/macros.h"
 #include "src/base/numbers/double.h"
 #include "src/base/strong-alias.h"
+#include "src/base/synchronization-point-support.h"
 #include "src/codegen/compiler.h"
 #include "src/codegen/pending-optimization-table.h"
 #include "src/common/globals.h"
-#include "src/common/synchronization-point-support.h"
+#include "src/common/message-template.h"
 #include "src/compiler-dispatcher/lazy-compile-dispatcher.h"
 #include "src/compiler-dispatcher/optimizing-compile-dispatcher.h"
 #include "src/debug/debug-evaluate.h"
 #include "src/deoptimizer/deoptimizer.h"
 #include "src/execution/arguments-inl.h"
+#include "src/execution/execution.h"
 #include "src/execution/frames-inl.h"
 #include "src/execution/isolate-inl.h"
 #include "src/execution/protectors-inl.h"
@@ -32,7 +34,7 @@
 #include "src/flags/flags.h"
 #include "src/heap/heap-layout-inl.h"
 #include "src/heap/heap-write-barrier-inl.h"
-#include "src/heap/pretenuring-handler-inl.h"
+#include "src/heap/local-heap-inl.h"
 #include "src/ic/stub-cache.h"
 #include "src/objects/abstract-code-inl.h"
 #include "src/objects/bytecode-array.h"
@@ -47,9 +49,11 @@
 #include "src/objects/js-array-buffer-inl.h"
 #include "src/objects/js-function-inl.h"
 #include "src/objects/js-regexp-inl.h"
+#include "src/objects/managed-inl.h"
 #include "src/objects/smi.h"
 #include "src/profiler/heap-snapshot-generator.h"
 #include "src/regexp/regexp.h"
+#include "src/snapshot/code-serializer.h"
 #include "src/snapshot/snapshot.h"
 
 #ifdef V8_ENABLE_MAGLEV
@@ -105,15 +109,6 @@ V8_WARN_UNUSED_RESULT bool CheckMarkedForManualOptimization(
   return true;
 }
 
-// Returns |value| unless correctness-fuzzer-supressions is enabled,
-// otherwise returns undefined_value.
-V8_WARN_UNUSED_RESULT Tagged<Object> ReturnFuzzSafe(Tagged<Object> value,
-                                                    Isolate* isolate) {
-  return v8_flags.correctness_fuzzer_suppressions
-             ? ReadOnlyRoots(isolate).undefined_value()
-             : value;
-}
-
 // Assert that the given argument is a number within the Int32 range
 // and convert it to int32_t.  If the argument is not an Int32 we crash if not
 // in fuzzing mode.
@@ -129,6 +124,19 @@ V8_WARN_UNUSED_RESULT Tagged<Object> ReturnFuzzSafe(Tagged<Object> value,
   CHECK_UNLESS_FUZZING(IsBoolean(args[index]));    \
   bool name = IsTrue(args[index]);
 
+V8_WARN_UNUSED_RESULT MaybeDirectHandle<JSArrayBuffer>
+NewJSArrayBufferAndBackingStoreOrThrow(Isolate* isolate, size_t byte_length) {
+  DirectHandle<JSArrayBuffer> result;
+  if (!isolate->factory()
+           ->NewJSArrayBufferAndBackingStore(byte_length,
+                                             InitializedFlag{false})
+           .ToHandle(&result)) {
+    THROW_NEW_ERROR(
+        isolate, NewRangeError(MessageTemplate::kArrayBufferAllocationFailed));
+  }
+  return result;
+}
+
 }  // namespace
 
 RUNTIME_FUNCTION(Runtime_ClearMegamorphicStubCache) {
@@ -136,6 +144,7 @@ RUNTIME_FUNCTION(Runtime_ClearMegamorphicStubCache) {
   isolate->load_stub_cache()->Clear();
   isolate->store_stub_cache()->Clear();
   isolate->define_own_stub_cache()->Clear();
+  isolate->prototype_has_cache()->Clear();
   return ReadOnlyRoots(isolate).undefined_value();
 }
 
@@ -202,19 +211,15 @@ RUNTIME_FUNCTION(Runtime_ConstructInternalizedString) {
       isolate->factory()->InternalizeString(string);
   // The argument was either already an internalized string or it is now a thin
   // string to an internalized string.
-  // For shared strings, one of the following happens:
-  // 1) With `--shared-string-table` the string is inserted into the
-  //    `StringForwardingTable` to reduce the overhead of repeated
-  //    internalization.
-  // 2) Without `--shared-string-table` the original string gets copied on each
-  //    internalization inte the unshared heap and from there it needs to be
-  //    internalized each time.
-  // In either case, the input shared string does not change its shape on
+  // For shared strings, the original string gets copied on each internalization
+  // into the unshared heap and from there it needs to be internalized each
+  // time, so the input shared string does not change its shape on
   // internalization.
   CHECK(IsInternalizedString(*string) ||
         (IsThinString(*string) &&
          IsInternalizedString(Cast<ThinString>(*string)->actual())) ||
-        HeapLayout::InAnySharedSpace(*string));
+        HeapLayout::InAnySharedSpace(*string) ||
+        isolate->is_executing_api_interrupt());
   CHECK(IsInternalizedString(*internalized));
   return *internalized;
 }
@@ -227,12 +232,13 @@ RUNTIME_FUNCTION(Runtime_ConstructThinString) {
   if (IsThinString(*string)) {
     return *string;
   }
+  CHECK_UNLESS_FUZZING(!isolate->is_executing_api_interrupt());
   if (!IsConsString(*string)) {
     CHECK_UNLESS_FUZZING(string->length() >= ConsString::kMinLength);
     string = isolate->factory()->NewConsString(
         isolate->factory()->empty_string(), string, string->length(),
         string->IsOneByteRepresentation(),
-        // Pretenure to ensure it stays thin.
+        // Allocate in old space to ensure it stays thin.
         AllocationType::kOld);
   }
   CHECK(IsConsString(*string));
@@ -291,12 +297,23 @@ RUNTIME_FUNCTION(Runtime_DeoptimizeNow) {
 }
 
 RUNTIME_FUNCTION(Runtime_LeakHole) {
-  HandleScope scope(isolate);
+  SealHandleScope shs(isolate);
+  CHECK_UNLESS_FUZZING(args.length() <= 1);
 
-  // TODO(chromium:1445008): once we have multiple different hole values, we
-  // could make this function take a number as argument and return the nth hole
-  // value, or a random hole if the argument is undefined.
-  return ReadOnlyRoots(isolate).the_hole_value();
+  static constexpr RootIndex kHoleRoots[] = {
+#define HOLE_ROOT(Name, name, Root) RootIndex::k##Root,
+      HOLE_LIST(HOLE_ROOT)
+#undef HOLE_ROOT
+  };
+  static_assert(kHoleRoots[0] == RootIndex::kTheHoleValue);
+
+  uint32_t index = 0;
+  if (args.length() == 1 && !IsUndefined(args[0])) {
+    CHECK_UNLESS_FUZZING(Object::ToUint32(args[0], &index));
+    CHECK_UNLESS_FUZZING(index < arraysize(kHoleRoots));
+  }
+
+  return ReadOnlyRoots(isolate).object_at(kHoleRoots[index]);
 }
 
 RUNTIME_FUNCTION(Runtime_RunningInSimulator) {
@@ -943,7 +960,8 @@ RUNTIME_FUNCTION(Runtime_GetOptimizationStatus) {
     status |= static_cast<int>(OptimizationStatus::kNeverOptimize);
   }
   if (v8_flags.deopt_every_n_times || v8_flags.stress_flush_code ||
-      v8_flags.gc_interval > 0 || v8_flags.random_gc_interval > 0) {
+      v8_flags.gc_interval > 0 || v8_flags.random_gc_interval > 0 ||
+      v8_flags.stress_concurrent_allocation) {
     status |= static_cast<int>(OptimizationStatus::kMaybeDeopted);
   }
   if (v8_flags.optimize_on_next_call_optimizes_to_maglev) {
@@ -1120,7 +1138,7 @@ void call_as_function(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
   auto context = isolate->GetCurrentContext();
   auto global = context->Global();
-  auto target_function_name = info.DataV2().As<v8::Value>().As<v8::String>();
+  auto target_function_name = info.Data().As<v8::Value>().As<v8::String>();
   v8::Local<v8::Function> target;
   {
     Local<Value> result;
@@ -1249,8 +1267,7 @@ int FixedArrayLenFromSize(int size) {
                    FixedArray::kMaxRegularLength});
 }
 
-void FillUpOneNewSpacePage(Isolate* isolate, Heap* heap,
-                           SemiSpaceNewSpace* space) {
+void FillUpOneNewSpacePage(Isolate* isolate, Heap* heap, NewSpace* space) {
   heap->FreeMainThreadLinearAllocationAreas();
   PauseAllocationObserversScope pause_observers(heap);
   while (space->GetSpaceRemainingOnCurrentPageForTesting() > 0) {
@@ -1282,19 +1299,10 @@ RUNTIME_FUNCTION(Runtime_SimulateNewspaceFull) {
   Heap* heap = isolate->heap();
   heap->FreeMainThreadLinearAllocationAreas();
   AlwaysAllocateScopeForTesting always_allocate(heap);
-  if (v8_flags.minor_ms) {
-    if (heap->minor_sweeping_in_progress()) {
-      heap->EnsureYoungSweepingCompleted();
-    }
-    auto* space = heap->paged_new_space()->paged_space();
-    space->AllocatePageUpToCapacityForTesting();
-    space->ResetFreeList();
-  } else {
-    SemiSpaceNewSpace* space = heap->semi_space_new_space();
-    do {
-      FillUpOneNewSpacePage(isolate, heap, space);
-    } while (space->AddFreshPage());
-  }
+  NewSpace* space = heap->new_space();
+  do {
+    FillUpOneNewSpacePage(isolate, heap, space);
+  } while (space->AddFreshPage());
   return ReadOnlyRoots(isolate).undefined_value();
 }
 
@@ -1639,10 +1647,7 @@ RUNTIME_FUNCTION(Runtime_SetForceSlowPath) {
   if (IsTrue(arg)) {
     isolate->set_force_slow_path(true);
   } else {
-    // This function is fuzzer exposed and as such we might not always have an
-    // input that IsTrue or IsFalse. In these cases we assume that if !IsTrue
-    // then it IsFalse when fuzzing.
-    DCHECK(IsFalse(arg) || v8_flags.fuzzing);
+    DCHECK(IsFalse(arg));
     isolate->set_force_slow_path(false);
   }
   return ReadOnlyRoots(isolate).undefined_value();
@@ -1816,32 +1821,6 @@ RUNTIME_FUNCTION(Runtime_InYoungGeneration) {
   return isolate->heap()->ToBoolean(HeapLayout::InYoungGeneration(obj));
 }
 
-// Force pretenuring for the allocation site the passed object belongs to.
-RUNTIME_FUNCTION(Runtime_PretenureAllocationSite) {
-  DisallowGarbageCollection no_gc;
-
-  CHECK_UNLESS_FUZZING(args.length() == 1);
-  Tagged<Object> arg = args[0];
-  CHECK_UNLESS_FUZZING(IsJSObject(arg));
-  Tagged<JSObject> object = Cast<JSObject>(arg);
-
-  if (!v8_flags.sticky_mark_bits && !HeapLayout::InYoungGeneration(object)) {
-    // Object is not in new space, thus there is no memento and nothing to do.
-    return ReturnFuzzSafe(ReadOnlyRoots(isolate).false_value(), isolate);
-  }
-
-  Heap* heap = isolate->heap();
-  PretenuringHandler* pretenuring_handler = heap->pretenuring_handler();
-  Tagged<AllocationMemento> memento = PretenuringHandler::FindAllocationMemento<
-      PretenuringHandler::kForRuntime>(heap, object->map(), object);
-  if (memento.is_null()) {
-    return ReturnFuzzSafe(ReadOnlyRoots(isolate).false_value(), isolate);
-  }
-  Tagged<AllocationSite> site = memento->GetAllocationSite();
-  pretenuring_handler->PretenureAllocationSiteOnNextCollection(site);
-  return ReturnFuzzSafe(ReadOnlyRoots(isolate).true_value(), isolate);
-}
-
 namespace {
 
 v8::ModifyCodeGenerationFromStringsResult DisallowCodegenFromStringsCallback(
@@ -1858,8 +1837,10 @@ RUNTIME_FUNCTION(Runtime_DisallowCodegenFromStrings) {
   CHECK_UNLESS_FUZZING(IsBoolean(args[0]));
   bool flag = Cast<Boolean>(args[0])->ToBool(isolate);
   v8::Isolate* v8_isolate = reinterpret_cast<v8::Isolate*>(isolate);
+  START_ALLOW_USE_DEPRECATED()
   v8_isolate->SetModifyCodeGenerationFromStringsCallback(
       flag ? DisallowCodegenFromStringsCallback : nullptr);
+  END_ALLOW_USE_DEPRECATED()
   return ReadOnlyRoots(isolate).undefined_value();
 }
 
@@ -2313,12 +2294,13 @@ RUNTIME_FUNCTION(Runtime_StringToCString) {
   size_t output_length;
   auto bytes = string->ToCString(&output_length);
 
-  DirectHandle<JSArrayBuffer> result =
-      isolate->factory()
-          ->NewJSArrayBufferAndBackingStore(output_length,
-                                            InitializedFlag{false})
-          .ToHandleChecked();
-  memcpy(result->backing_store(), bytes.get(), output_length);
+  DirectHandle<JSArrayBuffer> result;
+  ASSIGN_RETURN_FAILURE_ON_EXCEPTION(
+      isolate, result,
+      NewJSArrayBufferAndBackingStoreOrThrow(isolate, output_length));
+  if (output_length > 0) {
+    memcpy(result->backing_store(), bytes.get(), output_length);
+  }
   return *result;
 }
 
@@ -2331,12 +2313,13 @@ RUNTIME_FUNCTION(Runtime_StringUtf8Value) {
   v8::Isolate* v8_isolate = reinterpret_cast<v8::Isolate*>(isolate);
   v8::String::Utf8Value value(v8_isolate, v8::Utils::ToLocal(string));
 
-  DirectHandle<JSArrayBuffer> result =
-      isolate->factory()
-          ->NewJSArrayBufferAndBackingStore(value.length(),
-                                            InitializedFlag{false})
-          .ToHandleChecked();
-  memcpy(result->backing_store(), *value, value.length());
+  DirectHandle<JSArrayBuffer> result;
+  ASSIGN_RETURN_FAILURE_ON_EXCEPTION(
+      isolate, result,
+      NewJSArrayBufferAndBackingStoreOrThrow(isolate, value.length()));
+  if (value.length() > 0) {
+    memcpy(result->backing_store(), *value, value.length());
+  }
   return *result;
 }
 
@@ -2736,18 +2719,22 @@ RUNTIME_FUNCTION(Runtime_GetBytecode) {
   }
 
   int length = bytecode_array->length();
-  Handle<JSArrayBuffer> bytecode_buffer =
-      isolate->factory()
-          ->NewJSArrayBufferAndBackingStore(length, InitializedFlag{false})
-          .ToHandleChecked();
-  memcpy(
-      bytecode_buffer->backing_store(),
-      reinterpret_cast<const void*>(bytecode_array->GetFirstBytecodeAddress()),
-      length);
+  DCHECK_GE(length, 0);
+  const size_t bytecode_length = static_cast<size_t>(length);
+  DirectHandle<JSArrayBuffer> bytecode_buffer;
+  ASSIGN_RETURN_FAILURE_ON_EXCEPTION(
+      isolate, bytecode_buffer,
+      NewJSArrayBufferAndBackingStoreOrThrow(isolate, bytecode_length));
+  if (bytecode_length > 0) {
+    memcpy(bytecode_buffer->backing_store(),
+           reinterpret_cast<const void*>(
+               bytecode_array->GetFirstBytecodeAddress()),
+           bytecode_length);
+  }
 
   DirectHandle<TrustedFixedArray> constant_pool(bytecode_array->constant_pool(),
                                                 isolate);
-  uint32_t cp_length = constant_pool->ulength().value();
+  const uint32_t cp_length = constant_pool->length().value();
   Handle<JSArray> constant_pool_array =
       isolate->factory()->NewJSArray(cp_length);
   for (uint32_t i = 0; i < cp_length; ++i) {
@@ -2759,13 +2746,15 @@ RUNTIME_FUNCTION(Runtime_GetBytecode) {
 
   DirectHandle<TrustedByteArray> handler_table(bytecode_array->handler_table(),
                                                isolate);
-  size_t ht_length = static_cast<size_t>(handler_table->ulength().value());
-  Handle<JSArrayBuffer> handler_table_buffer =
-      isolate->factory()
-          ->NewJSArrayBufferAndBackingStore(ht_length, InitializedFlag{false})
-          .ToHandleChecked();
-  memcpy(handler_table_buffer->backing_store(), handler_table->begin(),
-         ht_length);
+  const size_t ht_length = static_cast<size_t>(handler_table->length().value());
+  DirectHandle<JSArrayBuffer> handler_table_buffer;
+  ASSIGN_RETURN_FAILURE_ON_EXCEPTION(
+      isolate, handler_table_buffer,
+      NewJSArrayBufferAndBackingStoreOrThrow(isolate, ht_length));
+  if (ht_length > 0) {
+    memcpy(handler_table_buffer->backing_store(), handler_table->begin(),
+           ht_length);
+  }
 
   Handle<JSObject> result =
       isolate->factory()->NewJSObject(isolate->object_function());
@@ -2908,6 +2897,123 @@ RUNTIME_FUNCTION(Runtime_InstallBytecode) {
   return ReadOnlyRoots(isolate).undefined_value();
 }
 
+namespace {
+
+// The header, trusted section and source of a code cache made by
+// %GetCodeCache.
+struct CodeCacheForTesting {
+  static constexpr ManagedTypeId kTypeID = ManagedTypeId::kCodeCacheForTesting;
+  std::vector<base::uc16> source;
+  std::vector<uint8_t> header_and_trusted_section;
+};
+
+}  // namespace
+
+// Compiles and serializes a script. Returns {cache, untrusted}: a handle to the
+// header and trusted section, and a copy of the untrusted section, for
+// %ConsumeCodeCache.
+RUNTIME_FUNCTION(Runtime_GetCodeCache) {
+  HandleScope scope(isolate);
+  CHECK_UNLESS_FUZZING(v8_flags.code_cache_fuzzing);
+  CHECK_UNLESS_FUZZING(args.length() == 1);
+  CHECK_UNLESS_FUZZING(IsString(args[0]));
+  Handle<String> source = String::Flatten(isolate, args.at<String>(0));
+  ScriptDetails script_details;
+  ScriptCompiler::CompilationDetails compilation_details;
+  DirectHandle<SharedFunctionInfo> shared;
+  if (!Compiler::GetSharedFunctionInfoForScript(
+           isolate, source, script_details, ScriptCompiler::kNoCompileOptions,
+           ScriptCompiler::kNoCacheNoReason, NOT_NATIVES_CODE,
+           &compilation_details)
+           .ToHandle(&shared)) {
+    return ReadOnlyRoots(isolate).exception();
+  }
+  std::unique_ptr<ScriptCompiler::CachedData> cached_data(
+      CodeSerializer::Serialize(isolate, handle(*shared, isolate)));
+  if (!cached_data) return ReadOnlyRoots(isolate).undefined_value();
+  base::Vector<const uint8_t> cache(cached_data->data, cached_data->length);
+  base::Vector<const uint8_t> untrusted_payload =
+      CodeSerializer::UntrustedPayloadForTesting(cache);
+
+  auto entry = std::make_shared<CodeCacheForTesting>();
+  const uint32_t source_length = source->length();
+  entry->source.resize(source_length);
+  String::WriteToFlat(*source, entry->source.data(), 0, source_length);
+  entry->header_and_trusted_section.assign(cache.begin(),
+                                           untrusted_payload.begin());
+  size_t estimated_size = entry->header_and_trusted_section.size() +
+                          entry->source.size() * sizeof(base::uc16);
+  DirectHandle<CppGCManaged<CodeCacheForTesting>> managed =
+      CppGCManaged<CodeCacheForTesting>::Create(isolate, estimated_size,
+                                                std::move(entry));
+
+  DirectHandle<JSArrayBuffer> untrusted;
+  ASSIGN_RETURN_FAILURE_ON_EXCEPTION(isolate, untrusted,
+                                     NewJSArrayBufferAndBackingStoreOrThrow(
+                                         isolate, untrusted_payload.size()));
+  if (!untrusted_payload.empty()) {
+    memcpy(untrusted->backing_store(), untrusted_payload.begin(),
+           untrusted_payload.size());
+  }
+
+  Handle<JSObject> result =
+      isolate->factory()->NewJSObject(isolate->object_function());
+  JSObject::AddProperty(isolate, result, "cache", managed,
+                        PropertyAttributes::NONE);
+  JSObject::AddProperty(isolate, result, "untrusted", untrusted,
+                        PropertyAttributes::NONE);
+  return *result;
+}
+
+// Consumes the header and trusted section of a %GetCodeCache result with the
+// given untrusted section, and runs the script. Returns its completion value,
+// or undefined if the cache was rejected.
+RUNTIME_FUNCTION(Runtime_ConsumeCodeCache) {
+  HandleScope scope(isolate);
+  CHECK_UNLESS_FUZZING(v8_flags.code_cache_fuzzing);
+  CHECK_UNLESS_FUZZING(args.length() == 2);
+  CHECK_UNLESS_FUZZING(IsCppGCManagedBase(args[0]));
+  CHECK_UNLESS_FUZZING(IsJSArrayBuffer(args[1]));
+  // Checks that the handle refers to a CodeCacheForTesting.
+  CppGCManaged<CodeCacheForTesting>::Ptr entry =
+      Cast<CppGCManaged<CodeCacheForTesting>>(args[0])->ptr();
+  DirectHandle<JSArrayBuffer> buffer = args.at<JSArrayBuffer>(1);
+  DirectHandle<String> source =
+      isolate->factory()
+          ->NewStringFromTwoByte(base::VectorOf(entry->source))
+          .ToHandleChecked();
+
+  // Copy the untrusted section out of the sandbox first.
+  std::vector<uint8_t> cache = CodeSerializer::WithUntrustedPayloadForTesting(
+      base::VectorOf(entry->header_and_trusted_section),
+      base::Vector<const uint8_t>(
+          static_cast<const uint8_t*>(buffer->backing_store()),
+          buffer->GetByteLength()));
+
+  MaybeDirectHandle<SharedFunctionInfo> maybe_shared;
+  {
+    GuardedCodeCacheForTesting guarded_cache(cache.data(),
+                                             static_cast<int>(cache.size()));
+    AlignedCachedData cached_data(guarded_cache.data(), guarded_cache.length());
+    ScriptDetails script_details;
+    maybe_shared = CodeSerializer::Deserialize(isolate, &cached_data, source,
+                                               script_details);
+  }
+
+  DirectHandle<SharedFunctionInfo> shared;
+  if (!maybe_shared.ToHandle(&shared)) {
+    return ReadOnlyRoots(isolate).undefined_value();
+  }
+  // Run it like a script: calling the top-level function directly would skip
+  // setting up the script context.
+  DirectHandle<JSFunction> function =
+      Factory::JSFunctionBuilder{isolate, shared, isolate->native_context()}
+          .Build();
+  RETURN_RESULT_OR_FAILURE(
+      isolate, Execution::CallScript(isolate, function, isolate->global_proxy(),
+                                     isolate->factory()->empty_fixed_array()));
+}
+
 RUNTIME_FUNCTION(Runtime_AllocateHeapNumberWithValue) {
   HandleScope scope(isolate);
   CHECK_UNLESS_FUZZING(args.length() == 1);
@@ -2937,8 +3043,8 @@ RUNTIME_FUNCTION(Runtime_BlockAt) {
   DirectHandle<String> phase_name = args.at<String>(0);
   base::TimeDelta timeout =
       base::TimeDelta::FromMilliseconds(args.smi_value_at(1));
-  SynchronizationPointSupport::Get()->RequestBlockAt(phase_name->ToStdString(),
-                                                     timeout);
+  base::SynchronizationPointSupport::Get()->RequestBlockAt(
+      phase_name->ToStdString(), timeout);
   return ReadOnlyRoots(isolate).undefined_value();
 }
 
@@ -2951,8 +3057,8 @@ RUNTIME_FUNCTION(Runtime_Resume) {
   DCHECK_EQ(1, args.length());
   CHECK_UNLESS_FUZZING(IsString(args[0]));
   DirectHandle<String> phase_name = args.at<String>(0);
-  bool success =
-      SynchronizationPointSupport::Get()->Resume(phase_name->ToStdString());
+  bool success = base::SynchronizationPointSupport::Get()->Resume(
+      phase_name->ToStdString());
   return isolate->heap()->ToBoolean(success);
 }
 
@@ -2970,8 +3076,12 @@ RUNTIME_FUNCTION(Runtime_WaitUntilBlocked) {
   base::TimeDelta timeout =
       base::TimeDelta::FromMilliseconds(args.smi_value_at(1));
 
-  bool success = SynchronizationPointSupport::Get()->WaitUntilBlocked(
-      phase_name->ToStdString(), timeout);
+  std::string phase_name_str = phase_name->ToStdString();
+  bool success = false;
+  isolate->main_thread_local_heap()->ExecuteWhileParked([&]() {
+    success = base::SynchronizationPointSupport::Get()->WaitUntilBlocked(
+        phase_name_str, timeout);
+  });
   return isolate->heap()->ToBoolean(success);
 }
 

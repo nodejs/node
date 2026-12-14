@@ -655,9 +655,6 @@ ZoneUnorderedSet<Node*>* LoopFinder::FindSmallInnermostLoopFromHeader(
         // Rationale for array.get: loops that contain an array.get also
         // contain a bounds check, which needs to load the array's length,
         // which benefits from load elimination after peeling.
-      case IrOpcode::kStringPrepareForGetCodeunit:
-        // Rationale for PrepareForGetCodeunit: this internal operation is
-        // specifically designed for being hoisted out of loops.
         has_instruction_worth_peeling = true;
         [[fallthrough]];
       default:

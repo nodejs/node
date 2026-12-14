@@ -1,9 +1,14 @@
-//===-- Definition of type __jmp_buf --------------------------------------===//
+//===----------------------------------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
+//===----------------------------------------------------------------------===//
+///
+/// \file
+/// Definition of __jmp_buf type.
+///
 //===----------------------------------------------------------------------===//
 
 #ifndef LLVM_LIBC_TYPES___JMP_BUF_H
@@ -57,9 +62,7 @@ typedef struct {
   long opaque[10];
 #elif defined(__aarch64__)
   long opaque[14]; // x19-x29, lr, sp, optional x18
-#if __ARM_FP
   long fopaque[8]; // d8-d15
-#endif
 #elif defined(__hexagon__)
   // Callee-saved registers r16-r27, followed by sp (r29), fp (r30) and lr
   // (r31). r16-r27 are saved and restored as register pairs using memd, which

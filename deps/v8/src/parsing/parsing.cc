@@ -42,8 +42,8 @@ bool ParseProgram(ParseInfo* info, DirectHandle<Script> script,
 
   // Create a character stream for the parser.
   Handle<String> source(Cast<String>(script->source()), isolate);
-  std::unique_ptr<Utf16CharacterStream> stream(
-      ScannerStream::For(isolate, source));
+  std::unique_ptr<Utf16CharacterStream> stream(ScannerStream::For(
+      isolate, source, AllowAllocation{info->flags().allow_heap_allocation()}));
   info->set_character_stream(std::move(stream));
 
   Parser parser(isolate->main_thread_local_isolate(), info);
@@ -66,6 +66,7 @@ bool ParseFunction(ParseInfo* info,
   DCHECK(!info->flags().is_toplevel());
   DCHECK(!shared_info.is_null());
   DCHECK_NULL(info->literal());
+  DCHECK(info->flags().allow_heap_allocation());
 
   VMState<PARSER> state(isolate);
 

@@ -72,8 +72,10 @@ namespace internal {
   V(kShouldNotDirectlyEnterOsrFunction,                                        \
     "Should not directly enter OSR-compiled function")                         \
   V(kStackAccessBelowStackPointer, "Stack access below stack pointer")         \
+  V(kOsrUnexpectedBytecodeArray, "Unexpected bytecode array on OSR entry")     \
   V(kOsrUnexpectedStackSize, "Unexpected stack size on OSR entry")             \
   V(kStackFrameTypesMustMatch, "Stack frame types must match")                 \
+  V(kTaggedSignedNotSmi, "TaggedSigned is not a smi")                          \
   V(kUint32IsNotAInt32,                                                        \
     "Uint32 cannot be converted to Int32 without loss of precision")           \
   V(kUnalignedCellInWriteBarrier, "Unaligned cell in write barrier")           \
@@ -117,8 +119,6 @@ namespace internal {
     "A type assertion failed in Turboshaft-generated code")                    \
   V(kTurboshaftLoadEliminationError,                                           \
     "Turboshaft's load elimination wrongly eliminated a Load")                 \
-  V(kMetadataAreaStartDoesNotMatch,                                            \
-    "The metadata doesn't belong to the chunk")                                \
   V(kExternalPointerTagMismatch,                                               \
     "Tag mismatch during external pointer access")                             \
   V(kTrustedPointerTagMismatch, "Tag mismatch during indirect pointer access") \

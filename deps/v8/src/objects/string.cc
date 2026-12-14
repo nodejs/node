@@ -6,15 +6,17 @@
 
 #include "absl/functional/overload.h"
 #include "hwy/highway.h"
+#include "include/cppgc/allocation.h"
+#include "include/v8-cppgc.h"
 #include "include/v8config.h"
 #include "src/base/small-vector.h"
 #include "src/base/strong-alias.h"
+#include "src/base/synchronization-point-support.h"
+#include "src/base/thread-id.h"
 #include "src/base/unique-array.h"
 #include "src/common/assert-scope.h"
 #include "src/common/globals.h"
-#include "src/common/synchronization-point-support.h"
 #include "src/execution/isolate-utils.h"
-#include "src/execution/thread-id.h"
 #include "src/handles/handles-inl.h"
 #include "src/heap/heap-inl.h"
 #include "src/heap/heap-layout-inl.h"
@@ -89,46 +91,29 @@ template V8_EXPORT_PRIVATE IndirectHandle<String> String::SlowShare(
 
 namespace {
 
-template <class StringClass>
-void MigrateExternalStringResource(Isolate* isolate,
-                                   Tagged<ExternalString> from,
-                                   Tagged<StringClass> to) {
-  Address to_resource_address = to->resource_as_address(isolate);
-  if (to_resource_address == kNullAddress) {
-    Tagged<StringClass> cast_from = Cast<StringClass>(from);
-    // |to| is a just-created internalized copy of |from|. Migrate the resource.
-    // Zap |from|'s resource pointer to reflect the fact that |from| has
-    // relinquished ownership of its resource.
-    const typename StringClass::Resource* resource =
-        cast_from->ExchangeResource(isolate, nullptr);
-    to->SetResource(isolate, resource);
-  } else if (to_resource_address != from->resource_as_address(isolate)) {
-    // |to| already existed and has its own resource. Finalize |from|.
-    isolate->heap()->FinalizeExternalString(from);
-  }
-}
-
 void MigrateExternalString(Isolate* isolate, Tagged<String> string,
                            Tagged<String> internalized) {
-  if (IsExternalOneByteString(internalized)) {
-    MigrateExternalStringResource(isolate, Cast<ExternalString>(string),
-                                  Cast<ExternalOneByteString>(internalized));
-  } else if (IsExternalTwoByteString(internalized)) {
-    MigrateExternalStringResource(isolate, Cast<ExternalString>(string),
-                                  Cast<ExternalTwoByteString>(internalized));
-  } else {
-    // If the external string is duped into an existing non-external
-    // internalized string, free its resource (it's about to be rewritten
-    // into a ThinString below).
-    isolate->heap()->FinalizeExternalString(string);
+  ExternalStringResourceWrapper* from_wrapper =
+      Cast<ExternalString>(string)->resource_wrapper(isolate);
+  DCHECK_NOT_NULL(from_wrapper);
+  Tagged<ExternalString> to;
+  if (!TryCast(internalized, &to)) {
+    // Duped into an existing non-external string.
+    return;
   }
+  if (to->resource_wrapper(isolate) != nullptr) {
+    // Duped into an existing external string.
+    return;
+  }
+  // |internalized| is a new copy of |string|; hand over the wrapper.
+  to->SetResourceWrapper(isolate, from_wrapper);
 }
 
 }  // namespace
 
-void ExternalString::InitExternalPointerFieldsDuringExternalization(
+void ExternalString::InitPointerTableFieldsDuringExternalization(
     Tagged<Map> new_map, Isolate* isolate) {
-  resource_.Init(address(), isolate, kNullAddress);
+  resource_.SetupLazilyInitialized();
   bool is_uncached = (new_map->instance_type() & kUncachedExternalStringMask) ==
                      kUncachedExternalStringTag;
   if (!is_uncached) {
@@ -148,18 +133,21 @@ void String::MakeThin(IsolateT* isolate,
   StringShape initial_shape(initial_map);
 
   DCHECK(!initial_shape.IsThin());
-
-#ifdef DEBUG
-  // Check that shared strings can only transition to ThinStrings on the main
-  // thread when no other thread is active.
-  // The exception is during serialization, as no strings have escaped the
-  // thread yet.
-  if (initial_shape.IsShared() && !isolate->has_active_deserializer()) {
-    isolate->AsIsolate()->global_safepoint()->AssertActive();
-  }
-#endif
+  // Shared strings can never transition to ThinStrings after escaping the
+  // thread, except during deserialization when no strings have escaped yet.
+  DCHECK_IMPLIES(initial_shape.IsShared(), isolate->has_active_deserializer());
 
   bool may_contain_recorded_slots = initial_shape.IsIndirect();
+  // Recorded slots never live on young-generation pages, so for a young string
+  // there is nothing to remove. Checking that here lets
+  // Heap::NotifyObjectSizeChange() skip its call to
+  // Heap::ClearRecordedSlotRange() for a sizable fraction of all transitions: a
+  // freshly built cons or sliced string that gets internalized has often never
+  // been promoted.
+  if (may_contain_recorded_slots &&
+      HeapLayout::InYoungGeneration(Tagged(this))) {
+    may_contain_recorded_slots = false;
+  }
   int old_size = SizeFromMap(initial_map);
   ReadOnlyRoots roots(isolate);
   Tagged<Map> target_map = internalized->IsOneByteRepresentation()
@@ -168,8 +156,8 @@ void String::MakeThin(IsolateT* isolate,
   if (initial_shape.IsExternal()) {
     // Notify GC about the layout change before the transition to avoid
     // concurrent marking from observing any in-between state (e.g.
-    // ExternalString map where the resource external pointer is overwritten
-    // with a tagged pointer).
+    // ExternalString map where the resource_ field is overwritten with a
+    // tagged pointer).
     // ExternalString -> ThinString transitions can only happen on the
     // main-thread.
     isolate->AsIsolate()->heap()->NotifyObjectLayoutChange(
@@ -187,7 +175,7 @@ void String::MakeThin(IsolateT* isolate,
   DCHECK_GE(old_size, sizeof(ThinString));
   int size_delta = old_size - sizeof(ThinString);
   if (size_delta != 0) {
-    if (!HeapLayout::InAnyLargeSpace(thin)) {
+    if (!TrustedHeapLayout::InAnyLargeSpace(thin)) {
       isolate->heap()->NotifyObjectSizeChange(
           thin, old_size, sizeof(ThinString),
           may_contain_recorded_slots ? ClearRecordedSlots{true}
@@ -212,41 +200,6 @@ template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE) void String::MakeThin(
 template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE) void String::MakeThin(
     LocalIsolate* isolate, Tagged<InternalizedString> internalized);
 
-template <typename T>
-bool String::MarkForExternalizationDuringGC(Isolate* isolate, T* resource) {
-  uint32_t raw_hash = raw_hash_field(kAcquireLoad);
-  if (IsExternalForwardingIndex(raw_hash)) return false;
-  if (IsInternalizedForwardingIndex(raw_hash)) {
-    const int forwarding_index = ForwardingIndexValueBits::decode(raw_hash);
-    if (!isolate->string_forwarding_table()->TryUpdateExternalResource(
-            forwarding_index, resource)) {
-      // The external resource was concurrently updated by another thread.
-      return false;
-    }
-    resource->Unaccount(reinterpret_cast<v8::Isolate*>(isolate));
-    raw_hash = Name::IsExternalForwardingIndexBit::update(raw_hash, true);
-    set_raw_hash_field(raw_hash, kReleaseStore);
-    return true;
-  }
-  // We need to store the hash in the forwarding table, as all non-external
-  // shared strings are in-place internalizable. In case the string gets
-  // internalized, we have to ensure that we can get the hash from the
-  // forwarding table to satisfy the invariant that all internalized strings
-  // have a computed hash value.
-  if (!IsHashFieldComputed(raw_hash)) {
-    raw_hash = EnsureRawHash();
-  }
-  DCHECK(IsHashFieldComputed(raw_hash));
-  resource->Unaccount(reinterpret_cast<v8::Isolate*>(isolate));
-  int forwarding_index =
-      isolate->string_forwarding_table()->AddExternalResourceAndHash(
-          this, resource, raw_hash);
-  set_raw_hash_field(String::CreateExternalForwardingIndex(forwarding_index),
-                     kReleaseStore);
-
-  return true;
-}
-
 namespace {
 
 template <bool is_one_byte>
@@ -254,113 +207,65 @@ Tagged<Map> ComputeExternalStringMap(Isolate* isolate, Tagged<String> string,
                                      int size) {
   ReadOnlyRoots roots(isolate);
   StringShape shape(string);
+  DCHECK(!shape.IsShared());
   const bool is_internalized = shape.IsInternalized();
-  const bool is_shared = shape.IsShared();
   if constexpr (is_one_byte) {
     if (size < static_cast<int>(sizeof(ExternalString))) {
-      if (is_internalized) {
-        return roots.uncached_external_internalized_one_byte_string_map();
-      } else {
-        return is_shared ? roots.shared_uncached_external_one_byte_string_map()
-                         : roots.uncached_external_one_byte_string_map();
-      }
+      return is_internalized
+                 ? roots.uncached_external_internalized_one_byte_string_map()
+                 : roots.uncached_external_one_byte_string_map();
     } else {
-      if (is_internalized) {
-        return roots.external_internalized_one_byte_string_map();
-      } else {
-        return is_shared ? roots.shared_external_one_byte_string_map()
-                         : roots.external_one_byte_string_map();
-      }
+      return is_internalized ? roots.external_internalized_one_byte_string_map()
+                             : roots.external_one_byte_string_map();
     }
   } else {
     if (size < static_cast<int>(sizeof(ExternalString))) {
-      if (is_internalized) {
-        return roots.uncached_external_internalized_two_byte_string_map();
-      } else {
-        return is_shared ? roots.shared_uncached_external_two_byte_string_map()
-                         : roots.uncached_external_two_byte_string_map();
-      }
+      return is_internalized
+                 ? roots.uncached_external_internalized_two_byte_string_map()
+                 : roots.uncached_external_two_byte_string_map();
     } else {
-      if (is_internalized) {
-        return roots.external_internalized_two_byte_string_map();
-      } else {
-        return is_shared ? roots.shared_external_two_byte_string_map()
-                         : roots.external_two_byte_string_map();
-      }
+      return is_internalized ? roots.external_internalized_two_byte_string_map()
+                             : roots.external_two_byte_string_map();
     }
   }
 }
 
 }  // namespace
 
-template <typename T>
-void String::MakeExternalDuringGC(Isolate* isolate, T* resource) {
-  isolate->heap()->safepoint()->AssertActive();
-  DCHECK_NE(isolate->heap()->gc_state(), Heap::NOT_IN_GC);
-
-  constexpr bool is_one_byte =
-      std::is_base_of_v<v8::String::ExternalOneByteStringResource, T>;
-  int size = this->Size();  // Byte size of the original string.
-  DCHECK_GE(size, sizeof(UncachedExternalString));
-
-  // Morph the string to an external string by replacing the map and
-  // reinitializing the fields.  This won't work if the space the existing
-  // string occupies is too small for a regular external string.  Instead, we
-  // resort to an uncached external string instead, omitting the field caching
-  // the address of the backing store.  When we encounter uncached external
-  // strings in generated code, we need to bailout to runtime.
-  Tagged<Map> new_map =
-      ComputeExternalStringMap<is_one_byte>(isolate, this, size);
-
-  // Byte size of the external String object.
-  int new_size = this->SizeFromMap(new_map);
-
-  // Shared strings are never indirect.
-  DCHECK(!StringShape(this).IsIndirect());
-
-  if (!HeapLayout::InAnyLargeSpace(this)) {
-    isolate->heap()->NotifyObjectSizeChange(this, size, new_size,
-                                            ClearRecordedSlots{false});
-  }
-
-  // The external pointer slots must be initialized before the new map is
-  // installed. Otherwise, a GC marking thread may see the new map before the
-  // slots are initialized and attempt to mark the (invalid) external pointers
-  // table entries as alive.
-  static_cast<ExternalString*>(this)
-      ->InitExternalPointerFieldsDuringExternalization(new_map, isolate);
-
-  // This is run during GC when no sweeping is running, so updating the map can
-  // be relaxed.
-  this->set_map_no_write_barrier(isolate, new_map, kRelaxedStore);
-
-  if constexpr (is_one_byte) {
-    Tagged<ExternalOneByteString> self = Cast<ExternalOneByteString>(this);
-    self->SetResource(isolate, resource);
-  } else {
-    Tagged<ExternalTwoByteString> self = Cast<ExternalTwoByteString>(this);
-    self->SetResource(isolate, resource);
-  }
-  isolate->heap()->RegisterExternalString(this);
+// static
+bool String::MakeExternal(Isolate* isolate, DirectHandle<String> string,
+                          v8::String::ExternalStringResource* resource) {
+  // The wrapper is allocated up front, as this may trigger a GC, which isn't
+  // allowed anymore once the transition starts. It takes over the resource only
+  // if the transition happens.
+  ExternalStringResourceWrapper* wrapper =
+      ExternalStringResourceWrapper::New(isolate);
+  return string->MakeExternalWithWrapper(isolate, resource, wrapper);
 }
 
-template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE) void String::
-    MakeExternalDuringGC(Isolate* isolate,
-                         v8::String::ExternalOneByteStringResource*);
-template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE) void String::
-    MakeExternalDuringGC(Isolate* isolate, v8::String::ExternalStringResource*);
+// static
+bool String::MakeExternal(Isolate* isolate, DirectHandle<String> string,
+                          v8::String::ExternalOneByteStringResource* resource) {
+  // See above.
+  ExternalStringResourceWrapper* wrapper =
+      ExternalStringResourceWrapper::New(isolate);
+  return string->MakeExternalWithWrapper(isolate, resource, wrapper);
+}
 
-bool String::MakeExternal(Isolate* isolate,
-                          v8::String::ExternalStringResource* resource) {
+bool String::MakeExternalWithWrapper(
+    Isolate* isolate, v8::String::ExternalStringResource* resource,
+    ExternalStringResourceWrapper* wrapper) {
   // Disallow garbage collection to avoid possible GC vs string access deadlock.
   DisallowGarbageCollection no_gc;
+  DCHECK_NOT_NULL(wrapper);
+  DCHECK_NULL(wrapper->resource());
 
   SYNCHRONIZATION_POINT("MakeExternalTwoByteString");
 
   // Externalizing twice leaks the external resource, so it's
   // prohibited by the API.
-  DCHECK(
-      this->SupportsExternalization(v8::String::Encoding::TWO_BYTE_ENCODING));
+  DCHECK(this->SupportsExternalization(
+      isolate, v8::String::Encoding::TWO_BYTE_ENCODING));
   DCHECK(resource->IsCacheable());
 #ifdef ENABLE_SLOW_DCHECKS
   if (v8_flags.enable_slow_asserts) {
@@ -380,15 +285,7 @@ bool String::MakeExternal(Isolate* isolate,
   // Read-only strings cannot be made external, since that would mutate the
   // string.
   if (HeapLayout::InReadOnlySpace(this)) return false;
-  if (IsShared()) {
-    return MarkForExternalizationDuringGC(isolate, resource);
-  }
-  // For strings in the shared space we need the shared space isolate instead of
-  // the current isolate.
-  if (HeapLayout::InWritableSharedSpace(this)) {
-    resource->Unaccount(reinterpret_cast<v8::Isolate*>(isolate));
-    isolate = isolate->shared_space_isolate();
-  }
+  DCHECK(!IsShared());
   bool is_internalized = Is<InternalizedString>(this);
   bool has_pointers = StringShape(this).IsIndirect();
 
@@ -413,7 +310,7 @@ bool String::MakeExternal(Isolate* isolate,
         InvalidateExternalPointerSlots{false}, new_size);
   }
 
-  if (!HeapLayout::InAnyLargeSpace(this)) {
+  if (!TrustedHeapLayout::InAnyLargeSpace(isolate, this)) {
     isolate->heap()->NotifyObjectSizeChange(
         this, size, new_size,
         has_pointers ? ClearRecordedSlots{true} : ClearRecordedSlots{false});
@@ -423,12 +320,12 @@ bool String::MakeExternal(Isolate* isolate,
     DCHECK(!has_pointers);
   }
 
-  // The external pointer slots must be initialized before the new map is
+  // The pointer table slots must be initialized before the new map is
   // installed. Otherwise, a GC marking thread may see the new map before the
-  // slots are initialized and attempt to mark the (invalid) external pointers
-  // table entries as alive.
+  // slots are initialized and attempt to mark the (invalid) table entries as
+  // alive.
   static_cast<ExternalString*>(this)
-      ->InitExternalPointerFieldsDuringExternalization(new_map, isolate);
+      ->InitPointerTableFieldsDuringExternalization(new_map, isolate);
 
   // We are storing the new map using release store after creating a filler in
   // the NotifyObjectSizeChange call for the left-over space to avoid races with
@@ -436,24 +333,28 @@ bool String::MakeExternal(Isolate* isolate,
   this->set_map(isolate, new_map, kReleaseStore);
 
   Tagged<ExternalTwoByteString> self = Cast<ExternalTwoByteString>(this);
-  self->SetResource(isolate, resource);
+  wrapper->SetResource(isolate, resource);
+  self->SetResourceWrapper(isolate, wrapper);
   isolate->heap()->RegisterExternalString(this);
   // Force regeneration of the hash value.
   if (is_internalized) self->EnsureHash();
   return true;
 }
 
-bool String::MakeExternal(Isolate* isolate,
-                          v8::String::ExternalOneByteStringResource* resource) {
+bool String::MakeExternalWithWrapper(
+    Isolate* isolate, v8::String::ExternalOneByteStringResource* resource,
+    ExternalStringResourceWrapper* wrapper) {
   // Disallow garbage collection to avoid possible GC vs string access deadlock.
   DisallowGarbageCollection no_gc;
+  DCHECK_NOT_NULL(wrapper);
+  DCHECK_NULL(wrapper->resource());
 
   SYNCHRONIZATION_POINT("MakeExternalOneByteString");
 
   // Externalizing twice leaks the external resource, so it's
   // prohibited by the API.
-  DCHECK(
-      this->SupportsExternalization(v8::String::Encoding::ONE_BYTE_ENCODING));
+  DCHECK(this->SupportsExternalization(
+      isolate, v8::String::Encoding::ONE_BYTE_ENCODING));
   DCHECK(resource->IsCacheable());
 #ifdef ENABLE_SLOW_DCHECKS
   if (v8_flags.enable_slow_asserts) {
@@ -478,15 +379,7 @@ bool String::MakeExternal(Isolate* isolate,
   // Read-only strings cannot be made external, since that would mutate the
   // string.
   if (HeapLayout::InReadOnlySpace(this)) return false;
-  if (IsShared()) {
-    return MarkForExternalizationDuringGC(isolate, resource);
-  }
-  // For strings in the shared space we need the shared space isolate instead of
-  // the current isolate.
-  if (HeapLayout::InWritableSharedSpace(this)) {
-    resource->Unaccount(reinterpret_cast<v8::Isolate*>(isolate));
-    isolate = isolate->shared_space_isolate();
-  }
+  DCHECK(!IsShared());
   bool is_internalized = Is<InternalizedString>(this);
   bool has_pointers = StringShape(this).IsIndirect();
 
@@ -502,7 +395,7 @@ bool String::MakeExternal(Isolate* isolate,
   Tagged<Map> new_map =
       ComputeExternalStringMap<is_one_byte>(isolate, this, size);
 
-  if (!HeapLayout::InAnyLargeSpace(this)) {
+  if (!TrustedHeapLayout::InAnyLargeSpace(isolate, this)) {
     // Byte size of the external String object.
     int new_size = this->SizeFromMap(new_map);
 
@@ -521,12 +414,12 @@ bool String::MakeExternal(Isolate* isolate,
     DCHECK(!has_pointers);
   }
 
-  // The external pointer slots must be initialized before the new map is
+  // The pointer table slots must be initialized before the new map is
   // installed. Otherwise, a GC marking thread may see the new map before the
-  // slots are initialized and attempt to mark the (invalid) external pointers
-  // table entries as alive.
+  // slots are initialized and attempt to mark the (invalid) table entries as
+  // alive.
   static_cast<ExternalString*>(this)
-      ->InitExternalPointerFieldsDuringExternalization(new_map, isolate);
+      ->InitPointerTableFieldsDuringExternalization(new_map, isolate);
 
   // We are storing the new map using release store after creating a filler in
   // the NotifyObjectSizeChange call for the left-over space to avoid races with
@@ -534,16 +427,26 @@ bool String::MakeExternal(Isolate* isolate,
   this->set_map(isolate, new_map, kReleaseStore);
 
   Tagged<ExternalOneByteString> self = Cast<ExternalOneByteString>(this);
-  self->SetResource(isolate, resource);
+  wrapper->SetResource(isolate, resource);
+  self->SetResourceWrapper(isolate, wrapper);
   isolate->heap()->RegisterExternalString(this);
   // Force regeneration of the hash value.
   if (is_internalized) self->EnsureHash();
   return true;
 }
 
-bool String::SupportsExternalization(v8::String::Encoding encoding) {
-  if (Is<ThinString>(this)) {
-    return Cast<ThinString>(this)->actual()->SupportsExternalization(encoding);
+bool String::SupportsExternalization(const Isolate* isolate,
+                                     v8::String::Encoding encoding) {
+  if (isolate->is_executing_api_interrupt()) {
+    // Disallow externalizing strings during API interrupts. In-place
+    // externalization shrinks SeqStrings and changes their representation,
+    // which would invalidate cached StringPrepareForGetCodeUnit pointers in
+    // compiled Wasm loops.
+    return false;
+  }
+
+  if (Tagged<ThinString> thin; TryCast(Tagged(this), &thin)) {
+    return thin->actual()->SupportsExternalization(isolate, encoding);
   }
 
   // RO_SPACE strings cannot be externalized.
@@ -551,14 +454,7 @@ bool String::SupportsExternalization(v8::String::Encoding encoding) {
     return false;
   }
 
-#if V8_COMPRESS_POINTERS && !V8_ENABLE_SANDBOX
-  // In this configuration, small strings may not be in-place externalizable.
-  if (this->Size() < static_cast<int>(sizeof(UncachedExternalString))) {
-    return false;
-  }
-#else
   DCHECK_LE(sizeof(UncachedExternalString), this->Size());
-#endif
 
   StringShape shape(this);
 
@@ -572,10 +468,7 @@ bool String::SupportsExternalization(v8::String::Encoding encoding) {
     return false;
   }
 
-  // Externalization of shared strings is only supported with shared string
-  // table.
-  if (HeapLayout::InAnySharedSpace(Tagged(this)) &&
-      !v8_flags.shared_string_table) {
+  if (TrustedHeapLayout::InWritableSharedSpace(isolate, Tagged(this))) {
     return false;
   }
 
@@ -915,40 +808,43 @@ template <typename SinkCharT>
 SinkCharT* WriteNonConsToFlat2(Tagged<String> src, StringShape shape,
                                SinkCharT* dst, uint32_t src_index,
                                uint32_t length,
-                               const SharedStringAccessGuardIfNeeded& aguard,
                                const DisallowGarbageCollection& no_gc) {
   DCHECK(!shape.IsCons());
   DCHECK_LE(src_index + length, src->length());
   return shape.DispatchToSpecificType(
-      src, absl::Overload{
-               [&](Tagged<SeqOneByteString> s) {
-                 CopyChars(dst, s->GetChars(no_gc, aguard) + src_index, length);
-                 return dst + length;
-               },
-               [&](Tagged<SeqTwoByteString> s) {
-                 CopyChars(dst, s->GetChars(no_gc, aguard) + src_index, length);
-                 return dst + length;
-               },
-               [&](Tagged<ExternalOneByteString> s) {
-                 CopyChars(dst, s->GetChars() + src_index, length);
-                 return dst + length;
-               },
-               [&](Tagged<ExternalTwoByteString> s) {
-                 CopyChars(dst, s->GetChars() + src_index, length);
-                 return dst + length;
-               },
-               [&](Tagged<SlicedString> s) {
-                 Tagged<String> parent = s->parent();
-                 return WriteNonConsToFlat2(parent, StringShape{parent}, dst,
-                                            src_index + s->offset(), length,
-                                            aguard, no_gc);
-               },
-               [&](Tagged<ThinString> s) {
-                 Tagged<String> actual = Cast<ThinString>(src)->actual();
-                 return WriteNonConsToFlat2(actual, StringShape{actual}, dst,
-                                            src_index, length, aguard, no_gc);
-               },
-               [&](Tagged<ConsString>) -> SinkCharT* { UNREACHABLE(); }});
+      src,
+      absl::Overload{[&](Tagged<SeqOneByteString> s) {
+                       CopyChars(dst, s->GetChars(no_gc) + src_index, length);
+                       return dst + length;
+                     },
+                     [&](Tagged<SeqTwoByteString> s) {
+                       CopyChars(dst, s->GetChars(no_gc) + src_index, length);
+                       return dst + length;
+                     },
+                     [&](Tagged<ExternalOneByteString> s) {
+                       CopyChars(dst, s->GetChars() + src_index, length);
+                       return dst + length;
+                     },
+                     [&](Tagged<ExternalTwoByteString> s) {
+                       CopyChars(dst, s->GetChars() + src_index, length);
+                       return dst + length;
+                     },
+                     [&](Tagged<SlicedString> s) {
+                       Tagged<String> parent = s->parent();
+                       return WriteNonConsToFlat2(
+                           parent, StringShape{parent, kRelaxedLoad}, dst,
+                           src_index + s->offset(), length, no_gc);
+                     },
+                     [&](Tagged<ThinString> s) {
+                       // `actual` is already internalized: its map is immutable
+                       // if shared, and only this thread can externalize it if
+                       // local.
+                       Tagged<String> actual = Cast<ThinString>(src)->actual();
+                       return WriteNonConsToFlat2(
+                           actual, StringShape{actual, kRelaxedLoad}, dst,
+                           src_index, length, no_gc);
+                     },
+                     [&](Tagged<ConsString>) -> SinkCharT* { UNREACHABLE(); }});
 }
 
 enum WriteToFlatImplVariant {
@@ -1030,11 +926,10 @@ template <WriteToFlatImplVariant kVariant, typename SinkCharT>
 V8_INLINE void WriteToFlat2Impl(SinkCharT*& rdst, wtf_stack_top_t& top,
                                 wtf_stack_t& stack,
                                 WriteToFlat_RepeatOptimizer<SinkCharT>& ropt,
-                                const SharedStringAccessGuardIfNeeded& aguard,
                                 const DisallowGarbageCollection& no_gc) {
   Tagged<String> s;
   while (V8_LIKELY(wtf_try_pop(top, stack, &s))) {
-    StringShape shape{s};
+    StringShape shape{s, kRelaxedLoad};
 
     if constexpr (kVariant == kWTFGeneric) {
       if (V8_UNLIKELY(ropt.TryApply(s, &rdst))) continue;
@@ -1055,7 +950,7 @@ V8_INLINE void WriteToFlat2Impl(SinkCharT*& rdst, wtf_stack_top_t& top,
       if (V8_UNLIKELY(s == first)) {
         ropt.RecordFirstOccurrence(s, rdst);
       }
-      shape = StringShape{s};
+      shape = StringShape{s, kRelaxedLoad};
     }
 
     if constexpr (kVariant == kWTFSeqOneByte) {
@@ -1065,7 +960,7 @@ V8_INLINE void WriteToFlat2Impl(SinkCharT*& rdst, wtf_stack_top_t& top,
         wtf_push(top, stack, s);
         return;
       }
-      uint8_t* chars = Cast<SeqOneByteString>(s)->GetChars(no_gc, aguard);
+      uint8_t* chars = Cast<SeqOneByteString>(s)->GetChars(no_gc);
       uint32_t length = s->length();
       rdst -= length;
       CopyChars(rdst, chars, length);
@@ -1073,7 +968,7 @@ V8_INLINE void WriteToFlat2Impl(SinkCharT*& rdst, wtf_stack_top_t& top,
       static_assert(kVariant == kWTFGeneric);
       uint32_t length = s->length();
       rdst -= length;
-      WriteNonConsToFlat2(s, shape, rdst, 0, length, aguard, no_gc);
+      WriteNonConsToFlat2(s, shape, rdst, 0, length, no_gc);
     }
   }
 }
@@ -1084,8 +979,9 @@ V8_INLINE void WriteToFlat2Impl(SinkCharT*& rdst, wtf_stack_top_t& top,
 template <typename SinkCharT>
 void String::WriteToFlat2(SinkCharT* dst, Tagged<ConsString> src,
                           uint32_t src_index, uint32_t length,
-                          const SharedStringAccessGuardIfNeeded& aguard,
                           const DisallowGarbageCollection& no_gc) {
+  // See the main-thread precondition on the declaration.
+  DCHECK(LocalHeap::Current()->is_main_thread());
   DCHECK_NE(length, 0);
   DCHECK(!src->IsFlat());
   DCHECK_LE(src_index + length, src->length());
@@ -1121,8 +1017,8 @@ void String::WriteToFlat2(SinkCharT* dst, Tagged<ConsString> src,
   wtf_stack_top_t top = src->second();
   WriteToFlat_RepeatOptimizer<SinkCharT> ropt;
 
-  WriteToFlat2Impl<kWTFSeqOneByte>(rdst, top, stack, ropt, aguard, no_gc);
-  WriteToFlat2Impl<kWTFGeneric>(rdst, top, stack, ropt, aguard, no_gc);
+  WriteToFlat2Impl<kWTFSeqOneByte>(rdst, top, stack, ropt, no_gc);
+  WriteToFlat2Impl<kWTFGeneric>(rdst, top, stack, ropt, no_gc);
 }
 
 // static
@@ -1169,7 +1065,7 @@ bool String::DoesNotContainEscapeCharacters(Tagged<String> string) {
   }
   return !requires_escape;
 }
-// LINT.ThenChange(/src/json/json-stringifier.cc:StringDoesNotContainEscapeCharacters)
+// LINT.ThenChange(/src/json/json-common-inl.h:StringDoesNotContainEscapeCharacters)
 
 template <typename SourceChar>
 static void CalculateLineEndsImpl(String::LineEndsVector* line_ends,
@@ -1252,14 +1148,23 @@ template <typename IsolateT>
 String::LineEndsVector String::CalculateLineEndsVector(
     IsolateT* isolate, DirectHandle<String> src, bool include_ending_line) {
   src = Flatten(isolate, src);
+  DisallowGarbageCollection no_gc;
+  DCHECK(src->IsFlat());
+  return CalculateLineEndsVector(*src, include_ending_line, no_gc);
+}
+
+// static
+String::LineEndsVector String::CalculateLineEndsVector(
+    Tagged<String> src, bool include_ending_line,
+    const DisallowGarbageCollection& no_gc) {
+  const uint32_t length = src->length();
   // Rough estimate of line count based on a roughly estimated average
   // length of packed code. Most scripts have < 32 lines.
-  int line_count_estimate = (src->length() >> 6) + 16;
+  int line_count_estimate = (length >> 6) + 16;
   LineEndsVector line_ends;
   line_ends.reserve(line_count_estimate);
-  {
-    DisallowGarbageCollection no_gc;
-    // Dispatch on type of strings.
+  // Dispatch on type of strings.
+  if (src->IsFlat()) {
     String::FlatContent content = src->GetFlatContent(no_gc);
     DCHECK(content.IsFlat());
     if (content.IsOneByte()) {
@@ -1269,6 +1174,20 @@ String::LineEndsVector String::CalculateLineEndsVector(
       CalculateLineEndsImpl(&line_ends, content.ToUC16Vector(),
                             include_ending_line);
     }
+  } else if (src->IsOneByteRepresentation()) {
+    // Copy the non-flat string into an off-heap buffer to avoid allocating on
+    // the V8 heap.
+    auto buffer = base::UniqueArray<uint8_t>::NewForOverwrite(length);
+    WriteToFlat(src, buffer.begin(), 0, length);
+    CalculateLineEndsImpl(&line_ends,
+                          base::Vector<const uint8_t>(buffer.begin(), length),
+                          include_ending_line);
+  } else {
+    auto buffer = base::UniqueArray<base::uc16>::NewForOverwrite(length);
+    WriteToFlat(src, buffer.begin(), 0, length);
+    CalculateLineEndsImpl(
+        &line_ends, base::Vector<const base::uc16>(buffer.begin(), length),
+        include_ending_line);
   }
   return line_ends;
 }
@@ -1901,7 +1820,7 @@ template <typename Char>
 uint32_t HashString(Tagged<String> string, size_t start, uint32_t length,
                     const HashSeed seed,
                     const SharedStringAccessGuardIfNeeded& access_guard,
-                    bool* out_one_byte_content) {
+                    std::optional<bool>* out_one_byte_content) {
   DisallowGarbageCollection no_gc;
 
   if (length > String::kMaxHashCalcLength) {
@@ -1931,40 +1850,24 @@ uint32_t String::ComputeAndSetRawHash() {
   return ComputeAndSetRawHash(/*out_one_byte_content=*/nullptr);
 }
 
-uint32_t String::ComputeAndSetRawHash(bool* out_one_byte_content) {
+uint32_t String::ComputeAndSetRawHash(
+    std::optional<bool>* out_one_byte_content) {
   DCHECK(!SharedStringAccessGuardIfNeeded::IsNeeded(this));
   return ComputeAndSetRawHash(SharedStringAccessGuardIfNeeded::NotNeeded(),
                               out_one_byte_content);
 }
 
-// This looks like the kind of function we'd put into header files, but it's
-// only used right below, so putting it here keeps headers leaner and still
-// allows the compiler to inline it.
-void Name::set_raw_hash_field_if_empty(uint32_t hash) {
-  Hash field_value = kEmptyHashField;
-  bool result = raw_hash_field_.compare_exchange_strong(field_value, hash);
-  USE(result);
-  // CAS can only fail if the string is shared or we use the forwarding table
-  // for all strings and the hash was already set (by another thread) or it is
-  // a forwarding index (that overwrites the previous hash).
-  // In all cases we don't want overwrite the old value, so we don't handle the
-  // failure case.
-  DCHECK_IMPLIES(!result, (Cast<String>(this)->IsShared() ||
-                           v8_flags.always_use_string_forwarding_table) &&
-                              (field_value == hash || IsForwardingIndex(hash)));
-}
-
 uint32_t String::ComputeAndSetRawHash(
     const SharedStringAccessGuardIfNeeded& access_guard,
-    bool* out_one_byte_content) {
+    std::optional<bool>* out_one_byte_content) {
   DisallowGarbageCollection no_gc;
   // Should only be called if hash code has not yet been computed.
   //
-  // If in-place internalizable strings are shared, there may be calls to
-  // ComputeAndSetRawHash in parallel. Since only flat strings are in-place
-  // internalizable and their contents do not change, the result hash is the
-  // same. The raw hash field is stored with relaxed ordering.
-  DCHECK_IMPLIES(!v8_flags.shared_string_table, !HasHashCode());
+  // If strings are shared, there may be calls to ComputeAndSetRawHash in
+  // parallel. Since only flat strings are shared and their contents do not
+  // change, the result hash is the same. The raw hash field is stored with
+  // relaxed ordering.
+  DCHECK_IMPLIES(!IsShared(), !HasHashCode());
 
   // Store the hash code in the object.
   const HashSeed seed = HashSeed(ReadOnlyHeap::EarlyGetReadOnlyRoots(this));
@@ -1986,7 +1889,7 @@ uint32_t String::ComputeAndSetRawHash(
     shape = StringShape(string);
     if (length() == string->length()) {
       // We are not running the hasher; leave out_one_byte_content untouched.
-      uint32_t raw_hash = string->RawHash();
+      uint32_t raw_hash = string->raw_hash_field();
       DCHECK(IsHashFieldComputed(raw_hash));
       set_raw_hash_field(raw_hash);
       return raw_hash;
@@ -1998,12 +1901,11 @@ uint32_t String::ComputeAndSetRawHash(
                                 out_one_byte_content)
           : HashString<uint16_t>(string, start, length(), seed, access_guard,
                                  out_one_byte_content);
-  set_raw_hash_field_if_empty(raw_hash_field);
-  // Check the hash code is there (or a forwarding index if the string was
-  // internalized/externalized in parallel).
-  DCHECK(HasHashCode() || HasForwardingIndex(kAcquireLoad));
+  set_raw_hash_field(raw_hash_field);
+  // Check the hash code is there.
+  DCHECK(HasHashCode());
   // Ensure that the hash value of 0 is never computed.
-  DCHECK_NE(HashBits::decode(raw_hash_field), 0);
+  DCHECK_NE(Hash::HashBits::decode(raw_hash_field), 0);
   return raw_hash_field;
 }
 
@@ -2076,11 +1978,11 @@ Handle<String> SeqString::Truncate(Isolate* isolate, Handle<SeqString> string,
 #endif
 
   Heap* heap = isolate->heap();
-  if (!HeapLayout::InAnyLargeSpace(*string)) {
+  if (!TrustedHeapLayout::InAnyLargeSpace(isolate, *string)) {
     // Sizes are pointer size aligned, so that we can use filler objects
     // that are a multiple of pointer size.
-    // No slot invalidation needed since this method is only used on freshly
-    // allocated strings.
+    // No slot invalidation needed since sequential strings hold no recorded
+    // slots.
     heap->NotifyObjectSizeChange(*string, old_size, new_size,
                                  ClearRecordedSlots{false});
   }
@@ -2198,6 +2100,44 @@ uint16_t SlicedString::Get(
   return parent()->Get(offset() + index, access_guard);
 }
 
+// static
+ExternalStringResourceWrapper* ExternalStringResourceWrapper::New(
+    Isolate* isolate) {
+  // The inline API fast paths rely on this layout.
+  static_assert(offsetof(ExternalStringResourceWrapper, resource_) ==
+                Internals::kExternalStringResourceWrapperResourceOffset);
+  static_assert(sizeof(resource_) == sizeof(Address));
+  DCHECK(AllowGarbageCollection::IsAllowed());
+  return cppgc::MakeGarbageCollected<ExternalStringResourceWrapper>(
+      isolate->heap()->v8_cpp_heap()->GetAllocationHandle());
+}
+
+void ExternalStringResourceWrapper::SetResource(
+    Isolate* isolate, v8::String::ExternalStringResourceBase* resource) {
+  DCHECK_NOT_NULL(resource);
+  DCHECK_NULL(resource_);
+  DCHECK_EQ(isolate, Heap::IsolateForCppHeapFinalizers(this));
+  resource_ = resource;
+  // ByteLength() calls the embedder's length(), which must not allocate.
+  DisallowGarbageCollection no_gc;
+  isolate->heap()->IncrementExternalStringBytes(resource->ByteLength());
+}
+
+ExternalStringResourceWrapper::~ExternalStringResourceWrapper() {
+  // No-op if a resource was never attached.
+  if (!resource_) return;
+  // Null once the CppHeap is detached, e.g. in its final GC during the
+  // isolate's teardown.
+  Isolate* isolate = Heap::IsolateForCppHeapFinalizers(this);
+  // The embedder callbacks must not allocate on the V8 heap.
+  DisallowGarbageCollection no_gc;
+  if (isolate) {
+    isolate->heap()->DecrementExternalStringBytes(resource_->ByteLength());
+  }
+  resource_->Unaccount(reinterpret_cast<v8::Isolate*>(isolate));
+  resource_->Dispose();
+}
+
 int ExternalString::ExternalPayloadSize() const {
   int length_multiplier = IsTwoByteRepresentation() ? i::kShortSize : kCharSize;
   return length() * length_multiplier;
@@ -2207,7 +2147,7 @@ FlatStringReader::FlatStringReader(Isolate* isolate, DirectHandle<String> str)
     : Relocatable(isolate), str_(str), length_(str->length()) {
 #if DEBUG
   // Check that this constructor is called only from the main thread.
-  DCHECK_EQ(ThreadId::Current(), isolate->thread_id());
+  DCHECK_EQ(base::ThreadId::Current(), isolate->thread_id());
 #endif
   PostGarbageCollection();
 }
@@ -2413,10 +2353,10 @@ template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE) void String::WriteToFlat(
     const SharedStringAccessGuardIfNeeded&);
 template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE) void String::WriteToFlat2(
     uint8_t*, Tagged<ConsString>, uint32_t, uint32_t,
-    const SharedStringAccessGuardIfNeeded&, const DisallowGarbageCollection&);
+    const DisallowGarbageCollection&);
 template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE) void String::WriteToFlat2(
     uint16_t*, Tagged<ConsString>, uint32_t, uint32_t,
-    const SharedStringAccessGuardIfNeeded&, const DisallowGarbageCollection&);
+    const DisallowGarbageCollection&);
 
 namespace {
 // Check that the constants defined in src/objects/instance-type.h coincides

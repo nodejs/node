@@ -45,7 +45,7 @@ class EvacuationVerifier final : public ObjectVisitorWithCageBases,
   void VerifyRoots();
   void VerifyEvacuationOnPage(Address start, Address end);
   void VerifyEvacuation(NewSpace* new_space);
-  void VerifyEvacuation(PagedSpaceBase* paged_space);
+  void VerifyEvacuation(PagedSpace* paged_space);
 
   Heap* heap_;
 };

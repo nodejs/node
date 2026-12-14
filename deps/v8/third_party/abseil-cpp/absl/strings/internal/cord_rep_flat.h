@@ -19,7 +19,6 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <memory>
 
 #include "absl/base/attributes.h"
@@ -164,7 +163,9 @@ struct CordRepFlat : public CordRep {
   static CordRepFlat* Create(absl::string_view data, size_t extra = 0) {
     assert(data.size() <= kMaxFlatLength);
     CordRepFlat* flat = New(data.size() + (std::min)(extra, kMaxFlatLength));
-    memcpy(flat->Data(), data.data(), data.size());
+    ABSL_HARDENING_ASSERT(data.size() <= flat->Capacity());
+    // Avoid pulling absl/algorithm/container.h into this low-level header.
+    std::copy(data.begin(), data.end(), flat->Data());
     flat->length = data.size();
     return flat;
   }

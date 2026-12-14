@@ -194,8 +194,6 @@ std::ostream& operator<<(std::ostream& os, const InstructionOperand& op) {
       }
       UNREACHABLE();
     }
-    case InstructionOperand::PENDING:
-      return os << "[pending: " << PendingOperand::cast(op).next() << "]";
     case InstructionOperand::ALLOCATED: {
       LocationOperand allocated = LocationOperand::cast(op);
       if (op.IsStackSlot()) {
@@ -360,13 +358,10 @@ Instruction::Instruction(InstructionCode opcode)
     : opcode_(opcode),
       bit_field_(OutputCountField::encode(0) | InputCountField::encode(0) |
                  TempCountField::encode(0) | IsCallField::encode(false)),
-      reference_map_(nullptr),
+      tagged_slots_(nullptr),
       block_(nullptr) {
   parallel_moves_[0] = nullptr;
   parallel_moves_[1] = nullptr;
-
-  // PendingOperands are required to be 8 byte aligned.
-  static_assert(offsetof(Instruction, operands_) % 8 == 0);
 }
 
 Instruction::Instruction(InstructionCode opcode, size_t output_count,
@@ -378,7 +373,7 @@ Instruction::Instruction(InstructionCode opcode, size_t output_count,
                  InputCountField::encode(input_count) |
                  TempCountField::encode(temp_count) |
                  IsCallField::encode(false)),
-      reference_map_(nullptr),
+      tagged_slots_(nullptr),
       block_(nullptr) {
   parallel_moves_[0] = nullptr;
   parallel_moves_[1] = nullptr;
@@ -417,23 +412,6 @@ std::ostream& operator<<(std::ostream& os, const ParallelMove& pm) {
     delimiter = "; ";
   }
   return os;
-}
-
-void ReferenceMap::RecordReference(const AllocatedOperand& op) {
-  // Do not record arguments as pointers.
-  if (op.IsStackSlot() && LocationOperand::cast(op).index() < 0) return;
-  DCHECK(!op.IsFPRegister() && !op.IsFPStackSlot());
-  reference_operands_.push_back(op);
-}
-
-std::ostream& operator<<(std::ostream& os, const ReferenceMap& pm) {
-  os << "{";
-  const char* separator = "";
-  for (const InstructionOperand& op : pm.reference_operands_) {
-    os << separator << op;
-    separator = ";";
-  }
-  return os << "}";
 }
 
 std::ostream& operator<<(std::ostream& os, const ArchOpcode& ao) {
@@ -984,7 +962,6 @@ InstructionSequence::InstructionSequence(Isolate* isolate,
       instruction_permutation_(zone()),
 #endif
       next_virtual_register_(0),
-      reference_maps_(zone()),
       representations_(zone()),
       representation_mask_(0),
       deoptimization_entries_(zone()),
@@ -1029,13 +1006,6 @@ int InstructionSequence::AddInstruction(Instruction* instr) {
   int index = static_cast<int>(instructions_.size());
   instr->set_block(current_block_);
   instructions_.push_back(instr);
-  if (instr->NeedsReferenceMap()) {
-    DCHECK_NULL(instr->reference_map());
-    ReferenceMap* reference_map = zone()->New<ReferenceMap>(zone());
-    reference_map->set_instruction_position(index);
-    instr->set_reference_map(reference_map);
-    reference_maps_.push_back(reference_map);
-  }
   return index;
 }
 

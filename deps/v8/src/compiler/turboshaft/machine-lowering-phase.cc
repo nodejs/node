@@ -4,6 +4,7 @@
 
 #include "src/compiler/turboshaft/machine-lowering-phase.h"
 
+#include "src/compiler/turboshaft/branch-elimination-reducer.h"
 #include "src/compiler/turboshaft/copying-phase.h"
 #include "src/compiler/turboshaft/dataview-lowering-reducer.h"
 #include "src/compiler/turboshaft/fast-api-call-lowering-reducer.h"
@@ -42,7 +43,8 @@ void MachineLoweringPhase::Run(PipelineData* data, Zone* temp_zone) {
       StringEscapeAnalysisReducer, JSGenericLoweringReducer,
       DataViewLoweringReducer, MachineLoweringReducer,
       FastApiCallLoweringReducer, VariableReducer, SelectLoweringReducer,
-      MachineOptimizationReducer, ValueNumberingReducer>::Run(data, temp_zone);
+      MachineOptimizationReducer, BranchEliminationReducer,
+      ValueNumberingReducer>::Run(data, temp_zone);
 }
 
 }  // namespace v8::internal::compiler::turboshaft

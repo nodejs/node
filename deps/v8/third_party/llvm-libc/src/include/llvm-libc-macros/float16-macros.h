@@ -11,10 +11,12 @@
 
 #include "../llvm-libc-types/float128.h"
 
+// RISC-V requires Clang >= 20 or GCC >= 13.
 #if defined(__FLT16_MANT_DIG__) &&                                             \
     (!defined(__GNUC__) || __GNUC__ >= 13 ||                                   \
      (defined(__clang__) && __clang_major__ >= 12)) &&                         \
-    !defined(__arm__) && !defined(_M_ARM) && !defined(__riscv) &&              \
+    !defined(__arm__) && !defined(_M_ARM) &&                                   \
+    (!defined(__riscv) || !defined(__clang__) || __clang_major__ >= 20) &&     \
     !defined(_WIN32) && (!defined(__i386__) || defined(__SSE2__))
 #define LIBC_TYPES_HAS_FLOAT16
 

@@ -2,6 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <utility>
+#include <vector>
+
 #include "src/base/strings.h"
 #include "src/heap/factory-inl.h"
 #include "src/objects/objects-inl.h"
@@ -124,45 +127,43 @@ class LockChecker {
 class TestExternalResource : public v8::String::ExternalStringResource,
                              public LockChecker {
  public:
-  explicit TestExternalResource(uint16_t* data, int length)
-      : LockChecker(), data_(data), length_(static_cast<size_t>(length)) {}
+  explicit TestExternalResource(std::vector<uint16_t> data)
+      : data_(std::move(data)) {}
 
   const uint16_t* data() const override {
     CHECK(IsLocked());
-    return data_;
+    return data_.data();
   }
 
-  size_t length() const override { return length_; }
+  size_t length() const override { return data_.size(); }
 
   bool IsCacheable() const override { return false; }
   void Lock() const override { LockChecker::Lock(); }
   void Unlock() const override { LockChecker::Unlock(); }
 
  private:
-  uint16_t* data_;
-  size_t length_;
+  std::vector<uint16_t> data_;
 };
 
 class TestExternalOneByteResource
     : public v8::String::ExternalOneByteStringResource,
       public LockChecker {
  public:
-  TestExternalOneByteResource(const char* data, size_t length)
-      : data_(data), length_(length) {}
+  explicit TestExternalOneByteResource(std::vector<uint8_t> data)
+      : data_(std::move(data)) {}
 
   const char* data() const override {
     CHECK(IsLocked());
-    return data_;
+    return reinterpret_cast<const char*>(data_.data());
   }
-  size_t length() const override { return length_; }
+  size_t length() const override { return data_.size(); }
 
   bool IsCacheable() const override { return false; }
   void Lock() const override { LockChecker::Lock(); }
   void Unlock() const override { LockChecker::Unlock(); }
 
  private:
-  const char* data_;
-  size_t length_;
+  std::vector<uint8_t> data_;
 };
 
 // A test string with all lengths of utf-8 encodings.
@@ -533,47 +534,41 @@ void TestCharacterStreams(const char* one_byte_source, unsigned length,
       reinterpret_cast<i::Isolate*>(v8::Isolate::GetCurrent());
   i::Factory* factory = isolate->factory();
 
-  // 2-byte external string
-  std::unique_ptr<v8::base::uc16[]> uc16_buffer(new v8::base::uc16[length]);
+  std::vector<uint16_t> uc16_buffer(length);
+  for (unsigned i = 0; i < length; i++) {
+    uc16_buffer[i] = static_cast<v8::base::uc16>(one_byte_source[i]);
+  }
   v8::base::Vector<const v8::base::uc16> two_byte_vector(
-      uc16_buffer.get(), static_cast<int>(length));
-  {
-    for (unsigned i = 0; i < length; i++) {
-      uc16_buffer[i] = static_cast<v8::base::uc16>(one_byte_source[i]);
-    }
-    TestExternalResource resource(uc16_buffer.get(), length);
-    i::Handle<i::String> uc16_string(
-        NewExternalTwoByteStringFromResource(isolate, &resource));
+      uc16_buffer.data(), static_cast<int>(length));
+
+  // 2-byte external string (empty strings cannot be external).
+  if (length > 0) {
+    i::Handle<i::String> uc16_string(NewExternalTwoByteStringFromResource(
+        isolate, new TestExternalResource(uc16_buffer)));
+    CHECK(IsExternalString(*uc16_string));
     std::unique_ptr<i::Utf16CharacterStream> uc16_stream(
         i::ScannerStream::For(isolate, uc16_string, start, end));
     TestCharacterStream(one_byte_source, uc16_stream.get(), length, start, end);
-
-    // This avoids the GC from trying to free a stack allocated resource.
-    if (IsExternalString(*uc16_string)) {
-      i::Cast<i::ExternalTwoByteString>(uc16_string)
-          ->SetResource(isolate, nullptr);
-    }
   }
 
-  // 1-byte external string
   v8::base::Vector<const uint8_t> one_byte_vector =
       v8::base::OneByteVector(one_byte_source, static_cast<int>(length));
   i::Handle<i::String> one_byte_string =
       factory->NewStringFromOneByte(one_byte_vector).ToHandleChecked();
-  {
-    TestExternalOneByteResource one_byte_resource(one_byte_source, length);
+
+  // 1-byte external string (empty strings cannot be external).
+  if (length > 0) {
     i::Handle<i::String> ext_one_byte_string(
-        factory->NewExternalStringFromOneByte(&one_byte_resource)
+        factory
+            ->NewExternalStringFromOneByte(
+                new TestExternalOneByteResource(std::vector<uint8_t>(
+                    one_byte_vector.begin(), one_byte_vector.end())))
             .ToHandleChecked());
+    CHECK(IsExternalString(*ext_one_byte_string));
     std::unique_ptr<i::Utf16CharacterStream> one_byte_stream(
         i::ScannerStream::For(isolate, ext_one_byte_string, start, end));
     TestCharacterStream(one_byte_source, one_byte_stream.get(), length, start,
                         end);
-    // This avoids the GC from trying to free a stack allocated resource.
-    if (IsExternalString(*ext_one_byte_string)) {
-      i::Cast<i::ExternalOneByteString>(ext_one_byte_string)
-          ->SetResource(isolate, nullptr);
-    }
   }
 
   // 1-byte generic i::String
@@ -866,7 +861,7 @@ TEST_F(ScannerStreamsTest, TestOverlongAndInvalidSequences) {
 TEST_F(ScannerStreamsTest, RelocatingCharacterStream) {
   // This test relies on the invariant that GC will move objects.
   if (i::v8_flags.single_generation) return;
-  i::v8_flags.manual_evacuation_candidates_selection = true;
+  i::v8_flags.manual_evacuation_candidates_selection.Set(true);
   v8::internal::ManualGCScope manual_gc_scope(i_isolate());
 
   const char* string = "abcd";
@@ -926,7 +921,7 @@ TEST_F(ScannerStreamsTest, RelocatingCharacterStream) {
 TEST_F(ScannerStreamsTest, RelocatingUnbufferedCharacterStream) {
   // This test relies on the invariant that GC will move objects.
   if (i::v8_flags.single_generation) return;
-  i::v8_flags.manual_evacuation_candidates_selection = true;
+  i::v8_flags.manual_evacuation_candidates_selection.Set(true);
   v8::internal::ManualGCScope manual_gc_scope(i_isolate());
 
   const char16_t* string = u"abc\u2603";
@@ -1001,54 +996,49 @@ TEST_F(ScannerStreamsTest, CloneCharacterStreams) {
 
   // Check that cloning a character stream does not update
 
-  // 2-byte external string
-  std::unique_ptr<v8::base::uc16[]> uc16_buffer(new v8::base::uc16[length]);
+  std::vector<uint16_t> uc16_buffer(length);
+  for (unsigned i = 0; i < length; i++) {
+    uc16_buffer[i] = static_cast<v8::base::uc16>(one_byte_source[i]);
+  }
   v8::base::Vector<const v8::base::uc16> two_byte_vector(
-      uc16_buffer.get(), static_cast<int>(length));
+      uc16_buffer.data(), static_cast<int>(length));
+
+  // 2-byte external string
   {
-    for (unsigned i = 0; i < length; i++) {
-      uc16_buffer[i] = static_cast<v8::base::uc16>(one_byte_source[i]);
-    }
-    TestExternalResource resource(uc16_buffer.get(), length);
+    auto* resource = new TestExternalResource(uc16_buffer);
     i::Handle<i::String> uc16_string(
-        NewExternalTwoByteStringFromResource(i_isolate(), &resource));
+        NewExternalTwoByteStringFromResource(i_isolate(), resource));
+    CHECK(IsExternalString(*uc16_string));
     std::unique_ptr<i::Utf16CharacterStream> uc16_stream(
         i::ScannerStream::For(i_isolate(), uc16_string, 0, length));
 
-    CHECK(resource.IsLocked());
-    CHECK_EQ(1, resource.LockDepth());
+    CHECK(resource->IsLocked());
+    CHECK_EQ(1, resource->LockDepth());
     std::unique_ptr<i::Utf16CharacterStream> cloned = uc16_stream->Clone();
-    CHECK_EQ(2, resource.LockDepth());
+    CHECK_EQ(2, resource->LockDepth());
     uc16_stream = std::move(cloned);
-    CHECK_EQ(1, resource.LockDepth());
+    CHECK_EQ(1, resource->LockDepth());
 
     TestCloneCharacterStream(one_byte_source, uc16_stream.get(), length);
-
-    // This avoids the GC from trying to free a stack allocated resource.
-    if (IsExternalString(*uc16_string)) {
-      i::Cast<i::ExternalTwoByteString>(uc16_string)
-          ->SetResource(i_isolate(), nullptr);
-    }
   }
 
-  // 1-byte external string
   v8::base::Vector<const uint8_t> one_byte_vector =
       v8::base::OneByteVector(one_byte_source, static_cast<int>(length));
   i::Handle<i::String> one_byte_string =
       factory->NewStringFromOneByte(one_byte_vector).ToHandleChecked();
+
+  // 1-byte external string
   {
-    TestExternalOneByteResource one_byte_resource(one_byte_source, length);
     i::Handle<i::String> ext_one_byte_string(
-        factory->NewExternalStringFromOneByte(&one_byte_resource)
+        factory
+            ->NewExternalStringFromOneByte(
+                new TestExternalOneByteResource(std::vector<uint8_t>(
+                    one_byte_vector.begin(), one_byte_vector.end())))
             .ToHandleChecked());
+    CHECK(IsExternalString(*ext_one_byte_string));
     std::unique_ptr<i::Utf16CharacterStream> one_byte_stream(
         i::ScannerStream::For(i_isolate(), ext_one_byte_string, 0, length));
     TestCloneCharacterStream(one_byte_source, one_byte_stream.get(), length);
-    // This avoids the GC from trying to free a stack allocated resource.
-    if (IsExternalString(*ext_one_byte_string)) {
-      i::Cast<i::ExternalOneByteString>(ext_one_byte_string)
-          ->SetResource(i_isolate(), nullptr);
-    }
   }
 
   // Relocatable streams are't clonable.

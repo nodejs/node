@@ -675,7 +675,6 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(TryTruncateFloat64ToInt32)
       CASE(TryTruncateFloat64ToUint32)
       CASE(ChangeInt32ToFloat64)
-      CASE(BitcastWord32ToWord64)
       CASE(ChangeInt64ToFloat64)
       CASE(ChangeUint32ToFloat64)
       CASE(ChangeFloat16RawBitsToFloat64)
@@ -752,7 +751,7 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(JSGeneratorRestoreContinuation)
       CASE(JSGeneratorRestoreContextNoCell)
       CASE(JSGeneratorRestoreRegister)
-      CASE(JSGeneratorRestoreInputOrDebugPos)
+      CASE(JSGeneratorRestoreInput)
       CASE(JSFulfillPromise)
       CASE(JSPerformPromiseThen)
       CASE(JSPromiseResolve)
@@ -765,7 +764,6 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
         break;
       }
       MACHINE_SIMD128_OP_LIST(CASE)
-      IF_SIMD256(MACHINE_SIMD256_OP_LIST, CASE)
       IF_WASM(SIMPLIFIED_WASM_OP_LIST, CASE) {
         // SIMD operators should not be in the graph, yet.
         UNREACHABLE();

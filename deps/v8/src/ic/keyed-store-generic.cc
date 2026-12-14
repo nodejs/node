@@ -133,10 +133,6 @@ class KeyedStoreGenericAssembler : public AccessorAssembler {
                           ElementsKind from_kind, ElementsKind to_kind,
                           Label* bailout);
 
-  void StoreSharedArrayElement(TNode<Context> context,
-                               TNode<FixedArrayBase> elements,
-                               TNode<IntPtrT> index, TNode<Object> value);
-
   void StoreElementWithCapacity(TNode<JSObject> receiver,
                                 TNode<Map> receiver_map,
                                 TNode<FixedArrayBase> elements,
@@ -298,7 +294,7 @@ void KeyedStoreGenericAssembler::TryRewriteElements(
   ElementsKind holey_from_kind = GetHoleyElementsKind(from_kind);
   ElementsKind holey_to_kind = GetHoleyElementsKind(to_kind);
   if (AllocationSite::ShouldTrack(from_kind, to_kind)) {
-    TrapAllocationMemento(receiver, bailout);
+    TrapAllocationSiteInCache(receiver, bailout);
   }
   Label perform_transition(this), check_holey_map(this);
   TVARIABLE(Map, var_target_map);
@@ -341,7 +337,7 @@ void KeyedStoreGenericAssembler::TryChangeToHoleyMapHelper(
   TNode<Map> packed_map = LoadJSArrayElementsMap(packed_kind, native_context);
   GotoIf(TaggedNotEqual(receiver_map, packed_map), map_mismatch);
   if (AllocationSite::ShouldTrack(packed_kind, holey_kind)) {
-    TrapAllocationMemento(receiver, bailout);
+    TrapAllocationSiteInCache(receiver, bailout);
   }
   TNode<Map> holey_map = CAST(LoadContextElementNoCell(
       native_context, Context::ArrayMapIndex(holey_kind)));
@@ -396,15 +392,6 @@ void KeyedStoreGenericAssembler::MaybeUpdateLengthAndReturn(
     StoreObjectFieldNoWriteBarrier(receiver, offsetof(JSArray, length_),
                                    new_length);
   }
-  Return(value);
-}
-
-void KeyedStoreGenericAssembler::StoreSharedArrayElement(
-    TNode<Context> context, TNode<FixedArrayBase> elements,
-    TNode<IntPtrT> index, TNode<Object> value) {
-  TVARIABLE(Object, shared_value, value);
-  SharedValueBarrier(context, &shared_value);
-  UnsafeStoreFixedArrayElement(CAST(elements), index, shared_value.value());
   Return(value);
 }
 
@@ -666,7 +653,7 @@ void KeyedStoreGenericAssembler::EmitGenericElementStore(
     TNode<Context> context, Label* slow) {
   Label if_fast(this), if_in_bounds(this), if_increment_length_by_one(this),
       if_bump_length_with_gap(this), if_grow(this), if_nonfast(this),
-      if_typed_array(this), if_dictionary(this), if_shared_array(this);
+      if_typed_array(this), if_dictionary(this);
   TNode<FixedArrayBase> elements = LoadElements(receiver);
   TNode<Int32T> elements_kind = LoadMapElementsKind(receiver_map);
   Branch(IsFastElementsKind(elements_kind), &if_fast, &if_nonfast);
@@ -730,8 +717,6 @@ void KeyedStoreGenericAssembler::EmitGenericElementStore(
            &if_typed_array);
     GotoIf(Word32Equal(elements_kind, Int32Constant(DICTIONARY_ELEMENTS)),
            &if_dictionary);
-    GotoIf(Word32Equal(elements_kind, Int32Constant(SHARED_ARRAY_ELEMENTS)),
-           &if_shared_array);
     Goto(slow);
   }
 
@@ -748,13 +733,6 @@ void KeyedStoreGenericAssembler::EmitGenericElementStore(
     // TODO(jkummerow): Support typed arrays. Note: RAB / GSAB backed typed
     // arrays end up here too.
     Goto(slow);
-  }
-
-  BIND(&if_shared_array);
-  {
-    TNode<IntPtrT> length = LoadFixedArrayBaseLength(elements);
-    GotoIf(UintPtrGreaterThanOrEqual(index, length), slow);
-    StoreSharedArrayElement(context, elements, index, value);
   }
 }
 
@@ -803,7 +781,7 @@ void KeyedStoreGenericAssembler::LookupPropertyOnPrototypeChain(
 
       BIND(&found_dict);
       {
-        TNode<PropertyDictionary> dictionary = CAST(var_meta_storage.value());
+        TNode<NameDictionary> dictionary = CAST(var_meta_storage.value());
         TNode<IntPtrT> entry = var_entry.value();
         TNode<Uint32T> details = LoadDetailsByKeyIndex(dictionary, entry);
         JumpIfDataProperty(details, &ok_to_write, readonly);
@@ -929,8 +907,9 @@ void KeyedStoreGenericAssembler::EmitGenericPropertyStore(
   // LoadAccessorFromFastObject instead of LoadPropertyFromFastObject.
   TVARIABLE(Object, var_accessor_pair);
   TVARIABLE(HeapObject, var_accessor_holder);
-  Label fast_properties(this), dictionary_properties(this), accessor(this),
-      readonly(this), try_stub_cache(this);
+  Label fast_properties(this), dictionary_properties(this),
+      accessor(this, Label::kDeferred), readonly(this, Label::kDeferred),
+      try_stub_cache(this);
   TNode<Uint32T> bitfield3 = LoadMapBitField3(receiver_map);
   TNode<Name> name = CAST(p->name());
   Branch(IsSetWord32<Map::Bits3::IsDictionaryMapBit>(bitfield3),
@@ -972,22 +951,11 @@ void KeyedStoreGenericAssembler::EmitGenericPropertyStore(
 
         BIND(&data_property);
         {
-          Label shared(this);
-          GotoIf(IsJSSharedStructInstanceType(instance_type), &shared);
-
           CheckForAssociatedProtector(name, slow);
           OverwriteExistingFastDataProperty(receiver, receiver_map, descriptors,
                                             name_index, details, p->value(),
                                             slow, false);
           exit_point->Return(p->value());
-
-          BIND(&shared);
-          {
-            StoreJSSharedStructField(p->context(), receiver, receiver_map,
-                                     descriptors, name_index, details,
-                                     p->value());
-            exit_point->Return(p->value());
-          }
         }
       }
     }
@@ -1023,11 +991,11 @@ void KeyedStoreGenericAssembler::EmitGenericPropertyStore(
     TVARIABLE(IntPtrT, var_name_index);
     Label dictionary_found(this, &var_name_index),
         not_found(this, &var_name_index);
-    TNode<PropertyDictionary> properties = CAST(LoadSlowProperties(receiver));
+    TNode<NameDictionary> properties = CAST(LoadSlowProperties(receiver));
 
     // When dealing with class fields defined with DefineKeyedOwnIC or
     // DefineNamedOwnIC, use the slow path to check the existing property.
-    NameDictionaryLookup<PropertyDictionary>(
+    NameDictionaryLookup<NameDictionary>(
         properties, name, IsAnyDefineOwn() ? slow : &dictionary_found,
         &var_name_index, &not_found, kFindExistingOrInsertionIndex);
 
@@ -1054,12 +1022,25 @@ void KeyedStoreGenericAssembler::EmitGenericPropertyStore(
 
         BIND(&check_const);
         {
-          if (V8_DICT_PROPERTY_CONST_TRACKING_BOOL) {
+          if constexpr (V8_DICT_PROPERTY_CONST_TRACKING_BOOL) {
             GotoIfNot(IsPropertyDetailsConst(details), &overwrite);
             TNode<Object> prev_value =
                 LoadValueByKeyIndex(properties, var_name_index.value());
-
-            Branch(TaggedEqual(prev_value, p->value()), &done, slow);
+            GotoIf(TaggedEqual(prev_value, p->value()), &done);
+            if constexpr (V8_DICT_PROTOTYPES_BOOL) {
+              Goto(slow);
+            } else {
+              CheckForAssociatedProtector(name, slow);
+              TNode<Smi> new_details = SmiFromInt32(
+                  Signed(UpdateWord32<PropertyDetails::ConstnessField>(
+                      details, Uint32Constant(static_cast<uint32_t>(
+                                   PropertyConstness::kMutable)))));
+              StoreDetailsByKeyIndex<NameDictionary>(
+                  properties, var_name_index.value(), new_details);
+              StoreValueByKeyIndex<NameDictionary>(
+                  properties, var_name_index.value(), p->value());
+              Goto(&done);
+            }
           } else {
             Goto(&overwrite);
           }
@@ -1068,7 +1049,7 @@ void KeyedStoreGenericAssembler::EmitGenericPropertyStore(
         BIND(&overwrite);
         {
           CheckForAssociatedProtector(name, slow);
-          StoreValueByKeyIndex<PropertyDictionary>(
+          StoreValueByKeyIndex<NameDictionary>(
               properties, var_name_index.value(), p->value());
           Goto(&done);
         }
@@ -1105,12 +1086,12 @@ void KeyedStoreGenericAssembler::EmitGenericPropertyStore(
             &var_accessor_holder,
             ShouldReconfigureExisting() ? nullptr : &readonly, slow);
       }
-      Label add_dictionary_property_slow(this);
+      Label add_dictionary_property_slow(this, Label::kDeferred);
       InvalidateValidityCellIfPrototype(receiver_map, bitfield3);
       UpdateMayHaveInterestingProperty(properties, name);
-      AddToDictionary<PropertyDictionary>(properties, name, p->value(),
-                                          &add_dictionary_property_slow,
-                                          var_name_index.value());
+      AddToDictionary<NameDictionary>(properties, name, p->value(),
+                                      &add_dictionary_property_slow,
+                                      var_name_index.value());
       exit_point->Return(p->value());
 
       BIND(&add_dictionary_property_slow);
@@ -1219,7 +1200,7 @@ void KeyedStoreGenericAssembler::KeyedStoreGeneric(
   TVARIABLE(IntPtrT, var_index);
   TVARIABLE(Name, var_unique);
   Label if_index(this, &var_index), if_unique_name(this),
-      not_internalized(this), slow(this);
+      not_internalized(this, Label::kDeferred), slow(this, Label::kDeferred);
 
   GotoIf(TaggedIsSmi(receiver_maybe_smi), &slow);
   TNode<JSAnyNotSmi> receiver = CAST(receiver_maybe_smi);

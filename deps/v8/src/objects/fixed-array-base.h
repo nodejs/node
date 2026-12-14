@@ -42,7 +42,6 @@ V8_OBJECT class FixedArrayBase : public HeapObject {
       (kMaxRegularHeapObjectSize - kHeaderSize) / kTaggedSize;
 
   inline SafeHeapObjectSize length() const;
-  inline SafeHeapObjectSize ulength() const;
   inline SafeHeapObjectSize length(AcquireLoadTag tag) const;
   inline SafeHeapObjectSize length(RelaxedLoadTag tag) const;
   inline void set_length(uint32_t value);
@@ -77,7 +76,6 @@ V8_OBJECT class TrustedFixedArrayBase : public TrustedObject {
 #endif  // TAGGED_SIZE_8_BYTES
 
   inline SafeHeapObjectSize length() const;
-  inline SafeHeapObjectSize ulength() const;
   inline SafeHeapObjectSize length(AcquireLoadTag tag) const;
   inline SafeHeapObjectSize length(RelaxedLoadTag tag) const;
   inline void set_length(uint32_t value);

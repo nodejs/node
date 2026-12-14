@@ -8,6 +8,7 @@
 #include <stddef.h>
 
 #include <memory>
+#include <optional>
 #include <span>
 
 #include "v8-local-handle.h"  // NOLINT(build/include_directory)
@@ -65,8 +66,18 @@ class V8_EXPORT BackingStore : public v8::internal::BackingStoreBase {
 
   /**
    * Returns the contents of this backing store as a span of bytes.
+   *
+   * TODO(crbug.com/332772496): Narrow return type to std::span<const uint8_t>
+   * once embedders migrate mutable callers to MutableByteSpan().
    */
   std::span<uint8_t> ByteSpan() const;
+
+  /**
+   * Returns the contents of this backing store as a mutable span of bytes, or
+   * std::nullopt if the backing store is immutable. Returns an empty span if
+   * the backing store is mutable and zero-length.
+   */
+  std::optional<std::span<uint8_t>> MutableByteSpan() const;
 
   /**
    * The maximum length (in bytes) that this backing store may grow to.
@@ -159,7 +170,7 @@ class V8_EXPORT ArrayBufferBase : public Object {
 
   /**
    * Returns true if this ArrayBuffer may be detached. Always false for
-   * SharedArrayBuffer.
+   * immutable ArrayBuffers and SharedArrayBuffers.
    */
   bool IsDetachable() const;
 
@@ -208,6 +219,22 @@ class V8_EXPORT ArrayBufferBase : public Object {
    * is valid as long as the ArrayBuffer is alive.
    */
   void* Data() const;
+
+  /**
+   * More efficient shortcut for GetBackingStore()->ByteSpan() for read-only
+   * access. The returned span is valid as long as the ArrayBuffer is alive and
+   * not detached or resized. Returns an empty span if the ArrayBuffer is
+   * detached or zero-length.
+   */
+  std::span<const uint8_t> ByteSpan() const;
+
+  /**
+   * More efficient shortcut for GetBackingStore()->ByteSpan() for mutable
+   * access. The returned span is valid as long as the ArrayBuffer is alive and
+   * not detached or resized. Returns std::nullopt if the ArrayBuffer is
+   * immutable, or an empty span if it is mutable and detached or zero-length.
+   */
+  std::optional<std::span<uint8_t>> MutableByteSpan() const;
 
   V8_INLINE static ArrayBufferBase* Cast(Value* value) {
 #ifdef V8_ENABLE_CHECKS
@@ -472,11 +499,6 @@ class V8_EXPORT ArrayBuffer : public ArrayBufferBase {
 class V8_EXPORT ArrayBufferView : public Object {
  public:
   /**
-   * Returns underlying ArrayBuffer.
-   */
-  V8_DEPRECATE_SOON("Use GetBuffer instead")
-  Local<ArrayBuffer> Buffer();
-  /**
    * Returns underlying ArrayBuffer or SharedArrayBuffer.
    */
   Local<ArrayBufferBase> GetBuffer();
@@ -491,7 +513,7 @@ class V8_EXPORT ArrayBufferView : public Object {
 
   /**
    * Copy the contents of the ArrayBufferView's buffer to an embedder defined
-   * memory without additional overhead that calling ArrayBufferView::Buffer
+   * memory without additional overhead that calling ArrayBufferView::GetBuffer
    * might incur.
    *
    * Will write at most min(|byte_length|, ByteLength) bytes starting at

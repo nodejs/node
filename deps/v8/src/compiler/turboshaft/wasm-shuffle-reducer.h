@@ -201,16 +201,16 @@ class DemandedByteAnalysis {
                      kind) != binary_low_half_ops.end();
   }
   static bool IsUnaryPassThruOp(Simd128UnaryOp::Kind kind) {
-    return v8_flags.future_wasm_simd_opt && Simd128UnaryOp::IsLaneWise(kind);
+    return v8_flags.wasm_deep_shuffle_opt && Simd128UnaryOp::IsLaneWise(kind);
   }
   static bool IsBinaryPassThruOp(Simd128BinopOp::Kind kind) {
-    return v8_flags.future_wasm_simd_opt && Simd128BinopOp::IsLaneWise(kind);
+    return v8_flags.wasm_deep_shuffle_opt && Simd128BinopOp::IsLaneWise(kind);
   }
   static bool IsShiftPassThruOp(Simd128ShiftOp::Kind kind) {
-    return v8_flags.future_wasm_simd_opt && Simd128ShiftOp::IsLaneWise(kind);
+    return v8_flags.wasm_deep_shuffle_opt && Simd128ShiftOp::IsLaneWise(kind);
   }
   static bool IsTernaryPassThruOp(Simd128TernaryOp::Kind kind) {
-    return v8_flags.future_wasm_simd_opt && Simd128TernaryOp::IsLaneWise(kind);
+    return v8_flags.wasm_deep_shuffle_opt && Simd128TernaryOp::IsLaneWise(kind);
   }
 
   using DemandedByteMap =
@@ -408,11 +408,11 @@ class WasmShuffleAnalyzer {
 
   // Represents one candidate dot-product reduction rooted at an
   // I32x4AddReduce. The search walks backwards through a tree of I32x4Add,
-  // Phi, and I32x4DotI8x16S operations, collecting dots whose generated input
-  // shuffles can be removed. For each discovered Dot we may remove the input
-  // shuffles, which are introduced in the machine-optimization-reducer, because
-  // we know that we have a partial sum and each addition can be performed in
-  // any lane.
+  // Phi, and I32x4DotI8x16{S,U} operations, collecting dots whose generated
+  // input shuffles can be removed. For each discovered Dot we may remove the
+  // input shuffles, which are introduced during instruction-selection
+  // normalization, because we know that we have a partial sum and each addition
+  // can be performed in any lane.
   //
   // The use map is intentionally not needed during the backwards search. It is
   // created lazily only after the cheap search finds at least one dot, and is
@@ -439,14 +439,14 @@ class WasmShuffleAnalyzer {
 
    private:
     const Graph& input_graph_;
-    // The set of I32x4DotI8x16S operations that we've previously discovered
+    // The set of I32x4DotI8x16{S,U} operations that we've previously discovered
     // in a different search.
     const ZoneUnorderedSet<OpIndex>& existing_dot_candidates_;
     Zone* phase_zone_;
     // All the operations that we've discovered during the search.
     ZoneUnorderedSet<OpIndex> visited_{phase_zone_};
     // All the operations that are considered a part of the reduction, which
-    // are: I32x4Add, I32x4DotI8x16S and Phis.
+    // are: I32x4Add, I32x4DotI8x16{S,U} and Phis.
     ZoneUnorderedSet<OpIndex> nodes_{phase_zone_};
     // The list of candidates that this search discovers.
     base::SmallVector<DotCandidate, 2> dot_candidates_;
@@ -688,9 +688,10 @@ class WasmShuffleReducer : public Next {
     if (ShouldSkipOptimizationStep()) goto no_change;
 
     if (auto maybe_dot = analyzer_->GetDotCandidate(ig_index)) {
+      DCHECK(binop.kind == any_of(Simd128BinopOp::Kind::kI32x4DotI8x16S,
+                                  Simd128BinopOp::Kind::kI32x4DotI8x16U));
       return __ Simd128Binop(__ MapToNewGraph(maybe_dot->left),
-                             __ MapToNewGraph(maybe_dot->right),
-                             Simd128BinopOp::Kind::kI32x4DotI8x16S);
+                             __ MapToNewGraph(maybe_dot->right), binop.kind);
     }
 
     if (const std::optional<WasmShuffleAnalyzer::NarrowShuffleCandidate>

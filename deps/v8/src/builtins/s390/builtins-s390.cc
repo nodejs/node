@@ -50,6 +50,39 @@ static void AssertCodeIsBaseline(MacroAssembler* masm, Register code,
   __ Assert(eq, AbortReason::kExpectedBaselineData);
 }
 
+// Verifies that the bytecode at |bytecode_offset| (0-based index into the
+// bytecode bytes) in |bytecode_array| equals |expected_bytecode|, skipping any
+// prefix scaling bytecode (matching BytecodeArrayIterator).
+void AssertBytecodeEqual(MacroAssembler* masm, Register bytecode_array,
+                         Register bytecode_offset,
+                         interpreter::Bytecode expected_bytecode) {
+  if (!v8_flags.debug_code) return;
+  ASM_CODE_COMMENT(masm);
+  DCHECK(!AreAliased(bytecode_array, bytecode_offset));
+  DCHECK(!interpreter::Bytecodes::IsPrefixScalingBytecode(expected_bytecode));
+  static_assert(static_cast<int>(
+                    interpreter::Bytecodes::kFirstPrefixScalingBytecode) == 0);
+
+  Label check_bytecode;
+  {
+    UseScratchRegisterScope temps(masm);
+    Register scratch = temps.Acquire();
+    __ AddS64(scratch, bytecode_array, bytecode_offset);
+    __ LoadU8(scratch, FieldMemOperand(scratch, BytecodeArray::kHeaderSize));
+    // Skip prefix scaling bytecodes.
+    __ CmpS64(scratch,
+              Operand(static_cast<int>(
+                  interpreter::Bytecodes::kLastPrefixScalingBytecode)));
+    __ bgt(&check_bytecode);
+    __ AddS64(scratch, bytecode_array, bytecode_offset);
+    __ LoadU8(scratch,
+              FieldMemOperand(scratch, BytecodeArray::kHeaderSize + 1));
+    __ bind(&check_bytecode);
+    __ CmpS64(scratch, Operand(static_cast<int>(expected_bytecode)));
+  }
+  __ Assert(eq, AbortReason::kInvalidBytecode);
+}
+
 static void GetSharedFunctionInfoBytecodeOrBaseline(
     MacroAssembler* masm, Register sfi, Register bytecode, Register scratch1,
     Label* is_baseline, Label* is_unavailable) {
@@ -167,6 +200,8 @@ void Builtins::Generate_DeoptimizationEntry_LazyAfterFastCall(
   __ MultiPop(kCalleeSaveRegisters);
   __ MultiPopDoubles(kCalleeSaveFPRegisters);
   __ LeaveFrame(StackFrame::BUILTIN);
+  __ TailCallBuiltin(Builtin::kDeoptimizationEntry_Lazy);
+
   __ bind(&no_exception);
   // Deoptimization expects that the return value of the API call is in the
   // return register. As we only allow deoptimization if the return type is
@@ -253,8 +288,11 @@ void Builtins::Generate_InterpreterOnStackReplacement_ToBaseline(
   // Get bytecode array from the stack frame.
   __ LoadU64(kInterpreterBytecodeArrayRegister,
              MemOperand(fp, InterpreterFrameConstants::kBytecodeArrayFromFp));
-  // Save the accumulator register, since it's clobbered by the below call.
-  __ Push(kInterpreterAccumulatorRegister);
+  // We only expect to be called from JumpLoop, which clobbers the accumulator,
+  // so we don't need to spill/preserve it.
+  AssertBytecodeEqual(masm, kInterpreterBytecodeArrayRegister,
+                      kInterpreterBytecodeOffsetRegister,
+                      interpreter::Bytecode::kJumpLoop);
   {
     __ mov(kCArgRegs[0], code_obj);
     __ mov(kCArgRegs[1], kInterpreterBytecodeOffsetRegister);
@@ -265,7 +303,8 @@ void Builtins::Generate_InterpreterOnStackReplacement_ToBaseline(
   }
   __ LoadCodeInstructionStart(code_obj, code_obj);
   __ AddS64(code_obj, code_obj, kReturnRegister0);
-  __ Pop(kInterpreterAccumulatorRegister);
+  // Load undefined into the accumulator so it holds a valid tagged value.
+  __ LoadRoot(kInterpreterAccumulatorRegister, RootIndex::kUndefinedValue);
 
   Generate_OSREntry(masm, code_obj, Operand(0));
   __ Trap();  // Unreachable.
@@ -273,10 +312,8 @@ void Builtins::Generate_InterpreterOnStackReplacement_ToBaseline(
   __ bind(&install_baseline_code);
   {
     FrameScope scope(masm, StackFrame::INTERNAL);
-    __ Push(kInterpreterAccumulatorRegister);
     __ Push(closure);
     __ CallRuntime(Runtime::kInstallBaselineCode, 1);
-    __ Pop(kInterpreterAccumulatorRegister);
   }
   // Retry from the start after installing baseline code.
   __ b(&start);
@@ -291,7 +328,7 @@ enum class OsrSourceTier {
 
 void OnStackReplacement(MacroAssembler* masm, OsrSourceTier source,
                         Register maybe_target_code,
-                        Register expected_param_count) {
+                        Register expected_osr_offset) {
   Label jump_to_optimized_code;
   {
     // If maybe_target_code is not null, no need to call into runtime.
@@ -348,7 +385,7 @@ void OnStackReplacement(MacroAssembler* masm, OsrSourceTier source,
     __ LeaveFrame(StackFrame::STUB);
   }
 
-  // The sandbox would rely on testing expected_parameter_count here.
+  // The sandbox would rely on testing expected_osr_offset here.
   static_assert(!V8_ENABLE_SANDBOX_BOOL);
 
   // Load deoptimization data from the code object.
@@ -641,10 +678,9 @@ void Builtins::Generate_ResumeGeneratorTrampoline(MacroAssembler* masm) {
   // -----------------------------------
   // Store input value into generator object.
   __ StoreTaggedField(
-      r2, FieldMemOperand(r3, offsetof(JSGeneratorObject, input_or_debug_pos_)),
-      r0);
-  __ RecordWriteField(r3, offsetof(JSGeneratorObject, input_or_debug_pos_), r2,
-                      r5, kLRHasNotBeenSaved, SaveFPRegsMode::kIgnore);
+      r2, FieldMemOperand(r3, offsetof(JSGeneratorObject, input_)), r0);
+  __ RecordWriteField(r3, offsetof(JSGeneratorObject, input_), r2, r5,
+                      kLRHasNotBeenSaved, SaveFPRegsMode::kIgnore);
   // Check that r3 is still valid, RecordWrite might have clobbered it.
   __ AssertGeneratorObject(r3);
 
@@ -1220,20 +1256,21 @@ static void AdvanceBytecodeOffsetOrReturn(MacroAssembler* masm,
                 static_cast<int>(interpreter::Bytecode::kDebugBreakExtraWide));
   __ CmpS64(bytecode, Operand(0x3));
   __ bgt(&process_bytecode);
+  // The code to load the next bytecode is common to both wide and extra wide.
+  // We can hoist them up here. AddS64 has to happen before tmll since it
+  // modifies the condition code.
+  __ AddS64(bytecode_offset, bytecode_offset, Operand(1));
   __ tmll(bytecode, Operand(0x1));
+  __ LoadU8(bytecode, MemOperand(bytecode_array, bytecode_offset));
   __ bne(&extra_wide);
 
-  // Load the next bytecode and update table to the wide scaled table.
-  __ AddS64(bytecode_offset, bytecode_offset, Operand(1));
-  __ LoadU8(bytecode, MemOperand(bytecode_array, bytecode_offset));
+  // Update table to the wide scaled table.
   __ AddS64(bytecode_size_table, bytecode_size_table,
             Operand(kByteSize * interpreter::Bytecodes::kBytecodeCount));
   __ b(&process_bytecode);
 
   __ bind(&extra_wide);
-  // Load the next bytecode and update table to the extra wide scaled table.
-  __ AddS64(bytecode_offset, bytecode_offset, Operand(1));
-  __ LoadU8(bytecode, MemOperand(bytecode_array, bytecode_offset));
+  // Update table to the extra wide scaled table.
   __ AddS64(bytecode_size_table, bytecode_size_table,
             Operand(2 * kByteSize * interpreter::Bytecodes::kBytecodeCount));
 
@@ -1354,16 +1391,53 @@ void Builtins::Generate_BaselineOutOfLinePrologue(MacroAssembler* masm) {
 
     Register sp_minus_frame_size = r1;
     Register interrupt_limit = r0;
+    __ CmpU64(sp, frame_size);
+    __ blt(&call_stack_guard);
     __ SubS64(sp_minus_frame_size, sp, frame_size);
     __ LoadStackLimit(interrupt_limit, StackLimitKind::kInterruptStackLimit);
     __ CmpU64(sp_minus_frame_size, interrupt_limit);
     __ blt(&call_stack_guard);
   }
 
+  // Reduce interrupt budget.
+  Label budget_interrupt;
+  {
+    ASM_CODE_COMMENT_STRING(masm, "Update Interrupt Budget");
+    UseScratchRegisterScope temps(masm);
+    Register interrupt_budget = temps.Acquire();
+    Register bytecode_length = temps.Acquire();
+    Register bytecodeArray = descriptor.GetRegisterParameter(
+        BaselineOutOfLinePrologueDescriptor::kInterpreterBytecodeArray);
+    __ LoadS32(interrupt_budget,
+               FieldMemOperand(feedback_cell,
+                               offsetof(FeedbackCell, interrupt_budget_)));
+    __ SmiUntagField(
+        bytecode_length,
+        FieldMemOperand(bytecodeArray, offsetof(BytecodeArray, length_)));
+    __ SubS32(interrupt_budget, interrupt_budget, bytecode_length);
+    __ StoreU32(interrupt_budget,
+                FieldMemOperand(feedback_cell,
+                                offsetof(FeedbackCell, interrupt_budget_)));
+    __ blt(&budget_interrupt);
+  }
+
   // Do "fast" return to the caller pc in lr.
   __ LoadRoot(kInterpreterAccumulatorRegister, RootIndex::kUndefinedValue);
   __ Ret();
 
+  __ bind(&budget_interrupt);
+  {
+    ASM_CODE_COMMENT_STRING(masm, "Budget interrupt call");
+    FrameScope frame_scope(masm, StackFrame::INTERNAL);
+    // Save incoming new target or generator
+    __ Push(kJavaScriptCallNewTargetRegister);
+    __ Push(closure);
+    __ CallRuntime(Runtime::kBytecodeBudgetInterrupt_Sparkplug, 1);
+    __ Pop(kJavaScriptCallNewTargetRegister);
+  }
+
+  __ LoadRoot(kInterpreterAccumulatorRegister, RootIndex::kUndefinedValue);
+  __ Ret();
 
   __ bind(&call_stack_guard);
   {
@@ -1494,6 +1568,8 @@ void Builtins::Generate_InterpreterEntryTrampoline(
     __ AddS64(r8, r4, r8);
 
     // Do a stack check to ensure we don't go over the limit.
+    __ CmpU64(sp, r8);
+    __ blt(&stack_overflow);
     __ SubS64(r8, sp, r8);
     __ CmpU64(r8, __ StackLimitAsMemOperand(StackLimitKind::kRealStackLimit));
     __ blt(&stack_overflow);
@@ -3081,8 +3157,8 @@ void Builtins::Generate_WasmLiftoffFrameSetup(MacroAssembler* masm) {
   __ JumpIfSmi(vector, &allocate_vector);
   __ bind(&done);
   // Increment the total invocation count of the function.
-  __ LoadTaggedField(scratch,
-                     FieldMemOperand(vector, OFFSET_OF_DATA_START(FixedArray)));
+  __ LoadTaggedSignedField(
+      scratch, FieldMemOperand(vector, OFFSET_OF_DATA_START(FixedArray)));
   __ Move(r1, Smi::FromInt(1));
   __ AddS64(scratch, scratch, r1);
   __ StoreTaggedField(
@@ -3557,7 +3633,7 @@ void Generate_WasmResumeHelper(MacroAssembler* masm, wasm::OnResume on_resume) {
   // Set a sentinel value for the spill slots visited by the GC.
   ResetWasmJspiFrameStackSlots(masm);
 
-  regs.ResetExcept(closure);
+  regs.ResetExcept(closure, kContextRegister);
 
   // -------------------------------------------
   // Load suspender from closure.
@@ -3577,7 +3653,7 @@ void Generate_WasmResumeHelper(MacroAssembler* masm, wasm::OnResume on_resume) {
   __ LoadTaggedField(
       suspender, FieldMemOperand(resume_data,
                                  offsetof(WasmResumeData, trusted_suspender_)));
-  regs.ResetExcept(suspender);
+  regs.ResetExcept(suspender, kContextRegister);
 
   // -------------------------------------------
   // Save current state.
@@ -3593,9 +3669,11 @@ void Generate_WasmResumeHelper(MacroAssembler* masm, wasm::OnResume on_resume) {
   __ LoadU64(target_stack,
              FieldMemOperand(suspender, offsetof(WasmSuspenderObject, stack_)));
 
+  // Preserve kContextRegister across SwitchStacks; the kThrow path passes it to
+  // Runtime::kThrow (which needs a valid context for Isolate::Throw/debugger).
   SwitchStacks(masm, ExternalReference::wasm_resume_jspi_stack(), target_stack,
-               &suspend, suspender, {target_stack});
-  regs.ResetExcept(target_stack);
+               &suspend, suspender, {target_stack, kContextRegister});
+  regs.ResetExcept(target_stack, kContextRegister);
 
   // -------------------------------------------
   // Load state from target jmpbuf (longjmp).
@@ -3613,6 +3691,10 @@ void Generate_WasmResumeHelper(MacroAssembler* masm, wasm::OnResume on_resume) {
     // Pop this frame now. The unwinder expects that the first WASM_JSPI
     // frame is the outermost one.
     __ LeaveFrame(StackFrame::WASM_JSPI);
+    // Enter an INTERNAL frame so Runtime::kThrow sees a valid frame for
+    // WasmReject while keeping WasmToJsWrapper's return PC paired with its
+    // frame.
+    __ EnterFrame(StackFrame::INTERNAL);
     // Forward the onRejected value to kThrow.
     __ Push(kReturnRegister0);
     __ CallRuntime(Runtime::kThrow);
@@ -3767,36 +3849,29 @@ void Builtins::Generate_WasmFXResumeThrowRef(MacroAssembler* masm) {
 
 void Builtins::Generate_WasmFXSuspend(MacroAssembler* masm) {
   __ EnterFrame(StackFrame::WASM_STACK_EXIT);
-  Register tag = WasmFXSuspendDescriptor::GetRegisterParameter(0);
+  Register tag_index = WasmFXSuspendDescriptor::GetRegisterParameter(0);
   Register cont = WasmFXSuspendDescriptor::GetRegisterParameter(1);
   Register arg_buffer = WasmFXSuspendDescriptor::GetRegisterParameter(2);
-  MemOperand sig_op(fp, 2 * kSystemPointerSize);
   Label resume;
-  __ Push(arg_buffer);
   __ Push(cont, kContextRegister);
   {
     FrameScope scope(masm, StackFrame::MANUAL);
-    __ PrepareCallCFunction(8, r0);
+    __ PrepareCallCFunction(7, r0);
     __ StoreU64(cont, MemOperand(sp, kStackFrameExtraParamSlot *
                                          kSystemPointerSize));  // arg 5
     __ StoreU64(arg_buffer, MemOperand(sp, (kStackFrameExtraParamSlot + 1) *
                                                kSystemPointerSize));  // arg 6
-    Register sig = arg_buffer;
-    __ LoadU64(sig, sig_op);
-    __ StoreU64(sig, MemOperand(sp, (kStackFrameExtraParamSlot + 2) *
-                                        kSystemPointerSize));  // arg 7
-    __ Move(kCArgRegs[4], tag);
+    __ Move(kCArgRegs[4], tag_index);
     __ Move(kCArgRegs[0], ExternalReference::isolate_address());
     __ Move(kCArgRegs[1], sp);
     __ Move(kCArgRegs[2], fp);
     __ GetLabelAddress(kCArgRegs[3], &resume);
-    __ CallCFunction(ExternalReference::wasm_suspend_wasmfx_stack(), 8);
+    __ CallCFunction(ExternalReference::wasm_suspend_wasmfx_stack(), 7);
   }
   Register target_stack = r3;
   __ Move(target_stack, kReturnRegister0);
   cont = kReturnRegister0;
   __ Pop(cont, kContextRegister);
-  __ Pop(arg_buffer);
   Label ok;
   __ CmpU64(target_stack, Operand(0));
   __ bne(&ok);
@@ -3806,19 +3881,19 @@ void Builtins::Generate_WasmFXSuspend(MacroAssembler* masm) {
 
   __ bind(&ok);
   DCHECK_EQ(cont, kReturnRegister0);
-  DCHECK(!AreAliased(r1, arg_buffer, target_stack));
+  DCHECK_NE(r1, target_stack);
   LoadJumpBuffer(masm, target_stack, true, r1);
   __ Trap();
   __ bind(&resume);
   __ Move(kReturnRegister0, WasmFXResumeDescriptor::GetRegisterParameter(1));
   __ LeaveFrame(StackFrame::WASM_STACK_EXIT);
-  __ Drop(WasmFXSuspendDescriptor::GetStackParameterCount());
+  static_assert(WasmFXSuspendDescriptor::GetStackParameterCount() == 0);
   __ Ret();
 }
 
 void Builtins::Generate_WasmFXSwitch(MacroAssembler* masm) {
   __ EnterFrame(StackFrame::WASM_STACK_EXIT);
-  Register tag = WasmFXSwitchDescriptor::GetRegisterParameter(0);
+  Register tag_index = WasmFXSwitchDescriptor::GetRegisterParameter(0);
   Register cont = WasmFXSwitchDescriptor::GetRegisterParameter(1);
   Register target_stack_reg = WasmFXSwitchDescriptor::GetRegisterParameter(2);
   Register arg_buffer_reg = WasmFXSwitchDescriptor::GetRegisterParameter(3);
@@ -3834,7 +3909,7 @@ void Builtins::Generate_WasmFXSwitch(MacroAssembler* masm) {
     FrameScope scope(masm, StackFrame::MANUAL);
     DCHECK(!AreAliased(kCArgRegs[4], cont, target_stack_reg, arg_buffer_reg));
     __ PrepareCallCFunction(9, r0);
-    __ Move(kCArgRegs[4], tag);
+    __ Move(kCArgRegs[4], tag_index);
     __ StoreU64(cont,
                 MemOperand(sp, kStackFrameExtraParamSlot * kSystemPointerSize));
     __ StoreU64(
@@ -4144,12 +4219,11 @@ void JSToWasmWrapperHelper(MacroAssembler* masm, wasm::Promise mode) {
       __ SubS64(total_space, total_space, Operand(stack_params_offset));
       __ AddS64(total_space, total_space, return_space);
 
-      // Compare sp - total_space with the real stack limit.
-      // Note: sp - total_space will not underflow because sp is a valid stack
-      // pointer (far above 0) and total_space is bounded by Wasm limits (~tens
-      // of KiB). Thus, the unsigned comparison (lo) against the real stack
-      // limit is safe.
+      // Compare sp - total_space with the real stack limit, checking for
+      // unsigned underflow.
       Register hypothetical_sp = total_space;
+      __ CmpU64(sp, total_space);
+      __ blt(&stack_overflow);
       __ SubS64(hypothetical_sp, sp, total_space);
 
       DEFINE_SCOPED(stack_limit);
@@ -4918,9 +4992,10 @@ void Builtins::Generate_CallApiCallbackImpl(MacroAssembler* masm,
   if (mode == CallApiCallbackMode::kGeneric) {
     api_function_address = ReassignRegister(topmost_script_having_context);
 
-    __ LoadU64(
+    __ LoadExternalPointerField(
         api_function_address,
-        FieldMemOperand(func_templ, offsetof(FunctionTemplateInfo, callback_)));
+        FieldMemOperand(func_templ, offsetof(FunctionTemplateInfo, callback_)),
+        kFunctionTemplateInfoCallbackTag);
   }
   __ EnterExitFrame(scratch, FC::getExtraSlotsCountFrom<ExitFrameConstants>(),
                     StackFrame::API_CALLBACK_EXIT);
@@ -5079,18 +5154,24 @@ void Builtins::Generate_CallApiAccessorImpl(MacroAssembler* masm,
   if (for_interceptor) {
     if (for_setter) {
       thunk_ref = ER::invoke_named_interceptor_setter_callback();
-      __ LoadU64(api_function_address,
-                 FieldMemOperand(callback, offsetof(InterceptorInfo, setter_)));
+      __ LoadExternalPointerField(
+          api_function_address,
+          FieldMemOperand(callback, offsetof(InterceptorInfo, setter_)),
+          kApiNamedPropertySetterCallbackTag);
     } else {
       thunk_ref = ER::invoke_named_interceptor_getter_callback();
-      __ LoadU64(api_function_address,
-                 FieldMemOperand(callback, offsetof(InterceptorInfo, getter_)));
+      __ LoadExternalPointerField(
+          api_function_address,
+          FieldMemOperand(callback, offsetof(InterceptorInfo, getter_)),
+          kApiNamedPropertyGetterCallbackTag);
     }
   } else {
     DCHECK(!for_setter);
     thunk_ref = ER::invoke_accessor_getter_callback();
-    __ LoadU64(api_function_address,
-               FieldMemOperand(callback, offsetof(AccessorInfo, getter_)));
+    __ LoadExternalPointerField(
+        api_function_address,
+        FieldMemOperand(callback, offsetof(AccessorInfo, getter_)),
+        kAccessorInfoGetterTag);
   }
   callback = no_reg;
 
@@ -5349,7 +5430,7 @@ void Builtins::Generate_InterpreterOnStackReplacement(MacroAssembler* masm) {
   static_assert(D::kParameterCount == 2);
   OnStackReplacement(masm, OsrSourceTier::kInterpreter,
                      D::MaybeTargetCodeRegister(),
-                     D::ExpectedParameterCountRegister());
+                     D::ExpectedOsrOffsetRegister());
 }
 
 void Builtins::Generate_BaselineOnStackReplacement(MacroAssembler* masm) {
@@ -5360,7 +5441,7 @@ void Builtins::Generate_BaselineOnStackReplacement(MacroAssembler* masm) {
              MemOperand(fp, BaselineFrameConstants::kContextOffset));
   OnStackReplacement(masm, OsrSourceTier::kBaseline,
                      D::MaybeTargetCodeRegister(),
-                     D::ExpectedParameterCountRegister());
+                     D::ExpectedOsrOffsetRegister());
 }
 
 void Builtins::Generate_RestartFrameTrampoline(MacroAssembler* masm) {

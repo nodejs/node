@@ -71,15 +71,9 @@ DirectHandle<JSRegExpResultIndices> JSRegExpResultIndices::BuildIndices(
   // their corresponding capture indices.
   auto names = direct_handle(
       TrustedCast<IrRegExpData>(re_data)->capture_name_map(), isolate);
-  const int num_names = static_cast<int>(names->ulength().value() >> 1);
-  DirectHandle<HeapObject> group_names;
-  if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-    group_names = isolate->factory()->NewSwissNameDictionary(num_names);
-  } else {
-    group_names = isolate->factory()->NewNameDictionary(num_names);
-  }
-  DirectHandle<PropertyDictionary> group_names_dict =
-      Cast<PropertyDictionary>(group_names);
+  const int num_names = static_cast<int>(names->length().value() >> 1);
+  DirectHandle<NameDictionary> group_names_dict =
+      isolate->factory()->NewNameDictionary(num_names);
   for (int i = 0; i < num_names; i++) {
     int base_offset = i * 2;
     int name_offset = base_offset;
@@ -105,8 +99,8 @@ DirectHandle<JSRegExpResultIndices> JSRegExpResultIndices::BuildIndices(
       }
     } else {
       group_names_dict =
-          PropertyDictionary::Add(isolate, group_names_dict, name,
-                                  capture_indices, PropertyDetails::Empty())
+          NameDictionary::Add(isolate, group_names_dict, name, capture_indices,
+                              PropertyDetails::Empty())
               .ToHandleChecked();
     }
   }
@@ -118,7 +112,7 @@ DirectHandle<JSRegExpResultIndices> JSRegExpResultIndices::BuildIndices(
   DirectHandle<Null> null = isolate->factory()->null_value();
   DirectHandle<JSObject> js_group_names =
       isolate->factory()->NewSlowJSObjectWithPropertiesAndElements(
-          null, group_names, elements);
+          null, group_names_dict, elements);
   indices->FastPropertyAtPut(groups_index, *js_group_names);
   return indices;
 }

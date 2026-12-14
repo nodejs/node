@@ -320,6 +320,13 @@ functions:
       - type: char *__restrict
       - type: const char *__restrict
       - type: char ** __restrict
+  - name: strverscmp
+    standards:
+      - gnu
+    return_type: int
+    arguments:
+      - type: const char *
+      - type: const char *
   - name: strxfrm
     standards:
       - stdc

@@ -4,8 +4,6 @@
 
 #include "src/utils/allocation.h"
 
-#include "test/unittests/test-utils.h"
-
 #if V8_OS_POSIX
 #include <setjmp.h>
 #include <signal.h>
@@ -13,11 +11,16 @@
 #endif  // V8_OS_POSIX
 
 #include <limits>
+#include <vector>
 
+#include "src/zone/accounting-allocator.h"
+#include "src/zone/zone-segment.h"
+#include "test/unittests/test-utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace v8 {
 namespace internal {
+namespace allocation_unittest {
 
 // TODO(eholk): Add a windows version of permissions tests.
 #if V8_OS_POSIX
@@ -140,6 +143,7 @@ TEST_F(MemoryAllocationPermissionsTest, DoTest) {
 // Basic tests of allocation.
 
 class AllocationTest : public TestWithPlatform {};
+using AllocationDeathTest = AllocationTest;
 
 TEST_F(AllocationTest, AllocateAndFree) {
   size_t page_size = v8::internal::AllocatePageSize();
@@ -280,5 +284,159 @@ TEST_F(AllocationTest, BoundedPageAllocatorInvalidSizes) {
   CHECK(bpa.FreePages(allocated, NormalPage::kPageSize));
 }
 
+namespace {
+
+class FailingPageAllocator final : public v8::PageAllocator {
+ public:
+  explicit FailingPageAllocator(v8::PageAllocator* inner) : inner_(inner) {}
+
+  void set_fail_decommit_and_permissions(bool fail) { fail_ = fail; }
+
+  size_t AllocatePageSize() override { return inner_->AllocatePageSize(); }
+  size_t CommitPageSize() override { return inner_->CommitPageSize(); }
+  void SetRandomMmapSeed(int64_t seed) override {
+    inner_->SetRandomMmapSeed(seed);
+  }
+  void* GetRandomMmapAddr() override { return inner_->GetRandomMmapAddr(); }
+  void* AllocatePages(void* address, size_t length, size_t alignment,
+                      Permission permissions) override {
+    return inner_->AllocatePages(address, length, alignment, permissions);
+  }
+  bool FreePages(void* address, size_t length) override {
+    return inner_->FreePages(address, length);
+  }
+  bool ReleasePages(void* address, size_t length, size_t new_length) override {
+    return fail_ ? false : inner_->ReleasePages(address, length, new_length);
+  }
+  bool SetPermissions(void* address, size_t length,
+                      Permission permissions) override {
+    if (fail_ && permissions == Permission::kNoAccess) return false;
+    return inner_->SetPermissions(address, length, permissions);
+  }
+  bool DiscardSystemPages(void* address, size_t size) override {
+    return fail_ ? false : inner_->DiscardSystemPages(address, size);
+  }
+  bool DecommitPages(void* address, size_t size) override {
+    return fail_ ? false : inner_->DecommitPages(address, size);
+  }
+
+ private:
+  v8::PageAllocator* inner_;
+  bool fail_ = false;
+};
+
+}  // namespace
+
+TEST_F(AllocationTest, BoundedPageAllocatorReleaseAndFreeFailure) {
+  v8::PageAllocator* platform_allocator =
+      v8::internal::GetPlatformPageAllocator();
+  FailingPageAllocator failing_allocator(platform_allocator);
+  constexpr size_t kReservationSize = 4 * NormalPage::kPageSize;
+
+  VirtualMemory reservation(
+      platform_allocator, kReservationSize, v8::PageAllocator::AllocationHint(),
+      NormalPage::kPageSize, PageAllocator::Permission::kNoAccess);
+
+  base::BoundedPageAllocator bpa(
+      &failing_allocator, reservation.address(), kReservationSize,
+      NormalPage::kPageSize,
+      base::PageInitializationMode::kAllocatedPagesCanBeUninitialized,
+      base::PageFreeingMode::kMakeInaccessible);
+
+  const Address base_addr = bpa.begin();
+  CHECK(bpa.AllocatePagesAt(base_addr, 2 * NormalPage::kPageSize,
+                            PageAllocator::Permission::kReadWrite));
+  void* ptr = reinterpret_cast<void*>(base_addr);
+
+  // Failed ReleasePages must not trim the region in RegionAllocator.
+  failing_allocator.set_fail_decommit_and_permissions(true);
+  CHECK(
+      !bpa.ReleasePages(ptr, 2 * NormalPage::kPageSize, NormalPage::kPageSize));
+  CHECK(!bpa.AllocatePagesAt(base_addr + NormalPage::kPageSize,
+                             NormalPage::kPageSize,
+                             PageAllocator::Permission::kReadWrite));
+
+  // Failed FreePages must not free the region in RegionAllocator.
+  CHECK(!bpa.FreePages(ptr, 2 * NormalPage::kPageSize));
+  CHECK(!bpa.AllocatePagesAt(base_addr, NormalPage::kPageSize,
+                             PageAllocator::Permission::kReadWrite));
+
+  // Once permission updates succeed again, freeing the full 2-page region
+  // works.
+  failing_allocator.set_fail_decommit_and_permissions(false);
+  CHECK(bpa.FreePages(ptr, 2 * NormalPage::kPageSize));
+  CHECK(bpa.AllocatePagesAt(base_addr, 2 * NormalPage::kPageSize,
+                            PageAllocator::Permission::kReadWrite));
+  CHECK(bpa.FreePages(ptr, 2 * NormalPage::kPageSize));
+}
+
+TEST_F(AllocationDeathTest, BoundedPageAllocatorZeroInitializedFreeFailureOOM) {
+  v8::PageAllocator* platform_allocator =
+      v8::internal::GetPlatformPageAllocator();
+  FailingPageAllocator failing_allocator(platform_allocator);
+  constexpr size_t kReservationSize = NormalPage::kPageSize;
+
+  VirtualMemory reservation(
+      platform_allocator, kReservationSize, v8::PageAllocator::AllocationHint(),
+      NormalPage::kPageSize, PageAllocator::Permission::kNoAccess);
+
+  base::BoundedPageAllocator bpa(
+      &failing_allocator, reservation.address(), kReservationSize,
+      NormalPage::kPageSize,
+      base::PageInitializationMode::kAllocatedPagesMustBeZeroInitialized,
+      base::PageFreeingMode::kMakeInaccessible);
+
+  void* ptr =
+      bpa.AllocatePages(nullptr, NormalPage::kPageSize, NormalPage::kPageSize,
+                        PageAllocator::Permission::kReadWrite);
+  ASSERT_NE(nullptr, ptr);
+
+  EXPECT_DEATH_IF_SUPPORTED(
+      {
+        failing_allocator.set_fail_decommit_and_permissions(true);
+        // DecommitPages() fails here and must trigger an OOM crash.
+        bpa.FreePages(ptr, NormalPage::kPageSize);
+      },
+      "Fatal process out of memory");
+
+  CHECK(bpa.FreePages(ptr, NormalPage::kPageSize));
+}
+
+// ASAN isn't configured to return nullptr, so skip all of these tests.
+#if !defined(V8_USE_ADDRESS_SANITIZER) && !defined(MEMORY_SANITIZER) && \
+    !defined(THREAD_SANITIZER)
+
+// We use |AllocateAtLeast| in the accounting allocator, so we check only that
+// we have _at least_ the expected amount of memory allocated.
+TEST_F(AllocationTest, AccountingAllocatorCurrentAndMax) {
+  v8::internal::AccountingAllocator allocator;
+  static constexpr size_t kAllocationSizes[] = {51, 231, 27};
+  std::vector<v8::internal::Segment*> segments;
+  CHECK_EQ(0, allocator.GetCurrentMemoryUsage());
+  CHECK_EQ(0, allocator.GetMaxMemoryUsage());
+  size_t expected_current = 0;
+  size_t expected_max = 0;
+  for (size_t size : kAllocationSizes) {
+    segments.push_back(allocator.AllocateSegment(size));
+    CHECK_NOT_NULL(segments.back());
+    CHECK_LE(size, segments.back()->total_size());
+    expected_current += segments.back()->total_size();
+    if (expected_current > expected_max) expected_max = expected_current;
+    CHECK_EQ(expected_current, allocator.GetCurrentMemoryUsage());
+    CHECK_EQ(expected_max, allocator.GetMaxMemoryUsage());
+  }
+  for (auto* segment : segments) {
+    expected_current -= segment->total_size();
+    allocator.ReturnSegment(segment);
+    CHECK_EQ(expected_current, allocator.GetCurrentMemoryUsage());
+  }
+  CHECK_EQ(expected_max, allocator.GetMaxMemoryUsage());
+  CHECK_EQ(0, allocator.GetCurrentMemoryUsage());
+}
+
+#endif  // !defined(V8_USE_ADDRESS_SANITIZER) && !defined(MEMORY_SANITIZER) &&
+        // !defined(THREAD_SANITIZER)
+
+}  // namespace allocation_unittest
 }  // namespace internal
 }  // namespace v8

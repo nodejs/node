@@ -55,7 +55,6 @@ Tagged<T> ForwardingAddress(Tagged<T> heap_obj) {
   if (map_word.IsForwardingAddress()) {
     return Cast<T>(map_word.ToForwardingAddress(heap_obj));
   } else if (Heap::InFromPage(heap_obj)) {
-    DCHECK(!v8_flags.minor_ms);
     return Tagged<T>();
   } else {
     return heap_obj;
@@ -65,7 +64,7 @@ Tagged<T> ForwardingAddress(Tagged<T> heap_obj) {
 Isolate* Heap::isolate() const { return Isolate::FromHeap(this); }
 
 bool Heap::IsMainThread() const {
-  return isolate()->thread_id() == ThreadId::Current();
+  return isolate()->thread_id() == base::ThreadId::Current();
 }
 
 uint64_t Heap::external_memory() const {
@@ -176,7 +175,8 @@ void Heap::SetWasmCanonicalRtts(Tagged<WeakFixedArray> rtts) {
 void Heap::SetWasmSharedCanonicalRtts(Tagged<WeakFixedArray> rtts) {
   set_wasm_shared_canonical_rtts(rtts);
 }
-void Heap::SetJSToWasmWrappers(Tagged<WeakFixedArray> js_to_wasm_wrappers) {
+void Heap::SetJSToWasmWrappers(
+    Tagged<ProtectedWeakFixedArray> js_to_wasm_wrappers) {
   set_js_to_wasm_wrappers(js_to_wasm_wrappers);
 }
 #endif  // V8_ENABLE_WEBASSEMBLY
@@ -231,22 +231,13 @@ void Heap::RegisterExternalString(Tagged<String> string) {
   external_string_table_.AddString(string);
 }
 
-void Heap::FinalizeExternalString(Tagged<String> string) {
-  DCHECK(IsExternalString(string));
-  Tagged<ExternalString> ext_string = Cast<ExternalString>(string);
-  ext_string->DisposeResource(isolate());
-}
-
 Address Heap::NewSpaceTop() {
-  return new_space_ || v8_flags.sticky_mark_bits
-             ? allocator()->new_space_allocator()->top()
-             : kNullAddress;
+  return new_space_ ? allocator()->new_space_allocator()->top() : kNullAddress;
 }
 
 Address Heap::NewSpaceLimit() {
-  return new_space_ || v8_flags.sticky_mark_bits
-             ? allocator()->new_space_allocator()->limit()
-             : kNullAddress;
+  return new_space_ ? allocator()->new_space_allocator()->limit()
+                    : kNullAddress;
 }
 
 // static
@@ -284,8 +275,7 @@ bool Heap::InToPage(Tagged<HeapObject> heap_object) {
 }
 
 bool Heap::InOldSpace(Tagged<Object> object) {
-  return old_space_->Contains(object) &&
-         (!v8_flags.sticky_mark_bits || !HeapLayout::InYoungGeneration(object));
+  return old_space_->Contains(object);
 }
 
 // static
@@ -345,7 +335,6 @@ void Heap::ExternalStringTable::AddString(Tagged<String> string) {
   DCHECK(!HeapLayout::InYoungGeneration(string));
 
   old_strings_.push_back(string);
-  bytes_ += string->length();
 }
 
 Tagged<Boolean> Heap::ToBoolean(bool condition) {
@@ -378,19 +367,6 @@ AlwaysAllocateScope::~AlwaysAllocateScope() {
 
 AlwaysAllocateScopeForTesting::AlwaysAllocateScopeForTesting(Heap* heap)
     : scope_(heap) {}
-
-PagedNewSpace* Heap::paged_new_space() const {
-  return PagedNewSpace::From(new_space());
-}
-
-SemiSpaceNewSpace* Heap::semi_space_new_space() const {
-  return SemiSpaceNewSpace::From(new_space());
-}
-
-StickySpace* Heap::sticky_space() const {
-  DCHECK(v8_flags.sticky_mark_bits);
-  return StickySpace::From(old_space());
-}
 
 IgnoreLocalGCRequests::IgnoreLocalGCRequests(Heap* heap) : heap_(heap) {
   heap_->ignore_local_gc_requests_depth_++;

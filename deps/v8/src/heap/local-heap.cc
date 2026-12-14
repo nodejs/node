@@ -7,9 +7,11 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <utility>
 
 #include "src/base/logging.h"
 #include "src/base/platform/mutex.h"
+#include "src/base/synchronization-point-support.h"
 #include "src/common/globals.h"
 #include "src/execution/isolate.h"
 #include "src/handles/local-handles.h"
@@ -17,7 +19,6 @@
 #include "src/heap/gc-tracer-inl.h"
 #include "src/heap/gc-tracer.h"
 #include "src/heap/heap-inl.h"
-#include "src/heap/heap-write-barrier.h"
 #include "src/heap/heap.h"
 #include "src/heap/local-heap-inl.h"
 #include "src/heap/main-allocator.h"
@@ -72,12 +73,9 @@ LocalHeap::LocalHeap(Heap* heap, ThreadKind kind,
 
   heap_->safepoint()->AddLocalHeap(this, [this] {
     if (!is_main_thread()) {
-      saved_marking_barrier_ =
-          WriteBarrier::SetForThread(marking_barrier_.get());
       if (heap_->incremental_marking()->IsMarking()) {
         marking_barrier_->Activate(
-            heap_->incremental_marking()->IsCompacting(),
-            heap_->incremental_marking()->marking_mode());
+            heap_->incremental_marking()->IsCompacting());
       }
 
       SetUpSharedMarking();
@@ -118,10 +116,6 @@ LocalHeap::~LocalHeap() {
     if (!is_main_thread()) {
       marking_barrier_->PublishIfNeeded();
       marking_barrier_->PublishSharedIfNeeded();
-      MarkingBarrier* overwritten =
-          WriteBarrier::SetForThread(saved_marking_barrier_);
-      DCHECK_EQ(overwritten, marking_barrier_.get());
-      USE(overwritten);
     }
   });
 
@@ -133,6 +127,10 @@ LocalHeap::~LocalHeap() {
   }
 
   DCHECK(gc_epilogue_callbacks_.IsEmpty());
+  DCHECK_EQ(pending_object_initializations_, 0);
+#ifdef VERIFY_HEAP
+  DCHECK(pending_object_initialization_scopes_.empty());
+#endif  // VERIFY_HEAP
 }
 
 void LocalHeap::SetUpMainThreadForTesting() {
@@ -187,8 +185,13 @@ void LocalHeap::SetUpSharedMarking() {
     if (isolate->shared_space_isolate()
             ->heap()
             ->incremental_marking()
-            ->IsMajorMarking()) {
+            ->IsMarking()) {
       marking_barrier_->ActivateShared();
+      // For the main thread, Isolate::Init() sets the isolate-level shared
+      // marking flag right after SetUpSpaces(). For background threads, it must
+      // already be set.
+      DCHECK_EQ(isolate->isolate_data()->is_shared_marking(),
+                !is_main_thread());
     }
   }
 }
@@ -219,6 +222,10 @@ bool LocalHeap::ContainsPersistentHandle(Address* location) {
 
 bool LocalHeap::ContainsLocalHandle(Address* location) {
   return handles_ ? handles_->Contains(location) : false;
+}
+
+bool LocalHeap::ContainsStrongRoot(FullObjectSlot slot) {
+  return heap_->ContainsStrongRoot(this, slot);
 }
 
 bool LocalHeap::IsHandleDereferenceAllowed() {
@@ -380,6 +387,27 @@ void LocalHeap::SafepointSlowPath() {
   }
 }
 
+#ifdef V8_ENABLE_TEST_ONLY_SYNC_POINTS
+void LocalHeap::DeferSynchronizationPointToNextSafepoint(
+    std::string_view synchronization_point) {
+  // Blocking the main thread inside a safepoint is not supported.
+  DCHECK(!is_main_thread());
+  DCHECK(pending_synchronization_point_.empty() ||
+         pending_synchronization_point_ == synchronization_point);
+  pending_synchronization_point_ = synchronization_point;
+}
+
+void LocalHeap::BlockAtPendingSynchronizationPoint() {
+  DCHECK_EQ(this, LocalHeap::TryGetCurrent());
+  std::string_view synchronization_point =
+      std::exchange(pending_synchronization_point_, {});
+  // SYNCHRONIZATION_POINT_WITH_SAFEPOINT invokes the wait wrapper, which parks
+  // this LocalHeap only if it is currently running (Safepoint() can also be
+  // called while already parked).
+  SYNCHRONIZATION_POINT_WITH_SAFEPOINT(synchronization_point);
+}
+#endif  // V8_ENABLE_TEST_ONLY_SYNC_POINTS
+
 void LocalHeap::SleepInSafepoint() {
   GCTracer::Scope::ScopeId scope_id;
   ThreadKind thread_kind;
@@ -451,13 +479,11 @@ void LocalHeap::MarkLinearAllocationAreasBlack() {
   heap_allocator_.MarkLinearAllocationAreasBlack();
 }
 
-
 void LocalHeap::MarkSharedLinearAllocationAreasBlack() {
   if (heap_allocator_.shared_space_allocator()) {
     heap_allocator_.shared_space_allocator()->MarkLinearAllocationAreaBlack();
   }
 }
-
 
 void LocalHeap::FreeLinearAllocationAreasAndResetFreeLists() {
   heap_allocator_.FreeLinearAllocationAreasAndResetFreeLists();
@@ -500,6 +526,42 @@ void LocalHeap::NotifyObjectSizeChange(
   heap()->NotifyObjectSizeChange(object, old_size, new_size,
                                  clear_recorded_slots);
 }
+
+PendingObjectInitializationScope::PendingObjectInitializationScope(
+    LocalHeap* local_heap)
+    : local_heap_(local_heap) {
+  DCHECK_EQ(local_heap_, LocalHeap::Current());
+  ++local_heap_->pending_object_initializations_;
+#ifdef VERIFY_HEAP
+  if (v8_flags.verify_heap) {
+    verify_heap_ = true;
+    local_heap_->pending_object_initialization_scopes_.push_back(this);
+  }
+#endif  // VERIFY_HEAP
+}
+
+PendingObjectInitializationScope::~PendingObjectInitializationScope() {
+  DCHECK_EQ(local_heap_, LocalHeap::Current());
+#ifdef VERIFY_HEAP
+  if (verify_heap_) {
+    DCHECK_EQ(local_heap_->pending_object_initialization_scopes_.back(), this);
+    local_heap_->pending_object_initialization_scopes_.pop_back();
+    Isolate* isolate = local_heap_->heap()->isolate();
+    for (Handle<HeapObject> object : objects_) {
+      Object::ObjectVerify(*object, isolate);
+    }
+  }
+#endif  // VERIFY_HEAP
+  CHECK_GE(--local_heap_->pending_object_initializations_, 0);
+}
+
+#ifdef VERIFY_HEAP
+void PendingObjectInitializationScope::Add(Handle<HeapObject> object) {
+  if (verify_heap_) {
+    objects_.push_back(object);
+  }
+}
+#endif  // VERIFY_HEAP
 
 }  // namespace internal
 }  // namespace v8

@@ -48,9 +48,12 @@ mbsnrtowcs(wchar_t *__restrict dst, const char **__restrict src,
     converted = str_conv.pop<char32_t>();
   }
 
+  // *src should be updated to point to just past the last successfully
+  // converted character/byte, whether or not the conversion is successful
+  if (dst != nullptr)
+    *src += str_conv.getSourceIndex();
+
   if (converted.error() == -1) { // if we hit conversion limit
-    if (dst != nullptr)
-      *src += str_conv.getSourceIndex();
     return dst_idx;
   }
 

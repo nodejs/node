@@ -8,7 +8,9 @@
 #include "src/heap/marking.h"
 // Include the non-inl header before the rest of the headers.
 
+#include "src/base/hashing.h"
 #include "src/heap/heap-layout-inl.h"
+#include "src/heap/memory-chunk.h"
 #include "src/heap/mutable-page-inl.h"
 #include "src/heap/spaces.h"
 
@@ -293,10 +295,7 @@ std::optional<MarkingHelper::WorklistTarget> MarkingHelper::ShouldMarkObject(
     case LivenessMode::kMarkbit:
       return {MarkingHelper::WorklistTarget::kRegular};
   }
-
-  if (HeapLayout::InReadOnlySpace(object)) {
-    return {};
-  }
+  UNREACHABLE();
 }
 
 // static
@@ -357,6 +356,26 @@ bool MarkingHelper::TryMarkAndPush(Heap* heap,
     return true;
   }
   return false;
+}
+
+V8_INLINE MemoryChunkLiveBytesMap::Entry& MemoryChunkLiveBytesMap::lookup_entry(
+    MemoryChunk* chunk) {
+  size_t hash = base::hash<MemoryChunk*>()(chunk);
+  static_assert(base::bits::IsPowerOfTwo(kTableSize));
+  return map_[hash % kTableSize];
+}
+
+V8_INLINE void MemoryChunkLiveBytesMap::Increment(const Isolate* isolate,
+                                                  MemoryChunk* chunk,
+                                                  intptr_t bytes) {
+  DCHECK_IMPLIES(V8_COMPRESS_POINTERS_8GB_BOOL,
+                 ::IsAligned(bytes, kObjectAlignment8GbHeap));
+  Entry& entry = lookup_entry(chunk);
+  if (entry.chunk == chunk) [[likely]] {
+    entry.live_bytes += bytes;
+  } else {
+    IncrementSlow(isolate, entry, chunk, bytes);
+  }
 }
 
 }  // namespace v8::internal

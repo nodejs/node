@@ -18,6 +18,7 @@ namespace internal {
 
 BUILTIN(MathSumPrecise) {
   HandleScope scope(isolate);
+  isolate->CountUsage(v8::Isolate::kMathSumPrecise);
   Handle<Object> items = args.atOrUndefined(isolate, 1);
 
   // 1. Perform ? RequireObjectCoercible(items).

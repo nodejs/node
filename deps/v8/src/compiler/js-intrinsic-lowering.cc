@@ -27,9 +27,8 @@ JSIntrinsicLowering::JSIntrinsicLowering(Editor* editor, JSGraph* jsgraph,
 
 Reduction JSIntrinsicLowering::Reduce(Node* node) {
   if (node->opcode() != IrOpcode::kJSCallRuntime) return NoChange();
-  const Runtime::Function* const f =
-      Runtime::FunctionForId(CallRuntimeParametersOf(node->op()).id());
-  switch (f->function_id) {
+  Runtime::FunctionId id = CallRuntimeParametersOf(node->op()).id();
+  switch (id) {
     case Runtime::kIsBeingInterpreted:
       return ReduceIsBeingInterpreted(node);
     case Runtime::kMajorGCForCompilerTesting:
@@ -40,11 +39,6 @@ Reduction JSIntrinsicLowering::Reduce(Node* node) {
       return ReduceVerifyType(node);
     case Runtime::kCheckTurboshaftTypeOf:
       return ReduceCheckTurboshaftTypeOf(node);
-    default:
-      break;
-  }
-  if (f->intrinsic_type != Runtime::IntrinsicType::INLINE) return NoChange();
-  switch (f->function_id) {
     case Runtime::kInlineCopyDataProperties:
       return ReduceCopyDataProperties(node);
     case Runtime::kInlineCopyDataPropertiesWithExcludedPropertiesOnStack:
@@ -86,9 +80,8 @@ Reduction JSIntrinsicLowering::Reduce(Node* node) {
     case Runtime::kInlineGetImportMetaObject:
       return ReduceGetImportMetaObject(node);
     default:
-      break;
+      return NoChange();
   }
-  return NoChange();
 }
 
 Reduction JSIntrinsicLowering::ReduceCopyDataProperties(Node* node) {

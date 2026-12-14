@@ -10,38 +10,19 @@
 
 namespace v8::internal {
 
-#if V8_HOST_ARCH_64_BIT
-// In kSystemPointerSize.
-static constexpr int kFastCCallAlignmentPaddingCount = 5;
-#else
-static constexpr int kFastCCallAlignmentPaddingCount = 1;
-#endif
-
-#if V8_HOST_ARCH_64_BIT
-#define ISOLATE_DATA_FAST_C_CALL_PADDING(V)              \
-  V(kFastCCallAlignmentPaddingOffset,                    \
-    kFastCCallAlignmentPaddingCount* kSystemPointerSize, \
-    fast_c_call_alignment_padding)
-#else
-#define ISOLATE_DATA_FAST_C_CALL_PADDING(V)              \
-  V(kFastCCallAlignmentPaddingOffset,                    \
-    kFastCCallAlignmentPaddingCount* kSystemPointerSize, \
-    fast_c_call_alignment_padding)
-#endif  // V8_HOST_ARCH_64_BIT
-
 // IsolateData fields, defined as: V(CamelName, Size, hacker_name)
 #define ISOLATE_DATA_FIELDS(V)                                                 \
   /* Misc. fields. */                                                          \
   V(CageBase, kSystemPointerSize, cage_base)                                   \
   V(StackGuard, StackGuard::kSizeInBytes, stack_guard)                         \
   V(IsMarkingFlag, kUInt8Size, is_marking_flag)                                \
-  V(IsMinorMarkingFlag, kUInt8Size, is_minor_marking_flag)                     \
+  V(HasDebugResumeGeneratorCheck, kUInt8Size,                                  \
+    has_debug_resume_generator_check)                                          \
   V(IsSharedSpaceIsolateFlag, kUInt8Size, is_shared_space_isolate_flag)        \
   V(UsesSharedHeapFlag, kUInt8Size, uses_shared_heap_flag)                     \
   V(ExecutionMode, kUInt8Size, execution_mode)                                 \
   V(StackIsIterable, kUInt8Size, stack_is_iterable)                            \
   V(ErrorMessageParam, kUInt8Size, error_message_param)                        \
-  V(HasLazyClosures, kUInt8Size, has_lazy_closures)                            \
   /* This padding aligns next field to kSystemPointerSize bytes. */            \
   PADDING_FIELD(kSystemPointerSize, V, TablesAlignmentPadding,                 \
                 tables_alignment_padding)                                      \
@@ -56,10 +37,6 @@ static constexpr int kFastCCallAlignmentPaddingCount = 1;
   V(NewAllocationInfo, LinearAllocationArea::Size(), new_allocation_info)      \
   V(OldAllocationInfo, LinearAllocationArea::Size(), old_allocation_info)      \
   V(LastYoungAllocation, kSystemPointerSize, last_young_allocation)            \
-  ISOLATE_DATA_FAST_C_CALL_PADDING(V)                                          \
-  V(FastCCallCallerPC, kSystemPointerSize, fast_c_call_caller_pc)              \
-  V(FastCCallCallerFP, kSystemPointerSize, fast_c_call_caller_fp)              \
-  V(FastApiCallTarget, kSystemPointerSize, fast_api_call_target)               \
   V(LongTaskStatsCounter, kSizetSize, long_task_stats_counter)                 \
   V(ThreadLocalTop, ThreadLocalTop::kSizeInBytes, thread_local_top)            \
   V(HandleScopeData, HandleScopeData::kSizeInBytes, handle_scope_data)         \
@@ -79,6 +56,7 @@ static constexpr int kFastCCallAlignmentPaddingCount = 1;
   V(CurrentMicrotaskQueue, kSystemPointerSize, current_microtask_queue)        \
   V(CurrentMicrotaskNativeContext, kSystemPointerSize,                         \
     current_microtask_native_context)                                          \
+  V(AllocationSiteCache, kSystemPointerSize, allocation_site_cache)            \
   /* Full tables (arbitrary size, potentially slower access). */               \
   V(RootsTable, RootsTable::kEntriesCount* kSystemPointerSize, roots_table)    \
   V(ExternalReferenceTable, ExternalReferenceTable::kSizeInBytes,              \
@@ -87,6 +65,7 @@ static constexpr int kFastCCallAlignmentPaddingCount = 1;
     builtin_entry_table)                                                       \
   V(BuiltinTable, Builtins::kBuiltinCount* kSystemPointerSize, builtin_table)  \
   IF_WASM(V, ActiveStack, kSystemPointerSize, active_stack)                    \
+  IF_WASM(V, WasmFXArgBuffer, kSystemPointerSize, wasmfx_arg_buffer)           \
   IF_WASM(V, ActiveSuspender, kSystemPointerSize, active_suspender)            \
   V(DateCacheStamp, kInt32Size, date_cache_stamp)                              \
   V(IsDateCacheUsed, kUInt8Size, is_date_cache_used)                           \
@@ -100,12 +79,13 @@ static constexpr int kFastCCallAlignmentPaddingCount = 1;
   ISOLATE_DATA_FIELDS_TIERING(V)
 
 #ifdef V8_COMPRESS_POINTERS
-#define ISOLATE_DATA_FIELDS_POINTER_COMPRESSION(V)      \
-  V(ExternalPointerTable, sizeof(ExternalPointerTable), \
-    external_pointer_table)                             \
-  V(SharedExternalPointerTable, kSystemPointerSize,     \
-    shared_external_pointer_table)                      \
-  V(CppHeapPointerTable, sizeof(CppHeapPointerTable), cpp_heap_pointer_table)
+#define ISOLATE_DATA_FIELDS_POINTER_COMPRESSION(V)                            \
+  V(ExternalPointerTable, sizeof(ExternalPointerTable),                       \
+    external_pointer_table)                                                   \
+  V(CppHeapCageBase, kSystemPointerSize, cpp_heap_cage_base)                  \
+  V(CppHeapPointerTable, sizeof(CppHeapPointerTable), cpp_heap_pointer_table) \
+  V(SharedExternalPointerTable, kSystemPointerSize,                           \
+    shared_external_pointer_table)
 #else
 #define ISOLATE_DATA_FIELDS_POINTER_COMPRESSION(V)
 #endif  // V8_COMPRESS_POINTERS
@@ -152,6 +132,12 @@ static constexpr int kFastCCallAlignmentPaddingCount = 1;
   V(Handler, handler, thread_local_top, offsetof(ThreadLocalTop, handler_))    \
   V(CFunction, c_function, thread_local_top,                                   \
     offsetof(ThreadLocalTop, c_function_))                                     \
+  V(FastCCallCallerPC, fast_c_call_caller_pc, thread_local_top,                \
+    offsetof(ThreadLocalTop, fast_c_call_caller_pc_))                          \
+  V(FastCCallCallerFP, fast_c_call_caller_fp, thread_local_top,                \
+    offsetof(ThreadLocalTop, fast_c_call_caller_fp_))                          \
+  V(FastApiCallTarget, fast_api_call_target, thread_local_top,                 \
+    offsetof(ThreadLocalTop, fast_api_call_target_))                           \
   V(PendingHandlerContext, pending_handler_context, thread_local_top,          \
     offsetof(ThreadLocalTop, pending_handler_context_))                        \
   V(PendingHandlerEntrypoint, pending_handler_entrypoint, thread_local_top,    \

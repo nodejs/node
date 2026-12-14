@@ -151,6 +151,7 @@ thread_local TraceRecord tls_signal;
 thread_local TraceRecord tls_wait;
 thread_local TraceRecord tls_continue;
 thread_local TraceRecord tls_observed;
+thread_local Notification* tls_notify_on_wait = nullptr;
 
 }  // namespace
 
@@ -160,6 +161,11 @@ extern "C" {
 void ABSL_INTERNAL_C_SYMBOL(AbslInternalTraceWait)(const void* object,
                                                    ObjectKind kind) {
   tls_wait = {object, kind};
+  if (tls_notify_on_wait != nullptr) {
+    Notification* to_notify = tls_notify_on_wait;
+    tls_notify_on_wait = nullptr;
+    to_notify->Notify();
+  }
 }
 
 void ABSL_INTERNAL_C_SYMBOL(AbslInternalTraceContinue)(const void* object,
@@ -188,26 +194,65 @@ TEST(NotificationTest, TracesNotify) {
 
 TEST(NotificationTest, TracesWaitForNotification) {
   Notification n;
-  n.Notify();
-  tls_wait = tls_continue = {};
+
+  tls_wait = tls_continue = tls_observed = {};
+  tls_notify_on_wait = &n;
   n.WaitForNotification();
   EXPECT_EQ(tls_wait, TraceRecord(&n, ObjectKind::kNotification));
   EXPECT_EQ(tls_continue, TraceRecord(&n, ObjectKind::kNotification));
+  EXPECT_EQ(tls_observed, TraceRecord(nullptr, ObjectKind::kUnknown));
+
+  tls_wait = tls_continue = tls_observed = {};
+  n.WaitForNotification();
+  EXPECT_EQ(tls_wait, TraceRecord(nullptr, ObjectKind::kUnknown));
+  EXPECT_EQ(tls_continue, TraceRecord(nullptr, ObjectKind::kUnknown));
+  EXPECT_EQ(tls_observed, TraceRecord(&n, ObjectKind::kNotification));
 }
 
 TEST(NotificationTest, TracesWaitForNotificationWithTimeout) {
   Notification n;
 
-  tls_wait = tls_continue = {};
-  n.WaitForNotificationWithTimeout(absl::Milliseconds(1));
+  tls_wait = tls_continue = tls_observed = {};
+  EXPECT_FALSE(n.WaitForNotificationWithTimeout(absl::Milliseconds(1)));
   EXPECT_EQ(tls_wait, TraceRecord(&n, ObjectKind::kNotification));
   EXPECT_EQ(tls_continue, TraceRecord(nullptr, ObjectKind::kNotification));
+  EXPECT_EQ(tls_observed, TraceRecord(nullptr, ObjectKind::kUnknown));
 
-  n.Notify();
-  tls_wait = tls_continue = {};
-  n.WaitForNotificationWithTimeout(absl::Milliseconds(1));
+  tls_wait = tls_continue = tls_observed = {};
+  tls_notify_on_wait = &n;
+  EXPECT_TRUE(n.WaitForNotificationWithTimeout(absl::InfiniteDuration()));
   EXPECT_EQ(tls_wait, TraceRecord(&n, ObjectKind::kNotification));
   EXPECT_EQ(tls_continue, TraceRecord(&n, ObjectKind::kNotification));
+  EXPECT_EQ(tls_observed, TraceRecord(nullptr, ObjectKind::kUnknown));
+
+  tls_wait = tls_continue = tls_observed = {};
+  EXPECT_TRUE(n.WaitForNotificationWithTimeout(absl::Milliseconds(1)));
+  EXPECT_EQ(tls_wait, TraceRecord(nullptr, ObjectKind::kUnknown));
+  EXPECT_EQ(tls_continue, TraceRecord(nullptr, ObjectKind::kUnknown));
+  EXPECT_EQ(tls_observed, TraceRecord(&n, ObjectKind::kNotification));
+}
+
+TEST(NotificationTest, TracesWaitForNotificationWithDeadline) {
+  Notification n;
+
+  tls_wait = tls_continue = tls_observed = {};
+  EXPECT_FALSE(n.WaitForNotificationWithDeadline(absl::InfinitePast()));
+  EXPECT_EQ(tls_wait, TraceRecord(&n, ObjectKind::kNotification));
+  EXPECT_EQ(tls_continue, TraceRecord(nullptr, ObjectKind::kNotification));
+  EXPECT_EQ(tls_observed, TraceRecord(nullptr, ObjectKind::kUnknown));
+
+  tls_wait = tls_continue = tls_observed = {};
+  tls_notify_on_wait = &n;
+  EXPECT_TRUE(n.WaitForNotificationWithDeadline(absl::InfiniteFuture()));
+  EXPECT_EQ(tls_wait, TraceRecord(&n, ObjectKind::kNotification));
+  EXPECT_EQ(tls_continue, TraceRecord(&n, ObjectKind::kNotification));
+  EXPECT_EQ(tls_observed, TraceRecord(nullptr, ObjectKind::kUnknown));
+
+  tls_wait = tls_continue = tls_observed = {};
+  EXPECT_TRUE(n.WaitForNotificationWithDeadline(absl::InfinitePast()));
+  EXPECT_EQ(tls_wait, TraceRecord(nullptr, ObjectKind::kUnknown));
+  EXPECT_EQ(tls_continue, TraceRecord(nullptr, ObjectKind::kUnknown));
+  EXPECT_EQ(tls_observed, TraceRecord(&n, ObjectKind::kNotification));
 }
 
 TEST(NotificationTest, TracesHasBeenNotified) {

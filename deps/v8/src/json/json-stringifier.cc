@@ -14,12 +14,12 @@
 #include "src/common/globals.h"
 #include "src/common/message-template.h"
 #include "src/execution/protectors-inl.h"
+#include "src/json/json-common-inl.h"
 #include "src/numbers/conversions.h"
 #include "src/objects/elements-kind.h"
 #include "src/objects/heap-number-inl.h"
 #include "src/objects/js-array-inl.h"
 #include "src/objects/js-raw-json-inl.h"
-#include "src/objects/literal-objects-inl.h"
 #include "src/objects/lookup.h"
 #include "src/objects/object-conversions-inl.h"
 #include "src/objects/objects-inl.h"
@@ -420,7 +420,7 @@ class JsonStringifier {
 
   // Uses the current stack_ to provide a detailed error message of
   // the objects involved in the circular structure.
-  Handle<String> ConstructCircularStructureErrorMessage(
+  DirectHandle<String> ConstructCircularStructureErrorMessage(
       DirectHandle<Object> last_key, size_t start_index);
   // The prefix and postfix count do NOT include the starting and
   // closing lines of the error message.
@@ -489,106 +489,6 @@ constexpr const char* const JsonEscapeTable =
     "T\0      U\0      V\0      W\0      "
     "X\0      Y\0      Z\0      [\0      "
     "\\\\\0     ]\0      ^\0      _\0      ";
-
-// LINT.IfChange(StringDoesNotContainEscapeCharacters)
-constexpr bool JsonDoNotEscapeFlagTable[] = {
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-};
-
-template <typename Char>
-constexpr bool DoNotEscape(Char c);
-
-template <>
-constexpr bool DoNotEscape(uint8_t c) {
-  // https://tc39.es/ecma262/#table-json-single-character-escapes
-  return JsonDoNotEscapeFlagTable[c];
-}
-
-template <>
-constexpr bool DoNotEscape(uint16_t c) {
-  // https://tc39.es/ecma262/#table-json-single-character-escapes
-  return (c >= 0x20 && c <= 0x21) ||
-         (c >= 0x23 && c != 0x5C && (c < 0xD800 || c > 0xDFFF));
-}
-
-// Checks if characters need escaping in a packed input.
-template <typename SrcChar, typename PackedT>
-constexpr bool NeedsEscape(PackedT input) {
-  static_assert(sizeof(PackedT) == sizeof(SrcChar) * 4);
-  constexpr PackedT mask_0x01 =
-      std::numeric_limits<PackedT>::max() / std::numeric_limits<SrcChar>::max();
-  constexpr PackedT mask_0x20 = mask_0x01 * 0x20;
-  constexpr PackedT mask_0x22 = mask_0x01 * 0x22;
-  constexpr PackedT mask_0x5c = mask_0x01 * 0x5c;
-  constexpr PackedT mask_msb = mask_0x01
-                               << (sizeof(SrcChar) * kBitsPerByte - 1);
-  // Escape control characters (< 0x20).
-  const PackedT has_lt_0x20 = input - mask_0x20;
-  // Escape double quotation mark (0x22).
-  const PackedT has_0x22 = (input ^ mask_0x22) - mask_0x01;
-  // Escape backslash (0x5C).
-  const PackedT has_0x5c = (input ^ mask_0x5c) - mask_0x01;
-  // Chars with MSB set don't match ASCII escape characters.
-  const PackedT result_mask = ~input & mask_msb;
-  PackedT result = (has_lt_0x20 | has_0x22 | has_0x5c) & result_mask;
-  if constexpr (sizeof(SrcChar) == sizeof(base::uc16)) {
-    // Escape UTF-16 surrogates (0xD800 <= c <= 0xDFFF).
-    constexpr PackedT mask_0xd800 = mask_0x01 * 0xd800;
-    constexpr PackedT mask_0xf800 = mask_0x01 * 0xf800;
-    const PackedT has_surrogate =
-        (((input & mask_0xf800) ^ mask_0xd800) - mask_0x01) & input & mask_msb;
-    result |= has_surrogate;
-  }
-  return result != 0;
-}
-// LINT.ThenChange(/src/objects/string.cc:StringDoesNotContainEscapeCharacters)
-
-template <typename SrcChar>
-  requires(sizeof(SrcChar) == sizeof(uint8_t))
-bool DoNotEscape(const SrcChar* chars, size_t length,
-                 const DisallowGarbageCollection& no_gc) {
-  bool no_escape = true;
-  using PackedT = uint32_t;
-  static constexpr size_t stride = sizeof(PackedT);
-  size_t i = 0;
-  for (; i + (stride - 1) < length; i += stride) {
-    PackedT packed =
-        base::ReadUnalignedValue<PackedT>(reinterpret_cast<Address>(chars + i));
-    if (V8_UNLIKELY(NeedsEscape<SrcChar>(packed))) break;
-  }
-  for (; i < length; i++) {
-    no_escape = no_escape && DoNotEscape(chars[i]);
-  }
-  return no_escape;
-}
-
-bool IsFastKey(Tagged<String> key, const DisallowGarbageCollection& no_gc) {
-  uint32_t length = key->length();
-  constexpr int kExtraLength = 4; /* optional comma + 2x double quote + colon */
-  if (V8_UNLIKELY(length + kExtraLength > String::kMaxLength)) {
-    return false;
-  };
-  return key->DispatchToSpecificType(
-      absl::Overload{[&](Tagged<SeqOneByteString> str) {
-                       const uint8_t* chars = str->GetChars(no_gc);
-                       return DoNotEscape(chars, length, no_gc);
-                     },
-                     [&](Tagged<ExternalOneByteString> str) {
-                       const uint8_t* chars = str->GetChars();
-                       return DoNotEscape(chars, length, no_gc);
-                     },
-                     [&](Tagged<String> str) { return false; }});
-}
 
 bool CanFastSerializeJSArray(Isolate* isolate, Tagged<JSArray> object) {
   // If the no elements protector is intact, Array.prototype and
@@ -831,7 +731,7 @@ JsonStringifier::Result JsonStringifier::StackPush(Handle<Object> object,
     for (size_t i = 0; i < size; ++i) {
       if (*stack_[i].second == raw_obj) {
         AllowGarbageCollection allow_to_return_error;
-        Handle<String> circle_description =
+        DirectHandle<String> circle_description =
             ConstructCircularStructureErrorMessage(key, i);
         DirectHandle<Object> error = factory()->NewTypeError(
             MessageTemplate::kCircularStructure, circle_description);
@@ -881,14 +781,18 @@ class CircularStructureMessageBuilder {
     builder_.AppendCStringLiteral("...");
   }
 
-  MaybeDirectHandle<String> Finish() { return builder_.Finish(); }
+  DirectHandle<String> Finish() { return builder_.Finish().ToHandleChecked(); }
 
  private:
+  // This threshold must be sufficiently far below String::kMaxLength that
+  // the {builder_}'s result can never exceed that limit.
+  static constexpr uint32_t kMaxPrintedStringLength = 1000;
+
   void AppendConstructorName(DirectHandle<Object> object) {
     builder_.AppendCharacter('\'');
     DirectHandle<String> constructor_name = JSReceiver::GetConstructorName(
         builder_.isolate(), Cast<JSReceiver>(object));
-    builder_.AppendString(constructor_name);
+    builder_.AppendStringCapped(constructor_name, kMaxPrintedStringLength);
     builder_.AppendCharacter('\'');
   }
 
@@ -906,7 +810,7 @@ class CircularStructureMessageBuilder {
       builder_.AppendCStringLiteral("<anonymous>");
     } else {
       builder_.AppendCStringLiteral("property '");
-      builder_.AppendString(key_as_string);
+      builder_.AppendStringCapped(key_as_string, kMaxPrintedStringLength);
       builder_.AppendCharacter('\'');
     }
   }
@@ -927,7 +831,7 @@ class CircularStructureMessageBuilder {
   static constexpr const char* kLinePrefix = "\n    |     ";
 };
 
-Handle<String> JsonStringifier::ConstructCircularStructureErrorMessage(
+DirectHandle<String> JsonStringifier::ConstructCircularStructureErrorMessage(
     DirectHandle<Object> last_key, size_t start_index) {
   DCHECK(start_index < stack_.size());
   CircularStructureMessageBuilder builder(isolate_);
@@ -960,11 +864,7 @@ Handle<String> JsonStringifier::ConstructCircularStructureErrorMessage(
 
   builder.AppendClosingLine(last_key);
 
-  Handle<String> result;
-  ASSIGN_RETURN_ON_EXCEPTION_VALUE(isolate_, result,
-                                   indirect_handle(builder.Finish(), isolate_),
-                                   factory()->empty_string());
-  return result;
+  return builder.Finish();
 }
 
 bool MayHaveInterestingProperties(Isolate* isolate, Tagged<JSReceiver> object) {
@@ -1082,10 +982,34 @@ JsonStringifier::Result JsonStringifier::Serialize_(Handle<JSAny> object,
     case HOLE_TYPE:
       UNREACHABLE();
 #if V8_ENABLE_WEBASSEMBLY
-    case WASM_STRUCT_TYPE:
     case WASM_CUSTOM_MAP_TYPE:
+      // WasmCustomMaps always switch to their wrapper before being exposed to
+      // JS.
+      UNREACHABLE();
+    case WASM_STRUCT_TYPE:
     case WASM_ARRAY_TYPE:
-      return UNCHANGED;
+      if (!v8_flags.wasm_custom_descriptors) return UNCHANGED;
+      if (property_list_.is_null() ||
+          IsNull(Cast<HeapObject>(*object)->map()->prototype())) {
+        if (deferred_string_key) SerializeDeferredKey(comma, key);
+        AppendCStringLiteral("{}");
+        return SUCCESS;
+      }
+      // A replacer array queries properties via [[Get]], which walks the
+      // prototype chain and may invoke getters or encounter cycles.
+      if (!need_stack_) {
+        need_stack_ = true;
+        return NEED_STACK;
+      }
+      if (deferred_string_key) SerializeDeferredKey(comma, key);
+      {
+        Result stack_push = StackPush(object, key);
+        if (stack_push != SUCCESS) return stack_push;
+        Result result = SerializeJSReceiverSlow(Cast<JSReceiver>(object));
+        if (result != SUCCESS) return result;
+        StackPop();
+        return SUCCESS;
+      }
 #endif
     default:
       if (InstanceTypeChecker::IsString(instance_type)) {
@@ -1443,26 +1367,6 @@ JsonStringifier::Result JsonStringifier::SerializeJSObject(
           EXCEPTION);
     }
 
-    // Handle Lazy Closures
-    if (Handle<SharedFunctionInfo> shared;
-        TryCast<SharedFunctionInfo>(property, &shared)) {
-      if (Tagged<PrototypeSharedClosureInfo> closure_infos;
-          map->TryGetPrototypeSharedClosureInfo(&closure_infos)) {
-        DirectHandle<FeedbackCell> feedback_cell(
-            closure_infos->closure_feedback_cell_array()->get(
-                shared->feedback_slot()),
-            isolate_);
-        property =
-            Factory::JSFunctionBuilder{
-                isolate_, shared, handle(closure_infos->context(), isolate_)}
-                .set_feedback_cell(feedback_cell)
-                .set_allocation_type(AllocationType::kYoung)
-                .Build();
-      } else {
-        UNREACHABLE();
-      }
-    }
-
     Result result = SerializeProperty(property, comma, key_name);
     if (!comma && result == SUCCESS) comma = true;
     if (result == EXCEPTION || result == NEED_STACK) return result;
@@ -1488,7 +1392,7 @@ JsonStringifier::Result JsonStringifier::SerializeJSReceiverSlow(
   AppendCharacter('{');
   Indent();
   bool comma = false;
-  uint32_t contents_len = contents->ulength().value();
+  const uint32_t contents_len = contents->length().value();
   for (uint32_t i = 0; i < contents_len; i++) {
     Handle<String> key(Cast<String>(contents->get(i)), isolate_);
     Handle<Object> property;
@@ -1551,7 +1455,7 @@ bool JsonStringifier::SerializeStringUnchecked_(
   size_t uncopied_src_index = 0;  // Index of first char not copied yet.
   for (size_t i = 0; i < src.size(); i++) {
     SrcChar c = src[i];
-    if (raw_json || DoNotEscape(c)) {
+    if (raw_json || json::DoNotEscape(c)) {
       continue;
     } else if (sizeof(SrcChar) != 1 &&
                base::IsInRange(c, static_cast<SrcChar>(0xD800),
@@ -1635,7 +1539,7 @@ bool JsonStringifier::SerializeString_(Tagged<String> string,
     size_t uncopied_src_index = 0;  // Index of first char not copied yet.
     for (size_t i = 0; i < vector.size(); i++) {
       SrcChar c = vector.at(i);
-      if (raw_json || DoNotEscape(c)) {
+      if (raw_json || json::DoNotEscape(c)) {
         continue;
       } else if (sizeof(SrcChar) != 1 &&
                  base::IsInRange(c, static_cast<SrcChar>(0xD800),
@@ -1738,7 +1642,7 @@ bool JsonStringifier::TrySerializeSimplePropertyKey(
             key.address() + key->Size());
 #if DEBUG
   for (size_t i = 0; i < length; ++i) {
-    DCHECK(DoNotEscape(chars[i]));
+    DCHECK(json::DoNotEscape(chars[i]));
   }
 #endif  // DEBUG
   no_extend.AppendChars(chars, length);
@@ -2353,10 +2257,11 @@ class FastJsonStringifier {
                                   const DisallowGarbageCollection& no_gc);
 
   using FastIterableState = DescriptorArray::FastIterableState;
-  static constexpr uint32_t kGlobalInterruptBudget = 200000;
+  static constexpr int32_t kGlobalInterruptBudget = 200000;
   static constexpr uint32_t kArrayInterruptLength = 4000;
 
   Isolate* isolate_;
+  int32_t interrupt_budget_ = kGlobalInterruptBudget;
   OutBuffer<Char> buffer_;
   base::SmallVector<ContinuationRecord, 16> stack_;
 
@@ -2538,7 +2443,7 @@ FastJsonStringifier<Char>::SerializeObjectKey(
     } else {
       max_length = MaxEscapedStringLength(length);
     }
-    max_length += 4 /* optional comma + 2x double quote + colon */;
+    max_length += json::kJsonFastKeyExtraChars;
     if (V8_UNLIKELY(!EnsureCapacity(max_length))) {
       return FastJsonStringifierObjectKeyResult::kSlowPath;
     }
@@ -2546,13 +2451,13 @@ FastJsonStringifier<Char>::SerializeObjectKey(
     AppendCharacterUnchecked('"');
     FastJsonStringifierObjectKeyResult result;
     if constexpr (no_escaping) {
-      DCHECK(IsFastKey(obj, no_gc));
+      DCHECK(json::IsFastKey(obj, no_gc));
       SLOW_DCHECK(String::DoesNotContainEscapeCharacters(obj));
       AppendStringNoEscapes(chars, length, no_gc);
       result = FastJsonStringifierObjectKeyResult::kSuccess;
     } else {
       bool needs_escaping = AppendString(chars, length, no_gc);
-      DCHECK_IMPLIES(needs_escaping, !IsFastKey(obj, no_gc));
+      DCHECK_IMPLIES(needs_escaping, !json::IsFastKey(obj, no_gc));
       SLOW_DCHECK(needs_escaping !=
                   String::DoesNotContainEscapeCharacters(obj));
       result = sizeof(StringChar) == 1 && !needs_escaping
@@ -2667,6 +2572,22 @@ FastJsonStringifierResult FastJsonStringifier<Char>::TrySerializeSimpleObject(
       return JS_OBJECT;
     case JS_ARRAY_TYPE:
       return JS_ARRAY;
+#if V8_ENABLE_WEBASSEMBLY
+    case WASM_ARRAY_TYPE:
+      if (!v8_flags.wasm_custom_descriptors) return SLOW_PATH;
+      DCHECK(IsNull(map->prototype()));
+      AppendCStringLiteral("{}");
+      return SUCCESS;
+    case WASM_STRUCT_TYPE:
+      if (!v8_flags.wasm_custom_descriptors) return SLOW_PATH;
+      if (!IsNull(map->prototype()) &&
+          V8_UNLIKELY(MayHaveInterestingProperties(
+              isolate_, Cast<JSReceiver>(map->prototype())))) {
+        return SLOW_PATH;
+      }
+      AppendCStringLiteral("{}");
+      return SUCCESS;
+#endif
     default:
       return SLOW_PATH;
   }
@@ -2806,6 +2727,7 @@ FastJsonStringifierResult FastJsonStringifier<Char>::SerializeJSObject(
   }
   AppendCharacter('{');
   const uint16_t nof_descriptors = map->NumberOfOwnDescriptors();
+  interrupt_budget_ -= nof_descriptors;
   const uint8_t in_object_properties = map->GetInObjectProperties();
   const uint8_t in_object_properties_start =
       map->GetInObjectPropertiesStartInWords();
@@ -2900,7 +2822,7 @@ FastJsonStringifierResult FastJsonStringifier<Char>::ResumeJSObject(
       if constexpr (fast_iterable_state == FastIterableState::kUnknown) {
         // Even if we don't serialize the key, check if it is fast iterable to
         // avoid false positives in DescriptorArray::fast_iterable.
-        if (!IsFastKey(key_name, no_gc)) {
+        if (!json::IsFastKey(key_name, no_gc)) {
           descriptors->set_fast_iterable(FastIterableState::kJsonSlow);
         }
       }
@@ -3142,7 +3064,7 @@ FastJsonStringifierResult FastJsonStringifier<Char>::SerializeFixedArrayElement(
             ContinuationRecord::ForJSArrayResume<kind, with_interrupt_checks>(
                 elements, i + 1, length));
         if constexpr (!with_interrupt_checks) {
-          if (result == JS_OBJECT) {
+          if (result == JS_OBJECT && V8_LIKELY(--interrupt_budget_ > 0)) {
             DisallowGarbageCollection no_gc;
             FastJsonStringifierResult obj_result =
                 SerializeJSObject(Cast<JSObject>(obj), no_gc);
@@ -3181,6 +3103,7 @@ FastJsonStringifierResult FastJsonStringifier<Char>::ResumeFrom(
 
   initial_jsobject_proto_ = old_stringifier.initial_jsobject_proto_;
   initial_jsarray_proto_ = old_stringifier.initial_jsarray_proto_;
+  interrupt_budget_ = old_stringifier.interrupt_budget_;
   stack_ = old_stringifier.stack_;
   ContinuationRecord cont = stack_.back();
   stack_.pop_back();
@@ -3283,15 +3206,12 @@ FastJsonStringifierResult FastJsonStringifier<Char>::SerializeObject(
   // GCMole doesn't handle kNoGC interrupts correctly.
   DisableGCMole no_gc_mole;
 
-  uint32_t interrupt_budget = kGlobalInterruptBudget;
-
   FastJsonStringifierResult result;
   while (true) {
-    --interrupt_budget;
-    if (V8_UNLIKELY(interrupt_budget == 0)) {
+    if (V8_UNLIKELY(--interrupt_budget_ <= 0)) {
       result = HandleInterruptAndCheckCycle();
       if (V8_UNLIKELY(result != SUCCESS)) return result;
-      interrupt_budget = kGlobalInterruptBudget;
+      interrupt_budget_ = kGlobalInterruptBudget;
     }
     switch (cont.type()) {
       case ContinuationRecord::kObject: {
@@ -3465,7 +3385,7 @@ bool FastJsonStringifier<Char>::AppendStringScalar(
     size_t uncopied_src_index, const DisallowGarbageCollection& no_gc) {
   bool needs_escaping = false;
   for (size_t i = start; i < length;) {
-    if (V8_LIKELY(DoNotEscape(chars[i]))) {
+    if (V8_LIKELY(json::DoNotEscape(chars[i]))) {
       i++;
       continue;
     }
@@ -3492,7 +3412,7 @@ bool FastJsonStringifier<Char>::AppendStringSWAR(
   for (; i + (stride - 1) < length; i += stride) {
     PackedT packed =
         base::ReadUnalignedValue<PackedT>(reinterpret_cast<Address>(chars + i));
-    if (V8_UNLIKELY(NeedsEscape<SrcChar>(packed))) {
+    if (V8_UNLIKELY(json::NeedsEscape<SrcChar>(packed))) {
       return AppendStringScalar(chars, length, i, uncopied_src_index, no_gc);
     }
   }
@@ -3500,12 +3420,12 @@ bool FastJsonStringifier<Char>::AppendStringSWAR(
     if (length - uncopied_src_index >= stride) {
       PackedT tail = base::ReadUnalignedValue<PackedT>(
           reinterpret_cast<Address>(chars + length - stride));
-      if (V8_UNLIKELY(NeedsEscape<SrcChar>(tail))) {
+      if (V8_UNLIKELY(json::NeedsEscape<SrcChar>(tail))) {
         return AppendStringScalar(chars, length, i, uncopied_src_index, no_gc);
       }
     } else {
       for (; i < length; i++) {
-        if (V8_UNLIKELY(!DoNotEscape(chars[i]))) {
+        if (V8_UNLIKELY(!json::DoNotEscape(chars[i]))) {
           return AppendStringScalar(chars, length, i, uncopied_src_index,
                                     no_gc);
         }

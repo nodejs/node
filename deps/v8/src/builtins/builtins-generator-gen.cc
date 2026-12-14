@@ -20,13 +20,6 @@ class GeneratorBuiltinsAssembler : public CodeStubAssembler {
       : CodeStubAssembler(state) {}
 
  protected:
-  // Currently, AsyncModules in V8 are built on top of JSAsyncFunctionObjects
-  // with an initial yield. Thus, we need some way to 'resume' the
-  // underlying JSAsyncFunctionObject owned by an AsyncModule. To support this
-  // the body of resume is factored out below, and shared by JSGeneratorObject
-  // prototype methods as well as AsyncModuleEvaluate. The only difference
-  // between AsyncModuleEvaluate and JSGeneratorObject::PrototypeNext is
-  // the expected receiver.
   void InnerResume(CodeStubArguments* args, TNode<JSGeneratorObject> receiver,
                    TNode<Object> value, TNode<Context> context,
                    JSGeneratorObject::ResumeMode resume_mode,
@@ -153,26 +146,6 @@ void GeneratorBuiltinsAssembler::GeneratorPrototypeResume(
   InnerResume(args, generator, value, context, resume_mode, method_name);
 }
 
-TF_BUILTIN(AsyncModuleEvaluate, GeneratorBuiltinsAssembler) {
-  const int kValueArg = 0;
-
-  auto argc = UncheckedParameter<Int32T>(Descriptor::kJSActualArgumentsCount);
-  CodeStubArguments args(this, argc);
-
-  TNode<Object> receiver = args.GetReceiver();
-  TNode<Object> value = args.GetOptionalArgumentValue(kValueArg);
-  auto context = Parameter<Context>(Descriptor::kContext);
-
-  // AsyncModules act like JSAsyncFunctions. Thus we check here
-  // that the {receiver} is a JSAsyncFunction.
-  char const* const method_name = "[AsyncModule].evaluate";
-  ThrowIfNotInstanceType(context, receiver, JS_ASYNC_FUNCTION_OBJECT_TYPE,
-                         method_name);
-  TNode<JSAsyncFunctionObject> async_function = CAST(receiver);
-  InnerResume(&args, async_function, value, context, JSGeneratorObject::kNext,
-              method_name);
-}
-
 // https://tc39.es/ecma262/#sec-generator.prototype.next
 TF_BUILTIN(GeneratorPrototypeNext, GeneratorBuiltinsAssembler) {
   const int kValueArg = 0;
@@ -229,14 +202,6 @@ TF_BUILTIN(SuspendGeneratorBaseline, GeneratorBuiltinsAssembler) {
   auto parameter_count = LoadParameterCountWithoutReceiverFromBaseline();
   auto suspend_id = SmiTag(UncheckedParameter<IntPtrT>(Descriptor::kSuspendId));
   StoreJSGeneratorObjectContinuation(generator, suspend_id);
-  // Store the bytecode offset in the [input_or_debug_pos] field, to be used by
-  // the inspector.
-  auto bytecode_offset =
-      SmiTag(UncheckedParameter<IntPtrT>(Descriptor::kBytecodeOffset));
-  // Avoid the write barrier by using the generic helper.
-  StoreObjectFieldNoWriteBarrier(
-      generator, offsetof(JSGeneratorObject, input_or_debug_pos_),
-      bytecode_offset);
 
   TNode<FixedArray> parameters_and_registers =
       LoadJSGeneratorObjectParametersAndRegisters(generator);
@@ -283,6 +248,10 @@ TF_BUILTIN(SuspendGeneratorBaseline, GeneratorBuiltinsAssembler) {
 
 // TODO(cbruni): Merge with corresponding bytecode handler.
 TF_BUILTIN(ResumeGeneratorBaseline, GeneratorBuiltinsAssembler) {
+  // Like the ResumeGenerator bytecode handler, except that baseline code
+  // always has a feedback vector.
+  UndoInvocationCountForResume(LoadFeedbackVectorFromBaseline());
+
   auto generator = Parameter<JSGeneratorObject>(Descriptor::kGeneratorObject);
   auto parameter_count = LoadParameterCountWithoutReceiverFromBaseline();
 
@@ -313,7 +282,10 @@ TF_BUILTIN(ResumeGeneratorBaseline, GeneratorBuiltinsAssembler) {
       },
       1, kNoLoopUnrolling, IndexAdvanceMode::kPost);
 
-  Return(LoadJSGeneratorObjectInputOrDebugPos(generator));
+  TNode<JSAny> input = LoadJSGeneratorObjectInput(generator);
+  StoreObjectFieldRoot(generator, offsetof(JSGeneratorObject, input_),
+                       RootIndex::kUndefinedValue);
+  Return(input);
 }
 
 TF_BUILTIN(ResumeGeneratorTrampoline_WithCatch, GeneratorBuiltinsAssembler) {
@@ -336,11 +308,6 @@ TF_BUILTIN(ResumeGeneratorTrampoline_WithCatch, GeneratorBuiltinsAssembler) {
   StoreObjectFieldNoWriteBarrier(
       receiver, offsetof(JSGeneratorObject, continuation_),
       SmiConstant(JSGeneratorObject::kGeneratorClosed));
-  // Note: While a closed generator doesn't strictly leak yielded_value_ to JS,
-  // we clear it here as defense-in-depth to avoid leaving TheHole in the
-  // object.
-  StoreObjectFieldRoot(receiver, offsetof(JSGeneratorObject, yielded_value_),
-                       RootIndex::kUndefinedValue);
   CallRuntime(Runtime::kReThrow, context, var_exception.value());
   Unreachable();
 }

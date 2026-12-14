@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <type_traits>
+
 #include "src/codegen/flush-instruction-cache.h"
 #include "src/codegen/macro-assembler.h"
 #include "src/deoptimizer/deoptimizer.h"
@@ -57,7 +59,7 @@ Float64 RegisterValues::GetDoubleRegister(unsigned n) const {
 }
 
 void RegisterValues::SetDoubleRegister(unsigned n, Float64 value) {
-  V8_ASSUME(n < 2 * arraysize(simd128_registers_));
+  V8_ASSUME(n < 2 * std::extent_v<decltype(simd128_registers_)>);
   const Address start = reinterpret_cast<Address>(simd128_registers_);
   const size_t offset = n * sizeof(Float64);
   base::WriteUnalignedValue(start + offset, value);

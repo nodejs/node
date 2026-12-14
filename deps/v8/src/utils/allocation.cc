@@ -83,8 +83,10 @@ v8::VirtualAddressSpace* GetPlatformVirtualAddressSpace() {
 
 #ifdef V8_ENABLE_SANDBOX
 v8::PageAllocator* GetSandboxPageAllocator() {
-  CHECK(Sandbox::current()->is_initialized());
-  return Sandbox::current()->page_allocator();
+  Sandbox* sandbox = Sandbox::current();
+  CHECK_NOT_NULL(sandbox);
+  CHECK(sandbox->is_initialized());
+  return sandbox->page_allocator();
 }
 #endif
 
@@ -197,7 +199,9 @@ void ReleasePages(v8::PageAllocator* page_allocator, void* address, size_t size,
   DCHECK_NOT_NULL(page_allocator);
   DCHECK_LT(new_size, size);
   DCHECK(IsAligned(new_size, page_allocator->CommitPageSize()));
-  CHECK(page_allocator->ReleasePages(address, size, new_size));
+  if (!page_allocator->ReleasePages(address, size, new_size)) {
+    V8::FatalProcessOutOfMemory(nullptr, "ReleasePages");
+  }
 }
 
 bool SetPermissions(v8::PageAllocator* page_allocator, void* address,
@@ -380,6 +384,15 @@ void VirtualMemoryCage::Free() {
     size_ = 0;
     page_allocator_.reset();
     reservation_.Free();
+  }
+}
+
+void VirtualMemoryCage::Reset() {
+  if (IsReserved()) {
+    base_ = kNullAddress;
+    size_ = 0;
+    page_allocator_.reset();
+    reservation_.Reset();
   }
 }
 

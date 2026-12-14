@@ -53,7 +53,7 @@ TEST_F(InstructionSchedulerTurboshaftArm64Test, ParallelLdrQFmulStrQ) {
 
   // All the loads are the longest latency, so they will be scheduled first.
   for (unsigned i = 0; i < kNumLoads; ++i) {
-    EXPECT_EQ(kArm64LdrQ, s[i]->arch_opcode());
+    EXPECT_EQ(kArm64LdrVq, s[i]->arch_opcode());
   }
 
   constexpr int32_t kArithBase = kNumLoads;
@@ -62,13 +62,13 @@ TEST_F(InstructionSchedulerTurboshaftArm64Test, ParallelLdrQFmulStrQ) {
   EXPECT_EQ(kArm64FMul, s[kArithBase + 2]->arch_opcode());
   EXPECT_EQ(kArm64FMul, s[kArithBase + 3]->arch_opcode());
   EXPECT_EQ(kArm64FMul, s[kArithBase + 4]->arch_opcode());
-  EXPECT_EQ(kArm64StrQ, s[kArithBase + 5]->arch_opcode());
+  EXPECT_EQ(kArm64StrVq, s[kArithBase + 5]->arch_opcode());
   EXPECT_EQ(kArm64FMul, s[kArithBase + 6]->arch_opcode());
-  EXPECT_EQ(kArm64StrQ, s[kArithBase + 7]->arch_opcode());
-  EXPECT_EQ(kArm64StrQ, s[kArithBase + 8]->arch_opcode());
-  EXPECT_EQ(kArm64StrQ, s[kArithBase + 9]->arch_opcode());
-  EXPECT_EQ(kArm64StrQ, s[kArithBase + 10]->arch_opcode());
-  EXPECT_EQ(kArm64StrQ, s[kArithBase + 11]->arch_opcode());
+  EXPECT_EQ(kArm64StrVq, s[kArithBase + 7]->arch_opcode());
+  EXPECT_EQ(kArm64StrVq, s[kArithBase + 8]->arch_opcode());
+  EXPECT_EQ(kArm64StrVq, s[kArithBase + 9]->arch_opcode());
+  EXPECT_EQ(kArm64StrVq, s[kArithBase + 10]->arch_opcode());
+  EXPECT_EQ(kArm64StrVq, s[kArithBase + 11]->arch_opcode());
 }
 
 TEST_F(InstructionSchedulerTurboshaftArm64Test, LdrQIntoFMA) {
@@ -101,23 +101,23 @@ TEST_F(InstructionSchedulerTurboshaftArm64Test, LdrQIntoFMA) {
 
   // First loads.
   for (int i = 0; i < 6; ++i) {
-    EXPECT_EQ(kArm64LdrQ, s[i]->arch_opcode());
+    EXPECT_EQ(kArm64LdrVq, s[i]->arch_opcode());
   }
 
   // Then one fma.
   EXPECT_EQ(kArm64Ffma, s[6]->arch_opcode());
 
   // Then three loads.
-  EXPECT_EQ(kArm64LdrQ, s[7]->arch_opcode());
-  EXPECT_EQ(kArm64LdrQ, s[8]->arch_opcode());
-  EXPECT_EQ(kArm64LdrQ, s[9]->arch_opcode());
+  EXPECT_EQ(kArm64LdrVq, s[7]->arch_opcode());
+  EXPECT_EQ(kArm64LdrVq, s[8]->arch_opcode());
+  EXPECT_EQ(kArm64LdrVq, s[9]->arch_opcode());
 
   // Then one fma.
   EXPECT_EQ(kArm64Ffma, s[10]->arch_opcode());
 
   // Then two loads.
-  EXPECT_EQ(kArm64LdrQ, s[11]->arch_opcode());
-  EXPECT_EQ(kArm64LdrQ, s[12]->arch_opcode());
+  EXPECT_EQ(kArm64LdrVq, s[11]->arch_opcode());
+  EXPECT_EQ(kArm64LdrVq, s[12]->arch_opcode());
 
   // Final three fmas.
   EXPECT_EQ(kArm64Ffma, s[13]->arch_opcode());
@@ -166,7 +166,7 @@ TEST_F(InstructionSchedulerTurboshaftArm64Test, LdrQIntoFixedFP) {
   int early_loads = 0;
   int early_divides = 0;
   for (unsigned i = 0; i <= kNumLoads; ++i) {
-    if (s[i]->arch_opcode() == kArm64LdrQ) {
+    if (s[i]->arch_opcode() == kArm64LdrVq) {
       ++early_loads;
     } else {
       EXPECT_EQ(kArm64FDiv, s[i]->arch_opcode());
@@ -180,14 +180,14 @@ TEST_F(InstructionSchedulerTurboshaftArm64Test, LdrQIntoFixedFP) {
   EXPECT_EQ(kArm64FMul, s[kArithBase + 1]->arch_opcode());
   EXPECT_EQ(kArm64FAdd, s[kArithBase + 2]->arch_opcode());
   EXPECT_EQ(kArm64FSub, s[kArithBase + 3]->arch_opcode());
-  EXPECT_EQ(kArm64StrQ, s[kArithBase + 4]->arch_opcode());
+  EXPECT_EQ(kArm64StrVq, s[kArithBase + 4]->arch_opcode());
   EXPECT_EQ(kArm64FMin, s[kArithBase + 5]->arch_opcode());
-  EXPECT_EQ(kArm64StrQ, s[kArithBase + 6]->arch_opcode());
+  EXPECT_EQ(kArm64StrVq, s[kArithBase + 6]->arch_opcode());
   EXPECT_EQ(kArm64FMax, s[kArithBase + 7]->arch_opcode());
-  EXPECT_EQ(kArm64StrQ, s[kArithBase + 8]->arch_opcode());
-  EXPECT_EQ(kArm64StrQ, s[kArithBase + 9]->arch_opcode());
-  EXPECT_EQ(kArm64StrQ, s[kArithBase + 10]->arch_opcode());
-  EXPECT_EQ(kArm64StrQ, s[kArithBase + 11]->arch_opcode());
+  EXPECT_EQ(kArm64StrVq, s[kArithBase + 8]->arch_opcode());
+  EXPECT_EQ(kArm64StrVq, s[kArithBase + 9]->arch_opcode());
+  EXPECT_EQ(kArm64StrVq, s[kArithBase + 10]->arch_opcode());
+  EXPECT_EQ(kArm64StrVq, s[kArithBase + 11]->arch_opcode());
 }
 
 #endif  // V8_ENABLE_SIMD128
@@ -232,7 +232,7 @@ TEST_F(InstructionSchedulerTurboshaftArm64Test, LdrSIntoFixedFP) {
   int early_loads = 0;
   int early_divides = 0;
   for (unsigned i = 0; i <= kNumLoads; ++i) {
-    if (s[i]->arch_opcode() == kArm64LdrS) {
+    if (s[i]->arch_opcode() == kArm64LdrVs) {
       ++early_loads;
     } else {
       EXPECT_EQ(kArm64Float32Div, s[i]->arch_opcode());
@@ -252,13 +252,13 @@ TEST_F(InstructionSchedulerTurboshaftArm64Test, LdrSIntoFixedFP) {
   }
   EXPECT_EQ(kArm64Float32Sub, s[kArithBase + 3]->arch_opcode());
   EXPECT_EQ(kArm64Float32Min, s[kArithBase + 4]->arch_opcode());
-  EXPECT_EQ(kArm64StrS, s[kArithBase + 5]->arch_opcode());
+  EXPECT_EQ(kArm64StrVs, s[kArithBase + 5]->arch_opcode());
   EXPECT_EQ(kArm64Float32Max, s[kArithBase + 6]->arch_opcode());
-  EXPECT_EQ(kArm64StrS, s[kArithBase + 7]->arch_opcode());
-  EXPECT_EQ(kArm64StrS, s[kArithBase + 8]->arch_opcode());
-  EXPECT_EQ(kArm64StrS, s[kArithBase + 9]->arch_opcode());
-  EXPECT_EQ(kArm64StrS, s[kArithBase + 10]->arch_opcode());
-  EXPECT_EQ(kArm64StrS, s[kArithBase + 11]->arch_opcode());
+  EXPECT_EQ(kArm64StrVs, s[kArithBase + 7]->arch_opcode());
+  EXPECT_EQ(kArm64StrVs, s[kArithBase + 8]->arch_opcode());
+  EXPECT_EQ(kArm64StrVs, s[kArithBase + 9]->arch_opcode());
+  EXPECT_EQ(kArm64StrVs, s[kArithBase + 10]->arch_opcode());
+  EXPECT_EQ(kArm64StrVs, s[kArithBase + 11]->arch_opcode());
 }
 
 TEST_F(InstructionSchedulerTurboshaftArm64Test, ScheduleBackwards) {

@@ -150,6 +150,9 @@ class ExceptionHandlerInfo;
   V(Int32Multiply)                             \
   V(Int32MultiplyOverflownBits)                \
   V(Int32Divide)                               \
+  V(Int32Modulus)                              \
+  V(Int32Max)                                  \
+  V(Int32Min)                                  \
   V(Int32Increment)                            \
   V(Int32Decrement)                            \
   V(Int32AddWithOverflow)                      \
@@ -180,6 +183,7 @@ class ExceptionHandlerInfo;
   V(Float64Round)                       \
   V(Float64Compare)                     \
   V(Float64SameValue)                   \
+  V(Float64IsNan)                       \
   V(Float64ToBoolean)                   \
   V(Float64Ieee754Unary)                \
   V(Float64Ieee754Binary)               \
@@ -214,9 +218,13 @@ class ExceptionHandlerInfo;
   V(NewConsString)                  \
   V(MapPrototypeGet)                \
   V(MapPrototypeGetInt32Key)        \
+  V(MapPrototypeHas)                \
+  V(MapPrototypeHasInt32Key)        \
   V(SetPrototypeHas)                \
   V(WeakMapPrototypeGet)            \
   V(ObjectIsArray)                  \
+  V(RegExpDataQuickCheckRejects)    \
+  V(RegExpExecQuickCheckRejects)    \
   V(ProcessWasmArgument)
 
 #define TURBOLEV_NON_VALUE_NODE_LIST(V) \
@@ -259,6 +267,7 @@ class ExceptionHandlerInfo;
   V(HoleyFloat64ToTagged)               \
   V(Int32ToNumber)                      \
   V(IntPtrToNumber)                     \
+  V(ReturnedValue)                      \
   V(Uint32ToNumber)                     \
   V(UnsafeFloat64ToInt32)               \
   V(UnsafeHoleyFloat64ToInt32)          \
@@ -269,12 +278,14 @@ class ExceptionHandlerInfo;
   V(UnsafeSmiTagHoleyFloat64)           \
   V(UnsafeSmiTagIntPtr)                 \
   V(UnsafeSmiTagUint32)                 \
-  V(UnsafeSmiUntag)
+  V(UnsafeSmiUntag)                     \
+  V(UnsafeUint32ToInt32)
 
 #define VALUE_NODE_LIST(V)                    \
   V(Identity)                                 \
   V(DeadValue)                                \
-  V(AllocationBlock)                          \
+  V(FoldedAllocation)                         \
+  V(SubAllocation)                            \
   V(ArgumentsElements)                        \
   V(ArgumentsLength)                          \
   V(RestLength)                               \
@@ -306,7 +317,7 @@ class ExceptionHandlerInfo;
   V(DeleteProperty)                           \
   V(EnsureWritableFastElements)               \
   V(ExtendPropertiesBackingStore)             \
-  V(InlinedAllocation)                        \
+  V(Allocation)                               \
   V(ForInPrepare)                             \
   V(ForInNext)                                \
   V(GeneratorRestoreRegister)                 \
@@ -320,6 +331,7 @@ class ExceptionHandlerInfo;
   V(LoadContextSlot)                          \
   V(LoadFloat64)                              \
   V(LoadInt32)                                \
+  V(LoadUint32)                               \
   V(LoadTaggedFieldByFieldIndex)              \
   V(LoadFixedArrayElement)                    \
   V(LoadFixedDoubleArrayElement)              \
@@ -353,6 +365,8 @@ class ExceptionHandlerInfo;
   V(Phi)                                      \
   V(RegisterInput)                            \
   V(CheckedInternalizedString)                \
+  V(CheckedFloat64ToIndex)                    \
+  V(CheckedHoleyFloat64ToIndex)               \
   V(TruncateCheckedNumberAsSafeIntToInt32)    \
   V(TruncateUnsafeNumberAsSafeIntToInt32)     \
   V(TruncateFloat64AsSafeIntToInt32)          \
@@ -361,7 +375,8 @@ class ExceptionHandlerInfo;
   V(TruncateUnsafeNumberOrOddballToInt32)     \
   V(TruncateFloat64ToInt32)                   \
   V(TruncateHoleyFloat64ToInt32)              \
-  V(TruncateUint32ToInt32)                    \
+  V(BitcastUint32ToInt32)                     \
+  V(BitcastInt32ToUint32)                     \
   V(Int32ToUint8Clamped)                      \
   V(Uint32ToUint8Clamped)                     \
   V(Float64ToUint8Clamped)                    \
@@ -387,6 +402,8 @@ class ExceptionHandlerInfo;
   V(StringConcat)                             \
   V(StringIndexOf)                            \
   IF_INTL(V, StringLocaleCompareIntl)         \
+  IF_INTL(V, StringToLowerCaseIntl)           \
+  IF_INTL(V, StringToUpperCaseIntl)           \
   V(ConsStringMap)                            \
   V(UnwrapStringWrapper)                      \
   V(ToBoolean)                                \
@@ -409,12 +426,12 @@ class ExceptionHandlerInfo;
   V(UpdateJSArrayLength)                      \
   V(VirtualObject)                            \
   V(GetContinuationPreservedEmbedderData)     \
-  V(ReturnedValue)                            \
   V(StringSlice)                              \
   V(StringSubstring)                          \
   CONSTANT_VALUE_NODE_LIST(V)                 \
   CONVERSION_NODE_LIST(V)                     \
   INT32_OPERATIONS_NODE_LIST(V)               \
+  V(Uint32Compare)                            \
   FLOAT64_OPERATIONS_NODE_LIST(V)             \
   SMI_OPERATIONS_NODE_LIST(V)                 \
   GENERIC_OPERATIONS_NODE_LIST(V)             \
@@ -475,7 +492,9 @@ class ExceptionHandlerInfo;
   V(StoreFixedDoubleArrayElement)             \
   V(StoreFixedDoubleArrayHole)                \
   V(StoreFixedHoleyDoubleArrayElement)        \
+  V(InitializeFixedHoleyDoubleArrayElement)   \
   V(StoreInt32)                               \
+  V(StoreUint32)                              \
   V(StoreFloat64)                             \
   V(StoreIntTypedArrayElement)                \
   V(StoreDoubleTypedArrayElement)             \
@@ -492,7 +511,7 @@ class ExceptionHandlerInfo;
   V(StoreTrustedPointerFieldWithWriteBarrier) \
   V(HandleNoHeapWritesInterrupt)              \
   V(ReduceInterruptBudgetForLoop)             \
-  V(ReduceInterruptBudgetForReturn)           \
+  V(ReduceInterruptBudgetForEntry)            \
   V(ThrowReferenceErrorIfTdzHole)             \
   V(ThrowSuperNotCalledIfTdzHole)             \
   V(ThrowSuperAlreadyCalledIfNotTdzHole)      \
@@ -521,12 +540,14 @@ class ExceptionHandlerInfo;
   V(BranchIfHoleyFloat64ToBooleanTrue)       \
   V(BranchIfFloat64IsHole)                   \
   IF_UD(V, BranchIfFloat64IsUndefinedOrHole) \
+  V(BranchIfFloat64IsNan)                    \
   V(BranchIfReferenceEqual)                  \
   V(BranchIfInt32Compare)                    \
   V(BranchIfUint32Compare)                   \
   V(BranchIfFloat64Compare)                  \
   V(BranchIfUndefinedOrNull)                 \
   V(BranchIfUndetectable)                    \
+  V(BranchIfTypeOf)                          \
   V(BranchIfJSReceiver)                      \
   V(BranchIfTypedArrayBounds)
 
@@ -644,6 +665,8 @@ constexpr bool IsCommutativeNode(Opcode opcode) {
     case Opcode::kInt32BitwiseAnd:
     case Opcode::kInt32BitwiseOr:
     case Opcode::kInt32BitwiseXor:
+    case Opcode::kInt32Max:
+    case Opcode::kInt32Min:
     case Opcode::kInt32Multiply:
     case Opcode::kInt32MultiplyOverflownBits:
     case Opcode::kInt32MultiplyWithOverflow:
@@ -657,7 +680,10 @@ constexpr bool IsCommutativeNode(Opcode opcode) {
 }
 constexpr bool IsZeroCostNode(Opcode opcode) {
   switch (opcode) {
-    case Opcode::kTruncateUint32ToInt32:
+    case Opcode::kBitcastUint32ToInt32:
+    case Opcode::kBitcastInt32ToUint32:
+    case Opcode::kUnsafeUint32ToInt32:
+    case Opcode::kUnsafeInt32ToUint32:
     case Opcode::kUnsafeFloat64ToHoleyFloat64:
     case Opcode::kUnsafeHoleyFloat64ToFloat64:
     case Opcode::kIdentity:
@@ -705,7 +731,9 @@ constexpr bool IsInt32BitwiseBinaryOperationNode(Opcode opcode) {
 constexpr bool IsSimpleFieldStore(Opcode opcode) {
   return opcode == Opcode::kStoreTaggedFieldWithWriteBarrier ||
          opcode == Opcode::kStoreTaggedFieldNoWriteBarrier ||
-         opcode == Opcode::kStoreFloat64 || opcode == Opcode::kStoreInt32 ||
+         opcode == Opcode::kStoreFloat64 ||
+         opcode == Opcode::kInitializeFixedHoleyDoubleArrayElement ||
+         opcode == Opcode::kStoreInt32 || opcode == Opcode::kStoreUint32 ||
          opcode == Opcode::kUpdateJSArrayLength ||
          opcode == Opcode::kStoreFixedArrayElementWithWriteBarrier ||
          opcode == Opcode::kStoreFixedArrayElementNoWriteBarrier ||
@@ -722,18 +750,6 @@ constexpr bool IsElementsArrayWrite(Opcode opcode) {
   return opcode == Opcode::kMaybeGrowFastElements ||
          opcode == Opcode::kEnsureWritableFastElements;
 }
-// Writes that cannot mutate the payload of an existing FixedArray:
-// double-array stores write a FixedDoubleArray (a heap object cannot be
-// both), and elements-kind transitions write the object's map/elements
-// fields and, when the representation changes, copy into a freshly
-// allocated backing store.
-constexpr bool PreservesTaggedKeyedProperties(Opcode opcode) {
-  return opcode == Opcode::kStoreFixedDoubleArrayElement ||
-         opcode == Opcode::kStoreFixedDoubleArrayHole ||
-         opcode == Opcode::kStoreFixedHoleyDoubleArrayElement ||
-         opcode == Opcode::kTransitionElementsKind ||
-         opcode == Opcode::kTransitionElementsKindOrCheckMap;
-}
 constexpr bool IsTypedArrayStore(Opcode opcode) {
   return opcode == Opcode::kStoreIntTypedArrayElement ||
          opcode == Opcode::kStoreDoubleTypedArrayElement ||
@@ -742,16 +758,26 @@ constexpr bool IsTypedArrayStore(Opcode opcode) {
          opcode == Opcode::kStoreInt32DataViewElement ||
          opcode == Opcode::kStoreDoubleDataViewElement;
 }
+// Writes that cannot mutate the payload of an existing FixedArray:
+// double-array stores write a FixedDoubleArray (a heap object cannot be
+// both), unboxed field/typed-array stores write non-FixedArray memory, and
+// elements-kind transitions write the object's map/elements fields and, when
+// the representation changes, copy into a freshly allocated backing store.
+constexpr bool PreservesTaggedKeyedProperties(Opcode opcode) {
+  return opcode == Opcode::kStoreInt32 || opcode == Opcode::kStoreFloat64 ||
+         opcode == Opcode::kStoreFixedDoubleArrayElement ||
+         opcode == Opcode::kStoreFixedDoubleArrayHole ||
+         opcode == Opcode::kStoreFixedHoleyDoubleArrayElement ||
+         opcode == Opcode::kTransitionElementsKind ||
+         opcode == Opcode::kTransitionElementsKindOrCheckMap ||
+         IsTypedArrayStore(opcode);
+}
 
 constexpr bool IsTruncatingToInt32(Opcode opcode) {
   switch (opcode) {
-    case Opcode::kTruncateUint32ToInt32:
+    case Opcode::kBitcastUint32ToInt32:
     case Opcode::kTruncateFloat64ToInt32:
     case Opcode::kTruncateHoleyFloat64ToInt32:
-    case Opcode::kTruncateCheckedNumberAsSafeIntToInt32:
-    case Opcode::kTruncateUnsafeNumberAsSafeIntToInt32:
-    case Opcode::kTruncateFloat64AsSafeIntToInt32:
-    case Opcode::kTruncateHoleyFloat64AsSafeIntToInt32:
     case Opcode::kTruncateCheckedNumberOrOddballToInt32:
     case Opcode::kTruncateUnsafeNumberOrOddballToInt32:
       return true;
@@ -769,6 +795,9 @@ constexpr bool CanTriggerTruncationPass(Opcode opcode) {
     case Opcode::kCheckedHoleyFloat64ToInt32:
     case Opcode::kUnsafeFloat64ToInt32:
     case Opcode::kUnsafeHoleyFloat64ToInt32:
+    case Opcode::kStoreIntTypedArrayElement:
+    case Opcode::kStoreIntConstantTypedArrayElement:
+    case Opcode::kStoreInt32DataViewElement:
       return true;
     default:
       return false;
@@ -779,11 +808,13 @@ constexpr bool CanBeStoreToNonEscapedObject(Opcode opcode) {
   switch (opcode) {
     case Opcode::kStoreMap:
     case Opcode::kStoreInt32:
+    case Opcode::kStoreUint32:
     case Opcode::kStoreTrustedPointerFieldWithWriteBarrier:
     case Opcode::kStoreTaggedFieldWithWriteBarrier:
     case Opcode::kStoreTaggedFieldNoWriteBarrier:
     case Opcode::kStoreContextSlotWithWriteBarrier:
     case Opcode::kStoreFloat64:
+    case Opcode::kInitializeFixedHoleyDoubleArrayElement:
       return true;
     default:
       return false;
@@ -931,6 +962,12 @@ enum class ValueRepresentation : uint8_t {
   kNone,
 };
 
+inline constexpr bool IsIntegerRepresentation(ValueRepresentation repr) {
+  return repr == ValueRepresentation::kInt32 ||
+         repr == ValueRepresentation::kUint32 ||
+         repr == ValueRepresentation::kIntPtr;
+}
+
 inline constexpr bool IsDoubleRepresentation(ValueRepresentation repr) {
   return repr == ValueRepresentation::kFloat64 ||
          repr == ValueRepresentation::kHoleyFloat64;
@@ -940,6 +977,10 @@ inline constexpr bool IsZeroExtendedRepresentation(ValueRepresentation repr) {
 #if defined(V8_TARGET_ARCH_RISCV64) || defined(V8_TARGET_ARCH_LOONG64)
   // on RISC-V and LoongArch64, 32-bit values are always sign-extended.
   return false;
+#elif defined(V8_TARGET_ARCH_PPC64) || defined(V8_TARGET_ARCH_S390X)
+  // On PPC64 and S390x, int32 values are sign-extended, while uint32 values
+  // are zero-extended.
+  return (repr == ValueRepresentation::kUint32);
 #else
   return (repr == ValueRepresentation::kUint32 ||
           repr == ValueRepresentation::kInt32);
@@ -970,18 +1011,23 @@ enum class UseRepresentation : uint8_t {
                   // the value must survive as a non-truncated representation,
                   // but any reversible untagging (Int32/Float64/HoleyFloat64)
                   // is fine since it can be re-materialized.
-  kLast = kNonTruncated
+  kAnyUntagged,   // Hint-only use (e.g. Truncate*AsSafeIntToInt32): the user
+                  // can consume any reversible untagged representation
+                  // (Int32/Float64/HoleyFloat64), preferring Int32 when
+                  // possible, and must not trigger TruncatedInt32 untagging.
+  kLast = kAnyUntagged
 };
 
 std::ostream& operator<<(std::ostream& os, UseRepresentation repr);
 
 typedef base::EnumSet<ValueRepresentation, int8_t> ValueRepresentationSet;
-typedef base::EnumSet<UseRepresentation, int8_t> UseRepresentationSet;
+typedef base::EnumSet<UseRepresentation, uint16_t> UseRepresentationSet;
 
 constexpr Condition ConditionFor(Operation cond);
 constexpr Condition ConditionForNaN();
 
-bool FromConstantToBool(LocalIsolate* local_isolate, ValueNode* node);
+std::optional<bool> FromConstantToBool(LocalIsolate* local_isolate,
+                                       ValueNode* node);
 bool FromConstantToBool(MaglevAssembler* masm, ValueNode* node);
 
 inline std::ostream& operator<<(std::ostream& os,
@@ -1444,7 +1490,6 @@ class ConstInput {
   int index_;
 };
 
-class VirtualObjectList;
 class InterpretedDeoptFrame;
 class InlinedArgumentsDeoptFrame;
 class ConstructInvokeStubDeoptFrame;
@@ -1462,7 +1507,6 @@ class DeoptFrame {
     const MaglevCompilationUnit& unit;
     CompactInterpreterFrameState* frame_state;
     ValueNode* closure;
-    VirtualObject* last_virtual_object;
     const BytecodeOffset bytecode_position;
     const SourcePosition source_position;
   };
@@ -1517,7 +1561,15 @@ class DeoptFrame {
   inline SourcePosition GetSourcePosition() const;
   inline compiler::SharedFunctionInfoRef GetSharedFunctionInfo() const;
   inline compiler::BytecodeArrayRef GetBytecodeArray() const;
-  inline VirtualObjectList GetVirtualObjects() const;
+
+  template <typename Function>
+  inline void ForEachValue(Function&& f);
+  template <typename Function>
+  inline void ForEachValue(Function&& f) const;
+
+  template <typename Function>
+  inline DeoptFrame* Clone(Zone* zone, Function&& remap) const;
+  inline DeoptFrame* Clone(Zone* zone) const;
 
  protected:
   DeoptFrame(InterpretedFrameData&& data, DeoptFrame* parent)
@@ -1531,16 +1583,19 @@ class DeoptFrame {
 
   FrameData data_;
   DeoptFrame* const parent_;
+
+ private:
+  template <typename DeoptFrameT, typename Function>
+  static inline void ForEachValueImpl(DeoptFrameT& frame, Function&& f);
 };
 
 class InterpretedDeoptFrame : public DeoptFrame {
  public:
   InterpretedDeoptFrame(const MaglevCompilationUnit& unit,
                         CompactInterpreterFrameState* frame_state,
-                        ValueNode* closure, VirtualObject* last_vo,
-                        BytecodeOffset bytecode_position,
+                        ValueNode* closure, BytecodeOffset bytecode_position,
                         SourcePosition source_position, DeoptFrame* parent)
-      : DeoptFrame(InterpretedFrameData{unit, frame_state, closure, last_vo,
+      : DeoptFrame(InterpretedFrameData{unit, frame_state, closure,
                                         bytecode_position, source_position},
                    parent) {}
 
@@ -1552,12 +1607,6 @@ class InterpretedDeoptFrame : public DeoptFrame {
   ValueNode* closure() const { return data().closure; }
   BytecodeOffset bytecode_position() const { return data().bytecode_position; }
   SourcePosition source_position() const { return data().source_position; }
-  VirtualObject* last_virtual_object() const {
-    return data().last_virtual_object;
-  }
-  void set_last_virtual_object(VirtualObject* last_vobj) {
-    data().last_virtual_object = last_vobj;
-  }
 
   int ComputeReturnOffset(interpreter::Register result_location,
                           int result_size) const;
@@ -1836,8 +1885,6 @@ class EagerDeoptInfo : public DeoptInfo {
   template <typename Function>
   void ForEachInput(Function&& f) const;
 
-  inline void Unwrap();
-
  private:
   DeoptimizeReason reason_ = DeoptimizeReason::kUnknown;
 };
@@ -1892,8 +1939,6 @@ class LazyDeoptInfo : public DeoptInfo {
   void ForEachInput(Function&& f);
   template <typename Function>
   void ForEachInput(Function&& f) const;
-
-  inline void Unwrap();
 
   std::tuple<DeoptFrame*, interpreter::Register, int> GetFrameForCloning() {
     return {&top_frame(), result_location_,
@@ -1974,11 +2019,22 @@ class ExceptionHandlerInfo {
     pc_offset_ = offset;
   }
 
+#ifdef DEBUG
+  bool codegen_registered() const { return codegen_registered_; }
+  void mark_codegen_registered() {
+    DCHECK(!codegen_registered_);
+    codegen_registered_ = true;
+  }
+#endif
+
  private:
   BasicBlockRef catch_block_;
   Label trampoline_entry_;
   int depth_;
   int pc_offset_;
+#ifdef DEBUG
+  bool codegen_registered_ = false;
+#endif
 };
 
 // Dummy type for the initial raw allocation.
@@ -2085,21 +2141,7 @@ class NodeBase : public ZoneObject {
   template <class Derived>
   static Derived* CloneRaw(Derived* src, Zone* zone) {
     static_assert(NodeBase::opcode_of<Derived> != Opcode::kPhi);
-    // TODO(victorgomes): this prefix-size computation is duplicated with
-    // Allocate(); hoist it into a shared helper so the two can't drift apart.
-    constexpr size_t size_before_inputs =
-        ExceptionHandlerInfoSize(Derived::kProperties) +
-        RegisterSnapshotSize(Derived::kProperties) +
-        EagerDeoptInfoSize(Derived::kProperties) +
-        LazyDeoptInfoSize(Derived::kProperties);
-    size_t input_bytes = src->input_count() * sizeof(ValueNode*);
-    size_t size_before_node;
-    if constexpr (Is64()) {
-      size_before_node = size_before_inputs + input_bytes;
-    } else {
-      size_before_node =
-          RoundUp<alignof(Derived)>(size_before_inputs + input_bytes);
-    }
+    const size_t size_before_node = PrefixSize<Derived>(src->input_count());
     const size_t total = size_before_node + sizeof(Derived);
     intptr_t raw =
         reinterpret_cast<intptr_t>(zone->Allocate<NodeWithInlineInputs>(total));
@@ -2192,7 +2234,7 @@ class NodeBase : public ZoneObject {
   Input input(int index) { return Input(this, index); }
   ConstInput input(int index) const { return ConstInput(this, index); }
 
-  std::optional<int32_t> TryGetInt32ConstantInput(int index);
+  std::optional<int32_t> TryGetInt32ConstantInput(int index) const;
 
   // Input iterators, use like:
   //
@@ -2471,25 +2513,28 @@ class NodeBase : public ZoneObject {
     return reinterpret_cast<Address>(input_ptr(input_count() - 1));
   }
 
-  template <class Derived, typename... Args>
-  static Derived* Allocate(Zone* zone, size_t input_count, Args&&... args) {
+  template <class Derived>
+  static size_t PrefixSize(size_t input_count) {
     constexpr size_t size_before_inputs =
         ExceptionHandlerInfoSize(Derived::kProperties) +
         RegisterSnapshotSize(Derived::kProperties) +
         EagerDeoptInfoSize(Derived::kProperties) +
         LazyDeoptInfoSize(Derived::kProperties);
-
-    SBXCHECK_LE(input_count, kMaxInputs);
-
     static_assert(IsAligned(size_before_inputs, alignof(ValueNode*)));
     size_t size_before_node =
         size_before_inputs + input_count * sizeof(ValueNode*);
-
     if constexpr (Is64()) {
       DCHECK(IsAligned(size_before_node, alignof(Derived)));
     } else {
       size_before_node = RoundUp<alignof(Derived)>(size_before_node);
     }
+    return size_before_node;
+  }
+
+  template <class Derived, typename... Args>
+  static Derived* Allocate(Zone* zone, size_t input_count, Args&&... args) {
+    SBXCHECK_LE(input_count, kMaxInputs);
+    const size_t size_before_node = PrefixSize<Derived>(input_count);
     const size_t size = size_before_node + sizeof(Derived);
     intptr_t raw_buffer =
         reinterpret_cast<intptr_t>(zone->Allocate<NodeWithInlineInputs>(size));
@@ -2548,7 +2593,8 @@ class NodeBase : public ZoneObject {
     return register_snapshot_address() - extra;
   }
 
-  void CheckCanOverwriteWith(Opcode new_opcode, OpProperties new_properties);
+  V8_EXPORT_PRIVATE void CheckCanOverwriteWith(Opcode new_opcode,
+                                               OpProperties new_properties);
 
   uint64_t bitfield_;
 
@@ -2663,7 +2709,9 @@ class ValueNode : public Node {
     DCHECK_EQ(use_count_, 0);
     use_count_ = -1;
   }
-  void AddDeoptUse(const VirtualObjectList& virtual_objects);
+  void AddDeoptUse();
+  inline VirtualObject* TryGetVirtualObject();
+  inline VirtualObject* TryGetDeoptVirtualObject();
 
   // Used by the register allocator. Only available at the backend.
   void SetHint(compiler::InstructionOperand hint);
@@ -2737,7 +2785,7 @@ class ValueNode : public Node {
         input.node()->SetTaggedResultNeedsDecompress();
       }
     } else if (Is<Identity>()) {
-      DCHECK_EQ(input_count(), 0);
+      DCHECK_EQ(input_count(), 1);
       input(0).node()->SetTaggedResultNeedsDecompress();
     }
   }
@@ -2790,30 +2838,21 @@ class ValueNode : public Node {
   Tribool IsHole(RootIndex hole_index) const;
   Tribool IsTheHole() const { return IsHole(RootIndex::kTheHoleValue); }
   Tribool IsTdzHole() const { return IsHole(RootIndex::kTdzHoleValue); }
+  bool IsAnyHoleConstant() const;
 
   inline void MaybeRecordUseReprHint(UseRepresentationSet repr);
   inline void MaybeRecordUseReprHint(UseRepresentation repr);
 
-  ValueNode* UnwrapIdentities();
-  const ValueNode* UnwrapIdentities() const;
+  inline bool IsAlias() const;
+  // Unwraps identities and single-input non-loop phis (aliases).
+  ValueNode* UnwrapAliases();
+  const ValueNode* UnwrapAliases() const;
 
-  // Like UnwrapIdentities, but also unwraps phis with a single input (which are
-  // not exception phis or resumable loop phis), since the optimizer replaces
-  // those with their input.
-  // TODO(dmercadier): Remove this if https://crrev.com/c/7117478 ever lands.
-  ValueNode* UnwrapIdentitiesAndPhis();
-
-  // Unwrap identities and conversions.
+  // Unwrap identities, conversions, and single-input non-loop phis.
   ValueNode* Unwrap();
 
-  // Like Unwrap, but also unwraps single-input phis (cf.
-  // UnwrapIdentitiesAndPhis).
-  ValueNode* UnwrapForDeopt();
-
-  ValueNode* UnwrapIdentitiesAndUpdateUseCountForDeopt(
-      const VirtualObjectList& virtual_objects);
-  ValueNode* UnwrapAndUpdateUseCountForDeopt(
-      const VirtualObjectList& virtual_objects);
+  ValueNode* UnwrapIdentitiesAndUpdateUseCountForDeopt();
+  ValueNode* UnwrapAndUpdateUseCountForDeopt();
 
   RegallocValueNodeInfo* regalloc_info() const {
     DCHECK_EQ(state_, kRegallocInfo);
@@ -2827,19 +2866,18 @@ class ValueNode : public Node {
  protected:
   explicit ValueNode(uint64_t bitfield) : Node(bitfield), use_count_(0) {}
   int use_count_;
+
+ private:
+  friend class NodeBase;  // Preserve `use_count_` in placement-new
+                          // OverwriteWith.
+  V8_EXPORT_PRIVATE ValueNode* UnwrapAliasesSlow();
+  V8_EXPORT_PRIVATE ValueNode* UnwrapSlow();
 };
 
 inline void NodeBase::initialize_input_null(int index) {
   // Should already be null in debug, make sure it's null on release too.
   DCHECK_EQ(input(index).node(), nullptr);
   *input_ptr(index) = nullptr;
-}
-
-inline void NodeBase::set_input(int index, ValueNode* node) {
-  DCHECK_NOT_NULL(node);
-  DCHECK_NULL(input(index).node());
-  node->add_use();
-  *input_ptr(index) = node;
 }
 
 void NodeBase::change_input(int index, ValueNode* node) {
@@ -2876,53 +2914,54 @@ ValueLocation& Node::result() {
   return Cast<ValueNode>()->regalloc_info()->result();
 }
 
-inline ValueNode* ValueNode::UnwrapIdentities() {
+inline ValueNode* ValueNode::UnwrapAliases() {
   ValueNode* node = this;
   while (node->Is<Identity>()) node = node->input(0).node();
-  return node;
-}
-
-inline const ValueNode* ValueNode::UnwrapIdentities() const {
-  const ValueNode* node = this;
-  while (node->Is<Identity>()) node = node->input(0).node();
-  return node;
-}
-
-inline ValueNode* ValueNode::Unwrap() {
-  ValueNode* node = this;
-  while (node->Is<Identity>() || node->Is<ReturnedValue>() ||
-         node->is_conversion()) {
-    node = node->input(0).node();
+  if (V8_UNLIKELY(node->Is<Phi>() && node->input_count() == 1)) {
+    return node->UnwrapAliasesSlow();
   }
   return node;
 }
 
-// Unwraps identities on the current node and, if unwrapping succeeds,
+inline const ValueNode* ValueNode::UnwrapAliases() const {
+  return const_cast<ValueNode*>(this)->UnwrapAliases();
+}
+
+inline ValueNode* ValueNode::Unwrap() {
+  ValueNode* node = this;
+  while (node->Is<Identity>() || node->is_conversion()) {
+    node = node->input(0).node();
+  }
+  if (V8_UNLIKELY(node->Is<Phi>() && node->input_count() == 1)) {
+    return node->UnwrapSlow();
+  }
+  return node;
+}
+
+// Unwraps aliases on the current node and, if unwrapping succeeds,
 // decrements its use-count and increments the use-count of the unwrapped node.
-inline ValueNode* ValueNode::UnwrapIdentitiesAndUpdateUseCountForDeopt(
-    const VirtualObjectList& virtual_objects) {
-  ValueNode* unwrapped = UnwrapIdentities();
+inline ValueNode* ValueNode::UnwrapIdentitiesAndUpdateUseCountForDeopt() {
+  ValueNode* unwrapped = UnwrapAliases();
   if (unwrapped != this) {
     // TODO(dmercadier): instead of a simple `remove_use` here, we could instead
     // recursively remove uses in VirtualObjects (basically doing the oppositve
     // of AddDeoptUse).
     this->remove_use();
-    unwrapped->AddDeoptUse(virtual_objects);
+    unwrapped->AddDeoptUse();
   }
   return unwrapped;
 }
 
 // Unwraps the current node and, if unwrapping succeeds, decrements its
 // use-count and increments the use-count of the unwrapped node.
-inline ValueNode* ValueNode::UnwrapAndUpdateUseCountForDeopt(
-    const VirtualObjectList& virtual_objects) {
-  ValueNode* unwrapped = UnwrapForDeopt();
+inline ValueNode* ValueNode::UnwrapAndUpdateUseCountForDeopt() {
+  ValueNode* unwrapped = Unwrap();
   if (unwrapped != this) {
     // TODO(dmercadier): instead of a simple `remove_use` here, we could instead
     // recursively remove uses in VirtualObjects (basically doing the oppositve
     // of AddDeoptUse).
     this->remove_use();
-    unwrapped->AddDeoptUse(virtual_objects);
+    unwrapped->AddDeoptUse();
   }
   return unwrapped;
 }
@@ -3445,6 +3484,7 @@ DEF_INT32_BINARY_NODE(Add)
 DEF_INT32_BINARY_NODE(Subtract)
 DEF_INT32_BINARY_NODE(Multiply)
 DEF_INT32_BINARY_NODE(Divide)
+DEF_INT32_BINARY_NODE(Modulus)
 DEF_INT32_BINARY_NODE(BitwiseAnd)
 DEF_INT32_BINARY_NODE(BitwiseOr)
 DEF_INT32_BINARY_NODE(BitwiseXor)
@@ -3456,6 +3496,28 @@ class Int32MultiplyOverflownBits
     : public FixedInputValueNodeT<2, Int32MultiplyOverflownBits> {
  public:
   explicit Int32MultiplyOverflownBits(uint64_t bitfield) : Base(bitfield) {}
+
+  static constexpr OpProperties kProperties = OpProperties::Int32();
+  DECLARE_BINOP(Int32, Int32)
+
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+};
+
+class Int32Min : public FixedInputValueNodeT<2, Int32Min> {
+ public:
+  explicit Int32Min(uint64_t bitfield) : Base(bitfield) {}
+
+  static constexpr OpProperties kProperties = OpProperties::Int32();
+  DECLARE_BINOP(Int32, Int32)
+
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+};
+
+class Int32Max : public FixedInputValueNodeT<2, Int32Max> {
+ public:
+  explicit Int32Max(uint64_t bitfield) : Base(bitfield) {}
 
   static constexpr OpProperties kProperties = OpProperties::Int32();
   DECLARE_BINOP(Int32, Int32)
@@ -3522,6 +3584,7 @@ class Int32ShiftRightLogical
   static constexpr OpProperties kProperties = OpProperties::Uint32();
   DECLARE_BINOP(Int32, Int32)
 
+  V8_EXPORT_PRIVATE Range range() const;
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
 };
@@ -3547,6 +3610,27 @@ class Int32Compare : public FixedInputValueNodeT<2, Int32Compare> {
   using OperationBitField = NextBitField<Operation, kOperationBits>;
 };
 
+class Uint32Compare : public FixedInputValueNodeT<2, Uint32Compare> {
+ public:
+  explicit Uint32Compare(uint64_t bitfield, Operation operation)
+      : Base(OperationBitField::update(bitfield, operation)) {}
+
+  DECLARE_BINOP(Uint32, Uint32)
+
+  constexpr Operation operation() const {
+    return OperationBitField::decode(bitfield());
+  }
+
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+
+  auto options() const { return std::tuple{operation()}; }
+  NodeType type() const { return NodeType::kBoolean; }
+
+ private:
+  using OperationBitField = NextBitField<Operation, kOperationBits>;
+};
+
 class Int32ToBoolean : public FixedInputValueNodeT<1, Int32ToBoolean> {
  public:
   explicit Int32ToBoolean(uint64_t bitfield, bool flip)
@@ -3555,9 +3639,6 @@ class Int32ToBoolean : public FixedInputValueNodeT<1, Int32ToBoolean> {
   DECLARE_UNOP(Int32)
 
   constexpr bool flip() const { return FlipBitField::decode(bitfield()); }
-  void set_flip(bool value) {
-    set_bitfield(FlipBitField::update(bitfield(), value));
-  }
 
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
@@ -3735,6 +3816,26 @@ class Float64SameValue : public FixedInputValueNodeT<2, Float64SameValue> {
   NodeType type() const { return NodeType::kBoolean; }
 };
 
+class Float64IsNan : public FixedInputValueNodeT<1, Float64IsNan> {
+ public:
+  explicit Float64IsNan(uint64_t bitfield, bool flip)
+      : Base(FlipBitField::update(bitfield, flip)) {}
+
+  DECLARE_UNOP(Float64)
+
+  constexpr bool flip() const { return FlipBitField::decode(bitfield()); }
+
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+  void PrintParams(std::ostream&) const;
+
+  auto options() const { return std::tuple{flip()}; }
+  NodeType type() const { return NodeType::kBoolean; }
+
+ private:
+  using FlipBitField = NextBitField<bool, 1>;
+};
+
 class Float64ToBoolean : public FixedInputValueNodeT<1, Float64ToBoolean> {
  public:
   explicit Float64ToBoolean(uint64_t bitfield, bool flip)
@@ -3743,9 +3844,6 @@ class Float64ToBoolean : public FixedInputValueNodeT<1, Float64ToBoolean> {
   DECLARE_UNOP(Float64)
 
   constexpr bool flip() const { return FlipBitField::decode(bitfield()); }
-  void set_flip(bool value) {
-    set_bitfield(FlipBitField::update(bitfield(), value));
-  }
 
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
@@ -4257,7 +4355,6 @@ class Float64Round : public FixedInputValueNodeT<1, Float64Round> {
     NodeType type() { return NodeType::k##node_type; }                 \
     __VA_ARGS__                                                        \
                                                                        \
-    Range range() const { return input_node(0)->GetStaticRange(); }    \
     int MaxCallStackArgs() const { return 0; }                         \
     void SetValueLocationConstraints();                                \
     void GenerateCode(MaglevAssembler*, const ProcessingState&);       \
@@ -4288,7 +4385,6 @@ std::ostream& operator<<(std::ostream& os, NumberConversionMode mode);
       return ConversionModeBitField::decode(bitfield());                  \
     }                                                                     \
                                                                           \
-    Range range() const { return input_node(0)->GetStaticRange(); }       \
     int MaxCallStackArgs() const { return 0; }                            \
     void SetValueLocationConstraints();                                   \
     void GenerateCode(MaglevAssembler*, const ProcessingState&);          \
@@ -4329,7 +4425,10 @@ DEFINE_PURE_CONV(ChangeUint32ToHoleyFloat64, Uint32, HoleyFloat64, Number)
 DEFINE_PURE_CONV(ChangeFloat64ToHoleyFloat64, Float64, HoleyFloat64, Number)
 DEFINE_PURE_CONV(UnsafeFloat64ToInt32, Float64, Int32, Number)
 DEFINE_PURE_CONV(UnsafeHoleyFloat64ToInt32, HoleyFloat64, Int32, Number)
-DEFINE_PURE_CONV(UnsafeInt32ToUint32, Int32, Uint32, Number)
+DEFINE_PURE_CONV(UnsafeInt32ToUint32, Int32, Uint32, Number,
+                 Range range() const;)
+DEFINE_PURE_CONV(UnsafeUint32ToInt32, Uint32, Int32, Number,
+                 Range range() const;)
 DEFINE_PURE_CONV(UnsafeSmiTagInt32, Int32, TaggedValue, Smi)
 DEFINE_PURE_CONV(UnsafeSmiTagFloat64, Float64, TaggedValue, Smi)
 DEFINE_PURE_CONV(UnsafeSmiTagHoleyFloat64, HoleyFloat64, TaggedValue, Smi)
@@ -4395,11 +4494,40 @@ DEFINE_CHECKED_CONV(CheckedSmiSizedInt32, Int32, Int32, Smi)
     void GenerateCode(MaglevAssembler*, const ProcessingState&); \
   };
 
-DEFINE_TRUNCATE_NODE(TruncateUint32ToInt32, Uint32, OpProperties::Int32())
 DEFINE_TRUNCATE_NODE(TruncateFloat64ToInt32, Float64, OpProperties::Int32())
 DEFINE_TRUNCATE_NODE(TruncateHoleyFloat64ToInt32, HoleyFloat64,
                      OpProperties::Int32())
 #undef DEFINE_TRUNCATE_NODE
+
+// Not a conversion node: reinterprets Uint32 > INT32_MAX as negative Int32.
+class BitcastUint32ToInt32
+    : public FixedInputValueNodeT<1, BitcastUint32ToInt32> {
+ public:
+  explicit BitcastUint32ToInt32(uint64_t bitfield) : Base(bitfield) {}
+
+  static constexpr OpProperties kProperties = OpProperties::Int32();
+  static_assert(!kProperties.is_conversion());
+  DECLARE_UNOP(Uint32)
+
+  Range range() const;
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+};
+
+// Not a conversion node: reinterprets negative Int32 inputs as Uint32.
+class BitcastInt32ToUint32
+    : public FixedInputValueNodeT<1, BitcastInt32ToUint32> {
+ public:
+  explicit BitcastInt32ToUint32(uint64_t bitfield) : Base(bitfield) {}
+
+  static constexpr OpProperties kProperties = OpProperties::Uint32();
+  static_assert(!kProperties.is_conversion());
+  DECLARE_UNOP(Int32)
+
+  Range range() const;
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+};
 
 class CheckedNumberOrOddballToFloat64
     : public FixedInputValueNodeT<1, CheckedNumberOrOddballToFloat64> {
@@ -4408,6 +4536,7 @@ class CheckedNumberOrOddballToFloat64
                                            NodeType assumed_input_type)
       : Base(bitfield), assumed_input_type_(assumed_input_type) {
     DCHECK(NodeTypeIs(assumed_input_type, NodeType::kNumberOrOddball));
+    DCHECK(NodeTypeIs(NodeType::kNumber, assumed_input_type));
     // CheckedNumberToFloat64 should be used instead for kNumber.
     DCHECK(!NodeTypeIs(assumed_input_type, NodeType::kNumber));
   }
@@ -4441,6 +4570,7 @@ class CheckedNumberOrOddballToHoleyFloat64
                                                 NodeType assumed_input_type)
       : Base(bitfield), assumed_input_type_(assumed_input_type) {
     DCHECK(NodeTypeIs(assumed_input_type, NodeType::kNumberOrOddball));
+    DCHECK(NodeTypeIs(NodeType::kNumber, assumed_input_type));
     // CheckedNumberToFloat64 should be used instead for kNumber.
     DCHECK(!NodeTypeIs(assumed_input_type, NodeType::kNumber));
   }
@@ -4478,6 +4608,7 @@ class UnsafeNumberOrOddballToFloat64
                                           NodeType assumed_input_type)
       : Base(bitfield), assumed_input_type_(assumed_input_type) {
     DCHECK(NodeTypeIs(assumed_input_type, NodeType::kNumberOrOddball));
+    DCHECK(NodeTypeIs(NodeType::kNumber, assumed_input_type));
     // UnsafeNumberToFloat64 should be used instead for kNumber.
     DCHECK(!NodeTypeIs(assumed_input_type, NodeType::kNumber));
   }
@@ -4505,6 +4636,8 @@ class UnsafeNumberOrOddballToHoleyFloat64
                                                NodeType assumed_input_type)
       : Base(bitfield), assumed_input_type_(assumed_input_type) {
     DCHECK(NodeTypeIs(assumed_input_type, NodeType::kNumberOrOddball));
+    DCHECK(NodeTypeIs(NodeType::kNumber, assumed_input_type));
+    DCHECK(!NodeTypeIs(assumed_input_type, NodeType::kNumber));
   }
 
   static constexpr OpProperties kProperties = OpProperties::HoleyFloat64();
@@ -4975,10 +5108,8 @@ class GeneratorStore : public VarargsNodeT<2, GeneratorStore> {
   // This ctor is used when for variable input counts.
   // Inputs must be initialized manually.
   GeneratorStore(uint64_t bitfield, ValueNode* context, ValueNode* generator,
-                 int suspend_id, int bytecode_offset)
-      : Base(bitfield),
-        suspend_id_(suspend_id),
-        bytecode_offset_(bytecode_offset) {
+                 int suspend_id)
+      : Base(bitfield), suspend_id_(suspend_id) {
     set_input(kContextIndex, context);
     set_input(kGeneratorIndex, generator);
   }
@@ -4989,7 +5120,9 @@ class GeneratorStore : public VarargsNodeT<2, GeneratorStore> {
   DECLARE_INPUTS(Context, Generator)
 
   int suspend_id() const { return suspend_id_; }
-  int bytecode_offset() const { return bytecode_offset_; }
+  // False if the context input is optimized out, which means the context is
+  // known to already be in the generator's context_ field.
+  bool store_context() const;
 
   int num_parameters_and_registers() const { return num_args(); }
   Input parameters_and_registers(int i) { return arg(i); }
@@ -5011,7 +5144,6 @@ class GeneratorStore : public VarargsNodeT<2, GeneratorStore> {
 
  private:
   const int suspend_id_;
-  const int bytecode_offset_;
 };
 
 class ForInPrepare : public FixedInputValueNodeT<2, ForInPrepare> {
@@ -5287,16 +5419,20 @@ class HeapConstant : public FixedInputValueNodeT<0, HeapConstant> {
  public:
   using OutputRegister = Register;
 
-  explicit HeapConstant(uint64_t bitfield, compiler::HeapObjectRef object)
-      : Base(bitfield), object_(object) {}
+  explicit HeapConstant(uint64_t bitfield, compiler::HeapObjectRef object,
+                        compiler::JSHeapBroker* broker);
+
+  explicit HeapConstant(uint64_t bitfield, compiler::HeapObjectRef object,
+                        NodeType type)
+      : Base(bitfield), type_(type), object_(object) {
+    DCHECK(!object_.IsAnyHole());
+    DCHECK(!object_.IsUndefined());
+    DCHECK(!IsEmptyNodeType(type_));
+  }
 
   bool ToBoolean(LocalIsolate* local_isolate) const {
     return Object::BooleanValue(*object_.object(), local_isolate);
   }
-
-  bool IsAnyHole() const { return object_.IsAnyHole(); }
-  bool IsTheHole() const { return object_.IsTheHole(); }
-  bool IsTdzHole() const { return object_.IsTdzHole(); }
 
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
@@ -5309,12 +5445,11 @@ class HeapConstant : public FixedInputValueNodeT<0, HeapConstant> {
 
   compiler::HeapObjectRef ref() const { return object_; }
 
-  NodeType type(compiler::JSHeapBroker* broker) {
-    compiler::HeapObjectRef ref = TryGetConstant(broker).value();
-    return StaticTypeForConstant(broker, ref);
-  }
+  NodeType type() const { return type_; }
 
  private:
+  // Snapshotted because strings can be internalized concurrently in place.
+  const NodeType type_;
   const compiler::HeapObjectRef object_;
 };
 
@@ -5339,22 +5474,11 @@ class RootConstant : public FixedInputValueNodeT<0, RootConstant> {
   }
 
   bool ToBoolean(LocalIsolate* local_isolate) const;
+  bool IsAnyHole() const;
 
   RootIndex index() const { return index_; }
 
-  NodeType type(compiler::JSHeapBroker* broker) {
-    switch (index()) {
-      case RootIndex::kTrueValue:
-      case RootIndex::kFalseValue:
-        return NodeType::kBoolean;
-      case RootIndex::kUndefinedValue:
-      case RootIndex::kNullValue:
-        return NodeType::kOddball;
-      default:
-        compiler::HeapObjectRef ref = TryGetConstant(broker).value();
-        return StaticTypeForConstant(broker, ref);
-    }
-  }
+  NodeType type(compiler::JSHeapBroker* broker);
 
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
@@ -5545,6 +5669,7 @@ enum class ObjectType {
   kHeapNumber,
   // TODO(375937549): only needed for TF compatibility.
   kFixedArray,
+  kJSFunction,
 };
 
 // The type of a VirtualObject field. Extend as needed.
@@ -5554,7 +5679,9 @@ enum class FieldType {
   // Note: may only be used when V8_ENABLE_SANDBOX is set.
   kTrustedPointer,
   kInt32,
+  kUint32,
   kFloat64,
+  kHoleyFloat64,
 };
 
 enum class FieldConstness {
@@ -5569,8 +5696,10 @@ constexpr int FieldSizeOf(FieldType type) {
     case FieldType::kTrustedPointer:
       return kTrustedPointerSize;
     case FieldType::kInt32:
+    case FieldType::kUint32:
       return kInt32Size;
     case FieldType::kFloat64:
+    case FieldType::kHoleyFloat64:
       return kDoubleSize;
     case FieldType::kNone:
       UNREACHABLE();
@@ -5800,7 +5929,7 @@ class VirtualObject : public FixedInputValueNodeT<0, VirtualObject> {
   compiler::OptionalMapRef TryGetMapFromSlot(
       compiler::JSHeapBroker* broker) const;
 
-  void AddDeoptUse(const VirtualObjectList& virtual_objects);
+  void AddDeoptUse();
 
   uint32_t id() const { return id_; }
 
@@ -5810,22 +5939,21 @@ class VirtualObject : public FixedInputValueNodeT<0, VirtualObject> {
     return header_size() + body_fields * body_field_size();
   }
 
+  // Unwraps aliases only; post-graph-building passes (e.g.
+  // TurbolevEscapeAnalysis::AddUsesToInputs and serialization) require the
+  // exact slot node including conversions.
   ValueNode* get_by_index(uint32_t i) const {
     SBXCHECK_LT(i, slot_count());
-    return slots_[i] ? slots_[i]->UnwrapIdentities() : nullptr;
+    return slots_[i] ? slots_[i]->UnwrapAliases() : nullptr;
   }
 
   ValueNode* get(uint32_t offset) const {
     uint32_t slot_index = object_layout_->SlotAtOffset(offset);
-    return get_by_index(slot_index);
+    ValueNode* value = get_by_index(slot_index);
+    return value ? value->Unwrap() : nullptr;
   }
 
   void set(uint32_t offset, ValueNode* value) {
-    // Snapshotting behavior is currently not enforced or required, and the
-    // DCHECK below no longer holds.
-    // TODO(victorgomes): Re-enable if this is needed again, otherwise remove
-    // the DCHECK.
-    // DCHECK(!IsSnapshot());
     set_by_index(object_layout_->SlotAtOffset(offset), value);
   }
 
@@ -5836,31 +5964,51 @@ class VirtualObject : public FixedInputValueNodeT<0, VirtualObject> {
     }
   }
 
-  InlinedAllocation* allocation() const { return allocation_; }
-  void set_allocation(InlinedAllocation* allocation) {
-    allocation_ = allocation;
+  Allocation* allocation() const { return allocation_; }
+  void set_allocation(Allocation* allocation) { allocation_ = allocation; }
+
+  // TODO(victorgomes): Unify VirtualObject, FastCreateClosure, and
+  // CreateClosure to use a map in Graph.
+  struct SpecializationContextData : public ZoneObject {
+    SpecializationContextData(
+        compiler::OptionalContextRef specialization_context,
+        ContextScopeInfo context_scope_info)
+        : specialization_context(specialization_context),
+          context_scope_info(context_scope_info) {}
+    const compiler::OptionalContextRef specialization_context;
+    const ContextScopeInfo context_scope_info;
+  };
+
+  void set_specialization_context_data(
+      const SpecializationContextData* specialization_context_data) {
+    DCHECK_EQ(object_type(), vobj::ObjectType::kJSFunction);
+    DCHECK_NULL(specialization_context_data_);
+    specialization_context_data_ = specialization_context_data;
+  }
+  const SpecializationContextData* specialization_context_data() const {
+    return specialization_context_data_;
+  }
+
+  compiler::SharedFunctionInfoRef shared_function_info(
+      compiler::JSHeapBroker* broker) const {
+    DCHECK_EQ(object_type(), vobj::ObjectType::kJSFunction);
+    return get(offsetof(JSFunction, shared_function_info_))
+        ->TryGetConstant(broker)
+        ->AsSharedFunctionInfo();
+  }
+  compiler::FeedbackCellRef feedback_cell(
+      compiler::JSHeapBroker* broker) const {
+    DCHECK_EQ(object_type(), vobj::ObjectType::kJSFunction);
+    return get(offsetof(JSFunction, feedback_cell_))
+        ->TryGetConstant(broker)
+        ->AsFeedbackCell();
+  }
+  ValueNode* context() const {
+    DCHECK_EQ(object_type(), vobj::ObjectType::kJSFunction);
+    return get(offsetof(JSFunction, context_));
   }
 
   const vobj::ObjectLayout* object_layout() const { return object_layout_; }
-
-  bool compatible_for_merge(const VirtualObject* other) const {
-    if (object_layout_->object_type != other->object_layout_->object_type) {
-      return false;
-    }
-    if (allocation_ != other->allocation_) return false;
-    // Currently, the graph builder will never change the VO map.
-    if (has_static_map()) {
-      if (map() != other->map()) return false;
-    }
-    return slot_count() == other->slot_count();
-  }
-
-  // VOs are snapshotted at branch points and when they are leaked to
-  // DeoptInfos. This is because the snapshots need to preserve the original
-  // values at the time of branching or deoptimization. While a VO is not yet
-  // snapshotted, it can be modified freely.
-  bool IsSnapshot() const { return snapshotted_; }
-  void Snapshot() { snapshotted_ = true; }
 
   enum class ForEachSlotIterationMode {
     kDefault,
@@ -5891,10 +6039,13 @@ class VirtualObject : public FixedInputValueNodeT<0, VirtualObject> {
       vobj::Field field = FieldForSlot(i);
 #if TAGGED_SIZE_8_BYTES
       // To keep the deoptimization data in sync with TF (which represents
-      // length and padding in a single Uint64), we skip the padding.
+      // length/dispatch_handle and padding in a single 8-byte slot), we skip
+      // the padding.
       if (mode == ForEachSlotIterationMode::kForDeopt &&
-          object_type() == vobj::ObjectType::kFixedArray &&
-          field.offset == FixedArrayBase::kPaddingOffset) {
+          ((object_type() == vobj::ObjectType::kFixedArray &&
+            field.offset == FixedArrayBase::kPaddingOffset) ||
+           (object_type() == vobj::ObjectType::kJSFunction &&
+            field.offset == JSFunction::kPaddingOffset))) {
         continue;
       }
 #endif  // TAGGED_SIZE_8_BYTES
@@ -5916,48 +6067,14 @@ class VirtualObject : public FixedInputValueNodeT<0, VirtualObject> {
   // footprint, aka, a location.
   template <typename Function>
   inline void ForEachNestedRuntimeInput(
-      VirtualObjectList virtual_objects, Function&& f,
+      Function&& f,
       ForEachSlotIterationMode mode = ForEachSlotIterationMode::kDefault,
       const VirtualObjectAncestors* ancestors = nullptr);
   template <typename Function>
   inline void ForEachNestedRuntimeInput(
-      VirtualObjectList virtual_objects, Function&& f,
+      Function&& f,
       ForEachSlotIterationMode mode = ForEachSlotIterationMode::kDefault,
       const VirtualObjectAncestors* ancestors = nullptr) const;
-
-  template <typename Function>
-  inline std::optional<VirtualObject*> Merge(const VirtualObject* other,
-                                             uint32_t new_object_id, Zone* zone,
-                                             Function MergeValue) const {
-    VirtualObject* result = Clone(new_object_id, zone, /* empty_clone */ true);
-    DCHECK(compatible_for_merge(other));
-    for (int i = 0; i < slot_count(); i++) {
-      if (auto success = MergeValue(get_by_index(i), other->get_by_index(i))) {
-        result->set_by_index(i, *success);
-      } else {
-        return {};
-      }
-    }
-    return result;
-  }
-
-  VirtualObject* Clone(uint32_t new_object_id, Zone* zone,
-                       bool empty_clone = false) const {
-    VirtualObject* result;
-    ValueNode** slots = zone->AllocateArray<ValueNode*>(slot_count());
-    result = NodeBase::New<VirtualObject>(zone, 0, map(), new_object_id,
-                                          object_layout_, slot_count(), slots);
-
-    if (empty_clone) return result;
-
-    // Copy content
-    for (int i = 0; i < slot_count(); i++) {
-      result->set_by_index(i, get_by_index(i));
-    }
-
-    result->set_allocation(allocation());
-    return result;
-  }
 
   int slot_count() const { return slots_.length(); }
 
@@ -6026,13 +6143,10 @@ class VirtualObject : public FixedInputValueNodeT<0, VirtualObject> {
   // map ValueNode* into a MapRef. Currently we don't always have it available.
   compiler::OptionalMapRef map_;
   const int id_;
-  bool snapshotted_ = false;  // Object should not be modified anymore.
   base::Vector<ValueNode*> slots_;
   const vobj::ObjectLayout* object_layout_;
-  mutable InlinedAllocation* allocation_ = nullptr;
-
-  VirtualObject* next_ = nullptr;
-  friend VirtualObjectList;
+  const SpecializationContextData* specialization_context_data_ = nullptr;
+  mutable Allocation* allocation_ = nullptr;
 };
 
 struct VirtualJSReceiverShape : VirtualHeapObjectShape {
@@ -6050,6 +6164,46 @@ struct VirtualJSObjectShape : VirtualJSReceiverShape {
   V(elements, offsetof(JSObject, elements_), vobj::FieldType::kTagged)
   DEF_SHAPE(VirtualJSReceiverShape, FIELD_LIST);
 #undef FIELD_LIST
+};
+
+struct VirtualJSFunctionWithoutPrototypeShape : VirtualJSObjectShape {
+  using T = JSFunction;
+  static constexpr bool kInstancesHaveStaticSize = false;
+  static constexpr vobj::ObjectType kObjectType = vobj::ObjectType::kJSFunction;
+  static constexpr vobj::FieldType kBodyFieldType = vobj::FieldType::kTagged;
+#if TAGGED_SIZE_8_BYTES
+#define OPTIONAL_PADDING(V) \
+  V(optional_padding, T::kPaddingOffset, vobj::FieldType::kInt32)
+#else
+#define OPTIONAL_PADDING(V)
+#endif  // TAGGED_SIZE_8_BYTES
+#define FIELD_LIST(V)                                                         \
+  V(dispatch_handle, offsetof(T, dispatch_handle_), vobj::FieldType::kUint32) \
+  OPTIONAL_PADDING(V)                                                         \
+  V(shared_function_info, offsetof(T, shared_function_info_),                 \
+    vobj::FieldType::kTagged, vobj::FieldConstness::kConstAfterInit)          \
+  V(context, offsetof(T, context_), vobj::FieldType::kTagged,                 \
+    vobj::FieldConstness::kConstAfterInit)                                    \
+  V(feedback_cell, offsetof(T, feedback_cell_), vobj::FieldType::kTagged,     \
+    vobj::FieldConstness::kConstAfterInit)
+  DEF_SHAPE(VirtualJSObjectShape, FIELD_LIST);
+#undef OPTIONAL_PADDING
+#undef FIELD_LIST
+  static_assert(kHeaderSize == JSFunctionWithoutPrototype::kHeaderSize);
+};
+
+struct VirtualJSFunctionWithPrototypeShape
+    : VirtualJSFunctionWithoutPrototypeShape {
+  using T = JSFunctionWithPrototype;
+  static constexpr bool kInstancesHaveStaticSize = false;
+  static constexpr vobj::ObjectType kObjectType = vobj::ObjectType::kJSFunction;
+  static constexpr vobj::FieldType kBodyFieldType = vobj::FieldType::kTagged;
+#define FIELD_LIST(V)                                                 \
+  V(prototype_or_initial_map, offsetof(T, prototype_or_initial_map_), \
+    vobj::FieldType::kTagged)
+  DEF_SHAPE(VirtualJSFunctionWithoutPrototypeShape, FIELD_LIST);
+#undef FIELD_LIST
+  static_assert(kHeaderSize == JSFunctionWithPrototype::kHeaderSize);
 };
 
 struct VirtualJSArrayShape : VirtualJSObjectShape {
@@ -6128,13 +6282,11 @@ struct VirtualJSGeneratorObjectShape : VirtualJSObjectShape {
   V(function, offsetof(T, function_), vobj::FieldType::kTagged)         \
   V(context, offsetof(T, context_), vobj::FieldType::kTagged)           \
   V(receiver, offsetof(T, receiver_), vobj::FieldType::kTagged)         \
-  V(input_or_debug_pos, offsetof(T, input_or_debug_pos_),               \
-    vobj::FieldType::kTagged)                                           \
+  V(input, offsetof(T, input_), vobj::FieldType::kTagged)               \
   V(resume_mode, offsetof(T, resume_mode_), vobj::FieldType::kTagged)   \
   V(continuation, offsetof(T, continuation_), vobj::FieldType::kTagged) \
   V(parameters_and_registers, offsetof(T, parameters_and_registers_),   \
-    vobj::FieldType::kTagged)                                           \
-  V(yielded_value, offsetof(T, yielded_value_), vobj::FieldType::kTagged)
+    vobj::FieldType::kTagged)
 
   DEF_SHAPE(VirtualJSObjectShape, FIELD_LIST);
 #undef FIELD_LIST
@@ -6152,21 +6304,19 @@ struct VirtualJSAsyncGeneratorObjectShape : VirtualJSGeneratorObjectShape {
 
 struct VirtualJSAsyncFunctionObjectShape : VirtualJSObjectShape {
   using T = JSAsyncFunctionObject;
-#define FIELD_LIST(V)                                                     \
-  V(function, offsetof(T, function_), vobj::FieldType::kTagged)           \
-  V(context, offsetof(T, context_), vobj::FieldType::kTagged)             \
-  V(receiver, offsetof(T, receiver_), vobj::FieldType::kTagged)           \
-  V(input_or_debug_pos, offsetof(T, input_or_debug_pos_),                 \
-    vobj::FieldType::kTagged)                                             \
-  V(resume_mode, offsetof(T, resume_mode_), vobj::FieldType::kTagged)     \
-  V(continuation, offsetof(T, continuation_), vobj::FieldType::kTagged)   \
-  V(parameters_and_registers, offsetof(T, parameters_and_registers_),     \
-    vobj::FieldType::kTagged)                                             \
-  V(yielded_value, offsetof(T, yielded_value_), vobj::FieldType::kTagged) \
-  V(promise, offsetof(T, promise_), vobj::FieldType::kTagged)             \
-  V(await_resolve_closure, offsetof(T, await_resolve_closure_),           \
-    vobj::FieldType::kTagged)                                             \
-  V(await_reject_closure, offsetof(T, await_reject_closure_),             \
+#define FIELD_LIST(V)                                                   \
+  V(function, offsetof(T, function_), vobj::FieldType::kTagged)         \
+  V(context, offsetof(T, context_), vobj::FieldType::kTagged)           \
+  V(receiver, offsetof(T, receiver_), vobj::FieldType::kTagged)         \
+  V(input, offsetof(T, input_), vobj::FieldType::kTagged)               \
+  V(resume_mode, offsetof(T, resume_mode_), vobj::FieldType::kTagged)   \
+  V(continuation, offsetof(T, continuation_), vobj::FieldType::kTagged) \
+  V(parameters_and_registers, offsetof(T, parameters_and_registers_),   \
+    vobj::FieldType::kTagged)                                           \
+  V(promise, offsetof(T, promise_), vobj::FieldType::kTagged)           \
+  V(await_resolve_closure, offsetof(T, await_resolve_closure_),         \
+    vobj::FieldType::kTagged)                                           \
+  V(await_reject_closure, offsetof(T, await_reject_closure_),           \
     vobj::FieldType::kTagged)
   DEF_SHAPE(VirtualJSObjectShape, FIELD_LIST);
 #undef FIELD_LIST
@@ -6285,10 +6435,17 @@ struct VirtualConsStringShape : VirtualNameShape {
 #undef FIELD_LIST
 };
 
-struct VirtualFixedDoubleArrayShape : VirtualHeapObjectShape {
+// Shape for FixedDoubleArray backing stores parameterized by whether elements
+// may contain hole or undefined NaNs. This depends on the backing store
+// contents rather than the array ElementsKind since a packed array can still
+// have hole initialized preallocated slack beyond its length.
+template <vobj::FieldType kElementFieldType>
+struct VirtualFixedDoubleArrayShapeT : VirtualHeapObjectShape {
+  static_assert(kElementFieldType == vobj::FieldType::kFloat64 ||
+                kElementFieldType == vobj::FieldType::kHoleyFloat64);
   static constexpr bool kInstancesHaveStaticSize = false;
   static constexpr vobj::ObjectType kObjectType = vobj::ObjectType::kFixedArray;
-  static constexpr vobj::FieldType kBodyFieldType = vobj::FieldType::kFloat64;
+  static constexpr vobj::FieldType kBodyFieldType = kElementFieldType;
 #if TAGGED_SIZE_8_BYTES
 #define OPTIONAL_PADDING(V) \
   V(optional_padding, FixedArrayBase::kPaddingOffset, vobj::FieldType::kInt32)
@@ -6303,117 +6460,10 @@ struct VirtualFixedDoubleArrayShape : VirtualHeapObjectShape {
 #undef FIELD_LIST
 };
 
-class VirtualObjectList {
- public:
-  VirtualObjectList() : head_(nullptr) {}
-
-  explicit VirtualObjectList(VirtualObject* head) : head_(head) {}
-
-  class V8_GSL_POINTER Iterator final {
-   public:
-    explicit Iterator(VirtualObject* entry) : entry_(entry) {}
-
-    Iterator& operator++() {
-      entry_ = entry_->next_;
-      return *this;
-    }
-    bool operator==(const Iterator& other) const {
-      return entry_ == other.entry_;
-    }
-    bool operator!=(const Iterator& other) const {
-      return entry_ != other.entry_;
-    }
-    VirtualObject*& operator*() { return entry_; }
-    VirtualObject* operator->() { return entry_; }
-
-   private:
-    VirtualObject* entry_;
-  };
-
-  bool operator==(const VirtualObjectList& other) const {
-    return head_ == other.head_;
-  }
-
-  void Add(VirtualObject* object) {
-    DCHECK_NOT_NULL(object);
-    DCHECK_NULL(object->next_);
-    object->next_ = head_;
-    head_ = object;
-  }
-
-  bool is_empty() const { return head_ == nullptr; }
-
-  VirtualObject* FindAllocatedWith(const InlinedAllocation* allocation) const {
-    VirtualObject* result = nullptr;
-    for (VirtualObject* vo : *this) {
-      if (vo->allocation() == allocation) {
-        result = vo;
-        break;
-      }
-    }
-    return result;
-  }
-
-  void Print(std::ostream& os, const char* prefix) const;
-
-  // It iterates both list in reverse other of ids until a common point.
-  template <typename Function>
-  static VirtualObject* WalkUntilCommon(const VirtualObjectList& list1,
-                                        const VirtualObjectList& list2,
-                                        Function&& f) {
-    VirtualObject* vo1 = list1.head_;
-    VirtualObject* vo2 = list2.head_;
-    while (vo1 != nullptr && vo2 != nullptr && vo1 != vo2) {
-      DCHECK_NE(vo1->id(), vo2->id());
-      if (vo1->id() > vo2->id()) {
-        f(vo1, list1);
-        vo1 = vo1->next_;
-      } else {
-        f(vo2, list2);
-        vo2 = vo2->next_;
-      }
-    }
-    if (vo1 == vo2) return vo1;
-    return nullptr;
-  }
-
-  void Snapshot() const {
-    for (VirtualObject* vo : *this) {
-      if (vo->IsSnapshot()) {
-        // Stop processing once a snapshotted object is found, as all remaining
-        // objects must be snapshotted.
-        break;
-      }
-      vo->Snapshot();
-    }
-    SLOW_DCHECK(IsSnapshot());
-  }
-
-  bool IsSnapshot() const {
-    for (VirtualObject* vo : *this) {
-      if (!vo->IsSnapshot()) return false;
-    }
-    return true;
-  }
-
-  VirtualObject* head() const { return head_; }
-
-  Iterator begin() const { return Iterator(head_); }
-  Iterator end() const { return Iterator(nullptr); }
-
- private:
-  VirtualObject* head_;
-};
-
-inline VirtualObjectList DeoptFrame::GetVirtualObjects() const {
-  if (type() == DeoptFrame::FrameType::kInterpretedFrame) {
-    // Recover virtual object list using the last object before the
-    // deopt frame creation.
-    return VirtualObjectList(as_interpreted().last_virtual_object());
-  }
-  DCHECK_NOT_NULL(parent());
-  return parent()->GetVirtualObjects();
-}
+using VirtualFixedDoubleArrayShape =
+    VirtualFixedDoubleArrayShapeT<vobj::FieldType::kFloat64>;
+using VirtualHoleyFixedDoubleArrayShape =
+    VirtualFixedDoubleArrayShapeT<vobj::FieldType::kHoleyFloat64>;
 
 enum class EscapeAnalysisResult {
   kUnknown,
@@ -6421,27 +6471,30 @@ enum class EscapeAnalysisResult {
   kEscaped,
 };
 
-class InlinedAllocation : public FixedInputValueNodeT<1, InlinedAllocation> {
+class Allocation : public FixedInputValueNodeT<0, Allocation> {
  public:
-  using List = base::ThreadedList<InlinedAllocation>;
-
-  explicit InlinedAllocation(uint64_t bitfield, VirtualObject* object)
-      : Base(bitfield),
+  explicit Allocation(uint64_t bitfield, VirtualObject* object,
+                      AllocationType allocation_type = AllocationType::kYoung)
+      : Base(AllocationTypeField::update(bitfield, allocation_type)),
         object_(object),
-        escape_analysis_result_(EscapeAnalysisResult::kUnknown) {}
+        escape_analysis_result_(EscapeAnalysisResult::kUnknown),
+        reservation_size_(static_cast<int>(object->size())),
+        bump_size_(static_cast<int>(object->size())) {
+    DCHECK_NOT_NULL(object);
+  }
 
-  static constexpr OpProperties kProperties = OpProperties::NotIdempotent();
-  DECLARE_INPUTS(AllocationBlock)
-  DECLARE_INPUT_TYPES(Tagged)
+  static constexpr OpProperties kProperties = OpProperties::CanAllocate() |
+                                              OpProperties::DeferredCall() |
+                                              OpProperties::NotIdempotent();
 
+  int MaxCallStackArgs() const { return 0; }
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
   void PrintParams(std::ostream&) const;
 
-  void VerifyInputs() const;
-
-  AllocationBlock* allocation_block();
-  const AllocationBlock* allocation_block() const;
+  AllocationType allocation_type() const {
+    return AllocationTypeField::decode(bitfield());
+  }
 
   NodeType type(compiler::JSHeapBroker* broker) {
     VirtualObject* obj = object();
@@ -6456,39 +6509,32 @@ class InlinedAllocation : public FixedInputValueNodeT<1, InlinedAllocation> {
 
   VirtualObject* object() const { return object_; }
 
-  int offset() const {
-    DCHECK_NE(offset_, -1);
-    return offset_;
-  }
-  void set_offset(int offset) { offset_ = offset; }
+  int reservation_size() const { return reservation_size_; }
+  void set_reservation_size(int size) { reservation_size_ = size; }
 
-  int non_escaping_use_count() const { return non_escaping_use_count_; }
+  int bump_size() const { return bump_size_; }
+  void set_bump_size(int size) { bump_size_ = size; }
 
-  void RemoveNonEscapingUses(int n = 1) {
-    non_escaping_use_count_ = std::max(non_escaping_use_count_ - n, 0);
-  }
-  void AddNonEscapingUses(int n = 1) {
-    // In Maglev, AddNonEscapingUse is always called before the PostHocPhase,
-    // which is where InlinedAllocations are marked as HasBeenAnalyzed.
-    // In Turbolev, however, InlinedAllocations are marked as HasBeenAnalyzed
-    // during the TurbolevEscapeAnalysis phase, which isn't the last phase of
-    // the pipeline, and subsequent phases can end up calling AddNonEscapingUses
-    // on nodes that have been analyzed. This is safe as long it's only called
-    // on objects that are marked as HasEscaped: for objects marked as
-    // HasBeenElided, adding a non-escaping use basically means that we've added
-    // them as input to a DeoptFrame, but this is only allowed if the
-    // VirtualObjects of this DeoptFrame are in the right state, which is hard
-    // to guarantee.
-    DCHECK(!HasBeenAnalysed() || HasEscaped());
-    non_escaping_use_count_ += n;
-  }
-  bool HasEscapingUses() const {
-    DCHECK(!HasBeenAnalysed());
-    return use_count_ > non_escaping_use_count_;
+  // Prevents TryGetDeoptVirtualObject() from descending into `object_`, so any
+  // live deopt frame referencing this allocation marks and materializes it.
+  bool forced_escaping() const {
+    return ForcedEscapingField::decode(bitfield());
   }
   void ForceEscaping() {
-    DCHECK(!HasBeenAnalysed());
-    non_escaping_use_count_ = 0;
+    DCHECK(!HasBeenAnalysed() || HasEscaped());
+    set_bitfield(ForcedEscapingField::update(bitfield(), true));
+  }
+  // Conservative build-time escape bit set by NodeBase::set_input (and cleared
+  // by BuildInlinedAllocation) for MaglevGraphBuilder::IsEscaping (spread/apply
+  // forwarding); ignored by post-hoc escape analysis.
+  bool escaped_during_build() const {
+    return EscapedDuringBuildField::decode(bitfield());
+  }
+  void mark_escaped_during_build() {
+    set_bitfield(EscapedDuringBuildField::update(bitfield(), true));
+  }
+  void clear_escaped_during_build() {
+    set_bitfield(EscapedDuringBuildField::update(bitfield(), false));
   }
 
   void SetElided() {
@@ -6502,7 +6548,6 @@ class InlinedAllocation : public FixedInputValueNodeT<1, InlinedAllocation> {
   }
   bool HasBeenElided() const {
     DCHECK(HasBeenAnalysed());
-    DCHECK_GE(use_count_, non_escaping_use_count_);
     return escape_analysis_result_ == EscapeAnalysisResult::kElided;
   }
   bool HasEscaped() const {
@@ -6513,43 +6558,83 @@ class InlinedAllocation : public FixedInputValueNodeT<1, InlinedAllocation> {
     return escape_analysis_result_ != EscapeAnalysisResult::kUnknown;
   }
 
-  void UpdateObject(VirtualObject* object) {
-    DCHECK_EQ(this, object->allocation());
-    object_ = object;
-  }
-
  private:
-  VirtualObject* object_;
+  using AllocationTypeField = NextBitField<AllocationType, 4>;
+  using ForcedEscapingField = AllocationTypeField::Next<bool, 1>;
+  using EscapedDuringBuildField = ForcedEscapingField::Next<bool, 1>;
+
+  VirtualObject* const object_;
   EscapeAnalysisResult escape_analysis_result_;
-  int non_escaping_use_count_ = 0;
-  int offset_ = -1;  // Set by AllocationBlock.
-
-  InlinedAllocation* next_ = nullptr;
-  InlinedAllocation** next() { return &next_; }
-
-  friend List;
-  friend base::ThreadedListTraits<InlinedAllocation>;
+  int reservation_size_;
+  int bump_size_;
 };
+
+inline void NodeBase::set_input(int index, ValueNode* node) {
+  DCHECK_NOT_NULL(node);
+  DCHECK_NULL(input(index).node());
+  node->add_use();
+  if (V8_UNLIKELY(node->Is<Allocation>())) {
+    node->Cast<Allocation>()->mark_escaped_during_build();
+  } else {
+    // Any Identity or single-input Phi wrapping an Allocation already passed it
+    // through set_input, and clear_escaped_during_build() never clears an
+    // already-set bit.
+    DCHECK_IMPLIES(
+        node->UnwrapAliases()->Is<Allocation>(),
+        node->UnwrapAliases()->Cast<Allocation>()->escaped_during_build());
+  }
+  *input_ptr(index) = node;
+}
 
 void ValueNode::remove_use() {
   // Make sure a saturated use count won't drop below zero.
   DCHECK_GT(use_count_, 0);
   use_count_--;
-  if (auto alloc = TryCast<InlinedAllocation>()) {
-    // Unfortunately we cannot know if the removed use was escaping or not. To
-    // be safe we need to assume it wasn't.
-    alloc->RemoveNonEscapingUses(1);
+}
+
+// Returns the VirtualObject for an already-elided allocation: either a
+// VirtualObject snapshot inserted by TurbolevEscapeAnalysis, or an
+// Allocation marked as elided by Maglev's escape analysis.
+inline VirtualObject* ValueNode::TryGetVirtualObject() {
+  ValueNode* unwrapped = UnwrapAliases();
+  if (VirtualObject* vo = unwrapped->TryCast<VirtualObject>()) {
+    return vo;
   }
+  if (Allocation* alloc = unwrapped->TryCast<Allocation>()) {
+    if (alloc->HasBeenAnalysed() && alloc->HasBeenElided()) {
+      return alloc->object();
+    }
+  }
+  return nullptr;
+}
+
+// Like TryGetVirtualObject, but also returns the VirtualObject of an
+// unanalysed Allocation. Before escape analysis runs, deopt input
+// visitors must conservatively descend into every Allocation's
+// VirtualObject in case the allocation is later elided.
+inline VirtualObject* ValueNode::TryGetDeoptVirtualObject() {
+  ValueNode* unwrapped = UnwrapAliases();
+  if (VirtualObject* vo = unwrapped->TryCast<VirtualObject>()) {
+    return vo;
+  }
+  if (Allocation* alloc = unwrapped->TryCast<Allocation>()) {
+    if (alloc->HasBeenAnalysed() ? alloc->HasBeenElided()
+                                 : !alloc->forced_escaping()) {
+      return alloc->object();
+    }
+  }
+  return nullptr;
 }
 
 template <typename Function>
 inline void VirtualObject::ForEachNestedRuntimeInput(
-    VirtualObjectList virtual_objects, Function&& f,
-    ForEachSlotIterationMode mode,
+    Function&& f, ForEachSlotIterationMode mode,
     const VirtualObjectAncestors* ancestors) const {
+  VirtualObjectAncestors root_ancestors{this, nullptr};
+  if (ancestors == nullptr) ancestors = &root_ancestors;
   ForEachSlot(
       [&](ValueNode* value, const vobj::Field& desc) -> bool {
-        value = value->UnwrapIdentities();
+        value = value->UnwrapAliases();
         if (IsConstantNode(value->opcode())) {
           // No location assigned to constants.
           return true;
@@ -6562,19 +6647,14 @@ inline void VirtualObject::ForEachNestedRuntimeInput(
             // No location assigned to these opcodes.
             break;
           case Opcode::kVirtualObject:
-            UNREACHABLE();
-          case Opcode::kInlinedAllocation: {
-            InlinedAllocation* alloc = value->Cast<InlinedAllocation>();
-            VirtualObject* inner_vobject =
-                virtual_objects.FindAllocatedWith(alloc);
-            // Check if it has escaped.
-            if (inner_vobject &&
-                (!alloc->HasBeenAnalysed() || alloc->HasBeenElided())) {
-              if (ancestors && ancestors->Contains(inner_vobject)) {
+          case Opcode::kAllocation: {
+            if (const VirtualObject* inner_vobject =
+                    value->TryGetDeoptVirtualObject()) {
+              if (ancestors->Contains(inner_vobject)) {
                 break;
               }
               VirtualObjectAncestors next_ancestors{inner_vobject, ancestors};
-              inner_vobject->ForEachNestedRuntimeInput(virtual_objects, f, mode,
+              inner_vobject->ForEachNestedRuntimeInput(f, mode,
                                                        &next_ancestors);
             } else {
               f(value);
@@ -6592,15 +6672,16 @@ inline void VirtualObject::ForEachNestedRuntimeInput(
 
 template <typename Function>
 inline void VirtualObject::ForEachNestedRuntimeInput(
-    VirtualObjectList virtual_objects, Function&& f,
-    ForEachSlotIterationMode mode, const VirtualObjectAncestors* ancestors) {
+    Function&& f, ForEachSlotIterationMode mode,
+    const VirtualObjectAncestors* ancestors) {
+  VirtualObjectAncestors root_ancestors{this, nullptr};
+  if (ancestors == nullptr) ancestors = &root_ancestors;
   ForEachSlot(
       [&](ValueNode*& value, const vobj::Field& desc) -> bool {
         // Subtle: this modifies the location of the caller's `value` in-place.
         // TODO(jgruber): Change the behavior of all related ForEach functions
         // such that they don't do anything besides iteration.
-        value =
-            value->UnwrapIdentitiesAndUpdateUseCountForDeopt(virtual_objects);
+        value = value->UnwrapIdentitiesAndUpdateUseCountForDeopt();
         if (IsConstantNode(value->opcode())) {
           // No location assigned to constants.
           return true;
@@ -6613,19 +6694,14 @@ inline void VirtualObject::ForEachNestedRuntimeInput(
             // No location assigned to these opcodes.
             break;
           case Opcode::kVirtualObject:
-            UNREACHABLE();
-          case Opcode::kInlinedAllocation: {
-            InlinedAllocation* alloc = value->Cast<InlinedAllocation>();
-            VirtualObject* inner_vobject =
-                virtual_objects.FindAllocatedWith(alloc);
-            // Check if it has escaped.
-            if (inner_vobject &&
-                (!alloc->HasBeenAnalysed() || alloc->HasBeenElided())) {
-              if (ancestors && ancestors->Contains(inner_vobject)) {
+          case Opcode::kAllocation: {
+            if (VirtualObject* inner_vobject =
+                    value->TryGetDeoptVirtualObject()) {
+              if (ancestors->Contains(inner_vobject)) {
                 break;
               }
               VirtualObjectAncestors next_ancestors{inner_vobject, ancestors};
-              inner_vobject->ForEachNestedRuntimeInput(virtual_objects, f, mode,
+              inner_vobject->ForEachNestedRuntimeInput(f, mode,
                                                        &next_ancestors);
             } else {
               f(value);
@@ -6641,47 +6717,66 @@ inline void VirtualObject::ForEachNestedRuntimeInput(
       mode);
 }
 
-class AllocationBlock : public FixedInputValueNodeT<0, AllocationBlock> {
+class FoldedAllocation : public FixedInputValueNodeT<0, FoldedAllocation> {
  public:
-  explicit AllocationBlock(uint64_t bitfield, AllocationType allocation_type)
-      : Base(bitfield), allocation_type_(allocation_type) {}
+  explicit FoldedAllocation(uint64_t bitfield, Allocation* head,
+                            AllocationType allocation_type, int bump_size)
+      : Base(AllocationTypeField::update(bitfield, allocation_type)),
+        head_(head),
+        bump_size_(bump_size) {
+    DCHECK_NOT_NULL(head);
+    DCHECK_GT(bump_size, 0);
+  }
 
-  static constexpr OpProperties kProperties = OpProperties::CanAllocate() |
-                                              OpProperties::DeferredCall() |
-                                              OpProperties::NotIdempotent();
+  static constexpr OpProperties kProperties =
+      OpProperties::CanWrite() | OpProperties::NotIdempotent();
 
-  int MaxCallStackArgs() const { return 0; }
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
   void PrintParams(std::ostream&) const;
 
-  AllocationType allocation_type() const { return allocation_type_; }
-  int size() const { return size_; }
-  void set_size(int size) { size_ = size; }
-
-  InlinedAllocation::List& allocation_list() { return allocation_list_; }
-
-  void Add(InlinedAllocation* alloc) {
-    allocation_list_.Add(alloc);
-    size_ += alloc->size();
+  Allocation* head() const { return head_; }
+  AllocationType allocation_type() const {
+    return AllocationTypeField::decode(bitfield());
   }
-
-  void TryPretenure(ValueNode* input);
-
-  bool elided_write_barriers_depend_on_type() const {
-    return elided_write_barriers_depend_on_type_;
-  }
-  void set_elided_write_barriers_depend_on_type() {
-    elided_write_barriers_depend_on_type_ = true;
-  }
+  int bump_size() const { return bump_size_; }
+  void set_bump_size(int size) { bump_size_ = size; }
 
  private:
-  void TryPretenure();
-  AllocationType allocation_type_;
-  int size_ = 0;
-  bool elided_write_barriers_depend_on_type_ = false;
-  InlinedAllocation::List allocation_list_;
+  using AllocationTypeField = NextBitField<AllocationType, 4>;
+  Allocation* const head_;
+  int bump_size_;
 };
+
+class SubAllocation : public FixedInputValueNodeT<1, SubAllocation> {
+ public:
+  explicit SubAllocation(uint64_t bitfield, AllocationType allocation_type,
+                         int offset)
+      : Base(AllocationTypeField::update(bitfield, allocation_type)),
+        offset_(offset) {
+    DCHECK_GT(offset, 0);
+  }
+
+  static constexpr OpProperties kProperties = OpProperties::NotIdempotent();
+  DECLARE_INPUTS(BaseAllocation)
+  DECLARE_INPUT_TYPES(Tagged)
+
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+  void PrintParams(std::ostream&) const;
+
+  AllocationType allocation_type() const {
+    return AllocationTypeField::decode(bitfield());
+  }
+  int offset() const { return offset_; }
+
+ private:
+  using AllocationTypeField = NextBitField<AllocationType, 4>;
+  int offset_;
+};
+
+static_assert(sizeof(FoldedAllocation) <= sizeof(Allocation));
+static_assert(sizeof(SubAllocation) <= sizeof(Allocation));
 
 class ArgumentsLength : public FixedInputValueNodeT<0, ArgumentsLength> {
  public:
@@ -6748,11 +6843,11 @@ class ArgumentsElements : public FixedInputValueNodeT<1, ArgumentsElements> {
 class AllocateElementsArray
     : public FixedInputValueNodeT<1, AllocateElementsArray> {
  public:
-  explicit AllocateElementsArray(uint64_t bitfield, ElementsKind elements_kind,
-                                 AllocationType allocation_type)
-      : Base(bitfield),
-        elements_kind_(elements_kind),
-        allocation_type_(allocation_type) {}
+  explicit AllocateElementsArray(
+      uint64_t bitfield, ElementsKind elements_kind,
+      AllocationType allocation_type = AllocationType::kYoung)
+      : Base(AllocationTypeField::update(bitfield, allocation_type)),
+        elements_kind_(elements_kind) {}
 
   static constexpr OpProperties kProperties =
       OpProperties::CanAllocate() | OpProperties::EagerDeopt() |
@@ -6766,11 +6861,13 @@ class AllocateElementsArray
   void PrintParams(std::ostream&) const;
 
   ElementsKind elements_kind() const { return elements_kind_; }
-  AllocationType allocation_type() const { return allocation_type_; }
+  AllocationType allocation_type() const {
+    return AllocationTypeField::decode(bitfield());
+  }
 
  private:
+  using AllocationTypeField = NextBitField<AllocationType, 4>;
   const ElementsKind elements_kind_;
-  const AllocationType allocation_type_;
 };
 
 class CreateFunctionContext
@@ -6819,7 +6916,9 @@ class FastCreateClosure : public FixedInputValueNodeT<1, FastCreateClosure> {
         shared_function_info_(shared_function_info),
         feedback_cell_(feedback_cell),
         specialization_context_(specialization_context),
-        context_scope_info_(context_scope_info) {}
+        context_scope_info_(context_scope_info) {
+    DCHECK_NE(feedback_cell.dispatch_handle(), kNullJSDispatchHandle);
+  }
 
   compiler::SharedFunctionInfoRef shared_function_info() const {
     return shared_function_info_;
@@ -6889,7 +6988,9 @@ class CreateClosure : public FixedInputValueNodeT<1, CreateClosure> {
         shared_function_info_(shared_function_info),
         feedback_cell_(feedback_cell),
         specialization_context_(specialization_context),
-        context_scope_info_(context_scope_info) {}
+        context_scope_info_(context_scope_info) {
+    DCHECK_NE(feedback_cell.dispatch_handle(), kNullJSDispatchHandle);
+  }
 
   compiler::SharedFunctionInfoRef shared_function_info() const {
     return shared_function_info_;
@@ -6987,6 +7088,8 @@ class AssertRangeInt32 : public FixedInputNodeT<1, AssertRangeInt32> {
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
   void PrintParams(std::ostream&) const;
 
+  auto options() const { return std::tuple{range_}; }
+
   Range range() const { return range_; }
 
  private:
@@ -7003,6 +7106,8 @@ class AssertRangeFloat64 : public FixedInputNodeT<1, AssertRangeFloat64> {
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
   void PrintParams(std::ostream&) const;
+
+  auto options() const { return std::tuple{range_}; }
 
   Range range() const { return range_; }
 
@@ -7507,7 +7612,7 @@ class MigrateMapIfNeeded : public FixedInputValueNodeT<2, MigrateMapIfNeeded> {
       OpProperties::EagerDeopt() | OpProperties::DeferredCall() |
       OpProperties::CanAllocate() | OpProperties::CanWrite() |
       OpProperties::CanRead();
-  DECLARE_INPUTS(Map, Object)
+  DECLARE_INPUTS(Map, Receiver)
   DECLARE_INPUT_TYPES(Tagged, Tagged)
 
   int MaxCallStackArgs() const;
@@ -7729,6 +7834,7 @@ class AssumeType : public NodeT<AssumeType> {
   static constexpr OpProperties kProperties = OpProperties::Pure();
 
   NodeType asserted_type() const { return asserted_type_; }
+  void set_asserted_type(NodeType type) { asserted_type_ = type; }
   auto options() const { return std::tuple{asserted_type_}; }
   void VerifyInputs() const { DCHECK_EQ(input_count(), 1); }
 #ifdef V8_COMPRESS_POINTERS
@@ -7738,7 +7844,7 @@ class AssumeType : public NodeT<AssumeType> {
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
 
  private:
-  const NodeType asserted_type_;
+  NodeType asserted_type_;
 };
 
 class Retain : public FixedInputNodeT<1, Retain> {
@@ -7908,6 +8014,29 @@ class CheckedObjectToIndex
   using CheckTypeBitField = NextBitField<CheckType, 1>;
 };
 
+// Converts a Float64 element index to Int32. Unlike CheckedFloat64ToInt32 this
+// accepts -0 and returns 0, so the result is not interchangeable with the
+// input and this is not a conversion node.
+#define DEFINE_FLOAT64_TO_INDEX_NODE(name, from_repr)               \
+  class name : public FixedInputValueNodeT<1, name> {               \
+   public:                                                          \
+    explicit name(uint64_t bitfield) : Base(bitfield) {}            \
+                                                                    \
+    static constexpr OpProperties kProperties =                     \
+        OpProperties::EagerDeopt() | OpProperties::Int32();         \
+    static_assert(!kProperties.is_conversion());                    \
+    DECLARE_INPUTS(Value)                                           \
+    DECLARE_INPUT_TYPES(from_repr)                                  \
+                                                                    \
+    Range range() const { return input_node(0)->GetStaticRange(); } \
+    void SetValueLocationConstraints();                             \
+    void GenerateCode(MaglevAssembler*, const ProcessingState&);    \
+  };
+
+DEFINE_FLOAT64_TO_INDEX_NODE(CheckedFloat64ToIndex, Float64)
+DEFINE_FLOAT64_TO_INDEX_NODE(CheckedHoleyFloat64ToIndex, HoleyFloat64)
+#undef DEFINE_FLOAT64_TO_INDEX_NODE
+
 class GetTemplateObject : public FixedInputValueNodeT<1, GetTemplateObject> {
  public:
   explicit GetTemplateObject(
@@ -8031,11 +8160,49 @@ class MapPrototypeGetInt32Key
  public:
   explicit MapPrototypeGetInt32Key(uint64_t bitfield) : Base(bitfield) {}
 
-  static constexpr OpProperties kProperties = OpProperties::CanAllocate() |
-                                              OpProperties::CanRead() |
-                                              OpProperties::TaggedValue();
+  static constexpr OpProperties kProperties =
+      OpProperties::CanRead() | OpProperties::TaggedValue();
   DECLARE_INPUTS(Table, Key)
   DECLARE_INPUT_TYPES(Tagged, Int32)
+
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+};
+
+class MapPrototypeHas : public FixedInputValueNodeT<2, MapPrototypeHas> {
+ public:
+  explicit MapPrototypeHas(uint64_t bitfield) : Base(bitfield) {}
+
+  // Looking up a string key can allocate and internalize the key in place.
+  static constexpr OpProperties kProperties =
+      OpProperties::Call() | OpProperties::CanAllocate() |
+      OpProperties::CanRead() | OpProperties::CanWrite() |
+      OpProperties::TaggedValue();
+  DECLARE_INPUTS(Table, Key)
+  DECLARE_INPUT_TYPES(Tagged, Tagged)
+
+  int MaxCallStackArgs() const {
+    // Only implemented in Turbolev.
+    UNREACHABLE();
+  }
+
+  NodeType type() const { return NodeType::kBoolean; }
+
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+};
+
+class MapPrototypeHasInt32Key
+    : public FixedInputValueNodeT<2, MapPrototypeHasInt32Key> {
+ public:
+  explicit MapPrototypeHasInt32Key(uint64_t bitfield) : Base(bitfield) {}
+
+  static constexpr OpProperties kProperties =
+      OpProperties::CanRead() | OpProperties::TaggedValue();
+  DECLARE_INPUTS(Table, Key)
+  DECLARE_INPUT_TYPES(Tagged, Int32)
+
+  NodeType type() const { return NodeType::kBoolean; }
 
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
@@ -8100,6 +8267,8 @@ class StringSlice : public FixedInputValueNodeT<3, StringSlice> {
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
 };
 
+// The characters of {String} in [From, To), with
+// 0 <= From <= To <= String.length.
 class StringSubstring : public FixedInputValueNodeT<3, StringSubstring> {
  public:
   explicit StringSubstring(uint64_t bitfield) : Base(bitfield) {}
@@ -8172,11 +8341,14 @@ class ProcessWasmArgument
 class CreateFastArrayElements
     : public FixedInputValueNodeT<1, CreateFastArrayElements> {
  public:
-  explicit CreateFastArrayElements(uint64_t bitfield,
-                                   AllocationType allocation_type)
-      : Base(bitfield), allocation_type_(allocation_type) {}
+  explicit CreateFastArrayElements(
+      uint64_t bitfield,
+      AllocationType allocation_type = AllocationType::kYoung)
+      : Base(AllocationTypeField::update(bitfield, allocation_type)) {}
 
-  AllocationType allocation_type() const { return allocation_type_; }
+  AllocationType allocation_type() const {
+    return AllocationTypeField::decode(bitfield());
+  }
 
   static constexpr OpProperties kProperties =
       OpProperties::CanAllocate() | OpProperties::NotIdempotent();
@@ -8185,9 +8357,10 @@ class CreateFastArrayElements
 
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
+  void PrintParams(std::ostream&) const;
 
  private:
-  const AllocationType allocation_type_;
+  using AllocationTypeField = NextBitField<AllocationType, 4>;
 };
 
 class NewConsString : public FixedInputValueNodeT<3, NewConsString> {
@@ -8474,6 +8647,7 @@ class PropertyKey {
   enum Type {
     // kName must be zero so that pointers are unaffected.
     kName = 0,
+    kDoubleField,
     kElements,
     kTypedArrayLength,
     // TODO(leszeks): We could probably share kStringLength with
@@ -8485,10 +8659,17 @@ class PropertyKey {
   };
   static constexpr int kTypeMask = 0x7;
   static_assert((kName & ~kTypeMask) == 0);
+  static_assert((kDoubleField & ~kTypeMask) == 0);
   static_assert((kElements & ~kTypeMask) == 0);
   static_assert((kTypedArrayLength & ~kTypeMask) == 0);
   static_assert((kStringLength & ~kTypeMask) == 0);
+  static_assert((kArrayBufferViewByteLength & ~kTypeMask) == 0);
+  static_assert((kArrayBufferViewDataPointer & ~kTypeMask) == 0);
   static_assert((kNone & ~kTypeMask) == 0);
+
+  static PropertyKey DoubleField(compiler::NameRef ref) {
+    return PropertyKey(ref, kDoubleField);
+  }
 
   static PropertyKey Elements() { return PropertyKey(kElements); }
 
@@ -8509,10 +8690,7 @@ class PropertyKey {
   // Allow implicit conversion from NameRef to key, so that callers in the
   // common path can use a NameRef directly.
   // NOLINTNEXTLINE
-  PropertyKey(compiler::NameRef ref)
-      : data_(reinterpret_cast<Address>(ref.data())) {
-    DCHECK_EQ(data_ & kTypeMask, kName);
-  }
+  PropertyKey(compiler::NameRef ref) : PropertyKey(ref, kName) {}
 
   PropertyKey(const PropertyKey&) V8_NOEXCEPT = default;
   PropertyKey& operator=(const PropertyKey&) V8_NOEXCEPT = default;
@@ -8522,9 +8700,10 @@ class PropertyKey {
   }
   bool operator<(const PropertyKey& other) const { return data_ < other.data_; }
 
-  compiler::NameRef name() {
-    DCHECK_EQ(type(), kName);
-    return compiler::NameRef(reinterpret_cast<compiler::ObjectData*>(data_),
+  compiler::NameRef name() const {
+    DCHECK(type() == kName || type() == kDoubleField);
+    return compiler::NameRef(reinterpret_cast<compiler::ObjectData*>(
+                                 data_ & ~static_cast<Address>(kTypeMask)),
                              false);
   }
 
@@ -8534,7 +8713,14 @@ class PropertyKey {
   Address data() const { return data_; }
 
  private:
-  explicit PropertyKey(Type type) : data_(type) { DCHECK_NE(type, kName); }
+  explicit PropertyKey(Type type) : data_(type) {
+    DCHECK(type != kName && type != kDoubleField);
+  }
+  PropertyKey(compiler::NameRef ref, Type type)
+      : data_(reinterpret_cast<Address>(ref.data()) | type) {
+    DCHECK(type == kName || type == kDoubleField);
+    DCHECK_EQ(reinterpret_cast<Address>(ref.data()) & kTypeMask, 0);
+  }
 
   Address data_;
 };
@@ -8543,6 +8729,9 @@ inline std::ostream& operator<<(std::ostream& os, PropertyKey key) {
   switch (key.type()) {
     case PropertyKey::kName:
       os << *key.name().object();
+      break;
+    case PropertyKey::kDoubleField:
+      os << "DoubleField(" << *key.name().object() << ")";
       break;
     case PropertyKey::kElements:
       os << "Elements";
@@ -8706,6 +8895,27 @@ class LoadInt32 : public FixedInputValueNodeT<1, LoadInt32> {
 
   static constexpr OpProperties kProperties =
       OpProperties::CanRead() | OpProperties::Int32();
+  DECLARE_UNOP(Tagged)
+
+  int offset() const { return offset_; }
+
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+  void PrintParams(std::ostream&) const;
+
+  auto options() const { return std::tuple{offset()}; }
+
+ private:
+  const int offset_;
+};
+
+class LoadUint32 : public FixedInputValueNodeT<1, LoadUint32> {
+ public:
+  explicit LoadUint32(uint64_t bitfield, int offset)
+      : Base(bitfield), offset_(offset) {}
+
+  static constexpr OpProperties kProperties =
+      OpProperties::CanRead() | OpProperties::Uint32();
   DECLARE_UNOP(Tagged)
 
   int offset() const { return offset_; }
@@ -8934,8 +9144,11 @@ class StoreFixedDoubleArrayElement
 };
 
 // Writes the hole into an element, marking it absent. This is the only way a
-// hole gets into a double array on purpose, which is what lets
-// StoreFixedDoubleArrayElement mean "stores a number".
+// hole gets into an existing double array on purpose, which is what lets
+// StoreFixedDoubleArrayElement mean "stores a number". The only other node
+// that writes holes is InitializeFixedHoleyDoubleArrayElement, and only as an
+// initializing store of HoleyFloat64Constant(hole_nan) into a freshly allocated
+// FixedDoubleArray backing store.
 class StoreFixedDoubleArrayHole
     : public FixedInputNodeT<2, StoreFixedDoubleArrayHole> {
  public:
@@ -9032,7 +9245,8 @@ class LoadDoubleDataViewElement
  public:
   explicit LoadDoubleDataViewElement(uint64_t bitfield, ExternalArrayType type)
       : Base(bitfield | ExternalArrayTypeField::encode(type)) {
-    DCHECK(type == ExternalArrayType::kExternalFloat32Array ||
+    DCHECK(type == ExternalArrayType::kExternalFloat16Array ||
+           type == ExternalArrayType::kExternalFloat32Array ||
            type == ExternalArrayType::kExternalFloat64Array);
   }
 
@@ -9054,6 +9268,29 @@ class LoadDoubleDataViewElement
   using ExternalArrayTypeField = NextBitField<ExternalArrayType, 4>;
 };
 
+namespace detail {
+template <ValueRepresentation kRepr>
+inline Range TypedArrayElementRange(ElementsKind kind) {
+  if constexpr (kRepr == ValueRepresentation::kInt32) {
+    return Range::Int32();
+  } else if constexpr (kRepr == ValueRepresentation::kUint32) {
+    switch (kind) {
+      case UINT8_ELEMENTS:
+      case UINT8_CLAMPED_ELEMENTS:
+        return Range(0, kMaxUInt8);
+      case UINT16_ELEMENTS:
+        return Range(0, kMaxUInt16);
+      case UINT32_ELEMENTS:
+        return Range::Uint32();
+      default:
+        UNREACHABLE();
+    }
+  } else {
+    return Range::All();
+  }
+}
+}  // namespace detail
+
 #define LOAD_TYPED_ARRAY(name, properties, ...)                        \
   class name : public FixedInputValueNodeT<2, name> {                  \
    public:                                                             \
@@ -9068,6 +9305,10 @@ class LoadDoubleDataViewElement
     DECLARE_INPUTS(Object, Index)                                      \
     DECLARE_INPUT_TYPES(Tagged, Int32)                                 \
                                                                        \
+    Range range() const {                                              \
+      return detail::TypedArrayElementRange<                           \
+          kProperties.value_representation()>(elements_kind_);         \
+    }                                                                  \
     void SetValueLocationConstraints();                                \
     void GenerateCode(MaglevAssembler*, const ProcessingState&);       \
                                                                        \
@@ -9087,7 +9328,7 @@ LOAD_TYPED_ARRAY(LoadUnsignedIntTypedArrayElement, OpProperties::Uint32(),
                  UINT16_ELEMENTS, UINT32_ELEMENTS)
 
 LOAD_TYPED_ARRAY(LoadDoubleTypedArrayElement, OpProperties::Float64(),
-                 FLOAT32_ELEMENTS, FLOAT64_ELEMENTS)
+                 FLOAT16_ELEMENTS, FLOAT32_ELEMENTS, FLOAT64_ELEMENTS)
 
 #undef LOAD_TYPED_ARRAY
 
@@ -9108,6 +9349,10 @@ LOAD_TYPED_ARRAY(LoadDoubleTypedArrayElement, OpProperties::Float64(),
     DECLARE_INPUTS(Index)                                                     \
     DECLARE_INPUT_TYPES(Int32)                                                \
                                                                               \
+    Range range() const {                                                     \
+      return detail::TypedArrayElementRange<                                  \
+          kProperties.value_representation()>(elements_kind_);                \
+    }                                                                         \
     void SetValueLocationConstraints();                                       \
     void GenerateCode(MaglevAssembler*, const ProcessingState&);              \
                                                                               \
@@ -9131,8 +9376,8 @@ LOAD_CONSTANT_TYPED_ARRAY(LoadUnsignedIntConstantTypedArrayElement,
                           UINT16_ELEMENTS, UINT32_ELEMENTS)
 
 LOAD_CONSTANT_TYPED_ARRAY(LoadDoubleConstantTypedArrayElement,
-                          OpProperties::Float64(), FLOAT32_ELEMENTS,
-                          FLOAT64_ELEMENTS)
+                          OpProperties::Float64(), FLOAT16_ELEMENTS,
+                          FLOAT32_ELEMENTS, FLOAT64_ELEMENTS)
 
 #undef LOAD_CONSTANT_TYPED_ARRAY
 
@@ -9164,7 +9409,7 @@ STORE_TYPED_ARRAY(StoreIntTypedArrayElement, OpProperties::CanWrite(), Int32,
                   UINT8_CLAMPED_ELEMENTS, UINT16_ELEMENTS, UINT16_ELEMENTS,
                   UINT32_ELEMENTS)
 STORE_TYPED_ARRAY(StoreDoubleTypedArrayElement, OpProperties::CanWrite(),
-                  Float64, FLOAT32_ELEMENTS, FLOAT64_ELEMENTS)
+                  Float64, FLOAT16_ELEMENTS, FLOAT32_ELEMENTS, FLOAT64_ELEMENTS)
 #undef STORE_TYPED_ARRAY
 
 #define STORE_CONSTANT_TYPED_ARRAY(name, properties, type, ...)             \
@@ -9201,8 +9446,8 @@ STORE_CONSTANT_TYPED_ARRAY(StoreIntConstantTypedArrayElement,
                            UINT8_CLAMPED_ELEMENTS, UINT16_ELEMENTS,
                            UINT16_ELEMENTS, UINT32_ELEMENTS)
 STORE_CONSTANT_TYPED_ARRAY(StoreDoubleConstantTypedArrayElement,
-                           OpProperties::CanWrite(), Float64, FLOAT32_ELEMENTS,
-                           FLOAT64_ELEMENTS)
+                           OpProperties::CanWrite(), Float64, FLOAT16_ELEMENTS,
+                           FLOAT32_ELEMENTS, FLOAT64_ELEMENTS)
 #undef STORE_CONSTANT_TYPED_ARRAY
 
 // StoreInt32DataViewElement handles stores for all integer DataView types
@@ -9252,7 +9497,8 @@ class StoreDoubleDataViewElement
  public:
   explicit StoreDoubleDataViewElement(uint64_t bitfield, ExternalArrayType type)
       : Base(bitfield | ExternalArrayTypeField::encode(type)) {
-    DCHECK(type == ExternalArrayType::kExternalFloat32Array ||
+    DCHECK(type == ExternalArrayType::kExternalFloat16Array ||
+           type == ExternalArrayType::kExternalFloat32Array ||
            type == ExternalArrayType::kExternalFloat64Array);
   }
 
@@ -9273,14 +9519,21 @@ class StoreDoubleDataViewElement
   using ExternalArrayTypeField = NextBitField<ExternalArrayType, 4>;
 };
 
-class StoreInt32 : public FixedInputNodeT<2, StoreInt32> {
+template <typename Derived, ValueRepresentation value_input_rep>
+class StoreInt32T : public FixedInputNodeT<2, Derived> {
+  static_assert(value_input_rep == ValueRepresentation::kInt32 ||
+                value_input_rep == ValueRepresentation::kUint32);
+
  public:
-  explicit StoreInt32(uint64_t bitfield, int offset)
-      : Base(bitfield), offset_(offset) {}
+  using Base = StoreInt32T;
+
+  explicit StoreInt32T(uint64_t bitfield, int offset)
+      : FixedInputNodeT<2, Derived>(bitfield), offset_(offset) {}
 
   static constexpr OpProperties kProperties = OpProperties::CanWrite();
   DECLARE_INPUTS(Object, Value)
-  DECLARE_INPUT_TYPES(Tagged, Int32)
+  static constexpr typename Base::InputRepresentations kInputRepresentations{
+      ValueRepresentation::kTagged, value_input_rep};
 
   int offset() const { return offset_; }
 
@@ -9292,14 +9545,37 @@ class StoreInt32 : public FixedInputNodeT<2, StoreInt32> {
   const int offset_;
 };
 
-class StoreFloat64 : public FixedInputNodeT<2, StoreFloat64> {
+class StoreInt32 : public StoreInt32T<StoreInt32, ValueRepresentation::kInt32> {
  public:
-  explicit StoreFloat64(uint64_t bitfield, int offset)
-      : Base(bitfield), offset_(offset) {}
+  explicit StoreInt32(uint64_t bitfield, int offset) : Base(bitfield, offset) {}
+};
+
+class StoreUint32
+    : public StoreInt32T<StoreUint32, ValueRepresentation::kUint32> {
+ public:
+  explicit StoreUint32(uint64_t bitfield, int offset)
+      : Base(bitfield, offset) {}
+};
+
+// Raw 64 bit field store parameterized by input representation. Unlike
+// StoreFixedHoleyDoubleArrayElement, InitializeFixedHoleyDoubleArrayElement
+// stores hole NaNs as is without silencing them to undefined, so it can
+// initialize holes in FixedDoubleArray backing stores.
+template <typename Derived, ValueRepresentation value_input_rep>
+class StoreFloat64T : public FixedInputNodeT<2, Derived> {
+  static_assert(value_input_rep == ValueRepresentation::kFloat64 ||
+                value_input_rep == ValueRepresentation::kHoleyFloat64);
+
+ public:
+  using Base = StoreFloat64T;
+
+  explicit StoreFloat64T(uint64_t bitfield, int offset)
+      : FixedInputNodeT<2, Derived>(bitfield), offset_(offset) {}
 
   static constexpr OpProperties kProperties = OpProperties::CanWrite();
   DECLARE_INPUTS(Object, Value)
-  DECLARE_INPUT_TYPES(Tagged, Float64)
+  static constexpr typename Base::InputRepresentations kInputRepresentations{
+      ValueRepresentation::kTagged, value_input_rep};
 
   int offset() const { return offset_; }
 
@@ -9309,6 +9585,36 @@ class StoreFloat64 : public FixedInputNodeT<2, StoreFloat64> {
 
  private:
   const int offset_;
+};
+
+class StoreFloat64
+    : public StoreFloat64T<StoreFloat64, ValueRepresentation::kFloat64> {
+ public:
+  explicit StoreFloat64(uint64_t bitfield, int offset,
+                        bool is_initializing = false)
+      : Base(IsInitializingField::update(bitfield, is_initializing), offset) {}
+
+  // TODO(crbug.com/582696367): Remove once Turbolev escape analysis replaces
+  // Maglev escape analysis.
+  bool is_initializing() const {
+    return IsInitializingField::decode(bitfield());
+  }
+
+ private:
+  using IsInitializingField = NextBitField<bool, 1>;
+};
+
+// Initializes an element of a freshly allocated holey FixedDoubleArray. Unlike
+// StoreFixedHoleyDoubleArrayElement it keeps the bits, so a hole NaN stays a
+// hole.
+class InitializeFixedHoleyDoubleArrayElement
+    : public StoreFloat64T<InitializeFixedHoleyDoubleArrayElement,
+                           ValueRepresentation::kHoleyFloat64> {
+ public:
+  explicit InitializeFixedHoleyDoubleArrayElement(uint64_t bitfield, int offset)
+      : Base(bitfield, offset) {}
+
+  void VerifyInputs() const;
 };
 
 enum class StoreTaggedMode : uint8_t {
@@ -9341,6 +9647,7 @@ class StoreTaggedFieldNoWriteBarrier
             bitfield |
             InitializingOrTransitioningField::encode(
                 IsInitializingOrTransitioning(store_mode)) |
+            IsInitializingField::encode(IsInitializing(store_mode)) |
             IsStoreToContextField::encode(IsDefaultStoreToContext(store_mode)) |
             MaybeAssignedField::encode(maybe_assigned)),
         offset_(offset),
@@ -9360,6 +9667,11 @@ class StoreTaggedFieldNoWriteBarrier
   int offset() const { return offset_; }
   bool initializing_or_transitioning() const {
     return InitializingOrTransitioningField::decode(bitfield());
+  }
+  // TODO(crbug.com/582696367): Remove once Turbolev escape analysis replaces
+  // Maglev escape analysis.
+  bool is_initializing() const {
+    return IsInitializingField::decode(bitfield());
   }
   bool is_store_to_context() const {
     return IsStoreToContextField::decode(bitfield());
@@ -9389,7 +9701,8 @@ class StoreTaggedFieldNoWriteBarrier
 
  private:
   using InitializingOrTransitioningField = NextBitField<bool, 1>;
-  using IsStoreToContextField = InitializingOrTransitioningField::Next<bool, 1>;
+  using IsInitializingField = InitializingOrTransitioningField::Next<bool, 1>;
+  using IsStoreToContextField = IsInitializingField::Next<bool, 1>;
   using MaybeAssignedField = IsStoreToContextField::Next<MaybeAssignedFlag, 1>;
 
   const int offset_;
@@ -9411,7 +9724,7 @@ class StoreMap : public FixedInputNodeT<1, StoreMap> {
 
   compiler::MapRef map() const { return map_; }
   Kind kind() const { return KindField::decode(bitfield()); }
-  bool NoWriteBarrier() const;
+  V8_EXPORT_PRIVATE bool NoWriteBarrier() const;
 
   bool is_transitioning() const {
     switch (kind()) {
@@ -9447,6 +9760,7 @@ class StoreTaggedFieldWithWriteBarrier
             bitfield |
             InitializingOrTransitioningField::encode(
                 IsInitializingOrTransitioning(store_mode)) |
+            IsInitializingField::encode(IsInitializing(store_mode)) |
             IsStoreToContextField::encode(IsDefaultStoreToContext(store_mode)) |
             MaybeAssignedField::encode(maybe_assigned) |
             ValueCanBeSmiField::encode(value_can_be_smi)),
@@ -9462,11 +9776,24 @@ class StoreTaggedFieldWithWriteBarrier
   bool initializing_or_transitioning() const {
     return InitializingOrTransitioningField::decode(bitfield());
   }
+  // TODO(crbug.com/582696367): Remove once Turbolev escape analysis replaces
+  // Maglev escape analysis.
+  bool is_initializing() const {
+    return IsInitializingField::decode(bitfield());
+  }
   bool is_store_to_context() const {
     return IsStoreToContextField::decode(bitfield());
   }
   MaybeAssignedFlag maybe_assigned() const {
     return MaybeAssignedField::decode(bitfield());
+  }
+  StoreTaggedMode store_mode() const {
+    if (initializing_or_transitioning()) {
+      return is_store_to_context() ? StoreTaggedMode::kInitializingToContext
+                                   : StoreTaggedMode::kInitializing;
+    }
+    return is_store_to_context() ? StoreTaggedMode::kDefaultToContext
+                                 : StoreTaggedMode::kDefault;
   }
 
 #ifdef V8_COMPRESS_POINTERS
@@ -9492,7 +9819,8 @@ class StoreTaggedFieldWithWriteBarrier
 
  private:
   using InitializingOrTransitioningField = NextBitField<bool, 1>;
-  using IsStoreToContextField = InitializingOrTransitioningField::Next<bool, 1>;
+  using IsInitializingField = InitializingOrTransitioningField::Next<bool, 1>;
+  using IsStoreToContextField = IsInitializingField::Next<bool, 1>;
   using MaybeAssignedField = IsStoreToContextField::Next<MaybeAssignedFlag, 1>;
   using ValueCanBeSmiField = MaybeAssignedField::Next<bool, 1>;
 
@@ -9628,8 +9956,10 @@ class StoreTrustedPointerFieldWithWriteBarrier
                                                     int offset,
                                                     TrustedPointerTag tag,
                                                     StoreTaggedMode store_mode)
-      : Base(bitfield | InitializingOrTransitioningField::encode(
-                            IsInitializingOrTransitioning(store_mode))),
+      : Base(bitfield |
+             InitializingOrTransitioningField::encode(
+                 IsInitializingOrTransitioning(store_mode)) |
+             IsInitializingField::encode(IsInitializing(store_mode))),
         offset_(offset),
         tag_(tag) {}
 
@@ -9642,6 +9972,11 @@ class StoreTrustedPointerFieldWithWriteBarrier
   TrustedPointerTag tag() const { return tag_; }
   bool initializing_or_transitioning() const {
     return InitializingOrTransitioningField::decode(bitfield());
+  }
+  // TODO(crbug.com/582696367): Remove once Turbolev escape analysis replaces
+  // Maglev escape analysis.
+  bool is_initializing() const {
+    return IsInitializingField::decode(bitfield());
   }
 
 #ifdef V8_COMPRESS_POINTERS
@@ -9658,10 +9993,37 @@ class StoreTrustedPointerFieldWithWriteBarrier
 
  private:
   using InitializingOrTransitioningField = NextBitField<bool, 1>;
+  using IsInitializingField = InitializingOrTransitioningField::Next<bool, 1>;
 
   const int offset_;
   const TrustedPointerTag tag_;
 };
+
+// TODO(crbug.com/582696367): Remove once Turbolev escape analysis replaces
+// Maglev escape analysis.
+inline bool IsInlinedAllocationInitializingStore(const Node* node) {
+  switch (node->opcode()) {
+    case Opcode::kStoreMap:
+      return node->Cast<StoreMap>()->kind() ==
+             StoreMap::Kind::kInlinedAllocation;
+    case Opcode::kStoreTaggedFieldNoWriteBarrier:
+      return node->Cast<StoreTaggedFieldNoWriteBarrier>()->is_initializing();
+    case Opcode::kStoreTaggedFieldWithWriteBarrier:
+      return node->Cast<StoreTaggedFieldWithWriteBarrier>()->is_initializing();
+    case Opcode::kStoreTrustedPointerFieldWithWriteBarrier:
+      return node->Cast<StoreTrustedPointerFieldWithWriteBarrier>()
+          ->is_initializing();
+    case Opcode::kStoreFloat64:
+      return node->Cast<StoreFloat64>()->is_initializing();
+    // Only emitted by MaglevReducer::BuildInitializeStore.
+    case Opcode::kStoreInt32:
+    case Opcode::kStoreUint32:
+    case Opcode::kInitializeFixedHoleyDoubleArrayElement:
+      return true;
+    default:
+      return false;
+  }
+}
 
 class LoadGlobal : public FixedInputValueNodeT<1, LoadGlobal> {
  public:
@@ -9896,6 +10258,59 @@ class StringLength : public FixedInputValueNodeT<1, StringLength> {
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
 };
 
+// Whether the quick-check filters in a RegExpData prove that its regexp cannot
+// match at index 0 of the subject string. Mirrors
+// RegExpData::QuickCheckRejects, and like it never rejects when in doubt.
+class RegExpDataQuickCheckRejects
+    : public FixedInputValueNodeT<2, RegExpDataQuickCheckRejects> {
+ public:
+  explicit RegExpDataQuickCheckRejects(uint64_t bitfield) : Base(bitfield) {}
+
+  static constexpr OpProperties kProperties =
+      OpProperties::CanRead() | OpProperties::Int32();
+  DECLARE_INPUTS(Data, Subject)
+  DECLARE_INPUT_TYPES(Tagged, Tagged)
+
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+};
+
+// Whether the quick-check filters prove that a fast regexp builtin finds no
+// match of the regexp in the subject, given that the regexp's lastIndex is
+// {LastIndex}. On a reject, it resets the lastIndex of a global or sticky
+// regexp, as the builtin would.
+class RegExpExecQuickCheckRejects
+    : public FixedInputValueNodeT<3, RegExpExecQuickCheckRejects> {
+ public:
+  enum class Mode {
+    // RegExpBuiltinExec: starts at {LastIndex} for a global or sticky regexp
+    // and at 0 otherwise.
+    kExec,
+    // RegExpMatchFast: as kExec, except that a global regexp starts at 0.
+    kMatch,
+  };
+
+  explicit RegExpExecQuickCheckRejects(uint64_t bitfield, Mode mode)
+      : Base(bitfield | ModeField::encode(mode)) {}
+
+  static constexpr OpProperties kProperties = OpProperties::CanRead() |
+                                              OpProperties::CanWrite() |
+                                              OpProperties::Int32();
+  DECLARE_INPUTS(RegExp, Subject, LastIndex)
+  DECLARE_INPUT_TYPES(Tagged, Tagged, Int32)
+
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+  void PrintParams(std::ostream&) const;
+
+  auto options() const { return std::tuple{mode()}; }
+
+  Mode mode() const { return ModeField::decode(bitfield()); }
+
+ private:
+  using ModeField = NextBitField<Mode, 1>;
+};
+
 class StringIndexOf : public FixedInputValueNodeT<3, StringIndexOf> {
  public:
   explicit StringIndexOf(uint64_t bitfield) : Base(bitfield) {}
@@ -9933,6 +10348,44 @@ class StringLocaleCompareIntl
 
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
+};
+
+class StringToLowerCaseIntl
+    : public FixedInputValueNodeT<1, StringToLowerCaseIntl> {
+ public:
+  explicit StringToLowerCaseIntl(uint64_t bitfield) : Base(bitfield) {}
+
+  static constexpr OpProperties kProperties =
+      OpProperties::Call() | OpProperties::CanThrow();
+
+  int MaxCallStackArgs() const { return 0; }
+
+  DECLARE_INPUTS(String)
+  DECLARE_INPUT_TYPES(Tagged)
+
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+
+  NodeType type() const { return NodeType::kString; }
+};
+
+class StringToUpperCaseIntl
+    : public FixedInputValueNodeT<1, StringToUpperCaseIntl> {
+ public:
+  explicit StringToUpperCaseIntl(uint64_t bitfield) : Base(bitfield) {}
+
+  static constexpr OpProperties kProperties =
+      OpProperties::Call() | OpProperties::CanThrow();
+
+  int MaxCallStackArgs() const { return 1; }
+
+  DECLARE_INPUTS(String)
+  DECLARE_INPUT_TYPES(Tagged)
+
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+
+  NodeType type() const { return NodeType::kString; }
 };
 #endif  // V8_INTL_SUPPORT
 
@@ -10215,7 +10668,8 @@ class Phi : public ValueNodeT<Phi> {
   using Node::set_input;
 
   bool is_exception_phi() const { return input_count() == 0; }
-  bool is_loop_phi() const;
+  V8_EXPORT_PRIVATE bool is_loop_phi() const;
+  V8_EXPORT_PRIVATE bool is_unwrappable_single_input() const;
 
   bool is_backedge_offset(int i) const {
     return is_loop_phi() && i == backedge_index();
@@ -10274,9 +10728,13 @@ class Phi : public ValueNodeT<Phi> {
   void set_type(NodeType type) {
     type_ = type;
   }
+  // Returns the raw stored NodeType (without unwrapping single-input Phis).
   NodeType type() const {
     return type_;
   }
+  // Returns the static NodeType of a tagged Phi, intersecting with its single
+  // input's static type if unwrappable.
+  NodeType type(compiler::JSHeapBroker* broker);
 
   // Check if a phi has cleared the loop.
   bool is_unmerged_loop_phi() const;
@@ -10306,6 +10764,14 @@ class Phi : public ValueNodeT<Phi> {
   friend base::ThreadedListTraits<Phi>;
   friend MergePointInterpreterFrameState;
 };
+
+inline bool ValueNode::IsAlias() const {
+  if (Is<Identity>()) return true;
+  if (V8_UNLIKELY(Is<Phi>() && input_count() == 1)) {
+    return Cast<Phi>()->is_unwrappable_single_input();
+  }
+  return false;
+}
 
 class Call : public VarargsValueNodeT<2, Call> {
  public:
@@ -10359,6 +10825,8 @@ class Construct : public VarargsValueNodeT<3, Construct> {
 
   static constexpr OpProperties kProperties = OpProperties::JSCall();
   DECLARE_INPUTS(Target, NewTarget, Context)
+
+  NodeType type() const { return NodeType::kJSReceiver; }
 
   compiler::FeedbackSource feedback() const { return feedback_; }
 
@@ -10454,161 +10922,167 @@ class CallBuiltin : public VarargsValueNodeT<0, CallBuiltin> {
     return Builtins::CallInterfaceDescriptorFor(builtin_).GetReturnCount();
   }
 
-#define BUILTIN_RETURN_TYPE_MAP(V)                                       \
-  V(DatePrototypeGetMilliseconds, NodeType::kNumber)                     \
-  V(MathRandom, NodeType::kNumber)                                       \
-  V(MathFloor, NodeType::kNumber)                                        \
-  V(MathCeil, NodeType::kNumber)                                         \
-  V(MathRound, NodeType::kNumber)                                        \
-  V(MathTrunc, NodeType::kNumber)                                        \
-  V(MathAbs, NodeType::kNumber)                                          \
-  V(MathExp, NodeType::kNumber)                                          \
-  V(MathAcos, NodeType::kNumber)                                         \
-  V(MathAcosh, NodeType::kNumber)                                        \
-  V(MathAsin, NodeType::kNumber)                                         \
-  V(MathAsinh, NodeType::kNumber)                                        \
-  V(MathAtan, NodeType::kNumber)                                         \
-  V(MathAtanh, NodeType::kNumber)                                        \
-  V(MathCbrt, NodeType::kNumber)                                         \
-  V(MathCos, NodeType::kNumber)                                          \
-  V(MathExpm1, NodeType::kNumber)                                        \
-  V(MathFround, NodeType::kNumber)                                       \
-  V(MathLog, NodeType::kNumber)                                          \
-  V(MathLog1p, NodeType::kNumber)                                        \
-  V(MathLog10, NodeType::kNumber)                                        \
-  V(MathLog2, NodeType::kNumber)                                         \
-  V(MathSin, NodeType::kNumber)                                          \
-  V(MathSqrt, NodeType::kNumber)                                         \
-  V(MathTan, NodeType::kNumber)                                          \
-  V(MathSign, NodeType::kNumber)                                         \
-  V(MathAtan2, NodeType::kNumber)                                        \
-  V(MathPow, NodeType::kNumber)                                          \
-  V(MathMax, NodeType::kNumber)                                          \
-  V(MathMin, NodeType::kNumber)                                          \
-  V(MathHypot, NodeType::kNumber)                                        \
-  V(MathImul, NodeType::kNumber)                                         \
-  V(MathClz32, NodeType::kNumber)                                        \
-  V(NumberConstructor, NodeType::kNumber)                                \
-  V(NumberIsFinite, NodeType::kBoolean)                                  \
-  V(NumberIsInteger, NodeType::kBoolean)                                 \
-  V(NumberIsNaN, NodeType::kBoolean)                                     \
-  V(NumberIsSafeInteger, NodeType::kBoolean)                             \
-  V(NumberParseFloat, NodeType::kNumber)                                 \
-  V(NumberParseInt, NodeType::kNumber)                                   \
-  V(NumberToString, NodeType::kString)                                   \
-  V(SymbolConstructor, NodeType::kSymbol)                                \
-  V(SymbolPrototypeToString, NodeType::kString)                          \
-  V(SymbolPrototypeValueOf, NodeType::kSymbol)                           \
-  V(StringConstructor, NodeType::kString)                                \
-  V(StringPrototypeCharCodeAt, NodeType::kNumber)                        \
-  V(StringCharAt, NodeType::kString)                                     \
-  V(StringPrototypeCodePointAt,                                          \
-    UnionType(NodeType::kNumber, NodeType::kUndefined))                  \
-  V(StringPrototypeConcat, NodeType::kString)                            \
-  V(StringFromCharCode, NodeType::kString)                               \
-  V(StringFromCodePoint, NodeType::kString)                              \
-  V(StringPrototypeIndexOf, NodeType::kSmi)                              \
-  V(StringPrototypeLastIndexOf, NodeType::kSmi)                          \
-  V(StringPrototypeEndsWith, NodeType::kBoolean)                         \
-  V(StringPrototypeIncludes, NodeType::kBoolean)                         \
-  V(StringRaw, NodeType::kString)                                        \
-  V(StringRepeat, NodeType::kString)                                     \
-  V(StringPrototypeSlice, NodeType::kString)                             \
-  V(StringPrototypeStartsWith, NodeType::kBoolean)                       \
-  V(StringPrototypeSubstr, NodeType::kString)                            \
-  V(StringSubstring, NodeType::kString)                                  \
-  V(StringPrototypeToString, NodeType::kString)                          \
-  IF_INTL(V, StringPrototypeToLowerCaseIntl, NodeType::kString)          \
-  IF_INTL(V, StringPrototypeToUpperCaseIntl, NodeType::kString)          \
-  IF_NOT_INTL(V, StringPrototypeToLowerCase, NodeType::kString)          \
-  IF_NOT_INTL(V, StringPrototypeToUpperCase, NodeType::kString)          \
-  V(StringPrototypeTrim, NodeType::kString)                              \
-  V(StringPrototypeTrimEnd, NodeType::kString)                           \
-  V(StringPrototypeTrimStart, NodeType::kString)                         \
-  V(StringPrototypeValueOf, NodeType::kString)                           \
-  V(StringPrototypeIterator, NodeType::kAnyHeapObject)                   \
-  V(StringIteratorPrototypeNext, NodeType::kAnyHeapObject)               \
-  V(ArrayPrototypeEntries, NodeType::kAnyHeapObject)                     \
-  V(ArrayPrototypeKeys, NodeType::kAnyHeapObject)                        \
-  V(ArrayPrototypeValues, NodeType::kAnyHeapObject)                      \
-  V(TypedArrayPrototypeEntries, NodeType::kAnyHeapObject)                \
-  V(TypedArrayPrototypeKeys, NodeType::kAnyHeapObject)                   \
-  V(TypedArrayPrototypeValues, NodeType::kAnyHeapObject)                 \
-  V(ArrayIteratorPrototypeNext, NodeType::kAnyHeapObject)                \
-  V(MapIteratorPrototypeNext, NodeType::kAnyHeapObject)                  \
-  V(SetIteratorPrototypeNext, NodeType::kAnyHeapObject)                  \
-  V(TypedArrayPrototypeToStringTag,                                      \
-    UnionType(NodeType::kInternalizedString, NodeType::kUndefined))      \
-  V(ArrayIsArray, NodeType::kBoolean)                                    \
-  V(ArrayConcat, NodeType::kJSReceiver)                                  \
-  V(ArrayEvery, NodeType::kBoolean)                                      \
-  V(ArrayPrototypeFill, NodeType::kJSReceiver)                           \
-  V(ArrayFilter, NodeType::kJSReceiver)                                  \
-  V(ArrayPrototypeFindIndex, NodeType::kNumber)                          \
-  V(ArrayForEach, NodeType::kUndefined)                                  \
-  V(ArrayIncludes, NodeType::kBoolean)                                   \
-  V(ArrayIndexOf, NodeType::kNumber)                                     \
-  V(ArrayPrototypeJoin, NodeType::kString)                               \
-  V(ArrayPrototypeLastIndexOf, NodeType::kNumber)                        \
-  V(ArrayMap, NodeType::kJSReceiver)                                     \
-  V(ArrayPush, NodeType::kNumber)                                        \
-  V(ArrayPrototypeReverse, NodeType::kJSReceiver)                        \
-  V(ArrayPrototypeSlice, NodeType::kJSReceiver)                          \
-  V(ArraySome, NodeType::kBoolean)                                       \
-  V(ArrayPrototypeSplice, NodeType::kJSReceiver)                         \
-  V(ArrayUnshift, NodeType::kNumber)                                     \
-  V(ArrayBufferIsView, NodeType::kBoolean)                               \
-  V(CloneFastJSArray, NodeType::kJSArray)                                \
-  V(ObjectAssign, NodeType::kJSReceiver)                                 \
-  V(ObjectCreate, NodeType::kAnyHeapObject)                              \
-  V(ObjectIs, NodeType::kBoolean)                                        \
-  V(ObjectHasOwn, NodeType::kBoolean)                                    \
-  V(ObjectPrototypeHasOwnProperty, NodeType::kBoolean)                   \
-  V(ObjectPrototypeIsPrototypeOf, NodeType::kBoolean)                    \
-  V(ObjectToString, NodeType::kString)                                   \
-  V(PromiseAll, NodeType::kJSReceiver)                                   \
-  V(PromisePrototypeThen, NodeType::kJSReceiver)                         \
-  V(PromiseRace, NodeType::kJSReceiver)                                  \
-  V(PromiseReject, NodeType::kJSReceiver)                                \
-  V(PromiseResolveTrampoline, NodeType::kJSReceiver)                     \
-  V(RegExpPrototypeCompile, NodeType::kAnyHeapObject)                    \
-  V(RegExpPrototypeExec, UnionType(NodeType::kJSArray, NodeType::kNull)) \
-  V(RegExpPrototypeTest, NodeType::kBoolean)                             \
-  V(RegExpPrototypeToString, NodeType::kString)                          \
-  V(FunctionPrototypeBind, NodeType::kCallable)                          \
-  V(FunctionPrototypeHasInstance, NodeType::kBoolean)                    \
-  V(GlobalDecodeURI, NodeType::kString)                                  \
-  V(GlobalDecodeURIComponent, NodeType::kString)                         \
-  V(GlobalEncodeURI, NodeType::kString)                                  \
-  V(GlobalEncodeURIComponent, NodeType::kString)                         \
-  V(GlobalEscape, NodeType::kString)                                     \
-  V(GlobalUnescape, NodeType::kString)                                   \
-  V(GlobalIsFinite, NodeType::kBoolean)                                  \
-  V(GlobalIsNaN, NodeType::kBoolean)                                     \
-  V(MapPrototypeClear, NodeType::kUndefined)                             \
-  V(MapPrototypeForEach, NodeType::kUndefined)                           \
-  V(MapPrototypeDelete, NodeType::kBoolean)                              \
-  V(MapPrototypeHas, NodeType::kBoolean)                                 \
-  V(MapPrototypeEntries, NodeType::kAnyHeapObject)                       \
-  V(MapPrototypeKeys, NodeType::kAnyHeapObject)                          \
-  V(MapPrototypeSet, NodeType::kAnyHeapObject)                           \
-  V(MapPrototypeValues, NodeType::kAnyHeapObject)                        \
-  V(SetPrototypeAdd, NodeType::kAnyHeapObject)                           \
-  V(SetPrototypeEntries, NodeType::kAnyHeapObject)                       \
-  V(SetPrototypeValues, NodeType::kAnyHeapObject)                        \
-  V(SetPrototypeClear, NodeType::kUndefined)                             \
-  V(SetPrototypeForEach, NodeType::kUndefined)                           \
-  V(SetPrototypeDelete, NodeType::kBoolean)                              \
-  V(SetPrototypeHas, NodeType::kBoolean)                                 \
-  V(WeakMapPrototypeDelete, NodeType::kBoolean)                          \
-  V(WeakMapPrototypeHas, NodeType::kBoolean)                             \
-  V(WeakMapPrototypeSet, NodeType::kAnyHeapObject)                       \
-  V(WeakSetPrototypeAdd, NodeType::kAnyHeapObject)                       \
-  V(WeakSetPrototypeDelete, NodeType::kBoolean)                          \
+#define BUILTIN_RETURN_TYPE_MAP(V)                                           \
+  V(DatePrototypeGetMilliseconds, NodeType::kNumber)                         \
+  V(MathRandom, NodeType::kNumber)                                           \
+  V(MathFloor, NodeType::kNumber)                                            \
+  V(MathCeil, NodeType::kNumber)                                             \
+  V(MathRound, NodeType::kNumber)                                            \
+  V(MathTrunc, NodeType::kNumber)                                            \
+  V(MathAbs, NodeType::kNumber)                                              \
+  V(MathExp, NodeType::kNumber)                                              \
+  V(MathAcos, NodeType::kNumber)                                             \
+  V(MathAcosh, NodeType::kNumber)                                            \
+  V(MathAsin, NodeType::kNumber)                                             \
+  V(MathAsinh, NodeType::kNumber)                                            \
+  V(MathAtan, NodeType::kNumber)                                             \
+  V(MathAtanh, NodeType::kNumber)                                            \
+  V(MathCbrt, NodeType::kNumber)                                             \
+  V(MathCos, NodeType::kNumber)                                              \
+  V(MathExpm1, NodeType::kNumber)                                            \
+  V(MathFround, NodeType::kNumber)                                           \
+  V(MathLog, NodeType::kNumber)                                              \
+  V(MathLog1p, NodeType::kNumber)                                            \
+  V(MathLog10, NodeType::kNumber)                                            \
+  V(MathLog2, NodeType::kNumber)                                             \
+  V(MathSin, NodeType::kNumber)                                              \
+  V(MathSqrt, NodeType::kNumber)                                             \
+  V(MathTan, NodeType::kNumber)                                              \
+  V(MathSign, NodeType::kNumber)                                             \
+  V(MathAtan2, NodeType::kNumber)                                            \
+  V(MathPow, NodeType::kNumber)                                              \
+  V(MathMax, NodeType::kNumber)                                              \
+  V(MathMin, NodeType::kNumber)                                              \
+  V(MathHypot, NodeType::kNumber)                                            \
+  V(MathImul, NodeType::kNumber)                                             \
+  V(MathClz32, NodeType::kNumber)                                            \
+  V(NumberConstructor, NodeType::kNumber)                                    \
+  V(NumberIsFinite, NodeType::kBoolean)                                      \
+  V(NumberIsInteger, NodeType::kBoolean)                                     \
+  V(NumberIsNaN, NodeType::kBoolean)                                         \
+  V(NumberIsSafeInteger, NodeType::kBoolean)                                 \
+  V(NumberParseFloat, NodeType::kNumber)                                     \
+  V(NumberParseInt, NodeType::kNumber)                                       \
+  V(NumberPrototypeToString, NodeType::kString)                              \
+  V(SymbolConstructor, NodeType::kSymbol)                                    \
+  V(SymbolPrototypeToString, NodeType::kString)                              \
+  V(SymbolPrototypeValueOf, NodeType::kSymbol)                               \
+  V(StringConstructor, NodeType::kString)                                    \
+  V(StringPrototypeCharCodeAt, NodeType::kNumber)                            \
+  V(StringPrototypeCharAt, NodeType::kString)                                \
+  V(StringPrototypeCodePointAt,                                              \
+    UnionType(NodeType::kNumber, NodeType::kUndefined))                      \
+  V(StringPrototypeConcat, NodeType::kString)                                \
+  V(StringFromCharCode, NodeType::kString)                                   \
+  V(StringFromCodePoint, NodeType::kString)                                  \
+  V(StringPrototypeIndexOf, NodeType::kSmi)                                  \
+  V(StringPrototypeLastIndexOf, NodeType::kSmi)                              \
+  V(StringPrototypeEndsWith, NodeType::kBoolean)                             \
+  V(StringPrototypeIncludes, NodeType::kBoolean)                             \
+  V(StringRaw, NodeType::kString)                                            \
+  V(StringPrototypeRepeat, NodeType::kString)                                \
+  V(StringPrototypeSlice, NodeType::kString)                                 \
+  V(StringPrototypeStartsWith, NodeType::kBoolean)                           \
+  V(StringPrototypeSubstr, NodeType::kString)                                \
+  V(StringPrototypeSubstring, NodeType::kString)                             \
+  V(StringPrototypeToString, NodeType::kString)                              \
+  IF_INTL(V, StringPrototypeToLowerCaseIntl, NodeType::kString)              \
+  IF_INTL(V, StringPrototypeToUpperCaseIntl, NodeType::kString)              \
+  IF_NOT_INTL(V, StringPrototypeToLowerCase, NodeType::kString)              \
+  IF_NOT_INTL(V, StringPrototypeToUpperCase, NodeType::kString)              \
+  V(StringPrototypeTrim, NodeType::kString)                                  \
+  V(StringPrototypeTrimEnd, NodeType::kString)                               \
+  V(StringPrototypeTrimStart, NodeType::kString)                             \
+  V(StringPrototypeValueOf, NodeType::kString)                               \
+  V(StringPrototypeIterator, NodeType::kAnyHeapObject)                       \
+  V(StringIteratorPrototypeNext, NodeType::kAnyHeapObject)                   \
+  V(ArrayPrototypeEntries, NodeType::kAnyHeapObject)                         \
+  V(ArrayPrototypeKeys, NodeType::kAnyHeapObject)                            \
+  V(ArrayPrototypeValues, NodeType::kAnyHeapObject)                          \
+  V(TypedArrayPrototypeEntries, NodeType::kAnyHeapObject)                    \
+  V(TypedArrayPrototypeKeys, NodeType::kAnyHeapObject)                       \
+  V(TypedArrayPrototypeValues, NodeType::kAnyHeapObject)                     \
+  V(ArrayIteratorPrototypeNext, NodeType::kAnyHeapObject)                    \
+  V(MapIteratorPrototypeNext, NodeType::kAnyHeapObject)                      \
+  V(SetIteratorPrototypeNext, NodeType::kAnyHeapObject)                      \
+  V(TypedArrayPrototypeToStringTag,                                          \
+    UnionType(NodeType::kInternalizedString, NodeType::kUndefined))          \
+  V(ArrayIsArray, NodeType::kBoolean)                                        \
+  V(ArrayPrototypeConcat, NodeType::kJSReceiver)                             \
+  V(ArrayEvery, NodeType::kBoolean)                                          \
+  V(ArrayPrototypeFill, NodeType::kJSReceiver)                               \
+  V(ArrayFilter, NodeType::kJSReceiver)                                      \
+  V(ArrayPrototypeFindIndex, NodeType::kNumber)                              \
+  V(ArrayForEach, NodeType::kUndefined)                                      \
+  V(ArrayIncludes, NodeType::kBoolean)                                       \
+  V(ArrayIndexOf, NodeType::kNumber)                                         \
+  V(ArrayPrototypeJoin, NodeType::kString)                                   \
+  V(ArrayPrototypeLastIndexOf, NodeType::kNumber)                            \
+  V(ArrayMap, NodeType::kJSReceiver)                                         \
+  V(ArrayPrototypePush, NodeType::kNumber)                                   \
+  V(ArrayPrototypeReverse, NodeType::kJSReceiver)                            \
+  V(ArrayPrototypeSlice, NodeType::kJSReceiver)                              \
+  V(ArraySome, NodeType::kBoolean)                                           \
+  V(ArrayPrototypeSplice, NodeType::kJSReceiver)                             \
+  V(ArrayPrototypeUnshift, NodeType::kNumber)                                \
+  V(ArrayBufferIsView, NodeType::kBoolean)                                   \
+  V(CloneFastJSArray, NodeType::kJSArray)                                    \
+  V(ObjectAssign, NodeType::kJSReceiver)                                     \
+  V(ObjectCreate, NodeType::kAnyHeapObject)                                  \
+  V(ObjectIs, NodeType::kBoolean)                                            \
+  V(HasOwnProperty, NodeType::kBoolean)                                      \
+  V(ObjectHasOwn, NodeType::kBoolean)                                        \
+  V(ObjectPrototypeHasOwnProperty, NodeType::kBoolean)                       \
+  V(ObjectPrototypeIsPrototypeOf, NodeType::kBoolean)                        \
+  V(ObjectPrototypeToString, NodeType::kString)                              \
+  V(PromiseAll, NodeType::kJSReceiver)                                       \
+  V(PromisePrototypeThen, NodeType::kJSReceiver)                             \
+  V(PromiseRace, NodeType::kJSReceiver)                                      \
+  V(PromiseReject, NodeType::kJSReceiver)                                    \
+  V(PromiseResolveTrampoline, NodeType::kJSReceiver)                         \
+  V(RegExpPrototypeCompile, NodeType::kAnyHeapObject)                        \
+  V(RegExpPrototypeExec, UnionType(NodeType::kJSArray, NodeType::kNull))     \
+  V(RegExpPrototypeExecFast, UnionType(NodeType::kJSArray, NodeType::kNull)) \
+  V(RegExpExecDataFast, UnionType(NodeType::kJSArray, NodeType::kNull))      \
+  V(RegExpMatchFast, UnionType(NodeType::kJSArray, NodeType::kNull))         \
+  V(RegExpPrototypeTest, NodeType::kBoolean)                                 \
+  V(RegExpPrototypeTestFast, NodeType::kBoolean)                             \
+  V(RegExpTestDataFast, NodeType::kBoolean)                                  \
+  V(RegExpPrototypeToString, NodeType::kString)                              \
+  V(FastFunctionPrototypeBind, NodeType::kCallable)                          \
+  V(FunctionPrototypeHasInstance, NodeType::kBoolean)                        \
+  V(GlobalDecodeURI, NodeType::kString)                                      \
+  V(GlobalDecodeURIComponent, NodeType::kString)                             \
+  V(GlobalEncodeURI, NodeType::kString)                                      \
+  V(GlobalEncodeURIComponent, NodeType::kString)                             \
+  V(GlobalEscape, NodeType::kString)                                         \
+  V(GlobalUnescape, NodeType::kString)                                       \
+  V(GlobalIsFinite, NodeType::kBoolean)                                      \
+  V(GlobalIsNaN, NodeType::kBoolean)                                         \
+  V(MapPrototypeClear, NodeType::kUndefined)                                 \
+  V(MapPrototypeForEach, NodeType::kUndefined)                               \
+  V(MapPrototypeDelete, NodeType::kBoolean)                                  \
+  V(MapPrototypeHas, NodeType::kBoolean)                                     \
+  V(MapPrototypeEntries, NodeType::kAnyHeapObject)                           \
+  V(MapPrototypeKeys, NodeType::kAnyHeapObject)                              \
+  V(MapPrototypeSet, NodeType::kAnyHeapObject)                               \
+  V(MapPrototypeValues, NodeType::kAnyHeapObject)                            \
+  V(SetPrototypeAdd, NodeType::kAnyHeapObject)                               \
+  V(SetPrototypeEntries, NodeType::kAnyHeapObject)                           \
+  V(SetPrototypeValues, NodeType::kAnyHeapObject)                            \
+  V(SetPrototypeClear, NodeType::kUndefined)                                 \
+  V(SetPrototypeForEach, NodeType::kUndefined)                               \
+  V(SetPrototypeDelete, NodeType::kBoolean)                                  \
+  V(SetPrototypeHas, NodeType::kBoolean)                                     \
+  V(WeakMapPrototypeDelete, NodeType::kBoolean)                              \
+  V(WeakMapPrototypeHas, NodeType::kBoolean)                                 \
+  V(WeakMapPrototypeSet, NodeType::kAnyHeapObject)                           \
+  V(WeakSetPrototypeAdd, NodeType::kAnyHeapObject)                           \
+  V(WeakSetPrototypeDelete, NodeType::kBoolean)                              \
   V(WeakSetPrototypeHas, NodeType::kBoolean)
 
-  NodeType type() const {
-    switch (builtin_) {
+  static NodeType TypeForBuiltin(Builtin builtin) {
+    switch (builtin) {
 #define CASE(Name, Type) \
   case Builtin::k##Name: \
     return Type;
@@ -10618,6 +11092,17 @@ class CallBuiltin : public VarargsValueNodeT<0, CallBuiltin> {
         return NodeType::kUnknown;
     }
   }
+
+  static NodeType TypeForJSBuiltinCall(Builtin builtin,
+                                       const ValueNode* new_target) {
+    if (builtin != Builtin::kNoBuiltinId &&
+        new_target->UnwrapAliases()->IsUndefinedValue()) {
+      return TypeForBuiltin(builtin);
+    }
+    return NodeType::kUnknown;
+  }
+
+  NodeType type() const { return TypeForBuiltin(builtin_); }
 
   void VerifyInputs() const;
 #ifdef V8_COMPRESS_POINTERS
@@ -10682,6 +11167,8 @@ class ConstructForwardVarargs
 
   static constexpr OpProperties kProperties = OpProperties::JSCall();
   DECLARE_INPUTS(Target, NewTarget, Context)
+
+  NodeType type() const { return NodeType::kJSReceiver; }
 
   int MaxCallStackArgs() const;
   void SetValueLocationConstraints();
@@ -10813,11 +11300,11 @@ class CallKnownJSFunction : public VarargsValueNodeT<4, CallKnownJSFunction> {
   // This ctor is used when for variable input counts.
   // Inputs must be initialized manually.
   inline CallKnownJSFunction(
-      uint64_t bitfield,
-      JSDispatchHandle dispatch_handle,
+      uint64_t bitfield, JSDispatchHandle dispatch_handle,
       compiler::SharedFunctionInfoRef shared_function_info, ValueNode* closure,
       ValueNode* context, ValueNode* receiver, ValueNode* new_target,
-      const compiler::FeedbackSource& feedback_source);
+      const compiler::FeedbackSource& feedback_source,
+      bool can_inline_js_to_wasm_wrapper);
 
   // This node might eventually be overwritten by conversion nodes that need
   // to do a deferred call.
@@ -10825,7 +11312,12 @@ class CallKnownJSFunction : public VarargsValueNodeT<4, CallKnownJSFunction> {
       OpProperties::JSCall() | OpProperties::DeferredCall();
   DECLARE_INPUTS(Target, Context, Receiver, NewTarget)
 
-  JSDispatchHandle dispatch_handle() const { return dispatch_handle_; }
+  // Snapshots MaglevReducer::CanInlineJSToWasmWrapper() at node construction
+  // time so TurbolevGraphBuilder does not re-read the mutable JSDispatchTable.
+  // When true, all argument inputs are wrapped in ProcessWasmArgument nodes.
+  constexpr bool can_inline_js_to_wasm_wrapper() const {
+    return CanInlineJSToWasmWrapperField::decode(bitfield());
+  }
   compiler::SharedFunctionInfoRef shared_function_info() const {
     return shared_function_info_;
   }
@@ -10838,8 +11330,15 @@ class CallKnownJSFunction : public VarargsValueNodeT<4, CallKnownJSFunction> {
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
   void PrintParams(std::ostream&) const;
+  void VerifyInputs() const;
 
   int expected_parameter_count() const { return expected_parameter_count_; }
+  Builtin builtin_id() const { return builtin_id_; }
+
+  NodeType type() const {
+    return CallBuiltin::TypeForJSBuiltinCall(builtin_id_,
+                                             input_node(kNewTargetIndex));
+  }
 
   void RecordUseReprHint(UseRepresentationSet repr_mask) {
     use_repr_hints_.Add(repr_mask);
@@ -10847,6 +11346,9 @@ class CallKnownJSFunction : public VarargsValueNodeT<4, CallKnownJSFunction> {
   UseRepresentationSet use_repr_hints() { return use_repr_hints_; }
 
  private:
+  using CanInlineJSToWasmWrapperField = NextBitField<bool, 1>;
+
+  Builtin builtin_id_;
   JSDispatchHandle dispatch_handle_;
   const compiler::SharedFunctionInfoRef shared_function_info_;
   // Cache the expected parameter count so that we can access it in
@@ -10865,8 +11367,9 @@ class ReturnedValue : public ValueNodeT<ReturnedValue> {
  public:
   static_assert(CallKnownJSFunction::kFixedInputCount > 1);
   explicit ReturnedValue(uint64_t bitfield) : Base(bitfield) {}
-  static constexpr OpProperties kProperties =
-      OpProperties::CanAllocate() | OpProperties::DeferredCall();
+  static constexpr OpProperties kProperties = OpProperties::CanAllocate() |
+                                              OpProperties::DeferredCall() |
+                                              OpProperties::ConversionNode();
   Range range() const { return input_node(0)->GetStaticRange(); }
   void VerifyInputs() const {
     // It doesn't make sense if the input is already tagged. Otherwise it can be
@@ -10915,6 +11418,11 @@ class CallKnownBuiltin : public VarargsValueNodeT<4, CallKnownBuiltin> {
   }
 
   int expected_parameter_count() const { return expected_parameter_count_; }
+
+  NodeType type() const {
+    return CallBuiltin::TypeForJSBuiltinCall(builtin_id_,
+                                             input_node(kNewTargetIndex));
+  }
 
   int MaxCallStackArgs() const;
   void SetValueLocationConstraints();
@@ -11006,6 +11514,8 @@ class ConstructWithSpread : public VarargsValueNodeT<3, ConstructWithSpread> {
 
   static constexpr OpProperties kProperties = OpProperties::JSCall();
   DECLARE_INPUTS(Target, NewTarget, Context)
+
+  NodeType type() const { return NodeType::kJSReceiver; }
 
   int num_args_no_spread() const {
     DCHECK_GT(num_args(), 0);
@@ -11219,10 +11729,10 @@ class ReduceInterruptBudgetForLoop
   const FeedbackSlot feedback_slot_;
 };
 
-class ReduceInterruptBudgetForReturn
-    : public FixedInputNodeT<1, ReduceInterruptBudgetForReturn> {
+class ReduceInterruptBudgetForEntry
+    : public FixedInputNodeT<1, ReduceInterruptBudgetForEntry> {
  public:
-  explicit ReduceInterruptBudgetForReturn(uint64_t bitfield, int amount)
+  explicit ReduceInterruptBudgetForEntry(uint64_t bitfield, int amount)
       : Base(bitfield), amount_(amount) {
     DCHECK_GT(amount, 0);
   }
@@ -11230,8 +11740,9 @@ class ReduceInterruptBudgetForReturn
   DECLARE_INPUTS(FeedbackCell)
   DECLARE_INPUT_TYPES(Tagged)
 
-  static constexpr OpProperties kProperties =
-      OpProperties::DeferredCall() | OpProperties::NotIdempotent();
+  static constexpr OpProperties kProperties = OpProperties::DeferredCall() |
+                                              OpProperties::CanAllocate() |
+                                              OpProperties::NotIdempotent();
 
   int amount() const { return amount_; }
 
@@ -11519,6 +12030,12 @@ class BranchControlNode : public ConditionalControlNode {
   void set_if_true(BasicBlock* block) { if_true_.set_block_ptr(block); }
   void set_if_false(BasicBlock* block) { if_false_.set_block_ptr(block); }
 
+  void SwapTargets() {
+    BasicBlock* tmp = if_true();
+    set_if_true(if_false());
+    set_if_false(tmp);
+  }
+
  private:
   BasicBlockRef if_true_;
   BasicBlockRef if_false_;
@@ -11591,6 +12108,15 @@ class JumpLoop : public UnconditionalControlNodeT<JumpLoop> {
   // to preserve Sminess of loop phis.
   static constexpr OpProperties kProperties =
       OpProperties::DeoptCheckpoint() | Base::kProperties;
+
+  // Un-shadow NodeTMixin::properties() (which statically returns kProperties)
+  // so callers observe the dropped DeoptCheckpoint in bitfield_.
+  using NodeBase::properties;
+  void DropDeoptCheckpoint() {
+    if (properties().has_eager_deopt_info()) {
+      set_properties(Base::kProperties);
+    }
+  }
 
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
@@ -11813,12 +12339,16 @@ class BranchIfRootConstant
   explicit BranchIfRootConstant(uint64_t bitfield, RootIndex root_index,
                                 BasicBlockRef* if_true_refs,
                                 BasicBlockRef* if_false_refs)
-      : Base(bitfield, if_true_refs, if_false_refs), root_index_(root_index) {}
+      : Base(RootIndexField::update(bitfield, root_index), if_true_refs,
+             if_false_refs) {}
 
   DECLARE_INPUTS(Condition)
   DECLARE_INPUT_TYPES(Tagged)
 
-  RootIndex root_index() { return root_index_; }
+  RootIndex root_index() const { return RootIndexField::decode(bitfield()); }
+  void set_root_index(RootIndex root_index) {
+    set_bitfield(RootIndexField::update(bitfield(), root_index));
+  }
 
 #ifdef V8_COMPRESS_POINTERS
   void MarkTaggedInputsAsDecompressing() {
@@ -11831,7 +12361,9 @@ class BranchIfRootConstant
   void PrintParams(std::ostream&) const;
 
  private:
-  RootIndex root_index_;
+  static constexpr int kRootIndexBitSize =
+      std::bit_width(static_cast<unsigned>(RootIndex::kRootListLength));
+  using RootIndexField = Base::NextBitField<RootIndex, kRootIndexBitSize>;
 };
 
 class BranchIfUndefinedOrNull
@@ -11868,12 +12400,45 @@ class BranchIfUndetectable
   DECLARE_INPUT_TYPES(Tagged)
 
   CheckType check_type() const { return CheckTypeBitField::decode(bitfield()); }
+  void set_check_type(CheckType check_type) {
+    set_bitfield(CheckTypeBitField::update(bitfield(), check_type));
+  }
 
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
 
  private:
   using CheckTypeBitField = NextBitField<CheckType, 1>;
+};
+
+class BranchIfTypeOf : public BranchControlNodeT<1, BranchIfTypeOf> {
+ public:
+  using LiteralFlag = interpreter::TestTypeOfFlags::LiteralFlag;
+
+  explicit BranchIfTypeOf(uint64_t bitfield, LiteralFlag literal,
+                          BasicBlockRef* if_true_refs,
+                          BasicBlockRef* if_false_refs)
+      : Base(LiteralBitField::update(bitfield, literal), if_true_refs,
+             if_false_refs) {
+    DCHECK_NE(literal, LiteralFlag::kOther);
+  }
+
+  DECLARE_INPUTS(Condition)
+  DECLARE_INPUT_TYPES(Tagged)
+
+  LiteralFlag literal() const { return LiteralBitField::decode(bitfield()); }
+  void set_literal(LiteralFlag literal) {
+    DCHECK_NE(literal, LiteralFlag::kOther);
+    set_bitfield(LiteralBitField::update(bitfield(), literal));
+  }
+
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+  void PrintParams(std::ostream&) const;
+
+ private:
+  using LiteralBitField = NextBitField<LiteralFlag, 4>;
+  static_assert(static_cast<uint8_t>(LiteralFlag::kOther) < (1 << 4));
 };
 
 class BranchIfJSReceiver : public BranchControlNodeT<1, BranchIfJSReceiver> {
@@ -12022,6 +12587,20 @@ class BranchIfFloat64IsHole
 
   DECLARE_INPUTS(Condition)
   DECLARE_INPUT_TYPES(HoleyFloat64)
+
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+};
+
+class BranchIfFloat64IsNan
+    : public BranchControlNodeT<1, BranchIfFloat64IsNan> {
+ public:
+  explicit BranchIfFloat64IsNan(uint64_t bitfield, BasicBlockRef* if_true_refs,
+                                BasicBlockRef* if_false_refs)
+      : Base(bitfield, if_true_refs, if_false_refs) {}
+
+  DECLARE_INPUTS(Condition)
+  DECLARE_INPUT_TYPES(Float64)
 
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);

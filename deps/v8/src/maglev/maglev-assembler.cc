@@ -283,6 +283,16 @@ void MaglevAssembler::ToBoolean(Register value, CheckType check_type,
   }
 }
 
+bool MaglevAssembler::TryLoadRoot(Register dst, Handle<HeapObject> obj) {
+  RootIndex root_index;
+  if (!isolate()->roots_table().IsRootHandle(obj, &root_index) ||
+      !RootsTable::IsImmortalImmovable(root_index)) {
+    return false;
+  }
+  LoadRoot(dst, root_index);
+  return true;
+}
+
 void MaglevAssembler::MaterialiseValueNode(Register dst, ValueNode* value) {
   switch (value->opcode()) {
     case Opcode::kInt32Constant: {
@@ -814,8 +824,10 @@ void AttemptOnStackReplacement(MaglevAssembler* masm,
     // If tiering is already in progress wait.
     static_assert(FeedbackVector::Flags::OsrTieringInProgressBit::kMask <=
                   0xff);
+    constexpr int kFeedbackFlagsByteOffset =
+        offsetof(FeedbackVector, flags_) + (V8_TARGET_BIG_ENDIAN_BOOL ? 1 : 0);
     __ TestUint8AndJumpIfAnySet(
-        FieldMemOperand(scratch0, offsetof(FeedbackVector, flags_)),
+        FieldMemOperand(scratch0, kFeedbackFlagsByteOffset),
         FeedbackVector::Flags::OsrTieringInProgressBit::kMask,
         *no_code_for_osr);
 
@@ -835,7 +847,7 @@ void AttemptOnStackReplacement(MaglevAssembler* masm,
     // A `0` return value means there is no OSR code available yet. Continue
     // execution in Maglev, OSR code will be picked up once it exists and is
     // cached on the feedback vector.
-    __ CompareInt32AndJumpIf(scratch1, 0, kEqual, *no_code_for_osr);
+    __ CompareTaggedAndJumpIf(scratch1, Smi::zero(), kEqual, *no_code_for_osr);
   }
 
   __ bind(&deopt);

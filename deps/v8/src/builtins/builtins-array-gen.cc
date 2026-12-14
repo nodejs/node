@@ -247,7 +247,7 @@ void ArrayBuiltinsAssembler::VisitAllTypedArrayElements(
         Label process(this);
         if (is_rab_gsab) {
           // If `index` is out of bounds, Get returns undefined.
-          CheckJSTypedArrayIndex(typed_array, index, &detached);
+          CheckIsValidIntegerIndex(typed_array, index, &detached);
         } else {
           GotoIf(IsDetachedBuffer(array_buffer), &detached);
         }
@@ -686,11 +686,15 @@ class ArrayIncludesIndexofAssembler : public CodeStubAssembler {
 
   void Generate(SearchVariant variant, TNode<IntPtrT> argc,
                 TNode<Context> context);
-  void GenerateSmiOrObject(SearchVariant variant, TNode<Context> context,
-                           TNode<FixedArray> elements,
+  void GenerateSmiOrObject(SearchVariant variant, TNode<FixedArray> elements,
                            TNode<Object> search_element,
                            TNode<Smi> array_length, TNode<Smi> from_index,
                            SimpleElementKind array_kind);
+  void GenerateStringSearch(TNode<FixedArray> elements,
+                            TNode<String> search_element, TNode<Map> search_map,
+                            TNode<IntPtrT> array_length,
+                            TVariable<IntPtrT>* index_var, Label* if_found,
+                            Label* if_not_found);
   void GeneratePackedDoubles(SearchVariant variant,
                              TNode<FixedDoubleArray> elements,
                              TNode<Object> search_element,
@@ -878,8 +882,190 @@ void ArrayIncludesIndexofAssembler::Generate(SearchVariant variant,
   }
 }
 
+// The fast paths here must stay frameless. Every call is therefore placed in a
+// deferred block, so that only those blocks construct a frame.
+void ArrayIncludesIndexofAssembler::GenerateStringSearch(
+    TNode<FixedArray> elements, TNode<String> search_element,
+    TNode<Map> search_map, TNode<IntPtrT> array_length,
+    TVariable<IntPtrT>* index_var, Label* if_found, Label* if_not_found) {
+  auto build_loop = [&](auto body) {
+    Label next_iteration(this, index_var), continue_loop(this);
+    Goto(&next_iteration);
+    BIND(&next_iteration);
+    GotoIfNot(UintPtrLessThan(index_var->value(), array_length), if_not_found);
+    body(UnsafeLoadFixedArrayElement(elements, index_var->value()),
+         &continue_loop);
+    BIND(&continue_loop);
+    Increment(index_var);
+    Goto(&next_iteration);
+  };
+  auto call_string_equal = [&](TNode<String> lhs, TNode<String> rhs,
+                               TNode<IntPtrT> len, Label* if_not_equal) {
+    TNode<Boolean> result = CallBuiltin<Boolean>(
+        Builtin::kStringEqual, NoContextConstant(), lhs, rhs, len);
+    Branch(TaggedEqual(result, TrueConstant()), if_found, if_not_equal);
+  };
+
+  TVARIABLE(String, var_search, search_element);
+  Label internalized_loop(this, &var_search), generic_loop(this);
+
+  GotoIf(TaggedEqual(search_map, InternalizedOneByteStringMapConstant()),
+         &internalized_loop);
+
+#if V8_STATIC_ROOTS_BOOL && defined(V8_TARGET_LITTLE_ENDIAN)
+  // Load length (low 32 bits) and first 4 one-byte chars (high 32 bits) in one
+  // 64-bit load. Safe for empty_string because kFalseValue follows it in RO.
+  auto load_len_and_first4 = [&](TNode<String> string) -> TNode<Uint64T> {
+    static_assert(kTaggedSize == sizeof(uint32_t));
+    static_assert(offsetof(String, length_) + sizeof(uint32_t) ==
+                  OFFSET_OF_DATA_START(SeqOneByteString));
+    static_assert(StaticReadOnlyRoot::kempty_string +
+                      SeqOneByteString::SizeFor(0) ==
+                  StaticReadOnlyRoot::kFalseValue);
+    CSA_DCHECK(this, IsSequentialString(string));
+    CSA_DCHECK(this, IsOneByteStringMap(LoadMap(string)));
+    return UnalignedLoad<Uint64T>(
+        ReinterpretCast<RawPtrT>(BitcastTaggedToWord(string)),
+        IntPtrConstant(offsetof(String, length_) - kHeapObjectTag));
+  };
+
+  TVARIABLE(Uint64T, var_search_key);
+  TNode<IntPtrT> search_length = LoadStringLengthAsWord(search_element);
+  Label seq_one_byte_loop(this), maybe_direct_one_byte(this);
+
+  GotoIfNot(TaggedEqual(search_map, SeqOneByteStringMapConstant()),
+            &maybe_direct_one_byte);
+  var_search_key = load_len_and_first4(search_element);
+  Goto(&seq_one_byte_loop);
+
+  BIND(&maybe_direct_one_byte);
+  {
+    ToDirectStringAssembler to_direct(state(), search_element);
+    TNode<String> direct = to_direct.TryToDirect(&generic_loop);
+    GotoIfNot(to_direct.IsOneByte(), &generic_loop);
+
+    TNode<Uint32T> search_len32 =
+        Unsigned(TruncateIntPtrToInt32(search_length));
+    TNode<Uint32T> direct_len = LoadStringLengthAsWord32(direct);
+    TNode<Uint32T> offset32 =
+        Unsigned(TruncateIntPtrToInt32(to_direct.offset()));
+
+    // If {direct} is the entire search string (thin or flat cons, not the
+    // parent of a slice) and is internalized, search for it instead.
+    Label not_internalized(this);
+    GotoIfNot(
+        TaggedEqual(LoadMap(direct), InternalizedOneByteStringMapConstant()),
+        &not_internalized);
+    GotoIfNot(Word32Equal(direct_len, search_len32), &not_internalized);
+    var_search = direct;
+    Goto(&internalized_loop);
+
+    BIND(&not_internalized);
+    // Build the same key as load_len_and_first4 from the direct string. A
+    // shorter string would need the 4-byte load to read past its end, which in
+    // a slice is parent data rather than zeroed padding, so the key would never
+    // match. Validate slice bounds against {direct} so the load stays in bounds
+    // even under sandbox corruption.
+    GotoIf(Uint32LessThan(search_len32, Int32Constant(sizeof(uint32_t))),
+           &generic_loop);
+    TNode<Uint32T> slice_end = Unsigned(Int32Add(offset32, search_len32));
+    GotoIf(Uint32LessThan(slice_end, offset32), &generic_loop);
+    GotoIf(Uint32GreaterThan(slice_end, direct_len), &generic_loop);
+
+    // Length in the low 32 bits, first 4 chars in the high 32 bits.
+    TNode<Uint32T> first4 =
+        UnalignedLoad<Uint32T>(to_direct.PointerToData(), to_direct.offset());
+    var_search_key = UncheckedCast<Uint64T>(
+        Word64Or(UncheckedCast<Uint64T>(ChangeUint32ToWord(search_len32)),
+                 Word64Shl(UncheckedCast<Uint64T>(ChangeUint32ToWord(first4)),
+                           Int64Constant(32))));
+    Goto(&seq_one_byte_loop);
+  }
+
+  // Search for a flat one-byte string. {var_search_key} packs its length and
+  // first 4 chars, so one 64-bit compare against a sequential one-byte element
+  // rejects most mismatches. Since string padding is zeroed, a match is
+  // conclusive for lengths <= 4.
+  BIND(&seq_one_byte_loop);
+  build_loop([&](TNode<Object> element_k, Label* continue_loop) {
+    GotoIf(TaggedIsSmi(element_k), continue_loop);
+    TNode<HeapObject> ho_element_k = UncheckedCast<HeapObject>(element_k);
+    TNode<Map> element_k_map = LoadMap(ho_element_k);
+    Label slow_compare(this, Label::kDeferred),
+        do_equal(this, Label::kDeferred);
+    GotoIfNot(IsSequentialStringMap(element_k_map), &slow_compare);
+    GotoIfNot(IsOneByteStringMap(element_k_map), &slow_compare);
+    // Compare length and first 4 bytes together to avoid length-only misses.
+    GotoIfNot(
+        Word64Equal(var_search_key.value(),
+                    load_len_and_first4(UncheckedCast<String>(ho_element_k))),
+        continue_loop);
+    GotoIf(UintPtrLessThanOrEqual(search_length, IntPtrConstant(4)), if_found);
+    GotoIf(TaggedEqual(search_element, ho_element_k), if_found);
+    Goto(&do_equal);
+
+    BIND(&slow_compare);
+    GotoIf(TaggedEqual(search_element, ho_element_k), if_found);
+    GotoIfNot(IsStringMap(element_k_map), continue_loop);
+    GotoIfNot(IntPtrEqual(
+                  search_length,
+                  LoadStringLengthAsWord(UncheckedCast<String>(ho_element_k))),
+              continue_loop);
+    Goto(&do_equal);
+
+    BIND(&do_equal);
+    call_string_equal(search_element, UncheckedCast<String>(ho_element_k),
+                      search_length, continue_loop);
+  });
+#else
+  Goto(&generic_loop);
+#endif
+
+  // Search for an internalized one-byte string. Internalized strings are
+  // unique, so only non-internalized string elements need a content compare.
+  BIND(&internalized_loop);
+  build_loop([&](TNode<Object> element_k, Label* continue_loop) {
+    TNode<String> internalized_search = var_search.value();
+    GotoIf(TaggedEqual(internalized_search, element_k), if_found);
+    GotoIf(TaggedIsSmi(element_k), continue_loop);
+    TNode<HeapObject> ho_element_k = UncheckedCast<HeapObject>(element_k);
+    TNode<Map> element_k_map = LoadMap(ho_element_k);
+    // Two distinct internalized strings are never equal.
+    Label slow_compare(this, Label::kDeferred);
+    Branch(TaggedEqual(element_k_map, InternalizedOneByteStringMapConstant()),
+           continue_loop, &slow_compare);
+
+    BIND(&slow_compare);
+    GotoIfNot(IsStringMap(element_k_map), continue_loop);
+    GotoIf(IsInternalizedStringMap(element_k_map), continue_loop);
+    TNode<String> slow_str_k = UncheckedCast<String>(ho_element_k);
+    TNode<IntPtrT> len = LoadStringLengthAsWord(internalized_search);
+    GotoIfNot(IntPtrEqual(len, LoadStringLengthAsWord(slow_str_k)),
+              continue_loop);
+    call_string_equal(internalized_search, slow_str_k, len, continue_loop);
+  });
+
+  // Search for any other string: compare identity, then length, then contents.
+  BIND(&generic_loop);
+  {
+    TNode<IntPtrT> generic_len = LoadStringLengthAsWord(search_element);
+    build_loop([&](TNode<Object> element_k, Label* continue_loop) {
+      GotoIf(TaggedEqual(search_element, element_k), if_found);
+      GotoIf(TaggedIsSmi(element_k), continue_loop);
+      TNode<HeapObject> ho_element_k = UncheckedCast<HeapObject>(element_k);
+      GotoIfNot(IsStringMap(LoadMap(ho_element_k)), continue_loop);
+      TNode<String> str_k = UncheckedCast<String>(ho_element_k);
+      Label do_equal(this, Label::kDeferred);
+      Branch(IntPtrEqual(generic_len, LoadStringLengthAsWord(str_k)), &do_equal,
+             continue_loop);
+      BIND(&do_equal);
+      call_string_equal(search_element, str_k, generic_len, continue_loop);
+    });
+  }
+}
+
 void ArrayIncludesIndexofAssembler::GenerateSmiOrObject(
-    SearchVariant variant, TNode<Context> context, TNode<FixedArray> elements,
+    SearchVariant variant, TNode<FixedArray> elements,
     TNode<Object> search_element, TNode<Smi> array_length,
     TNode<Smi> from_index, SimpleElementKind array_kind) {
   TVARIABLE(IntPtrT, index_var, SmiUntag(from_index));
@@ -887,7 +1073,7 @@ void ArrayIncludesIndexofAssembler::GenerateSmiOrObject(
   TNode<IntPtrT> array_length_untagged = PositiveSmiUntag(array_length);
 
   Label ident_loop(this, &index_var), heap_num_loop(this, &search_num),
-      string_loop(this), bigint_loop(this, &index_var),
+      string_loop(this), bigint_loop(this, Label::kDeferred),
       undef_loop(this, &index_var), not_smi(this), not_heap_num(this),
       return_found(this), return_not_found(this);
 
@@ -901,23 +1087,25 @@ void ArrayIncludesIndexofAssembler::GenerateSmiOrObject(
   if (variant == kIncludes) {
     GotoIf(IsUndefined(ho_search_element), &undef_loop);
   }
-  TNode<Map> map = LoadMap(ho_search_element);
-  GotoIfNot(IsHeapNumberMap(map), &not_heap_num);
+  TNode<Map> search_map = LoadMap(ho_search_element);
+  GotoIfNot(IsHeapNumberMap(search_map), &not_heap_num);
   search_num =
       LoadHeapNumberValue(UncheckedCast<HeapNumber>(ho_search_element));
   Goto(&heap_num_loop);
 
   BIND(&not_heap_num);
-  TNode<Uint16T> search_type = LoadMapInstanceType(map);
-  GotoIf(IsStringInstanceType(search_type), &string_loop);
-  GotoIf(IsBigIntInstanceType(search_type), &bigint_loop);
+  // Smi arrays do not contain strings.
+  GotoIf(IsStringMap(search_map), array_kind == SimpleElementKind::kSmiOrHole
+                                      ? &return_not_found
+                                      : &string_loop);
+  GotoIf(TaggedEqual(search_map, BigIntMapConstant()), &bigint_loop);
 
   // Use UniqueInt32Constant instead of BoolConstant here in order to ensure
   // that the graph structure does not depend on the value of the predicate
   // (BoolConstant uses cached nodes).
   GotoIfNot(UniqueInt32Constant(kCanVectorize), &ident_loop);
   {
-    Label simd_call(this);
+    Label simd_call(this, Label::kDeferred);
     Branch(
         UintPtrLessThan(array_length_untagged, IntPtrConstant(kSIMDThreshold)),
         &ident_loop, &simd_call);
@@ -975,7 +1163,7 @@ void ArrayIncludesIndexofAssembler::GenerateSmiOrObject(
                                   array_kind == SimpleElementKind::kSmiOrHole),
               &not_nan_loop);
     {
-      Label smi_check(this), simd_call(this);
+      Label smi_check(this), simd_call(this, Label::kDeferred);
       Branch(UintPtrLessThan(array_length_untagged,
                              IntPtrConstant(kSIMDThreshold)),
              &not_nan_loop, &smi_check);
@@ -1038,62 +1226,37 @@ void ArrayIncludesIndexofAssembler::GenerateSmiOrObject(
     }
   }
 
-  BIND(&string_loop);
-  {
-    TNode<String> search_element_string = CAST(search_element);
-    Label continue_loop(this), next_iteration(this, &index_var),
-        slow_compare(this), runtime(this, Label::kDeferred);
-    TNode<IntPtrT> search_length =
-        LoadStringLengthAsWord(search_element_string);
-    Goto(&next_iteration);
-    BIND(&next_iteration);
-    GotoIfNot(UintPtrLessThan(index_var.value(), array_length_untagged),
-              &return_not_found);
-    TNode<Object> element_k =
-        UnsafeLoadFixedArrayElement(elements, index_var.value());
-    GotoIf(TaggedIsSmi(element_k), &continue_loop);
-    TNode<HeapObject> ho_element_k = UncheckedCast<HeapObject>(element_k);
-    GotoIf(TaggedEqual(search_element_string, ho_element_k), &return_found);
-    TNode<Uint16T> element_k_type = LoadInstanceType(ho_element_k);
-    GotoIfNot(IsStringInstanceType(element_k_type), &continue_loop);
-    TNode<String> string_element_k = UncheckedCast<String>(ho_element_k);
-    Branch(IntPtrEqual(search_length, LoadStringLengthAsWord(string_element_k)),
-           &slow_compare, &continue_loop);
-
-    BIND(&slow_compare);
-    StringBuiltinsAssembler string_asm(state());
-    string_asm.StringEqual_Core(search_element_string, search_type,
-                                string_element_k, element_k_type, search_length,
-                                &return_found, &continue_loop, &runtime);
-    BIND(&runtime);
-    TNode<Object> result = CallRuntime(Runtime::kStringEqual, context,
-                                       search_element_string, element_k);
-    Branch(TaggedEqual(result, TrueConstant()), &return_found, &continue_loop);
-
-    BIND(&continue_loop);
-    Increment(&index_var);
-    Goto(&next_iteration);
+  if (array_kind != SimpleElementKind::kSmiOrHole) {
+    BIND(&string_loop);
+    GenerateStringSearch(elements, CAST(search_element), search_map,
+                         array_length_untagged, &index_var, &return_found,
+                         &return_not_found);
   }
 
   BIND(&bigint_loop);
   {
+    // Enter the loop through a deferred block; a loop header targeted directly
+    // from non-deferred code would force frames onto the fast paths.
+    Label next_iteration(this, &index_var, Label::kDeferred),
+        continue_loop(this, Label::kDeferred);
+    Goto(&next_iteration);
+    BIND(&next_iteration);
     GotoIfNot(UintPtrLessThan(index_var.value(), array_length_untagged),
               &return_not_found);
 
     TNode<Object> element_k =
         UnsafeLoadFixedArrayElement(elements, index_var.value());
-    Label continue_loop(this);
     GotoIf(TaggedIsSmi(element_k), &continue_loop);
     TNode<HeapObject> ho_element_k = UncheckedCast<HeapObject>(element_k);
     GotoIf(IsTheHole(ho_element_k), &continue_loop);
     GotoIfNot(IsBigInt(ho_element_k), &continue_loop);
-    TNode<Object> result = CallRuntime(Runtime::kBigIntEqualToBigInt, context,
-                                       search_element, element_k);
+    TNode<Object> result = CallBuiltin(
+        Builtin::kBigIntEqual, NoContextConstant(), search_element, element_k);
     Branch(TaggedEqual(result, TrueConstant()), &return_found, &continue_loop);
 
     BIND(&continue_loop);
     Increment(&index_var);
-    Goto(&bigint_loop);
+    Goto(&next_iteration);
   }
   BIND(&return_found);
   if (variant == kIncludes) {
@@ -1331,25 +1494,23 @@ TF_BUILTIN(ArrayIncludes, ArrayIncludesIndexofAssembler) {
 }
 
 TF_BUILTIN(ArrayIncludesSmi, ArrayIncludesIndexofAssembler) {
-  auto context = Parameter<Context>(Descriptor::kContext);
   auto elements = Parameter<FixedArray>(Descriptor::kElements);
   auto search_element = Parameter<Object>(Descriptor::kSearchElement);
   auto array_length = Parameter<Smi>(Descriptor::kLength);
   auto from_index = Parameter<Smi>(Descriptor::kFromIndex);
 
-  GenerateSmiOrObject(kIncludes, context, elements, search_element,
-                      array_length, from_index, SimpleElementKind::kSmiOrHole);
+  GenerateSmiOrObject(kIncludes, elements, search_element, array_length,
+                      from_index, SimpleElementKind::kSmiOrHole);
 }
 
 TF_BUILTIN(ArrayIncludesSmiOrObject, ArrayIncludesIndexofAssembler) {
-  auto context = Parameter<Context>(Descriptor::kContext);
   auto elements = Parameter<FixedArray>(Descriptor::kElements);
   auto search_element = Parameter<Object>(Descriptor::kSearchElement);
   auto array_length = Parameter<Smi>(Descriptor::kLength);
   auto from_index = Parameter<Smi>(Descriptor::kFromIndex);
 
-  GenerateSmiOrObject(kIncludes, context, elements, search_element,
-                      array_length, from_index, SimpleElementKind::kAny);
+  GenerateSmiOrObject(kIncludes, elements, search_element, array_length,
+                      from_index, SimpleElementKind::kAny);
 }
 
 TF_BUILTIN(ArrayIncludesPackedDoubles, ArrayIncludesIndexofAssembler) {
@@ -1384,24 +1545,22 @@ TF_BUILTIN(ArrayIndexOf, ArrayIncludesIndexofAssembler) {
 }
 
 TF_BUILTIN(ArrayIndexOfSmi, ArrayIncludesIndexofAssembler) {
-  auto context = Parameter<Context>(Descriptor::kContext);
   auto elements = Parameter<FixedArray>(Descriptor::kElements);
   auto search_element = Parameter<Object>(Descriptor::kSearchElement);
   auto array_length = Parameter<Smi>(Descriptor::kLength);
   auto from_index = Parameter<Smi>(Descriptor::kFromIndex);
 
-  GenerateSmiOrObject(kIndexOf, context, elements, search_element, array_length,
+  GenerateSmiOrObject(kIndexOf, elements, search_element, array_length,
                       from_index, SimpleElementKind::kSmiOrHole);
 }
 
 TF_BUILTIN(ArrayIndexOfSmiOrObject, ArrayIncludesIndexofAssembler) {
-  auto context = Parameter<Context>(Descriptor::kContext);
   auto elements = Parameter<FixedArray>(Descriptor::kElements);
   auto search_element = Parameter<Object>(Descriptor::kSearchElement);
   auto array_length = Parameter<Smi>(Descriptor::kLength);
   auto from_index = Parameter<Smi>(Descriptor::kFromIndex);
 
-  GenerateSmiOrObject(kIndexOf, context, elements, search_element, array_length,
+  GenerateSmiOrObject(kIndexOf, elements, search_element, array_length,
                       from_index, SimpleElementKind::kAny);
 }
 
@@ -2290,8 +2449,7 @@ TF_BUILTIN(CreateObjectFromSlowBoilerplateHelper,
   ConstructorBuiltinsAssembler constructor_assembler(state());
   TNode<JSObject> object =
       CAST(constructor_assembler.CreateShallowObjectLiteral(
-          allocation_site, boilerplate, &bailout,
-          kBailoutIfDictionaryPropertiesTrue));
+          boilerplate, &bailout, kBailoutIfDictionaryPropertiesTrue));
 
   // Fix up the object properties and elements and consume the correct amount of
   // AllocationSites. To iterate the AllocationSites in the correct order, we

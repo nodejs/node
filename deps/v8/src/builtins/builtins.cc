@@ -4,6 +4,10 @@
 
 #include "src/builtins/builtins.h"
 
+#include <array>
+#include <cstdint>
+#include <limits>
+
 #include "src/base/logging.h"
 #include "src/builtins/builtins-descriptors.h"
 #include "src/builtins/builtins-inl.h"
@@ -36,9 +40,31 @@ BUILTIN_LIST_C(FORWARD_DECLARE)
 
 namespace {
 
+// Builtin names and per-builtin metadata are kept pointer-free in .rodata so
+// only CPP builtin entry addresses need relocated pointers in .data.rel.ro.
+enum class CppBuiltinIndex : uint16_t {
+#define DEF_ENUM(Name, ...) k##Name,
+  BUILTIN_LIST_C(DEF_ENUM)
+#undef DEF_ENUM
+};
+
+#define DEF_CPP_ADDR(Name, ...) FUNCTION_ADDR(Builtin_##Name),
+const Address kCppBuiltinEntries[] = {BUILTIN_LIST_C(DEF_CPP_ADDR)};
+#undef DEF_CPP_ADDR
+
+// Concatenates all NUL-terminated builtin names into a single `.rodata` array
+// ("Name0\0Name1\0...", plus the C++ string literal's implicit trailing '\0')
+// so `Builtins::name()` can index by byte offset without a pointer per builtin.
+#define DEF_NAME(Name, ...) #Name "\0"
+constexpr char kBuiltinNames[] =
+    BUILTIN_LIST(DEF_NAME, DEF_NAME, DEF_NAME, DEF_NAME, DEF_NAME, DEF_NAME,
+                 DEF_NAME, DEF_NAME, DEF_NAME, DEF_NAME);
+#undef DEF_NAME
+
 // TODO(jgruber): Pack in CallDescriptors::Key.
 struct BuiltinMetadata {
-  const char* name;
+  // Byte offset into `kBuiltinNames` for this builtin's NUL-terminated name.
+  uint32_t name_offset;
   Builtins::Kind kind;
 
   struct BytecodeAndScale {
@@ -61,45 +87,60 @@ struct BuiltinMetadata {
 
   static_assert(sizeof(interpreter::Bytecode) == 1);
   static_assert(sizeof(interpreter::OperandScale) == 1);
-  static_assert(sizeof(BytecodeAndScale) <= sizeof(Address));
+  static_assert(sizeof(BytecodeAndScale) <= sizeof(uint16_t));
 
   // The `data` field has kind-specific contents.
   union KindSpecificData {
-    // TODO(jgruber): Union constructors are needed since C++11 does not support
-    // designated initializers (e.g.: {.parameter_count = count}). Update once
-    // we're at C++20 :)
-    // The constructors are marked constexpr to avoid the need for a static
-    // initializer for builtins.cc (see check-static-initializers.sh).
-    constexpr KindSpecificData() : cpp_entry(kNullAddress) {}
-    constexpr KindSpecificData(Address cpp_entry) : cpp_entry(cpp_entry) {}
-    constexpr KindSpecificData(int parameter_count,
-                               int /* To disambiguate from above */)
-        : parameter_count(static_cast<int16_t>(parameter_count)) {}
-    constexpr KindSpecificData(interpreter::Bytecode bytecode,
-                               interpreter::OperandScale scale)
-        : bytecode_and_scale{bytecode, scale} {}
-    Address cpp_entry;                    // For CPP builtins.
-    int16_t parameter_count;              // For TFJ builtins.
+    CppBuiltinIndex cpp_entry_index;      // For CPP builtins.
+    int16_t parameter_count = 0;          // For TFJ builtins.
     BytecodeAndScale bytecode_and_scale;  // For BCH builtins.
   } data;
 };
+static_assert(sizeof(BuiltinMetadata) == 8);
+static_assert(sizeof(kBuiltinNames) <= std::numeric_limits<uint32_t>::max());
 
+// `kBuiltinMetadata` is built in two stages at compile time so it lands in
+// `.rodata` with no dynamic relocations:
+//   1. Each `DECL_*` macro temporarily stores `sizeof(#Name)` (the length of
+//      the NUL-terminated entry in `kBuiltinNames`) in `name_offset`.
+//   2. The `consteval` loop below converts those lengths into byte offsets via
+//      an in-place prefix sum.
+// Computing offsets from `sizeof(#Name)` runs in O(kBuiltinCount) steps rather
+// than scanning `kBuiltinNames` byte-by-byte (which would exceed MSVC's default
+// `/constexpr:steps` limit).
 #define DECL_CPP(Name, Argc) \
-  {#Name, Builtins::CPP, {FUNCTION_ADDR(Builtin_##Name)}},
-#define DECL_TFJ_TSA(Name, Count, ...) {#Name, Builtins::TFJ_TSA, {Count, 0}},
-#define DECL_TFJ(Name, Count, ...) {#Name, Builtins::TFJ, {Count, 0}},
-#define DECL_TFC_TSA(Name, ...) {#Name, Builtins::TFC_TSA, {}},
-#define DECL_TFC(Name, ...) {#Name, Builtins::TFC, {}},
-#define DECL_TFS(Name, ...) {#Name, Builtins::TFS, {}},
-#define DECL_TFH(Name, ...) {#Name, Builtins::TFH, {}},
-#define DECL_BCH_TSA(Name, OperandScale, Bytecode) \
-  {#Name, Builtins::BCH_TSA, {Bytecode, OperandScale}},
-#define DECL_BCH(Name, OperandScale, Bytecode) \
-  {#Name, Builtins::BCH, {Bytecode, OperandScale}},
-#define DECL_ASM(Name, ...) {#Name, Builtins::ASM, {}},
-const BuiltinMetadata builtin_metadata[] = {
-    BUILTIN_LIST(DECL_CPP, DECL_TFJ_TSA, DECL_TFJ, DECL_TFC_TSA, DECL_TFC,
-                 DECL_TFS, DECL_TFH, DECL_BCH_TSA, DECL_BCH, DECL_ASM)};
+  {sizeof(#Name), Builtins::CPP, {.cpp_entry_index = CppBuiltinIndex::k##Name}},
+#define DECL_TFJ_TSA(Name, Count, ...) \
+  {sizeof(#Name), Builtins::TFJ_TSA, {.parameter_count = Count}},
+#define DECL_TFJ(Name, Count, ...) \
+  {sizeof(#Name), Builtins::TFJ, {.parameter_count = Count}},
+#define DECL_TFC_TSA(Name, ...) {sizeof(#Name), Builtins::TFC_TSA, {}},
+#define DECL_TFC(Name, ...) {sizeof(#Name), Builtins::TFC, {}},
+#define DECL_TFS(Name, ...) {sizeof(#Name), Builtins::TFS, {}},
+#define DECL_TFH(Name, ...) {sizeof(#Name), Builtins::TFH, {}},
+#define DECL_BCH_TSA(Name, Scale, Bytecode) \
+  {sizeof(#Name), Builtins::BCH_TSA, {.bytecode_and_scale = {Bytecode, Scale}}},
+#define DECL_BCH(Name, Scale, Bytecode) \
+  {sizeof(#Name), Builtins::BCH, {.bytecode_and_scale = {Bytecode, Scale}}},
+#define DECL_ASM(Name, ...) {sizeof(#Name), Builtins::ASM, {}},
+constexpr std::array<BuiltinMetadata, Builtins::kBuiltinCount>
+    kBuiltinMetadata = []() consteval {
+      // Seed `name_offset` with each name's NUL-terminated byte length.
+      std::array<BuiltinMetadata, Builtins::kBuiltinCount> metadata{
+          {BUILTIN_LIST(DECL_CPP, DECL_TFJ_TSA, DECL_TFJ, DECL_TFC_TSA,
+                        DECL_TFC, DECL_TFS, DECL_TFH, DECL_BCH_TSA, DECL_BCH,
+                        DECL_ASM)}};
+      // Convert lengths into byte offsets into `kBuiltinNames`.
+      uint32_t offset = 0;
+      for (BuiltinMetadata& entry : metadata) {
+        uint32_t name_size = entry.name_offset;
+        entry.name_offset = offset;
+        offset += name_size;
+      }
+      // `+ 1` accounts for the C++ string literal's own trailing '\0'.
+      CHECK(offset + 1 == sizeof(kBuiltinNames));
+      return metadata;
+    }();
 #undef DECL_CPP
 #undef DECL_TFJ_TSA
 #undef DECL_TFJ
@@ -179,7 +220,7 @@ Handle<Code> Builtins::code_handle(Builtin builtin) {
 int Builtins::GetStackParameterCount(Builtin builtin) {
   DCHECK(Builtins::KindOf(builtin) == TFJ_TSA ||
          Builtins::KindOf(builtin) == TFJ);
-  return builtin_metadata[ToInt(builtin)].data.parameter_count;
+  return kBuiltinMetadata[ToInt(builtin)].data.parameter_count;
 }
 
 // static
@@ -248,7 +289,7 @@ bool Builtins::HasJSLinkage(Builtin builtin) {
 const char* Builtins::name(Builtin builtin) {
   int index = ToInt(builtin);
   DCHECK(IsBuiltinId(index));
-  return builtin_metadata[index].name;
+  return &kBuiltinNames[kBuiltinMetadata[index].name_offset];
 }
 
 // static
@@ -370,8 +411,9 @@ void Builtins::PrintBuiltinSize() {
 
 // static
 Address Builtins::CppEntryOf(Builtin builtin) {
-  DCHECK(Builtins::IsCpp(builtin));
-  return builtin_metadata[ToInt(builtin)].data.cpp_entry;
+  CHECK(Builtins::IsCpp(builtin));
+  return kCppBuiltinEntries[static_cast<uint16_t>(
+      kBuiltinMetadata[ToInt(builtin)].data.cpp_entry_index)];
 }
 
 Address Builtins::EmbeddedEntryOf(Builtin builtin) {
@@ -447,9 +489,9 @@ void Builtins::EmitCodeCreateEvents(Isolate* isolate) {
     auto builtin_code = DirectHandle<Code>::FromSlot(&builtins[i]);
     DirectHandle<AbstractCode> code = Cast<AbstractCode>(builtin_code);
     interpreter::Bytecode bytecode =
-        builtin_metadata[i].data.bytecode_and_scale.bytecode();
+        kBuiltinMetadata[i].data.bytecode_and_scale.bytecode();
     interpreter::OperandScale scale =
-        builtin_metadata[i].data.bytecode_and_scale.scale();
+        kBuiltinMetadata[i].data.bytecode_and_scale.scale();
     PROFILE(isolate,
             CodeCreateEvent(
                 LogEventListener::CodeTag::kBytecodeHandler, code,
@@ -501,7 +543,7 @@ DirectHandle<Code> Builtins::CreateInterpreterEntryTrampolineForProfiling(
 
 Builtins::Kind Builtins::KindOf(Builtin builtin) {
   DCHECK(IsBuiltinId(builtin));
-  return builtin_metadata[ToInt(builtin)].kind;
+  return kBuiltinMetadata[ToInt(builtin)].kind;
 }
 
 // static
@@ -676,6 +718,8 @@ Builtins::JSBuiltinStateFlags Builtins::GetJSBuiltinState(Builtin builtin) {
     case Builtin::kArrayForEachLoopEagerDeoptContinuation:
     case Builtin::kArrayForEachLoopLazyDeoptContinuation:
     case Builtin::kArraySortContinueFromSnapshotEagerDeoptContinuation:
+    case Builtin::
+        kArraySortContinueFromSnapshotAfterCallbackEagerDeoptContinuation:
     case Builtin::kArraySortContinueFromSnapshotLazyDeoptContinuation:
     case Builtin::kArrayMapPreLoopLazyDeoptContinuation:
     case Builtin::kArrayMapLoopEagerDeoptContinuation:
@@ -786,6 +830,8 @@ Builtins::JSBuiltinStateFlags Builtins::GetJSBuiltinState(Builtin builtin) {
     case Builtin::kWebAssemblyStringCompare:
     case Builtin::kWebAssemblyConfigureAllPrototypes:
       return JSBuiltinStateFlag::kCoreJSLazy;
+    case Builtin::kWebAssemblySuspending:
+      RETURN_FLAG_DEPENDENT_BUILTIN_STATE(!v8_flags.wasm_jitless);
 #endif  // V8_ENABLE_WEBASSEMBLY
 
 #ifdef V8_INTL_SUPPORT
@@ -831,16 +877,6 @@ Builtins::JSBuiltinStateFlags Builtins::GetJSBuiltinState(Builtin builtin) {
     case Builtin::kShadowRealmImportValueFulfilled:
       RETURN_FLAG_DEPENDENT_LAZY_BUILTIN_STATE(v8_flags.harmony_shadow_realm);
 
-    // --harmony-struct
-    case Builtin::kSharedSpaceJSObjectHasInstance:
-    case Builtin::kSharedStructTypeConstructor:
-    case Builtin::kSharedStructTypeIsSharedStruct:
-    case Builtin::kSharedArrayConstructor:
-    case Builtin::kSharedArrayIsSharedArray:
-      RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.harmony_struct);
-    case Builtin::kSharedStructConstructor:
-      RETURN_FLAG_DEPENDENT_LAZY_BUILTIN_STATE(v8_flags.harmony_struct);
-
     // --js-iterator-sequencing:
     case Builtin::kIteratorConcat:
       RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_iterator_sequencing);
@@ -856,10 +892,6 @@ Builtins::JSBuiltinStateFlags Builtins::GetJSBuiltinState(Builtin builtin) {
     case Builtin::kArrayBufferPrototypeSliceToImmutable:
       RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_immutable_arraybuffer);
 
-    // --enable-queue-microtask
-    case Builtin::kGlobalQueueMicrotask:
-      RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.enable_queue_microtask);
-
     // --js-iterator-join
     case Builtin::kIteratorPrototypeJoin:
       RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_iterator_join);
@@ -867,6 +899,11 @@ Builtins::JSBuiltinStateFlags Builtins::GetJSBuiltinState(Builtin builtin) {
     // --js-iterator-includes
     case Builtin::kIteratorPrototypeIncludes:
       RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_iterator_includes);
+
+    // --js-iterator-chunking
+    case Builtin::kIteratorPrototypeChunks:
+    case Builtin::kIteratorPrototypeWindows:
+      RETURN_FLAG_DEPENDENT_BUILTIN_STATE(v8_flags.js_iterator_chunking);
 
     default: {
       // Treat all other JS builtins as mandatory core JS language builtins.
@@ -1005,12 +1042,10 @@ void Builtins::VerifyGetJSBuiltinState(bool allow_non_initial_state) {
   //     various continuation builtins),
   //  b) the builtin is supposed to be installed into JSFunction but it belongs
   //     to an experimental, incomplete or otherwise disabled feature
-  //     controlled by a certain runtime flag (for example,
-  //     ShadowRealmConstructor),
+  //     controlled by a certain runtime flag,
   //  c) the builtin is supposed to be installed into JSFunction lazily and
   //     it belongs to an experimental, incomplete or otherwise disabled feature
-  //     controlled by a certain runtime flag (for example,
-  //     SharedStructConstructor),
+  //     controlled by a certain runtime flag,
   //  d) the builtin belongs to a JavaScript language feature but respective
   //     JSFunction instances are created lazily (for example, Temporal
   //     builtins).

@@ -206,7 +206,10 @@ class EscapeAnalysisTracker : public ZoneObject {
     }
 
     void SetVirtualObject(Node* object) {
+      DCHECK_EQ(IrOpcode::kFinishRegion, current_node()->opcode());
       vobject_ = tracker_->virtual_objects_.Get(object);
+      DCHECK_IMPLIES(vobject_ != nullptr,
+                     object->opcode() == IrOpcode::kAllocate);
     }
 
     void SetEscaped(Node* node) {
@@ -233,6 +236,9 @@ class EscapeAnalysisTracker : public ZoneObject {
     Node* CurrentNode() {
       DCHECK_EQ(current_node()->opcode(), IrOpcode::kFrameState);
       return current_node();
+    }
+    bool CurrentNodeHasNoneType() const {
+      return NodeProperties::GetType(current_node()).IsNone();
     }
 
     void SetReplacement(Node* replacement) {
@@ -554,6 +560,21 @@ int OffsetOfFieldAccess(const Operator* op) {
   return access.offset;
 }
 
+// Returns whether the field accessed by {op} can be tracked on a virtual
+// object:
+// - BoundedSize fields cannot currently be materialized by the deoptimizer,
+//   so we must not dematerialize them.
+// - Sandboxed and external pointer fields are never initialized on virtual
+//   objects, so accesses to them can only occur in unreachable code.
+bool IsSupportedFieldAccess(const Operator* op) {
+  DCHECK(op->opcode() == IrOpcode::kLoadField ||
+         op->opcode() == IrOpcode::kStoreField);
+  FieldAccess const& access = FieldAccessOf(op);
+  return !access.is_bounded_size_access &&
+         !access.type.Is(Type::SandboxedPointer()) &&
+         !access.type.Is(Type::ExternalPointer());
+}
+
 Maybe<int> OffsetOfElementAt(ElementAccess const& access, int index) {
   MachineRepresentation representation = access.machine_type.representation();
   // Double elements accesses are not yet supported. See chromium:1237821.
@@ -673,11 +694,8 @@ void ReduceNode(const Operator* op, EscapeAnalysisTracker::Scope* current,
         current->SetEscaped(value);
         break;
       }
-      // BoundedSize fields cannot currently be materialized by the deoptimizer,
-      // so we must not dematerialze them.
-      if (vobject && !vobject->HasEscaped() &&
-          vobject->FieldAt(OffsetOfFieldAccess(op)).To(&var) &&
-          !FieldAccessOf(op).is_bounded_size_access) {
+      if (vobject && !vobject->HasEscaped() && IsSupportedFieldAccess(op) &&
+          vobject->FieldAt(OffsetOfFieldAccess(op)).To(&var)) {
         current->Set(var, value);
         current->MarkForDeletion();
       } else {
@@ -709,7 +727,7 @@ void ReduceNode(const Operator* op, EscapeAnalysisTracker::Scope* current,
       const VirtualObject* vobject = current->GetVirtualObject(object);
       Variable var;
       Node* value;
-      if (vobject && !vobject->HasEscaped() &&
+      if (vobject && !vobject->HasEscaped() && IsSupportedFieldAccess(op) &&
           vobject->FieldAt(OffsetOfFieldAccess(op)).To(&var) &&
           current->Get(var).To(&value)) {
         current->SetReplacement(value);
@@ -789,7 +807,24 @@ void ReduceNode(const Operator* op, EscapeAnalysisTracker::Scope* current,
       break;
     }
     case IrOpcode::kTypeGuard: {
-      current->SetVirtualObject(current->ValueInput(0));
+      // Only replace a TypeGuard with its input while that input is an
+      // unescaped virtual object (and the TypeGuard is not unreachable
+      // Type::None). If the virtual object escapes or the input changes, the
+      // TypeGuard drops its replacement so VariableTracker sees a different
+      // Node* and revisits downstream loads, while keeping the TypeGuard on
+      // any surviving Phi or escaped use.
+      Node* value = current->ValueInput(0);
+      if (current->CurrentNodeHasNoneType()) {
+        // Don't replace unreachable Type::None TypeGuards, since ReplaceNode
+        // skips type-widening guards for unescaped virtual objects; escape
+        // {value} because the TypeGuard remains in the graph.
+        current->SetEscaped(value);
+        break;
+      }
+      const VirtualObject* vobject = current->GetVirtualObject(value);
+      if (vobject && !vobject->HasEscaped()) {
+        current->SetReplacement(value);
+      }
       break;
     }
     case IrOpcode::kReferenceEqual: {
@@ -956,7 +991,11 @@ Node* EscapeAnalysisResult::GetReplacementOf(Node* node) {
   // Replacements cannot have replacements. This is important to ensure
   // re-visitation: If a replacement is replaced, then all nodes accessing
   // the replacement have to be updated.
-  if (replacement) DCHECK_NULL(tracker_->GetReplacementOf(replacement));
+  if (replacement) {
+    DCHECK_NULL(tracker_->GetReplacementOf(replacement));
+    DCHECK_EQ(tracker_->virtual_objects_.Get(node),
+              tracker_->virtual_objects_.Get(replacement));
+  }
   return replacement;
 }
 

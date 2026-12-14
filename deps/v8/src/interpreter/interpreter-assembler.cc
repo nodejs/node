@@ -1155,12 +1155,8 @@ TNode<T> InterpreterAssembler::CallRuntimeN(TNode<Uint32T> function_id,
   // Get the function entry from the function id.
   TNode<RawPtrT> function_table = ReinterpretCast<RawPtrT>(ExternalConstant(
       ExternalReference::runtime_function_table_address(isolate())));
-  TNode<Word32T> function_offset =
-      Int32Mul(function_id, Int32Constant(sizeof(Runtime::Function)));
-  TNode<WordT> function =
-      IntPtrAdd(function_table, ChangeUint32ToWord(function_offset));
   TNode<RawPtrT> function_entry = Load<RawPtrT>(
-      function, IntPtrConstant(offsetof(Runtime::Function, entry)));
+      function_table, TimesSystemPointerSize(ChangeUint32ToWord(function_id)));
 
   Builtin centry = Builtins::InterpreterCEntry(return_count);
   return CallBuiltin<T>(centry, context, args.reg_count(),
@@ -1591,10 +1587,19 @@ void InterpreterAssembler::OnStackReplacement(
     TNode<Uint32T> weight =
         Uint32Mul(length, Uint32Constant(v8_flags.osr_to_tierup));
     DecreaseInterruptBudget(Signed(weight), kDisableStackCheck);
-    TNode<Smi> expected_param_count =
-        SmiFromInt32(LoadBytecodeArrayParameterCount(bytecode));
+    TNode<IntPtrT> bytecode_offset = BytecodeOffset();
+    if (operand_scale() != OperandScale::kSingle) {
+      // Point to the Wide / ExtraWide prefix byte, matching
+      // SaveBytecodeOffset() and InterpretedFrame::GetBytecodeOffset().
+      bytecode_offset = IntPtrSub(bytecode_offset, IntPtrConstant(1));
+    }
+    TNode<IntPtrT> osr_offset =
+        IntPtrSub(bytecode_offset,
+                  IntPtrConstant(BytecodeArray::kHeaderSize - kHeapObjectTag));
+    CSA_DCHECK(this, IntPtrGreaterThanOrEqual(osr_offset, IntPtrConstant(0)));
+    TNode<Smi> expected_osr_offset = SmiTag(osr_offset);
     CallBuiltin(Builtin::kInterpreterOnStackReplacement, context,
-                maybe_target_code.value(), expected_param_count);
+                maybe_target_code.value(), expected_osr_offset);
     UpdateInterruptBudget(Int32Mul(Signed(weight), Int32Constant(-1)));
     JumpBackward(relative_jump);
   }
@@ -1808,11 +1813,8 @@ void InterpreterAssembler::ToNumberOrNumeric(Object::Conversion mode) {
   BIND(&if_done);
 
   // Record the type feedback collected for {object}.
-  TNode<UintPtrT> slot_index = BytecodeOperandFeedbackSlot(0);
-  TNode<HeapObject> maybe_feedback_vector = LoadFeedbackVector();
-
-  MaybeUpdateFeedback(var_type_feedback.value(), maybe_feedback_vector,
-                      slot_index);
+  UpdateEmbeddedFeedback<BinaryOperationFeedback>(
+      var_type_feedback.value(), kUnaryEmbeddedFeedbackOperandIndex);
 
   SetAccumulator(var_result.value());
   Dispatch();

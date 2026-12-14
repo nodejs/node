@@ -14,7 +14,8 @@
 #    flag computation and every enum, without a bug behind them.
 #
 # Run it with a compilation database of the redline target:
-#   gn gen out/x64.release --add-export-compile-commands=//experimental/redline:redline
+#   gn gen out/x64.release --args='v8_build_redline=true' \
+#     --add-export-compile-commands=//experimental/redline:redline
 #   clang-tidy -p out/x64.release experimental/redline/<dir>/<file>.cc
 Checks: >
   -*,

@@ -50,19 +50,38 @@ const wasmExportedFunc = wasmInstance.exports.f;
 
 const sandboxMemory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 
+const kWasmTableDispatchTableOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('WASM_TABLE_OBJECT_TYPE'),
+    'trusted_dispatch_table');
+const kJSFunctionSfiOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('JS_FUNCTION_TYPE'), 'shared_function_info');
+const kSfiType = Sandbox.getInstanceTypeIdFor('SHARED_FUNCTION_INFO_TYPE');
+const kSfiTrustedFunctionDataOffset =
+    Sandbox.getFieldOffset(kSfiType, 'trusted_function_data');
+const kSfiScriptOffset = Sandbox.getFieldOffset(kSfiType, 'script');
+const kScriptFlagsOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('SCRIPT_TYPE'), 'flags');
+
 const tableAddress = Sandbox.getAddressOf(wasmTable);
-const wasmDispatchTableHandle = sandboxMemory.getUint32(tableAddress + 28, true);
+const wasmDispatchTableHandle =
+    sandboxMemory.getUint32(tableAddress + kWasmTableDispatchTableOffset, true);
 
 const funcAddress = Sandbox.getAddressOf(innerFunc);
-const funcSfiAddress = sandboxMemory.getUint32(funcAddress + 16, true) - 1;
-const currentTrustedHandle = sandboxMemory.getUint32(funcSfiAddress + 4, true);
+const funcSfiAddress =
+    sandboxMemory.getUint32(funcAddress + kJSFunctionSfiOffset, true) - 1;
+const currentTrustedHandle =
+    sandboxMemory.getUint32(funcSfiAddress + kSfiTrustedFunctionDataOffset, true);
 
-const scriptAddress = sandboxMemory.getUint32(funcSfiAddress + 20, true) - 1;
-const isDeserialized = (sandboxMemory.getUint32(scriptAddress + 56, true) & 0x1000) !== 0;
+const scriptAddress =
+    sandboxMemory.getUint32(funcSfiAddress + kSfiScriptOffset, true) - 1;
+const isDeserialized =
+    (sandboxMemory.getUint32(scriptAddress + kScriptFlagsOffset, true) & 0x1000) !== 0;
 
 if (!isDeserialized) {
-  sandboxMemory.setUint32(funcSfiAddress + 4, wasmDispatchTableHandle, true);
+  sandboxMemory.setUint32(
+      funcSfiAddress + kSfiTrustedFunctionDataOffset, wasmDispatchTableHandle, true);
 } else {
-  sandboxMemory.setUint32(tableAddress + 28, currentTrustedHandle, true);
+  sandboxMemory.setUint32(
+      tableAddress + kWasmTableDispatchTableOffset, currentTrustedHandle, true);
   wasmTable.set(0, wasmExportedFunc);
 }

@@ -31,8 +31,7 @@ namespace internal {
 
 DirectHandle<AccessorInfo> Accessors::MakeAccessor(
     Isolate* isolate, DirectHandle<Name> name_for_cpu_profiler,
-    AccessorNameGetterCallback getter,
-    AccessorNameBooleanSetterCallback setter) {
+    AccessorNameGetterCallback getter, AccessorNameSetterCallback setter) {
   Factory* factory = isolate->factory();
   name_for_cpu_profiler = factory->InternalizeName(name_for_cpu_profiler);
   DirectHandle<AccessorInfo> info = factory->NewAccessorInfo();
@@ -209,10 +208,8 @@ void Accessors::ArrayLengthSetter(
   }
 
   if (JSArray::SetLength(isolate, array, length).IsNothing()) {
-    // TODO(victorgomes): AccessorNameBooleanSetterCallback does not handle
-    // exceptions.
-    FATAL("Fatal JavaScript invalid array length %u", length);
-    UNREACHABLE();
+    DCHECK(isolate->has_exception());
+    return;
   }
 
   uint32_t actual_new_len = 0;
@@ -448,7 +445,7 @@ Handle<JSObject> GetFrameArguments(Isolate* isolate,
   DirectHandle<FixedArray> array = isolate->factory()->NewFixedArray(length);
 
   // Copy the parameters to the arguments object.
-  DCHECK_EQ(array->ulength().value(), length);
+  DCHECK_EQ(array->length().value(), length);
   for (uint32_t i = 0; i < length; i++) {
     Tagged<Object> value = frame->GetParameter(i);
     if (IsTheHole(value)) {
@@ -469,8 +466,8 @@ Handle<JSObject> GetFrameArguments(Isolate* isolate,
         ArgumentsFromDeoptInfo(frame, function_index);
     DirectHandle<FixedArray> elements_from_deopt_info(
         Cast<FixedArray>(arguments_from_deopt_info->elements()), isolate);
-    uint32_t common_length =
-        std::min(length, elements_from_deopt_info->ulength().value());
+    const uint32_t common_length =
+        std::min(length, elements_from_deopt_info->length().value());
     for (uint32_t i = 0; i < common_length; i++) {
       array->set(i, elements_from_deopt_info->get(i));
     }
@@ -513,6 +510,7 @@ DirectHandle<Object> Accessors::GetLegacyFunctionArguments(
       JavaScriptFrame* frame = it.frame();
       FrameSummaries summaries = frame->Summarize();
       for (int i = summaries.size() - 1; i >= 0; i--) {
+        if (!summaries.frames[i].IsJavaScript()) continue;
         DirectHandle<JSFunction> frame_function =
             summaries.frames[i].AsJavaScript().function();
         // Don't cross origins boundary we are not allowed to access.
@@ -520,7 +518,7 @@ DirectHandle<Object> Accessors::GetLegacyFunctionArguments(
           return null_value;
         }
         if (*frame_function == *function) {
-          return GetFrameArguments(isolate, &it, i);
+          return GetFrameArguments(isolate, &it, summaries.GetJSFrameIndex(i));
         }
       }
     }
@@ -567,14 +565,15 @@ class FrameFunctionIterator {
   // the value to JavaScript. Make sure to store the materialized value and
   // trigger a deoptimization of the underlying frame.
   DirectHandle<JSFunction> MaterializeFunction() {
-    if (inlined_frame_index_ == 0) return function_;
+    int jsframe_index = summaries_.GetJSFrameIndex(inlined_frame_index_);
+    if (jsframe_index == 0) return function_;
 
     JavaScriptFrame* frame = frame_iterator_.frame();
     TranslatedState translated_values(frame);
     translated_values.Prepare(frame->fp());
 
     TranslatedFrame* translated_frame =
-        translated_values.GetFrameFromJSFrameIndex(inlined_frame_index_);
+        translated_values.GetFrameFromJSFrameIndex(jsframe_index);
     TranslatedFrame::iterator iter = translated_frame->begin();
 
     // First value is the function.
@@ -601,6 +600,7 @@ class FrameFunctionIterator {
       }
 
       --inlined_frame_index_;
+      if (!summaries_.frames[inlined_frame_index_].IsJavaScript()) continue;
       DirectHandle<JSFunction> next_function =
           summaries_.frames[inlined_frame_index_].AsJavaScript().function();
       // Don't cross origins boundary we are not allowed to access.
@@ -833,10 +833,20 @@ void Accessors::ValueUnavailableGetter(
       Utils::OpenDirectHandle(*name)));
 }
 
+void Accessors::ValueUnavailableSetter(
+    v8::Local<v8::Name> name, v8::Local<v8::Value> val,
+    const v8::PropertyCallbackInfo<v8::Boolean>& info) {
+  Isolate* isolate = reinterpret_cast<Isolate*>(info.GetIsolate());
+  HandleScope scope(isolate);
+  isolate->Throw(*isolate->factory()->NewReferenceError(
+      MessageTemplate::kAccessedUnavailableVariable,
+      Utils::OpenDirectHandle(*name)));
+}
+
 DirectHandle<AccessorInfo> Accessors::MakeValueUnavailableInfo(
     Isolate* isolate) {
   return MakeAccessor(isolate, isolate->factory()->empty_string(),
-                      &ValueUnavailableGetter, &ReconfigureToDataProperty);
+                      &ValueUnavailableGetter, &ValueUnavailableSetter);
 }
 
 //

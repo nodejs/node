@@ -8,7 +8,8 @@ const kNumVictims = 40;
 const kNumAwaits = 8;
 const kDelayStatements = '1;'.repeat(500);
 const kAwaitStatements = 'await 1;'.repeat(kNumAwaits);
-const kSeqTwoByteHeaderSize = 12;
+const kSeqTwoByteHeaderSize = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('SEQ_TWO_BYTE_STRING_TYPE'), 'chars');
 
 function buildSources(count) {
   const origParts = ['/*\u0100   */'];
@@ -57,8 +58,7 @@ const scriptAddr =
     memory.getUint32(
         sfiAddr + fieldOffset('SHARED_FUNCTION_INFO_TYPE', 'script'), true) -
     1;
-const scriptSourceOffset =
-    fieldOffset('SCRIPT_TYPE', 'wasm_managed_native_module') - 36;
+const scriptSourceOffset = fieldOffset('SCRIPT_TYPE', 'source');
 
 memory.setUint32(
     scriptAddr + scriptSourceOffset, (replSeqAddr + 1) >>> 0, true);

@@ -5,6 +5,10 @@
 #ifndef V8_COMPILER_BACKEND_INSTRUCTION_SELECTOR_IMPL_H_
 #define V8_COMPILER_BACKEND_INSTRUCTION_SELECTOR_IMPL_H_
 
+#include <algorithm>
+#include <span>
+
+#include "src/base/small-vector.h"
 #include "src/codegen/macro-assembler.h"
 #include "src/compiler/backend/instruction-selector.h"
 #include "src/compiler/backend/instruction.h"
@@ -15,22 +19,12 @@ namespace v8 {
 namespace internal {
 namespace compiler {
 
-struct CaseInfo {
-  int32_t value;  // The case value.
-  int32_t order;  // The order for lowering to comparisons (less means earlier).
-  turboshaft::Block*
-      branch;  // The basic blocks corresponding to the case value.
-};
-
-inline bool operator<(const CaseInfo& l, const CaseInfo& r) {
-  return l.order < r.order;
-}
-
 // Helper struct containing data about a table or lookup switch.
 class SwitchInfo {
  public:
-  SwitchInfo(ZoneVector<CaseInfo> const& cases, int32_t min_value,
-             int32_t max_value, turboshaft::Block* default_branch)
+  SwitchInfo(base::Vector<const turboshaft::SwitchOp::Case> cases,
+             int32_t min_value, int32_t max_value,
+             turboshaft::Block* default_branch)
       : cases_(cases),
         min_value_(min_value),
         max_value_(max_value),
@@ -46,13 +40,19 @@ class SwitchInfo {
     }
   }
 
-  std::vector<CaseInfo> CasesSortedByValue() const {
-    std::vector<CaseInfo> result(cases_.begin(), cases_.end());
-    std::stable_sort(result.begin(), result.end(),
-                     [](CaseInfo a, CaseInfo b) { return a.value < b.value; });
+  base::SmallVector<turboshaft::SwitchOp::Case, 16> CasesSortedByValue() const {
+    base::SmallVector<turboshaft::SwitchOp::Case, 16> result(
+        std::span<const turboshaft::SwitchOp::Case>(cases_.data(),
+                                                    cases_.size()));
+    std::sort(
+        result.begin(), result.end(),
+        [](const turboshaft::SwitchOp::Case& a,
+           const turboshaft::SwitchOp::Case& b) { return a.value < b.value; });
     return result;
   }
-  const ZoneVector<CaseInfo>& CasesUnsorted() const { return cases_; }
+  base::Vector<const turboshaft::SwitchOp::Case> CasesUnsorted() const {
+    return cases_;
+  }
   int32_t min_value() const { return min_value_; }
   int32_t max_value() const { return max_value_; }
   size_t value_range() const { return value_range_; }
@@ -60,7 +60,7 @@ class SwitchInfo {
   turboshaft::Block* default_branch() const { return default_branch_; }
 
  private:
-  const ZoneVector<CaseInfo>& cases_;
+  base::Vector<const turboshaft::SwitchOp::Case> cases_;
   int32_t min_value_;   // minimum value of {cases_}
   int32_t max_value_;   // maximum value of {cases_}
   size_t value_range_;  // |max_value - min_value| + 1
@@ -218,6 +218,10 @@ class OperandGenerator : public turboshaft::OperationMatcher {
     return sequence()->AddImmediate(Constant(immediate));
   }
 
+  InstructionOperand UseImmediate(const Constant& constant) {
+    return sequence()->AddImmediate(constant);
+  }
+
   InstructionOperand UseImmediate(turboshaft::OpIndex node) {
     return sequence()->AddImmediate(ToConstant(node));
   }
@@ -343,6 +347,7 @@ class OperandGenerator : public turboshaft::OperationMatcher {
     return selector_->GetVirtualRegister(node);
   }
 
+ public:
   Constant ToConstant(turboshaft::OpIndex node) {
     using Kind = turboshaft::ConstantOp::Kind;
     if (const turboshaft::ConstantOp* constant =
@@ -413,6 +418,7 @@ class OperandGenerator : public turboshaft::OperationMatcher {
     UNREACHABLE();
   }
 
+ private:
   Constant ToNegatedConstant(turboshaft::OpIndex node) {
     const turboshaft::ConstantOp& constant =
         selector()->Cast<turboshaft::ConstantOp>(node);

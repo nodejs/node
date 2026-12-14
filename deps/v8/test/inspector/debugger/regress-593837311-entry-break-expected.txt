@@ -1,0 +1,2 @@
+Tests that collection constructors ignore prototype entry breakpoints on fast array inputs.
+entry pause count: 0, results: 3,2,1,true, exception: false

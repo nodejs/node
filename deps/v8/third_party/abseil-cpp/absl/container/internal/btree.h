@@ -58,18 +58,15 @@
 #include <type_traits>
 #include <utility>
 
+#include "absl/base/attributes.h"
 #include "absl/base/config.h"
 #include "absl/base/internal/hardening.h"
 #include "absl/base/internal/raw_logging.h"
-#include "absl/base/macros.h"
 #include "absl/base/optimization.h"
 #include "absl/container/internal/common.h"
 #include "absl/container/internal/common_policy_traits.h"
-#include "absl/container/internal/compressed_tuple.h"
 #include "absl/container/internal/container_memory.h"
 #include "absl/container/internal/layout.h"
-#include "absl/memory/memory.h"
-#include "absl/meta/type_traits.h"
 #include "absl/strings/cord.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/compare.h"
@@ -98,7 +95,7 @@ constexpr bool BtreeGenerationsEnabled() { return false; }
 
 template <typename Compare, typename T, typename U>
 using compare_result_t =
-    std::invoke_result_t<const Compare, const T &, const U &>;
+    std::invoke_result_t<const Compare, const T&, const U&>;
 
 // A helper class that indicates if the Compare parameter is a key-compare-to
 // comparator.
@@ -125,16 +122,16 @@ struct StringBtreeDefaultLess {
     return compare_internal::compare_result_as_ordering(lhs.compare(rhs));
   }
   StringBtreeDefaultLess(std::less<absl::Cord>) {}  // NOLINT
-  absl::weak_ordering operator()(const absl::Cord &lhs,
-                                 const absl::Cord &rhs) const {
+  absl::weak_ordering operator()(const absl::Cord& lhs,
+                                 const absl::Cord& rhs) const {
     return compare_internal::compare_result_as_ordering(lhs.Compare(rhs));
   }
-  absl::weak_ordering operator()(const absl::Cord &lhs,
+  absl::weak_ordering operator()(const absl::Cord& lhs,
                                  absl::string_view rhs) const {
     return compare_internal::compare_result_as_ordering(lhs.Compare(rhs));
   }
   absl::weak_ordering operator()(absl::string_view lhs,
-                                 const absl::Cord &rhs) const {
+                                 const absl::Cord& rhs) const {
     return compare_internal::compare_result_as_ordering(-rhs.Compare(lhs));
   }
 };
@@ -157,16 +154,16 @@ struct StringBtreeDefaultGreater {
     return compare_internal::compare_result_as_ordering(rhs.compare(lhs));
   }
   StringBtreeDefaultGreater(std::greater<absl::Cord>) {}  // NOLINT
-  absl::weak_ordering operator()(const absl::Cord &lhs,
-                                 const absl::Cord &rhs) const {
+  absl::weak_ordering operator()(const absl::Cord& lhs,
+                                 const absl::Cord& rhs) const {
     return compare_internal::compare_result_as_ordering(rhs.Compare(lhs));
   }
-  absl::weak_ordering operator()(const absl::Cord &lhs,
+  absl::weak_ordering operator()(const absl::Cord& lhs,
                                  absl::string_view rhs) const {
     return compare_internal::compare_result_as_ordering(-lhs.Compare(rhs));
   }
   absl::weak_ordering operator()(absl::string_view lhs,
-                                 const absl::Cord &rhs) const {
+                                 const absl::Cord& rhs) const {
     return compare_internal::compare_result_as_ordering(rhs.Compare(lhs));
   }
 };
@@ -176,12 +173,12 @@ template <typename Compare, bool is_class = std::is_class_v<Compare>>
 struct checked_compare_base : Compare {
   using Compare::Compare;
   explicit checked_compare_base(Compare c) : Compare(std::move(c)) {}
-  const Compare &comp() const { return *this; }
+  const Compare& comp() const { return *this; }
 };
 template <typename Compare>
 struct checked_compare_base<Compare, false> {
   explicit checked_compare_base(Compare c) : compare(std::move(c)) {}
-  const Compare &comp() const { return compare; }
+  const Compare& comp() const { return compare; }
   Compare compare;
 };
 
@@ -216,13 +213,13 @@ struct key_compare_adapter {
     // this for `Key`s because we can't be sure that it's safe to call
     // `comp()(k, k)` otherwise. Even if SFINAE allows it, there could be a
     // compilation failure inside the implementation of the comparison operator.
-    bool is_self_equivalent(const Key &k) const {
+    bool is_self_equivalent(const Key& k) const {
       // Note: this works for both boolean and three-way comparators.
       return comp()(k, k) == 0;
     }
     // If we can't compare `t` with itself, returns true unconditionally.
     template <typename T>
-    bool is_self_equivalent(const T &) const {
+    bool is_self_equivalent(const T&) const {
       return true;
     }
 
@@ -360,7 +357,7 @@ class map_value_compare {
   original_key_compare comp;  // NOLINT
 
  public:
-  auto operator()(const value_type &lhs, const value_type &rhs) const
+  auto operator()(const value_type& lhs, const value_type& rhs) const
       -> decltype(comp(lhs.first, rhs.first)) {
     return comp(lhs.first, rhs.first);
   }
@@ -381,8 +378,8 @@ struct common_params : common_policy_traits<SlotPolicy> {
   // for users.
   using key_compare =
       std::conditional_t<!compare_has_valid_result_type<Compare, Key>(),
-                          Compare,
-                          typename key_compare_adapter<Compare, Key>::type>;
+                         Compare,
+                         typename key_compare_adapter<Compare, Key>::type>;
 
   static constexpr bool kIsKeyCompareStringAdapted =
       std::is_same_v<key_compare, StringBtreeDefaultLess> ||
@@ -403,15 +400,15 @@ struct common_params : common_policy_traits<SlotPolicy> {
   using slot_type = typename slot_policy::slot_type;
   using value_type = typename slot_policy::value_type;
   using init_type = typename slot_policy::mutable_value_type;
-  using pointer = value_type *;
-  using const_pointer = const value_type *;
-  using reference = value_type &;
-  using const_reference = const value_type &;
+  using pointer = value_type*;
+  using const_pointer = const value_type*;
+  using reference = value_type&;
+  using const_reference = const value_type&;
 
   using value_compare =
       std::conditional_t<IsMap,
-                          map_value_compare<original_key_compare, value_type>,
-                          original_key_compare>;
+                         map_value_compare<original_key_compare, value_type>,
+                         original_key_compare>;
   using is_map_container = std::bool_constant<IsMap>;
 
   // For the given lookup key type, returns whether we can have multiple
@@ -435,15 +432,15 @@ struct common_params : common_policy_traits<SlotPolicy> {
     // Upper bound for the available space for slots. This is largest for leaf
     // nodes, which have overhead of at least a pointer + 4 bytes (for storing
     // 3 field_types and an enum).
-    kNodeSlotSpace = TargetNodeSize - /*minimum overhead=*/(sizeof(void *) + 4),
+    kNodeSlotSpace = TargetNodeSize - /*minimum overhead=*/(sizeof(void*) + 4),
   };
 
   // This is an integral type large enough to hold as many slots as will fit a
   // node of TargetNodeSize bytes.
   using node_count_type =
       std::conditional_t<(kNodeSlotSpace / sizeof(slot_type) >
-                           (std::numeric_limits<uint8_t>::max)()),
-                          uint16_t, uint8_t>;  // NOLINT
+                          (std::numeric_limits<uint8_t>::max)()),
+                         uint16_t, uint8_t>;  // NOLINT
 };
 
 // An adapter class that converts a lower-bound compare into an upper-bound
@@ -452,9 +449,9 @@ struct common_params : common_policy_traits<SlotPolicy> {
 // than the input) is never an exact match.
 template <typename Compare>
 struct upper_bound_adapter {
-  explicit upper_bound_adapter(const Compare &c) : comp(c) {}
+  explicit upper_bound_adapter(const Compare& c) : comp(c) {}
   template <typename K1, typename K2>
-  bool operator()(const K1 &a, const K2 &b) const {
+  bool operator()(const K1& a, const K2& b) const {
     // Returns true when a is not greater than b.
     return !compare_internal::compare_result_as_less_than(comp(b, a));
   }
@@ -489,13 +486,195 @@ struct SearchResult<V, false> {
   static constexpr bool IsEq() { return false; }
 };
 
+template <typename FieldType>
+class btree_node_base;
+
+// FieldType- and slot-independent base of all B-tree nodes.
+class btree_node_header {
+  using header_layout_type =
+      absl::container_internal::Layout<btree_node_header*>::WithStaticSizes<1>;
+
+ protected:
+  constexpr btree_node_header() = default;
+  ~btree_node_header() = default;
+  btree_node_header(const btree_node_header&) = delete;
+  btree_node_header& operator=(const btree_node_header&) = delete;
+
+  char* this_char() { return reinterpret_cast<char*>(this); }
+  const char* this_char() const { return reinterpret_cast<const char*>(this); }
+
+ public:
+  btree_node_header* parent() const {
+    return *header_layout_type().Pointer<0>(this_char());
+  }
+  void set_parent(btree_node_header* p) {
+    *header_layout_type().Pointer<0>(this_char()) = p;
+  }
+
+  template <typename FieldType>
+  btree_node_base<FieldType>* as() {
+    return static_cast<btree_node_base<FieldType>*>(this);
+  }
+  template <typename FieldType>
+  const btree_node_base<FieldType>* as() const {
+    return static_cast<const btree_node_base<FieldType>*>(this);
+  }
+};
+
+// Slot-independent header base of `btree_node<Params>`, shared across all
+// B-trees with the same `FieldType` (`uint8_t` or `uint16_t`).
+template <typename FieldType>
+class btree_node_base : public btree_node_header {
+  using base_layout_type = typename absl::container_internal::
+      Layout<btree_node_header*, uint32_t, FieldType>::template WithStaticSizes<
+          /*parent*/ 1,
+          /*generation*/ BtreeGenerationsEnabled() ? 1 : 0,
+          /*position, start, finish, max_count*/ 4>;
+
+  static constexpr base_layout_type BaseLayout() { return base_layout_type(); }
+
+  template <size_t N>
+  typename base_layout_type::template ElementType<N>* GetHeaderField() {
+    return BaseLayout().template Pointer<N>(this_char());
+  }
+  template <size_t N>
+  const typename base_layout_type::template ElementType<N>* GetHeaderField()
+      const {
+    return BaseLayout().template Pointer<N>(this_char());
+  }
+
+ protected:
+  constexpr btree_node_base() = default;
+  ~btree_node_base() = default;
+  btree_node_base(const btree_node_base&) = delete;
+  btree_node_base& operator=(const btree_node_base&) = delete;
+
+ public:
+  static constexpr FieldType kInternalNodeMaxCount = 0;
+
+  // Whether this is a leaf node or not. This value doesn't change after the
+  // node is created.
+  bool is_leaf() const {
+    return GetHeaderField<2>()[3] != kInternalNodeMaxCount;
+  }
+  // Whether this is an internal node or not. This value doesn't change after
+  // the node is created.
+  bool is_internal() const { return !is_leaf(); }
+
+  // Getter for the position of this node in its parent.
+  FieldType position() const { return GetHeaderField<2>()[0]; }
+
+  // Getter for the offset of the first value in the `values` array.
+  FieldType start() const {
+    // TODO(ezb): when floating storage is implemented, return
+    // GetHeaderField<2>()[1];
+    assert(GetHeaderField<2>()[1] == 0);
+    return 0;
+  }
+
+  // Getter for the offset after the last value in the `values` array.
+  FieldType finish() const { return GetHeaderField<2>()[2]; }
+
+  // Getters for the number of values stored in this node.
+  FieldType count() const {
+    assert(finish() >= start());
+    return static_cast<FieldType>(finish() - start());
+  }
+  // Note: `node_slots` is `btree_node::kNodeSlots`.
+  FieldType max_count(uint16_t node_slots) const {
+    // Internal nodes have max_count==kInternalNodeMaxCount.
+    // Leaf nodes have max_count in [1, node_slots].
+    const FieldType max_count = GetHeaderField<2>()[3];
+    return max_count == kInternalNodeMaxCount
+               ? static_cast<FieldType>(node_slots)
+               : max_count;
+  }
+
+  btree_node_base* parent() const {
+    return static_cast<btree_node_base*>(btree_node_header::parent());
+  }
+  // Getter for whether the node is the root of the tree. The parent of the
+  // root of the tree is the leftmost node in the tree which is guaranteed to
+  // be a leaf.
+  bool is_root() const { return parent()->is_leaf(); }
+
+  // Gets the root node's generation integer, which is the one used by the tree.
+  uint32_t* get_root_generation() const {
+    assert(BtreeGenerationsEnabled());  // NOLINT(misc-static-assert)
+    const btree_node_base* curr = this;
+    for (; !curr->is_root(); curr = curr->parent()) continue;
+    return const_cast<uint32_t*>(&curr->GetHeaderField<1>()[0]);
+  }
+
+  // Returns the generation for iterator validation.
+  uint32_t generation() const {
+    return BtreeGenerationsEnabled() ? *get_root_generation() : 0;
+  }
+  // Updates generation. Should only be called on a root node or during node
+  // initialization.
+  void set_generation(uint32_t generation) {
+    if (BtreeGenerationsEnabled()) GetHeaderField<1>()[0] = generation;
+  }
+  // Updates the generation. We do this whenever the node is mutated.
+  void next_generation() {
+    if (BtreeGenerationsEnabled()) ++*get_root_generation();
+  }
+
+  void set_parent(btree_node_base* p) { btree_node_header::set_parent(p); }
+  FieldType& mutable_finish() { return GetHeaderField<2>()[2]; }
+  void set_position(FieldType v) { GetHeaderField<2>()[0] = v; }
+  void set_start(FieldType v) { GetHeaderField<2>()[1] = v; }
+  void set_finish(FieldType v) { GetHeaderField<2>()[2] = v; }
+  // This method is only called by the node init methods.
+  void set_max_count(FieldType v) { GetHeaderField<2>()[3] = v; }
+
+  void make_root() {
+    assert(parent()->is_root());
+    set_generation(parent()->generation());
+    set_parent(parent()->parent());
+  }
+
+  btree_node_base* child(size_t children_offset, size_t i) const {
+    assert(is_internal());
+    return reinterpret_cast<btree_node_base* const*>(this_char() +
+                                                     children_offset)[i];
+  }
+  btree_node_base* start_child(size_t children_offset) const {
+    return child(children_offset, start());
+  }
+  btree_node_base*& mutable_child(size_t children_offset, size_t i) {
+    assert(is_internal());
+    return reinterpret_cast<btree_node_base**>(this_char() +
+                                               children_offset)[i];
+  }
+  void clear_child(size_t children_offset, size_t i) {
+    absl::container_internal::SanitizerPoisonObject(
+        &mutable_child(children_offset, i));
+  }
+  void set_child_noupdate_position(size_t children_offset, size_t i,
+                                   btree_node_base* c) {
+    absl::container_internal::SanitizerUnpoisonObject(
+        &mutable_child(children_offset, i));
+    mutable_child(children_offset, i) = c;
+  }
+  void set_child(size_t children_offset, FieldType i, btree_node_base* c) {
+    set_child_noupdate_position(children_offset, i, c);
+    c->set_position(i);
+  }
+  void init_child(size_t children_offset, FieldType i, btree_node_base* c) {
+    set_child(children_offset, i, c);
+    c->set_parent(this);
+  }
+};
+
 // A node in the btree holding. The same node type is used for both internal
 // and leaf nodes in the btree, though the nodes are allocated in such a way
 // that the children array is only valid in internal nodes.
 template <typename Params>
-class btree_node {
+class btree_node : public btree_node_base<typename Params::node_count_type> {
   using is_key_compare_to = typename Params::is_key_compare_to;
   using field_type = typename Params::node_count_type;
+  using Base = btree_node_base<field_type>;
   using allocator_type = typename Params::allocator_type;
   using slot_type = typename Params::slot_type;
   using original_key_compare = typename Params::original_key_compare;
@@ -569,20 +748,20 @@ class btree_node {
   //   // internal nodes.
   //   btree_node *children[kNodeSlots + 1];
   //
-  // This class is only constructed by EmptyNodeType. Normally, pointers to the
-  // layout above are allocated, cast to btree_node*, and de-allocated within
-  // the btree implementation.
+  // This class is never constructed. Pointers to the layout above are
+  // allocated, cast to btree_node*, and de-allocated within the btree
+  // implementation. Empty btrees point to a shared BtreeEmptyNode instead.
   ~btree_node() = default;
-  btree_node(btree_node const &) = delete;
-  btree_node &operator=(btree_node const &) = delete;
+  btree_node(btree_node const&) = delete;
+  btree_node& operator=(btree_node const&) = delete;
 
  protected:
   btree_node() = default;
 
  private:
   using layout_type =
-      absl::container_internal::Layout<btree_node *, uint32_t, field_type,
-                                       slot_type, btree_node *>;
+      absl::container_internal::Layout<btree_node_header*, uint32_t, field_type,
+                                       slot_type, Base*>;
   using leaf_layout_type = typename layout_type::template WithStaticSizes<
       /*parent*/ 1,
       /*generation*/ BtreeGenerationsEnabled() ? 1 : 0,
@@ -628,7 +807,8 @@ class btree_node {
 
   // The node is internal (i.e. is not a leaf node) if and only if `max_count`
   // has this value.
-  constexpr static field_type kInternalNodeMaxCount = 0;
+  constexpr static field_type kInternalNodeMaxCount =
+      Base::kInternalNodeMaxCount;
 
   // Leaves can have less than kNodeSlots values.
   constexpr static leaf_layout_type LeafLayout(
@@ -652,137 +832,93 @@ class btree_node {
   // N is the index of the type in the Layout definition.
   // ElementType<N> is the Nth type in the Layout definition.
   template <size_type N>
-  inline typename layout_type::template ElementType<N> *GetField() {
+  typename layout_type::template ElementType<N>* GetField() {
+    static_assert(N >= 3, "Use GetHeaderField for header fields.");
     // We assert that we don't read from values that aren't there.
     assert(N < 4 || is_internal());
-    return InternalLayout().template Pointer<N>(reinterpret_cast<char *>(this));
+    return InternalLayout().template Pointer<N>(this->this_char());
   }
   template <size_type N>
-  inline const typename layout_type::template ElementType<N> *GetField() const {
+  const typename layout_type::template ElementType<N>* GetField() const {
+    static_assert(N >= 3, "Use GetHeaderField for header fields.");
     assert(N < 4 || is_internal());
-    return InternalLayout().template Pointer<N>(
-        reinterpret_cast<const char *>(this));
+    return InternalLayout().template Pointer<N>(this->this_char());
   }
-  void set_parent(btree_node *p) { *GetField<0>() = p; }
-  field_type &mutable_finish() { return GetField<2>()[2]; }
-  slot_type *slot(size_type i) { return &GetField<3>()[i]; }
-  slot_type *start_slot() { return slot(start()); }
-  slot_type *finish_slot() { return slot(finish()); }
-  const slot_type *slot(size_type i) const { return &GetField<3>()[i]; }
-  void set_position(field_type v) { GetField<2>()[0] = v; }
-  void set_start(field_type v) { GetField<2>()[1] = v; }
-  void set_finish(field_type v) { GetField<2>()[2] = v; }
-  // This method is only called by the node init methods.
-  void set_max_count(field_type v) { GetField<2>()[3] = v; }
+  slot_type* slot(size_type i) { return &GetField<3>()[i]; }
+  slot_type* start_slot() { return slot(start()); }
+  const slot_type* slot(size_type i) const { return &GetField<3>()[i]; }
+  using Base::mutable_finish;
+  using Base::set_finish;
+  using Base::set_max_count;
+  using Base::set_parent;
+  using Base::set_position;
+  using Base::set_start;
+
+  template <size_type N>
+  static constexpr size_t GetOffset() {
+    return InternalLayout().template Offset<N>();
+  }
+
+  static constexpr size_t kFieldTypeFieldsOffset = GetOffset<2>();
+  static constexpr size_t kSlotsOffset = GetOffset<3>();
+  static constexpr size_t kChildrenOffset = GetOffset<4>();
 
  public:
-  // Whether this is a leaf node or not. This value doesn't change after the
-  // node is created.
-  bool is_leaf() const { return GetField<2>()[3] != kInternalNodeMaxCount; }
-  // Whether this is an internal node or not. This value doesn't change after
-  // the node is created.
-  bool is_internal() const { return !is_leaf(); }
+  using Base::count;
+  using Base::finish;
+  using Base::is_internal;
+  using Base::next_generation;
+  using Base::position;
+  using Base::set_generation;
+  using Base::start;
 
-  // Getter for the position of this node in its parent.
-  field_type position() const { return GetField<2>()[0]; }
-
-  // Getter for the offset of the first value in the `values` array.
-  field_type start() const {
-    // TODO(ezb): when floating storage is implemented, return GetField<2>()[1];
-    assert(GetField<2>()[1] == 0);
-    return 0;
-  }
-
-  // Getter for the offset after the last value in the `values` array.
-  field_type finish() const { return GetField<2>()[2]; }
-
-  // Getters for the number of values stored in this node.
-  field_type count() const {
-    assert(finish() >= start());
-    return finish() - start();
-  }
   field_type max_count() const {
-    // Internal nodes have max_count==kInternalNodeMaxCount.
-    // Leaf nodes have max_count in [1, kNodeSlots].
-    const field_type max_count = GetField<2>()[3];
-    return max_count == field_type{kInternalNodeMaxCount}
-               ? field_type{kNodeSlots}
-               : max_count;
+    return Base::max_count(field_type{kNodeSlots});
   }
 
   // Getter for the parent of this node.
   // TODO(ezb): assert that the child of the returned node at position
   // `node_->position()` maps to the current node.
-  btree_node *parent() const { return *GetField<0>(); }
-  // Getter for whether the node is the root of the tree. The parent of the
-  // root of the tree is the leftmost node in the tree which is guaranteed to
-  // be a leaf.
-  bool is_root() const { return parent()->is_leaf(); }
-  void make_root() {
-    assert(parent()->is_root());
-    set_generation(parent()->generation());
-    set_parent(parent()->parent());
-  }
-
-  // Gets the root node's generation integer, which is the one used by the tree.
-  uint32_t *get_root_generation() const {
-    assert(BtreeGenerationsEnabled());
-    const btree_node *curr = this;
-    for (; !curr->is_root(); curr = curr->parent()) continue;
-    return const_cast<uint32_t *>(&curr->GetField<1>()[0]);
-  }
-
-  // Returns the generation for iterator validation.
-  uint32_t generation() const {
-    return BtreeGenerationsEnabled() ? *get_root_generation() : 0;
-  }
-  // Updates generation. Should only be called on a root node or during node
-  // initialization.
-  void set_generation(uint32_t generation) {
-    if (BtreeGenerationsEnabled()) GetField<1>()[0] = generation;
-  }
-  // Updates the generation. We do this whenever the node is mutated.
-  void next_generation() {
-    if (BtreeGenerationsEnabled()) ++*get_root_generation();
+  btree_node* parent() const {
+    return reinterpret_cast<btree_node*>(Base::parent());
   }
 
   // Getters for the key/value at position i in the node.
-  const key_type &key(size_type i) const { return params_type::key(slot(i)); }
+  const key_type& key(size_type i) const { return params_type::key(slot(i)); }
   reference value(size_type i) { return params_type::element(slot(i)); }
   const_reference value(size_type i) const {
     return params_type::element(slot(i));
   }
 
   // Getters/setter for the child at position i in the node.
-  btree_node *child(field_type i) const { return GetField<4>()[i]; }
-  btree_node *start_child() const { return child(start()); }
-  btree_node *&mutable_child(field_type i) { return GetField<4>()[i]; }
-  void clear_child(field_type i) {
-    absl::container_internal::SanitizerPoisonObject(&mutable_child(i));
+  btree_node* child(field_type i) const {
+    return reinterpret_cast<btree_node*>(Base::child(kChildrenOffset, i));
   }
-  void set_child_noupdate_position(field_type i, btree_node *c) {
-    absl::container_internal::SanitizerUnpoisonObject(&mutable_child(i));
-    mutable_child(i) = c;
+  btree_node* start_child() const { return child(start()); }
+  Base*& mutable_child(field_type i) {
+    return Base::mutable_child(kChildrenOffset, i);
   }
-  void set_child(field_type i, btree_node *c) {
-    set_child_noupdate_position(i, c);
-    c->set_position(i);
+  void clear_child(field_type i) { Base::clear_child(kChildrenOffset, i); }
+  void set_child_noupdate_position(field_type i, btree_node* c) {
+    Base::set_child_noupdate_position(kChildrenOffset, i, c);
   }
-  void init_child(field_type i, btree_node *c) {
-    set_child(i, c);
-    c->set_parent(this);
+  void set_child(field_type i, btree_node* c) {
+    Base::set_child(kChildrenOffset, i, c);
+  }
+  void init_child(field_type i, btree_node* c) {
+    Base::init_child(kChildrenOffset, i, c);
   }
 
   // Returns the position of the first value whose key is not less than k.
   template <typename K>
   SearchResult<size_type, is_key_compare_to::value> lower_bound(
-      const K &k, const key_compare &comp) const {
+      const K& k, const key_compare& comp) const {
     return use_linear_search::value ? linear_search(k, comp)
                                     : binary_search(k, comp);
   }
   // Returns the position of the first value whose key is greater than k.
   template <typename K>
-  size_type upper_bound(const K &k, const key_compare &comp) const {
+  size_type upper_bound(const K& k, const key_compare& comp) const {
     auto upper_compare = upper_bound_adapter<key_compare>(comp);
     return use_linear_search::value ? linear_search(k, upper_compare).value
                                     : binary_search(k, upper_compare).value;
@@ -790,14 +926,14 @@ class btree_node {
 
   template <typename K, typename Compare>
   SearchResult<size_type, btree_is_key_compare_to<Compare, key_type>::value>
-  linear_search(const K &k, const Compare &comp) const {
+  linear_search(const K& k, const Compare& comp) const {
     return linear_search_impl(k, start(), finish(), comp,
                               btree_is_key_compare_to<Compare, key_type>());
   }
 
   template <typename K, typename Compare>
   SearchResult<size_type, btree_is_key_compare_to<Compare, key_type>::value>
-  binary_search(const K &k, const Compare &comp) const {
+  binary_search(const K& k, const Compare& comp) const {
     return binary_search_impl(k, start(), finish(), comp,
                               btree_is_key_compare_to<Compare, key_type>());
   }
@@ -806,7 +942,7 @@ class btree_node {
   // linear search performed using plain compare.
   template <typename K, typename Compare>
   SearchResult<size_type, false> linear_search_impl(
-      const K &k, size_type s, const size_type e, const Compare &comp,
+      const K& k, size_type s, const size_type e, const Compare& comp,
       std::false_type /* IsCompareTo */) const {
     while (s < e) {
       if (!comp(key(s), k)) {
@@ -821,7 +957,7 @@ class btree_node {
   // linear search performed using compare-to.
   template <typename K, typename Compare>
   SearchResult<size_type, true> linear_search_impl(
-      const K &k, size_type s, const size_type e, const Compare &comp,
+      const K& k, size_type s, const size_type e, const Compare& comp,
       std::true_type /* IsCompareTo */) const {
     while (s < e) {
       const absl::weak_ordering c = comp(key(s), k);
@@ -839,7 +975,7 @@ class btree_node {
   // binary search performed using plain compare.
   template <typename K, typename Compare>
   SearchResult<size_type, false> binary_search_impl(
-      const K &k, size_type s, size_type e, const Compare &comp,
+      const K& k, size_type s, size_type e, const Compare& comp,
       std::false_type /* IsCompareTo */) const {
     while (s != e) {
       const size_type mid = (s + e) >> 1;
@@ -856,7 +992,7 @@ class btree_node {
   // binary search performed using compare-to.
   template <typename K, typename CompareTo>
   SearchResult<size_type, true> binary_search_impl(
-      const K &k, size_type s, size_type e, const CompareTo &comp,
+      const K& k, size_type s, size_type e, const CompareTo& comp,
       std::true_type /* IsCompareTo */) const {
     if (params_type::template can_have_multiple_equivalent_keys<K>()) {
       MatchKind exact_match = MatchKind::kNe;
@@ -897,7 +1033,7 @@ class btree_node {
   // transitivity. Note: we only do comparisons of keys on this node rather than
   // the whole tree so that this is constant time.
   template <typename Compare>
-  bool is_ordered_correctly(field_type i, const Compare &comp) const {
+  bool is_ordered_correctly(field_type i, const Compare& comp) const {
     if (std::is_base_of_v<BtreeTestOnlyCheckedCompareOptOutBase, Compare> ||
         params_type::kIsKeyCompareStringAdapted) {
       return true;
@@ -923,32 +1059,38 @@ class btree_node {
     return true;
   }
 
-  // Emplaces a value at position i, shifting all existing values and
-  // children at positions >= i to the right by 1.
-  template <typename... Args>
-  void emplace_value(field_type i, allocator_type *alloc, Args &&...args);
+  // Shifts trailing values and children left by count slots starting at i.
+  void shift_left(field_type i, field_type count, allocator_type* alloc);
 
   // Removes the values at positions [i, i + to_erase), shifting all existing
   // values and children after that range to the left by to_erase. Clears all
   // children between [i, i + to_erase).
-  void remove_values(field_type i, field_type to_erase, allocator_type *alloc);
+  void remove_values(field_type i, field_type to_erase, allocator_type* alloc);
 
   // Rebalances a node with its right sibling.
-  void rebalance_right_to_left(field_type to_move, btree_node *right,
-                               allocator_type *alloc);
-  void rebalance_left_to_right(field_type to_move, btree_node *right,
-                               allocator_type *alloc);
+  void rebalance_right_to_left(field_type to_move, btree_node* right,
+                               allocator_type* alloc);
+  void rebalance_left_to_right(field_type to_move, btree_node* right,
+                               allocator_type* alloc);
 
   // Splits a node, moving a portion of the node's values to its right sibling.
-  void split(int insert_position, btree_node *dest, allocator_type *alloc);
+  void split(int insert_position, btree_node* dest, allocator_type* alloc);
+
+  // Inserts a split key and right child at i:
+  // - Shifts values at or after i right by 1.
+  // - Moves the split key from (*src)[src_i] into (*this)[i] and increments
+  //   finish.
+  // - Shifts trailing children right and links right_child at i + 1.
+  void insert_split_key(field_type i, btree_node* src, field_type src_i,
+                        btree_node* right_child, allocator_type* alloc);
 
   // Merges a node with its right sibling, moving all of the values and the
   // delimiting key in the parent node onto itself, and deleting the src node.
-  void merge(btree_node *src, allocator_type *alloc);
+  void merge(btree_node* src, allocator_type* alloc);
 
   // Node allocation/deletion routines.
   void init_leaf(field_type position, field_type max_count,
-                 btree_node *parent) {
+                 btree_node* parent) {
     set_generation(0);
     set_parent(parent);
     set_position(position);
@@ -958,38 +1100,44 @@ class btree_node {
     absl::container_internal::SanitizerPoisonMemoryRegion(
         start_slot(), max_count * sizeof(slot_type));
   }
-  void init_internal(field_type position, btree_node *parent) {
+  void init_internal(field_type position, btree_node* parent) {
     init_leaf(position, kNodeSlots, parent);
     // Set `max_count` to a sentinel value to indicate that this node is
     // internal.
     set_max_count(kInternalNodeMaxCount);
     absl::container_internal::SanitizerPoisonMemoryRegion(
-        &mutable_child(start()), (kNodeSlots + 1) * sizeof(btree_node *));
+        &mutable_child(start()), (kNodeSlots + 1) * sizeof(btree_node*));
   }
 
-  static void deallocate(const size_type size, btree_node *node,
-                         allocator_type *alloc) {
+  static void deallocate(const size_type size, btree_node* node,
+                         allocator_type* alloc) {
     absl::container_internal::SanitizerUnpoisonMemoryRegion(node, size);
     absl::container_internal::Deallocate<Alignment()>(alloc, node, size);
   }
+  // Deallocates an empty node without destroying values or children.
+  static void deallocate_empty(btree_node* node, allocator_type* alloc) {
+    assert(node->count() == 0);
+    deallocate(node->is_leaf() ? LeafSize(node->max_count()) : InternalSize(),
+               node, alloc);
+  }
 
   // Deletes a node and all of its children.
-  static void clear_and_delete(btree_node *node, allocator_type *alloc);
+  static void clear_and_delete(btree_node* node, allocator_type* alloc);
 
  private:
   template <typename... Args>
-  void value_init(const field_type i, allocator_type *alloc, Args &&...args) {
+  void value_init(const field_type i, allocator_type* alloc, Args&&... args) {
     next_generation();
     absl::container_internal::SanitizerUnpoisonObject(slot(i));
     params_type::construct(alloc, slot(i), std::forward<Args>(args)...);
   }
-  void value_destroy(const field_type i, allocator_type *alloc) {
+  void value_destroy(const field_type i, allocator_type* alloc) {
     next_generation();
     params_type::destroy(alloc, slot(i));
     absl::container_internal::SanitizerPoisonObject(slot(i));
   }
   void value_destroy_n(const field_type i, const field_type n,
-                       allocator_type *alloc) {
+                       allocator_type* alloc) {
     next_generation();
     for (slot_type *s = slot(i), *end = slot(i + n); s != end; ++s) {
       params_type::destroy(alloc, s);
@@ -997,7 +1145,7 @@ class btree_node {
     }
   }
 
-  static void transfer(slot_type *dest, slot_type *src, allocator_type *alloc) {
+  static void transfer(slot_type* dest, slot_type* src, allocator_type* alloc) {
     absl::container_internal::SanitizerUnpoisonObject(dest);
     params_type::transfer(alloc, dest, src);
     absl::container_internal::SanitizerPoisonObject(src);
@@ -1005,7 +1153,7 @@ class btree_node {
 
   // Transfers value from slot `src_i` in `src_node` to slot `dest_i` in `this`.
   void transfer(const size_type dest_i, const size_type src_i,
-                btree_node *src_node, allocator_type *alloc) {
+                btree_node* src_node, allocator_type* alloc) {
     next_generation();
     transfer(slot(dest_i), src_node->slot(src_i), alloc);
   }
@@ -1013,8 +1161,8 @@ class btree_node {
   // Transfers `n` values starting at value `src_i` in `src_node` into the
   // values starting at value `dest_i` in `this`.
   void transfer_n(const size_type n, const size_type dest_i,
-                  const size_type src_i, btree_node *src_node,
-                  allocator_type *alloc) {
+                  const size_type src_i, btree_node* src_node,
+                  allocator_type* alloc) {
     next_generation();
     for (slot_type *src = src_node->slot(src_i), *end = src + n,
                    *dest = slot(dest_i);
@@ -1026,8 +1174,8 @@ class btree_node {
   // Same as above, except that we start at the end and work our way to the
   // beginning.
   void transfer_n_backward(const size_type n, const size_type dest_i,
-                           const size_type src_i, btree_node *src_node,
-                           allocator_type *alloc) {
+                           const size_type src_i, btree_node* src_node,
+                           allocator_type* alloc) {
     next_generation();
     for (slot_type *src = src_node->slot(src_i + n), *end = src - n,
                    *dest = slot(dest_i + n);
@@ -1050,7 +1198,7 @@ class btree_node {
 };
 
 template <typename Node>
-bool AreNodesFromSameContainer(const Node *node_a, const Node *node_b) {
+bool AreNodesFromSameContainer(const Node* node_a, const Node* node_b) {
   // If either node is null, then give up on checking whether they're from the
   // same container. (If exactly one is null, then we'll trigger the
   // default-constructed assert in Equals.)
@@ -1068,13 +1216,13 @@ class btree_iterator_generation_info_enabled {
   // Updates the generation. For use internally right before we return an
   // iterator to the user.
   template <typename Node>
-  void update_generation(const Node *node) {
+  void update_generation(const Node* node) {
     if (node != nullptr) generation_ = node->generation();
   }
   uint32_t generation() const { return generation_; }
 
   template <typename Node>
-  void assert_valid_generation(const Node *node) const {
+  void assert_valid_generation(const Node* node) const {
     if (node != nullptr && node->generation() != generation_) {
       ABSL_INTERNAL_LOG(
           FATAL,
@@ -1091,9 +1239,9 @@ class btree_iterator_generation_info_enabled {
 class btree_iterator_generation_info_disabled {
  public:
   explicit btree_iterator_generation_info_disabled(uint32_t) {}
-  static void update_generation(const void *) {}
+  static void update_generation(const void*) {}
   static uint32_t generation() { return 0; }
-  static void assert_valid_generation(const void *) {}
+  static void assert_valid_generation(const void*) {}
 };
 
 #ifdef ABSL_BTREE_ENABLE_GENERATIONS
@@ -1136,8 +1284,8 @@ class btree_iterator : private btree_iterator_generation_info {
   using iterator_category = std::bidirectional_iterator_tag;
 
   btree_iterator() : btree_iterator(nullptr, -1) {}
-  explicit btree_iterator(Node *n) : btree_iterator(n, n->start()) {}
-  btree_iterator(Node *n, int p)
+  explicit btree_iterator(Node* n) : btree_iterator(n, n->start()) {}
+  btree_iterator(Node* n, int p)
       : btree_iterator_generation_info(n != nullptr ? n->generation()
                                                     : ~uint32_t{}),
         node_(n),
@@ -1156,18 +1304,10 @@ class btree_iterator : private btree_iterator_generation_info {
         node_(other.node_),
         position_(other.position_) {}
 
-  bool operator==(const iterator &other) const {
-    return Equals(other);
-  }
-  bool operator==(const const_iterator &other) const {
-    return Equals(other);
-  }
-  bool operator!=(const iterator &other) const {
-    return !Equals(other);
-  }
-  bool operator!=(const const_iterator &other) const {
-    return !Equals(other);
-  }
+  bool operator==(const iterator& other) const { return Equals(other); }
+  bool operator==(const const_iterator& other) const { return Equals(other); }
+  bool operator!=(const iterator& other) const { return !Equals(other); }
+  bool operator!=(const const_iterator& other) const { return !Equals(other); }
 
   // Returns n such that n calls to ++other yields *this.
   // Precondition: n exists.
@@ -1182,7 +1322,7 @@ class btree_iterator : private btree_iterator_generation_info {
   // Advances the iterator by `n`. Values of `n` must not result in going past
   // the `end` iterator (for a positive `n`) or before the `begin` iterator (for
   // a negative `n`).
-  btree_iterator &operator+=(difference_type n) {
+  btree_iterator& operator+=(difference_type n) {
     assert_valid_generation(node_);
     if (n == 0) return *this;
     if (n < 0) return decrement_n_slow(-n);
@@ -1192,7 +1332,7 @@ class btree_iterator : private btree_iterator_generation_info {
   // Moves the iterator by `n` positions backwards. Values of `n` must not
   // result in going before the `begin` iterator (for a positive `n`) or past
   // the `end` iterator (for a negative `n`).
-  btree_iterator &operator-=(difference_type n) {
+  btree_iterator& operator-=(difference_type n) {
     assert_valid_generation(node_);
     if (n == 0) return *this;
     if (n < 0) return increment_n_slow(-n);
@@ -1216,11 +1356,11 @@ class btree_iterator : private btree_iterator_generation_info {
   }
   pointer operator->() const { return &operator*(); }
 
-  btree_iterator &operator++() {
+  btree_iterator& operator++() {
     increment();
     return *this;
   }
-  btree_iterator &operator--() {
+  btree_iterator& operator--() {
     decrement();
     return *this;
   }
@@ -1284,7 +1424,7 @@ class btree_iterator : private btree_iterator_generation_info {
 
   bool IsEndIterator() const {
     if (position_ != node_->finish()) return false;
-    node_type *node = node_;
+    node_type* node = node_;
     while (!node->is_root()) {
       if (node->position() != node->parent()->finish()) return false;
       node = node->parent();
@@ -1306,7 +1446,7 @@ class btree_iterator : private btree_iterator_generation_info {
     increment_slow();
   }
   void increment_slow();
-  btree_iterator &increment_n_slow(difference_type n);
+  btree_iterator& increment_n_slow(difference_type n);
 
   void decrement() {
     assert_valid_generation(node_);
@@ -1316,12 +1456,12 @@ class btree_iterator : private btree_iterator_generation_info {
     decrement_slow();
   }
   void decrement_slow();
-  btree_iterator &decrement_n_slow(difference_type n);
+  btree_iterator& decrement_n_slow(difference_type n);
 
-  const key_type &key() const {
+  const key_type& key() const {
     return node_->key(static_cast<size_type>(position_));
   }
-  decltype(std::declval<Node *>()->slot(0)) slot() {
+  decltype(std::declval<Node*>()->slot(0)) slot() {
     return node_->slot(static_cast<size_type>(position_));
   }
 
@@ -1330,11 +1470,55 @@ class btree_iterator : private btree_iterator_generation_info {
   }
 
   // The node in the tree the iterator is pointing at.
-  Node *node_;
+  Node* node_;
   // The position within the node of the tree the iterator is pointing at.
   // NOTE: this is an int rather than a field_type because iterators can point
   // to invalid positions (such as -1) in certain circumstances.
   int position_;
+};
+
+// We use a static empty node for the root/leftmost/rightmost of empty btrees
+// in order to avoid branching in begin()/end(). The empty node only depends on
+// the node's field_type (not on the full Params), so two shared globals in
+// `btree.cc` cover all btrees.
+template <typename FieldType>
+struct BtreeEmptyNode : btree_node_base<FieldType> {
+  // Mirrors the header of btree_node's layout (see the comment in btree_node).
+  btree_node_header* parent;
+#ifdef ABSL_BTREE_ENABLE_GENERATIONS
+  uint32_t generation = 0;
+#endif
+  FieldType position = 0;
+  FieldType start = 0;
+  FieldType finish = 0;
+  // max_count must be != kInternalNodeMaxCount (so that this node is regarded
+  // as a leaf node). max_count() is never called when the tree is empty.
+  FieldType max_count = 1;
+
+  constexpr BtreeEmptyNode() : parent(this) {}
+};
+
+ABSL_DLL extern const BtreeEmptyNode<uint8_t> kBtreeEmptyNode8;
+ABSL_DLL extern const BtreeEmptyNode<uint16_t> kBtreeEmptyNode16;
+
+template <typename FieldType>
+inline btree_node_base<FieldType>* BtreeEmptyNodePtr() {
+  if constexpr (std::is_same_v<FieldType, uint8_t>) {
+    return const_cast<BtreeEmptyNode<uint8_t>*>(&kBtreeEmptyNode8);
+  } else {
+    static_assert(std::is_same_v<FieldType, uint16_t>);
+    return const_cast<BtreeEmptyNode<uint16_t>*>(&kBtreeEmptyNode16);
+  }
+}
+
+// Type-erased core fields of `btree<Params>`, stored as the first member of
+// `btree<Params>`.
+struct BtreeCommonFields {
+  btree_node_header* root;
+  btree_node_header* rightmost;
+  size_t size;
+
+  bool empty() const { return size == 0; }
 };
 
 template <typename Params>
@@ -1343,27 +1527,10 @@ class btree {
   using is_key_compare_to = typename Params::is_key_compare_to;
   using field_type = typename node_type::field_type;
 
-  // We use a static empty node for the root/leftmost/rightmost of empty btrees
-  // in order to avoid branching in begin()/end().
-  struct EmptyNodeType : node_type {
-    using field_type = typename node_type::field_type;
-    node_type *parent;
-#ifdef ABSL_BTREE_ENABLE_GENERATIONS
-    uint32_t generation = 0;
-#endif
-    field_type position = 0;
-    field_type start = 0;
-    field_type finish = 0;
-    // max_count must be != kInternalNodeMaxCount (so that this node is regarded
-    // as a leaf node). max_count() is never called when the tree is empty.
-    field_type max_count = node_type::kInternalNodeMaxCount + 1;
-
-    constexpr EmptyNodeType() : parent(this) {}
-  };
-
-  static node_type *EmptyNode() {
-    alignas(node_type::Alignment()) static constexpr EmptyNodeType empty_node;
-    return const_cast<EmptyNodeType *>(&empty_node);
+  static node_type* EmptyNode() {
+    static_assert(node_type::kInternalNodeMaxCount != 1,
+                  "The empty node must be regarded as a leaf node.");
+    return static_cast<node_type*>(BtreeEmptyNodePtr<field_type>());
   }
 
   enum : uint32_t {
@@ -1376,7 +1543,7 @@ class btree {
 
     node_stats(size_type l, size_type i) : leaf_nodes(l), internal_nodes(i) {}
 
-    node_stats &operator+=(const node_stats &other) {
+    node_stats& operator+=(const node_stats& other) {
       leaf_nodes += other.leaf_nodes;
       internal_nodes += other.internal_nodes;
       return *this;
@@ -1416,27 +1583,27 @@ class btree {
   // before this method is called. This method is used in copy construction,
   // copy assignment, and move assignment.
   template <typename Btree>
-  void copy_or_move_values_in_order(Btree &other);
+  void copy_or_move_values_in_order(Btree& other);
 
   // Validates that various assumptions/requirements are true at compile time.
   constexpr static bool static_assert_validation();
 
  public:
-  btree(const key_compare &comp, const allocator_type &alloc)
-      : root_(EmptyNode()), rightmost_(comp, alloc, EmptyNode()), size_(0) {}
+  btree(const key_compare& comp, const allocator_type& alloc)
+      : common_{EmptyNode(), EmptyNode(), 0}, comp_(comp), alloc_(alloc) {}
 
-  btree(const btree &other) : btree(other, other.allocator()) {}
-  btree(const btree &other, const allocator_type &alloc)
+  btree(const btree& other) : btree(other, other.allocator()) {}
+  btree(const btree& other, const allocator_type& alloc)
       : btree(other.key_comp(), alloc) {
     copy_or_move_values_in_order(other);
   }
-  btree(btree &&other) noexcept
-      : root_(std::exchange(other.root_, EmptyNode())),
-        rightmost_(std::move(other.rightmost_)),
-        size_(std::exchange(other.size_, 0u)) {
-    other.mutable_rightmost() = EmptyNode();
-  }
-  btree(btree &&other, const allocator_type &alloc)
+  btree(btree&& other) noexcept
+      : common_{std::exchange(other.common_.root, EmptyNode()),
+                std::exchange(other.common_.rightmost, EmptyNode()),
+                std::exchange(other.common_.size, 0u)},
+        comp_(std::move(other.comp_)),
+        alloc_(std::move(other.alloc_)) {}
+  btree(btree&& other, const allocator_type& alloc)
       : btree(other.key_comp(), alloc) {
     if (alloc == other.allocator()) {
       swap(other);
@@ -1450,12 +1617,14 @@ class btree {
     // Put static_asserts in destructor to avoid triggering them before the type
     // is complete.
     static_assert(static_assert_validation(), "This call must be elided.");
-    clear();
+    if (!empty()) {
+      node_type::clear_and_delete(root(), mutable_allocator());
+    }
   }
 
   // Assign the contents of other to *this.
-  btree &operator=(const btree &other);
-  btree &operator=(btree &&other) noexcept;
+  btree& operator=(const btree& other);
+  btree& operator=(btree&& other) noexcept;
 
   iterator begin() { return iterator(leftmost()); }
   const_iterator begin() const { return const_iterator(leftmost()); }
@@ -1474,26 +1643,26 @@ class btree {
 
   // Finds the first element whose key is not less than `key`.
   template <typename K>
-  iterator lower_bound(const K &key) {
+  iterator lower_bound(const K& key) {
     return internal_end(internal_lower_bound(key).value);
   }
   template <typename K>
-  const_iterator lower_bound(const K &key) const {
+  const_iterator lower_bound(const K& key) const {
     return internal_end(internal_lower_bound(key).value);
   }
 
   // Finds the first element whose key is not less than `key` and also returns
   // whether that element is equal to `key`.
   template <typename K>
-  std::pair<iterator, bool> lower_bound_equal(const K &key) const;
+  std::pair<iterator, bool> lower_bound_equal(const K& key) const;
 
   // Finds the first element whose key is greater than `key`.
   template <typename K>
-  iterator upper_bound(const K &key) {
+  iterator upper_bound(const K& key) {
     return internal_end(internal_upper_bound(key));
   }
   template <typename K>
-  const_iterator upper_bound(const K &key) const {
+  const_iterator upper_bound(const K& key) const {
     return internal_end(internal_upper_bound(key));
   }
 
@@ -1501,10 +1670,10 @@ class btree {
   // the returned pair is equal to lower_bound(key). The second member of the
   // pair is equal to upper_bound(key).
   template <typename K>
-  std::pair<iterator, iterator> equal_range(const K &key);
+  std::pair<iterator, iterator> equal_range(const K& key);
   template <typename K>
-  std::pair<const_iterator, const_iterator> equal_range(const K &key) const {
-    return const_cast<btree *>(this)->equal_range(key);
+  std::pair<const_iterator, const_iterator> equal_range(const K& key) const {
+    return const_cast<btree*>(this)->equal_range(key);
   }
 
   // Inserts a value into the btree only if it does not already exist. The
@@ -1512,7 +1681,7 @@ class btree {
   // Requirement: if `key` already exists in the btree, does not consume `args`.
   // Requirement: `key` is never referenced after consuming `args`.
   template <typename K, typename... Args>
-  std::pair<iterator, bool> insert_unique(const K &key, Args &&...args);
+  std::pair<iterator, bool> insert_unique(const K& key, Args&&... args);
 
   // Inserts with hint. Checks to see if the value should be placed immediately
   // before `position` in the tree. If so, then the insertion will take
@@ -1521,16 +1690,16 @@ class btree {
   // Requirement: if `key` already exists in the btree, does not consume `args`.
   // Requirement: `key` is never referenced after consuming `args`.
   template <typename K, typename... Args>
-  std::pair<iterator, bool> insert_hint_unique(iterator position, const K &key,
-                                               Args &&...args);
+  std::pair<iterator, bool> insert_hint_unique(iterator position, const K& key,
+                                               Args&&... args);
 
   // Insert a range of values into the btree.
   // Note: the first overload avoids constructing a value_type if the key
   // already exists in the btree.
   template <typename InputIterator,
-            typename = decltype(std::declval<const key_compare &>()(
+            typename = decltype(std::declval<const key_compare&>()(
                 params_type::key(*std::declval<InputIterator>()),
-                std::declval<const key_type &>()))>
+                std::declval<const key_type&>()))>
   void insert_iterator_unique(InputIterator b, InputIterator e, int);
   // We need the second overload for cases in which we need to construct a
   // value_type in order to compare it with the keys already in the btree.
@@ -1539,11 +1708,11 @@ class btree {
 
   // Inserts a value into the btree.
   template <typename ValueType>
-  iterator insert_multi(const key_type &key, ValueType &&v);
+  iterator insert_multi(const key_type& key, ValueType&& v);
 
   // Inserts a value into the btree.
   template <typename ValueType>
-  iterator insert_multi(ValueType &&v) {
+  iterator insert_multi(ValueType&& v) {
     return insert_multi(params_type::key(v), std::forward<ValueType>(v));
   }
 
@@ -1552,12 +1721,11 @@ class btree {
   // amortized constant time. If not, the insertion will take amortized
   // logarithmic time as if a call to insert_multi(v) were made.
   template <typename ValueType>
-  iterator insert_hint_multi(iterator position, ValueType &&v);
+  iterator insert_hint_multi(iterator position, ValueType&& v);
 
   // Insert a range of values into the btree.
   template <typename InputIterator>
-  void insert_iterator_multi(InputIterator b,
-                             InputIterator e);
+  void insert_iterator_multi(InputIterator b, InputIterator e);
 
   // Erase the specified iterator from the btree. The iterator must be valid
   // (i.e. not equal to end()).  Return an iterator pointing to the node after
@@ -1572,11 +1740,11 @@ class btree {
   // Finds an element with key equivalent to `key` or returns `end()` if `key`
   // is not present.
   template <typename K>
-  iterator find(const K &key) {
+  iterator find(const K& key) {
     return internal_end(internal_find(key));
   }
   template <typename K>
-  const_iterator find(const K &key) const {
+  const_iterator find(const K& key) const {
     return internal_end(internal_find(key));
   }
 
@@ -1584,13 +1752,11 @@ class btree {
   void clear();
 
   // Swaps the contents of `this` and `other`.
-  void swap(btree &other);
+  void swap(btree& other);
 
-  const key_compare &key_comp() const noexcept {
-    return rightmost_.template get<0>();
-  }
+  const key_compare& key_comp() const noexcept { return comp_; }
   template <typename K1, typename K2>
-  bool compare_keys(const K1 &a, const K2 &b) const {
+  bool compare_keys(const K1& a, const K2& b) const {
     return compare_internal::compare_result_as_less_than(key_comp()(a, b));
   }
 
@@ -1602,9 +1768,9 @@ class btree {
   void verify() const;
 
   // Size routines.
-  size_type size() const { return size_; }
+  size_type size() const { return common_.size; }
   size_type max_size() const { return (std::numeric_limits<size_type>::max)(); }
-  bool empty() const { return size_ == 0; }
+  bool empty() const { return size() == 0; }
 
   // The height of the btree. An empty tree will have height 0.
   size_type height() const {
@@ -1614,7 +1780,7 @@ class btree {
       // root. We actually count from the root back around to the level below
       // the root, but the calculation is the same because of the circularity
       // of that traversal.
-      const node_type *n = root();
+      const node_type* n = root();
       do {
         ++h;
         n = n->parent();
@@ -1680,51 +1846,48 @@ class btree {
   friend struct btree_access;
 
   // Internal accessor routines.
-  node_type *root() { return root_; }
-  const node_type *root() const { return root_; }
-  node_type *&mutable_root() noexcept { return root_; }
-  node_type *rightmost() { return rightmost_.template get<2>(); }
-  const node_type *rightmost() const { return rightmost_.template get<2>(); }
-  node_type *&mutable_rightmost() noexcept {
-    return rightmost_.template get<2>();
+  node_type* root() { return static_cast<node_type*>(common_.root); }
+  const node_type* root() const {
+    return static_cast<const node_type*>(common_.root);
   }
-  key_compare *mutable_key_comp() noexcept {
-    return &rightmost_.template get<0>();
+  btree_node_header*& mutable_root() noexcept { return common_.root; }
+  node_type* rightmost() { return static_cast<node_type*>(common_.rightmost); }
+  const node_type* rightmost() const {
+    return static_cast<const node_type*>(common_.rightmost);
   }
+  btree_node_header*& mutable_rightmost() noexcept { return common_.rightmost; }
+  size_type& mutable_size() noexcept { return common_.size; }
+  key_compare* mutable_key_comp() noexcept { return &comp_; }
 
   // The leftmost node is stored as the parent of the root node.
-  node_type *leftmost() { return root()->parent(); }
-  const node_type *leftmost() const { return root()->parent(); }
+  node_type* leftmost() { return root()->parent(); }
+  const node_type* leftmost() const { return root()->parent(); }
 
   // Allocator routines.
-  allocator_type *mutable_allocator() noexcept {
-    return &rightmost_.template get<1>();
-  }
-  const allocator_type &allocator() const noexcept {
-    return rightmost_.template get<1>();
-  }
+  allocator_type* mutable_allocator() noexcept { return &alloc_; }
+  const allocator_type& allocator() const noexcept { return alloc_; }
 
   // Allocates a correctly aligned node of at least size bytes using the
   // allocator.
-  node_type *allocate(size_type size) {
-    return reinterpret_cast<node_type *>(
+  node_type* allocate(size_type size) {
+    return reinterpret_cast<node_type*>(
         absl::container_internal::Allocate<node_type::Alignment()>(
             mutable_allocator(), size));
   }
 
   // Node creation/deletion routines.
-  node_type *new_internal_node(field_type position, node_type *parent) {
-    node_type *n = allocate(node_type::InternalSize());
+  node_type* new_internal_node(field_type position, node_type* parent) {
+    node_type* n = allocate(node_type::InternalSize());
     n->init_internal(position, parent);
     return n;
   }
-  node_type *new_leaf_node(field_type position, node_type *parent) {
-    node_type *n = allocate(node_type::LeafSize());
+  node_type* new_leaf_node(field_type position, node_type* parent) {
+    node_type* n = allocate(node_type::LeafSize());
     n->init_leaf(position, kNodeSlots, parent);
     return n;
   }
-  node_type *new_leaf_root_node(field_type max_count) {
-    node_type *n = allocate(node_type::LeafSize(max_count));
+  node_type* new_leaf_root_node(field_type max_count) {
+    node_type* n = allocate(node_type::LeafSize(max_count));
     n->init_leaf(/*position=*/0, max_count, /*parent=*/n);
     return n;
   }
@@ -1733,17 +1896,17 @@ class btree {
   iterator rebalance_after_delete(iterator iter);
 
   // Rebalances or splits the node iter points to.
-  void rebalance_or_split(iterator *iter);
+  void rebalance_or_split(iterator* iter);
 
   // Merges the values of left, right and the delimiting key on their parent
   // onto left, removing the delimiting key and deleting right.
-  void merge_nodes(node_type *left, node_type *right);
+  void merge_nodes(node_type* left, node_type* right);
 
   // Tries to merge node with its left or right sibling, and failing that,
   // rebalance with its left or right sibling. Returns true if a merge
   // occurred, at which point it is no longer valid to access node. Returns
   // false if no merging took place.
-  bool try_merge_or_rebalance(iterator *iter);
+  bool try_merge_or_rebalance(iterator* iter);
 
   // Tries to shrink the height of the tree by 1.
   void try_shrink();
@@ -1755,10 +1918,21 @@ class btree {
     return iter.node_ != nullptr ? iter : end();
   }
 
+  // Opens an uninitialized leaf slot before iter via rebalancing/splitting and
+  // shifting without updating size, returning an iterator to that slot.
+  iterator prepare_emplace(iterator iter);
+
+  // Constructs a value in the prepared leaf slot, updates node count and tree
+  // size, and returns an iterator to the inserted element.
+  template <typename... Args>
+  iterator finish_emplace(iterator iter, Args&&... args);
+
   // Emplaces a value into the btree immediately before iter. Requires that
   // key(v) <= iter.key() and (--iter).key() <= key(v).
   template <typename... Args>
-  iterator internal_emplace(iterator iter, Args &&...args);
+  iterator internal_emplace(iterator iter, Args&&... args) {
+    return finish_emplace(prepare_emplace(iter), std::forward<Args>(args)...);
+  }
 
   // Returns an iterator pointing to the first value >= the value "iter" is
   // pointing at. Note that "iter" might be pointing to an invalid location such
@@ -1775,26 +1949,26 @@ class btree {
   // important for keys with expensive comparison, such as strings.
   template <typename K>
   SearchResult<iterator, is_key_compare_to::value> internal_locate(
-      const K &key) const;
+      const K& key) const;
 
   // Internal routine which implements lower_bound().
   template <typename K>
   SearchResult<iterator, is_key_compare_to::value> internal_lower_bound(
-      const K &key) const;
+      const K& key) const;
 
   // Internal routine which implements upper_bound().
   template <typename K>
-  iterator internal_upper_bound(const K &key) const;
+  iterator internal_upper_bound(const K& key) const;
 
   // Internal routine which implements find().
   template <typename K>
-  iterator internal_find(const K &key) const;
+  iterator internal_find(const K& key) const;
 
   // Verifies the tree structure of node.
-  size_type internal_verify(const node_type *node, const key_type *lo,
-                            const key_type *hi) const;
+  size_type internal_verify(const node_type* node, const key_type* lo,
+                            const key_type* hi) const;
 
-  node_stats internal_stats(const node_type *node) const {
+  node_stats internal_stats(const node_type* node) const {
     // The root can be a static empty node.
     if (node == nullptr || (node == root() && empty())) {
       return node_stats(0, 0);
@@ -1809,73 +1983,58 @@ class btree {
     return res;
   }
 
-  node_type *root_;
+  // `common_` must be the first member: type-erased functions compute member
+  // offsets from `&common_`.
+  BtreeCommonFields common_;
 
-  // A pointer to the rightmost node. Note that the leftmost node is stored as
-  // the root's parent. We use compressed tuple in order to save space because
-  // key_compare and allocator_type are usually empty.
-  absl::container_internal::CompressedTuple<key_compare, allocator_type,
-                                            node_type *>
-      rightmost_;
-
-  // Number of values.
-  size_type size_;
+  // ABSL_ATTRIBUTE_NO_UNIQUE_ADDRESS ensures that sizeof is not affected by
+  // empty comparators or allocators. Note: these members must not have default
+  // member initializers due to an MSVC [[msvc::no_unique_address]] bug:
+  // https://developercommunity.visualstudio.com/t/miscompilation-with-msvcno-unique-address-and-defa/1699750
+  ABSL_ATTRIBUTE_NO_UNIQUE_ADDRESS key_compare comp_;
+  ABSL_ATTRIBUTE_NO_UNIQUE_ADDRESS allocator_type alloc_;
 };
 
 ////
 // btree_node methods
 template <typename P>
-template <typename... Args>
-inline void btree_node<P>::emplace_value(const field_type i,
-                                         allocator_type *alloc,
-                                         Args &&...args) {
-  assert(i >= start());
-  assert(i <= finish());
-  // Shift old values to create space for new value and then construct it in
-  // place.
-  if (i < finish()) {
-    transfer_n_backward(finish() - i, /*dest_i=*/i + 1, /*src_i=*/i, this,
-                        alloc);
-  }
-  value_init(static_cast<field_type>(i), alloc, std::forward<Args>(args)...);
-  set_finish(finish() + 1);
-
-  if (is_internal() && finish() > i + 1) {
-    for (field_type j = finish(); j > i + 1; --j) {
-      set_child(j, child(j - 1));
+inline void btree_node<P>::shift_left(const field_type i,
+                                      const field_type count,
+                                      allocator_type* alloc) {
+  const field_type orig_finish = finish();
+  const field_type src_i = i + count;
+  // Move trailing values left to close the gap.
+  transfer_n(orig_finish - src_i, i, src_i, this, alloc);
+  if (is_internal()) {
+    // Shift trailing children left and clear vacated slots.
+    for (field_type j = src_i + 1; j <= orig_finish; ++j) {
+      set_child(j - count, child(j));
     }
-    clear_child(i + 1);
+    for (field_type j = orig_finish - count + 1; j <= orig_finish; ++j) {
+      clear_child(j);
+    }
   }
+  set_finish(orig_finish - count);
 }
 
 template <typename P>
 inline void btree_node<P>::remove_values(const field_type i,
                                          const field_type to_erase,
-                                         allocator_type *alloc) {
-  // Transfer values after the removed range into their new places.
+                                         allocator_type* alloc) {
   value_destroy_n(i, to_erase, alloc);
-  const field_type orig_finish = finish();
-  const field_type src_i = i + to_erase;
-  transfer_n(orig_finish - src_i, i, src_i, this, alloc);
-
   if (is_internal()) {
     // Delete all children between begin and end.
     for (field_type j = 0; j < to_erase; ++j) {
       clear_and_delete(child(i + j + 1), alloc);
     }
-    // Rotate children after end into new positions.
-    for (field_type j = i + to_erase + 1; j <= orig_finish; ++j) {
-      set_child(j - to_erase, child(j));
-      clear_child(j);
-    }
   }
-  set_finish(orig_finish - to_erase);
+  shift_left(i, to_erase, alloc);
 }
 
 template <typename P>
 void btree_node<P>::rebalance_right_to_left(field_type to_move,
-                                            btree_node *right,
-                                            allocator_type *alloc) {
+                                            btree_node* right,
+                                            allocator_type* alloc) {
   assert(parent() == right->parent());
   assert(position() + 1 == right->position());
   assert(right->count() >= count());
@@ -1914,8 +2073,8 @@ void btree_node<P>::rebalance_right_to_left(field_type to_move,
 
 template <typename P>
 void btree_node<P>::rebalance_left_to_right(field_type to_move,
-                                            btree_node *right,
-                                            allocator_type *alloc) {
+                                            btree_node* right,
+                                            allocator_type* alloc) {
   assert(parent() == right->parent());
   assert(position() + 1 == right->position());
   assert(count() >= right->count());
@@ -1960,8 +2119,8 @@ void btree_node<P>::rebalance_left_to_right(field_type to_move,
 }
 
 template <typename P>
-void btree_node<P>::split(const int insert_position, btree_node *dest,
-                          allocator_type *alloc) {
+void btree_node<P>::split(const int insert_position, btree_node* dest,
+                          allocator_type* alloc) {
   assert(dest->count() == 0);
   assert(max_count() == kNodeSlots);
   assert(position() + 1 == dest->position());
@@ -1984,13 +2143,12 @@ void btree_node<P>::split(const int insert_position, btree_node *dest,
   // Move values from the left sibling to the right sibling.
   dest->transfer_n(dest->count(), dest->start(), finish(), this, alloc);
 
-  // The split key is the largest value in the left sibling.
+  // Move this node's largest value to parent as split key and link dest.
   --mutable_finish();
-  parent()->emplace_value(position(), alloc, finish_slot());
-  value_destroy(finish(), alloc);
-  parent()->set_child_noupdate_position(position() + 1, dest);
+  parent()->insert_split_key(position(), this, finish(), dest, alloc);
 
   if (is_internal()) {
+    // Move trailing child pointers to dest.
     for (field_type i = dest->start(), j = finish() + 1; i <= dest->finish();
          ++i, ++j) {
       assert(child(j) != nullptr);
@@ -2001,12 +2159,33 @@ void btree_node<P>::split(const int insert_position, btree_node *dest,
 }
 
 template <typename P>
-void btree_node<P>::merge(btree_node *src, allocator_type *alloc) {
+inline void btree_node<P>::insert_split_key(const field_type i, btree_node* src,
+                                            const field_type src_i,
+                                            btree_node* right_child,
+                                            allocator_type* alloc) {
+  assert(is_internal());
+  const field_type orig_finish = finish();
+  // Open slot i by shifting values right.
+  if (i < orig_finish) {
+    transfer_n_backward(orig_finish - i, i + 1, i, this, alloc);
+  }
+  // Move split key from src into slot i.
+  transfer(i, src_i, src, alloc);
+  set_finish(orig_finish + 1);
+  // Shift trailing children right and attach right_child.
+  for (field_type j = orig_finish + 1; j > i + 1; --j) {
+    set_child(j, child(j - 1));
+  }
+  set_child_noupdate_position(i + 1, right_child);
+}
+
+template <typename P>
+void btree_node<P>::merge(btree_node* src, allocator_type* alloc) {
   assert(parent() == src->parent());
   assert(position() + 1 == src->position());
 
   // Move the delimiting value to the left node.
-  value_init(finish(), alloc, parent()->slot(position()));
+  transfer(finish(), position(), parent(), alloc);
 
   // Move the values from the right to the left node.
   transfer_n(src->count(), finish() + 1, src->start(), src, alloc);
@@ -2024,24 +2203,22 @@ void btree_node<P>::merge(btree_node *src, allocator_type *alloc) {
   set_finish(start() + 1 + count() + src->count());
   src->set_finish(src->start());
 
-  // Remove the value on the parent node and delete the src node.
-  parent()->remove_values(position(), /*to_erase=*/1, alloc);
+  // Shift remaining values and children in parent, and delete the src node.
+  parent()->shift_left(position(), /*count=*/1, alloc);
+  deallocate_empty(src, alloc);
 }
 
 template <typename P>
-void btree_node<P>::clear_and_delete(btree_node *node, allocator_type *alloc) {
+void btree_node<P>::clear_and_delete(btree_node* node, allocator_type* alloc) {
+  assert(node->count() > 0);
   if (node->is_leaf()) {
     node->value_destroy_n(node->start(), node->count(), alloc);
     deallocate(LeafSize(node->max_count()), node, alloc);
     return;
   }
-  if (node->count() == 0) {
-    deallocate(InternalSize(), node, alloc);
-    return;
-  }
 
   // The parent of the root of the subtree we are deleting.
-  btree_node *delete_root_parent = node->parent();
+  btree_node* delete_root_parent = node->parent();
 
   // Navigate to the leftmost leaf under node, and then delete upwards.
   while (node->is_internal()) node = node->start_child();
@@ -2051,12 +2228,12 @@ void btree_node<P>::clear_and_delete(btree_node *node, allocator_type *alloc) {
   // can update the root's generation.
   // TODO(ezb): if we change btree_node::is_root to check a bool inside the node
   // instead of checking whether the parent is a leaf, we can remove this logic.
-  btree_node *leftmost_leaf = node;
+  btree_node* leftmost_leaf = node;
 #endif
   // Use `size_type` because `pos` needs to be able to hold `kNodeSlots+1`,
   // which isn't guaranteed to be a valid `field_type`.
   size_type pos = node->position();
-  btree_node *parent = node->parent();
+  btree_node* parent = node->parent();
   for (;;) {
     // In each iteration of the next loop, we delete one leaf node and go right.
     assert(pos <= parent->finish());
@@ -2107,7 +2284,7 @@ auto btree_iterator<N, R, P>::distance_slow(const_iterator other) const
   assert(begin.node_ != end.node_ || !begin.node_->is_leaf() ||
          begin.position_ != end.position_);
 
-  const node_type *node = begin.node_;
+  const node_type* node = begin.node_;
   // We need to compensate for double counting if begin.node_ is a leaf node.
   difference_type count = node->is_leaf() ? -begin.position_ : 0;
 
@@ -2121,7 +2298,7 @@ auto btree_iterator<N, R, P>::distance_slow(const_iterator other) const
   // Use `size_type` because `pos` needs to be able to hold `kNodeSlots+1`,
   // which isn't guaranteed to be a valid `field_type`.
   size_type pos = node->position();
-  const node_type *parent = node->parent();
+  const node_type* parent = node->parent();
   for (;;) {
     // In each iteration of the next loop, we count one leaf node and go right.
     assert(pos <= parent->finish());
@@ -2208,9 +2385,9 @@ void btree_iterator<N, R, P>::decrement_slow() {
 }
 
 template <typename N, typename R, typename P>
-btree_iterator<N, R, P> &btree_iterator<N, R, P>::increment_n_slow(
+btree_iterator<N, R, P>& btree_iterator<N, R, P>::increment_n_slow(
     difference_type n) {
-  N *node = node_;
+  N* node = node_;
   int position = position_;
   ABSL_ASSUME(n > 0);
   while (n > 0) {
@@ -2247,9 +2424,9 @@ btree_iterator<N, R, P> &btree_iterator<N, R, P>::increment_n_slow(
 }
 
 template <typename N, typename R, typename P>
-btree_iterator<N, R, P> &btree_iterator<N, R, P>::decrement_n_slow(
+btree_iterator<N, R, P>& btree_iterator<N, R, P>::decrement_n_slow(
     difference_type n) {
-  N *node = node_;
+  N* node = node_;
   int position = position_;
   ABSL_ASSUME(n > 0);
   while (n > 0) {
@@ -2286,7 +2463,7 @@ btree_iterator<N, R, P> &btree_iterator<N, R, P>::decrement_n_slow(
 // btree methods
 template <typename P>
 template <typename Btree>
-void btree<P>::copy_or_move_values_in_order(Btree &other) {
+void btree<P>::copy_or_move_values_in_order(Btree& other) {
   static_assert(
       std::is_same_v<btree, Btree> || std::is_same_v<const btree, Btree>,
       "Btree type must be same or const.");
@@ -2313,6 +2490,8 @@ constexpr bool btree<P>::static_assert_validation() {
                 "Allocator must be nothrow copy constructible");
   static_assert(std::is_trivially_copyable_v<iterator>,
                 "iterator not trivially copyable.");
+  static_assert(sizeof(node_type) == 1 && alignof(node_type) == 1,
+                "btree_node must remain an empty 1-byte type.");
 
   // Note: We assert that kTargetValues, which is computed from
   // Params::kTargetNodeSize, must fit the node_type::field_type.
@@ -2327,7 +2506,7 @@ constexpr bool btree<P>::static_assert_validation() {
       "bool.");
 
   // Test the assumption made in setting kNodeSlotSpace.
-  static_assert(node_type::MinimumOverhead() >= sizeof(void *) + 4,
+  static_assert(node_type::MinimumOverhead() >= sizeof(void*) + 4,
                 "node space assumption incorrect");
 
   return true;
@@ -2335,7 +2514,7 @@ constexpr bool btree<P>::static_assert_validation() {
 
 template <typename P>
 template <typename K>
-auto btree<P>::lower_bound_equal(const K &key) const
+auto btree<P>::lower_bound_equal(const K& key) const
     -> std::pair<iterator, bool> {
   const SearchResult<iterator, is_key_compare_to::value> res =
       internal_lower_bound(key);
@@ -2348,7 +2527,7 @@ auto btree<P>::lower_bound_equal(const K &key) const
 
 template <typename P>
 template <typename K>
-auto btree<P>::equal_range(const K &key) -> std::pair<iterator, iterator> {
+auto btree<P>::equal_range(const K& key) -> std::pair<iterator, iterator> {
   const std::pair<iterator, bool> lower_and_equal = lower_bound_equal(key);
   const iterator lower = lower_and_equal.first;
   if (!lower_and_equal.second) {
@@ -2377,7 +2556,7 @@ auto btree<P>::equal_range(const K &key) -> std::pair<iterator, iterator> {
 
 template <typename P>
 template <typename K, typename... Args>
-auto btree<P>::insert_unique(const K &key, Args &&...args)
+auto btree<P>::insert_unique(const K& key, Args&&... args)
     -> std::pair<iterator, bool> {
   if (empty()) {
     mutable_root() = mutable_rightmost() = new_leaf_root_node(1);
@@ -2403,8 +2582,8 @@ auto btree<P>::insert_unique(const K &key, Args &&...args)
 
 template <typename P>
 template <typename K, typename... Args>
-inline auto btree<P>::insert_hint_unique(iterator position, const K &key,
-                                         Args &&...args)
+inline auto btree<P>::insert_hint_unique(iterator position, const K& key,
+                                         Args&&... args)
     -> std::pair<iterator, bool> {
   if (!empty()) {
     if (position == end() || compare_keys(key, position.key())) {
@@ -2441,14 +2620,14 @@ void btree<P>::insert_iterator_unique(InputIterator b, InputIterator e, char) {
     // Use a node handle to manage a temp slot.
     auto node_handle =
         CommonAccess::Construct<node_handle_type>(get_allocator(), *b);
-    slot_type *slot = CommonAccess::GetSlot(node_handle);
+    slot_type* slot = CommonAccess::GetSlot(node_handle);
     insert_hint_unique(end(), params_type::key(slot), slot);
   }
 }
 
 template <typename P>
 template <typename ValueType>
-auto btree<P>::insert_multi(const key_type &key, ValueType &&v) -> iterator {
+auto btree<P>::insert_multi(const key_type& key, ValueType&& v) -> iterator {
   if (empty()) {
     mutable_root() = mutable_rightmost() = new_leaf_root_node(1);
   }
@@ -2462,9 +2641,9 @@ auto btree<P>::insert_multi(const key_type &key, ValueType &&v) -> iterator {
 
 template <typename P>
 template <typename ValueType>
-auto btree<P>::insert_hint_multi(iterator position, ValueType &&v) -> iterator {
+auto btree<P>::insert_hint_multi(iterator position, ValueType&& v) -> iterator {
   if (!empty()) {
-    const key_type &key = params_type::key(v);
+    const key_type& key = params_type::key(v);
     if (position == end() || !compare_keys(position.key(), key)) {
       if (position == begin() ||
           !compare_keys(key, std::prev(position).key())) {
@@ -2491,7 +2670,7 @@ void btree<P>::insert_iterator_multi(InputIterator b, InputIterator e) {
 }
 
 template <typename P>
-auto btree<P>::operator=(const btree &other) -> btree & {
+auto btree<P>::operator=(const btree& other) -> btree& {
   if (this != &other) {
     clear();
 
@@ -2507,23 +2686,20 @@ auto btree<P>::operator=(const btree &other) -> btree & {
 }
 
 template <typename P>
-auto btree<P>::operator=(btree &&other) noexcept -> btree & {
+auto btree<P>::operator=(btree&& other) noexcept -> btree& {
   if (this != &other) {
     clear();
 
     using std::swap;
     if (std::allocator_traits<
             allocator_type>::propagate_on_container_move_assignment::value) {
-      swap(root_, other.root_);
-      // Note: `rightmost_` also contains the allocator and the key comparator.
-      swap(rightmost_, other.rightmost_);
-      swap(size_, other.size_);
+      swap(common_, other.common_);
+      swap(comp_, other.comp_);
+      swap(alloc_, other.alloc_);
     } else {
       if (allocator() == other.allocator()) {
-        swap(mutable_root(), other.mutable_root());
-        swap(*mutable_key_comp(), *other.mutable_key_comp());
-        swap(mutable_rightmost(), other.mutable_rightmost());
-        swap(size_, other.size_);
+        swap(common_, other.common_);
+        swap(comp_, other.comp_);
       } else {
         // We aren't allowed to propagate the allocator and the allocator is
         // different so we can't take over its memory. We must move each element
@@ -2568,7 +2744,7 @@ auto btree<P>::erase(iterator iter) -> iterator {
   }
   // Update node finish and container size.
   iter.node_->set_finish(iter.node_->finish() - 1);
-  --size_;
+  --mutable_size();
 
   // We want to return the next value after the one we just erased. If we
   // erased from an internal node (internal_delete == true), then the next
@@ -2641,7 +2817,7 @@ auto btree<P>::erase_range(iterator begin, iterator end)
     return {0, begin};
   }
 
-  if (static_cast<size_type>(count) == size_) {
+  if (static_cast<size_type>(count) == size()) {
     clear();
     return {count, this->end()};
   }
@@ -2652,21 +2828,21 @@ auto btree<P>::erase_range(iterator begin, iterator end)
         static_cast<field_type>(begin.position_),
         static_cast<field_type>(end.position_ - begin.position_),
         mutable_allocator());
-    size_ -= count;
+    mutable_size() -= count;
     return {count, rebalance_after_delete(begin)};
   }
 
-  const size_type target_size = size_ - count;
-  while (size_ > target_size) {
+  const size_type target_size = size() - count;
+  while (size() > target_size) {
     if (begin.node_->is_leaf()) {
-      const size_type remaining_to_erase = size_ - target_size;
+      const size_type remaining_to_erase = size() - target_size;
       const size_type remaining_in_node =
           static_cast<size_type>(begin.node_->finish() - begin.position_);
       const field_type to_erase = static_cast<field_type>(
           (std::min)(remaining_to_erase, remaining_in_node));
       begin.node_->remove_values(static_cast<field_type>(begin.position_),
                                  to_erase, mutable_allocator());
-      size_ -= to_erase;
+      mutable_size() -= to_erase;
       begin = rebalance_after_delete(begin);
     } else {
       begin = erase(begin);
@@ -2682,24 +2858,22 @@ void btree<P>::clear() {
     node_type::clear_and_delete(root(), mutable_allocator());
   }
   mutable_root() = mutable_rightmost() = EmptyNode();
-  size_ = 0;
+  mutable_size() = 0;
 }
 
 template <typename P>
-void btree<P>::swap(btree &other) {
+void btree<P>::swap(btree& other) {
   using std::swap;
   if (std::allocator_traits<
           allocator_type>::propagate_on_container_swap::value) {
-    // Note: `rightmost_` also contains the allocator and the key comparator.
-    swap(rightmost_, other.rightmost_);
+    swap(comp_, other.comp_);
+    swap(alloc_, other.alloc_);
   } else {
     // It's undefined behavior if the allocators are unequal here.
     assert(allocator() == other.allocator());
-    swap(mutable_rightmost(), other.mutable_rightmost());
-    swap(*mutable_key_comp(), *other.mutable_key_comp());
+    swap(comp_, other.comp_);
   }
-  swap(mutable_root(), other.mutable_root());
-  swap(size_, other.size_);
+  swap(common_, other.common_);
 }
 
 template <typename P>
@@ -2715,18 +2889,18 @@ void btree<P>::verify() const {
 }
 
 template <typename P>
-void btree<P>::rebalance_or_split(iterator *iter) {
-  node_type *&node = iter->node_;
-  int &insert_position = iter->position_;
+void btree<P>::rebalance_or_split(iterator* iter) {
+  node_type*& node = iter->node_;
+  int& insert_position = iter->position_;
   assert(node->count() == node->max_count());
   assert(kNodeSlots == node->max_count());
 
   // First try to make room on the node by rebalancing.
-  node_type *parent = node->parent();
+  node_type* parent = node->parent();
   if (node != root()) {
     if (node->position() > parent->start()) {
       // Try rebalancing with our left sibling.
-      node_type *left = parent->child(node->position() - 1);
+      node_type* left = parent->child(node->position() - 1);
       assert(left->max_count() == kNodeSlots);
       if (left->count() < kNodeSlots) {
         // We bias rebalancing based on the position being inserted. If we're
@@ -2758,7 +2932,7 @@ void btree<P>::rebalance_or_split(iterator *iter) {
 
     if (node->position() < parent->finish()) {
       // Try rebalancing with our right sibling.
-      node_type *right = parent->child(node->position() + 1);
+      node_type* right = parent->child(node->position() + 1);
       assert(right->max_count() == kNodeSlots);
       if (right->count() < kNodeSlots) {
         // We bias rebalancing based on the position being inserted. If we're
@@ -2806,7 +2980,7 @@ void btree<P>::rebalance_or_split(iterator *iter) {
   }
 
   // Split the node.
-  node_type *split_node;
+  node_type* split_node;
   if (node->is_leaf()) {
     split_node = new_leaf_node(node->position() + 1, parent);
     node->split(insert_position, split_node, mutable_allocator());
@@ -2823,17 +2997,17 @@ void btree<P>::rebalance_or_split(iterator *iter) {
 }
 
 template <typename P>
-void btree<P>::merge_nodes(node_type *left, node_type *right) {
+void btree<P>::merge_nodes(node_type* left, node_type* right) {
   left->merge(right, mutable_allocator());
   if (rightmost() == right) mutable_rightmost() = left;
 }
 
 template <typename P>
-bool btree<P>::try_merge_or_rebalance(iterator *iter) {
-  node_type *parent = iter->node_->parent();
+bool btree<P>::try_merge_or_rebalance(iterator* iter) {
+  node_type* parent = iter->node_->parent();
   if (iter->node_->position() > parent->start()) {
     // Try merging with our left sibling.
-    node_type *left = parent->child(iter->node_->position() - 1);
+    node_type* left = parent->child(iter->node_->position() - 1);
     assert(left->max_count() == kNodeSlots);
     if (1U + left->count() + iter->node_->count() <= kNodeSlots) {
       iter->position_ += 1 + left->count();
@@ -2844,7 +3018,7 @@ bool btree<P>::try_merge_or_rebalance(iterator *iter) {
   }
   if (iter->node_->position() < parent->finish()) {
     // Try merging with our right sibling.
-    node_type *right = parent->child(iter->node_->position() + 1);
+    node_type* right = parent->child(iter->node_->position() + 1);
     assert(right->max_count() == kNodeSlots);
     if (1U + iter->node_->count() + right->count() <= kNodeSlots) {
       merge_nodes(iter->node_, right);
@@ -2868,7 +3042,7 @@ bool btree<P>::try_merge_or_rebalance(iterator *iter) {
     // we deleted the last element from iter->node_ and the node is not
     // empty. This is a small optimization for the common pattern of deleting
     // from the back of the tree.
-    node_type *left = parent->child(iter->node_->position() - 1);
+    node_type* left = parent->child(iter->node_->position() - 1);
     if (left->count() > kMinNodeValues &&
         (iter->node_->count() == 0 ||
          iter->position_ < iter->node_->finish())) {
@@ -2884,7 +3058,7 @@ bool btree<P>::try_merge_or_rebalance(iterator *iter) {
 
 template <typename P>
 void btree<P>::try_shrink() {
-  node_type *orig_root = root();
+  node_type* orig_root = root();
   if (orig_root->count() > 0) {
     return;
   }
@@ -2893,11 +3067,11 @@ void btree<P>::try_shrink() {
     assert(size() == 0);
     mutable_root() = mutable_rightmost() = EmptyNode();
   } else {
-    node_type *child = orig_root->start_child();
+    node_type* child = orig_root->start_child();
     child->make_root();
     mutable_root() = child;
   }
-  node_type::clear_and_delete(orig_root, mutable_allocator());
+  node_type::deallocate_empty(orig_root, mutable_allocator());
 }
 
 template <typename P>
@@ -2917,9 +3091,7 @@ inline IterType btree<P>::internal_last(IterType iter) {
 }
 
 template <typename P>
-template <typename... Args>
-inline auto btree<P>::internal_emplace(iterator iter, Args &&...args)
-    -> iterator {
+auto btree<P>::prepare_emplace(iterator iter) -> iterator {
   if (iter.node_->is_internal()) {
     // We can't insert on an internal node. Instead, we'll insert after the
     // previous value which is guaranteed to be on a leaf node.
@@ -2927,21 +3099,21 @@ inline auto btree<P>::internal_emplace(iterator iter, Args &&...args)
     ++iter.position_;
   }
   const field_type max_count = iter.node_->max_count();
-  allocator_type *alloc = mutable_allocator();
+  allocator_type* alloc = mutable_allocator();
 
-  const auto transfer_and_delete = [&](node_type *old_node,
-                                       node_type *new_node) {
+  const auto transfer_and_delete = [&](node_type* old_node,
+                                       node_type* new_node) {
     new_node->transfer_n(old_node->count(), new_node->start(),
                          old_node->start(), old_node, alloc);
     new_node->set_finish(old_node->finish());
     old_node->set_finish(old_node->start());
     new_node->set_generation(old_node->generation());
-    node_type::clear_and_delete(old_node, alloc);
+    node_type::deallocate_empty(old_node, alloc);
   };
   const auto replace_leaf_root_node = [&](field_type new_node_size) {
     assert(iter.node_ == root());
-    node_type *old_root = iter.node_;
-    node_type *new_root = iter.node_ = new_leaf_root_node(new_node_size);
+    node_type* old_root = iter.node_;
+    node_type* new_root = iter.node_ = new_leaf_root_node(new_node_size);
     transfer_and_delete(old_root, new_root);
     mutable_root() = mutable_rightmost() = new_root;
   };
@@ -2967,12 +3139,12 @@ inline auto btree<P>::internal_emplace(iterator iter, Args &&...args)
     if (iter.node_->is_root()) {
       replace_leaf_root_node(max_count);
     } else {
-      node_type *old_node = iter.node_;
+      node_type* old_node = iter.node_;
       const bool was_rightmost = rightmost() == old_node;
       const bool was_leftmost = leftmost() == old_node;
-      node_type *parent = old_node->parent();
+      node_type* parent = old_node->parent();
       const field_type position = old_node->position();
-      node_type *new_node = iter.node_ = new_leaf_node(position, parent);
+      node_type* new_node = iter.node_ = new_leaf_node(position, parent);
       parent->set_child_noupdate_position(position, new_node);
       transfer_and_delete(old_node, new_node);
       if (was_rightmost) mutable_rightmost() = new_node;
@@ -2981,25 +3153,40 @@ inline auto btree<P>::internal_emplace(iterator iter, Args &&...args)
     }
   }
 #endif
-  iter.node_->emplace_value(static_cast<field_type>(iter.position_), alloc,
-                            std::forward<Args>(args)...);
+  assert(iter.position_ >= iter.node_->start());
+  assert(iter.position_ <= iter.node_->finish());
+  if (iter.position_ < iter.node_->finish()) {
+    const auto pos = static_cast<field_type>(iter.position_);
+    iter.node_->transfer_n_backward(iter.node_->finish() - pos,
+                                    /*dest_i=*/pos + 1, /*src_i=*/pos,
+                                    iter.node_, alloc);
+  }
+  return iter;
+}
+
+template <typename P>
+template <typename... Args>
+inline auto btree<P>::finish_emplace(iterator iter, Args&&... args)
+    -> iterator {
+  const auto pos = static_cast<field_type>(iter.position_);
+  iter.node_->value_init(pos, mutable_allocator(), std::forward<Args>(args)...);
+  iter.node_->set_finish(iter.node_->finish() + 1);
   assert(
-      iter.node_->is_ordered_correctly(static_cast<field_type>(iter.position_),
-                                       original_key_compare(key_comp())) &&
+      iter.node_->is_ordered_correctly(pos, original_key_compare(key_comp())) &&
       "If this assert fails, then either (1) the comparator may violate "
       "transitivity, i.e. comp(a,b) && comp(b,c) -> comp(a,c) (see "
       "https://en.cppreference.com/w/cpp/named_req/Compare), or (2) a "
       "key may have been mutated after it was inserted into the tree.");
-  ++size_;
+  ++mutable_size();
   iter.update_generation();
   return iter;
 }
 
 template <typename P>
 template <typename K>
-inline auto btree<P>::internal_locate(const K &key) const
+inline auto btree<P>::internal_locate(const K& key) const
     -> SearchResult<iterator, is_key_compare_to::value> {
-  iterator iter(const_cast<node_type *>(root()));
+  iterator iter(const_cast<node_type*>(root()));
   for (;;) {
     SearchResult<size_type, is_key_compare_to::value> res =
         iter.node_->lower_bound(key, key_comp());
@@ -3023,14 +3210,14 @@ inline auto btree<P>::internal_locate(const K &key) const
 
 template <typename P>
 template <typename K>
-auto btree<P>::internal_lower_bound(const K &key) const
+auto btree<P>::internal_lower_bound(const K& key) const
     -> SearchResult<iterator, is_key_compare_to::value> {
   if (!params_type::template can_have_multiple_equivalent_keys<K>()) {
     SearchResult<iterator, is_key_compare_to::value> ret = internal_locate(key);
     ret.value = internal_last(ret.value);
     return ret;
   }
-  iterator iter(const_cast<node_type *>(root()));
+  iterator iter(const_cast<node_type*>(root()));
   SearchResult<size_type, is_key_compare_to::value> res;
   bool seen_eq = false;
   for (;;) {
@@ -3048,8 +3235,8 @@ auto btree<P>::internal_lower_bound(const K &key) const
 
 template <typename P>
 template <typename K>
-auto btree<P>::internal_upper_bound(const K &key) const -> iterator {
-  iterator iter(const_cast<node_type *>(root()));
+auto btree<P>::internal_upper_bound(const K& key) const -> iterator {
+  iterator iter(const_cast<node_type*>(root()));
   for (;;) {
     iter.position_ = static_cast<int>(iter.node_->upper_bound(key, key_comp()));
     if (iter.node_->is_leaf()) {
@@ -3062,7 +3249,7 @@ auto btree<P>::internal_upper_bound(const K &key) const -> iterator {
 
 template <typename P>
 template <typename K>
-auto btree<P>::internal_find(const K &key) const -> iterator {
+auto btree<P>::internal_find(const K& key) const -> iterator {
   SearchResult<iterator, is_key_compare_to::value> res = internal_locate(key);
   if (res.HasMatch()) {
     if (res.IsEq()) {
@@ -3079,7 +3266,7 @@ auto btree<P>::internal_find(const K &key) const -> iterator {
 
 template <typename P>
 typename btree<P>::size_type btree<P>::internal_verify(
-    const node_type *node, const key_type *lo, const key_type *hi) const {
+    const node_type* node, const key_type* lo, const key_type* hi) const {
   assert(node->count() > 0);
   assert(node->count() <= node->max_count());
   if (lo) {
@@ -3088,7 +3275,8 @@ typename btree<P>::size_type btree<P>::internal_verify(
   if (hi) {
     assert(!compare_keys(*hi, node->key(node->finish() - 1)));
   }
-  for (int i = node->start() + 1; i < node->finish(); ++i) {
+  for (size_type i = static_cast<size_type>(node->start()) + 1;
+       i < static_cast<size_type>(node->finish()); ++i) {
     assert(!compare_keys(node->key(i), node->key(i - 1)));
   }
   size_type count = node->count();
@@ -3107,17 +3295,18 @@ typename btree<P>::size_type btree<P>::internal_verify(
 
 struct btree_access {
   template <typename BtreeContainer, typename Pred>
-  static auto erase_if(BtreeContainer &container, Pred pred) ->
+  static auto erase_if(BtreeContainer& container, Pred pred) ->
       typename BtreeContainer::size_type {
+    using size_type = typename BtreeContainer::size_type;
     const auto initial_size = container.size();
-    auto &tree = container.tree_;
-    auto *alloc = tree.mutable_allocator();
+    auto& tree = container.tree_;
+    auto* alloc = tree.mutable_allocator();
     for (auto it = container.begin(); it != container.end();) {
       if (!pred(*it)) {
         ++it;
         continue;
       }
-      auto *node = it.node_;
+      auto* node = it.node_;
       if (node->is_internal()) {
         // Handle internal nodes normally.
         it = container.erase(it);
@@ -3134,11 +3323,13 @@ struct btree_access {
         if (pred(*it)) {
           node->value_destroy(it.position_, alloc);
         } else {
-          node->transfer(node->slot(to_pos++), node->slot(it.position_), alloc);
+          node->transfer(node->slot(static_cast<size_type>(to_pos++)),
+                         node->slot(static_cast<size_type>(it.position_)),
+                         alloc);
         }
       }
       const int num_deleted = node->finish() - to_pos;
-      tree.size_ -= num_deleted;
+      tree.mutable_size() -= static_cast<size_type>(num_deleted);
       node->set_finish(to_pos);
       it.position_ = to_pos;
       it = tree.rebalance_after_delete(it);

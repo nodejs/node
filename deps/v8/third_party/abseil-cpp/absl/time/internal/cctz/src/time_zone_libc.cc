@@ -218,6 +218,7 @@ std::time_t find_trans(std::time_t lo, std::time_t hi, tm_gmtoff_t offset) {
 }  // namespace
 
 std::unique_ptr<TimeZoneLibC> TimeZoneLibC::Make(const std::string& name) {
+  if (name != "localtime" && name != "UTC") return nullptr;
   return std::unique_ptr<TimeZoneLibC>(new TimeZoneLibC(name));
 }
 

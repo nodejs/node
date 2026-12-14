@@ -69,10 +69,12 @@ bool VirtualAddressSpacePageAllocator::ReleasePages(void* ptr, size_t size,
   DCHECK_LE(new_size, size);
 
   MutexGuard guard(&mutex_);
-  // Will fail if the allocation was resized previously, which is desired.
   Address address = reinterpret_cast<Address>(ptr);
+  if (!vas_->DecommitPages(address + new_size, size - new_size)) [[unlikely]] {
+    return false;
+  }
+  // Will fail if the allocation was resized previously, which is desired.
   resized_allocations_.insert({address, size});
-  CHECK(vas_->DecommitPages(address + new_size, size - new_size));
   return true;
 }
 

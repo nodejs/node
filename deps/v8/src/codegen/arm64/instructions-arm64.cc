@@ -23,63 +23,6 @@ void Instruction::SetInstructionBits(Instr new_instr,
   }
 }
 
-bool Instruction::IsLoad() const {
-  if (Mask(LoadStoreAnyFMask) != LoadStoreAnyFixed) {
-    return false;
-  }
-
-  if (Mask(LoadStorePairAnyFMask) == LoadStorePairAnyFixed) {
-    return Mask(LoadStorePairLBit) != 0;
-  } else {
-    LoadStoreOp op = static_cast<LoadStoreOp>(Mask(LoadStoreMask));
-    switch (op) {
-      case LDRB_w:
-      case LDRH_w:
-      case LDR_w:
-      case LDR_x:
-      case LDRSB_w:
-      case LDRSB_x:
-      case LDRSH_w:
-      case LDRSH_x:
-      case LDRSW_x:
-      case LDR_b:
-      case LDR_h:
-      case LDR_s:
-      case LDR_d:
-      case LDR_q:
-        return true;
-      default:
-        return false;
-    }
-  }
-}
-
-bool Instruction::IsStore() const {
-  if (Mask(LoadStoreAnyFMask) != LoadStoreAnyFixed) {
-    return false;
-  }
-
-  if (Mask(LoadStorePairAnyFMask) == LoadStorePairAnyFixed) {
-    return Mask(LoadStorePairLBit) == 0;
-  } else {
-    LoadStoreOp op = static_cast<LoadStoreOp>(Mask(LoadStoreMask));
-    switch (op) {
-      case STRB_w:
-      case STRH_w:
-      case STR_w:
-      case STR_x:
-      case STR_b:
-      case STR_h:
-      case STR_s:
-      case STR_d:
-      case STR_q:
-        return true;
-      default:
-        return false;
-    }
-  }
-}
-
 static uint64_t RotateRight(uint64_t value, unsigned int rotate,
                             unsigned int width) {
   DCHECK_LE(width, 64);
@@ -164,36 +107,6 @@ float Instruction::ImmNEONFP32() const { return Imm8ToFP32(ImmNEONabcdefgh()); }
 
 double Instruction::ImmNEONFP64() const {
   return Imm8ToFP64(ImmNEONabcdefgh());
-}
-
-unsigned CalcLSDataSizeLog2(LoadStoreOp op) {
-  DCHECK_EQ(LSSize_offset + LSSize_width, kInstrSize * 8);
-  unsigned size_log2 = static_cast<Instr>(op) >> LSSize_offset;
-  if ((op & LSVector_mask) != 0) {
-    // Vector register memory operations encode the access size in the "size"
-    // and "opc" fields.
-    if (size_log2 == 0 && ((op & LSOpc_mask) >> LSOpc_offset) >= 2) {
-      size_log2 = kQRegSizeLog2;
-    }
-  }
-  return size_log2;
-}
-
-unsigned CalcLSPairDataSize(LoadStorePairOp op) {
-  static_assert(kXRegSize == kDRegSize, "X and D registers must be same size.");
-  static_assert(kWRegSize == kSRegSize, "W and S registers must be same size.");
-  switch (op) {
-    case STP_q:
-    case LDP_q:
-      return kQRegSizeLog2;
-    case STP_x:
-    case LDP_x:
-    case STP_d:
-    case LDP_d:
-      return kXRegSizeLog2;
-    default:
-      return kWRegSizeLog2;
-  }
 }
 
 int64_t Instruction::ImmPCOffset() {

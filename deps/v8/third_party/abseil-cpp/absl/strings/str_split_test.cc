@@ -34,12 +34,14 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/algorithm/container.h"
+#include "absl/base/config.h"
 #include "absl/base/macros.h"
 #include "absl/container/btree_map.h"
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/node_hash_map.h"
 #include "absl/hash/hash.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 
 namespace {
@@ -1087,6 +1089,47 @@ TEST(Split, WorksWithLargeStrings) {
     EXPECT_EQ('x', v[0][3]);
     EXPECT_EQ("", v[1]);
   }
+}
+
+TEST(Split, ByStringLinearScaling) {
+#if defined(ABSL_HAVE_ADDRESS_SANITIZER) || \
+    defined(ABSL_HAVE_MEMORY_SANITIZER) || defined(ABSL_HAVE_THREAD_SANITIZER)
+  constexpr size_t kLargeSize = 512 << 10;
+#else
+  constexpr size_t kLargeSize = 4 << 20;
+#endif
+  const std::string a_haystack(kLargeSize, 'a');
+
+  // 1. Suffix mismatch: 'a'*(N/2 - 1) + 'b'.
+  const std::string a_then_b = std::string(kLargeSize / 2 - 1, 'a') + "b";
+  std::vector<absl::string_view> pieces = absl::StrSplit(a_haystack, a_then_b);
+  EXPECT_THAT(pieces, ElementsAre(a_haystack));
+
+  // 2. Prefix mismatch: 'b' + 'a'*(N/2 - 1).
+  const std::string b_then_a = "b" + std::string(kLargeSize / 2 - 1, 'a');
+  pieces = absl::StrSplit(a_haystack, b_then_a);
+  EXPECT_THAT(pieces, ElementsAre(a_haystack));
+
+  // 3. Period-2 Two-Way adversarial case: ("ab")^k + "cc" + ("ab")^k in
+  // ("ab")^(N/2), where BMH alone would be quadratic.
+  std::string ab_haystack;
+  ab_haystack.reserve(kLargeSize);
+  while (ab_haystack.size() < kLargeSize) {
+    ab_haystack.append("abab");
+  }
+  ab_haystack.resize(kLargeSize);
+
+  const absl::string_view ab_quarter =
+      absl::string_view(ab_haystack).substr(0, kLargeSize / 4);
+  const std::string ab_adversarial = absl::StrCat(ab_quarter, "cc", ab_quarter);
+  pieces = absl::StrSplit(ab_haystack, ab_adversarial);
+  EXPECT_THAT(pieces, ElementsAre(ab_haystack));
+
+  // Place one actual delimiter occurrence in the middle and verify split.
+  const std::string with_delim =
+      absl::StrCat(ab_quarter, ab_adversarial, ab_quarter);
+  pieces = absl::StrSplit(with_delim, ab_adversarial);
+  EXPECT_THAT(pieces, ElementsAre(ab_quarter, ab_quarter));
 }
 
 TEST(SplitInternalTest, TypeTraits) {

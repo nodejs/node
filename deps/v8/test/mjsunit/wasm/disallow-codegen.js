@@ -131,14 +131,44 @@ async function StreamingTestWasmFail() {
   }
 }
 
+function SyncInstanceFail() {
+  print('sync wasm module instance (fail)...');
+  %DisallowWasmCodegen(false);
+  let module = new WebAssembly.Module(buffer);
+  %DisallowWasmCodegen(true);
+  try {
+    let instance = new WebAssembly.Instance(module);
+    assertUnreachable();
+  } catch (e) {
+    print("  " + e);
+    assertInstanceof(e, WebAssembly.CompileError);
+  }
+}
+
+async function AsyncInstantiateModuleFail() {
+  print('async wasm module instantiate module (fail)...');
+  %DisallowWasmCodegen(false);
+  let module = new WebAssembly.Module(buffer);
+  %DisallowWasmCodegen(true);
+  try {
+    let instance = await WebAssembly.instantiate(module);
+    assertUnreachable();
+  } catch (e) {
+    print("  " + e);
+    assertInstanceof(e, WebAssembly.CompileError);
+  }
+}
+
 async function RunAll() {
   SyncTestOk();
   AsyncTestOk();
   await StreamingTestOk();
   await StreamingTestFail();
   SyncTestWasmFail();
+  SyncInstanceFail();
   await AsyncTestWasmFail();
   await AsyncTestWasmWithInstantiateFail();
+  await AsyncInstantiateModuleFail();
   await StreamingTestWasmFail()
 }
 

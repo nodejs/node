@@ -26,7 +26,7 @@ namespace cctz {
 std::unique_ptr<TimeZoneIf> TimeZoneIf::UTC() { return TimeZoneInfo::UTC(); }
 
 std::unique_ptr<TimeZoneIf> TimeZoneIf::Make(const std::string& name) {
-  // Support "libc:localtime" and "libc:*" to access the legacy
+  // Support "libc:localtime" and "libc:UTC" to access the legacy
   // localtime and UTC support respectively from the C library.
   // NOTE: The "libc:*" zones are internal, test-only interfaces, and
   // are subject to change/removal without notice. Do not use them.

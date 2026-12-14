@@ -283,6 +283,18 @@ RUNTIME_FUNCTION(Runtime_InstallSFICode) {
     DisallowGarbageCollection no_gc;
     Tagged<SharedFunctionInfo> sfi = function->shared();
     DCHECK(sfi->is_compiled());
+    if (function->has_feedback_vector()) {
+      Tagged<FeedbackVector> feedback_vector = function->feedback_vector();
+      CHECK_EQ(feedback_vector->length().value(),
+               sfi->feedback_metadata()->slot_count());
+      CHECK_EQ(feedback_vector->closure_feedback_cell_array()->length().value(),
+               static_cast<uint32_t>(
+                   sfi->feedback_metadata()->create_closure_slot_count()));
+    } else if (function->has_closure_feedback_cell_array()) {
+      CHECK_EQ(function->closure_feedback_cell_array()->length().value(),
+               static_cast<uint32_t>(
+                   sfi->feedback_metadata()->create_closure_slot_count()));
+    }
     Tagged<Code> sfi_code = sfi->GetCode(isolate);
     if (V8_LIKELY(sfi_code->kind() != CodeKind::BASELINE ||
                   function->has_feedback_vector())) {
@@ -516,7 +528,13 @@ void GetOsrOffsetAndFunctionForOSR(Isolate* isolate, BytecodeOffset* osr_offset,
   *function = handle(frame->function(), isolate);
 
   DCHECK(!osr_offset->IsNone());
-  DCHECK((*function)->shared()->HasBytecodeArray());
+  Tagged<SharedFunctionInfo> shared = (*function)->shared();
+  bool has_bytecode_array = shared->HasBytecodeArray();
+  SBXCHECK(has_bytecode_array);
+  Tagged<BytecodeArray> active_bytecode =
+      shared->GetActiveBytecodeArray(isolate);
+  Tagged<BytecodeArray> frame_bytecode = frame->GetBytecodeArray();
+  SBXCHECK_EQ(active_bytecode, frame_bytecode);
 }
 
 Tagged<Object> CompileOptimizedOSR(Isolate* isolate,
@@ -554,7 +572,7 @@ Tagged<Object> CompileOptimizedOSR(Isolate* isolate,
 
 #ifdef DEBUG
   Tagged<DeoptimizationData> data = result->deoptimization_data();
-  DCHECK_EQ(BytecodeOffset(data->OsrBytecodeOffset().value()), osr_offset);
+  DCHECK_EQ(result->osr_offset(), osr_offset);
   DCHECK_GE(data->OsrPcOffset().value(), 0);
 #endif  // DEBUG
 
@@ -628,7 +646,8 @@ RUNTIME_FUNCTION(Runtime_NotifyDeoptimized) {
 
   // Some deopts don't invalidate InstructionStream (e.g. lazy deopts, or when
   // preparing for OSR from Maglev to Turbofan).
-  if (code_validity == Deoptimizer::CodeValidity::kUnaffected) {
+  if (code_validity == Deoptimizer::CodeValidity::kUnaffected ||
+      code_validity == Deoptimizer::CodeValidity::kUnaffectedOsr) {
     // If there's a turbolevved inner OSR loop and a maglevved outer OSR loop,
     // force the outer loop to be turbolevved.
     //
@@ -653,6 +672,23 @@ RUNTIME_FUNCTION(Runtime_NotifyDeoptimized) {
     if (deopt_reason == DeoptimizeReason::kPrepareForOnStackReplacement &&
         function->ActiveTierIsMaglev(isolate)) {
       isolate->tiering_manager()->MarkForTurboFanOptimization(*function);
+    }
+
+    // OSR code that deopts outside of its loop stays cached, so each later
+    // call enters it and may deopt again. Tier up the function itself.
+    if (code_validity == Deoptimizer::CodeValidity::kUnaffectedOsr &&
+        !function->IsTieringRequestedOrInProgress(isolate)) {
+      if (optimized_code->kind() == CodeKind::TURBOFAN_JS) {
+        if (!function->ActiveTierIsTurbofan(isolate)) {
+          isolate->tiering_manager()->MarkForTurboFanOptimization(*function);
+        }
+      } else {
+        DCHECK_EQ(optimized_code->kind(), CodeKind::MAGLEV);
+        if (function->ActiveTierIsIgnition(isolate) ||
+            function->ActiveTierIsBaseline(isolate)) {
+          isolate->tiering_manager()->MarkForMaglevOptimization(*function);
+        }
+      }
     }
 
     return ReadOnlyRoots(isolate).undefined_value();
@@ -842,15 +878,21 @@ static Tagged<Object> CompileGlobalEval(
 
   // Check if native context allows code generation from
   // strings. Throw an exception if it doesn't.
-  MaybeDirectHandle<String> source;
-  bool unknown_object;
-  std::tie(source, unknown_object) = Compiler::ValidateDynamicCompilationSource(
-      isolate, native_context, source_object);
-  // If the argument is an unhandled string time, bounce to GlobalEval.
-  if (unknown_object) {
-    return native_context->global_eval_fun();
+  std::optional<Compiler::ValidatedCompilationSource> validated =
+      Compiler::ValidateDynamicCompilationSourceForEval(
+          isolate, native_context, source_object,
+          v8::CodeCompilationType::kDirectEval);
+  if (!validated) {
+    return ReadOnlyRoots(isolate).exception();
   }
-  if (source.is_null()) {
+  // If the argument is an unhandled non-String object, return a builtin that
+  // yields the first argument (or undefined if none) directly instead of
+  // bouncing back to GlobalEval, which would invoke the codegen callback a
+  // second time.
+  if (validated->unhandled_object) {
+    return native_context->global_eval_return_first_arg_fun();
+  }
+  if (validated->source.is_null()) {
     Handle<Object> error_message =
         native_context->ErrorMessageForCodeGenerationFromStrings();
     DirectHandle<Object> error;
@@ -879,8 +921,8 @@ static Tagged<Object> CompileGlobalEval(
   ASSIGN_RETURN_ON_EXCEPTION_VALUE(
       isolate, compiled,
       Compiler::GetFunctionFromEval(
-          isolate, source.ToHandleChecked(), outer_info, context, language_mode,
-          restriction, kNoSourcePosition, eval_position,
+          isolate, validated->source.ToHandleChecked(), outer_info, context,
+          language_mode, restriction, kNoSourcePosition, eval_position,
           ParsingWhileDebugging::kNo, private_name_lookup_skips_outer_class),
       ReadOnlyRoots(isolate).exception());
   return *compiled;

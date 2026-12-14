@@ -265,6 +265,9 @@ class SnapshotTable {
   // Returns true if {current_snapshot_} is sealed.
   bool IsSealed() { return current_snapshot_->IsSealed(); }
 
+ protected:
+  Zone* zone() const { return zone_; }
+
  private:
   Zone* zone_;
   ZoneDeque<TableEntry> table_{zone_};
@@ -553,25 +556,28 @@ class ChangeTrackingSnapshotTable : public SnapshotTable<Value, KeyData> {
     StartNewSnapshot(base::VectorOf(predecessors), merge_fun);
   }
 
-  void Set(Key key, Value new_value) {
+  bool Set(Key key, Value new_value) {
     Value old_value = Super::Get(key);
     if (Super::Set(key, std::move(new_value))) {
       static_cast<Derived*>(this)->OnValueChange(key, old_value,
                                                  Super::Get(key));
+      return true;
     }
-  }
-
-  void SetNoNotify(Key key, Value new_value) {
-    Super::Set(key, std::move(new_value));
+    return false;
   }
 
   Key NewKey(KeyData data, Value initial_value = Value{}) {
     Key key = Super::NewKey(std::move(data), std::move(initial_value));
-    static_cast<Derived*>(this)->OnNewKey(key, Super::Get(key));
+    NotifyNewKey(key);
     return key;
   }
   Key NewKey(Value initial_value = Value{}) {
     return NewKey(KeyData{}, initial_value);
+  }
+
+ protected:
+  void NotifyNewKey(Key key) {
+    static_cast<Derived*>(this)->OnNewKey(key, Super::Get(key));
   }
 };
 

@@ -1,0 +1,193 @@
+Checks restart frame with inlined constructors, construct stubs, and extra arguments.
+Case 1: Inlined derived constructor and inlined callee.
+Paused at (after evaluation):
+    state.shouldBreak = false;
+    #debugger;
+  }
+
+Pause stack:
+  breaker:7 (canBeRestarted = true)
+  helper:14 (canBeRestarted = true)
+  Derived:21 (canBeRestarted = false)
+  outerWithCtor:28 (canBeRestarted = true)
+
+Restarting function "Derived" ...
+Failed to restart function "Derived":
+{
+    code : -32000
+    message : Restarting frame failed
+}
+Restarting function "helper" ...
+Paused at (after restart):
+function helper(a) {
+  #state.log.push('helper');
+  return breaker(a + 1);
+
+Result: 16
+Called functions: outerWithCtor,Derived,helper,breaker,helper,breaker
+
+Case 2: Inlined callee with extra arguments.
+Paused at (after evaluation):
+    state.shouldBreak = false;
+    #debugger;
+  }
+
+Pause stack:
+  breaker:7 (canBeRestarted = true)
+  extraHelper:34 (canBeRestarted = true)
+  outerWithExtraArgs:39 (canBeRestarted = true)
+
+Restarting function "extraHelper" ...
+Paused at (after restart):
+  'use strict';
+  #state.log.push('extraHelper:' + a + ':' + arguments.length + ':' + arguments[2]);
+  return breaker(a + arguments[1] + arguments[2]);
+
+Result: 55
+Called functions: outerWithExtraArgs,extraHelper:5:3:30,breaker,extraHelper:5:3:30,breaker
+
+Case 3: Outermost optimized constructor with inlined callee.
+Paused at (after evaluation):
+    state.shouldBreak = false;
+    #debugger;
+  }
+
+Pause stack:
+  breaker:7 (canBeRestarted = true)
+  ctorHelper:44 (canBeRestarted = true)
+  OuterCtor:51 (canBeRestarted = false)
+
+Restarting function "OuterCtor" ...
+Failed to restart function "OuterCtor":
+{
+    code : -32000
+    message : Restarting frame failed
+}
+Restarting function "ctorHelper" ...
+Paused at (after restart):
+function ctorHelper(a) {
+  #state.log.push('ctorHelper');
+  return breaker(a + 1);
+
+Result: 26
+Called functions: OuterCtor,ctorHelper,breaker,ctorHelper,breaker
+
+Case 4: Optimized caller calling non-inlined derived constructor.
+Paused at (after evaluation):
+    state.shouldBreak = false;
+    #debugger;
+  }
+
+Pause stack:
+  breaker:7 (canBeRestarted = true)
+  NonInlinedDerived:60 (canBeRestarted = false)
+  outerCallingNonInlinedDerived:67 (canBeRestarted = true)
+
+Restarting function "NonInlinedDerived" ...
+Failed to restart function "NonInlinedDerived":
+{
+    code : -32000
+    message : Restarting frame failed
+}
+Result: 35
+Called functions: outerCallingNonInlinedDerived,NonInlinedDerived,breaker
+
+Case 5: Optimized caller calling non-inlined ordinary constructor.
+Paused at (after evaluation):
+    state.shouldBreak = false;
+    #debugger;
+  }
+
+Pause stack:
+  breaker:7 (canBeRestarted = true)
+  NonInlinedPlain:72 (canBeRestarted = false)
+  outerCallingNonInlinedPlain:78 (canBeRestarted = true)
+
+Restarting function "NonInlinedPlain" ...
+Failed to restart function "NonInlinedPlain":
+{
+    code : -32000
+    message : Restarting frame failed
+}
+Restarting function "outerCallingNonInlinedPlain" ...
+Paused at (after restart):
+function outerCallingNonInlinedPlain(x) {
+  #state.log.push('outerCallingNonInlinedPlain');
+  const o = new NonInlinedPlain(x);
+
+Result: 5:true
+Called functions: outerCallingNonInlinedPlain,NonInlinedPlain,breaker,outerCallingNonInlinedPlain,NonInlinedPlain,breaker
+
+Case 6: Optimized caller calling non-inlined optimized constructor with inlined callee.
+Paused at (after evaluation):
+    state.shouldBreak = false;
+    #debugger;
+  }
+
+Pause stack:
+  breaker:7 (canBeRestarted = true)
+  optCtorHelper:84 (canBeRestarted = true)
+  NonInlinedOptPlain:114 (canBeRestarted = false)
+  outerCallingNonInlinedOptPlain:120 (canBeRestarted = true)
+
+Restarting function "NonInlinedOptPlain" ...
+Failed to restart function "NonInlinedOptPlain":
+{
+    code : -32000
+    message : Restarting frame failed
+}
+Restarting function "optCtorHelper" ...
+Paused at (after restart):
+function optCtorHelper(a) {
+  #state.log.push('optCtorHelper');
+  return breaker(a + 1);
+
+Result: 6:true
+Called functions: outerCallingNonInlinedOptPlain,NonInlinedOptPlain,optCtorHelper,breaker,optCtorHelper,breaker
+
+Case 7: Optimized caller invoking new Promise(executor) keeps executor restartable.
+Paused at (after evaluation):
+    state.shouldBreak = false;
+    #debugger;
+  }
+
+Pause stack:
+  breaker:7 (canBeRestarted = true)
+  promiseExecutor:126 (canBeRestarted = true)
+  outerPromise:131 (canBeRestarted = true)
+
+Restarting function "promiseExecutor" ...
+Paused at (after restart):
+function promiseExecutor(resolve) {
+  #state.log.push('promiseExecutor');
+  resolve(breaker(9));
+
+Result: ok
+Called functions: outerPromise,promiseExecutor,breaker,promiseExecutor,breaker
+
+Case 8: Inlined ordinary constructor and inlined callee.
+Paused at (after evaluation):
+    state.shouldBreak = false;
+    #debugger;
+  }
+
+Pause stack:
+  breaker:7 (canBeRestarted = true)
+  plainHelper:137 (canBeRestarted = true)
+  InlinedPlain:142 (canBeRestarted = false)
+  outerWithInlinedPlain:148 (canBeRestarted = true)
+
+Restarting function "InlinedPlain" ...
+Failed to restart function "InlinedPlain":
+{
+    code : -32000
+    message : Restarting frame failed
+}
+Restarting function "plainHelper" ...
+Paused at (after restart):
+function plainHelper(a) {
+  #state.log.push('plainHelper');
+  return breaker(a + 1);
+
+Result: 6:true
+Called functions: outerWithInlinedPlain,InlinedPlain,plainHelper,breaker,plainHelper,breaker

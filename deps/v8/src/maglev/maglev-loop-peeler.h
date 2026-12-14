@@ -10,6 +10,7 @@
 #include "src/maglev/maglev-basic-block.h"
 #include "src/maglev/maglev-graph.h"
 #include "src/maglev/maglev-ir.h"
+#include "src/maglev/maglev-node-cloning.h"
 #include "src/maglev/maglev-tracer.h"
 #include "src/zone/zone-containers.h"
 
@@ -18,19 +19,25 @@ namespace v8::internal::maglev {
 using BlockMap = ZoneAbslFlatHashMap<BasicBlock*, BasicBlock*>;
 using BlockSet = ZoneAbslFlatHashSet<BasicBlock*>;
 using PhiMap = ZoneAbslFlatHashMap<Phi*, Phi*>;
-using ValueMap = ZoneAbslFlatHashMap<ValueNode*, ValueNode*>;
+using ValueHeaderMap = ZoneAbslFlatHashMap<ValueNode*, BasicBlock*>;
+using ValueSet = ZoneAbslFlatHashSet<ValueNode*>;
 
 // Performs non-eager loop peeling on a fully built Maglev graph.
 class MaglevLoopPeeler {
  public:
   explicit MaglevLoopPeeler(Graph* graph)
-      : graph_(graph), tracer_(graph->compilation_info()) {}
+      : graph_(graph),
+        tracer_(graph->compilation_info()),
+        loop_headers_(graph->zone()),
+        peeled_body_values_(graph->zone()) {}
 
   bool Run();
 
  private:
   Graph* graph_;
   Tracer tracer_;
+  ZoneVector<BasicBlock*> loop_headers_;
+  ValueHeaderMap peeled_body_values_;
   Zone* zone() const { return graph_->zone(); }
 
   struct ExitEdge {
@@ -44,9 +51,11 @@ class MaglevLoopPeeler {
     BasicBlock* preheader = nullptr;  // Header's forward predecessor.
     ZoneVector<BasicBlock*> body;
     BlockSet body_set;           // For O(1) lookup.
+    ValueSet body_values;        // Non-header-phi values defined in body.
     ZoneVector<ExitEdge> exits;  // One entry per exit edge from a body
                                  // block to a block outside the body
-    explicit LoopInfo(Zone* zone) : body(zone), body_set(zone), exits(zone) {}
+    explicit LoopInfo(Zone* zone)
+        : body(zone), body_set(zone), body_values(zone), exits(zone) {}
 
     BasicBlock* header() const { return body.front(); }
     BasicBlock* backedge() const { return body.back(); }
@@ -76,7 +85,7 @@ class MaglevLoopPeeler {
   struct PeelContext {
     const LoopInfo& loop;
     BlockMap block_map;
-    ValueMap value_map;
+    NodeCloner cloner;
     ZoneVector<ExitEdgeSplits> exit_edge_splits;
 
     // Flattened Peel-Exit-Merge (PEM) state.
@@ -90,18 +99,18 @@ class MaglevLoopPeeler {
     // targets.
     int pem_pred_id = 0;
 
-    PeelContext(const LoopInfo& loop, Zone* zone)
+    PeelContext(const LoopInfo& loop, Graph* graph)
         : loop(loop),
-          block_map(zone),
-          value_map(zone),
-          exit_edge_splits(loop.exits.size(), zone),
-          header_phi_to_pem_phi(zone) {}
+          block_map(graph->zone()),
+          cloner(graph),
+          exit_edge_splits(loop.exits.size(), graph->zone()),
+          header_phi_to_pem_phi(graph->zone()) {}
   };
 
   void ResolveLoopHeader();
 
   std::optional<LoopInfo> BuildLoopInfo(BasicBlock* header);
-  bool IsCloneable(const LoopInfo& loop) const;
+  bool IsCloneable(LoopInfo& loop) const;
 
   void CloneBodySubgraph(PeelContext& ctx);
   void BuildPeelExitMerge(PeelContext& ctx);
@@ -110,6 +119,7 @@ class MaglevLoopPeeler {
   void RetargetOriginalLoopExits(PeelContext& ctx);
   void RewireLoopConnections(PeelContext& ctx);
   void RewireDownstreamPhiRefs(PeelContext& ctx);
+  void RemovePeeledBodyValuesFromBackedgeKNAs();
   void SplicePeeledBlocks(PeelContext& ctx);
 
   void PeelLoop(const LoopInfo& loop);

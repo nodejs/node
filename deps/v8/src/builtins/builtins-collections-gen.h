@@ -5,6 +5,8 @@
 #ifndef V8_BUILTINS_BUILTINS_COLLECTIONS_GEN_H_
 #define V8_BUILTINS_BUILTINS_COLLECTIONS_GEN_H_
 
+#include <optional>
+
 #include "src/codegen/code-stub-assembler.h"
 
 namespace v8 {
@@ -34,13 +36,26 @@ class BaseCollectionsAssembler : public CodeStubAssembler {
   enum Variant { kMap, kSet, kWeakMap, kWeakSet };
 
   // Adds an entry to a collection.  For Maps, properly handles extracting the
-  // key and value from the entry (see LoadKeyValue()).
+  // key and value from the entry (see LoadKeyValue()).  When {add_function} is
+  // std::nullopt, calls the internal TFS builtins directly instead of invoking
+  // a JS function to avoid stack-check interrupts and prototype entry
+  // breakpoints while the fast array loop holds cached elements and length.
   void AddConstructorEntry(Variant variant, TNode<Context> context,
-                           TNode<JSAny> collection, TNode<Object> add_function,
+                           TNode<JSAny> collection,
+                           std::optional<TNode<Object>> add_function,
                            TNode<JSAny> key_value,
                            Label* if_may_have_side_effects = nullptr,
                            Label* if_exception = nullptr,
                            TVariable<Object>* var_exception = nullptr);
+
+  // Validates that {key} can be held weakly and inserts ({key}, {value}) into
+  // {collection} via Builtin::kWeakCollectionSet, avoiding a JS prototype call
+  // during fast construction and sharing the check/set path with prototype
+  // mutators.
+  void AddWeakCollectionEntryFast(TNode<Context> context,
+                                  TNode<JSAny> collection, TNode<Object> key,
+                                  TNode<Object> value,
+                                  MessageTemplate invalid_key_message);
 
   virtual void GetEntriesIfFastCollectionOrIterable(
       Variant variant, TNode<Object> initial_entries, TNode<Context> context,

@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <ios>
 #include <memory>
 #include <ostream>
@@ -36,7 +37,6 @@
 #include "absl/base/internal/sysinfo.h"
 #include "absl/base/log_severity.h"
 #include "absl/base/nullability.h"
-#include "absl/container/inlined_vector.h"
 #include "absl/debugging/internal/examine_stack.h"
 #include "absl/log/globals.h"
 #include "absl/log/internal/append_truncated.h"
@@ -147,63 +147,21 @@ void WriteToStream(const char* data, void* os) {
 }
 }  // namespace
 
-struct LogMessage::LogMessageData final {
-  LogMessageData(absl::string_view file, int line,
-                 absl::LogSeverity severity, absl::Time timestamp);
-  LogMessageData(const LogMessageData&) = delete;
-  LogMessageData& operator=(const LogMessageData&) = delete;
-
-  // `LogEntry` sent to `LogSink`s; contains metadata.
-  absl::LogEntry entry;
-
-  // true => this was first fatal msg
-  bool first_fatal;
-  // true => all failures should be quiet
-  bool fail_quietly;
-  // true => PLOG was requested
-  bool is_perror;
-
-  // Extra `LogSink`s to log to, in addition to `global_sinks`.
-  absl::InlinedVector<absl::LogSink* absl_nonnull, 16> extra_sinks;
-  // If true, log to `extra_sinks` but not to `global_sinks` or hardcoded
-  // non-sink targets (e.g. stderr, log files).
-  bool extra_sinks_only;
-
-  std::ostream manipulated;  // ostream with IO manipulators applied
-
-  // A `logging.proto.Event` proto message is built into `encoded_buf`.
-  std::array<char, kLogMessageBufferSize> encoded_buf;
-  // `encoded_remaining()` is the suffix of `encoded_buf` that has not been
-  // filled yet.  If a datum to be encoded does not fit into
-  // `encoded_remaining()` and cannot be truncated to fit, the size of
-  // `encoded_remaining()` will be zeroed to prevent encoding of any further
-  // data.  Note that in this case its `data()` pointer will not point past the
-  // end of `encoded_buf`.
-  // The first use of `encoded_remaining()` is our chance to record metadata
-  // after any modifications (e.g. by `AtLocation()`) but before any data have
-  // been recorded.  We want to record metadata before data so that data are
-  // preferentially truncated if we run out of buffer.
-  absl::Span<char>& encoded_remaining() {
-    if (encoded_remaining_actual_do_not_use_directly.data() == nullptr) {
-      encoded_remaining_actual_do_not_use_directly =
-          absl::MakeSpan(encoded_buf);
-      InitializeEncodingAndFormat();
-    }
-    return encoded_remaining_actual_do_not_use_directly;
+absl::Span<char>& LogMessage::LogMessageData::encoded_remaining() {
+  if (encoded_remaining_actual_do_not_use_directly.data() == nullptr) {
+    encoded_remaining_actual_do_not_use_directly = absl::MakeSpan(encoded_buf);
+    InitializeEncodingAndFormat();
   }
-  absl::Span<char> encoded_remaining_actual_do_not_use_directly;
+  return encoded_remaining_actual_do_not_use_directly;
+}
 
-  // A formatted string message is built in `string_buf`.
-  std::array<char, kLogMessageBufferSize> string_buf;
-
-  void InitializeEncodingAndFormat();
-  void FinalizeEncodingAndFormat();
-};
-
-LogMessage::LogMessageData::LogMessageData(absl::string_view file,
-                                           int line, absl::LogSeverity severity,
-                                           absl::Time timestamp)
-    : extra_sinks_only(false), manipulated(nullptr) {
+LogMessage::LogMessageData::LogMessageData(absl::string_view file, int line,
+                                           absl::LogSeverity severity,
+                                           absl::Time timestamp,
+                                           int saved_errno_in)
+    : saved_errno(saved_errno_in),
+      extra_sinks_only(false),
+      manipulated(nullptr) {
   // Legacy defaults for LOG's ostream:
   manipulated.setf(std::ios_base::showbase | std::ios_base::boolalpha);
   entry.full_filename_ = file;
@@ -278,8 +236,12 @@ LogMessage::LogMessage(const char* absl_nonnull file, int line,
   : LogMessage(absl::string_view(file), line, severity) {}
 LogMessage::LogMessage(absl::string_view file, int line,
                        absl::LogSeverity severity)
-    : data_(
-          std::make_unique<LogMessageData>(file, line, severity, absl::Now())) {
+    : data_([&] {
+        // Capture errno before absl::Now() or allocation alters it.
+        const int saved_errno = errno;
+        return std::make_unique<LogMessageData>(file, line, severity,
+                                                absl::Now(), saved_errno);
+      }()) {
   data_->first_fatal = false;
   data_->is_perror = false;
   data_->fail_quietly = false;
@@ -297,42 +259,39 @@ LogMessage::LogMessage(const char* absl_nonnull file, int line, WarningTag)
 LogMessage::LogMessage(const char* absl_nonnull file, int line, ErrorTag)
     : LogMessage(file, line, absl::LogSeverity::kError) {}
 
-// This cannot go in the header since LogMessageData is defined in this file.
-LogMessage::~LogMessage() = default;
+LogMessage::~LogMessage() {
+  const int saved_errno = data_->saved_errno;
+  data_.reset();
+  // Restore errno after deallocation since deleting the payload may alter it.
+  errno = saved_errno;
+}
 
-LogMessage& LogMessage::AtLocation(absl::string_view file, int line) {
+void LogMessage::AtLocationImpl(absl::string_view file, int line) {
   data_->entry.full_filename_ = file;
   data_->entry.base_filename_ = Basename(file);
   data_->entry.line_ = line;
   LogBacktraceIfNeeded();
-  return *this;
 }
 
-LogMessage& LogMessage::NoPrefix() {
-  data_->entry.prefix_ = false;
-  return *this;
-}
+void LogMessage::NoPrefixImpl() { data_->entry.prefix_ = false; }
 
-LogMessage& LogMessage::WithVerbosity(int verbose_level) {
+void LogMessage::WithVerbosityImpl(int verbose_level) {
   if (verbose_level == absl::LogEntry::kNoVerbosityLevel) {
     data_->entry.verbose_level_ = absl::LogEntry::kNoVerbosityLevel;
   } else {
     data_->entry.verbose_level_ = std::max(0, verbose_level);
   }
-  return *this;
 }
 
-LogMessage& LogMessage::WithTimestamp(absl::Time timestamp) {
+void LogMessage::WithTimestampImpl(absl::Time timestamp) {
   data_->entry.timestamp_ = timestamp;
-  return *this;
 }
 
-LogMessage& LogMessage::WithThreadID(absl::LogEntry::tid_t tid) {
+void LogMessage::WithThreadIDImpl(absl::LogEntry::tid_t tid) {
   data_->entry.tid_ = tid;
-  return *this;
 }
 
-LogMessage& LogMessage::WithMetadataFrom(const absl::LogEntry& entry) {
+void LogMessage::WithMetadataFromImpl(const absl::LogEntry& entry) {
   data_->entry.full_filename_ = entry.full_filename_;
   data_->entry.base_filename_ = entry.base_filename_;
   data_->entry.line_ = entry.line_;
@@ -341,26 +300,20 @@ LogMessage& LogMessage::WithMetadataFrom(const absl::LogEntry& entry) {
   data_->entry.verbose_level_ = entry.verbose_level_;
   data_->entry.timestamp_ = entry.timestamp_;
   data_->entry.tid_ = entry.tid_;
-  return *this;
 }
 
-LogMessage& LogMessage::WithPerror() {
-  data_->is_perror = true;
-  return *this;
-}
+void LogMessage::WithPerrorImpl() { data_->is_perror = true; }
 
-LogMessage& LogMessage::ToSinkAlso(absl::LogSink* absl_nonnull sink) {
+void LogMessage::ToSinkAlsoImpl(absl::LogSink* absl_nonnull sink) {
   ABSL_INTERNAL_CHECK(sink, "null LogSink*");
   data_->extra_sinks.push_back(sink);
-  return *this;
 }
 
-LogMessage& LogMessage::ToSinkOnly(absl::LogSink* absl_nonnull sink) {
+void LogMessage::ToSinkOnlyImpl(absl::LogSink* absl_nonnull sink) {
   ABSL_INTERNAL_CHECK(sink, "null LogSink*");
   data_->extra_sinks.clear();
   data_->extra_sinks.push_back(sink);
   data_->extra_sinks_only = true;
-  return *this;
 }
 
 #ifdef __ELF__
@@ -398,16 +351,6 @@ void LogMessage::FailQuietly() {
   // offer different guarantees about exit behavior than Fail does. (And as a
   // consequence for QCHECK and CHECK to offer different exit behaviors)
   _exit(1);
-}
-
-LogMessage& LogMessage::operator<<(const std::string& v) {
-  CopyToEncodedBuffer<StringType::kNotLiteral>(v);
-  return *this;
-}
-
-LogMessage& LogMessage::operator<<(absl::string_view v) {
-  CopyToEncodedBuffer<StringType::kNotLiteral>(v);
-  return *this;
 }
 
 LogMessage& LogMessage::operator<<(const std::wstring& v) {
@@ -449,22 +392,22 @@ LogMessage& LogMessage::operator<<(std::ios_base& (*m)(std::ios_base& os)) {
 }
 // NOLINTBEGIN(runtime/int)
 // NOLINTBEGIN(google-runtime-int)
-template LogMessage& LogMessage::operator<<(const char& v);
-template LogMessage& LogMessage::operator<<(const signed char& v);
-template LogMessage& LogMessage::operator<<(const unsigned char& v);
-template LogMessage& LogMessage::operator<<(const short& v);
-template LogMessage& LogMessage::operator<<(const unsigned short& v);
-template LogMessage& LogMessage::operator<<(const int& v);
-template LogMessage& LogMessage::operator<<(const unsigned int& v);
-template LogMessage& LogMessage::operator<<(const long& v);
-template LogMessage& LogMessage::operator<<(const unsigned long& v);
-template LogMessage& LogMessage::operator<<(const long long& v);
-template LogMessage& LogMessage::operator<<(const unsigned long long& v);
-template LogMessage& LogMessage::operator<<(void* const& v);
-template LogMessage& LogMessage::operator<<(const void* const& v);
-template LogMessage& LogMessage::operator<<(const float& v);
-template LogMessage& LogMessage::operator<<(const double& v);
-template LogMessage& LogMessage::operator<<(const bool& v);
+template void LogMessage::Stream(char v);
+template void LogMessage::Stream(signed char v);
+template void LogMessage::Stream(unsigned char v);
+template void LogMessage::Stream(short v);
+template void LogMessage::Stream(unsigned short v);
+template void LogMessage::Stream(int v);
+template void LogMessage::Stream(unsigned int v);
+template void LogMessage::Stream(long v);
+template void LogMessage::Stream(unsigned long v);
+template void LogMessage::Stream(long long v);
+template void LogMessage::Stream(unsigned long long v);
+template void LogMessage::Stream(void* absl_nullable v);
+template void LogMessage::Stream(const void* absl_nullable v);
+template void LogMessage::Stream(float v);
+template void LogMessage::Stream(double v);
+template void LogMessage::Stream(bool v);
 // NOLINTEND(google-runtime-int)
 // NOLINTEND(runtime/int)
 
@@ -472,8 +415,9 @@ void LogMessage::Flush() {
   if (data_->entry.log_severity() < absl::MinLogLevel()) return;
 
   if (data_->is_perror) {
-    InternalStream() << ": " << absl::base_internal::StrError(errno_saver_())
-                     << " [" << errno_saver_() << "]";
+    InternalStream() << ": "
+                     << absl::base_internal::StrError(data_->saved_errno)
+                     << " [" << data_->saved_errno << "]";
   }
 
   // Have we already seen a fatal message?
@@ -632,6 +576,27 @@ template void LogMessage::CopyToEncodedBuffer<LogMessage::StringType::kLiteral>(
     absl::string_view str);
 template void LogMessage::CopyToEncodedBuffer<
     LogMessage::StringType::kNotLiteral>(absl::string_view str);
+
+template <LogMessage::StringType str_type>
+ABSL_ATTRIBUTE_NOINLINE void LogMessage::CopyToEncodedBuffer(
+    const char* absl_nonnull str) {
+  CopyToEncodedBuffer<str_type>(absl::string_view(str));
+}
+template void LogMessage::CopyToEncodedBuffer<LogMessage::StringType::kLiteral>(
+    const char* absl_nonnull str);
+template void LogMessage::CopyToEncodedBuffer<
+    LogMessage::StringType::kNotLiteral>(const char* absl_nonnull str);
+
+template <LogMessage::StringType str_type>
+ABSL_ATTRIBUTE_NOINLINE void LogMessage::CopyToEncodedBuffer(
+    const std::string& str) {
+  CopyToEncodedBuffer<str_type>(absl::string_view(str));
+}
+template void LogMessage::CopyToEncodedBuffer<LogMessage::StringType::kLiteral>(
+    const std::string& str);
+template void LogMessage::CopyToEncodedBuffer<
+    LogMessage::StringType::kNotLiteral>(const std::string& str);
+
 template <LogMessage::StringType str_type>
 ABSL_ATTRIBUTE_NOINLINE void LogMessage::CopyToEncodedBuffer(char ch,
                                                              size_t num) {

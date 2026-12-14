@@ -2,13 +2,16 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "include/v8-function.h"
 #include "src/codegen/assembler-inl.h"
 #include "src/debug/debug-interface.h"
 #include "src/execution/frames-inl.h"
 #include "src/objects/property-descriptor.h"
 #include "src/utils/utils.h"
+#include "src/wasm/module-compiler.h"
 #include "src/wasm/wasm-debug.h"
 #include "src/wasm/wasm-engine.h"
+#include "src/wasm/wasm-module-builder.h"
 #include "src/wasm/wasm-objects-inl.h"
 #include "test/common/value-helper.h"
 #include "test/common/wasm/test-signatures.h"
@@ -288,7 +291,6 @@ WASM_COMPILED_EXEC_TEST(WasmCollectPossibleBreakpoints) {
   CppGCManaged<NativeModule>::Ptr native_module =
       instance->module_object()->native_module();
 
-  std::vector<debug::Location> locations;
   // Check all locations for function 0.
   CheckLocations(&runner, native_module.raw(), {0, 0}, {0, 10},
                  {{0, 1}, {0, 2}, {0, 4}, {0, 6}, {0, 7}});
@@ -636,6 +638,461 @@ WASM_COMPILED_EXEC_TEST(WasmBreakpointMultipleScripts) {
   CHECK(!WasmScript::ClearBreakPoint(script1, code_offset, bp2));
   retval = Execution::Call(isolate, main_fun_wrapper, global, {});
   CHECK_EQ(14, GetIntReturnValue(retval));
+}
+
+namespace {
+class SkipListBreakHandler : public debug::DebugDelegate {
+ public:
+  explicit SkipListBreakHandler(Isolate* isolate, int skipped_offset,
+                                std::vector<int>* hit_offsets,
+                                std::vector<int>* hit_breakpoint_ids,
+                                bool schedule_break_on_first = false)
+      : isolate_(isolate),
+        skipped_offset_(skipped_offset),
+        hit_offsets_(hit_offsets),
+        hit_breakpoint_ids_(hit_breakpoint_ids),
+        schedule_break_on_first_(schedule_break_on_first) {
+    v8::debug::SetDebugDelegate(reinterpret_cast<v8::Isolate*>(isolate_), this);
+  }
+  ~SkipListBreakHandler() override {
+    v8::debug::SetDebugDelegate(reinterpret_cast<v8::Isolate*>(isolate_),
+                                nullptr);
+  }
+
+  bool ShouldBeSkipped(v8::Local<v8::debug::Script> script, int line,
+                       int column) override {
+    return line == 0 && column == skipped_offset_;
+  }
+
+  void BreakProgramRequested(v8::Local<v8::Context> paused_context,
+                             const std::vector<int>& inspector_break_points_hit,
+                             v8::debug::BreakReasons break_reasons) override {
+    DebuggableStackFrameIterator frame_it(isolate_);
+    auto summ = FrameSummary::GetInnermost(frame_it.frame()).AsWasm();
+    hit_offsets_->push_back(summ.code_offset());
+    for (int id : inspector_break_points_hit) {
+      hit_breakpoint_ids_->push_back(id);
+    }
+    if (hit_offsets_->size() == 1) {
+      if (schedule_break_on_first_) {
+        isolate_->debug()->SetBreakOnNextFunctionCall();
+      }
+      isolate_->debug()->PrepareStep(StepAction::StepOver);
+    }
+  }
+
+ private:
+  Isolate* isolate_;
+  int skipped_offset_;
+  std::vector<int>* hit_offsets_;
+  std::vector<int>* hit_breakpoint_ids_;
+  bool schedule_break_on_first_;
+};
+
+// Helper for tests that tier up a Wasm callee to TurboFan mid-execution and
+// schedule a deferred BreakRightNow interrupt inside a loop stack check.
+struct OptWasmDeferredBreakHelper {
+  OptWasmDeferredBreakHelper(Isolate* iso, v8::Isolate* v8_iso,
+                             v8::debug::BreakReason reason)
+      : isolate(iso), v8_isolate(v8_iso), break_reason(reason) {}
+
+  Isolate* isolate;
+  v8::Isolate* v8_isolate;
+  v8::debug::BreakReason break_reason;
+  Handle<WasmInstanceObject> instance{};
+  uint32_t opt_wasm_index = 0;
+
+  static OptWasmDeferredBreakHelper* FromInfo(
+      const v8::FunctionCallbackInfo<v8::Value>& info) {
+    return static_cast<OptWasmDeferredBreakHelper*>(
+        info.Data().As<v8::External>()->Value(
+            v8::kExternalPointerTypeTagDefault));
+  }
+
+  static void SetupOpt(const v8::FunctionCallbackInfo<v8::Value>& info) {
+    auto* self = FromInfo(info);
+    v8::debug::LeaveDebuggingForIsolate(self->v8_isolate);
+    DirectHandle<WasmTrustedInstanceData> trusted_data(
+        self->instance->trusted_data(self->isolate), self->isolate);
+    TierUpNowForTesting(self->isolate, *trusted_data, self->opt_wasm_index);
+    WasmCodeRefScope code_ref_scope;
+    WasmCode* opt_code =
+        trusted_data->native_module()->GetCode(self->opt_wasm_index);
+    CHECK(opt_code != nullptr && !opt_code->is_liftoff());
+  }
+
+  static void TriggerBreak(const v8::FunctionCallbackInfo<v8::Value>& info) {
+    auto* self = FromInfo(info);
+    v8::debug::EnterDebuggingForIsolate(self->v8_isolate);
+    self->v8_isolate->RequestInterrupt(
+        [](v8::Isolate* v8_iso, void* data) {
+          auto reason = static_cast<v8::debug::BreakReason>(
+              reinterpret_cast<uintptr_t>(data));
+          v8::debug::BreakRightNow(v8_iso, v8::debug::BreakReasons({reason}));
+        },
+        reinterpret_cast<void*>(static_cast<uintptr_t>(self->break_reason)));
+    info.GetReturnValue().Set(5);
+  }
+
+  DirectHandle<JSObject> NewEnv() {
+    DirectHandle<JSObject> env =
+        isolate->factory()->NewJSObject(isolate->object_function());
+    AddCallback(env, "setup_opt", &SetupOpt);
+    AddCallback(env, "trigger_break", &TriggerBreak);
+    return env;
+  }
+
+  void AddCallback(DirectHandle<JSObject> env, const char* name,
+                   v8::FunctionCallback cb) {
+    v8::Local<v8::Context> ctx = v8_isolate->GetCurrentContext();
+    v8::Local<v8::Function> fn =
+        v8::FunctionTemplate::New(
+            v8_isolate, cb,
+            v8::External::New(v8_isolate, this,
+                              v8::kExternalPointerTypeTagDefault))
+            ->GetFunction(ctx)
+            .ToLocalChecked();
+    AddProperty(env, name, v8::Utils::OpenDirectHandle(*fn));
+  }
+
+  void AddProperty(DirectHandle<JSObject> obj, const char* name,
+                   DirectHandle<Object> val) {
+    JSObject::AddProperty(isolate, obj,
+                          isolate->factory()->InternalizeUtf8String(name), val,
+                          NONE);
+  }
+
+  uint32_t AddOptLoopFunction(WasmModuleBuilder* builder, uint32_t num_imports,
+                              uint32_t trigger_idx,
+                              std::optional<uint32_t> callee_idx = {}) {
+    TestSignatures sigs;
+    WasmFunctionBuilder* opt_wasm = builder->AddFunction(sigs.v_v());
+    opt_wasm_index = num_imports + opt_wasm->func_index();
+    uint32_t loop_var = opt_wasm->AddLocal(kWasmI32);
+    opt_wasm->EmitCode({
+        WASM_LOCAL_SET(loop_var, WASM_CALL_FUNCTION0(trigger_idx)),
+        WASM_LOOP(WASM_BR_IF(
+            0, WASM_LOCAL_TEE(loop_var, WASM_I32_SUB(WASM_LOCAL_GET(loop_var),
+                                                     WASM_ONE)))),
+    });
+    if (callee_idx.has_value()) {
+      opt_wasm->EmitCode({WASM_CALL_FUNCTION0(*callee_idx)});
+    }
+    opt_wasm->EmitCode({kExprEnd});
+    return opt_wasm_index;
+  }
+
+  MaybeDirectHandle<Object> CompileInstantiateAndCall(
+      WasmModuleBuilder* builder, DirectHandle<JSObject> env) {
+    ZoneBuffer buffer(builder->zone());
+    builder->WriteTo(&buffer);
+    ErrorThrower thrower(isolate, "OptWasmDeferredBreakHelper");
+    DirectHandle<WasmModuleObject> module_object =
+        GetWasmEngine()
+            ->SyncCompile(isolate, WasmEnabledFeatures::FromIsolate(isolate),
+                          CompileTimeImports{}, &thrower,
+                          base::UniqueCopyOf(base::VectorOf(buffer)))
+            .ToHandleChecked();
+    CHECK(!thrower.error());
+    DirectHandle<JSObject> ffi =
+        isolate->factory()->NewJSObject(isolate->object_function());
+    AddProperty(ffi, "env", env);
+    instance = indirect_handle(
+        GetWasmEngine()
+            ->SyncInstantiate(isolate, &thrower, module_object, ffi)
+            .ToHandleChecked(),
+        isolate);
+    CHECK(!thrower.error());
+    DirectHandle<JSObject> exports(instance->exports_object(), isolate);
+    DirectHandle<JSFunction> caller_fn =
+        Cast<JSFunction>(JSObject::GetProperty(isolate, exports, "caller_wasm")
+                             .ToHandleChecked());
+    DirectHandle<Object> global(isolate->context()->global_object(), isolate);
+    return Execution::Call(isolate, caller_fn, global, {});
+  }
+};
+}  // namespace
+
+WASM_COMPILED_EXEC_TEST(WasmSteppingWithSkipListHitsBreakpoint) {
+  WasmRunner<int> runner(execution_tier);
+  runner.Build({WASM_I32_ADD(WASM_I32V_1(11), WASM_I32V_1(3))});
+
+  Isolate* isolate = runner.isolate();
+  DirectHandle<JSFunction> main_fun_wrapper =
+      runner.builder().WrapCode(runner.function_index());
+
+  // Set breakpoint at the first I32Const (offset 1) and second I32Const
+  // (offset 3).
+  Handle<BreakPoint> bp1 =
+      SetBreakpoint(&runner, runner.function_index(), 1, 1);
+  Handle<BreakPoint> bp2 =
+      SetBreakpoint(&runner, runner.function_index(), 3, 3);
+
+  int func_offset =
+      runner.builder().GetFunctionAt(runner.function_index())->code.offset();
+  int skipped_module_offset = func_offset + 3;
+
+  std::vector<int> hit_offsets;
+  std::vector<int> hit_breakpoint_ids;
+  SkipListBreakHandler handler(isolate, skipped_module_offset, &hit_offsets,
+                               &hit_breakpoint_ids);
+
+  DirectHandle<Object> global(isolate->context()->global_object(), isolate);
+  MaybeDirectHandle<Object> retval =
+      Execution::Call(isolate, main_fun_wrapper, global, {});
+  CHECK_EQ(14, GetIntReturnValue(retval));
+
+  // Stepping from offset 1 with offset 3 in the skip list must still pause at
+  // the user breakpoint at offset 3 and report both breakpoints as hit.
+  std::vector<int> expected_offsets = {1, 3};
+  std::vector<int> expected_bp_ids = {bp1->id(), bp2->id()};
+  CHECK_EQ(expected_offsets, hit_offsets);
+  CHECK_EQ(expected_bp_ids, hit_breakpoint_ids);
+}
+
+WASM_COMPILED_EXEC_TEST(WasmSteppingWithSkipListHitsScheduledBreak) {
+  WasmRunner<int> runner(execution_tier);
+  runner.Build({WASM_I32_ADD(WASM_I32V_1(11), WASM_I32V_1(3))});
+
+  Isolate* isolate = runner.isolate();
+  DirectHandle<JSFunction> main_fun_wrapper =
+      runner.builder().WrapCode(runner.function_index());
+  SetBreakpoint(&runner, runner.function_index(), 1, 1);
+
+  int func_offset =
+      runner.builder().GetFunctionAt(runner.function_index())->code.offset();
+  std::vector<int> hit_offsets;
+  std::vector<int> hit_bp_ids;
+  SkipListBreakHandler handler(isolate, func_offset + 3, &hit_offsets,
+                               &hit_bp_ids, /*schedule_break_on_first=*/true);
+
+  DirectHandle<Object> global(isolate->context()->global_object(), isolate);
+  MaybeDirectHandle<Object> retval =
+      Execution::Call(isolate, main_fun_wrapper, global, {});
+  CHECK_EQ(14, GetIntReturnValue(retval));
+  CHECK_EQ(std::vector<int>({1, 3}), hit_offsets);
+}
+
+TEST_F(WasmBreakpointsTest, DeferredBreakClearsWasmSteppingFrame) {
+  Isolate* isolate = InitIsolateOnce();
+  v8::Isolate* v8_isolate = reinterpret_cast<v8::Isolate*>(isolate);
+  v8::HandleScope v8_scope(v8_isolate);
+  HandleScope scope(isolate);
+
+  Zone zone(isolate->allocator(), ZONE_NAME);
+  WasmModuleBuilder builder(&zone);
+  TestSignatures sigs;
+  uint32_t setup_opt_idx = builder.AddImport("setup_opt", sigs.v_v(), "env");
+  uint32_t trigger_idx = builder.AddImport("trigger_break", sigs.i_v(), "env");
+  uint32_t callee1_idx = builder.AddImport("callee1", sigs.v_v(), "env");
+  uint32_t callee2_idx = builder.AddImport("callee2", sigs.v_v(), "env");
+
+  OptWasmDeferredBreakHelper helper{isolate, v8_isolate,
+                                    v8::debug::BreakReason::kScheduled};
+  uint32_t opt_idx =
+      helper.AddOptLoopFunction(&builder, 4, trigger_idx, callee1_idx);
+
+  WasmFunctionBuilder* caller_wasm = builder.AddFunction(sigs.i_v());
+  uint32_t caller_wasm_index = 4 + caller_wasm->func_index();
+  caller_wasm->EmitCode({WASM_CALL_FUNCTION0(setup_opt_idx),
+                         WASM_CALL_FUNCTION0(opt_idx), WASM_NOP,
+                         WASM_CALL_FUNCTION0(callee2_idx)});
+  int bp_code_offset = static_cast<int>(1 + caller_wasm->GetPosition());
+  caller_wasm->EmitCode({WASM_NOP, WASM_I32V_1(42), kExprEnd});
+  builder.AddExport("caller_wasm", caller_wasm);
+
+  DirectHandle<JSObject> env = helper.NewEnv();
+  helper.AddProperty(env, "callee1",
+                     v8::Utils::OpenDirectHandle(
+                         *CompileRun("(function callee1() { return 1; })")));
+  helper.AddProperty(env, "callee2",
+                     v8::Utils::OpenDirectHandle(
+                         *CompileRun("(function callee2() { debugger; })")));
+
+  struct Delegate : public debug::DebugDelegate {
+    OptWasmDeferredBreakHelper* helper;
+    uint32_t caller_idx;
+    int bp_code_offset;
+    int breaks = 0;
+    bool hit_wasm_bp = false;
+    Delegate(OptWasmDeferredBreakHelper* h, uint32_t idx, int offset)
+        : helper(h), caller_idx(idx), bp_code_offset(offset) {}
+
+    void BreakProgramRequested(v8::Local<v8::Context>, const std::vector<int>&,
+                               v8::debug::BreakReasons reasons) override {
+      HandleScope inner(helper->isolate);
+      DebuggableStackFrameIterator it(helper->isolate);
+      CHECK(!it.done());
+      if (breaks == 0) {
+        CHECK(it.frame()->is_javascript());
+        CHECK(reasons.contains(v8::debug::BreakReason::kScheduled));
+      } else if (breaks == 1) {
+        CHECK(it.frame()->is_javascript());
+        CHECK(reasons.contains(v8::debug::BreakReason::kDebuggerStatement));
+        DirectHandle<Script> script(helper->instance->module_object()->script(),
+                                    helper->isolate);
+        int func_offset = helper->instance->module_object()
+                              ->native_module()
+                              ->module()
+                              ->functions[caller_idx]
+                              .code.offset();
+        int pos = func_offset + bp_code_offset;
+        DirectHandle<BreakPoint> bp = helper->isolate->factory()->NewBreakPoint(
+            1, helper->isolate->factory()->empty_string());
+        CHECK(WasmScript::SetBreakPoint(script, &pos, bp));
+      } else if (breaks == 2) {
+        CHECK(it.frame()->is_wasm());
+        CHECK_EQ(bp_code_offset,
+                 FrameSummary::GetInnermost(it.frame()).AsWasm().code_offset());
+        hit_wasm_bp = true;
+      }
+      ++breaks;
+    }
+  } delegate(&helper, caller_wasm_index, bp_code_offset);
+
+  v8::debug::SetDebugDelegate(v8_isolate, &delegate);
+  v8::debug::EnterDebuggingForIsolate(v8_isolate);
+  MaybeDirectHandle<Object> retval =
+      helper.CompileInstantiateAndCall(&builder, env);
+  v8::debug::SetDebugDelegate(v8_isolate, nullptr);
+  v8::debug::LeaveDebuggingForIsolate(v8_isolate);
+
+  CHECK_EQ(42, GetIntReturnValue(retval));
+  CHECK_EQ(3, delegate.breaks);
+  EXPECT_TRUE(delegate.hit_wasm_bp);
+}
+
+TEST_F(WasmBreakpointsTest, WasmOomBreakOverridesBlackboxing) {
+  Isolate* isolate = InitIsolateOnce();
+  v8::Isolate* v8_isolate = reinterpret_cast<v8::Isolate*>(isolate);
+  v8::HandleScope v8_scope(v8_isolate);
+  HandleScope scope(isolate);
+
+  Zone zone(isolate->allocator(), ZONE_NAME);
+  WasmModuleBuilder builder(&zone);
+  TestSignatures sigs;
+  uint32_t setup_opt_idx = builder.AddImport("setup_opt", sigs.v_v(), "env");
+  uint32_t trigger_idx = builder.AddImport("trigger_break", sigs.i_v(), "env");
+
+  OptWasmDeferredBreakHelper helper{isolate, v8_isolate,
+                                    v8::debug::BreakReason::kOOM};
+  uint32_t opt_idx = helper.AddOptLoopFunction(&builder, 2, trigger_idx);
+  WasmFunctionBuilder* caller_wasm = builder.AddFunction(sigs.i_v());
+  caller_wasm->EmitCode({WASM_CALL_FUNCTION0(setup_opt_idx),
+                         WASM_CALL_FUNCTION0(opt_idx), WASM_I32V_1(42),
+                         kExprEnd});
+  builder.AddExport("caller_wasm", caller_wasm);
+
+  struct Delegate : public debug::DebugDelegate {
+    bool hit_oom = false;
+    bool IsFunctionBlackboxed(v8::Local<debug::Script>, const debug::Location&,
+                              const debug::Location&) override {
+      return true;
+    }
+    void BreakProgramRequested(v8::Local<v8::Context>, const std::vector<int>&,
+                               v8::debug::BreakReasons reasons) override {
+      hit_oom |= reasons.contains(v8::debug::BreakReason::kOOM);
+    }
+  } delegate;
+
+  v8::debug::SetDebugDelegate(v8_isolate, &delegate);
+  v8::debug::EnterDebuggingForIsolate(v8_isolate);
+  MaybeDirectHandle<Object> retval =
+      helper.CompileInstantiateAndCall(&builder, helper.NewEnv());
+  v8::debug::SetDebugDelegate(v8_isolate, nullptr);
+  v8::debug::LeaveDebuggingForIsolate(v8_isolate);
+
+  CHECK_EQ(42, GetIntReturnValue(retval));
+  EXPECT_TRUE(delegate.hit_oom);
+}
+
+TEST_F(WasmBreakpointsTest, WasmDebugBreaksIgnoredWhenBreakDisabledOrRestart) {
+  WasmRunner<void> runner(TestExecutionTier::kLiftoff);
+  runner.Build({WASM_NOP});
+  SetBreakpoint(&runner, runner.function_index(), 1, 1);
+
+  Isolate* isolate = runner.isolate();
+  v8::Isolate* v8_isolate = reinterpret_cast<v8::Isolate*>(isolate);
+  DirectHandle<JSFunction> nop_fn =
+      runner.builder().WrapCode(runner.function_index());
+
+  struct State {
+    Isolate* isolate;
+    DirectHandle<JSFunction> nop_fn;
+    int target_runs = 0;
+    int pause_count = 0;
+  } state{isolate, nop_fn};
+
+  class RestartFrameDelegate : public debug::DebugDelegate {
+   public:
+    explicit RestartFrameDelegate(State* state) : state_(state) {
+      v8::debug::SetDebugDelegate(
+          reinterpret_cast<v8::Isolate*>(state_->isolate), this);
+    }
+    ~RestartFrameDelegate() override {
+      v8::debug::SetDebugDelegate(
+          reinterpret_cast<v8::Isolate*>(state_->isolate), nullptr);
+    }
+
+    void BreakProgramRequested(v8::Local<v8::Context>, const std::vector<int>&,
+                               v8::debug::BreakReasons) override {
+      if (++state_->pause_count == 1) {
+        DebuggableStackFrameIterator it(state_->isolate);
+        while (!it.done() && !it.is_javascript()) it.Advance();
+        CHECK(!it.done());
+        DirectHandle<Object> global(state_->isolate->context()->global_object(),
+                                    state_->isolate);
+        // DisableBreak is active inside OnDebugBreak: calling nop_fn (which has
+        // a breakpoint) must not pause.
+        CHECK(!Execution::Call(state_->isolate, state_->nop_fn, global, {})
+                   .is_null());
+        CHECK_EQ(1, state_->pause_count);
+        // Schedule restartFrame, then call nop_fn: must not clear
+        // restart_frame_id_ or pause.
+        state_->isolate->debug()->PrepareRestartFrame(it.javascript_frame(), 0);
+        USE(Execution::Call(state_->isolate, state_->nop_fn, global, {}));
+        CHECK(state_->isolate->debug()->has_scheduled_restart_frame());
+        CHECK_EQ(1, state_->pause_count);
+      }
+    }
+
+   private:
+    State* state_;
+  };
+
+  RestartFrameDelegate delegate(&state);
+  v8::debug::EnterDebuggingForIsolate(v8_isolate);
+
+  v8::Local<v8::Context> context = v8_isolate->GetCurrentContext();
+  v8::Local<v8::Function> target_fn =
+      CompileRun(
+          "(function target(state_fn) { "
+          "  if (state_fn()) { debugger; return 1; } return 2; "
+          "})")
+          .As<v8::Function>();
+  v8::Local<v8::Function> should_pause_fn =
+      v8::FunctionTemplate::New(
+          v8_isolate,
+          [](const v8::FunctionCallbackInfo<v8::Value>& info) {
+            auto* st =
+                static_cast<State*>(info.Data().As<v8::External>()->Value(
+                    v8::kExternalPointerTypeTagDefault));
+            info.GetReturnValue().Set(++st->target_runs == 1);
+          },
+          v8::External::New(v8_isolate, &state,
+                            v8::kExternalPointerTypeTagDefault))
+          ->GetFunction(context)
+          .ToLocalChecked();
+
+  v8::Local<v8::Value> argv[] = {should_pause_fn};
+  v8::Local<v8::Value> res =
+      target_fn->Call(context, context->Global(), 1, argv).ToLocalChecked();
+  CHECK_EQ(2, res->Int32Value(context).FromJust());
+  CHECK_EQ(2, state.target_runs);
+  // 1st pause: debugger statement; 2nd pause: entry of restarted target().
+  CHECK_EQ(2, state.pause_count);
+
+  v8::debug::LeaveDebuggingForIsolate(v8_isolate);
 }
 
 #undef WASM_EXEC_TEST_SUITE

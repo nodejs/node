@@ -61,8 +61,10 @@ const good = new WebAssembly.Instance(module, {m: {len: 0}});
 const tableAddr = Sandbox.getAddressOf(good.exports.table);
 const entriesOffset = Sandbox.getFieldOffset(
     Sandbox.getInstanceTypeIdOf(good.exports.table), 'entries');
+const fixedArrayObjectsOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('FIXED_ARRAY_TYPE'), 'objects');
 const entriesAddr = getField(tableAddr, entriesOffset) - 1;
-const funcRefAddr = getField(entriesAddr, 8) - 1;
+const funcRefAddr = getField(entriesAddr, fixedArrayObjectsOffset) - 1;
 const trustedInternalOffset = Sandbox.getFieldOffset(
     Sandbox.getInstanceTypeIdOfObjectAt(funcRefAddr), 'trusted_internal');
 const beforeHandle = getField(funcRefAddr, trustedInternalOffset);
@@ -74,7 +76,7 @@ assertThrows(
 const after = new WebAssembly.Instance(module, {m: {len: 0}});
 const afterEntriesAddr =
     getField(Sandbox.getAddressOf(after.exports.table), entriesOffset) - 1;
-const afterFuncRefAddr = getField(afterEntriesAddr, 8) - 1;
+const afterFuncRefAddr = getField(afterEntriesAddr, fixedArrayObjectsOffset) - 1;
 const afterHandle = getField(afterFuncRefAddr, trustedInternalOffset);
 
 // Target the WasmInternalFunction handle allocated during the failed instance's

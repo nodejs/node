@@ -132,11 +132,26 @@ TEST_F(FlagTest, Traits) {
             flags::FlagValueStorageKind::kHeapAllocated);
   EXPECT_EQ(flags::StorageKind<std::vector<std::string>>(),
             flags::FlagValueStorageKind::kHeapAllocated);
+  EXPECT_EQ(flags::StorageKind<std::vector<int>>(),
+            flags::FlagValueStorageKind::kHeapAllocated);
+  EXPECT_EQ(flags::StorageKind<std::vector<double>>(),
+            flags::FlagValueStorageKind::kHeapAllocated);
 
   EXPECT_EQ(flags::StorageKind<absl::int128>(),
             flags::FlagValueStorageKind::kSequenceLocked);
   EXPECT_EQ(flags::StorageKind<absl::uint128>(),
             flags::FlagValueStorageKind::kSequenceLocked);
+
+  // These sizes are not hard limits, but we want to keep per-flag size as
+  // small as possible because production binaries may define thousands of
+  // flags.
+  if (sizeof(void*) == 8) {
+    EXPECT_EQ(sizeof(flags::FlagImpl), 56);
+    EXPECT_EQ(sizeof(absl::Flag<bool>), 64);
+    EXPECT_EQ(sizeof(absl::Flag<int>), 64);
+    EXPECT_EQ(sizeof(absl::Flag<int64_t>), 64);
+    EXPECT_EQ(sizeof(absl::Flag<double>), 64);
+  }
 }
 
 // --------------------------------------------------------------------
@@ -148,17 +163,16 @@ using String = std::string;
 using int128 = absl::int128;
 using uint128 = absl::uint128;
 
-#define DEFINE_CONSTRUCTED_FLAG(T, dflt, dflt_kind)                        \
-  constexpr flags::FlagDefaultArg f1default##T{                            \
-      flags::FlagDefaultSrc{dflt}, flags::FlagDefaultKind::dflt_kind};     \
-  constexpr absl::Flag<T> f1##T{"f1", #T, "file", help_arg, f1default##T}; \
-  ABSL_CONST_INIT absl::Flag<T> f2##T {                                    \
-    "f2", #T, "file",                                                      \
-        {flags::FlagHelpMsg(&TestHelpMsg), flags::FlagHelpKind::kGenFunc}, \
-        flags::FlagDefaultArg {                                            \
-      flags::FlagDefaultSrc(&TestMakeDflt<T>),                             \
-          flags::FlagDefaultKind::kGenFunc                                 \
-    }                                                                      \
+#define DEFINE_CONSTRUCTED_FLAG(T, dflt, dflt_kind)                          \
+  constexpr flags::FlagDefaultArg f1default##T{                              \
+      flags::FlagDefaultSrc{dflt}, flags::FlagDefaultKind::dflt_kind};       \
+  constexpr absl::Flag<T> f1##T{"f1", help_arg, f1default##T};               \
+  ABSL_CONST_INIT absl::Flag<T> f2##T {                                      \
+    "f2", {flags::FlagHelpMsg(&TestHelpMsg), flags::FlagHelpKind::kGenFunc}, \
+        flags::FlagDefaultArg {                                              \
+      flags::FlagDefaultSrc(&TestMakeDflt<T>),                               \
+          flags::FlagDefaultKind::kGenFunc                                   \
+    }                                                                        \
   }
 
 DEFINE_CONSTRUCTED_FLAG(bool, true, kOneWord);
@@ -175,13 +189,18 @@ DEFINE_CONSTRUCTED_FLAG(UDT, &TestMakeDflt<UDT>, kGenFunc);
 DEFINE_CONSTRUCTED_FLAG(int128, 13, kGenFunc);
 DEFINE_CONSTRUCTED_FLAG(uint128, 14, kGenFunc);
 
+constexpr absl::Flag<String> f_compat_5arg{
+    "f_compat", "std::string", "file", help_arg,
+    flags::FlagDefaultArg{flags::FlagDefaultSrc(&TestMakeDflt<String>),
+                          flags::FlagDefaultKind::kGenFunc}};
+
 template <typename T>
 bool TestConstructionFor(const absl::Flag<T>& f1, absl::Flag<T>& f2) {
   EXPECT_EQ(absl::GetFlagReflectionHandle(f1).Name(), "f1");
   EXPECT_EQ(absl::GetFlagReflectionHandle(f1).Help(), "literal help");
-  EXPECT_EQ(absl::GetFlagReflectionHandle(f1).Filename(), "file");
+  EXPECT_EQ(absl::GetFlagReflectionHandle(f1).Filename(), "");
 
-  flags::FlagRegistrar<T, false>(ABSL_FLAG_IMPL_FLAG_PTR(f2), nullptr)
+  flags::FlagRegistrar<T, false>(ABSL_FLAG_IMPL_FLAG_PTR(f2), "file")
       .OnUpdate(TestCallback);
 
   EXPECT_EQ(absl::GetFlagReflectionHandle(f2).Name(), "f2");
@@ -207,6 +226,10 @@ TEST_F(FlagTest, TestConstruction) {
   TEST_CONSTRUCTED_FLAG(UDT);
   TEST_CONSTRUCTED_FLAG(int128);
   TEST_CONSTRUCTED_FLAG(uint128);
+  EXPECT_EQ(absl::GetFlagReflectionHandle(f_compat_5arg).Name(), "f_compat");
+  EXPECT_EQ(absl::GetFlagReflectionHandle(f_compat_5arg).Help(),
+            "literal help");
+  EXPECT_EQ(absl::GetFlagReflectionHandle(f_compat_5arg).Filename(), "");
 }
 
 // --------------------------------------------------------------------
@@ -1395,5 +1418,130 @@ TEST_F(FlagTest, TestStdOptional) {
 // --------------------------------------------------------------------
 
 #endif
+
+}  // namespace
+
+ABSL_FLAG(int, concurrent_saver_test_flag, 0,
+          "test flag for concurrent FlagSaver");
+
+namespace {
+
+TEST_F(FlagTest, ConcurrentFlagSaverAndSetFlag) {
+  std::atomic<bool> stop{false};
+  std::thread writer([&stop]() {
+    int i = 1;
+    while (!stop.load(std::memory_order_relaxed)) {
+      absl::SetFlag(&FLAGS_concurrent_saver_test_flag, i++);
+    }
+  });
+  // Run an arbitrary small number of FlagSaver save/restore cycles while the
+  // writer thread mutates the flag past the 7-update inline modification
+  // counter limit, checking under ThreadSanitizer that concurrent SaveState,
+  // RestoreState, and SetFlag calls do not race. Each FlagSaver snapshots
+  // every registered flag in the binary, so keep the cycle count small.
+  constexpr int kSaveRestoreCycles = 50;
+  for (int iter = 0; iter < kSaveRestoreCycles; ++iter) {
+    absl::FlagSaver saver;
+    (void)absl::GetFlag(FLAGS_concurrent_saver_test_flag);
+  }
+  stop.store(true, std::memory_order_relaxed);
+  writer.join();
+  EXPECT_GE(absl::GetFlag(FLAGS_concurrent_saver_test_flag), 0);
+}
+
+TEST_F(FlagTest, FilenameInterning) {
+  constexpr const char* kFileA = "dir/intern_test_a.cc";
+  constexpr const char* kFileB = "dir/intern_test_b.cc";
+
+  absl::Flag<int32_t> f_a1{"fa1", help_arg, f1defaultint32_t};
+  absl::Flag<int32_t> f_a2{"fa2", help_arg, f1defaultint32_t};
+  absl::Flag<int32_t> f_b{"fb", help_arg, f1defaultint32_t};
+
+  flags::FlagRegistrar<int32_t, false>(ABSL_FLAG_IMPL_FLAG_PTR(f_a1), kFileA);
+  flags::FlagRegistrar<int32_t, false>(ABSL_FLAG_IMPL_FLAG_PTR(f_a2), kFileA);
+  flags::FlagRegistrar<int32_t, false>(ABSL_FLAG_IMPL_FLAG_PTR(f_b), kFileB);
+  // Duplicate registration preserves the first filename for ODR diagnostics.
+  flags::FlagRegistrar<int32_t, false>(ABSL_FLAG_IMPL_FLAG_PTR(f_a1), kFileB);
+
+  EXPECT_EQ(f_a1.Filename(), "dir/intern_test_a.cc");
+  EXPECT_EQ(f_a2.Filename(), "dir/intern_test_a.cc");
+  EXPECT_EQ(f_b.Filename(), "dir/intern_test_b.cc");
+}
+
+}  // namespace
+
+ABSL_FLAG(std::vector<int32_t>, numeric_vec_empty, {}, "empty int32 vector");
+ABSL_FLAG(std::vector<int64_t>, numeric_vec_int64,
+          std::vector<int64_t>({1, 2, 3}), "int64 vector");
+ABSL_FLAG(std::vector<size_t>, numeric_vec_size_t,
+          std::vector<size_t>({10, 20}), "size_t vector");
+ABSL_FLAG(std::vector<absl::int128>, numeric_vec_int128,
+          std::vector<absl::int128>({-1, 2}), "int128 vector");
+ABSL_FLAG(std::vector<double>, numeric_vec_double,
+          std::vector<double>({0.5, -1.5}), "double vector");
+
+namespace {
+
+TEST_F(FlagTest, TestNumericVectorFlags) {
+  EXPECT_EQ(absl::GetFlag(FLAGS_numeric_vec_empty), std::vector<int32_t>{});
+  EXPECT_EQ(absl::GetFlagReflectionHandle(FLAGS_numeric_vec_empty)
+                .DefaultValue(),
+            "");
+
+  EXPECT_EQ(absl::GetFlag(FLAGS_numeric_vec_int64),
+            (std::vector<int64_t>{1, 2, 3}));
+  EXPECT_EQ(absl::GetFlagReflectionHandle(FLAGS_numeric_vec_int64)
+                .DefaultValue(),
+            "1,2,3");
+  EXPECT_EQ(absl::GetFlagReflectionHandle(FLAGS_numeric_vec_int64)
+                .CurrentValue(),
+            "1,2,3");
+
+  EXPECT_EQ(absl::GetFlag(FLAGS_numeric_vec_size_t),
+            (std::vector<size_t>{10, 20}));
+  EXPECT_EQ(absl::GetFlag(FLAGS_numeric_vec_int128),
+            (std::vector<absl::int128>{-1, 2}));
+  EXPECT_EQ(absl::GetFlag(FLAGS_numeric_vec_double),
+            (std::vector<double>{0.5, -1.5}));
+
+  absl::SetFlag(&FLAGS_numeric_vec_int64, std::vector<int64_t>{4, 5});
+  EXPECT_EQ(absl::GetFlag(FLAGS_numeric_vec_int64),
+            (std::vector<int64_t>{4, 5}));
+  EXPECT_EQ(absl::GetFlagReflectionHandle(FLAGS_numeric_vec_int64)
+                .CurrentValue(),
+            "4,5");
+  absl::SetFlag(&FLAGS_numeric_vec_int64, std::vector<int64_t>{1, 2, 3});
+  EXPECT_EQ(absl::GetFlag(FLAGS_numeric_vec_int64),
+            (std::vector<int64_t>{1, 2, 3}));
+}
+
+TEST_F(FlagTest, TestNumericVectorFlagsReflection) {
+  if constexpr (kStrippedFlagNames) {
+    GTEST_SKIP() << "This test requires flag names to be present";
+  }
+
+  {
+    absl::FlagSaver saver;
+    absl::SetFlag(&FLAGS_numeric_vec_int64, std::vector<int64_t>{4, 5});
+    EXPECT_EQ(absl::GetFlag(FLAGS_numeric_vec_int64),
+              (std::vector<int64_t>{4, 5}));
+  }
+  EXPECT_EQ(absl::GetFlag(FLAGS_numeric_vec_int64),
+            (std::vector<int64_t>{1, 2, 3}));
+
+  absl::CommandLineFlag* handle =
+      absl::FindCommandLineFlag("numeric_vec_int64");
+  ASSERT_NE(handle, nullptr);
+  EXPECT_EQ(*handle->TryGet<std::vector<int64_t>>(),
+            (std::vector<int64_t>{1, 2, 3}));
+
+  std::string err;
+  EXPECT_TRUE(handle->ParseFrom("10, 20", &err));
+  EXPECT_EQ(absl::GetFlag(FLAGS_numeric_vec_int64),
+            (std::vector<int64_t>{10, 20}));
+
+  EXPECT_TRUE(handle->ParseFrom("", &err));
+  EXPECT_EQ(absl::GetFlag(FLAGS_numeric_vec_int64), std::vector<int64_t>{});
+}
 
 }  // namespace

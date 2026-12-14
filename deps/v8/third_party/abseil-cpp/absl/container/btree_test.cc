@@ -35,7 +35,6 @@
 #include <numeric>
 #include <optional>
 #include <set>
-#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -45,14 +44,11 @@
 #include "gtest/gtest.h"
 #include "absl/algorithm/container.h"
 #include "absl/base/config.h"
-#include "absl/base/internal/raw_logging.h"
-#include "absl/base/macros.h"
 #include "absl/container/btree_map.h"
 #include "absl/container/btree_set.h"
 #include "absl/container/internal/test_allocator.h"
 #include "absl/container/internal/test_instance_tracker.h"
 #include "absl/hash/hash_testing.h"
-#include "absl/memory/memory.h"
 #include "absl/random/random.h"
 #include "absl/strings/cord.h"
 #include "absl/strings/str_cat.h"
@@ -80,13 +76,13 @@ using ::testing::SizeIs;
 namespace {
 
 struct CompareIntToString {
-  bool operator()(const std::string &a, const std::string &b) const {
+  bool operator()(const std::string& a, const std::string& b) const {
     return a < b;
   }
-  bool operator()(const std::string &a, int b) const {
+  bool operator()(const std::string& a, int b) const {
     return a < absl::StrCat(b);
   }
-  bool operator()(int a, const std::string &b) const {
+  bool operator()(int a, const std::string& b) const {
     return absl::StrCat(a) < b;
   }
   using is_transparent = void;
@@ -94,7 +90,7 @@ struct CompareIntToString {
 
 struct NonTransparentCompare {
   template <typename T, typename U>
-  bool operator()(const T &t, const U &u) const {
+  bool operator()(const T& t, const U& u) const {
     // Treating all comparators as transparent can cause inefficiencies (see
     // N3657 C++ proposal). Test that for comparators without 'is_transparent'
     // alias (like this one), we do not attempt heterogeneous lookup.
@@ -156,7 +152,7 @@ void TestHeterogeneous(T table) {
   EXPECT_FALSE(CanEraseWithEmptyBrace<T>::value);
 
   // Also run it with const T&.
-  if (std::is_class<T>()) TestHeterogeneous<const T &>(table);
+  if (std::is_class<T>()) TestHeterogeneous<const T&>(table);
 }
 
 TEST(Btree, HeterogeneousLookup) {
@@ -174,7 +170,7 @@ TEST(Btree, HeterogeneousLookup) {
   EXPECT_EQ(1, map.at(1));
   EXPECT_EQ(3, map.at({"3"}));
   EXPECT_EQ(-1, map.at({}));
-  const auto &cmap = map;
+  const auto& cmap = map;
   EXPECT_EQ(1, cmap.at(1));
   EXPECT_EQ(3, cmap.at({"3"}));
   EXPECT_EQ(-1, cmap.at({}));
@@ -228,11 +224,11 @@ class StringLike {
  public:
   StringLike() = default;
 
-  StringLike(const char *s) : s_(s) {  // NOLINT
+  StringLike(const char* s) : s_(s) {  // NOLINT
     ++constructor_calls_;
   }
 
-  bool operator<(const StringLike &a) const { return s_ < a.s_; }
+  bool operator<(const StringLike& a) const { return s_ < a.s_; }
 
   static void clear_constructor_call_count() { constructor_calls_ = 0; }
 
@@ -285,9 +281,9 @@ TEST(Btree, HeterogeneousLookupDoesntDegradePerformance) {
 struct SubstringLess {
   SubstringLess() = delete;
   explicit SubstringLess(int length) : n(length) {}
-  bool operator()(const std::string &a, const std::string &b) const {
-    return absl::string_view(a).substr(0, n) <
-           absl::string_view(b).substr(0, n);
+  bool operator()(const std::string& a, const std::string& b) const {
+    return absl::string_view(a).substr(0, static_cast<size_t>(n)) <
+           absl::string_view(b).substr(0, static_cast<size_t>(n));
   }
   int n;
 };
@@ -356,7 +352,7 @@ TEST(Btree, Comparison) {
 
   absl::btree_map<std::string, int64_t> my_map;
   for (int i = 0; i < kSetSize; ++i) {
-    my_map[std::string(i, 'a')] = i;
+    my_map[std::string(static_cast<size_t>(i), 'a')] = i;
   }
   absl::btree_map<std::string, int64_t> my_map_copy(my_map);
   EXPECT_TRUE(my_map_copy == my_map);
@@ -435,6 +431,11 @@ class BtreeNodePeer {
         typename btree_node<typename Btree::params_type>::field_type,
         typename btree_node<typename Btree::params_type>::slot_type>;
   }
+  template <typename Btree>
+  constexpr static bool DestroyIsTrivial() {
+    return Btree::params_type::template destroy_is_trivial<
+        typename Btree::allocator_type>();
+  }
 };
 
 namespace {
@@ -504,9 +505,12 @@ TEST_F(BtreeMapTest, LinearChoiceTree) {
 }
 
 TEST(Btree, BtreeMapCanHoldMoveOnlyTypes) {
+  EXPECT_TRUE(BtreeNodePeer::DestroyIsTrivial<absl::btree_set<int>>());
+  EXPECT_FALSE(BtreeNodePeer::DestroyIsTrivial<absl::btree_set<std::string>>());
+  EXPECT_TRUE((BtreeNodePeer::DestroyIsTrivial<absl::btree_map<int, int>>()));
   absl::btree_map<std::string, std::unique_ptr<std::string>> m;
 
-  std::unique_ptr<std::string> &v = m["A"];
+  std::unique_ptr<std::string>& v = m["A"];
   EXPECT_TRUE(v == nullptr);
   v = std::make_unique<std::string>("X");
 
@@ -647,7 +651,7 @@ TEST(Btree, RValueInsert) {
 template <typename Cmp>
 struct CheckedCompareOptedOutCmp : Cmp, BtreeTestOnlyCheckedCompareOptOutBase {
   using Cmp::Cmp;
-  CheckedCompareOptedOutCmp() {}
+  CheckedCompareOptedOutCmp() = default;
   CheckedCompareOptedOutCmp(Cmp cmp) : Cmp(std::move(cmp)) {}  // NOLINT
 };
 
@@ -669,8 +673,8 @@ class SizedBtreeSet
 template <typename Set>
 void ExpectOperationCounts(const int expected_moves,
                            const int expected_comparisons,
-                           const std::vector<int> &values,
-                           InstanceTracker *tracker, Set *set) {
+                           const std::vector<int>& values,
+                           InstanceTracker* tracker, Set* set) {
   for (const int v : values) set->insert(MovableOnlyInstance(v));
   set->clear();
   EXPECT_EQ(tracker->moves(), expected_moves);
@@ -708,7 +712,7 @@ TEST(Btree, MovesComparisonsCopiesSwapsTracking) {
   EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<decltype(set4)>(), 4);
   EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<decltype(set61)>(), 61);
   EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<decltype(set100)>(), 100);
-  if (sizeof(void *) == 8) {
+  if (sizeof(void*) == 8) {
     EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<absl::btree_set<int32_t>>(),
               // When we have generations, there is one fewer slot.
               BtreeGenerationsEnabled() ? 60 : 61);
@@ -733,8 +737,8 @@ TEST(Btree, MovesComparisonsCopiesSwapsTracking) {
 }
 
 struct MovableOnlyInstanceThreeWayCompare {
-  absl::weak_ordering operator()(const MovableOnlyInstance &a,
-                                 const MovableOnlyInstance &b) const {
+  absl::weak_ordering operator()(const MovableOnlyInstance& a,
+                                 const MovableOnlyInstance& b) const {
     return a.compare(b);
   }
 };
@@ -766,7 +770,7 @@ TEST(Btree, MovesComparisonsCopiesSwapsTrackingThreeWayCompare) {
   EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<decltype(set4)>(), 4);
   EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<decltype(set61)>(), 61);
   EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<decltype(set100)>(), 100);
-  if (sizeof(void *) == 8) {
+  if (sizeof(void*) == 8) {
     EXPECT_EQ(BtreeNodePeer::GetNumSlotsPerNode<absl::btree_set<int32_t>>(),
               // When we have generations, there is one fewer slot.
               BtreeGenerationsEnabled() ? 60 : 61);
@@ -794,7 +798,7 @@ struct NoDefaultCtor {
   int num;
   explicit NoDefaultCtor(int i) : num(i) {}
 
-  friend bool operator<(const NoDefaultCtor &a, const NoDefaultCtor &b) {
+  friend bool operator<(const NoDefaultCtor& a, const NoDefaultCtor& b) {
     return a.num < b.num;
   }
 };
@@ -855,7 +859,7 @@ TEST(Btree, MapAt) {
   EXPECT_EQ(map.at(1), 2);
   EXPECT_EQ(map.at(2), 4);
   map.at(2) = 8;
-  const absl::btree_map<int, int> &const_map = map;
+  const absl::btree_map<int, int>& const_map = map;
   EXPECT_EQ(const_map.at(1), 2);
   EXPECT_EQ(const_map.at(2), 8);
 #ifdef ABSL_HAVE_EXCEPTIONS
@@ -1183,9 +1187,9 @@ void TestExtractWithTrackingForSet() {
     // Add enough elements to make sure we test internal nodes too.
     const size_t kSize = 1000;
     while (s.size() < kSize) {
-      s.insert(MovableOnlyInstance(s.size()));
+      s.insert(MovableOnlyInstance(static_cast<int>(s.size())));
     }
-    for (int i = 0; i < kSize; ++i) {
+    for (int i = 0; i < static_cast<int>(kSize); ++i) {
       // Extract with key
       auto nh = s.extract(MovableOnlyInstance(i));
       EXPECT_EQ(s.size(), kSize - 1);
@@ -1215,10 +1219,10 @@ void TestExtractWithTrackingForMap() {
     // Add enough elements to make sure we test internal nodes too.
     const size_t kSize = 1000;
     while (m.size() < kSize) {
-      m.insert(
-          {CopyableMovableInstance(m.size()), MovableOnlyInstance(m.size())});
+      m.insert({CopyableMovableInstance(static_cast<int>(m.size())),
+                MovableOnlyInstance(static_cast<int>(m.size()))});
     }
-    for (int i = 0; i < kSize; ++i) {
+    for (int i = 0; i < static_cast<int>(kSize); ++i) {
       // Extract with key
       auto nh = m.extract(CopyableMovableInstance(i));
       EXPECT_EQ(m.size(), kSize - 1);
@@ -1389,13 +1393,13 @@ TEST(Btree, ExtractDoesntCauseExtraMoves) {
 #endif
 
   using Set = absl::btree_set<MovableOnlyInstance>;
-  std::array<std::function<void(Set &)>, 3> extracters = {
-      [](Set &s) { auto node = s.extract(s.begin()); },
-      [](Set &s) { auto ret = s.extract_and_get_next(s.begin()); },
-      [](Set &s) { auto node = s.extract(MovableOnlyInstance(0)); }};
+  std::array<std::function<void(Set&)>, 3> extracters = {
+      [](Set& s) { auto node = s.extract(s.begin()); },
+      [](Set& s) { auto ret = s.extract_and_get_next(s.begin()); },
+      [](Set& s) { auto node = s.extract(MovableOnlyInstance(0)); }};
 
   InstanceTracker tracker;
-  for (int i = 0; i < 3; ++i) {
+  for (size_t i = 0; i < 3; ++i) {
     Set s;
     s.insert(MovableOnlyInstance(0));
     tracker.ResetCopiesMovesSwaps();
@@ -1577,19 +1581,19 @@ TEST(Btree, MergeIntoSetMovableOnly) {
 
 struct KeyCompareToWeakOrdering {
   template <typename T>
-  absl::weak_ordering operator()(const T &a, const T &b) const {
-    return a < b ? absl::weak_ordering::less
-                 : a == b ? absl::weak_ordering::equivalent
-                          : absl::weak_ordering::greater;
+  absl::weak_ordering operator()(const T& a, const T& b) const {
+    return a < b    ? absl::weak_ordering::less
+           : a == b ? absl::weak_ordering::equivalent
+                    : absl::weak_ordering::greater;
   }
 };
 
 struct KeyCompareToStrongOrdering {
   template <typename T>
-  absl::strong_ordering operator()(const T &a, const T &b) const {
-    return a < b ? absl::strong_ordering::less
-                 : a == b ? absl::strong_ordering::equal
-                          : absl::strong_ordering::greater;
+  absl::strong_ordering operator()(const T& a, const T& b) const {
+    return a < b    ? absl::strong_ordering::less
+           : a == b ? absl::strong_ordering::equal
+                    : absl::strong_ordering::greater;
   }
 };
 
@@ -1730,9 +1734,7 @@ TEST(Btree, TryEmplaceWithHintAndMultipleValueArgsWorks) {
 template <typename Alloc>
 using BtreeSetAlloc = absl::btree_set<int, std::less<int>, Alloc>;
 
-TEST(Btree, AllocatorPropagation) {
-  TestAllocPropagation<BtreeSetAlloc>();
-}
+TEST(Btree, AllocatorPropagation) { TestAllocPropagation<BtreeSetAlloc>(); }
 
 TEST(Btree, MinimumAlignmentAllocator) {
   absl::btree_set<int8_t, std::less<int8_t>, MinimumAlignmentAlloc<int8_t>> set;
@@ -1894,10 +1896,10 @@ struct ConstructorCounted {
 int ConstructorCounted::constructor_calls = 0;
 
 struct ConstructorCountedCompare {
-  bool operator()(int a, const ConstructorCounted &b) const { return a < b.i; }
-  bool operator()(const ConstructorCounted &a, int b) const { return a.i < b; }
-  bool operator()(const ConstructorCounted &a,
-                  const ConstructorCounted &b) const {
+  bool operator()(int a, const ConstructorCounted& b) const { return a < b.i; }
+  bool operator()(const ConstructorCounted& a, int b) const { return a.i < b; }
+  bool operator()(const ConstructorCounted& a,
+                  const ConstructorCounted& b) const {
     return a.i < b.i;
   }
   using is_transparent = void;
@@ -1922,10 +1924,10 @@ TEST(Btree,
      SetRangeConstructorAndInsertSupportExplicitConversionNonComparable) {
   const int i[] = {0, 1};
 
-  absl::btree_set<std::vector<void *>> s1{std::begin(i), std::end(i)};
+  absl::btree_set<std::vector<void*>> s1{std::begin(i), std::end(i)};
   EXPECT_THAT(s1, ElementsAre(IsEmpty(), ElementsAre(IsNull())));
 
-  absl::btree_set<std::vector<void *>> s2;
+  absl::btree_set<std::vector<void*>> s2;
   s2.insert(std::begin(i), std::end(i));
   EXPECT_THAT(s2, ElementsAre(IsEmpty(), ElementsAre(IsNull())));
 }
@@ -1967,11 +1969,11 @@ TEST(Btree,
      MapRangeConstructorAndInsertSupportExplicitConversionNonComparable) {
   const std::pair<int, int> i[] = {{0, 1}, {1, 2}};
 
-  absl::btree_map<std::vector<void *>, int> m1{std::begin(i), std::end(i)};
+  absl::btree_map<std::vector<void*>, int> m1{std::begin(i), std::end(i)};
   EXPECT_THAT(m1,
               ElementsAre(Pair(IsEmpty(), 1), Pair(ElementsAre(IsNull()), 2)));
 
-  absl::btree_map<std::vector<void *>, int> m2;
+  absl::btree_map<std::vector<void*>, int> m2;
   m2.insert(std::begin(i), std::end(i));
   EXPECT_THAT(m2,
               ElementsAre(Pair(IsEmpty(), 1), Pair(ElementsAre(IsNull()), 2)));
@@ -2010,6 +2012,34 @@ TEST(Btree, HeterogeneousInsertOrAssign) {
   EXPECT_EQ(m[s], 2);
 }
 #endif
+
+// Verifies basic insertion, iteration, copying, and erasure for B-trees whose
+// node capacity exceeds 255 slots and uses a 16-bit node field type.
+TEST(Btree, Uint16FieldTypeSanity) {
+  using Set = SizedBtreeSet<int, 300>;
+  EXPECT_EQ(BtreeNodePeer::GetMaxFieldType<Set>(), 65535);
+  EXPECT_GE(BtreeNodePeer::GetNumSlotsPerNode<Set>(), 256);
+
+  Set s;
+  for (int i = 0; i < 2000; ++i) {
+    s.insert((i * 3) % 2000);
+  }
+  ASSERT_EQ(s.size(), 2000);
+  EXPECT_EQ(s.end() - s.begin(), 2000);
+
+  auto it = s.begin();
+  it += 1234;
+  EXPECT_EQ(*it, 1234);
+  it -= 734;
+  EXPECT_EQ(*it, 500);
+
+  Set copy = s;
+  EXPECT_EQ(copy, s);
+  s.erase(s.find(100), s.find(1500));
+  EXPECT_EQ(s.size(), 600);
+  s.clear();
+  EXPECT_TRUE(s.empty());
+}
 
 TEST(Btree, NodeHandleMutableKeyAccess) {
   {
@@ -2124,8 +2154,7 @@ TYPED_TEST(BtreeMultiKeyTest, Extract) {
 }
 
 TYPED_TEST(BtreeMultiKeyTest, Erase) {
-  absl::btree_set<MultiKey, TypeParam> set = {
-      {1, 1}, {2, 1}, {2, 2}, {3, 1}};
+  absl::btree_set<MultiKey, TypeParam> set = {{1, 1}, {2, 1}, {2, 2}, {3, 1}};
   EXPECT_EQ(set.erase(2), 2);
   EXPECT_THAT(set, ElementsAre(MultiKey{1, 1}, MultiKey{3, 1}));
 }
@@ -2244,13 +2273,13 @@ TEST(Btree, AllocMoveConstructor_DifferentAlloc) {
 bool IntCmp(const int a, const int b) { return a < b; }
 
 TEST(Btree, SupportsFunctionPtrComparator) {
-  absl::btree_set<int, decltype(IntCmp) *> set(IntCmp);
+  absl::btree_set<int, decltype(IntCmp)*> set(IntCmp);
   set.insert({1, 2, 3});
   EXPECT_THAT(set, ElementsAre(1, 2, 3));
   EXPECT_TRUE(set.key_comp()(1, 2));
   EXPECT_TRUE(set.value_comp()(1, 2));
 
-  absl::btree_map<int, int, decltype(IntCmp) *> map(&IntCmp);
+  absl::btree_map<int, int, decltype(IntCmp)*> map(&IntCmp);
   map[1] = 1;
   EXPECT_THAT(map, ElementsAre(Pair(1, 1)));
   EXPECT_TRUE(map.key_comp()(1, 2));
@@ -2265,7 +2294,7 @@ struct TransparentPassThroughComp {
   // support, and the failure will happen inside the function implementation so
   // it can't be avoided by using SFINAE on this comparator.
   template <typename T, typename U>
-  bool operator()(const T &lhs, const U &rhs) const {
+  bool operator()(const T& lhs, const U& rhs) const {
     return Compare()(lhs, rhs);
   }
 };
@@ -2387,17 +2416,17 @@ TEST(Btree, MutatedKeysCaught) {
   if (!IsAssertEnabled()) GTEST_SKIP() << "Assertions not enabled.";
 
   struct IntPtrCmp {
-    bool operator()(int *lhs, int *rhs) const { return *lhs < *rhs; }
+    bool operator()(int* lhs, int* rhs) const { return *lhs < *rhs; }
   };
   {
-    absl::btree_set<int *, IntPtrCmp> set;
+    absl::btree_set<int*, IntPtrCmp> set;
     int arr[] = {0, 1, 2};
     set.insert({&arr[0], &arr[1], &arr[2]});
     arr[0] = 100;
     EXPECT_DEATH(set.insert(&arr[0]), "is_ordered_correctly");
   }
   {
-    absl::btree_multiset<int *, IntPtrCmp> set;
+    absl::btree_multiset<int*, IntPtrCmp> set;
     int arr[] = {0, 1, 2};
     set.insert({&arr[0], &arr[0], &arr[1], &arr[1], &arr[2], &arr[2]});
     arr[0] = 100;
@@ -2413,7 +2442,7 @@ TEST(Btree, InvalidIteratorUse) {
 
   // Invalid memory use can trigger use-after-free in ASan, HWASAN or
   // invalidated iterator assertions.
-  constexpr const char *kInvalidMemoryDeathMessage =
+  constexpr const char* kInvalidMemoryDeathMessage =
       "use-after-free|invalidated iterator";
 
   {
@@ -2453,13 +2482,10 @@ class OnlyConstructibleByAllocator {
   explicit OnlyConstructibleByAllocator(int i) : i_(i) {}
 
  public:
-  OnlyConstructibleByAllocator(const OnlyConstructibleByAllocator &other)
-      : i_(other.i_) {}
-  OnlyConstructibleByAllocator &operator=(
-      const OnlyConstructibleByAllocator &other) {
-    i_ = other.i_;
-    return *this;
-  }
+  OnlyConstructibleByAllocator(const OnlyConstructibleByAllocator& other) =
+      default;
+  OnlyConstructibleByAllocator& operator=(
+      const OnlyConstructibleByAllocator& other) = default;
   int Get() const { return i_; }
   bool operator==(int i) const { return i_ == i; }
 
@@ -2475,13 +2501,13 @@ class OnlyConstructibleAllocator : public std::allocator<T> {
  public:
   OnlyConstructibleAllocator() = default;
   template <class U>
-  explicit OnlyConstructibleAllocator(const OnlyConstructibleAllocator<U> &) {}
+  explicit OnlyConstructibleAllocator(const OnlyConstructibleAllocator<U>&) {}
 
-  void construct(OnlyConstructibleByAllocator *p, int i) {
+  void construct(OnlyConstructibleByAllocator* p, int i) {
     new (p) OnlyConstructibleByAllocator(i);
   }
   template <typename Pair>
-  void construct(Pair *p, const int i) {
+  void construct(Pair* p, const int i) {
     OnlyConstructibleByAllocator only(i);
     new (p) Pair(std::move(only), i);
   }
@@ -2556,8 +2582,8 @@ TEST(Btree, OnlyConstructibleByAllocatorType) {
 class NotAssignable {
  public:
   explicit NotAssignable(int i) : i_(i) {}
-  NotAssignable(const NotAssignable &other) : i_(other.i_) {}
-  NotAssignable &operator=(NotAssignable &&other) = delete;
+  NotAssignable(const NotAssignable& other) = default;
+  NotAssignable& operator=(NotAssignable&& other) = delete;
   int Get() const { return i_; }
   bool operator==(int i) const { return i_ == i; }
   friend bool operator<(NotAssignable a, NotAssignable b) {
@@ -2633,12 +2659,12 @@ class ArenaLikeAllocator : public std::allocator<T> {
 
   ~ArenaLikeAllocator() {
     if (arena_->recycled != nullptr) {
-      delete [] static_cast<T*>(arena_->recycled);
+      delete[] static_cast<T*>(arena_->recycled);
       arena_->recycled = nullptr;
     }
   }
 
-  template<typename U>
+  template <typename U>
   explicit ArenaLikeAllocator(const ArenaLikeAllocator<U>& other) noexcept
       : arena_(other.arena_) {}
 
@@ -2663,7 +2689,7 @@ class ArenaLikeAllocator : public std::allocator<T> {
       arena_->recycled = p;
       arena_->recycled_size = size;
     } else {
-      delete [] p;
+      delete[] p;
     }
   }
 
@@ -2697,7 +2723,8 @@ TEST(Btree, IteratorDifference) {
   for (int i = 0; i < 1000; ++i) {
     size_t begin = absl::Uniform(bitgen, 0u, set.size());
     size_t end = absl::Uniform(bitgen, begin, set.size());
-    ASSERT_EQ(end - begin, set.find(end) - set.find(begin))
+    ASSERT_EQ(end - begin, set.find(static_cast<int>(end)) -
+                               set.find(static_cast<int>(begin)))
         << begin << " " << end;
   }
 }
@@ -2812,7 +2839,7 @@ TEST(Btree, InvalidIteratorComparison) {
   EXPECT_DEATH(void(set1.begin() == iter1), "");
   EXPECT_DEATH(void(iter1 == set1.begin()), "");
 
-  constexpr const char *kDifferentContainerDeathMessage =
+  constexpr const char* kDifferentContainerDeathMessage =
       "Comparing iterators from different containers";
   iter1 = set1.begin();
   iter2 = set2.begin();
@@ -2826,7 +2853,7 @@ TEST(Btree, InvalidPointerUse) {
 
   absl::btree_set<int> set;
   set.insert(0);
-  const int *ptr = &*set.begin();
+  const int* ptr = &*set.begin();
   set.insert(1);
   EXPECT_DEATH(std::cout << *ptr, "use-after-free");
   size_t slots_per_node = BtreeNodePeer::GetNumSlotsPerNode<decltype(set)>();
@@ -2836,21 +2863,25 @@ TEST(Btree, InvalidPointerUse) {
   EXPECT_DEATH(std::cout << *ptr, "use-after-free");
 }
 
-template<typename Set>
+template <typename Set>
 void TestBasicFunctionality(Set set) {
   using value_type = typename Set::value_type;
-  for (int i = 0; i < 100; ++i) { set.insert(value_type(i)); }
-  for (int i = 50; i < 100; ++i) { set.erase(value_type(i)); }
+  for (int i = 0; i < 100; ++i) {
+    set.insert(value_type(i));
+  }
+  for (int i = 50; i < 100; ++i) {
+    set.erase(value_type(i));
+  }
   auto it = set.begin();
   for (int i = 0; i < 50; ++i, ++it) {
     ASSERT_EQ(set.find(value_type(i)), it) << i;
   }
 }
 
-template<size_t align>
+template <size_t align>
 struct alignas(align) OveralignedKey {
   explicit OveralignedKey(int i) : key(i) {}
-  bool operator<(const OveralignedKey &other) const { return key < other.key; }
+  bool operator<(const OveralignedKey& other) const { return key < other.key; }
   int key = 0;
 };
 
@@ -2902,8 +2933,8 @@ TEST(BtreeTest, SetParamsStripsDefaults) {
                               set_p_impl<K, XA, DB, XC>>));
   EXPECT_TRUE((std::is_same_v<set_params<K, XA, DB, DC{}, XD{}>,
                               set_p_impl<K, XA, DB, DC, XD>>));
-  EXPECT_TRUE((std::is_same_v<set_params<K, XA, DB, DC{}, DD{}>,
-                              set_p_impl<K, XA>>));
+  EXPECT_TRUE(
+      (std::is_same_v<set_params<K, XA, DB, DC{}, DD{}>, set_p_impl<K, XA>>));
   EXPECT_TRUE((std::is_same_v<set_params<K, DA, XB, XC{}, XD{}>,
                               set_p_impl<K, DA, XB, XC, XD>>));
   EXPECT_TRUE((std::is_same_v<set_params<K, DA, XB, XC{}, DD{}>,
@@ -2918,8 +2949,8 @@ TEST(BtreeTest, SetParamsStripsDefaults) {
                               set_p_impl<K, DA, DB, XC>>));
   EXPECT_TRUE((std::is_same_v<set_params<K, DA, DB, DC{}, XD{}>,
                               set_p_impl<K, DA, DB, DC, XD>>));
-  EXPECT_TRUE((std::is_same_v<set_params<K, DA, DB, DC{}, DD{}>,
-                              set_p_impl<K>>));
+  EXPECT_TRUE(
+      (std::is_same_v<set_params<K, DA, DB, DC{}, DD{}>, set_p_impl<K>>));
 }
 
 // Alias whose only purpose is to have the same length as map_params for better
@@ -2970,8 +3001,8 @@ TEST(BtreeTest, MapParamsStripsDefaults) {
                               map_p_impl<K, V, DA, DB, XC>>));
   EXPECT_TRUE((std::is_same_v<map_params<K, V, DA, DB, DC{}, XD{}>,
                               map_p_impl<K, V, DA, DB, DC, XD>>));
-  EXPECT_TRUE((std::is_same_v<map_params<K, V, DA, DB, DC{}, DD{}>,
-                              map_p_impl<K, V>>));
+  EXPECT_TRUE(
+      (std::is_same_v<map_params<K, V, DA, DB, DC{}, DD{}>, map_p_impl<K, V>>));
 }
 
 }  // namespace

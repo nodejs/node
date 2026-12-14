@@ -66,6 +66,10 @@ class EntryFrameConstants : public AllStatic {
   // Stack offsets for arguments passed to JSEntry.
   static constexpr int kArgcOffset = 6 * kSystemPointerSize;
   static constexpr int kArgvOffset = 7 * kSystemPointerSize;
+
+  // Stack offsets for the 5th and 6th arguments passed to JSBuiltinEntry.
+  static constexpr int kBuiltinArg2Offset = 6 * kSystemPointerSize;
+  static constexpr int kBuiltinArg3Offset = 7 * kSystemPointerSize;
 #else
   // This is the offset to where JSEntry pushes the current value of
   // Isolate::c_entry_fp onto the stack.
@@ -100,7 +104,7 @@ class WasmLiftoffSetupFrameConstants : public TypedFrameConstants {
 
   // SP-relative.
   static constexpr int kWasmInstanceDataOffset = 2 * kSystemPointerSize;
-  static constexpr int kDeclaredFunctionIndexOffset = 1 * kSystemPointerSize;
+  static constexpr int kDefinedFunctionIndexOffset = 1 * kSystemPointerSize;
   static constexpr int kNativeModuleOffset = 0;
 };
 
@@ -118,8 +122,9 @@ class WasmDebugBreakFrameConstants : public TypedFrameConstants {
   static constexpr RegList kPushedGpRegs = {rax, rcx, rdx, rbx, rsi,
                                             rdi, r8,  r9,  r12, r15};
 
-  static constexpr DoubleRegList kPushedFpRegs = {xmm0, xmm1, xmm2, xmm3,
-                                                  xmm4, xmm5, xmm6, xmm7};
+  static constexpr DoubleRegList kPushedFpRegs = {
+      xmm0, xmm1, xmm2, xmm3,  xmm4,  xmm5,  xmm6,
+      xmm7, xmm8, xmm9, xmm10, xmm11, xmm12, xmm13};
 
   static constexpr int kNumPushedGpRegisters = kPushedGpRegs.Count();
   static constexpr int kNumPushedFpRegisters = kPushedFpRegs.Count();

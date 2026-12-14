@@ -5,6 +5,7 @@
 
 import os
 import os.path
+import posixpath
 import sys
 import argparse
 import collections
@@ -25,14 +26,6 @@ except NameError:
   def unicode(s, *_):
     return s
 
-# Path handling for libraries and templates
-# Paths have to be normalized because Jinja uses the exact template path to
-# determine the hash used in the cache filename, and we need a pre-caching step
-# to be concurrency-safe. Use absolute path because __file__ is absolute if
-# module is imported, and relative if executed directly.
-# If paths differ between pre-caching and individual file compilation, the cache
-# is regenerated, which causes a race condition and breaks concurrent build,
-# since some compile processes will try to read the partially written cache.
 module_path, module_filename = os.path.split(os.path.realpath(__file__))
 
 def read_config():
@@ -121,7 +114,7 @@ def read_config():
         ".lib.export_macro": "",
         ".lib.export_header": False,
         ".crdtp": False,
-        ".crdtp.dir": os.path.join(inspector_protocol_dir, "crdtp"),
+        ".crdtp.dir": posixpath.join(inspector_protocol_dir, "crdtp"),
         ".crdtp.namespace": "crdtp",
     }
     for key_value in config_values:
@@ -194,16 +187,13 @@ def to_file_name(config, file_name):
 # ---- End of utilities exposed to generator ----
 
 
-def initialize_jinja_env(jinja_dir, cache_dir, config):
+def initialize_jinja_env(jinja_dir, config):
   # pylint: disable=F0401
   sys.path.insert(1, os.path.abspath(jinja_dir))
   import jinja2
 
   jinja_env = jinja2.Environment(
     loader=jinja2.FileSystemLoader(module_path),
-    # Bytecode cache is not concurrency-safe unless pre-cached:
-    # if pre-cached this is read-only, but writing creates a race condition.
-    bytecode_cache=jinja2.FileSystemBytecodeCache(cache_dir),
     keep_trailing_newline=True,  # newline-terminate generated files
     lstrip_blocks=True,  # so can indent control flow tags
     trim_blocks=True)
@@ -632,7 +622,7 @@ def main():
   if len(protocol.exported_domains) and not os.path.exists(
       config.exported.output):
     os.mkdir(config.exported.output)
-  jinja_env = initialize_jinja_env(jinja_dir, config.protocol.output, config)
+  jinja_env = initialize_jinja_env(jinja_dir, config)
 
   inputs = []
   inputs.append(__file__)
@@ -754,9 +744,13 @@ def main():
 
   if deps_filename:
     assert stamp_filename
+    # source_set mixes relative input paths (the .pdl domains) with absolute
+    # ones (the jinja templates, from realpath(__file__)). Make every path
+    # relative to the cwd (the output dir, which is what depfile paths resolve
+    # against) so the depfile doesn't embed the checkout location.
+    deps = sorted(os.path.relpath(p) for p in source_set)
     with open(deps_filename, "w") as deps_file:
-      deps_file.write("%s: %s\n" %
-                      (stamp_filename, " ".join(sorted(source_set))))
+      deps_file.write("%s: %s\n" % (stamp_filename, " ".join(deps)))
 
 
 if __name__ == "__main__":

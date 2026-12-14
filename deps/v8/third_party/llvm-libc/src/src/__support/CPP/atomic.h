@@ -105,11 +105,11 @@ public:
   LIBC_INLINE Atomic &operator=(const Atomic &) = delete;
 
   // Atomic load.
-  LIBC_INLINE operator T() { return load(); }
+  LIBC_INLINE operator T() const { return load(); }
 
   LIBC_INLINE T
   load(MemoryOrder mem_ord = MemoryOrder::SEQ_CST,
-       [[maybe_unused]] MemoryScope mem_scope = MemoryScope::DEVICE) {
+       [[maybe_unused]] MemoryScope mem_scope = MemoryScope::DEVICE) const {
     T res;
 #if __has_builtin(__scoped_atomic_load)
     __scoped_atomic_load(impl::addressof(val), impl::addressof(res),
@@ -329,6 +329,25 @@ public:
       MemoryOrder failure_order,
       [[maybe_unused]] MemoryScope mem_scope = MemoryScope::DEVICE) const {
     return __atomic_compare_exchange(ptr, &expected, &desired, false,
+                                     impl::order(success_order),
+                                     impl::order(failure_order));
+  }
+
+  // Atomic compare exchange (weak)
+  LIBC_INLINE bool compare_exchange_weak(
+      T &expected, T desired, MemoryOrder mem_ord = MemoryOrder::SEQ_CST,
+      [[maybe_unused]] MemoryScope mem_scope = MemoryScope::DEVICE) const {
+    return __atomic_compare_exchange(ptr, &expected, &desired, true,
+                                     impl::order(mem_ord),
+                                     impl::infer_failure_order(mem_ord));
+  }
+
+  // Atomic compare exchange (weak, separate success/failure memory orders)
+  LIBC_INLINE bool compare_exchange_weak(
+      T &expected, T desired, MemoryOrder success_order,
+      MemoryOrder failure_order,
+      [[maybe_unused]] MemoryScope mem_scope = MemoryScope::DEVICE) const {
+    return __atomic_compare_exchange(ptr, &expected, &desired, true,
                                      impl::order(success_order),
                                      impl::order(failure_order));
   }

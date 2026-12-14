@@ -5,6 +5,8 @@
 #include "experimental/redline/fast/parser.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <utility>
 
 #include "experimental/redline/base/log.h"
@@ -15,6 +17,98 @@ namespace fast {
 namespace {
 
 constexpr int kMaxDepth = 1200;
+
+constexpr uint8_t kWasmMagicHeader[8] = {0, 97, 115, 109, 1, 0, 0, 0};
+
+constexpr std::string_view kBundleMarkerPrefix = "// JS_BUNDLE_";
+constexpr std::string_view kBundleScriptMarker = "// JS_BUNDLE_SCRIPT";
+constexpr std::string_view kBundleModuleMarker = "// JS_BUNDLE_MODULE:";
+constexpr std::string_view kBundleEntryMarker =
+    "// JS_BUNDLE_MODULE_ENTRYPOINT";
+
+bool EndsWithSuffix(std::string_view text, std::string_view suffix) {
+  return text.size() >= suffix.size() &&
+         text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+bool IsRawBundleModuleName(std::string_view name) {
+  return EndsWithSuffix(name, ".json") || EndsWithSuffix(name, ".txt") ||
+         EndsWithSuffix(name, ".bytes") || EndsWithSuffix(name, ".wasm");
+}
+
+size_t SkipLeadingCommentsAndSpace(std::string_view source) {
+  size_t pos = 0;
+  while (pos < source.size()) {
+    if (std::isspace(static_cast<unsigned char>(source[pos]))) {
+      pos++;
+      continue;
+    }
+    if (pos + 2 <= source.size() && source[pos] == '/') {
+      if (source[pos + 1] == '/') {
+        if (source.substr(pos).starts_with(kBundleMarkerPrefix)) {
+          return pos;
+        }
+        size_t nl = source.find('\n', pos);
+        if (nl == std::string_view::npos) {
+          return source.size();
+        }
+        pos = nl + 1;
+        continue;
+      }
+      if (source[pos + 1] == '*') {
+        size_t end = source.find("*/", pos + 2);
+        if (end == std::string_view::npos) {
+          return source.size();
+        }
+        pos = end + 2;
+        continue;
+      }
+    }
+    return std::string_view::npos;
+  }
+  return source.size();
+}
+
+// Returns true when `raw` starts with `0` and a digit (legacy octal or
+// leading-zero decimal).
+bool IsLegacyOctalRaw(std::string_view raw) {
+  return raw.size() >= 2 && raw[0] == '0' && raw[1] >= '0' && raw[1] <= '9';
+}
+
+// Returns true when `value` is an integer from 0 to 255 and writes it to `out`.
+bool IsByteNumber(double value, uint8_t* out) {
+  if (!std::isfinite(value) || value < 0.0 || value > 255.0 ||
+      std::trunc(value) != value) {
+    return false;
+  }
+  *out = static_cast<uint8_t>(value);
+  return true;
+}
+
+// Extracts the bytes of `array` when it matches the `WasmBytesLiteral` rule.
+bool ExtractWasmBytes(const ArrayExpression* array, std::vector<uint8_t>* out) {
+  if (array->elements.size() < sizeof(kWasmMagicHeader)) {
+    return false;
+  }
+  out->clear();
+  out->reserve(array->elements.size());
+  for (size_t i = 0; i < array->elements.size(); i++) {
+    const Expression* element = array->elements[i];
+    if (element == nullptr || !element->Is<NumericLiteral>()) {
+      return false;
+    }
+    const auto* number = element->Cast<NumericLiteral>();
+    uint8_t byte = 0;
+    if (IsLegacyOctalRaw(number->raw) || !IsByteNumber(number->value, &byte)) {
+      return false;
+    }
+    if (i < sizeof(kWasmMagicHeader) && byte != kWasmMagicHeader[i]) {
+      return false;
+    }
+    out->push_back(byte);
+  }
+  return true;
+}
 
 struct DepthGuard {
   explicit DepthGuard(int* depth) : depth_(depth) { (*depth_)++; }
@@ -201,11 +295,141 @@ std::string ParseError::ToString() const {
 }
 
 // ---------------------------------------------------------------------------
+// Bundle splitting
+
+bool StartsWithBundleMarker(std::string_view source) {
+  size_t pos = SkipLeadingCommentsAndSpace(source);
+  return pos != std::string_view::npos && pos < source.size() &&
+         source.substr(pos).starts_with(kBundleMarkerPrefix);
+}
+
+bool SplitBundleSource(std::string_view source,
+                       std::vector<RawBundlePart>* parts) {
+  if (parts != nullptr) {
+    parts->clear();
+  }
+  size_t pos = SkipLeadingCommentsAndSpace(source);
+  if (pos == std::string_view::npos || pos >= source.size() ||
+      !source.substr(pos).starts_with(kBundleMarkerPrefix)) {
+    return false;
+  }
+  while (pos < source.size()) {
+    if (!source.substr(pos).starts_with(kBundleMarkerPrefix)) {
+      break;
+    }
+    size_t nl = source.find('\n', pos);
+    std::string_view header;
+    if (nl == std::string_view::npos) {
+      header = source.substr(pos);
+      pos = source.size();
+    } else {
+      header = source.substr(pos, nl - pos);
+      if (!header.empty() && header.back() == '\r') {
+        header.remove_suffix(1);
+      }
+      pos = nl + 1;
+    }
+    size_t next_marker = source.find(kBundleMarkerPrefix, pos);
+    size_t part_end =
+        next_marker == std::string_view::npos ? source.size() : next_marker;
+    RawBundlePart part;
+    if (header == kBundleScriptMarker) {
+      part.kind = BundlePartKind::kScript;
+    } else if (header.starts_with(kBundleModuleMarker)) {
+      part.name = std::string(header.substr(kBundleModuleMarker.size()));
+      if (part.name.empty()) {
+        return false;
+      }
+      part.kind = IsRawBundleModuleName(part.name) ? BundlePartKind::kRawModule
+                                                   : BundlePartKind::kModule;
+    } else if (header == kBundleEntryMarker) {
+      part.kind = BundlePartKind::kEntrypoint;
+    } else if (header.starts_with(kBundleEntryMarker) &&
+               header.size() > kBundleEntryMarker.size() &&
+               header[kBundleEntryMarker.size()] == ':') {
+      part.kind = BundlePartKind::kEntrypoint;
+      part.name = std::string(header.substr(kBundleEntryMarker.size() + 1));
+      if (part.name.empty()) {
+        return false;
+      }
+    } else {
+      return false;
+    }
+    part.content = std::string(source.substr(pos, part_end - pos));
+    if (parts != nullptr) {
+      parts->push_back(std::move(part));
+    }
+    pos = part_end;
+  }
+  return parts == nullptr || !parts->empty();
+}
+
+// ---------------------------------------------------------------------------
 // Entry points
+
+std::unique_ptr<Tree> Parser::ParseBundle(std::string_view source,
+                                          const ParseOptions& options,
+                                          ParseError* error) {
+  std::vector<RawBundlePart> parts;
+  if (!SplitBundleSource(source, &parts)) {
+    if (error != nullptr) {
+      error->message = "Invalid bundle header";
+      error->position = 0;
+      ComputeLineColumn(source, 0, &error->line, &error->column);
+    }
+    return nullptr;
+  }
+  auto tree = std::make_unique<Tree>();
+  tree->SetSource(source);
+  Program* program = tree->New<Program>(0, static_cast<int32_t>(source.size()));
+  std::vector<std::string_view> seen_names;
+  for (const RawBundlePart& part : parts) {
+    if (!part.name.empty()) {
+      for (std::string_view prev : seen_names) {
+        if (prev == part.name) {
+          if (error != nullptr) {
+            error->message = "Duplicate bundle module: " + part.name;
+            error->position = 0;
+            ComputeLineColumn(source, 0, &error->line, &error->column);
+          }
+          return nullptr;
+        }
+      }
+      seen_names.push_back(tree->Intern(part.name));
+    }
+    BundleModule* mod = tree->New<BundleModule>(0, -1);
+    mod->part_kind = part.kind;
+    mod->name = tree->Intern(part.name);
+    if (part.kind == BundlePartKind::kRawModule) {
+      mod->raw_text = tree->Intern(part.content);
+      program->modules.push_back(mod);
+      continue;
+    }
+    ParseOptions part_opts = options;
+    part_opts.is_module = part.kind != BundlePartKind::kScript;
+    part_opts.strict = options.strict || part_opts.is_module;
+    std::string_view interned_content = tree->Intern(part.content);
+    Parser sub(tree.get(), interned_content, part_opts);
+    bool strict = part_opts.strict;
+    if (!sub.ParseStatements(&mod->body, &strict, part_opts.is_module)) {
+      if (error != nullptr) {
+        *error = sub.error_;
+      }
+      return nullptr;
+    }
+    mod->strict = strict;
+    program->modules.push_back(mod);
+  }
+  tree->set_root(program);
+  return tree;
+}
 
 std::unique_ptr<Tree> Parser::ParseScript(std::string_view source,
                                           const ParseOptions& options,
                                           ParseError* error) {
+  if (!options.is_module && StartsWithBundleMarker(source)) {
+    return ParseBundle(source, options, error);
+  }
   auto tree = std::make_unique<Tree>();
   tree->SetSource(source);
   Parser parser(tree.get(), tree->source(), options);
@@ -218,6 +442,15 @@ std::unique_ptr<Tree> Parser::ParseScript(std::string_view source,
   }
   tree->set_root(program);
   return tree;
+}
+
+std::unique_ptr<Tree> Parser::ParseModule(std::string_view source,
+                                          const ParseOptions& options,
+                                          ParseError* error) {
+  ParseOptions mod_options = options;
+  mod_options.is_module = true;
+  mod_options.strict = true;
+  return ParseScript(source, mod_options, error);
 }
 
 Expression* Parser::ParseExpressionInto(Tree* tree, std::string_view source,
@@ -242,7 +475,8 @@ Expression* Parser::ParseExpressionInto(Tree* tree, std::string_view source,
 
 Parser::Parser(Tree* tree, std::string_view source, const ParseOptions& options)
     : tree_(tree), source_(source), options_(options), lexer_(source) {
-  function_state_.strict = options.strict;
+  function_state_.strict = options.strict || options.is_module;
+  function_state_.is_async = options.is_module;
 }
 
 // ---------------------------------------------------------------------------
@@ -490,27 +724,376 @@ bool Parser::TokenStartsExpression() const {
 
 Program* Parser::ParseProgram() {
   Program* program = New<Program>(0);
-  Advance();
-  if (has_error()) {
-    return nullptr;
-  }
   bool strict = function_state_.strict;
-  if (!ParseDirectivePrologue(&program->body, &strict)) {
+  if (!ParseStatements(&program->body, &strict, options_.is_module)) {
     return nullptr;
   }
   program->strict = strict;
-  while (!Check(Tok::kEOF)) {
-    if (has_error()) {
-      return nullptr;
-    }
-    Statement* statement = ParseStatementListItem();
-    if (statement == nullptr) {
-      return nullptr;
-    }
-    program->body.push_back(statement);
-  }
   program->end = static_cast<int32_t>(source_.size());
   return program;
+}
+
+bool Parser::ParseStatements(std::vector<Statement*>* body, bool* strict,
+                             bool is_module) {
+  Advance();
+  if (has_error()) {
+    return false;
+  }
+  if (!ParseDirectivePrologue(body, strict)) {
+    return false;
+  }
+  while (!Check(Tok::kEOF)) {
+    if (has_error()) {
+      return false;
+    }
+    Statement* statement =
+        is_module ? ParseModuleItem() : ParseStatementListItem();
+    if (statement == nullptr) {
+      return false;
+    }
+    body->push_back(statement);
+  }
+  return true;
+}
+
+StringLiteral* Parser::ParseModuleSpecifier() {
+  if (!Check(Tok::kString)) {
+    FailUnexpected();
+    return nullptr;
+  }
+  StringLiteral* lit = New<StringLiteral>(start_pos());
+  lit->value = cur().value;
+  lit->raw = Slice(cur().start, cur().end);
+  Advance();
+  return Finish(lit);
+}
+
+bool Parser::ParseImportAttributes(std::vector<ImportAttribute*>* out) {
+  if (!Eat(Tok::kWith)) {
+    return true;
+  }
+  if (!Expect(Tok::kLeftBrace)) {
+    return false;
+  }
+  while (!Check(Tok::kRightBrace)) {
+    if (has_error()) {
+      return false;
+    }
+    ImportAttribute* attr = New<ImportAttribute>(start_pos());
+    if (Check(Tok::kString)) {
+      attr->key = ParseModuleSpecifier();
+    } else {
+      attr->key = ParseIdentifierName();
+    }
+    if (attr->key == nullptr || !Expect(Tok::kColon)) {
+      return false;
+    }
+    attr->value = ParseModuleSpecifier();
+    if (attr->value == nullptr) {
+      return false;
+    }
+    out->push_back(Finish(attr));
+    if (!Check(Tok::kRightBrace) && !Expect(Tok::kComma)) {
+      return false;
+    }
+  }
+  return Expect(Tok::kRightBrace);
+}
+
+bool Parser::ParseNamedImports(std::vector<ImportSpecifier*>* out) {
+  if (!Expect(Tok::kLeftBrace)) {
+    return false;
+  }
+  while (!Check(Tok::kRightBrace)) {
+    if (has_error()) {
+      return false;
+    }
+    ImportSpecifier* spec = New<ImportSpecifier>(start_pos());
+    spec->spec_kind = ImportSpecifierKind::kNamed;
+    if (Check(Tok::kString)) {
+      spec->imported = ParseModuleSpecifier();
+      if (spec->imported == nullptr || !ExpectName("as")) {
+        return false;
+      }
+      spec->local = ParseBindingIdentifier();
+      if (spec->local == nullptr) {
+        return false;
+      }
+    } else {
+      bool valid_binding = IsIdentifierToken();
+      Identifier* id = ParseIdentifierName();
+      if (id == nullptr) {
+        return false;
+      }
+      if (EatName("as")) {
+        spec->imported = id;
+        spec->local = ParseBindingIdentifier();
+        if (spec->local == nullptr) {
+          return false;
+        }
+      } else {
+        if (!valid_binding) {
+          Fail("Unexpected reserved word", id->start);
+          return false;
+        }
+        spec->local = id;
+      }
+    }
+    out->push_back(Finish(spec));
+    if (!Check(Tok::kRightBrace) && !Expect(Tok::kComma)) {
+      return false;
+    }
+  }
+  return Expect(Tok::kRightBrace);
+}
+
+Statement* Parser::ParseImportDeclaration() {
+  int32_t start = start_pos();
+  Advance();  // import
+  ImportDeclaration* decl = New<ImportDeclaration>(start);
+  if (Check(Tok::kString)) {
+    decl->source = ParseModuleSpecifier();
+    if (decl->source == nullptr || !ParseImportAttributes(&decl->attributes) ||
+        !ConsumeSemicolon()) {
+      return nullptr;
+    }
+    return Finish(decl);
+  }
+  if (CheckName("defer") && !PeekNext().newline_before &&
+      PeekNext().type == Tok::kMul) {
+    Advance();  // defer
+    decl->phase = ImportPhase::kDefer;
+    if (!Expect(Tok::kMul) || !ExpectName("as")) {
+      return nullptr;
+    }
+    ImportSpecifier* spec = New<ImportSpecifier>(start_pos());
+    spec->spec_kind = ImportSpecifierKind::kNamespace;
+    spec->local = ParseBindingIdentifier();
+    if (spec->local == nullptr) {
+      return nullptr;
+    }
+    decl->specifiers.push_back(Finish(spec));
+  } else if (CheckName("source") && !PeekNext().newline_before &&
+             PeekNext().type == Tok::kName && PeekNext2().type == Tok::kName &&
+             !PeekNext2().has_escape && PeekNext2().value == "from") {
+    Advance();  // source
+    decl->phase = ImportPhase::kSource;
+    ImportSpecifier* spec = New<ImportSpecifier>(start_pos());
+    spec->spec_kind = ImportSpecifierKind::kDefault;
+    spec->local = ParseBindingIdentifier();
+    if (spec->local == nullptr) {
+      return nullptr;
+    }
+    decl->specifiers.push_back(Finish(spec));
+  } else if (Eat(Tok::kMul)) {
+    if (!ExpectName("as")) {
+      return nullptr;
+    }
+    ImportSpecifier* spec = New<ImportSpecifier>(start_pos());
+    spec->spec_kind = ImportSpecifierKind::kNamespace;
+    spec->local = ParseBindingIdentifier();
+    if (spec->local == nullptr) {
+      return nullptr;
+    }
+    decl->specifiers.push_back(Finish(spec));
+  } else if (Check(Tok::kLeftBrace)) {
+    if (!ParseNamedImports(&decl->specifiers)) {
+      return nullptr;
+    }
+  } else {
+    ImportSpecifier* def_spec = New<ImportSpecifier>(start_pos());
+    def_spec->spec_kind = ImportSpecifierKind::kDefault;
+    def_spec->local = ParseBindingIdentifier();
+    if (def_spec->local == nullptr) {
+      return nullptr;
+    }
+    decl->specifiers.push_back(Finish(def_spec));
+    if (Eat(Tok::kComma)) {
+      if (Eat(Tok::kMul)) {
+        if (!ExpectName("as")) {
+          return nullptr;
+        }
+        ImportSpecifier* ns_spec = New<ImportSpecifier>(start_pos());
+        ns_spec->spec_kind = ImportSpecifierKind::kNamespace;
+        ns_spec->local = ParseBindingIdentifier();
+        if (ns_spec->local == nullptr) {
+          return nullptr;
+        }
+        decl->specifiers.push_back(Finish(ns_spec));
+      } else if (Check(Tok::kLeftBrace)) {
+        if (!ParseNamedImports(&decl->specifiers)) {
+          return nullptr;
+        }
+      } else {
+        FailUnexpected();
+        return nullptr;
+      }
+    }
+  }
+  if (!ExpectName("from")) {
+    return nullptr;
+  }
+  decl->source = ParseModuleSpecifier();
+  if (decl->source == nullptr || !ParseImportAttributes(&decl->attributes) ||
+      !ConsumeSemicolon()) {
+    return nullptr;
+  }
+  return Finish(decl);
+}
+
+Statement* Parser::ParseExportDeclaration() {
+  int32_t start = start_pos();
+  Advance();  // export
+  if (Eat(Tok::kMul)) {
+    ExportAllDeclaration* decl = New<ExportAllDeclaration>(start);
+    if (EatName("as")) {
+      if (Check(Tok::kString)) {
+        decl->exported = ParseModuleSpecifier();
+      } else {
+        decl->exported = ParseIdentifierName();
+      }
+      if (decl->exported == nullptr) {
+        return nullptr;
+      }
+    }
+    if (!ExpectName("from")) {
+      return nullptr;
+    }
+    decl->source = ParseModuleSpecifier();
+    if (decl->source == nullptr || !ParseImportAttributes(&decl->attributes) ||
+        !ConsumeSemicolon()) {
+      return nullptr;
+    }
+    return Finish(decl);
+  }
+  if (Eat(Tok::kDefault)) {
+    ExportDefaultDeclaration* decl = New<ExportDefaultDeclaration>(start);
+    if (Check(Tok::kFunction)) {
+      decl->declaration = ParseFunctionDeclaration(start_pos(), false,
+                                                   /*allow_anonymous=*/true);
+    } else if (CheckName("async") && PeekNext().type == Tok::kFunction &&
+               !PeekNext().newline_before) {
+      int32_t fn_start = start_pos();
+      Advance();  // async
+      decl->declaration =
+          ParseFunctionDeclaration(fn_start, true, /*allow_anonymous=*/true);
+    } else if (Check(Tok::kClass)) {
+      decl->declaration = ParseClassDeclaration(/*allow_anonymous=*/true);
+    } else {
+      Expression* expr = ParseAssignment();
+      if (expr == nullptr || !ConsumeSemicolon()) {
+        return nullptr;
+      }
+      decl->declaration = expr;
+    }
+    if (decl->declaration == nullptr) {
+      return nullptr;
+    }
+    return Finish(decl);
+  }
+  ExportNamedDeclaration* decl = New<ExportNamedDeclaration>(start);
+  if (Eat(Tok::kLeftBrace)) {
+    bool invalid_without_from = false;
+    while (!Check(Tok::kRightBrace)) {
+      if (has_error()) {
+        return nullptr;
+      }
+      ExportSpecifier* spec = New<ExportSpecifier>(start_pos());
+      if (Check(Tok::kString)) {
+        spec->local = ParseModuleSpecifier();
+        invalid_without_from = true;
+      } else {
+        bool valid_ref = IsIdentifierToken();
+        spec->local = ParseIdentifierName();
+        if (!valid_ref) {
+          invalid_without_from = true;
+        }
+      }
+      if (spec->local == nullptr) {
+        return nullptr;
+      }
+      if (EatName("as")) {
+        if (Check(Tok::kString)) {
+          spec->exported = ParseModuleSpecifier();
+        } else {
+          spec->exported = ParseIdentifierName();
+        }
+        if (spec->exported == nullptr) {
+          return nullptr;
+        }
+      }
+      decl->specifiers.push_back(Finish(spec));
+      if (!Check(Tok::kRightBrace) && !Expect(Tok::kComma)) {
+        return nullptr;
+      }
+    }
+    if (!Expect(Tok::kRightBrace)) {
+      return nullptr;
+    }
+    if (EatName("from")) {
+      decl->source = ParseModuleSpecifier();
+      if (decl->source == nullptr ||
+          !ParseImportAttributes(&decl->attributes)) {
+        return nullptr;
+      }
+    } else if (invalid_without_from) {
+      Fail("Unexpected token in export specifier", start);
+      return nullptr;
+    }
+    if (!ConsumeSemicolon()) {
+      return nullptr;
+    }
+    return Finish(decl);
+  }
+
+  int32_t inner_start = start_pos();
+  if (Check(Tok::kVar)) {
+    decl->declaration = ParseVariableStatement(VariableKind::kVar, inner_start);
+  } else if (Check(Tok::kConst)) {
+    decl->declaration =
+        ParseVariableStatement(VariableKind::kConst, inner_start);
+  } else if (Check(Tok::kFunction)) {
+    decl->declaration = ParseFunctionDeclaration(inner_start, false);
+  } else if (Check(Tok::kClass)) {
+    decl->declaration = ParseClassDeclaration();
+  } else if (CheckName("let") && IsLetDeclarationStart()) {
+    decl->declaration = ParseVariableStatement(VariableKind::kLet, inner_start);
+  } else if (CheckName("async") && PeekNext().type == Tok::kFunction &&
+             !PeekNext().newline_before) {
+    Advance();
+    decl->declaration = ParseFunctionDeclaration(inner_start, true);
+  } else if (CheckName("using") && IsUsingDeclarationStart()) {
+    decl->declaration =
+        ParseVariableStatement(VariableKind::kUsing, inner_start);
+  } else if (CheckName("await") && function_state_.is_async &&
+             PeekNext().type == Tok::kName && !PeekNext().has_escape &&
+             PeekNext().value == "using" && !PeekNext().newline_before &&
+             PeekNext2().type == Tok::kName && !PeekNext2().newline_before) {
+    Advance();
+    decl->declaration =
+        ParseVariableStatement(VariableKind::kAwaitUsing, inner_start);
+  } else {
+    FailUnexpected();
+    return nullptr;
+  }
+  if (decl->declaration == nullptr) {
+    return nullptr;
+  }
+  return Finish(decl);
+}
+
+Statement* Parser::ParseModuleItem() {
+  if (Check(Tok::kImport)) {
+    Token next = PeekNext();
+    if (next.type == Tok::kLeftParen || next.type == Tok::kPeriod) {
+      return ParseExpressionOrLabeledStatement();
+    }
+    return ParseImportDeclaration();
+  }
+  if (Check(Tok::kExport)) {
+    return ParseExportDeclaration();
+  }
+  return ParseStatementListItem();
 }
 
 // Parses leading string-literal expression statements. Sets *strict when a
@@ -1164,14 +1747,17 @@ Statement* Parser::ParseExpressionOrLabeledStatement() {
   return Finish(statement);
 }
 
-Statement* Parser::ParseFunctionDeclaration(int32_t start, bool is_async) {
+Statement* Parser::ParseFunctionDeclaration(int32_t start, bool is_async,
+                                            bool allow_anonymous) {
   FunctionDeclaration* fn = New<FunctionDeclaration>(start);
   fn->is_async = is_async;
   Advance();  // function
   fn->is_generator = Eat(Tok::kMul);
-  fn->name = ParseBindingIdentifier();
-  if (fn->name == nullptr) {
-    return nullptr;
+  if (!allow_anonymous || !Check(Tok::kLeftParen)) {
+    fn->name = ParseBindingIdentifier();
+    if (fn->name == nullptr) {
+      return nullptr;
+    }
   }
   if (!ParseFunctionRest(fn, start, false, false, false, false)) {
     return nullptr;
@@ -1179,12 +1765,12 @@ Statement* Parser::ParseFunctionDeclaration(int32_t start, bool is_async) {
   return Finish(fn);
 }
 
-Statement* Parser::ParseClassDeclaration() {
+Statement* Parser::ParseClassDeclaration(bool allow_anonymous) {
   ClassDeclaration* cls = New<ClassDeclaration>(start_pos());
   if (!ParseClass(cls, cls->start, false)) {
     return nullptr;
   }
-  if (cls->name == nullptr) {
+  if (!allow_anonymous && cls->name == nullptr) {
     Fail("Class declarations require a name", cls->start);
     return nullptr;
   }
@@ -2159,10 +2745,14 @@ Expression* Parser::ParseImportExpressionOrMeta() {
   int32_t start = start_pos();
   Advance();  // import
   bool is_defer = false;
+  bool is_source = false;
   if (Eat(Tok::kPeriod)) {
     if (CheckName("defer")) {
       Advance();
       is_defer = true;
+    } else if (CheckName("source")) {
+      Advance();
+      is_source = true;
     } else {
       if (!ExpectName("meta")) {
         return nullptr;
@@ -2174,6 +2764,7 @@ Expression* Parser::ParseImportExpressionOrMeta() {
   }
   ImportExpression* import = New<ImportExpression>(start);
   import->is_defer = is_defer;
+  import->is_source = is_source;
   if (!Expect(Tok::kLeftParen)) {
     return nullptr;
   }
@@ -2538,9 +3129,81 @@ Expression* Parser::ParseParenthesized() {
   return sequence;
 }
 
+WasmBytesLiteral* Parser::TryParseWasmBytesLiteral(int32_t start) {
+  uint8_t first_byte = 0;
+  if (!Check(Tok::kNumber) || cur().legacy_octal ||
+      !IsByteNumber(cur().number_value, &first_byte) ||
+      first_byte != kWasmMagicHeader[0]) {
+    return nullptr;
+  }
+  std::vector<uint8_t> bytes;
+  if (lexer_.TryScanFastWasmBytes(&bytes)) {
+    Advance();  // ]
+    WasmBytesLiteral* literal = New<WasmBytesLiteral>(start);
+    literal->bytes = std::move(bytes);
+    return Finish(literal);
+  }
+  bytes.clear();
+  Lexer::State saved_lexer = lexer_.Save();
+  int32_t saved_prev_end = prev_token_end_;
+  while (!Check(Tok::kRightBracket)) {
+    uint8_t byte = 0;
+    if (!Check(Tok::kNumber) || cur().legacy_octal ||
+        !IsByteNumber(cur().number_value, &byte)) {
+      lexer_.Restore(saved_lexer);
+      prev_token_end_ = saved_prev_end;
+      return nullptr;
+    }
+    if (bytes.size() < sizeof(kWasmMagicHeader) &&
+        byte != kWasmMagicHeader[bytes.size()]) {
+      lexer_.Restore(saved_lexer);
+      prev_token_end_ = saved_prev_end;
+      return nullptr;
+    }
+    bytes.push_back(byte);
+    Advance();
+    if (has_error()) {
+      return nullptr;
+    }
+    if (Check(Tok::kComma)) {
+      Advance();
+      if (has_error()) {
+        return nullptr;
+      }
+      if (Check(Tok::kComma)) {
+        lexer_.Restore(saved_lexer);
+        prev_token_end_ = saved_prev_end;
+        return nullptr;
+      }
+      continue;
+    }
+    if (!Check(Tok::kRightBracket)) {
+      lexer_.Restore(saved_lexer);
+      prev_token_end_ = saved_prev_end;
+      return nullptr;
+    }
+  }
+  if (bytes.size() < sizeof(kWasmMagicHeader)) {
+    lexer_.Restore(saved_lexer);
+    prev_token_end_ = saved_prev_end;
+    return nullptr;
+  }
+  Advance();  // ]
+  WasmBytesLiteral* literal = New<WasmBytesLiteral>(start);
+  literal->bytes = std::move(bytes);
+  return Finish(literal);
+}
+
 Expression* Parser::ParseArrayLiteral() {
-  ArrayExpression* array = New<ArrayExpression>(start_pos());
+  int32_t start = start_pos();
   Advance();  // [
+  if (WasmBytesLiteral* wasm = TryParseWasmBytesLiteral(start)) {
+    return wasm;
+  }
+  if (has_error()) {
+    return nullptr;
+  }
+  ArrayExpression* array = New<ArrayExpression>(start);
   while (!Check(Tok::kRightBracket)) {
     if (has_error()) {
       return nullptr;
@@ -2560,7 +3223,15 @@ Expression* Parser::ParseArrayLiteral() {
     }
   }
   Advance();  // ]
-  return Finish(array);
+  Finish(array);
+  std::vector<uint8_t> wasm_bytes;
+  if (ExtractWasmBytes(array, &wasm_bytes)) {
+    WasmBytesLiteral* literal = New<WasmBytesLiteral>(start);
+    literal->end = array->end;
+    literal->bytes = std::move(wasm_bytes);
+    return literal;
+  }
+  return array;
 }
 
 Expression* Parser::ParseObjectLiteral() {
@@ -2878,6 +3549,9 @@ Expression* Parser::ToPattern(Expression* expression, bool binding) {
       pattern->right = assignment->right;
       return pattern;
     }
+    case NodeKind::kWasmBytesLiteral:
+      // Every element is a numeric literal, so this node is not a pattern.
+      break;
     default:
       break;
   }

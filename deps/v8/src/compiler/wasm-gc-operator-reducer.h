@@ -36,11 +36,11 @@ struct NodeWithType {
   wasm::TypeInModule type;
 };
 
-// This class optimizes away wasm-gc type checks and casts. Two types of
+// This class optimizes away wasm-gc null checks and casts. Two types of
 // information are used:
 // - Types already marked on graph nodes.
-// - Path-dependent type information that is inferred when a type check is used
-//   as a branch condition.
+// - Path-dependent type information that is inferred from null checks used as
+//   branch conditions and from casts/null checks along the control path.
 class WasmGCOperatorReducer final
     : public AdvancedReducerWithControlPathState<NodeWithType,
                                                  kMultipleInstances> {
@@ -60,8 +60,6 @@ class WasmGCOperatorReducer final
   Reduction ReduceWasmArrayLength(Node* node);
   Reduction ReduceAssertNotNull(Node* node);
   Reduction ReduceCheckNull(Node* node);
-  Reduction ReduceWasmTypeCheck(Node* node);
-  Reduction ReduceWasmTypeCheckAbstract(Node* node);
   Reduction ReduceWasmTypeCast(Node* node);
   Reduction ReduceWasmTypeCastAbstract(Node* node);
   Reduction ReduceTypeGuard(Node* node);

@@ -202,8 +202,9 @@ bool DebugPropertyIterator::FillKeysForCurrentPrototypeAndStage() {
     return true;
   }
   if (IsJSDeferredModuleNamespace(*receiver) &&
-      Cast<JSDeferredModuleNamespace>(receiver)->module()->status() !=
-          Module::kEvaluated) [[unlikely]] {
+      !Cast<JSDeferredModuleNamespace>(receiver)
+           ->module()
+           ->IsSCCEvaluatedSuccessfully()) [[unlikely]] {
     return true;
   }
   PropertyFilter filter =
@@ -212,7 +213,7 @@ bool DebugPropertyIterator::FillKeysForCurrentPrototypeAndStage() {
                               filter, GetKeysConversion::kConvertToString,
                               false, skip_indices_ || IsJSTypedArray(*receiver))
           .ToHandle(&current_keys_)) {
-    current_keys_length_ = current_keys_->ulength().value();
+    current_keys_length_ = current_keys_->length().value();
     return true;
   }
   return false;

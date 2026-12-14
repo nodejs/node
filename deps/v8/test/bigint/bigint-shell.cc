@@ -39,7 +39,9 @@ int PrintHelp(char** argv) {
   V(FFT, "fft")                     \
   V(FromString, "fromstring")       \
   V(FromStringBase2, "fromstring2") \
+  V(Interrupts, "interrupts")       \
   V(Karatsuba, "karatsuba")         \
+  V(Schoolbook, "schoolbook")       \
   V(Toom, "toom")                   \
   V(ToString, "tostring")
 
@@ -479,6 +481,39 @@ class ThresholdRunner {
   RNG& rng_;
 };
 
+class InterruptingPlatform final : public Platform {
+ public:
+  explicit InterruptingPlatform(int interrupt_on_call)
+      : interrupt_on_call_(interrupt_on_call) {}
+
+  void set_processor(ProcessorImpl* impl) { impl_ = impl; }
+
+  digit_t* Allocate(size_t count) final {
+    digit_t* ptr = new digit_t[count];
+    // Poison buffers so missing should_terminate() checks that read
+    // uninitialized/partial data are caught deterministically.
+    memset(ptr, 0xAA, count * sizeof(digit_t));
+    return ptr;
+  }
+  void Free(digit_t* ptr) final { delete[] ptr; }
+
+  bool InterruptRequested() final {
+    if (++calls_ >= interrupt_on_call_) return true;
+    // Re-prime the work estimate so the very next AddWorkEstimate() call
+    // triggers another InterruptRequested() check, allowing small inputs to
+    // exercise every interrupt point quickly and deterministically.
+    impl_->AddWorkEstimate(ProcessorImpl::kWorkEstimateThreshold - 1);
+    return false;
+  }
+
+  int calls() const { return calls_; }
+
+ private:
+  ProcessorImpl* impl_ = nullptr;
+  int interrupt_on_call_;
+  int calls_ = 0;
+};
+
 class Runner {
  public:
   Runner() = default;
@@ -497,7 +532,7 @@ class Runner {
     if (op_ == kList) {
       ListTests();
     } else if (op_ == kTest) {
-      RunTest();
+      return RunTest();
     } else if (op_ == kNoOp) {
       // Probably just --help, do nothing.
     } else if (op_ == kThresholds) {
@@ -563,6 +598,177 @@ class Runner {
     return 0;
   }
 
+  template <typename Fn>
+  void RunWithInterrupts(const Fn& fn, int* count) {
+    auto run_once = [&](int interrupt_on_call, Status expected_status) {
+      auto* platform = new InterruptingPlatform(interrupt_on_call);
+      std::unique_ptr<Processor, Processor::Destroyer> proc(
+          Processor::New(platform));
+      auto* impl = static_cast<ProcessorImpl*>(proc.get());
+      platform->set_processor(impl);
+      impl->AddWorkEstimate(ProcessorImpl::kWorkEstimateThreshold - 1);
+      fn(impl);
+      Status status = impl->get_and_clear_status();
+      CHECK(status == expected_status);
+      (*count)++;
+      return platform->calls();
+    };
+
+    int total_calls = run_once(std::numeric_limits<int>::max(), Status::kOk);
+    CHECK(total_calls > 0);
+    for (int interrupt_at = 1; interrupt_at <= total_calls; interrupt_at++) {
+      run_once(interrupt_at, Status::kInterrupted);
+    }
+  }
+
+  void TestInterrupts(int* count) {
+#if V8_ADVANCED_BIGINT_ALGORITHMS
+    // Multi-chunk Barrett division where the first chunk produces a non-zero
+    // top quotient digit (Qi[n] == 1) and the second chunk is interrupted.
+    {
+      constexpr uint32_t n = 100;
+      ScratchDigits B(n, platform_);
+      B.Clear();
+      B[0] = 1;
+      B[n - 1] = digit_t{1} << (kDigitBits - 1);
+      ScratchDigits A(3 * n, platform_);
+      A.Clear();
+      A[3 * n - 1] = digit_t{1} << (kDigitBits - 1);
+      A[2 * n] = 1;
+      A[2 * n - 1] = 1;
+      for (uint32_t i = 0; i < n; i++) A[i] = ~digit_t{0};
+      RunWithInterrupts(
+          [&](ProcessorImpl* impl) {
+            ScratchDigits Q(2 * n + 1, impl->platform());
+            ScratchDigits R(n, impl->platform());
+            impl->DivideBarrett(Q, R, A, B);
+          },
+          count);
+    }
+
+    // Interruption during InvertBasecase inside Invert() and InvertNewton().
+    for (uint32_t vn :
+         {uint32_t{10}, config::kNewtonInversionThreshold + uint32_t{10}}) {
+      ScratchDigits V(vn, platform_);
+      GenerateRandom(V);
+      V[vn - 1] = V[vn - 1] | (digit_t{1} << (kDigitBits - 1));
+      RunWithInterrupts(
+          [&](ProcessorImpl* impl) {
+            ScratchDigits Z(vn + 1, impl->platform());
+            ScratchDigits scratch(InvertScratchSpace(vn), impl->platform());
+            impl->Invert(Z, V, scratch);
+          },
+          count);
+    }
+
+    // Interruption during FFT multiplication.
+    {
+      constexpr uint32_t n = config::kFftThreshold;
+      ScratchDigits A(n, platform_);
+      ScratchDigits B(n, platform_);
+      GenerateRandom(A);
+      GenerateRandom(B);
+      RunWithInterrupts(
+          [&](ProcessorImpl* impl) {
+            ScratchDigits Z(2 * n, impl->platform());
+            impl->MultiplyFFT(Z, A, B);
+          },
+          count);
+    }
+
+    // Interruption during fast ToString (CreateLevels, ComputeInverse,
+    // ProcessLevel).
+    {
+      constexpr uint32_t n = 100;
+      ScratchDigits X(n, platform_);
+      GenerateRandom(X);
+      uint32_t chars_required = ToStringResultLength(X, 10, false);
+      std::unique_ptr<char[]> out(new char[chars_required]);
+      RunWithInterrupts(
+          [&](ProcessorImpl* impl) {
+            uint32_t out_len = chars_required;
+            impl->ToStringImpl(out.get(), &out_len, X, 10, false, true);
+          },
+          count);
+    }
+#else
+    // Karatsuba and classic ToString only check for interrupts when advanced
+    // algorithms are disabled.
+
+    // Interruption during Karatsuba multiplication (including all recursive
+    // calls P0, P2, P1). KaratsubaLength(102) == 104 > n, and setting the
+    // upper half to all ones ensures Z.len() < 2 * k overflows (overflow == 1)
+    // until P1 cancels it.
+    {
+      constexpr uint32_t n = 3 * config::kKaratsubaThreshold;
+      ScratchDigits A(n, platform_);
+      ScratchDigits B(n, platform_);
+      GenerateRandomBits(rng_, A);
+      GenerateRandomBits(rng_, B);
+      for (uint32_t i = n / 2; i < n; i++) {
+        A[i] = ~digit_t{0};
+        B[i] = ~digit_t{0};
+      }
+      RunWithInterrupts(
+          [&](ProcessorImpl* impl) {
+            ScratchDigits Z(2 * n, impl->platform());
+            impl->MultiplyKaratsuba(Z, A, B);
+          },
+          count);
+    }
+
+    // Interruption during classic ToString (negative input).
+    {
+      constexpr uint32_t n = 100;
+      ScratchDigits X(n, platform_);
+      GenerateRandom(X);
+      uint32_t chars_required = ToStringResultLength(X, 10, true);
+      std::unique_ptr<char[]> out(new char[chars_required]);
+      RunWithInterrupts(
+          [&](ProcessorImpl* impl) {
+            uint32_t out_len = chars_required;
+            impl->ToStringImpl(out.get(), &out_len, X, 10, true, false);
+          },
+          count);
+    }
+#endif  // V8_ADVANCED_BIGINT_ALGORITHMS
+
+    // Interruption during Burnikel-Ziegler division.
+    {
+      constexpr uint32_t n = 2 * config::kBurnikelThreshold;
+      ScratchDigits A(3 * n, platform_);
+      ScratchDigits B(n, platform_);
+      GenerateRandom(A);
+      GenerateRandom(B);
+      uint32_t q_len = DivideResultLength(A, B);
+      RunWithInterrupts(
+          [&](ProcessorImpl* impl) {
+            ScratchDigits Q(q_len, impl->platform());
+            ScratchDigits R(n, impl->platform());
+            impl->DivideBurnikelZiegler(Q, R, A, B);
+          },
+          count);
+    }
+
+    // Interruption during FromStringLarge.
+    {
+      constexpr uint32_t kMaxDigits = 1 << 20;
+      constexpr uint32_t n = 2 * config::kFromStringLargeThreshold;
+      int num_chars =
+          static_cast<int>(std::round(n * kDigitBits / std::log2(10)));
+      std::unique_ptr<char[]> chars(new char[num_chars]);
+      GenerateRandomString(chars.get(), num_chars, 10);
+      RunWithInterrupts(
+          [&](ProcessorImpl* impl) {
+            FromStringAccumulator accumulator(kMaxDigits, impl->platform());
+            accumulator.Parse(chars.get(), chars.get() + num_chars, 10);
+            ScratchDigits result(accumulator.ResultLength(), impl->platform());
+            impl->FromStringLarge(result, &accumulator);
+          },
+          count);
+    }
+  }
+
   void TestKaratsuba(int* count) {
     // Calling {MultiplyKaratsuba} directly is only valid if
     // left_size >= right_size and right_size >= kKaratsubaThreshold.
@@ -583,6 +789,34 @@ class Runner {
         if (error_) return;
         (*count)++;
       }
+    }
+  }
+
+  void TestSchoolbook(int* count) {
+    // Operands of equal length, around the length that {MultiplySchoolbook}
+    // special-cases. The expected result is the sum of {MultiplySingle} rows.
+    constexpr uint32_t kMax = 2 * (256 / kDigitBits);
+    for (uint32_t size = 2; size <= kMax; size++) {
+      ScratchDigits A(size, platform_);
+      ScratchDigits B(size, platform_);
+      ScratchDigits result(2 * size, platform_);
+      ScratchDigits expected(2 * size, platform_);
+      ScratchDigits row(size + 1, platform_);
+      GenerateRandom(A);
+      GenerateRandom(B);
+      MultiplySchoolbook(result, A, B);
+      expected.Clear();
+      for (uint32_t j = 0; j < size; j++) {
+        if (B[j] == 0) continue;
+        MultiplySingle(row, A, B[j]);
+        // The partial sum fits in the digits covered by {row}.
+        RWDigits partial(expected, j, size + 1);
+        digit_t carry = AddAndReturnCarry(partial, partial, row);
+        CHECK(carry == 0);
+      }
+      AssertEquals(A, B, expected, result);
+      if (error_) return;
+      (*count)++;
     }
   }
 
@@ -681,7 +915,119 @@ class Runner {
     }
   }
 
+  void TestCachedModForDivisor(Digits B, int* count) {
+    const uint32_t n = B.len();
+    ScratchDigits R(n, platform_);
+    ScratchDigits R_exp(n, platform_);
+    processor()->CachedMod_MakeInverse(B);
+
+    auto check = [&](Digits A) {
+      for (uint32_t i = 0; i < n; i++) R[i] = 0xA5;
+      digit_t top = processor()->CachedMod(R, A);
+      CHECK(top == R[n - 1]);
+      auto [done, exp_top] = ModuloSmall(R_exp, A, B);
+      if (!done) {
+        processor()->ModuloLarge(R_exp, A, B);
+      }
+      AssertEquals(A, B, R_exp, R);
+      (*count)++;
+    };
+
+    // Boundary cases at a_len == n, including A < B (unreachable from JS).
+    {
+      ScratchDigits A(n, platform_);
+      for (uint32_t i = 0; i < n; i++) A[i] = B[i];
+      check(A);
+      if (error_) return;
+      for (uint32_t pos = 0; pos < n; pos++) {
+        if (B[pos] > 0) {
+          for (uint32_t i = 0; i < n; i++) A[i] = B[i];
+          A[pos] = B[pos] - 1;
+          if (A.msd() != 0) check(A);
+          if (error_) return;
+        }
+        if (B[pos] < ~digit_t{0}) {
+          for (uint32_t i = 0; i < n; i++) A[i] = B[i];
+          A[pos] = B[pos] + 1;
+          check(A);
+          if (error_) return;
+        }
+      }
+    }
+
+    // Sweep every dividend length a_len in [n, 2*n] with extreme carries and
+    // random inputs.
+    for (uint32_t a_len = n; a_len <= 2 * n; a_len++) {
+      ScratchDigits A(a_len, platform_);
+      for (uint32_t i = 0; i < a_len; i++) A[i] = ~digit_t{0};
+      check(A);
+      if (error_) return;
+
+      for (uint32_t i = 0; i < n; i++) A[i] = ~digit_t{0};
+      for (uint32_t i = n; i < a_len; i++) A[i] = 1;
+      check(A);
+      if (error_) return;
+
+      A.Clear();
+      A[a_len - 1] = 1;
+      check(A);
+      if (error_) return;
+      A[a_len - 1] = ~digit_t{0};
+      check(A);
+      if (error_) return;
+
+      GenerateRandom(A);
+      check(A);
+      if (error_) return;
+    }
+  }
+
+  void TestCachedModFold(int* count) {
+    constexpr digit_t kMaxDigit = ~digit_t{0};
+    for (uint32_t n : {2u, 3u, 4u, 5u}) {
+      ScratchDigits B(n, platform_);
+      // q == 1 (MSB == 1), including C == ~digit_t{0}.
+      for (digit_t c : {digit_t{1}, digit_t{19}, kMaxDigit}) {
+        for (uint32_t i = 0; i < n; i++) B[i] = kMaxDigit;
+        B[0] = kMaxDigit - (c - 1);
+        TestCachedModForDivisor(B, count);
+        if (error_) return;
+      }
+      // q == 2 (MSB == 0, Ed25519 shape at n == 4 on 64-bit).
+      for (uint32_t i = 0; i < n; i++) B[i] = kMaxDigit;
+      B[0] = kMaxDigit - 18;
+      B[n - 1] = kMaxDigit >> 1;
+      TestCachedModForDivisor(B, count);
+      if (error_) return;
+      // q == 3.
+      for (uint32_t i = 0; i < n; i++) B[i] = kMaxDigit / 3;
+      TestCachedModForDivisor(B, count);
+      if (error_) return;
+      // q == 4 (largest admitted fold quotient).
+      for (uint32_t i = 0; i < n; i++) B[i] = kMaxDigit;
+      B[n - 1] = kMaxDigit >> 2;
+      TestCachedModForDivisor(B, count);
+      if (error_) return;
+    }
+
+#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFF
+    // Secp256k1 (2^256 - 2^32 - 977) on 64-bit platforms.
+    {
+      constexpr digit_t kSecpC = (digit_t{1} << 32) + 977;
+      ScratchDigits B(4, platform_);
+      B[0] = kMaxDigit - (kSecpC - 1);
+      B[1] = kMaxDigit;
+      B[2] = kMaxDigit;
+      B[3] = kMaxDigit;
+      TestCachedModForDivisor(B, count);
+    }
+#endif
+  }
+
   void TestCachedMod(int* count) {
+    TestCachedModFold(count);
+    if (error_) return;
+
     // We could support b_len == 1, but it's not relevant in practice and
     // the implementation would have to special-case it.
     for (uint32_t b_len = 2; b_len <= 20; b_len++) {

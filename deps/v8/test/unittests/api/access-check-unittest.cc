@@ -47,6 +47,38 @@ class AccessCheckTest : public TestWithIsolate {
         .FromJust();
     Context::Scope context_scope(accessing_context);
 
+    g_expect_interceptor_call = false;
+    {
+      TryCatch try_catch(isolate());
+      CHECK(accessed_object
+                ->SetNativeDataProperty(
+                    accessing_context, NewString("foo"),
+                    [](Local<Name>, const PropertyCallbackInfo<Value>&) {
+                      FAIL();
+                    })
+                .IsNothing());
+      CHECK(try_catch.HasCaught());
+    }
+    {
+      TryCatch try_catch(isolate());
+      CHECK(accessed_object
+                ->SetLazyDataProperty(
+                    accessing_context, NewString("foo"),
+                    [](Local<Name>, const PropertyCallbackInfo<Value>&) {
+                      FAIL();
+                    })
+                .IsNothing());
+      CHECK(try_catch.HasCaught());
+    }
+    {
+      TryCatch try_catch(isolate());
+      CHECK(accessed_object
+                ->CreateDataProperty(accessing_context, NewString("foo"),
+                                     v8::Integer::New(isolate(), 42))
+                .IsNothing());
+      CHECK(try_catch.HasCaught());
+    }
+
     g_expect_interceptor_call = true;
     g_cross_context_int = 23;
 
@@ -425,7 +457,7 @@ v8::Intercepted MethodGetter(Local<Name> property,
   Isolate* isolate = info.GetIsolate();
   Local<Context> context = isolate->GetCurrentContext();
 
-  Local<External> data = info.DataV2().As<External>();
+  Local<External> data = info.Data().As<External>();
   Local<FunctionTemplate>& function_template =
       *reinterpret_cast<Local<FunctionTemplate>*>(
           data->Value(kFunctionTemplateTag));
@@ -641,6 +673,127 @@ TEST_F(AccessCheckTest, NewRemoteInstance) {
 
   Local<Context> context = Context::New(isolate());
   CheckCrossContextAccess(context, obj);
+}
+
+TEST_F(AccessCheckTest, GetConstructorNameAcrossContextGlobalProxy) {
+  isolate()->SetFailedAccessCheckCallbackFunction(
+      [](Local<Object>, AccessType, Local<Value>) {});
+
+  Local<FunctionTemplate> victim_global_ctor = FunctionTemplate::New(isolate());
+  victim_global_ctor->SetClassName(v8_str(isolate(), "VictimWindow"));
+  Local<ObjectTemplate> victim_global_tmpl =
+      victim_global_ctor->InstanceTemplate();
+  victim_global_tmpl->SetAccessCheckCallback(AccessCheck);
+
+  Local<Context> victim_ctx =
+      Context::New(isolate(), nullptr, victim_global_tmpl);
+  {
+    Context::Scope scope(victim_ctx);
+    CompileRun(isolate(),
+               "globalThis[Symbol.toStringTag] = 'SECRET_TAG';"
+               "Object.defineProperty(globalThis, 'constructor', {"
+               "  value: function SecretCtor() {},"
+               "  configurable: true"
+               "});")
+        .ToLocalChecked();
+  }
+
+  Local<Context> attacker_ctx = Context::New(isolate());
+  Context::Scope attacker_scope(attacker_ctx);
+  Local<Object> victim_global = victim_ctx->Global();
+  attacker_ctx->Global()
+      ->Set(attacker_ctx, v8_str(isolate(), "victimGlobal"), victim_global)
+      .FromJust();
+
+  // Cross-origin JSGlobalProxy retains its template class name directly.
+  EXPECT_THAT(victim_global->GetConstructorName(), IsString("VictimWindow"));
+
+  // Plain objects inheriting from cross-origin JSGlobalProxy must not leak
+  // VictimWindow or properties from the underlying JSGlobalObject.
+  Local<Object> derived_from_global =
+      CompileRun(isolate(), "Object.create(victimGlobal);")
+          .ToLocalChecked()
+          .As<Object>();
+  EXPECT_THAT(derived_from_global->GetConstructorName(), IsString("Object"));
+
+  // Even after victimGlobal's map is promoted to a prototype map by
+  // Object.create(), JSGlobalProxy still retains its template class name.
+  EXPECT_THAT(victim_global->GetConstructorName(), IsString("VictimWindow"));
+}
+
+TEST_F(AccessCheckTest, GetConstructorNameAcrossContextAccessCheckedApiObject) {
+  isolate()->SetFailedAccessCheckCallbackFunction(
+      [](Local<Object>, AccessType, Local<Value>) {});
+
+  Local<FunctionTemplate> named_ctor_tmpl = FunctionTemplate::New(isolate());
+  named_ctor_tmpl->SetClassName(v8_str(isolate(), "VictimLocation"));
+  named_ctor_tmpl->InstanceTemplate()->SetAccessCheckCallback(AccessCheck);
+
+  Local<FunctionTemplate> unnamed_ctor_tmpl = FunctionTemplate::New(isolate());
+  unnamed_ctor_tmpl->InstanceTemplate()->SetAccessCheckCallback(AccessCheck);
+
+  Local<Context> victim_ctx = Context::New(isolate());
+  Local<Object> victim_named;
+  Local<Object> victim_unnamed;
+  {
+    Context::Scope scope(victim_ctx);
+    Local<Function> named_ctor =
+        named_ctor_tmpl->GetFunction(victim_ctx).ToLocalChecked();
+    victim_named = named_ctor->NewInstance(victim_ctx).ToLocalChecked();
+    victim_ctx->Global()
+        ->Set(victim_ctx, v8_str(isolate(), "VictimLocation"), named_ctor)
+        .FromJust();
+
+    Local<Function> unnamed_ctor =
+        unnamed_ctor_tmpl->GetFunction(victim_ctx).ToLocalChecked();
+    victim_unnamed = unnamed_ctor->NewInstance(victim_ctx).ToLocalChecked();
+    victim_ctx->Global()
+        ->Set(victim_ctx, v8_str(isolate(), "UnnamedCtor"), unnamed_ctor)
+        .FromJust();
+
+    CompileRun(isolate(),
+               "Object.defineProperty(VictimLocation, 'name', {"
+               "  value: 'SECRET',"
+               "  configurable: true"
+               "});"
+               "VictimLocation.prototype[Symbol.toStringTag] = 'SECRET_TAG';"
+               "Object.defineProperty(UnnamedCtor, 'name', {"
+               "  value: 'SECRET',"
+               "  configurable: true"
+               "});"
+               "UnnamedCtor.prototype[Symbol.toStringTag] = 'SECRET_TAG';")
+        .ToLocalChecked();
+  }
+
+  Local<Context> attacker_ctx = Context::New(isolate());
+  Context::Scope attacker_scope(attacker_ctx);
+  attacker_ctx->Global()
+      ->Set(attacker_ctx, v8_str(isolate(), "victimNamed"), victim_named)
+      .FromJust();
+  attacker_ctx->Global()
+      ->Set(attacker_ctx, v8_str(isolate(), "victimUnnamed"), victim_unnamed)
+      .FromJust();
+
+  // Static template class name is preserved across contexts, ignoring the
+  // victim-redefined constructor.name and Symbol.toStringTag.
+  EXPECT_THAT(victim_named->GetConstructorName(), IsString("VictimLocation"));
+  // Without a static template class name, redefined constructor.name is hidden.
+  EXPECT_THAT(victim_unnamed->GetConstructorName(), IsString("Object"));
+
+  Local<Object> derived_named =
+      CompileRun(isolate(), "Object.create(victimNamed);")
+          .ToLocalChecked()
+          .As<Object>();
+  Local<Object> derived_unnamed =
+      CompileRun(isolate(), "Object.create(victimUnnamed);")
+          .ToLocalChecked()
+          .As<Object>();
+  EXPECT_THAT(derived_named->GetConstructorName(), IsString("Object"));
+  EXPECT_THAT(derived_unnamed->GetConstructorName(), IsString("Object"));
+
+  // Behavior remains consistent after promotion to a prototype map.
+  EXPECT_THAT(victim_named->GetConstructorName(), IsString("VictimLocation"));
+  EXPECT_THAT(victim_unnamed->GetConstructorName(), IsString("Object"));
 }
 
 }  // namespace v8

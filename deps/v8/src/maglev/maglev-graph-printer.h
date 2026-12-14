@@ -39,6 +39,8 @@ class MaglevPrintingVisitor {
  public:
   explicit MaglevPrintingVisitor(std::ostream& os, Graph* graph,
                                  MaglevPhase phase);
+  explicit MaglevPrintingVisitor(LineCountingStream& os, Graph* graph,
+                                 MaglevPhase phase);
 
   void PreProcessGraph(Graph* graph);
   void PostProcessGraph(Graph* graph) {}
@@ -55,6 +57,9 @@ class MaglevPrintingVisitor {
   std::ostream& os() { return *os_for_additional_info_; }
 
  private:
+  MaglevPrintingVisitor(std::ostream& os, LineCountingStream* counting_stream,
+                        Graph* graph, MaglevPhase phase);
+
   bool has_regalloc_data() const {
     return is_maglev_ && phase_ >= MaglevPhase::kAnyUseMarking;
   }

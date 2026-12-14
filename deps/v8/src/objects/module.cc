@@ -6,6 +6,7 @@
 
 #include <array>
 #include <istream>
+#include <optional>
 #include <sstream>
 #include <strstream>
 #include <unordered_map>
@@ -163,7 +164,7 @@ void Module::ResetGraph(Isolate* isolate, Handle<Module> module) {
         Reset(isolate, m);
 
         const uint32_t requested_modules_len =
-            requested_modules->ulength().value();
+            requested_modules->length().value();
         for (uint32_t i = 0; i < requested_modules_len; ++i) {
           Handle<Object> descendant(requested_modules->get(i), isolate);
           if (Handle<Module> requested_module;
@@ -191,13 +192,13 @@ void Module::Reset(
   if (!TryCast(module, &stm)) {
     DirectHandle<ObjectHashTable> exports = ObjectHashTable::New(
         isolate,
-        Cast<SyntheticModule>(*module)->export_names()->ulength().value());
+        Cast<SyntheticModule>(*module)->export_names()->length().value());
     module->set_exports(*exports);
     TransitionStatus<kUnlinked>(module);
     return;
   }
   DirectHandle<ObjectHashTable> exports =
-      ObjectHashTable::New(isolate, stm->regular_exports()->ulength().value());
+      ObjectHashTable::New(isolate, stm->regular_exports()->length().value());
   SourceTextModule::Reset(isolate, stm);
   module->set_exports(*exports);
   TransitionStatus<kUnlinked>(module);
@@ -271,7 +272,7 @@ bool Module::PrepareInstantiate(Isolate* isolate, Handle<Module> module,
       [&](Handle<InState<Module, kUnlinked>> unlinked) {
         Handle<InState<Module, kPreLinking>> pre_linking =
             TransitionStatus<kPreLinking>(unlinked);
-        STACK_CHECK(isolate, false);
+        STACK_CHECK_VALUE(isolate, false);
         if (Handle<InState<SourceTextModule, kPreLinking>> stm;
             TryCast(pre_linking, &stm)) {
           return SourceTextModule::PrepareInstantiate(isolate, stm, context,
@@ -294,7 +295,7 @@ bool Module::FinishInstantiate(
       [](DirectHandle<InState<Module, kLinking, kLinked, kEvaluatingAsync,
                               kEvaluated, kEvaluatedError>>) { return true; },
       [&](Handle<InState<Module, kPreLinking>> pre_linking) {
-        STACK_CHECK(isolate, false);
+        STACK_CHECK_VALUE(isolate, false);
         if (Handle<InState<SourceTextModule, kPreLinking>> stm;
             TryCast(pre_linking, &stm)) {
           return SourceTextModule::FinishInstantiate(
@@ -309,7 +310,9 @@ bool Module::FinishInstantiate(
 
 // https://tc39.es/ecma262/#sec-moduleevaluation
 MaybeDirectHandle<JSPromise> Module::Evaluate(Isolate* isolate,
-                                              Handle<Module> module) {
+                                              Handle<Module> module,
+                                              bool debug_event,
+                                              bool* body_threw) {
 #ifdef DEBUG
   PrintStatusMessage(*module, "Evaluating module ");
 #endif  // DEBUG
@@ -357,6 +360,8 @@ MaybeDirectHandle<JSPromise> Module::Evaluate(Isolate* isolate,
   if (IsJSPromise(module->top_level_capability())) {
     DirectHandle<JSPromise> capability(
         Cast<JSPromise>(module->top_level_capability()), isolate);
+    DCHECK_IMPLIES(module->status() == kEvaluated,
+                   capability->status() == Promise::kFulfilled);
     DCHECK_IMPLIES(module->status() == kEvaluatedError,
                    capability->status() == Promise::kRejected &&
                        capability->result() == module->exception());
@@ -397,8 +402,12 @@ MaybeDirectHandle<JSPromise> Module::Evaluate(Isolate* isolate,
         // 8. InnerModuleEvaluation step 2.a returns 0.
         // 10.c.iii. Perform ! Call(capability.[[Resolve]], undefined,
         //                          « undefined »).
-        JSPromise::Resolve(capability, isolate->factory()->undefined_value())
-            .ToHandleChecked();
+        if (JSPromise::Resolve(capability,
+                               isolate->factory()->undefined_value())
+                .is_null()) {
+          m->set_top_level_capability(ReadOnlyRoots(isolate).undefined_value());
+          return {};
+        }
         // 11. Return capability.[[Promise]].
         return capability;
       },
@@ -411,11 +420,11 @@ MaybeDirectHandle<JSPromise> Module::Evaluate(Isolate* isolate,
         // 8. InnerModuleEvaluation step 2.b returns module.[[EvaluationError]].
         // 9.d. Perform ! Call(capability.[[Reject]], undefined,
         //                     « result.[[Value]] »).
-        JSPromise::Reject(capability,
-                          direct_handle(m->GetException(), isolate));
-        if (isolate->debug()->IsRestartFrameScheduled()) {
+        if (JSPromise::Reject(capability,
+                              direct_handle(m->GetException(), isolate),
+                              debug_event)
+                .is_null()) {
           m->set_top_level_capability(ReadOnlyRoots(isolate).undefined_value());
-          isolate->TerminateExecution();
           return {};
         }
         // 11. Return capability.[[Promise]].
@@ -425,7 +434,8 @@ MaybeDirectHandle<JSPromise> Module::Evaluate(Isolate* isolate,
           -> MaybeDirectHandle<JSPromise> {
         if (Handle<InState<SourceTextModule, kLinked>> stm;
             TryCast(linked, &stm)) {
-          return SourceTextModule::Evaluate(isolate, stm);
+          return SourceTextModule::Evaluate(isolate, stm, debug_event,
+                                            body_threw);
         } else {
           return SyntheticModule::Evaluate(
               isolate, Cast<InState<SyntheticModule, kLinked>>(linked));
@@ -454,8 +464,12 @@ bool Module::EvaluateModuleSync(Isolate* isolate, Handle<Module> module) {
   }
 
   // 3. Let promise be module.Evaluate().
+  // The capability is internal and its result is thrown again below, so
+  // rejecting it is not a debug event.
   DirectHandle<JSPromise> promise;
-  if (!Module::Evaluate(isolate, module).ToHandle(&promise)) {
+  bool body_threw = false;
+  if (!Module::Evaluate(isolate, module, /* debug_event */ false, &body_threw)
+           .ToHandle(&promise)) {
     DCHECK(isolate->has_exception());
     return false;
   }
@@ -470,10 +484,15 @@ bool Module::EvaluateModuleSync(Isolate* isolate, Handle<Module> module) {
     if (!promise->has_handler()) {
       isolate->ReportPromiseReject(promise, DirectHandle<Object>(),
                                    v8::kPromiseHandlerAddedAfterReject);
+      if (isolate->CheckTerminationAfterCallback()) return false;
     }
     // b. Set promise.[[PromiseIsHandled]] to true.
     promise->set_has_handler(true);
     // c. Throw promise.[[PromiseResult]].
+    // If a module body threw during this evaluation, the debugger already
+    // reported the exception at its original throw site.
+    std::optional<SuppressDebug> suppress_debug;
+    if (body_threw) suppress_debug.emplace(isolate->debug());
     isolate->Throw(promise->result());
     return false;
   }
@@ -497,10 +516,11 @@ Handle<Cell> Module::GetModuleNamespaceCell(Isolate* isolate,
     return handle(Cast<Cell>(maybe_cell), isolate);
   }
   Handle<Cell> cell = isolate->factory()->NewCell();
+  // Background compiler threads read the cell (see ExportsFinalized).
   if (phase == ModuleImportPhase::kEvaluation) {
-    module->set_module_namespace(*cell);
+    module->set_module_namespace(*cell, kReleaseStore);
   } else {
-    module->set_deferred_module_namespace(*cell);
+    module->set_deferred_module_namespace(*cell, kReleaseStore);
   }
   return cell;
 }
@@ -562,7 +582,10 @@ DirectHandle<JSModuleNamespace> Module::GetModuleNamespace(
           ? isolate->factory()->NewJSModuleNamespace()
           : isolate->factory()->NewJSDeferredModuleNamespace();
   ns->set_module(*module);
-  ns_cell->set_value(*ns);
+  // This finalizes the exports (see ExportsFinalized): the star exports were
+  // fetched above, and the release store publishes the table to background
+  // compiler threads.
+  ns_cell->set_value(*ns, kReleaseStore);
 
   // Create the properties in the namespace object. Transition the object
   // to dictionary mode so that property addition is faster.
@@ -598,7 +621,7 @@ DirectHandle<JSModuleNamespace> Module::GetModuleNamespace(
 
   DirectHandle<PrototypeInfo> proto_info =
       Map::GetOrCreatePrototypeInfo(ns, isolate);
-  proto_info->set_module_namespace(*ns);
+  proto_info->set_module_namespace(*ns, kReleaseStore);
   return ns;
 }
 
@@ -698,7 +721,11 @@ bool JSDeferredModuleNamespace::TriggersEvaluation(LookupIterator* it) {
     if (*name == ReadOnlyRoots(isolate).then_string() || IsSymbol(*name)) {
       return false;
     }
-    return ns->module()->status() != Module::kEvaluated;
+    // Evaluation can only be skipped once the module's whole strongly
+    // connected component evaluated successfully. Until then
+    // EvaluateModuleSync has to run, as it throws if the cycle root of an
+    // already evaluated module is still evaluating asynchronously or failed.
+    return !ns->module()->IsSCCEvaluatedSuccessfully();
   }
 
   return false;
@@ -745,6 +772,31 @@ Maybe<bool> JSModuleNamespace::DefineOwnProperty(
   return Just(true);
 }
 
+bool Module::IsSCCEvaluatedSuccessfully() const {
+  DisallowGarbageCollection no_gc;
+  if (status(kRelaxedLoad) != kEvaluated) return false;
+  // A synthetic module has no dependencies, so it is its own cycle root.
+  Tagged<SourceTextModule> source_text_module;
+  if (!TryCast(Tagged<Module>(this), &source_text_module)) return true;
+  // On the main thread an evaluated module always has a cycle root. A
+  // background thread can still observe the hole here, as the relaxed status
+  // load above is not ordered with the store to the cycle root.
+  Tagged<SourceTextModule> cycle_root;
+  if (!TryCast(source_text_module->cycle_root(kAcquireLoad), &cycle_root)) {
+    return false;
+  }
+  return cycle_root->status(kRelaxedLoad) == kEvaluated;
+}
+
+Module::Status Module::GetCycleRootStatus() const {
+  DisallowGarbageCollection no_gc;
+  Tagged<SourceTextModule> source_text_module;
+  if (!TryCast(Tagged<Module>(this), &source_text_module)) return status();
+  Tagged<SourceTextModule> cycle_root;
+  if (!TryCast(source_text_module->cycle_root(), &cycle_root)) return status();
+  return cycle_root->status();
+}
+
 bool Module::IsGraphAsync(Isolate* isolate) const {
   DisallowGarbageCollection no_gc;
 
@@ -768,7 +820,7 @@ bool Module::IsGraphAsync(Isolate* isolate) const {
 
     if (current->has_toplevel_await()) return true;
     Tagged<FixedArray> requested_modules = current->requested_modules();
-    const uint32_t requested_modules_len = requested_modules->ulength().value();
+    const uint32_t requested_modules_len = requested_modules->length().value();
     for (uint32_t i = 0; i < requested_modules_len; ++i) {
       Tagged<Object> raw_descendant = requested_modules->get(i);
       // The current module must have been linked as the root has been linked.

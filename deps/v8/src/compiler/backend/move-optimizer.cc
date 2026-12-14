@@ -4,6 +4,8 @@
 
 #include "src/compiler/backend/move-optimizer.h"
 
+#include <algorithm>
+
 #if V8_TARGET_ARCH_ARM64
 #include "src/codegen/macro-assembler.h"
 #endif
@@ -481,56 +483,76 @@ bool IsOneInstrConstant(const InstructionSequence* code,
 }
 #endif  // V8_TARGET_ARCH_ARM64
 
-bool Is64BitsWide(const InstructionOperand& op) {
-  MachineRepresentation rep = LocationOperand::cast(&op)->representation();
-#if V8_COMPRESS_POINTERS
-  // We can't use {ElementSizeInBytes} because it's made for on-heap object
-  // slots and assumes that kTagged == kCompressed, whereas for the purpose
-  // here we specifically need to distinguish those cases.
-  return (rep == MachineRepresentation::kTagged ||
-          rep == MachineRepresentation::kTaggedPointer ||
-          rep == MachineRepresentation::kWord64);
-#else
-  return rep == MachineRepresentation::kWord64;
-#endif
+// Returns the width in bytes of a location operand's representation. GP
+// operands use Is32BitOperand rather than ElementSizeInBytes because under
+// pointer compression kTagged* and kProtectedPointer have a 4-byte on-heap size
+// but occupy full 64-bit registers and stack slots on 64-bit targets.
+int OperandWidthInBytes(const InstructionOperand& op) {
+  DCHECK(op.IsAnyLocationOperand());
+  if (op.IsLocationOperand()) {
+    return Is32BitOperand(op) ? 4 : 8;
+  }
+  return ElementSizeInBytes(LocationOperand::cast(op).representation());
 }
 
-#if V8_TARGET_ARCH_X64
-bool IsSimd256(const InstructionOperand& op) {
-  return op.IsAnyLocationOperand() &&
-         LocationOperand::cast(&op)->representation() ==
-             MachineRepresentation::kSimd256;
+// Returns the memory source width in bytes for stack-slot loads, or 0 for
+// constants. Stack-slot loads with different source widths (or GP vs. FP bank)
+// are kept in separate groups because kStackToRegister and kStackToStack
+// dispatch on the source width (e.g. a 64-bit GP load into a 32-bit register
+// keeps non-zero upper bits that would leak into a 32-bit stack-to-stack move,
+// and a narrower FP memory load cannot serve a wider FP load into a narrower
+// register).
+int SourceWidthInBytes(const MoveOperands* move) {
+  const InstructionOperand& src = move->source();
+  if (IsSlot(src)) {
+    return OperandWidthInBytes(src);
+  }
+  return 0;
 }
-#endif  // V8_TARGET_ARCH_X64
+
+bool Is64BitConstant(const InstructionSequence* code,
+                     const InstructionOperand& op) {
+  if (!op.IsConstant()) return false;
+  int vreg = ConstantOperand::cast(op).virtual_register();
+  // Unit tests may construct ConstantOperand without registering a Constant.
+  if (!code->IsConstant(vreg)) return false;
+  switch (code->GetConstant(vreg).type()) {
+    case Constant::kInt32:
+    case Constant::kFloat32:
+    case Constant::kCompressedHeapObject:
+      return false;
+    case Constant::kInt64:
+    case Constant::kFloat64:
+    case Constant::kExternalReference:
+    case Constant::kHeapObject:
+    case Constant::kRpoNumber:
+      return true;
+  }
+}
 
 bool LoadCompare(const MoveOperands* a, const MoveOperands* b) {
   if (!a->source().EqualsCanonicalized(b->source())) {
     return a->source().CompareCanonicalized(b->source());
   }
-#if V8_TARGET_ARCH_X64
-  // Simd256 must be preferred over Simd128 as the group's representative
-  // destination. kSimd256 and kSimd128 may share the same virtual register
-  // (e.g. an elided 128-bit lane-0 extraction aliased to its 256-bit
-  // producer on x64), so a Simd256 destination must never be rewritten to
-  // source from a Simd128 one, which would silently zero the upper 128 bits.
-  if (IsSimd256(a->destination()) && !IsSimd256(b->destination())) {
-    return true;
+  // Keep GP and FP stack-slot loads, as well as stack-slot loads with
+  // different source widths, in separate groups (see SourceWidthInBytes and
+  // FinalizeMoves).
+  if (a->source().IsFPStackSlot() != b->source().IsFPStackSlot()) {
+    return a->source().IsFPStackSlot();
   }
-  if (!IsSimd256(a->destination()) && IsSimd256(b->destination())) {
-    return false;
+  int a_src_width = SourceWidthInBytes(a);
+  int b_src_width = SourceWidthInBytes(b);
+  if (a_src_width != b_src_width) {
+    return a_src_width > b_src_width;
   }
-#endif  // V8_TARGET_ARCH_X64
-  // The replacements below are only safe if wider values are preferred.
-  // In particular, replacing an uncompressed pointer with a compressed
-  // pointer is disallowed.
-  if (a->destination().IsLocationOperand() &&
-      b->destination().IsLocationOperand()) {
-    if (Is64BitsWide(a->destination()) && !Is64BitsWide(b->destination())) {
-      return true;
-    }
-    if (!Is64BitsWide(a->destination()) && Is64BitsWide(b->destination())) {
-      return false;
-    }
+  // Splitting a load group is only safe if wider destinations are ordered
+  // first, so a wider destination is never rewritten to source from a narrower
+  // register (e.g. a compressed GP pointer, or a narrower FP/SIMD register that
+  // would zero or fail to store upper lanes of a wider FP/SIMD destination).
+  int a_width = OperandWidthInBytes(a->destination());
+  int b_width = OperandWidthInBytes(b->destination());
+  if (a_width != b_width) {
+    return a_width > b_width;
   }
   if (IsSlot(a->destination()) && !IsSlot(b->destination())) return false;
   if (!IsSlot(a->destination()) && IsSlot(b->destination())) return true;
@@ -547,9 +569,12 @@ void MoveOptimizer::FinalizeMoves(Instruction* instr) {
 
   ParallelMove* parallel_moves = instr->parallel_moves()[0];
   if (parallel_moves == nullptr) return;
-  // Find all the loads.
+  // Find all the loads. Skip redundant moves as well as narrowing stack
+  // self-moves (e.g., [fp_stack:7|s128] = [fp_stack:7|s256]), which are
+  // no-ops at codegen time and must stay in slot 0 rather than being split
+  // into a register-to-stack store in slot 1.
   for (MoveOperands* move : *parallel_moves) {
-    if (move->IsRedundant()) continue;
+    if (move->IsRedundantForCodegen()) continue;
     if (move->source().IsConstant() || IsSlot(move->source())) {
       loads.push_back(move);
     }
@@ -560,18 +585,42 @@ void MoveOptimizer::FinalizeMoves(Instruction* instr) {
   std::sort(loads.begin(), loads.end(), LoadCompare);
   MoveOperands* group_begin = nullptr;
   for (MoveOperands* load : loads) {
-    // New group.
+    // New group. Also split across GP vs. FP stack slots and differing stack
+    // source widths (see SourceWidthInBytes).
     if (group_begin == nullptr ||
-        !load->source().EqualsCanonicalized(group_begin->source())) {
+        !load->source().EqualsCanonicalized(group_begin->source()) ||
+        load->source().IsFPStackSlot() !=
+            group_begin->source().IsFPStackSlot() ||
+        SourceWidthInBytes(load) != SourceWidthInBytes(group_begin)) {
       group_begin = load;
       continue;
     }
+    // Grouping by (canonicalized source, FP vs. GP stack slot, source width)
+    // guarantees destination compatibility for all well-formed moves, including
+    // ARM32 AliasingKind::kCombine.
+    DCHECK(LocationOperand::cast(&group_begin->destination())
+               ->IsCompatible(LocationOperand::cast(&load->destination())));
     // Nothing to be gained from splitting here. However, due to the sorting
     // scheme, there could be optimizable groups of loads later in the group,
     // so bump the {group_begin} along.
     if (IsSlot(group_begin->destination())) {
       group_begin = load;
       continue;
+    }
+    // On 64-bit targets, a GP load from a 64-bit stack slot or 64-bit constant
+    // into a 32-bit destination (e.g. DefineSameAsFirst on a 64-bit shift with
+    // a 32-bit output) loads all 64 bits. Rewriting a subsequent load to source
+    // from a 32-bit GP register would emit a 32-bit move via Use32BitMove(src,
+    // dst), zeroing the upper 32 bits.
+    if constexpr (kSystemPointerSize == 8) {
+      if (group_begin->destination().IsLocationOperand() &&
+          Is32BitOperand(group_begin->destination()) &&
+          ((load->source().IsLocationOperand() &&
+            !Is32BitOperand(load->source())) ||
+           (!IsSlot(load->destination()) &&
+            Is64BitConstant(code(), load->source())))) {
+        continue;
+      }
     }
 #if V8_TARGET_ARCH_ARM64
     // Rematerializing a one-instruction constant costs the same as copying it

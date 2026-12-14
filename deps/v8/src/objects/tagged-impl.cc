@@ -6,17 +6,13 @@
 
 #include <sstream>
 
-#include "src/heap/heap-layout-inl.h"
+#include "src/heap/code-range.h"
+#include "src/init/isolate-group.h"
 #include "src/objects/objects.h"
 #include "src/objects/smi.h"
 #include "src/objects/tagged-impl-inl.h"
 #include "src/strings/string-stream.h"
 #include "src/utils/ostreams.h"
-
-#ifdef V8_EXTERNAL_CODE_SPACE
-// For IsCodeSpaceObject().
-#include "src/heap/heap-write-barrier-inl.h"
-#endif
 
 namespace v8 {
 namespace internal {
@@ -28,24 +24,36 @@ bool CheckObjectComparisonAllowed(Address a, Address b) {
     return true;
   }
 
-  // This function may be called while a DisallowSandboxAccess scope is active
-  // when comparing pointers to in-sandbox objects (which is allowed even when
-  // sandbox access is forbidden). As it ends up reading in-sandbox data, we
-  // need to temporarily allow sandbox access here.
-  AllowSandboxAccess sandbox_access("Access for object comparison check");
+  // Check cage membership via address regions instead of reading MemoryChunk
+  // metadata: this SLOW_DCHECK helper may run when no Isolate is current (e.g.
+  // from v8::Locker or another thread) or when comparing objects owned by
+  // another isolate in the same IsolateGroup.
+  IsolateGroup* group = IsolateGroup::current();
+  if (group == nullptr) {
+    return true;
+  }
 
-  Tagged<HeapObject> obj_a = UncheckedCast<HeapObject>(Tagged<Object>(a));
-  Tagged<HeapObject> obj_b = UncheckedCast<HeapObject>(Tagged<Object>(b));
   // This check might fail when we try to compare objects in different pointer
   // compression cages (e.g. the one used by code space or trusted space) with
   // each other. The main legitimate case when such "mixed" comparison could
   // happen is comparing two AbstractCode objects. If that's the case one must
   // use AbstractCode's == operator instead of Object's one or SafeEquals().
-  CHECK_EQ(TrustedHeapLayout::InCodeSpace(obj_a),
-           TrustedHeapLayout::InCodeSpace(obj_b));
+  static_assert(COMPRESS_POINTERS_BOOL);
+  VirtualMemoryCage* main_cage = group->GetPtrComprCage();
+  const bool a_in_main = main_cage && main_cage->region().contains(a);
+  const bool b_in_main = main_cage && main_cage->region().contains(b);
+  CHECK_EQ(a_in_main, b_in_main);
+  if (a_in_main) return true;
+
+  CodeRange* code_range = group->GetCodeRange();
+  const bool a_in_code = code_range && code_range->region().contains(a);
+  const bool b_in_code = code_range && code_range->region().contains(b);
+  CHECK_EQ(a_in_code, b_in_code);
 #ifdef V8_ENABLE_SANDBOX
-  CHECK_EQ(TrustedHeapLayout::InTrustedSpace(obj_a),
-           TrustedHeapLayout::InTrustedSpace(obj_b));
+  VirtualMemoryCage* trusted_cage = group->GetTrustedPtrComprCage();
+  const bool a_in_trusted = trusted_cage && trusted_cage->region().contains(a);
+  const bool b_in_trusted = trusted_cage && trusted_cage->region().contains(b);
+  CHECK_EQ(a_in_trusted, b_in_trusted);
 #endif
   return true;
   // LINT.ThenChange(/src/codegen/code-stub-assembler.cc:CheckObjectComparisonAllowed)

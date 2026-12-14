@@ -21,7 +21,6 @@ namespace internal {
 
 class ClassLiteral;
 class StructBodyDescriptor;
-class SandboxTesting;
 
 V8_OBJECT class PrototypeSharedClosureInfo : public Struct {
  public:
@@ -215,9 +214,9 @@ V8_OBJECT class ClassBoilerplate : public Struct {
   inline Tagged<Object> instance_elements_template() const;
   inline Tagged<FixedArray> instance_computed_properties() const;
 
-  template <typename IsolateT, typename Dictionary>
+  template <typename IsolateT>
   static void AddToPropertiesTemplate(IsolateT* isolate,
-                                      Handle<Dictionary> dictionary,
+                                      Handle<NameDictionary> dictionary,
                                       Handle<Name> name, int key_index,
                                       ValueKind value_kind, Tagged<Smi> value);
 
@@ -235,7 +234,6 @@ V8_OBJECT class ClassBoilerplate : public Struct {
  private:
   friend class Factory;
   friend class TorqueGeneratedClassBoilerplateAsserts;
-  friend class SandboxTesting;
 
   const TaggedMember<Smi> arguments_count_;
   const TaggedMember<Object> static_properties_template_;

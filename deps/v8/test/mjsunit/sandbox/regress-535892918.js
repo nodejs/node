@@ -9,22 +9,23 @@ let mem1 = new WebAssembly.Memory(
 let mem2 = new WebAssembly.Memory(
     {initial: 2, maximum: 20077, shared: true, address: 'i32'});
 
-// mem1/mem2's managed_backing_store is located at offset 16
-let managed1 = Sandbox.readObjectField(mem1, 16);
-let managed2 = Sandbox.readObjectField(mem2, 16);
+let managed1 = Sandbox.readObjectField(mem1, 'managed_backing_store');
+let managed2 = Sandbox.readObjectField(mem2, 'managed_backing_store');
 
-// Untag the pointers to the TrustedManaged objects
+// Untag the pointers to the CppGCManagedBase objects
 let addr1 = managed1 - 1;
 let addr2 = managed2 - 1;
 
 let view1 = new DataView(new Sandbox.MemoryView(addr1, 16));
 let view2 = new DataView(new Sandbox.MemoryView(addr2, 16));
 
-// The 32-bit EPT handle is at offset 4 of the Foreign object
-let handle2 = view2.getUint32(4, true);
+// Swap mem1's CppGC wrapper handle with mem2's so mem1 points to mem2's
+// backing store after mem2 is collected.
+const kCppGcWrapperOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('CPP_GCMANAGED_BASE_TYPE'), 'cpp_gc_wrapper');
+let handle2 = view2.getUint32(kCppGcWrapperOffset, true);
 
-// Overwrite mem1's handle with mem2's EPT handle
-view1.setUint32(4, handle2, true);
+view1.setUint32(kCppGcWrapperOffset, handle2, true);
 
 // Drop mem2 so it becomes eligible for Garbage Collection
 mem2 = null;

@@ -106,9 +106,9 @@ class TypeInferenceReducer
             const std::vector<std::pair<turboshaft::OpIndex, turboshaft::Type>>&
                 refinements = block_refinements[index];
             if (refinements.empty()) return false;
-            stream << "\\n";
+            stream << "\n";
             for (const auto& [op, type] : refinements) {
-              stream << op << " : " << type << "\\n";
+              stream << op << " : " << type << "\n";
             }
             return true;
           });
@@ -120,7 +120,7 @@ class TypeInferenceReducer
           [&](std::ostream& stream, const turboshaft::Graph& graph,
               turboshaft::OpIndex index) -> bool {
             turboshaft::Type type = input_graph_types_[index];
-            if (!type.IsInvalid() && !type.IsNone()) {
+            if (!type.IsInvalid()) {
               type.PrintTo(stream);
               return true;
             }

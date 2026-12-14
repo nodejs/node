@@ -79,6 +79,77 @@ void AllocateRaw(MaglevAssembler* masm, Isolate* isolate,
   SubSizeAndTagObject(masm, object, size_in_bytes);
   __ bind(*done);
 }
+void AllocateSlowAndComputeNewTop(MaglevAssembler* masm,
+                                  RegisterSnapshot register_snapshot,
+                                  Register object, Builtin builtin,
+                                  int reservation_size_in_bytes,
+                                  int bump_size_in_bytes,
+                                  ZoneLabelRef store_top) {
+  register_snapshot.live_registers.clear(object);
+  register_snapshot.live_tagged_registers.clear(object);
+  {
+    SaveRegisterStateForCall save_register_state(masm, register_snapshot);
+    using D = AllocateDescriptor;
+    masm->Move(D::GetRegisterParameter(D::kRequestedSize),
+               reservation_size_in_bytes);
+    masm->CallBuiltin(builtin);
+    save_register_state.DefineSafepoint();
+    masm->Move(object, kReturnRegister0);
+  }
+  __ Add(object, object, bump_size_in_bytes - kHeapObjectTag);
+  masm->Jump(*store_top);
+}
+
+void AllocateRawWithReservation(MaglevAssembler* masm, Isolate* isolate,
+                                RegisterSnapshot register_snapshot,
+                                Register object, int bump_size_in_bytes,
+                                int reservation_size_in_bytes,
+                                AllocationType alloc_type,
+                                AllocationAlignment alignment) {
+  DCHECK(masm->allow_allocate());
+  DCHECK_EQ(alignment, kTaggedAligned);
+  DCHECK_LE(bump_size_in_bytes, reservation_size_in_bytes);
+  DCHECK_LE(reservation_size_in_bytes, kMaxRegularHeapObjectSize);
+  if (bump_size_in_bytes == reservation_size_in_bytes) {
+    AllocateRaw(masm, isolate, register_snapshot, object, bump_size_in_bytes,
+                alloc_type, alignment);
+    return;
+  }
+  if (v8_flags.single_generation) {
+    alloc_type = AllocationType::kOld;
+  }
+  IsolateFieldId top = SpaceAllocationTopAddress(alloc_type);
+  IsolateFieldId limit = SpaceAllocationLimitAddress(alloc_type);
+  ZoneLabelRef store_top(masm);
+  MaglevAssembler::TemporaryRegisterScope temps(masm);
+  Register scratch = temps.AcquireScratch();
+  __ Ldr(object, __ ExternalReferenceAsOperand(top));
+  __ Add(object, object, reservation_size_in_bytes);
+  __ Ldr(scratch, __ ExternalReferenceAsOperand(limit));
+  __ Cmp(object, scratch);
+  __ JumpToDeferredIf(kUnsignedGreaterThanEqual, AllocateSlowAndComputeNewTop,
+                      register_snapshot, object, AllocateBuiltin(alloc_type),
+                      reservation_size_in_bytes, bump_size_in_bytes, store_top);
+  __ Sub(object, object, reservation_size_in_bytes - bump_size_in_bytes);
+  __ bind(*store_top);
+  __ Move(__ ExternalReferenceAsOperand(top), object);
+#if V8_VERIFY_WRITE_BARRIERS
+  if (v8_flags.verify_write_barriers) {
+    ExternalReference last_young_allocation =
+        ExternalReference::last_young_allocation_address(isolate);
+    if (alloc_type == AllocationType::kYoung) {
+      __ Sub(object, object, bump_size_in_bytes);
+      __ Str(object,
+             __ ExternalReferenceAsOperand(last_young_allocation, scratch));
+      __ Add(object, object, bump_size_in_bytes);
+    } else {
+      __ Str(xzr,
+             __ ExternalReferenceAsOperand(last_young_allocation, scratch));
+    }
+  }
+#endif  // V8_VERIFY_WRITE_BARRIERS
+  SubSizeAndTagObject(masm, object, bump_size_in_bytes);
+}
 }  // namespace
 
 void MaglevAssembler::Allocate(RegisterSnapshot register_snapshot,
@@ -90,11 +161,44 @@ void MaglevAssembler::Allocate(RegisterSnapshot register_snapshot,
 }
 
 void MaglevAssembler::Allocate(RegisterSnapshot register_snapshot,
+                               Register object, int bump_size_in_bytes,
+                               int reservation_size_in_bytes,
+                               AllocationType alloc_type,
+                               AllocationAlignment alignment) {
+  AllocateRawWithReservation(this, isolate_, register_snapshot, object,
+                             bump_size_in_bytes, reservation_size_in_bytes,
+                             alloc_type, alignment);
+}
+
+void MaglevAssembler::Allocate(RegisterSnapshot register_snapshot,
                                Register object, Register size_in_bytes,
                                AllocationType alloc_type,
                                AllocationAlignment alignment) {
   AllocateRaw(this, isolate_, register_snapshot, object, size_in_bytes,
               alloc_type, alignment);
+}
+
+void MaglevAssembler::AllocateFolded(Register object, int size_in_bytes,
+                                     AllocationType alloc_type,
+                                     AllocationAlignment alignment) {
+  DCHECK_EQ(alignment, kTaggedAligned);
+  DCHECK_GT(size_in_bytes, 0);
+  if (v8_flags.single_generation) {
+    alloc_type = AllocationType::kOld;
+  }
+  IsolateFieldId top = SpaceAllocationTopAddress(alloc_type);
+  Ldr(object, ExternalReferenceAsOperand(top));
+  Add(object, object, size_in_bytes);
+  if (v8_flags.debug_code) {
+    TemporaryRegisterScope temps(this);
+    Register scratch = temps.AcquireScratch();
+    IsolateFieldId limit = SpaceAllocationLimitAddress(alloc_type);
+    Ldr(scratch, ExternalReferenceAsOperand(limit));
+    Cmp(object, scratch);
+    Assert(kUnsignedLessThanEqual, AbortReason::kUnexpectedValue);
+  }
+  Move(ExternalReferenceAsOperand(top), object);
+  SubSizeAndTagObject(this, object, size_in_bytes);
 }
 
 void MaglevAssembler::OSRPrologue(Graph* graph) {
@@ -269,12 +373,12 @@ void MaglevAssembler::StringFromCharCode(RegisterSnapshot register_snapshot,
                                          Register result, Register char_code,
                                          Register scratch,
                                          CharCodeMaskMode mask_mode) {
-  AssertZeroExtended(char_code);
   DCHECK_NE(char_code, scratch);
   ZoneLabelRef done(this);
   if (mask_mode == CharCodeMaskMode::kMustApplyMask) {
     And(char_code, char_code, Immediate(0xFFFF));
   }
+  AssertZeroExtended(char_code);
   Cmp(char_code, Immediate(String::kMaxOneByteCharCode));
   JumpToDeferredIf(
       hi,
@@ -297,7 +401,7 @@ void MaglevAssembler::StringFromCharCode(RegisterSnapshot register_snapshot,
         __ Strh(
             char_code.W(),
             FieldMemOperand(result, OFFSET_OF_DATA_START(SeqTwoByteString)));
-        __ B(*done);
+        __ Jump(*done);
       },
       register_snapshot, done, result, char_code, scratch);
   if (char_code_fits_one_byte != nullptr) {
@@ -344,7 +448,7 @@ void MaglevAssembler::StringCharCodeOrCodePointAt(
           __ SmiUntag(kReturnRegister0);
           __ Move(result, kReturnRegister0);
         }
-        __ jmp(*done);
+        __ Jump(*done);
       },
       mode, register_snapshot, done, result, string, index);
 
@@ -425,7 +529,7 @@ void MaglevAssembler::StringCharCodeOrCodePointAt(
   // Is a thin string.
   {
     LoadTaggedField(string, string, offsetof(ThinString, actual_));
-    B(&loop);
+    Jump(&loop);
   }
 
   bind(&sliced_string);
@@ -433,11 +537,29 @@ void MaglevAssembler::StringCharCodeOrCodePointAt(
     TemporaryRegisterScope temps(this);
     Register offset = temps.AcquireScratch();
 
+    if (mode == BuiltinStringPrototypeCharCodeOrCodePointAt::kCodePointAt) {
+      Label unwrap_sliced;
+#if V8_STATIC_ROOTS_BOOL
+      CompareInt32AndJumpIf(map, StaticReadOnlyRoot::kSlicedOneByteStringMap,
+                            kEqual, &unwrap_sliced, Label::kNear);
+#else
+      TestAndBranchIfAnySet(instance_type, kOneByteStringTag, &unwrap_sliced);
+#endif
+      // Unwrapping a two-byte SlicedString loses its end bound; if {index} is
+      // the last code unit of the slice, fall back to the runtime before
+      // unwrapping.
+      Ldr(scratch1.W(), FieldMemOperand(string, offsetof(String, length_)));
+      Add(offset.W(), index.W(), Immediate(1));
+      CompareAndBranch(offset.W(), scratch1.W(), kUnsignedGreaterThanEqual,
+                       deferred_runtime_call);
+      bind(&unwrap_sliced);
+    }
+
     LoadAndUntagTaggedSignedField(offset, string,
                                   offsetof(SlicedString, offset_));
     LoadTaggedField(string, string, offsetof(SlicedString, parent_));
     Add(index.W(), index.W(), offset.W());
-    B(&loop);
+    Jump(&loop);
   }
 
   bind(&cons_string);
@@ -450,7 +572,7 @@ void MaglevAssembler::StringCharCodeOrCodePointAt(
     CompareRoot(second_string, RootIndex::kempty_string);
     B(deferred_runtime_call, ne);
     LoadTaggedField(string, string, offsetof(ConsString, first_));
-    B(&loop);  // Try again with first string.
+    Jump(&loop);  // Try again with first string.
   }
 
   bind(&seq_string);
@@ -472,7 +594,7 @@ void MaglevAssembler::StringCharCodeOrCodePointAt(
     // (CharCodeAt/CodePointAt), since it cannot be the first half of a
     // surrogate pair.
     SeqOneByteStringCharCodeAt(result, string, index);
-    B(result_fits_one_byte);
+    Jump(result_fits_one_byte);
 
     bind(&two_byte_string);
     // {instance_type} is unused from this point, so we can use as scratch.
@@ -486,10 +608,18 @@ void MaglevAssembler::StringCharCodeOrCodePointAt(
     } else {
       DCHECK_EQ(mode,
                 BuiltinStringPrototypeCharCodeOrCodePointAt::kCodePointAt);
+      DCHECK_NE(string, index);
+      // {result} is written before the trailing-surrogate lookahead, which
+      // still needs {string} and {index}. Preserve whichever one {result}
+      // aliases.
       Register string_backup = string;
+      Register index_backup = index;
       if (result == string) {
         string_backup = scratch2;
         Mov(string_backup, string);
+      } else if (result == index) {
+        index_backup = scratch2;
+        Mov(index_backup.W(), index.W());
       }
       Ldrh(result, MemOperand(string, scratch));
 
@@ -500,17 +630,17 @@ void MaglevAssembler::StringCharCodeOrCodePointAt(
       Register length = scratch;
       Ldr(length.W(),
           FieldMemOperand(string_backup, offsetof(String, length_)));
-      Add(index.W(), index.W(), Immediate(1));
-      CompareAndBranch(index, length, kGreaterThanEqual, *done);
+      Add(index_backup.W(), index_backup.W(), Immediate(1));
+      CompareAndBranch(index_backup, length, kGreaterThanEqual, *done);
 
       Register second_code_point = scratch;
-      Lsl(index, index, 1);
-      Add(index, index,
+      Lsl(index_backup, index_backup, 1);
+      Add(index_backup, index_backup,
           OFFSET_OF_DATA_START(SeqTwoByteString) - kHeapObjectTag);
-      Ldrh(second_code_point, MemOperand(string_backup, index));
+      Ldrh(second_code_point, MemOperand(string_backup, index_backup));
 
-      // {index} is not needed at this point.
-      Register scratch2 = index;
+      // {string_backup} and {index_backup} are dead here, so {scratch2} is
+      // free even if it held a backup.
       And(scratch2.W(), second_code_point.W(), Immediate(0xfc00));
       CompareAndBranch(scratch2, Immediate(0xdc00), kNotEqual, *done);
 
@@ -588,25 +718,18 @@ void MaglevAssembler::TruncateDoubleToInt32(Register dst, DoubleRegister src) {
   // (as ECMA-262 requires).
   Fcvtzs(dst.X(), src);
 
-  // The values INT64_MIN (0x800...00) or INT64_MAX (0x7FF...FF) are not
-  // representable using a double, so if the result is one of those then we know
-  // that saturation occurred, and we need to manually handle the conversion.
-  //
-  // It is easy to detect INT64_MIN and INT64_MAX because adding or subtracting
-  // 1 will cause signed overflow.
-  Cmp(dst.X(), 1);
-  Ccmp(dst.X(), -1, VFlag, vc);
+  // The top two bits of INT64_MIN and INT64_MAX differ, so doubling the result
+  // overflows if saturation occurred. This also sends other values outside
+  // [-2^62, 2^62) to the builtin, which handles every input.
+  Cmn(dst.X(), dst.X());
 
   JumpToDeferredIf(
       vs,
       [](MaglevAssembler* masm, DoubleRegister src, Register dst,
          ZoneLabelRef done) {
-        __ MacroAssembler::Push(xzr, src);
-        __ CallBuiltin(Builtin::kDoubleToI);
-        __ Ldr(dst.W(), MemOperand(sp, 0));
-        DCHECK_EQ(xzr.SizeInBytes(), src.SizeInBytes());
-        __ Drop(2);
-        __ B(*done);
+        __ CallDoubleToI(dst, src, StubCallMode::kCallCodeObject,
+                         kLRHasBeenSaved);
+        __ Jump(*done);
       },
       src, dst, done);
 

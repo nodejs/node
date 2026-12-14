@@ -58,6 +58,12 @@ Gerrit Change List (CL).
 
 - **Local Build/Test**: Instruct the subagent to verify that the fix compiles
   locally and the reproduced failure is now resolved.
+- **Documentation Sync (`docs/`)**: Check whether the CL contradicts an existing
+  `docs/` file or changes a design-level trade-off or cross-component invariant
+  covered by one. Most refactorings and bug fixes need no `docs/` change; when
+  an update is needed, apply a minimal edit following "Writing Guidelines" in
+  `docs/README.md` (keep `docs/security/triaging.md` unchanged unless explicitly
+  requested).
 - **Upload**: Once verified locally, follow `agents/rules/git-cl.md` and the
   `git-cl-helper` skill to upload the new patchset
   (`SKIP_GCE_AUTH_FOR_GIT=1 GIT_EDITOR=true git cl upload -t "<what you changed>"`),

@@ -34,9 +34,7 @@ int InstructionScheduler::GetTargetInstructionFlags(
       return kHasSideEffect;
     case kX64Add:
     case kX64Add32:
-    case kX64Add128:
     case kX64Add64_3:
-    case kX64Sub128:
     case kX64And:
     case kX64And32:
     case kX64Cmp:
@@ -185,7 +183,6 @@ int InstructionScheduler::GetTargetInstructionFlags(
     case kX64F64x4Pmax:
     case kX64F64x2Round:
     case kX64F64x2ConvertLowI32x4S:
-    case kX64F64x4ConvertI32x4S:
     case kX64F64x2ConvertLowI32x4U:
     case kX64F64x2PromoteLowF32x4:
     case kX64F32x4SConvertI32x4:
@@ -201,7 +198,6 @@ int InstructionScheduler::GetTargetInstructionFlags(
     case kX64F32x4Round:
     case kX64F32x8Round:
     case kX64F32x4DemoteF64x2Zero:
-    case kX64F32x4DemoteF64x4:
     case kX64F16x8Round:
     case kX64I16x8SConvertF16x8:
     case kX64I16x8UConvertF16x8:
@@ -361,6 +357,18 @@ int InstructionScheduler::GetTargetInstructionFlags(
       return (instr->addressing_mode() == kMode_None)
                  ? kNoOpcodeFlags
                  : kIsLoadOperation | kHasSideEffect;
+
+    case kX64Add128:
+    case kX64Sub128: {
+      // b_low's addressing mode is encoded in AddressingModeField and b_high's
+      // in MiscField.
+      AddressingMode b_high_mode =
+          static_cast<AddressingMode>(MiscField::decode(instr->opcode()));
+      return (instr->addressing_mode() == kMode_None &&
+              b_high_mode == kMode_None)
+                 ? kNoOpcodeFlags
+                 : kIsLoadOperation | kHasSideEffect;
+    }
 
     case kX64Idiv:
     case kX64Idiv32:

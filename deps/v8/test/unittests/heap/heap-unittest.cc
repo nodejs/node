@@ -41,7 +41,10 @@
 #include "src/flags/flags.h"
 #include "src/handles/global-handles-inl.h"
 #include "src/handles/handles-inl.h"
+#include "src/heap/array-buffer-sweeper.h"
 #include "src/heap/combined-heap.h"
+#include "src/heap/cppgc-internal/stats-collector.h"
+#include "src/heap/cppgc-js/cpp-heap.h"
 #include "src/heap/factory.h"
 #include "src/heap/gc-tracer-inl.h"
 #include "src/heap/gc-tracer.h"
@@ -59,7 +62,6 @@
 #include "src/heap/marking-barrier.h"
 #include "src/heap/marking-state-inl.h"
 #include "src/heap/memory-reducer.h"
-#include "src/heap/minor-mark-sweep.h"
 #include "src/heap/mutable-page.h"
 #include "src/heap/remembered-set-inl.h"
 #include "src/heap/remembered-set.h"
@@ -67,7 +69,7 @@
 #include "src/heap/spaces-inl.h"
 #include "src/heap/trusted-range.h"
 #include "src/numbers/hash-seed-inl.h"
-#include "src/objects/allocation-site.h"
+#include "src/objects/allocation-site-inl.h"
 #include "src/objects/api-callbacks.h"
 #include "src/objects/bytecode-array-inl.h"
 #include "src/objects/call-site-info-inl.h"
@@ -109,8 +111,6 @@ namespace internal {
 using HeapTest = TestWithHeapInternalsAndContext;
 
 TEST(Heap, GenerationSizesFromHeapSize) {
-  if (v8_flags.minor_ms) return;
-
   struct GenerationLimit {
     size_t heap_size;
     size_t expected_young_size;
@@ -225,6 +225,184 @@ TEST_F(HeapTest, LimitsComputationBoundariesConstruction) {
   EXPECT_EQ(0u, at_most.minimum_global_allocation_limit);
 }
 
+TEST_F(HeapTest, InitialOldGenerationAllocationLimit) {
+  if (v8_flags.min_old_space_size != 0 ||
+      v8_flags.initial_old_space_size != 0 || v8_flags.initial_heap_size != 0 ||
+      v8_flags.max_old_space_size != 0 || v8_flags.max_heap_size != 0) {
+    return;
+  }
+
+  std::unique_ptr<v8::ArrayBuffer::Allocator> array_buffer_allocator(
+      v8::ArrayBuffer::Allocator::NewDefaultAllocator());
+
+  // Default: uses 32 MB without setting a minimum.
+  {
+    v8::Isolate::CreateParams create_params;
+    create_params.array_buffer_allocator = array_buffer_allocator.get();
+    create_params.constraints.set_max_old_generation_size_in_bytes(256 * MB);
+    v8::Isolate* isolate = v8::Isolate::New(create_params);
+    Heap* heap = reinterpret_cast<Isolate*>(isolate)->heap();
+    if (heap->limits()->using_initial_limit()) {
+      EXPECT_EQ(32u * MB, heap->OldGenerationAllocationLimitForTesting());
+    }
+    EXPECT_EQ(0u, heap->limits()->min_old_generation_size());
+    isolate->Dispose();
+  }
+
+  // Embedder ResourceConstraints::initial_old_generation_size_in_bytes()
+  // overrides the 32 MB default without setting a minimum, and tiny values are
+  // clamped to MinOldGenerationSize().
+  {
+    v8::Isolate::CreateParams create_params;
+    create_params.array_buffer_allocator = array_buffer_allocator.get();
+    create_params.constraints.set_max_old_generation_size_in_bytes(256 * MB);
+    create_params.constraints.set_initial_old_generation_size_in_bytes(48 * MB);
+    v8::Isolate* isolate = v8::Isolate::New(create_params);
+    Heap* heap = reinterpret_cast<Isolate*>(isolate)->heap();
+    if (heap->limits()->using_initial_limit()) {
+      EXPECT_EQ(48u * MB, heap->OldGenerationAllocationLimitForTesting());
+    }
+    EXPECT_EQ(0u, heap->limits()->min_old_generation_size());
+    isolate->Dispose();
+  }
+  {
+    v8::Isolate::CreateParams create_params;
+    create_params.array_buffer_allocator = array_buffer_allocator.get();
+    create_params.constraints.set_max_old_generation_size_in_bytes(256 * MB);
+    create_params.constraints.set_initial_old_generation_size_in_bytes(1);
+    v8::Isolate* isolate = v8::Isolate::New(create_params);
+    Heap* heap = reinterpret_cast<Isolate*>(isolate)->heap();
+    if (heap->limits()->using_initial_limit()) {
+      EXPECT_EQ(Heap::MinOldGenerationSize(),
+                heap->OldGenerationAllocationLimitForTesting());
+    }
+    EXPECT_EQ(0u, heap->limits()->min_old_generation_size());
+    isolate->Dispose();
+  }
+
+  // Explicit --initial-old-space-size overrides constraints and
+  // --initial-heap-size without setting a minimum.
+  {
+    FlagScope<size_t> initial_heap(&v8_flags.initial_heap_size, 80);
+    FlagScope<size_t> initial_old_space(&v8_flags.initial_old_space_size, 20);
+    v8::Isolate::CreateParams create_params;
+    create_params.array_buffer_allocator = array_buffer_allocator.get();
+    create_params.constraints.set_max_old_generation_size_in_bytes(256 * MB);
+    create_params.constraints.set_initial_old_generation_size_in_bytes(48 * MB);
+    v8::Isolate* isolate = v8::Isolate::New(create_params);
+    Heap* heap = reinterpret_cast<Isolate*>(isolate)->heap();
+    if (heap->limits()->using_initial_limit()) {
+      EXPECT_EQ(20u * MB, heap->OldGenerationAllocationLimitForTesting());
+    }
+    EXPECT_EQ(0u, heap->limits()->min_old_generation_size());
+    isolate->Dispose();
+  }
+
+  // Explicit --initial-heap-size sets the initial limit without setting a
+  // minimum.
+  if (v8_flags.min_semi_space_size == 0 && v8_flags.max_semi_space_size == 0) {
+    FlagScope<size_t> initial_heap(&v8_flags.initial_heap_size, 128);
+    v8::Isolate::CreateParams create_params;
+    create_params.array_buffer_allocator = array_buffer_allocator.get();
+    create_params.constraints.set_max_old_generation_size_in_bytes(256 * MB);
+    create_params.constraints.set_initial_old_generation_size_in_bytes(10 * MB);
+    v8::Isolate* isolate = v8::Isolate::New(create_params);
+    Heap* heap = reinterpret_cast<Isolate*>(isolate)->heap();
+    if (heap->limits()->using_initial_limit()) {
+      EXPECT_GT(heap->OldGenerationAllocationLimitForTesting(), 10u * MB);
+      EXPECT_LE(heap->OldGenerationAllocationLimitForTesting(), 128u * MB);
+    }
+    EXPECT_EQ(0u, heap->limits()->min_old_generation_size());
+    isolate->Dispose();
+  }
+
+  // Explicit --min-old-space-size sets minimum without shrinking the default
+  // initial limit when smaller than 32 MB.
+  {
+    FlagScope<size_t> min_old_space(&v8_flags.min_old_space_size, 20);
+    v8::Isolate::CreateParams create_params;
+    create_params.array_buffer_allocator = array_buffer_allocator.get();
+    create_params.constraints.set_max_old_generation_size_in_bytes(256 * MB);
+    v8::Isolate* isolate = v8::Isolate::New(create_params);
+    Heap* heap = reinterpret_cast<Isolate*>(isolate)->heap();
+    if (heap->limits()->using_initial_limit()) {
+      EXPECT_EQ(32u * MB, heap->OldGenerationAllocationLimitForTesting());
+    }
+    EXPECT_EQ(20u * MB, heap->limits()->min_old_generation_size());
+    isolate->Dispose();
+  }
+
+  // Explicit --min-old-space-size and --initial-old-space-size work
+  // independently when initial >= min.
+  {
+    FlagScope<size_t> min_old_space(&v8_flags.min_old_space_size, 20);
+    FlagScope<size_t> initial_old_space(&v8_flags.initial_old_space_size, 64);
+    v8::Isolate::CreateParams create_params;
+    create_params.array_buffer_allocator = array_buffer_allocator.get();
+    create_params.constraints.set_max_old_generation_size_in_bytes(256 * MB);
+    create_params.constraints.set_initial_old_generation_size_in_bytes(48 * MB);
+    v8::Isolate* isolate = v8::Isolate::New(create_params);
+    Heap* heap = reinterpret_cast<Isolate*>(isolate)->heap();
+    if (heap->limits()->using_initial_limit()) {
+      EXPECT_EQ(64u * MB, heap->OldGenerationAllocationLimitForTesting());
+    }
+    EXPECT_EQ(20u * MB, heap->limits()->min_old_generation_size());
+    isolate->Dispose();
+  }
+
+  // Explicit --min-old-space-size clamps the initial limit up when larger than
+  // --initial-old-space-size and constraints.
+  {
+    FlagScope<size_t> min_old_space(&v8_flags.min_old_space_size, 64);
+    FlagScope<size_t> initial_old_space(&v8_flags.initial_old_space_size, 20);
+    v8::Isolate::CreateParams create_params;
+    create_params.array_buffer_allocator = array_buffer_allocator.get();
+    create_params.constraints.set_max_old_generation_size_in_bytes(256 * MB);
+    create_params.constraints.set_initial_old_generation_size_in_bytes(48 * MB);
+    v8::Isolate* isolate = v8::Isolate::New(create_params);
+    Heap* heap = reinterpret_cast<Isolate*>(isolate)->heap();
+    if (heap->limits()->using_initial_limit()) {
+      EXPECT_EQ(64u * MB, heap->OldGenerationAllocationLimitForTesting());
+    }
+    EXPECT_EQ(64u * MB, heap->limits()->min_old_generation_size());
+    isolate->Dispose();
+  }
+}
+
+TEST_F(TestWithPlatform, RestoreHeapLimitRespectsMinOldSpaceSize) {
+  std::unique_ptr<v8::ArrayBuffer::Allocator> array_buffer_allocator(
+      v8::ArrayBuffer::Allocator::NewDefaultAllocator());
+
+  for (size_t restored_limit : {150u * MB, 50u * MB}) {
+    FlagScope<size_t> min_old_space(&v8_flags.min_old_space_size, 100);
+    FlagScope<size_t> max_old_space(&v8_flags.max_old_space_size, 0);
+    FlagScope<size_t> max_heap(&v8_flags.max_heap_size, 0);
+    v8::Isolate::CreateParams create_params;
+    create_params.array_buffer_allocator = array_buffer_allocator.get();
+    create_params.constraints.set_max_old_generation_size_in_bytes(256 * MB);
+    v8::Isolate* isolate = v8::Isolate::New(create_params);
+    {
+      v8::Isolate::Scope isolate_scope(isolate);
+      Isolate* i_isolate = reinterpret_cast<Isolate*>(isolate);
+      Heap* heap = i_isolate->heap();
+      PtrComprCageAccessScope ptr_compr_cage_access_scope(i_isolate);
+      auto callback = [](void*, size_t current_heap_limit, size_t) {
+        return current_heap_limit;
+      };
+      isolate->AddNearHeapLimitCallback(callback, nullptr);
+      isolate->RemoveNearHeapLimitCallback(callback, restored_limit);
+      const size_t expected_max = std::max<size_t>(restored_limit, 100u * MB);
+      EXPECT_EQ(expected_max, heap->limits()->max_old_generation_size());
+      EXPECT_EQ(HeapLimits::GlobalMemorySizeFromV8Size(expected_max),
+                heap->limits()->max_global_memory_size());
+      InvokeMajorGC(i_isolate);
+      EXPECT_EQ(100u * MB, heap->limits()->old_generation_allocation_limit());
+      EXPECT_EQ(200u * MB, heap->limits()->global_allocation_limit());
+    }
+    isolate->Dispose();
+  }
+}
+
 namespace {
 std::pair<size_t, size_t> HeapLimitsForPhysicalMemory(
     uint64_t physical_memory) {
@@ -258,7 +436,6 @@ TEST_F(HeapTest, ExpectedGenerationLimitsForPhysicalMemory) {
     uint64_t physical_memory;
     uint64_t scavenger;
     uint64_t scavenger_android;
-    uint64_t minor_ms;
   };
 
   static constexpr uint64_t kMB = static_cast<uint64_t>(MB);
@@ -266,19 +443,13 @@ TEST_F(HeapTest, ExpectedGenerationLimitsForPhysicalMemory) {
 
   // Expected young generation limits.
   std::vector<YoungLimit> young_limits = {
-      {512 * kMB, 4 * kMB, 2 * kMB, 32 * kMB},
-      {1 * kGB, 8 * kMB, 2 * kMB, 64 * kMB},
-      {1536 * kMB, 16 * kMB, 4 * kMB, 72 * kMB},
-      {2 * kGB, 16 * kMB, 4 * kMB, 72 * kMB},
-      {3 * kGB, 32 * kMB, 8 * kMB, 72 * kMB},
-      {4 * kGB, 32 * kMB, 8 * kMB, 72 * kMB},
-      {6 * kGB, 32 * kMB, 8 * kMB, 72 * kMB},
-      {8 * kGB - 1, 32 * kMB, 8 * kMB, 72 * kMB},
-      {8 * kGB, 32 * kMB, 32 * kMB, 72 * kMB},
-      {15 * kGB - 1, 32 * kMB, 32 * kMB, 72 * kMB},
-      {15 * kGB, 32 * kMB, 32 * kMB, 72 * kMB},
-      {16 * kGB, 32 * kMB, 32 * kMB, 72 * kMB},
-      {32 * kGB, 32 * kMB, 32 * kMB, 72 * kMB},
+      {512 * kMB, 4 * kMB, 2 * kMB},   {1 * kGB, 8 * kMB, 2 * kMB},
+      {1536 * kMB, 16 * kMB, 4 * kMB}, {2 * kGB, 16 * kMB, 4 * kMB},
+      {3 * kGB, 32 * kMB, 8 * kMB},    {4 * kGB, 32 * kMB, 8 * kMB},
+      {6 * kGB, 32 * kMB, 8 * kMB},    {8 * kGB - 1, 32 * kMB, 8 * kMB},
+      {8 * kGB, 32 * kMB, 32 * kMB},   {15 * kGB - 1, 32 * kMB, 32 * kMB},
+      {15 * kGB, 32 * kMB, 32 * kMB},  {16 * kGB, 32 * kMB, 32 * kMB},
+      {32 * kGB, 32 * kMB, 32 * kMB},
   };
 
   // Expected old generation limits.
@@ -331,12 +502,9 @@ TEST_F(HeapTest, ExpectedGenerationLimitsForPhysicalMemory) {
 #if V8_OS_ANDROID
     // Android enforces 8MB limit on semi-space size unless high-end android
     // mode is enabled.
-    const uint64_t expected_young = v8_flags.minor_ms
-                                        ? young_limit.minor_ms
-                                        : young_limit.scavenger_android;
+    const uint64_t expected_young = young_limit.scavenger_android;
 #else
-    const uint64_t expected_young =
-        v8_flags.minor_ms ? young_limit.minor_ms : young_limit.scavenger;
+    const uint64_t expected_young = young_limit.scavenger;
 #endif
 
     auto [actual_old, actual_young] =
@@ -392,6 +560,94 @@ TEST_F(HeapTest, ExternalLimitStaysAboveDefaultForExplicitHandling) {
   EXPECT_GE(heap->external_memory_soft_limit(), kExternalAllocationSoftLimit);
 }
 
+namespace {
+
+constexpr size_t kLiveArrayBufferSize = 16 * MB;
+constexpr size_t kDeadArrayBufferSize = 64 * MB;
+
+// Allocates a live and a dead array buffer, then performs a full GC that leaves
+// array buffer sweeping in progress. Returns false if array buffer sweeping
+// already finished in the GC pause.
+bool AllocateArrayBuffersAndCollectGarbage(v8::Isolate* isolate, Heap* heap,
+                                           v8::Global<v8::ArrayBuffer>& live,
+                                           uint64_t& external_memory_before) {
+  {
+    v8::HandleScope scope(isolate);
+    live.Reset(isolate, v8::ArrayBuffer::New(isolate, kLiveArrayBufferSize));
+    v8::Local<v8::ArrayBuffer> dead =
+        v8::ArrayBuffer::New(isolate, kDeadArrayBufferSize);
+    // The allocations may have started incremental marking. Finish it, and
+    // the following sweeping, while `dead` is still alive.
+    InvokeAtomicMajorGC(reinterpret_cast<Isolate*>(isolate));
+    CHECK(!dead.IsEmpty());
+    external_memory_before =
+        heap->external_memory() - kLiveArrayBufferSize - kDeadArrayBufferSize;
+  }
+  // A single full GC in which `dead` dies.
+  heap->CollectAllGarbage(GCFlag::kNoFlags, GarbageCollectionReason::kTesting);
+  return heap->array_buffer_sweeper()->sweeping_in_progress();
+}
+
+}  // namespace
+
+// External memory of dead array buffers is decremented in the GC pause based on
+// marking, so that allocation limits computed in the pause don't account for
+// it.
+TEST_F(HeapTest, DeadArrayBufferBytesDecrementedInAtomicPause) {
+  ManualGCScope manual_gc_scope(i_isolate());
+  DisableConservativeStackScanningScopeForTesting no_stack_scanning(heap());
+  v8::Global<v8::ArrayBuffer> live;
+  uint64_t external_memory_before;
+  if (!AllocateArrayBuffersAndCollectGarbage(v8_isolate(), heap(), live,
+                                             external_memory_before)) {
+    GTEST_SKIP() << "Array buffer sweeping finished in the GC pause.";
+  }
+
+  EXPECT_EQ(external_memory_before + kLiveArrayBufferSize,
+            heap()->limits()->external_memory_low_since_last_gc());
+  EXPECT_EQ(external_memory_before + kLiveArrayBufferSize,
+            heap()->external_memory());
+
+  // Sweeping must not decrement the dead bytes again.
+  heap()->EnsureSweepingCompleted(Heap::SweepingForcedFinalizationMode::kV8Only,
+                                  CompleteSweepingReason::kTesting);
+  EXPECT_EQ(external_memory_before + kLiveArrayBufferSize,
+            heap()->external_memory());
+  live.Reset();
+}
+
+TEST_F(HeapTest, DeadYoungArrayBufferBytesDecrementedInAtomicPause) {
+  if (v8_flags.single_generation) return;
+  ManualGCScope manual_gc_scope(i_isolate());
+  DisableConservativeStackScanningScopeForTesting no_stack_scanning(heap());
+  constexpr size_t kYoungLiveSize = 8 * MB;
+  constexpr size_t kYoungDeadSize = 16 * MB;
+  const uint64_t external_memory_before = heap()->external_memory();
+  v8::Global<v8::ArrayBuffer> live;
+  {
+    v8::HandleScope scope(v8_isolate());
+    live.Reset(v8_isolate(),
+               v8::ArrayBuffer::New(v8_isolate(), kYoungLiveSize));
+    v8::Local<v8::ArrayBuffer> dead =
+        v8::ArrayBuffer::New(v8_isolate(), kYoungDeadSize);
+    CHECK(!dead.IsEmpty());
+    EXPECT_EQ(external_memory_before + kYoungLiveSize + kYoungDeadSize,
+              heap()->external_memory());
+  }
+  heap()->CollectGarbage(NEW_SPACE, GarbageCollectionReason::kTesting);
+  if (!heap()->array_buffer_sweeper()->sweeping_in_progress()) {
+    GTEST_SKIP() << "Array buffer sweeping finished in the GC pause.";
+  }
+
+  EXPECT_EQ(external_memory_before + kYoungLiveSize, heap()->external_memory());
+
+  // Sweeping must not decrement the dead bytes again.
+  heap()->EnsureSweepingCompleted(Heap::SweepingForcedFinalizationMode::kV8Only,
+                                  CompleteSweepingReason::kTesting);
+  EXPECT_EQ(external_memory_before + kYoungLiveSize, heap()->external_memory());
+  live.Reset();
+}
+
 #ifdef V8_COMPRESS_POINTERS
 TEST_F(HeapTest, HeapLayout) {
   // Produce some garbage.
@@ -444,59 +700,7 @@ TEST_F(HeapTest, HeapLayout) {
 
 namespace {
 void ShrinkNewSpace(NewSpace* new_space) {
-  if (!v8_flags.minor_ms) {
-    new_space->heap()->ReduceNewSpaceSizeForTesting();
-    return;
-  }
-  // MinorMS shrinks the space as part of sweeping. Here we fake a GC cycle, in
-  // which we just shrink without marking or sweeping.
-  PagedNewSpace* paged_new_space = PagedNewSpace::From(new_space);
-  Heap* heap = paged_new_space->heap();
-  heap->EnsureSweepingCompleted(
-      Heap::SweepingForcedFinalizationMode::kUnifiedHeap,
-      CompleteSweepingReason::kTesting);
-  GCTracer* tracer = heap->tracer();
-  tracer->StartObservablePause(base::TimeTicks::Now());
-  tracer->StartCycle(GarbageCollector::MARK_COMPACTOR,
-                     GarbageCollectionReason::kTesting, "heap unittest",
-                     GCTracer::MarkingType::kAtomic);
-  tracer->StartAtomicPause();
-  paged_new_space->StartShrinking(paged_new_space->MinimumCapacity());
-  for (auto it = paged_new_space->begin();
-       it != paged_new_space->end() &&
-       (paged_new_space->ShouldReleaseEmptyPage());) {
-    NormalPage* page = *it++;
-    if (page->allocated_bytes() == 0) {
-      paged_new_space->paged_space()->RemovePageFromSpace(page);
-      heap->memory_allocator()->Free(MemoryAllocator::FreeMode::kImmediately,
-                                     page);
-    } else {
-      // The number of live bytes should be zero, because at this point we're
-      // after a GC.
-      DCHECK_EQ(0, page->live_bytes());
-      // We set it to the number of allocated bytes, because FinishShrinking
-      // below expects that all pages have been swept and those that remain
-      // contain live bytes.
-      page->SetLiveBytes(page->allocated_bytes());
-    }
-  }
-  paged_new_space->FinishShrinking();
-  for (NormalPage* page : *paged_new_space) {
-    // We reset the number of live bytes to zero, as is expected after a GC.
-    page->SetLiveBytes(0);
-  }
-  tracer->StopAtomicPause();
-  tracer->StopObservablePause(GarbageCollector::MARK_COMPACTOR,
-                              base::TimeTicks::Now());
-  cppgc::internal::StatsCollector* stats_collector =
-      CppHeap::From(heap->cpp_heap())->stats_collector();
-  stats_collector->NotifyMarkingStarted(
-      cppgc::internal::CollectionType::kMajor,
-      cppgc::Heap::MarkingType::kAtomic,
-      cppgc::internal::MarkingConfig::IsForcedGC::kNotForced);
-  stats_collector->NotifyMarkingCompleted(0);
-  stats_collector->NotifySweepingCompleted(cppgc::Heap::SweepingType::kAtomic);
-  tracer->NotifyFullSweepingCompletedAndStopCycleIfFinished();
+  new_space->heap()->ReduceNewSpaceSizeForTesting();
 }
 }  // namespace
 
@@ -506,8 +710,8 @@ TEST_F(HeapTest, GrowAndShrinkNewSpace) {
     ManualGCScope manual_gc_scope(i_isolate());
     // Avoid shrinking new space in GC epilogue. This can happen if allocation
     // throughput samples have been taken while executing the benchmark.
-    v8_flags.predictable = true;
-    v8_flags.stress_concurrent_allocation = false;  // For SimulateFullSpace.
+    v8_flags.predictable.Set(true);
+    v8_flags.stress_concurrent_allocation.Set(false);  // For SimulateFullSpace.
   }
   NewSpace* new_space = heap()->new_space();
 
@@ -548,13 +752,7 @@ TEST_F(HeapTest, GrowAndShrinkNewSpace) {
   old_capacity = new_space->TotalCapacity();
   ShrinkNewSpace(new_space);
   new_capacity = new_space->TotalCapacity();
-  if (v8_flags.minor_ms) {
-    // Shrinking may not be able to remove any pages if all contain live
-    // objects.
-    CHECK_GE(old_capacity, new_capacity);
-  } else {
-    CHECK_EQ(new_capacity, new_space->MinimumCapacity());
-  }
+  CHECK_EQ(new_capacity, new_space->MinimumCapacity());
 
   // Consecutive shrinking should not affect space capacity.
   old_capacity = new_space->TotalCapacity();
@@ -567,7 +765,7 @@ TEST_F(HeapTest, GrowAndShrinkNewSpace) {
 
 TEST_F(HeapTest, CollectingAllAvailableGarbageShrinksNewSpace) {
   if (v8_flags.single_generation) return;
-  v8_flags.stress_concurrent_allocation = false;  // For SimulateFullSpace.
+  v8_flags.stress_concurrent_allocation.Set(false);  // For SimulateFullSpace.
   if (heap()->MaxSemiSpaceSize() == heap()->InitialSemiSpaceSize()) {
     return;
   }
@@ -587,8 +785,8 @@ TEST_F(HeapTest, CollectingAllAvailableGarbageShrinksNewSpace) {
 // Test that HAllocateObject will always return an object in new-space.
 TEST_F(HeapTest, OptimizedAllocationAlwaysInNewSpace) {
   if (v8_flags.single_generation) return;
-  v8_flags.allow_natives_syntax = true;
-  v8_flags.stress_concurrent_allocation = false;  // For SimulateFullSpace.
+  v8_flags.allow_natives_syntax.Set(true);
+  v8_flags.stress_concurrent_allocation.Set(false);  // For SimulateFullSpace.
   if (!isolate()->use_optimizer()) return;
   if (v8_flags.gc_global || v8_flags.stress_compaction ||
       v8_flags.stress_incremental_marking) {
@@ -646,8 +844,8 @@ TEST_F(HeapTest, RememberedSet_InsertOnPromotingObjectToOld) {
       v8_flags.scavenger_chaos_mode) {
     return;
   }
-  v8_flags.stress_concurrent_allocation = false;  // For SealCurrentObjects.
-  v8_flags.scavenger_precise_object_pinning = false;
+  v8_flags.stress_concurrent_allocation.Set(false);  // For SealCurrentObjects.
+  v8_flags.scavenger_precise_object_pinning.Set(false);
   ManualGCScope manual_gc_scope(isolate());
   Factory* factory = isolate()->factory();
   Heap* heap = isolate()->heap();
@@ -656,16 +854,6 @@ TEST_F(HeapTest, RememberedSet_InsertOnPromotingObjectToOld) {
 
   // Create a young object and age it one generation inside the new space.
   IndirectHandle<FixedArray> arr = factory->NewFixedArray(1);
-  std::vector<Handle<FixedArray>> handles;
-  if (v8_flags.minor_ms) {
-    NewSpace* new_space = heap->new_space();
-    CHECK_NE(new_space->TotalCapacity(), new_space->MaximumCapacity());
-    // Fill current pages to force MinorMS to promote them.
-    SimulateFullSpace(new_space, &handles);
-    SafepointScope scope(isolate(), kGlobalSafepointForSharedSpaceIsolate);
-    // New empty pages should remain in new space.
-    GrowNewSpaceToMaximumCapacity();
-  }
   InvokeMinorGC();
   CHECK(HeapLayout::InYoungGeneration(*arr));
 
@@ -688,11 +876,7 @@ TEST_F(HeapTest, RememberedSet_InsertOnPromotingObjectToOld) {
 
   EXPECT_TRUE(heap->InOldSpace(*arr));
   EXPECT_TRUE(HeapLayout::InYoungGeneration(arr->get(0)));
-  if (v8_flags.minor_ms) {
-    EXPECT_EQ(1u, GetRememberedSetSize<OLD_TO_NEW_BACKGROUND>(isolate(), *arr));
-  } else {
-    EXPECT_EQ(1u, GetRememberedSetSize<OLD_TO_NEW>(isolate(), *arr));
-  }
+  EXPECT_EQ(1u, GetRememberedSetSize<OLD_TO_NEW>(isolate(), *arr));
 }
 
 namespace {
@@ -734,19 +918,17 @@ TEST_F(HeapTest, Regress978156) {
     SafepointScope scope(isolate(), kGlobalSafepointForSharedSpaceIsolate);
     heap->tracer()->StartCycle(
         GarbageCollector::MARK_COMPACTOR, GarbageCollectionReason::kTesting,
-        "collector cctest", GCTracer::MarkingType::kIncremental);
-    marking->Start(GarbageCollector::MARK_COMPACTOR,
-                   GarbageCollectionReason::kTesting, "testing");
+        "collector unittest", GCTracer::MarkingType::kIncremental);
+    marking->Start(GarbageCollectionReason::kTesting, "testing");
   }
   // 6. Mark the filler black to access its two markbits. This triggers
   // an out-of-bounds access of the marking bitmap in a bad case.
   heap->marking_state()->TryMarkAndAccountLiveBytes(filler);
 }
 
-TEST_F(HeapTest, SemiSpaceNewSpaceGrowsDuringFullGCIncrementalMarking) {
+TEST_F(HeapTest, NewSpaceGrowsDuringFullGCIncrementalMarking) {
   if (!v8_flags.incremental_marking) return;
   if (v8_flags.single_generation) return;
-  if (v8_flags.minor_ms) return;
   ManualGCScope manual_gc_scope(isolate());
 
   HandleScope handle_scope(isolate());
@@ -770,8 +952,7 @@ TEST_F(HeapTest, SemiSpaceNewSpaceGrowsDuringFullGCIncrementalMarking) {
     heap->tracer()->StartCycle(GarbageCollector::MARK_COMPACTOR,
                                GarbageCollectionReason::kTesting, "tesing",
                                GCTracer::MarkingType::kIncremental);
-    marking->Start(GarbageCollector::MARK_COMPACTOR,
-                   GarbageCollectionReason::kTesting, "testing");
+    marking->Start(GarbageCollectionReason::kTesting, "testing");
   }
   // 4. Allocate in new space.
   AllocationResult allocation = heap->allocator()->AllocateRaw(
@@ -787,9 +968,9 @@ namespace {
 struct RandomGCIntervalTestSetter {
   RandomGCIntervalTestSetter() {
     static constexpr int kInterval = 87;
-    v8_flags.random_gc_interval = kInterval;
+    v8_flags.random_gc_interval.Set(kInterval);
   }
-  ~RandomGCIntervalTestSetter() { v8_flags.random_gc_interval = 0; }
+  ~RandomGCIntervalTestSetter() { v8_flags.random_gc_interval.Set(0); }
 };
 
 struct HeapTestWithRandomGCInterval : RandomGCIntervalTestSetter, HeapTest {};
@@ -823,11 +1004,11 @@ TEST_F(HeapTestWithRandomGCInterval, AllocationTimeout) {
 namespace {
 struct CompactionDisabler {
   CompactionDisabler() : was_enabled_(v8_flags.compact) {
-    v8_flags.compact = false;
+    v8_flags.compact.Set(false);
   }
   ~CompactionDisabler() {
     if (was_enabled_) {
-      v8_flags.compact = true;
+      v8_flags.compact.Set(true);
     }
   }
   const bool was_enabled_;
@@ -873,9 +1054,9 @@ TEST_F(HeapTest, BlackAllocatedPages) {
   auto* page = NormalPage::FromAddress(next);
   const size_t wasted_before_incremental_marking_start = page->wasted_memory();
 
-  heap->StartIncrementalMarking(
-      GCFlag::kNoFlags, GarbageCollectionReason::kTesting,
-      GCCallbackFlags::kNoGCCallbackFlags, GarbageCollector::MARK_COMPACTOR);
+  heap->StartIncrementalMarking(GCFlag::kNoFlags,
+                                GarbageCollectionReason::kTesting,
+                                GCCallbackFlags::kNoGCCallbackFlags);
 
   // Expect the free-space object is created.
   auto freed = HeapObject::FromAddress(next);
@@ -963,11 +1144,10 @@ TEST_F(
     HeapTest,
     ConservativePinningScavengerDoesntMoveObjectReachableFromStackNoPromotion) {
   if (v8_flags.single_generation) return;
-  if (v8_flags.minor_ms) return;
   if (v8_flags.scavenger_chaos_mode) return;
-  v8_flags.scavenger_conservative_object_pinning = true;
-  v8_flags.scavenger_precise_object_pinning = false;
-  v8_flags.scavenger_promote_quarantined_pages = false;
+  v8_flags.scavenger_conservative_object_pinning.Set(true);
+  v8_flags.scavenger_precise_object_pinning.Set(false);
+  v8_flags.scavenger_promote_quarantined_pages.Set(false);
   ManualGCScope manual_gc_scope(isolate());
 
   IndirectHandle<HeapObject> number =
@@ -999,10 +1179,9 @@ TEST_F(
 TEST_F(HeapTest,
        ConservativePinningScavengerDoesntMoveObjectReachableFromStack) {
   if (v8_flags.single_generation) return;
-  if (v8_flags.minor_ms) return;
-  v8_flags.scavenger_conservative_object_pinning = true;
-  v8_flags.scavenger_precise_object_pinning = false;
-  v8_flags.scavenger_promote_quarantined_pages = true;
+  v8_flags.scavenger_conservative_object_pinning.Set(true);
+  v8_flags.scavenger_precise_object_pinning.Set(false);
+  v8_flags.scavenger_promote_quarantined_pages.Set(true);
   ManualGCScope manual_gc_scope(isolate());
 
   IndirectHandle<HeapObject> number =
@@ -1027,8 +1206,7 @@ TEST_F(HeapTest,
 
 TEST_F(HeapTest, ConservativePinningScavengerObjectWithSelfReference) {
   if (v8_flags.single_generation) return;
-  if (v8_flags.minor_ms) return;
-  v8_flags.scavenger_conservative_object_pinning = true;
+  v8_flags.scavenger_conservative_object_pinning.Set(true);
   ManualGCScope manual_gc_scope(isolate());
 
   static constexpr int kArraySize = 10;
@@ -1046,10 +1224,9 @@ TEST_F(HeapTest, ConservativePinningScavengerObjectWithSelfReference) {
 TEST_F(HeapTest,
        PrecisePinningScavengerDoesntMoveObjectReachableFromHandlesNoPromotion) {
   if (v8_flags.single_generation) return;
-  if (v8_flags.minor_ms) return;
-  v8_flags.scavenger_precise_object_pinning = true;
-  v8_flags.scavenger_conservative_object_pinning = false;
-  v8_flags.scavenger_promote_quarantined_pages = false;
+  v8_flags.scavenger_precise_object_pinning.Set(true);
+  v8_flags.scavenger_conservative_object_pinning.Set(false);
+  v8_flags.scavenger_promote_quarantined_pages.Set(false);
   ManualGCScope manual_gc_scope(isolate());
 
   v8::HandleScope handle_scope(v8_isolate());
@@ -1069,10 +1246,9 @@ TEST_F(HeapTest,
 
 TEST_F(HeapTest, PrecisePinningScavengerDoesntMoveObjectReachableFromHandles) {
   if (v8_flags.single_generation) return;
-  if (v8_flags.minor_ms) return;
-  v8_flags.scavenger_precise_object_pinning = true;
-  v8_flags.scavenger_conservative_object_pinning = false;
-  v8_flags.scavenger_promote_quarantined_pages = true;
+  v8_flags.scavenger_precise_object_pinning.Set(true);
+  v8_flags.scavenger_conservative_object_pinning.Set(false);
+  v8_flags.scavenger_promote_quarantined_pages.Set(true);
   ManualGCScope manual_gc_scope(isolate());
 
   v8::HandleScope handle_scope(v8_isolate());
@@ -1097,7 +1273,7 @@ TEST_F(HeapTest, PrecisePinningScavengerDoesntMoveObjectReachableFromHandles) {
 TEST_F(HeapTest,
        PrecisePinningFullGCDoesntMoveYoungObjectReachableFromHandles) {
   if (v8_flags.single_generation) return;
-  v8_flags.precise_object_pinning = true;
+  v8_flags.precise_object_pinning.Set(true);
   FlagList::EnforceFlagImplications();
   ManualGCScope manual_gc_scope(isolate());
 
@@ -1115,7 +1291,7 @@ TEST_F(HeapTest,
 }
 
 TEST_F(HeapTest, PrecisePinningFullGCDoesntMoveOldObjectReachableFromHandles) {
-  v8_flags.precise_object_pinning = true;
+  v8_flags.precise_object_pinning.Set(true);
   FlagList::EnforceFlagImplications();
   ManualGCScope manual_gc_scope(isolate());
   ManualEvacuationCandidatesSelectionScope
@@ -1143,10 +1319,9 @@ TEST_F(
     HeapTest,
     ConservativePinningScopeScavengeDoesntMoveObjectReachableFromStackNoPromotion) {  // NOLINT(whitespace/line_length)
   if (v8_flags.single_generation) return;
-  if (v8_flags.minor_ms) return;
-  v8_flags.scavenger_conservative_object_pinning = false;
-  v8_flags.scavenger_precise_object_pinning = false;
-  v8_flags.scavenger_promote_quarantined_pages = false;
+  v8_flags.scavenger_conservative_object_pinning.Set(false);
+  v8_flags.scavenger_precise_object_pinning.Set(false);
+  v8_flags.scavenger_promote_quarantined_pages.Set(false);
   ManualGCScope manual_gc_scope(isolate());
 
   ConservativePinningScope conservative_pinning_scope(isolate()->heap());
@@ -1170,10 +1345,9 @@ TEST_F(
 TEST_F(HeapTest,
        ConservativePinningScopeScavengeDoesntMoveObjectReachableFromStack) {
   if (v8_flags.single_generation) return;
-  if (v8_flags.minor_ms) return;
-  v8_flags.scavenger_conservative_object_pinning = false;
-  v8_flags.scavenger_precise_object_pinning = false;
-  v8_flags.scavenger_promote_quarantined_pages = true;
+  v8_flags.scavenger_conservative_object_pinning.Set(false);
+  v8_flags.scavenger_precise_object_pinning.Set(false);
+  v8_flags.scavenger_promote_quarantined_pages.Set(true);
   ManualGCScope manual_gc_scope(isolate());
 
   ConservativePinningScope conservative_pinning_scope(isolate()->heap());
@@ -1200,7 +1374,7 @@ TEST_F(HeapTest,
 
 TEST_F(HeapTest,
        ConservativePinningScopeMarkCompactDoesntMoveObjectReachableFromStack) {
-  v8_flags.compact_with_stack = true;
+  v8_flags.compact_with_stack.Set(true);
   ManualGCScope manual_gc_scope(isolate());
   ManualEvacuationCandidatesSelectionScope
       manual_evacuation_candidate_selection_scope(manual_gc_scope);
@@ -1226,9 +1400,8 @@ TEST_F(HeapTest,
 
 TEST_F(HeapTest, ScavengerDoesntStrongifyWeakGlobals) {
   if (v8_flags.single_generation) return;
-  if (v8_flags.minor_ms) return;
-  v8_flags.scavenger_conservative_object_pinning = false;
-  v8_flags.scavenger_precise_object_pinning = false;
+  v8_flags.scavenger_conservative_object_pinning.Set(false);
+  v8_flags.scavenger_precise_object_pinning.Set(false);
   ManualGCScope manual_gc_scope(isolate());
   Factory* factory = isolate()->factory();
   v8::Isolate* iso = v8_isolate();
@@ -1252,9 +1425,9 @@ namespace {
 template <typename GCCallback>
 void ConservativePinningScopeScavengeRetainsObjectReachableFromStack(
     HeapTest* test, AllocationType allocation_type, GCCallback gc_callback) {
-  v8_flags.scavenger_conservative_object_pinning = false;
-  v8_flags.scavenger_precise_object_pinning = false;
-  v8_flags.scavenger_promote_quarantined_pages = false;
+  v8_flags.scavenger_conservative_object_pinning.Set(false);
+  v8_flags.scavenger_precise_object_pinning.Set(false);
+  v8_flags.scavenger_promote_quarantined_pages.Set(false);
   ManualGCScope manual_gc_scope(test->isolate());
   Factory* factory = test->isolate()->factory();
   v8::Isolate* iso = test->v8_isolate();
@@ -1291,7 +1464,6 @@ void ConservativePinningScopeScavengeRetainsObjectReachableFromStack(
 TEST_F(HeapTest,
        ConservativePinningScopeScavengeRetainsObjectReachableFromStack) {
   if (v8_flags.single_generation) return;
-  if (v8_flags.minor_ms) return;
   ConservativePinningScopeScavengeRetainsObjectReachableFromStack(
       this, AllocationType::kYoung, [this](Tagged<String> object) {
         EXPECT_TRUE(HeapLayout::InYoungGeneration(object));
@@ -1308,7 +1480,7 @@ TEST_F(HeapTest,
 }
 
 TEST_F(HeapTest, ReportStatsAsCrashKeys) {
-  CrashKeyStore crash_key_store(i_isolate());
+  CrashKeyStore crash_key_store;
 
   HeapStats stats;
   auto next_value = [value = size_t{1}]() mutable { return value++; };
@@ -1333,6 +1505,7 @@ TEST_F(HeapTest, ReportStatsAsCrashKeys) {
   stats.memory_allocator_capacity = ByteSize(next_value());
   stats.malloced_memory = ByteSize(next_value());
   stats.malloced_peak_memory = ByteSize(next_value());
+  stats.max_old_generation_size = ByteSize(next_value());
   stats.isolate_count = next_value();
   stats.native_context_count = next_value();
   stats.is_main_isolate = true;
@@ -1364,7 +1537,7 @@ TEST_F(HeapTest, ReportStatsAsCrashKeys) {
                sizeof(stats.last_few_messages) - 1);
   stats.last_few_messages[sizeof(stats.last_few_messages) - 1] = '\0';
 
-  heap()->ReportStatsAsCrashKeys(stats);
+  Heap::ReportStatsAsCrashKeys(stats);
   auto remaining_keys = crash_key_store.KeyNames();
 
   auto formatted_size = [](ByteSize size) {
@@ -1377,7 +1550,6 @@ TEST_F(HeapTest, ReportStatsAsCrashKeys) {
     } else {
       return absl::StrFormat("%zuB", bytes);
     }
-
   };
 
   const std::vector<std::pair<std::string, ByteSize>>
@@ -1398,6 +1570,7 @@ TEST_F(HeapTest, ReportStatsAsCrashKeys) {
           {"v8-oom-memory-allocator-capacity", stats.memory_allocator_capacity},
           {"v8-oom-malloced-memory", stats.malloced_memory},
           {"v8-oom-malloced-peak-memory", stats.malloced_peak_memory},
+          {"v8-oom-max-old-generation-size", stats.max_old_generation_size},
       };
 
   for (const auto& [key, value] : expected_byte_size_fields) {
@@ -1479,7 +1652,7 @@ void FatalMemoryErrorCallbackForTest(const char* location,
                                      const OOMDetails& details) {
   CHECK_NOT_NULL(g_crash_key_store_for_oom);
   // Update this number when adding/removing crash keys.
-  CHECK_EQ(g_crash_key_store_for_oom->size(), 42u);
+  CHECK_EQ(g_crash_key_store_for_oom->size(), 43u);
   CHECK(g_crash_key_store_for_oom->HasKey("v8-oom-stack"));
   base::OS::PrintError("Reached end of test.\n");
   std::abort();
@@ -1487,7 +1660,7 @@ void FatalMemoryErrorCallbackForTest(const char* location,
 }  // anonymous namespace
 
 TEST_F(HeapTest, CheckCrashKeysAreReportedInOOM) {
-  CrashKeyStore crash_key_store(i_isolate());
+  CrashKeyStore crash_key_store;
   g_crash_key_store_for_oom = &crash_key_store;
   v8_isolate()->SetOOMErrorHandler(FatalMemoryErrorCallbackForTest);
   EXPECT_DEATH_IF_SUPPORTED(
@@ -1618,14 +1791,14 @@ TEST_F(HeapTest, BytecodeArray) {
 
 TEST_F(HeapTest, BytecodeFlushing) {
 #if !defined(V8_LITE_MODE) && defined(V8_ENABLE_TURBOFAN)
-  v8_flags.turbofan = false;
-  v8_flags.optimize_for_size = false;
+  v8_flags.turbofan.Set(false);
+  v8_flags.optimize_for_size.Set(false);
 #endif  // !defined(V8_LITE_MODE) && defined(V8_ENABLE_TURBOFAN)
 #ifdef V8_ENABLE_SPARKPLUG
-  v8_flags.always_sparkplug = false;
+  v8_flags.always_sparkplug.Set(false);
 #endif  // V8_ENABLE_SPARKPLUG
-  v8_flags.flush_bytecode = true;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.flush_bytecode.Set(true);
+  v8_flags.allow_natives_syntax.Set(true);
 
   ManualGCScope manual_gc_scope(i_isolate());
   v8::HandleScope scope(v8_isolate());
@@ -1674,17 +1847,17 @@ namespace {
 void RunMultiReferencedBytecodeFlushingTest(HeapTest* test,
                                             bool sparkplug_compile) {
 #if !defined(V8_LITE_MODE) && defined(V8_ENABLE_TURBOFAN)
-  v8_flags.turbofan = false;
-  v8_flags.optimize_for_size = false;
+  v8_flags.turbofan.Set(false);
+  v8_flags.optimize_for_size.Set(false);
 #endif  // !defined(V8_LITE_MODE) && defined(V8_ENABLE_TURBOFAN)
 #ifdef V8_ENABLE_SPARKPLUG
-  v8_flags.always_sparkplug = false;
-  v8_flags.flush_baseline_code = true;
+  v8_flags.always_sparkplug.Set(false);
+  v8_flags.flush_baseline_code.Set(true);
 #else
   if (sparkplug_compile) return;
 #endif  // V8_ENABLE_SPARKPLUG
-  v8_flags.flush_bytecode = true;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.flush_bytecode.Set(true);
+  v8_flags.allow_natives_syntax.Set(true);
 
   ManualGCScope manual_gc_scope(test->i_isolate());
   v8::HandleScope scope(test->v8_isolate());
@@ -1853,8 +2026,7 @@ void RunCompilationCacheCachingBehaviorTest(HeapTest* test,
   // The script should be in the cache now.
   {
     v8::HandleScope scope(test->v8_isolate());
-    ScriptDetails script_details(Handle<Object>(),
-                                 v8::ScriptOriginOptions(true, false));
+    ScriptDetails script_details{Handle<Object>(), v8::ScriptOriginOptions()};
     auto lookup_result =
         compilation_cache->LookupScript(source, script_details, language_mode);
     EXPECT_FALSE(lookup_result.toplevel_sfi().is_null());
@@ -1870,8 +2042,7 @@ void RunCompilationCacheCachingBehaviorTest(HeapTest* test,
   }
   {
     v8::HandleScope scope(test->v8_isolate());
-    ScriptDetails script_details(Handle<Object>(),
-                                 v8::ScriptOriginOptions(true, false));
+    ScriptDetails script_details{Handle<Object>(), v8::ScriptOriginOptions()};
     auto lookup_result =
         compilation_cache->LookupScript(source, script_details, language_mode);
     EXPECT_FALSE(lookup_result.toplevel_sfi().is_null());
@@ -1895,8 +2066,7 @@ void RunCompilationCacheCachingBehaviorTest(HeapTest* test,
   {
     v8::HandleScope scope(test->v8_isolate());
     // Ensure code aging cleared the entry from the cache.
-    ScriptDetails script_details(Handle<Object>(),
-                                 v8::ScriptOriginOptions(true, false));
+    ScriptDetails script_details{Handle<Object>(), v8::ScriptOriginOptions()};
     auto lookup_result =
         compilation_cache->LookupScript(source, script_details, language_mode);
     EXPECT_TRUE(lookup_result.toplevel_sfi().is_null());
@@ -1918,13 +2088,13 @@ TEST_F(HeapTest, OptimizeAfterBytecodeFlushingCandidate) {
   if (v8_flags.jitless) return;
   if (v8_flags.single_generation) return;
   if (!v8_flags.incremental_marking) return;
-  v8_flags.turbofan = true;
+  v8_flags.turbofan.Set(true);
 #ifdef V8_ENABLE_SPARKPLUG
-  v8_flags.always_sparkplug = false;
+  v8_flags.always_sparkplug.Set(false);
 #endif  // V8_ENABLE_SPARKPLUG
-  v8_flags.optimize_for_size = false;
-  v8_flags.flush_bytecode = true;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.optimize_for_size.Set(false);
+  v8_flags.flush_bytecode.Set(true);
+  v8_flags.allow_natives_syntax.Set(true);
   ManualGCScope manual_gc_scope(i_isolate());
 
   v8::HandleScope outer_scope(v8_isolate());
@@ -1995,15 +2165,15 @@ TEST_F(HeapTest, OptimizeAfterBytecodeFlushingCandidate) {
 
 TEST_F(HeapTest, MultiReferencedBytecodeFlushingBothOld) {
 #if !defined(V8_LITE_MODE) && defined(V8_ENABLE_TURBOFAN)
-  v8_flags.turbofan = false;
-  v8_flags.optimize_for_size = false;
+  v8_flags.turbofan.Set(false);
+  v8_flags.optimize_for_size.Set(false);
 #endif  // !defined(V8_LITE_MODE) && defined(V8_ENABLE_TURBOFAN)
 #ifdef V8_ENABLE_SPARKPLUG
-  v8_flags.always_sparkplug = false;
-  v8_flags.flush_baseline_code = true;
+  v8_flags.always_sparkplug.Set(false);
+  v8_flags.flush_baseline_code.Set(true);
 #endif  // V8_ENABLE_SPARKPLUG
-  v8_flags.flush_bytecode = true;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.flush_bytecode.Set(true);
+  v8_flags.allow_natives_syntax.Set(true);
 
   ManualGCScope manual_gc_scope(i_isolate());
   v8::HandleScope scope(v8_isolate());
@@ -2049,10 +2219,10 @@ TEST_F(HeapTest, MultiReferencedBytecodeFlushingBothOld) {
 }
 
 TEST_F(TestWithPlatform, Regress10843) {
-  v8_flags.max_semi_space_size = 2;
-  v8_flags.min_semi_space_size = 2;
-  v8_flags.max_old_space_size = 8;
-  v8_flags.compact_on_every_full_gc = true;
+  v8_flags.max_semi_space_size.Set(2);
+  v8_flags.min_semi_space_size.Set(2);
+  v8_flags.max_old_space_size.Set(8);
+  v8_flags.compact_on_every_full_gc.Set(true);
   v8::Isolate::CreateParams create_params;
   std::unique_ptr<v8::ArrayBuffer::Allocator> allocator(
       v8::ArrayBuffer::Allocator::NewDefaultAllocator());
@@ -2095,16 +2265,16 @@ TEST_F(TestWithPlatform, Regress10843) {
 }
 
 TEST_F(HeapTest, Regress10560) {
-  v8_flags.flush_bytecode = true;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.flush_bytecode.Set(true);
+  v8_flags.allow_natives_syntax.Set(true);
   // Disable flags that allocate a feedback vector eagerly.
 #if !defined(V8_LITE_MODE) && defined(V8_ENABLE_TURBOFAN)
-  v8_flags.turbofan = false;
+  v8_flags.turbofan.Set(false);
 #endif  // !defined(V8_LITE_MODE) && defined(V8_ENABLE_TURBOFAN)
 #ifdef V8_ENABLE_SPARKPLUG
-  v8_flags.always_sparkplug = false;
+  v8_flags.always_sparkplug.Set(false);
 #endif  // V8_ENABLE_SPARKPLUG
-  v8_flags.lazy_feedback_allocation = true;
+  v8_flags.lazy_feedback_allocation.Set(true);
 
   ManualGCScope manual_gc_scope(i_isolate());
   v8::HandleScope scope(v8_isolate());
@@ -2144,7 +2314,7 @@ TEST_F(HeapTest, Regress10560) {
 }
 
 TEST_F(TestWithHeapInternals, LeakNativeContextViaMapKeyed) {
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   v8::Isolate* isolate = v8_isolate();
   Heap* heap_instance = heap();
   v8::HandleScope outer_scope(isolate);
@@ -2268,7 +2438,7 @@ TEST_F(TestWithPlatform, Regress12777) {
 }
 
 TEST_F(TestWithHeapInternals, LeakNativeContextViaMap) {
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   v8::Isolate* isolate = v8_isolate();
   Heap* heap_instance = heap();
   v8::HandleScope outer_scope(isolate);
@@ -2336,7 +2506,7 @@ TEST_F(TestWithHeapInternals, LeakNativeContextViaMap) {
 }
 
 TEST_F(TestWithHeapInternals, LeakNativeContextViaMapProto) {
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   v8::Isolate* isolate = v8_isolate();
   Heap* heap_instance = heap();
   v8::HandleScope outer_scope(isolate);
@@ -2407,307 +2577,9 @@ TEST_F(TestWithHeapInternals, LeakNativeContextViaMapProto) {
   EXPECT_EQ(0, NumberOfGlobalObjects());
 }
 
-TEST_F(HeapTest, OptimizedPretenuringNestedDoubleLiterals) {
-  v8_flags.allow_natives_syntax = true;
-  v8_flags.expose_gc = true;
-  if (!i_isolate()->use_optimizer()) return;
-  if (v8_flags.gc_global || v8_flags.stress_compaction ||
-      v8_flags.stress_incremental_marking || v8_flags.single_generation ||
-      v8_flags.stress_concurrent_allocation || v8_flags.scavenger_chaos_mode) {
-    return;
-  }
-  v8::HandleScope scope(v8_isolate());
-  const char* extension_names[] = {"v8/gc"};
-  v8::ExtensionConfiguration extensions(1, extension_names);
-  v8::Local<v8::Context> ctx = v8::Context::New(v8_isolate(), &extensions);
-  v8::Context::Scope context_scope(ctx);
-  ManualGCScope manual_gc_scope(i_isolate());
-  GrowNewSpaceToMaximumCapacity();
-
-  static const int kPretenureCreationCount =
-      PretenuringHandler::GetMinMementoCountForTesting() + 1;
-
-  std::array<char, 1024> source;
-  base::SNPrintF(source,
-                 "var number_elements = %d;"
-                 "var elements = new Array(number_elements);"
-                 "function f() {"
-                 "  for (var i = 0; i < number_elements; i++) {"
-                 "    elements[i] = [[1.1, 1.2, 1.3],[2.1, 2.2, 2.3]];"
-                 "  }"
-                 "  return elements[number_elements - 1];"
-                 "};"
-                 "%%PrepareFunctionForOptimization(f);"
-                 "f(); gc({type: 'minor'});"
-                 "f(); f();"
-                 "%%OptimizeFunctionOnNextCall(f);"
-                 "f();",
-                 kPretenureCreationCount);
-
-  Handle<JSObject> o = Cast<JSObject>(RunJS(ctx, source.data()));
-
-  DirectHandle<JSObject> double_array_handle_1 = Cast<JSObject>(
-      JSReceiver::GetElement(i_isolate(), o, 0).ToHandleChecked());
-  DirectHandle<JSObject> double_array_handle_2 = Cast<JSObject>(
-      JSReceiver::GetElement(i_isolate(), o, 1).ToHandleChecked());
-
-  EXPECT_TRUE(heap()->InOldSpace(*o));
-  EXPECT_TRUE(heap()->InOldSpace(*double_array_handle_1));
-  EXPECT_TRUE(heap()->InOldSpace(double_array_handle_1->elements()));
-  EXPECT_TRUE(heap()->InOldSpace(*double_array_handle_2));
-  EXPECT_TRUE(heap()->InOldSpace(double_array_handle_2->elements()));
-}
-TEST_F(HeapTest, OptimizedPretenuringNestedInObjectProperties) {
-  v8_flags.allow_natives_syntax = true;
-  v8_flags.expose_gc = true;
-  if (!i_isolate()->use_optimizer()) return;
-  if (v8_flags.gc_global || v8_flags.stress_compaction ||
-      v8_flags.stress_incremental_marking || v8_flags.single_generation ||
-      v8_flags.stress_concurrent_allocation || v8_flags.scavenger_chaos_mode) {
-    return;
-  }
-  v8::HandleScope scope(v8_isolate());
-  const char* extension_names[] = {"v8/gc"};
-  v8::ExtensionConfiguration extensions(1, extension_names);
-  v8::Local<v8::Context> ctx = v8::Context::New(v8_isolate(), &extensions);
-  v8::Context::Scope context_scope(ctx);
-  ManualGCScope manual_gc_scope(i_isolate());
-  GrowNewSpaceToMaximumCapacity();
-
-  static const int kPretenureCreationCount =
-      PretenuringHandler::GetMinMementoCountForTesting() + 1;
-
-  std::array<char, 1024> source;
-  base::SNPrintF(
-      source,
-      "let number_elements = %d;"
-      "let elements = new Array(number_elements);"
-      "function f() {"
-      "  for (let i = 0; i < number_elements; i++) {"
-      "     let l =  {a: {b: {c: {d: {e: 2.2}, e: 3.3}, g: {h: 1.1}}}}; "
-      "    elements[i] = l.a.b.c.d;"
-      "  }"
-      "  return elements[number_elements-1];"
-      "};"
-      "%%PrepareFunctionForOptimization(f);"
-      "f(); gc({type: 'minor'}); gc({type: 'minor'});"
-      "f(); f();"
-      "%%OptimizeFunctionOnNextCall(f);"
-      "f();",
-      kPretenureCreationCount);
-
-  Handle<JSObject> o = Cast<JSObject>(RunJS(ctx, source.data()));
-
-  EXPECT_TRUE(HeapLayout::InYoungGeneration(*o));
-}
-TEST_F(HeapTest, OptimizedPretenuringNestedObjectLiterals) {
-  v8_flags.allow_natives_syntax = true;
-  v8_flags.expose_gc = true;
-  if (!i_isolate()->use_optimizer()) return;
-  if (v8_flags.gc_global || v8_flags.stress_compaction ||
-      v8_flags.stress_incremental_marking || v8_flags.single_generation ||
-      v8_flags.stress_concurrent_allocation || v8_flags.scavenger_chaos_mode) {
-    return;
-  }
-  v8::HandleScope scope(v8_isolate());
-  const char* extension_names[] = {"v8/gc"};
-  v8::ExtensionConfiguration extensions(1, extension_names);
-  v8::Local<v8::Context> ctx = v8::Context::New(v8_isolate(), &extensions);
-  v8::Context::Scope context_scope(ctx);
-  ManualGCScope manual_gc_scope(i_isolate());
-  GrowNewSpaceToMaximumCapacity();
-
-  static const int kPretenureCreationCount =
-      PretenuringHandler::GetMinMementoCountForTesting() + 1;
-
-  std::array<char, 1024> source;
-  base::SNPrintF(source,
-                 "var number_elements = %d;"
-                 "var elements = new Array(number_elements);"
-                 "function f() {"
-                 "  for (var i = 0; i < number_elements; i++) {"
-                 "    elements[i] = [[{}, {}, {}],[{}, {}, {}]];"
-                 "  }"
-                 "  return elements[number_elements - 1];"
-                 "};"
-                 "%%PrepareFunctionForOptimization(f);"
-                 "f(); gc({type: 'minor'});"
-                 "f(); f();"
-                 "%%OptimizeFunctionOnNextCall(f);"
-                 "f();",
-                 kPretenureCreationCount);
-
-  Handle<JSObject> o = Cast<JSObject>(RunJS(ctx, source.data()));
-
-  DirectHandle<JSObject> int_array_handle_1 = Cast<JSObject>(
-      JSReceiver::GetElement(i_isolate(), o, 0).ToHandleChecked());
-  DirectHandle<JSObject> int_array_handle_2 = Cast<JSObject>(
-      JSReceiver::GetElement(i_isolate(), o, 1).ToHandleChecked());
-
-  EXPECT_TRUE(heap()->InOldSpace(*o));
-  EXPECT_TRUE(heap()->InOldSpace(*int_array_handle_1));
-  EXPECT_TRUE(heap()->InOldSpace(int_array_handle_1->elements()));
-  EXPECT_TRUE(heap()->InOldSpace(*int_array_handle_2));
-  EXPECT_TRUE(heap()->InOldSpace(int_array_handle_2->elements()));
-}
-TEST_F(HeapTest, OptimizedPretenuringMixedInObjectProperties) {
-  v8_flags.allow_natives_syntax = true;
-  v8_flags.expose_gc = true;
-  if (!i_isolate()->use_optimizer()) return;
-  if (v8_flags.gc_global || v8_flags.stress_compaction ||
-      v8_flags.stress_incremental_marking || v8_flags.single_generation ||
-      v8_flags.stress_concurrent_allocation || v8_flags.scavenger_chaos_mode) {
-    return;
-  }
-  v8::HandleScope scope(v8_isolate());
-  const char* extension_names[] = {"v8/gc"};
-  v8::ExtensionConfiguration extensions(1, extension_names);
-  v8::Local<v8::Context> ctx = v8::Context::New(v8_isolate(), &extensions);
-  v8::Context::Scope context_scope(ctx);
-  ManualGCScope manual_gc_scope(i_isolate());
-  GrowNewSpaceToMaximumCapacity();
-
-  static const int kPretenureCreationCount =
-      PretenuringHandler::GetMinMementoCountForTesting() + 1;
-
-  std::array<char, 1024> source;
-  base::SNPrintF(source,
-                 "var number_elements = %d;"
-                 "var elements = new Array(number_elements);"
-                 "function f() {"
-                 "  for (var i = 0; i < number_elements; i++) {"
-                 "    elements[i] = {a: {c: 2.2, d: {}}, b: 1.1};"
-                 "  }"
-                 "  return elements[number_elements - 1];"
-                 "};"
-                 "%%PrepareFunctionForOptimization(f);"
-                 "f(); gc({type: 'minor'});"
-                 "f(); f();"
-                 "%%OptimizeFunctionOnNextCall(f);"
-                 "f();",
-                 kPretenureCreationCount);
-
-  Handle<JSObject> o = Cast<JSObject>(RunJS(ctx, source.data()));
-
-  EXPECT_TRUE(heap()->InOldSpace(*o));
-  FieldIndex idx1 = FieldIndex::ForPropertyIndex(o->map(), 0);
-  FieldIndex idx2 = FieldIndex::ForPropertyIndex(o->map(), 1);
-  EXPECT_TRUE(heap()->InOldSpace(o->RawFastPropertyAt(idx1)));
-  EXPECT_TRUE(heap()->InOldSpace(o->RawFastPropertyAt(idx2)));
-
-  Tagged<JSObject> inner_object = Cast<JSObject>(o->RawFastPropertyAt(idx1));
-  EXPECT_TRUE(heap()->InOldSpace(inner_object));
-  EXPECT_TRUE(heap()->InOldSpace(inner_object->RawFastPropertyAt(idx1)));
-  EXPECT_TRUE(heap()->InOldSpace(inner_object->RawFastPropertyAt(idx2)));
-}
-
-TEST_F(HeapTest, OptimizedPretenuringDoubleArrayLiterals) {
-  v8_flags.allow_natives_syntax = true;
-  v8_flags.expose_gc = true;
-  if (!i_isolate()->use_optimizer()) return;
-  if (v8_flags.gc_global || v8_flags.stress_compaction ||
-      v8_flags.stress_incremental_marking || v8_flags.single_generation ||
-      v8_flags.stress_concurrent_allocation || v8_flags.scavenger_chaos_mode) {
-    return;
-  }
-  v8::HandleScope scope(v8_isolate());
-  const char* extension_names[] = {"v8/gc"};
-  v8::ExtensionConfiguration extensions(1, extension_names);
-  v8::Local<v8::Context> ctx = v8::Context::New(v8_isolate(), &extensions);
-  v8::Context::Scope context_scope(ctx);
-  ManualGCScope manual_gc_scope(i_isolate());
-  GrowNewSpaceToMaximumCapacity();
-
-  static const int kPretenureCreationCount =
-      PretenuringHandler::GetMinMementoCountForTesting() + 1;
-
-  std::array<char, 1024> source;
-  base::SNPrintF(source,
-                 "var number_elements = %d;"
-                 "var elements = new Array(number_elements);"
-                 "function f() {"
-                 "  for (var i = 0; i < number_elements; i++) {"
-                 "    elements[i] = [1.1, 2.2, 3.3];"
-                 "  }"
-                 "  return elements[number_elements - 1];"
-                 "};"
-                 "%%PrepareFunctionForOptimization(f);"
-                 "f(); gc({type: 'minor'});"
-                 "f(); f();"
-                 "%%OptimizeFunctionOnNextCall(f);"
-                 "f();",
-                 kPretenureCreationCount);
-
-  Handle<JSObject> o = Cast<JSObject>(RunJS(ctx, source.data()));
-
-  EXPECT_TRUE(heap()->InOldSpace(o->elements()));
-  EXPECT_TRUE(heap()->InOldSpace(*o));
-}
-
-TEST_F(HeapTest, OptimizedPretenuringNestedMixedArrayLiterals) {
-  v8_flags.allow_natives_syntax = true;
-  v8_flags.expose_gc = true;
-  if (!i_isolate()->use_optimizer()) return;
-  if (v8_flags.gc_global || v8_flags.stress_compaction ||
-      v8_flags.stress_incremental_marking || v8_flags.single_generation ||
-      v8_flags.stress_concurrent_allocation || v8_flags.scavenger_chaos_mode) {
-    return;
-  }
-  v8::HandleScope scope(v8_isolate());
-  const char* extension_names[] = {"v8/gc"};
-  v8::ExtensionConfiguration extensions(1, extension_names);
-  v8::Local<v8::Context> ctx = v8::Context::New(v8_isolate(), &extensions);
-  v8::Context::Scope context_scope(ctx);
-  ManualGCScope manual_gc_scope(i_isolate());
-  GrowNewSpaceToMaximumCapacity();
-
-  static const int kPretenureCreationCount =
-      PretenuringHandler::GetMinMementoCountForTesting() + 1;
-
-  std::array<char, 1024> source;
-  base::SNPrintF(source,
-                 "var number_elements = %d;"
-                 "var elements = new Array(number_elements);"
-                 "function f() {"
-                 "  for (var i = 0; i < number_elements; i++) {"
-                 "    elements[i] = [[{}, {}, {}], [1.1, 2.2, 3.3]];"
-                 "  }"
-                 "  return elements[number_elements - 1];"
-                 "};"
-                 "%%PrepareFunctionForOptimization(f);"
-                 "f(); gc({type: 'minor'});"
-                 "f(); f();"
-                 "%%OptimizeFunctionOnNextCall(f);"
-                 "f();",
-                 kPretenureCreationCount);
-
-  Handle<JSObject> o = Cast<JSObject>(RunJS(ctx, source.data()));
-
-  v8::Local<v8::Value> int_array = v8::Utils::ToLocal(o)
-                                       ->ToObject(ctx)
-                                       .ToLocalChecked()
-                                       ->Get(ctx, NewString("0"))
-                                       .ToLocalChecked();
-  DirectHandle<JSObject> int_array_handle = Cast<JSObject>(
-      v8::Utils::OpenDirectHandle(*v8::Local<v8::Object>::Cast(int_array)));
-  v8::Local<v8::Value> double_array = v8::Utils::ToLocal(o)
-                                          ->ToObject(ctx)
-                                          .ToLocalChecked()
-                                          ->Get(ctx, NewString("1"))
-                                          .ToLocalChecked();
-  DirectHandle<JSObject> double_array_handle = Cast<JSObject>(
-      v8::Utils::OpenDirectHandle(*v8::Local<v8::Object>::Cast(double_array)));
-
-  EXPECT_TRUE(heap()->InOldSpace(*o));
-  EXPECT_TRUE(heap()->InOldSpace(*int_array_handle));
-  EXPECT_TRUE(heap()->InOldSpace(int_array_handle->elements()));
-  EXPECT_TRUE(heap()->InOldSpace(*double_array_handle));
-  EXPECT_TRUE(heap()->InOldSpace(double_array_handle->elements()));
-}
-
 TEST_F(HeapTest, IncrementalMarkingPreservesMonomorphicConstructor) {
   if (!v8_flags.incremental_marking) return;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   v8::HandleScope scope(v8_isolate());
   v8::Local<v8::Context> ctx = v8_isolate()->GetCurrentContext();
   // Prepare function f that contains a monomorphic IC for object
@@ -2999,9 +2871,9 @@ void CheckWeakness(HeapTest* test, const char* source) {
   // runs) may already have active marking retaining the object, preventing the
   // weak reference from being cleared.
   ManualGCScope manual_gc_scope(test->isolate());
-  v8_flags.stress_compaction = false;
-  v8_flags.stress_incremental_marking = false;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.stress_compaction.Set(false);
+  v8_flags.stress_incremental_marking.Set(false);
+  v8_flags.allow_natives_syntax.Set(true);
 
   v8::Global<v8::Object> garbage;
   {
@@ -3026,9 +2898,9 @@ TEST_F(HeapTest, WeakFunctionInConstructor) {
   // disable concurrent/stress marking so that the weak reference can be
   // cleared.
   ManualGCScope manual_gc_scope(isolate());
-  v8_flags.stress_compaction = false;
-  v8_flags.stress_incremental_marking = false;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.stress_compaction.Set(false);
+  v8_flags.stress_incremental_marking.Set(false);
+  v8_flags.allow_natives_syntax.Set(true);
 
   RunJS(
       "function createObj(obj) {"
@@ -3224,7 +3096,7 @@ TEST_F(HeapTest, WeakMapInPolymorphicKeyedStoreIC) {
 }
 
 TEST_F(HeapTest, WeakMapInMonomorphicCompareNilIC) {
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   CheckWeakness(this,
                 "function compareNilIC(obj) {"
                 "  return obj == null;"
@@ -3242,7 +3114,7 @@ TEST_F(HeapTest, WeakMapInMonomorphicCompareNilIC) {
 
 TEST_F(HeapTest, TestSizeOfRegExpCode) {
   if (!v8_flags.regexp_optimization) return;
-  v8_flags.stress_concurrent_allocation = false;
+  v8_flags.stress_concurrent_allocation.Set(false);
 
   v8::HandleScope scope(v8_isolate());
 
@@ -3303,7 +3175,7 @@ TEST_F(HeapTest, TestSizeOfRegExpCode) {
 }
 
 TEST_F(HeapTest, TestSizeOfObjects) {
-  v8_flags.stress_concurrent_allocation = false;
+  v8_flags.stress_concurrent_allocation.Set(false);
 
   // Disable LAB, such that calculations with SizeOfObjects() and object size
   // are correct.
@@ -3505,10 +3377,10 @@ TEST_F(HeapTest, TestAlignedOverAllocation) {
 
 #ifdef DEBUG
 TEST_F(HeapTest, TransitionArrayShrinksDuringAllocToZero) {
-  v8_flags.retain_maps_for_n_gc = 0;
-  v8_flags.stress_compaction = false;
-  v8_flags.stress_incremental_marking = false;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.retain_maps_for_n_gc.Set(0);
+  v8_flags.stress_compaction.Set(false);
+  v8_flags.stress_incremental_marking.Set(false);
+  v8_flags.allow_natives_syntax.Set(true);
 
   static const int transitions_count = 10;
   RunJS("function F() { }");
@@ -3537,7 +3409,7 @@ TEST_F(HeapTest, TransitionArrayShrinksDuringAllocToZero) {
   DirectHandle<String> prop_name = factory()->InternalizeUtf8String("funny");
   DirectHandle<Smi> twenty_three(Smi::FromInt(23), i_isolate());
   HeapAllocator::SetAllocationGcInterval(2);
-  v8_flags.gc_global = true;
+  v8_flags.gc_global.Set(true);
   heap()->set_allocation_timeout(2);
   Object::SetProperty(i_isolate(), root, prop_name, twenty_three).Check();
   {
@@ -3556,10 +3428,10 @@ TEST_F(HeapTest, TransitionArrayShrinksDuringAllocToZero) {
 }
 
 TEST_F(HeapTest, TransitionArrayShrinksDuringAllocToOne) {
-  v8_flags.retain_maps_for_n_gc = 0;
-  v8_flags.stress_compaction = false;
-  v8_flags.stress_incremental_marking = false;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.retain_maps_for_n_gc.Set(0);
+  v8_flags.stress_compaction.Set(false);
+  v8_flags.stress_incremental_marking.Set(false);
+  v8_flags.allow_natives_syntax.Set(true);
 
   static const int transitions_count = 10;
   RunJS("function F() {}");
@@ -3583,7 +3455,7 @@ TEST_F(HeapTest, TransitionArrayShrinksDuringAllocToOne) {
   DirectHandle<String> prop_name = factory()->InternalizeUtf8String("funny");
   DirectHandle<Smi> twenty_three(Smi::FromInt(23), i_isolate());
   HeapAllocator::SetAllocationGcInterval(2);
-  v8_flags.gc_global = true;
+  v8_flags.gc_global.Set(true);
   heap()->set_allocation_timeout(2);
   Object::SetProperty(i_isolate(), root, prop_name, twenty_three).Check();
   {
@@ -3602,10 +3474,10 @@ TEST_F(HeapTest, TransitionArrayShrinksDuringAllocToOne) {
 }
 
 TEST_F(HeapTest, TransitionArrayShrinksDuringAllocToOnePropertyFound) {
-  v8_flags.retain_maps_for_n_gc = 0;
-  v8_flags.stress_compaction = false;
-  v8_flags.stress_incremental_marking = false;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.retain_maps_for_n_gc.Set(0);
+  v8_flags.stress_compaction.Set(false);
+  v8_flags.stress_incremental_marking.Set(false);
+  v8_flags.allow_natives_syntax.Set(true);
 
   static const int transitions_count = 10;
   RunJS("function F() {}");
@@ -3629,7 +3501,7 @@ TEST_F(HeapTest, TransitionArrayShrinksDuringAllocToOnePropertyFound) {
   DirectHandle<String> prop_name = factory()->InternalizeUtf8String("prop9");
   DirectHandle<Smi> twenty_three(Smi::FromInt(23), i_isolate());
   HeapAllocator::SetAllocationGcInterval(0);
-  v8_flags.gc_global = true;
+  v8_flags.gc_global.Set(true);
   heap()->set_allocation_timeout(0);
   Object::SetProperty(i_isolate(), root, prop_name, twenty_three).Check();
   InvokeMajorGC();
@@ -3645,10 +3517,10 @@ TEST_F(HeapTest, TransitionArrayShrinksDuringAllocToOnePropertyFound) {
 
 TEST_F(HeapTest, ReleaseOverReservedPages) {
   if (!v8_flags.compact) return;
-  v8_flags.trace_gc = true;
+  v8_flags.trace_gc.Set(true);
   // The optimizer can allocate stuff, messing up the test.
 #if !defined(V8_LITE_MODE) && defined(V8_ENABLE_TURBOFAN)
-  v8_flags.turbofan = false;
+  v8_flags.turbofan.Set(false);
 #endif  // !defined(V8_LITE_MODE) && defined(V8_ENABLE_TURBOFAN)
   // - Parallel compaction increases fragmentation, depending on how existing
   //   memory is distributed. Since this is non-deterministic because of
@@ -3658,8 +3530,8 @@ TEST_F(HeapTest, ReleaseOverReservedPages) {
   // - Fast evacuation of pages may result in a different page count in old
   //   space.
   ManualGCScope manual_gc_scope(i_isolate());
-  v8_flags.page_promotion = false;
-  v8_flags.parallel_compaction = false;
+  v8_flags.page_promotion.Set(false);
+  v8_flags.parallel_compaction.Set(false);
   // If there's snapshot available, we don't know whether 20 small arrays will
   // fit on the initial pages.
   if (!i_isolate()->snapshot_available()) return;
@@ -3730,7 +3602,7 @@ TEST_F(HeapTest, ReleaseOverReservedPages) {
 
 TEST_F(HeapTest, RememberedSet_InsertOnWriteBarrier) {
   if (v8_flags.single_generation) return;
-  v8_flags.stress_concurrent_allocation = false;  // For SealCurrentObjects.
+  v8_flags.stress_concurrent_allocation.Set(false);  // For SealCurrentObjects.
   ManualGCScope manual_gc_scope(isolate());
   SealCurrentObjects();
   HandleScope scope(isolate());
@@ -3756,7 +3628,7 @@ TEST_F(HeapTest, RememberedSet_InsertOnWriteBarrier) {
 
 TEST_F(HeapTest, RememberedSet_InsertInLargePage) {
   if (v8_flags.single_generation) return;
-  v8_flags.stress_concurrent_allocation = false;  // For SealCurrentObjects.
+  v8_flags.stress_concurrent_allocation.Set(false);  // For SealCurrentObjects.
   ManualGCScope manual_gc_scope(isolate());
   Factory* factory = isolate()->factory();
   Heap* heap = isolate()->heap();
@@ -3783,7 +3655,7 @@ TEST_F(HeapTest, RememberedSet_InsertInLargePage) {
 
 TEST_F(HeapTest, RememberedSet_RemoveStaleOnScavenge) {
   if (v8_flags.single_generation || v8_flags.stress_incremental_marking) return;
-  v8_flags.stress_concurrent_allocation = false;  // For SealCurrentObjects.
+  v8_flags.stress_concurrent_allocation.Set(false);  // For SealCurrentObjects.
   ManualGCScope manual_gc_scope(isolate());
   Factory* factory = isolate()->factory();
   Heap* heap = isolate()->heap();
@@ -3821,7 +3693,7 @@ TEST_F(HeapTest, RememberedSet_RemoveStaleOnScavenge) {
 // that compaction has happened and otherwise relies on code's self-validation.
 TEST_F(HeapTest, RememberedSet_OldToOld) {
   if (v8_flags.stress_incremental_marking) return;
-  v8_flags.stress_concurrent_allocation = false;  // For SealCurrentObjects.
+  v8_flags.stress_concurrent_allocation.Set(false);  // For SealCurrentObjects.
   ManualGCScope manual_gc_scope(isolate());
   ManualEvacuationCandidatesSelectionScope
       manual_evacuation_candidate_selection_scope(manual_gc_scope);
@@ -3968,8 +3840,7 @@ TEST_F(HeapTest, Regress670675) {
     heap->tracer()->StartCycle(
         GarbageCollector::MARK_COMPACTOR, GarbageCollectionReason::kTesting,
         "collector unittest", GCTracer::MarkingType::kIncremental);
-    marking->Start(GarbageCollector::MARK_COMPACTOR,
-                   GarbageCollectionReason::kTesting, "testing");
+    marking->Start(GarbageCollectionReason::kTesting, "testing");
   }
   size_t array_length = 128 * KB;
   size_t n = OldGenerationSpaceAvailable() / array_length;
@@ -4042,11 +3913,11 @@ TEST_F(HeapTest, MarkCompactEpochCounter) {
 
 TEST_F(TestWithPlatform, ReinitializeStringHashSeed) {
   // Enable rehashing and create an isolate and context.
-  v8_flags.rehash_snapshot = true;
+  v8_flags.rehash_snapshot.Set(true);
   std::unique_ptr<v8::ArrayBuffer::Allocator> allocator(
       v8::ArrayBuffer::Allocator::NewDefaultAllocator());
   for (int i = 1; i < 3; i++) {
-    v8_flags.hash_seed = 1337 * i;
+    v8_flags.hash_seed.Set(1337 * i);
     v8::Isolate::CreateParams create_params;
     create_params.array_buffer_allocator = allocator.get();
     v8::Isolate* isolate = v8::Isolate::New(create_params);
@@ -4061,89 +3932,6 @@ TEST_F(TestWithPlatform, ReinitializeStringHashSeed) {
     }
     isolate->Dispose();
   }
-}
-
-TEST_F(HeapTest, Regress169928) {
-  v8_flags.allow_natives_syntax = true;
-#if !defined(V8_LITE_MODE) && defined(V8_ENABLE_TURBOFAN)
-  v8_flags.turbofan = false;
-#endif  // !defined(V8_LITE_MODE) && defined(V8_ENABLE_TURBOFAN)
-
-  // Some flags turn Scavenge collections into Mark-sweep collections
-  // and hence are incompatible with this test case.
-  if (v8_flags.gc_global || v8_flags.stress_compaction ||
-      v8_flags.stress_incremental_marking || v8_flags.single_generation ||
-      v8_flags.minor_ms) {
-    return;
-  }
-
-  // Prepare the environment
-  RunJS(
-      "function fastliteralcase(literal, value) {"
-      "    literal[0] = value;"
-      "    return literal;"
-      "}"
-      "function get_standard_literal() {"
-      "    var literal = [1, 2, 3];"
-      "    return literal;"
-      "}"
-      "obj = fastliteralcase(get_standard_literal(), 1);"
-      "obj = fastliteralcase(get_standard_literal(), 1.5);"
-      "obj = fastliteralcase(get_standard_literal(), 2);");
-
-  // Prepare the heap: pre-allocate strings before page filling to avoid
-  // disturbing heap layout.
-  v8::Local<v8::String> mote_code_string =
-      NewString("fastliteralcase(mote, 2.5);");
-  v8::Local<v8::String> array_name = NewString("mote");
-  EXPECT_TRUE(context()
-                  ->Global()
-                  ->Set(context(), array_name, v8::Int32::New(v8_isolate(), 0))
-                  .FromJust());
-
-  // First make sure we flip spaces
-  InvokeMinorGC();
-
-  // Allocate the object.
-  DirectHandle<FixedArray> array_data =
-      factory()->NewFixedArray(2, AllocationType::kYoung);
-  array_data->set(0, Smi::FromInt(1));
-  array_data->set(1, Smi::FromInt(2));
-
-  FillCurrentPageButNBytes(
-      SemiSpaceNewSpace::From(heap()->new_space()),
-      JSArray::kHeaderSize + sizeof(AllocationMemento) + kTaggedSize);
-
-  DirectHandle<JSArray> array =
-      factory()->NewJSArrayWithElements(array_data, PACKED_SMI_ELEMENTS);
-
-  EXPECT_EQ(Smi::FromInt(2), array->length());
-  EXPECT_TRUE(array->HasSmiOrObjectElements());
-
-  // We need filler the size of AllocationMemento object, plus an extra
-  // fill pointer value.
-  Tagged<HeapObject> obj;
-  AllocationResult allocation =
-      heap()->allocator()->new_space_allocator()->AllocateRaw(
-          SafeHeapObjectSize(sizeof(AllocationMemento) + kTaggedSize),
-          kTaggedAligned, AllocationOrigin::kRuntime, AllocationHint());
-  EXPECT_TRUE(allocation.To(&obj));
-  Address addr_obj = obj.address();
-  heap()->CreateFillerObjectAt(addr_obj,
-                               sizeof(AllocationMemento) + kTaggedSize);
-
-  // Give the array a name, making sure not to allocate strings.
-  v8::Local<v8::Object> array_obj = v8::Utils::ToLocal(array);
-  EXPECT_TRUE(
-      context()->Global()->Set(context(), array_name, array_obj).FromJust());
-
-  // This should crash with a protection violation if running a build with the
-  // bug.
-  AlwaysAllocateScopeForTesting aa_scope(heap());
-  v8::Script::Compile(context(), mote_code_string)
-      .ToLocalChecked()
-      ->Run(context())
-      .ToLocalChecked();
 }
 
 TEST_F(HeapTest, LargeObjectSlotRecording) {
@@ -4308,11 +4096,11 @@ TEST_F(HeapTest, IncrementalMarkingStepMakesBigProgressWithLargeObjects) {
                                     GarbageCollectionReason::kTesting);
   }
   SimulateIncrementalMarking();
-  EXPECT_TRUE(marking->IsMajorMarkingComplete());
+  EXPECT_TRUE(marking->IsMarkingComplete());
 }
 
 TEST_F(HeapTest, DisableInlineAllocation) {
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   RunJS(
       "function test() {"
       "  var x = [];"
@@ -4340,67 +4128,219 @@ TEST_F(HeapTest, DisableInlineAllocation) {
 }
 
 namespace {
-int AllocationSitesCount(Heap* heap) {
-  int count = 0;
-  for (Tagged<Object> site = heap->allocation_sites_list();
-       IsAllocationSite(site);) {
-    Tagged<AllocationSiteWithWeakNext> cur =
-        Cast<AllocationSiteWithWeakNext>(site);
-    EXPECT_TRUE(cur->HasWeakNext());
-    site = cur->weak_next();
-    count++;
+void CountAllocationSites(Heap* heap, int* top_level_count, int* nested_count) {
+  int total = 0;
+  int nested = 0;
+  HeapObjectIterator iterator(heap);
+  for (Tagged<HeapObject> obj = iterator.Next(); !obj.is_null();
+       obj = iterator.Next()) {
+    Tagged<AllocationSite> site;
+    if (TryCast(obj, &site)) {
+      total++;
+      if (IsAllocationSite(site->nested_site())) {
+        nested++;
+      }
+    }
   }
-  return count;
+  *top_level_count = total - nested;
+  *nested_count = nested;
 }
 
-int SlimAllocationSiteCount(Heap* heap) {
-  int count = 0;
-  for (Tagged<Object> weak_list = heap->allocation_sites_list();
-       IsAllocationSite(weak_list);) {
-    Tagged<AllocationSiteWithWeakNext> weak_cur =
-        Cast<AllocationSiteWithWeakNext>(weak_list);
-    for (Tagged<Object> site = weak_cur->nested_site();
-         IsAllocationSite(site);) {
-      Tagged<AllocationSite> cur = Cast<AllocationSite>(site);
-      EXPECT_FALSE(cur->HasWeakNext());
-      site = cur->nested_site();
-      count++;
-    }
-    weak_list = weak_cur->weak_next();
-  }
-  return count;
+int AllocationSitesCount(Heap* heap) {
+  int top_level_count = 0;
+  int nested_count = 0;
+  CountAllocationSites(heap, &top_level_count, &nested_count);
+  return top_level_count;
+}
+
+int NestedAllocationSiteCount(Heap* heap) {
+  int top_level_count = 0;
+  int nested_count = 0;
+  CountAllocationSites(heap, &top_level_count, &nested_count);
+  return nested_count;
 }
 
 void CheckNumberOfAllocations(HeapTest* test, const char* source,
                               int expected_full_alloc,
-                              int expected_slim_alloc) {
+                              int expected_nested_alloc) {
   int prev_fat_alloc_count = AllocationSitesCount(test->heap());
-  int prev_slim_alloc_count = SlimAllocationSiteCount(test->heap());
+  int prev_nested_alloc_count = NestedAllocationSiteCount(test->heap());
 
   test->RunJS(source);
 
   int fat_alloc_sites =
       AllocationSitesCount(test->heap()) - prev_fat_alloc_count;
-  int slim_alloc_sites =
-      SlimAllocationSiteCount(test->heap()) - prev_slim_alloc_count;
+  int nested_alloc_sites =
+      NestedAllocationSiteCount(test->heap()) - prev_nested_alloc_count;
 
   EXPECT_EQ(expected_full_alloc, fat_alloc_sites);
-  EXPECT_EQ(expected_slim_alloc, slim_alloc_sites);
+  EXPECT_EQ(expected_nested_alloc, nested_alloc_sites);
 }
 }  // namespace
+
+TEST_F(HeapTest, AllocationSiteCacheForTrackedArray) {
+  if (!V8_ALLOCATION_SITE_TRACKING_BOOL || v8_flags.single_generation) {
+    GTEST_SKIP();
+  }
+  ManualGCScope manual_gc_scope(i_isolate());
+  Isolate* isolate = i_isolate();
+  HandleScope scope(isolate);
+
+  DirectHandle<AllocationSite> site = isolate->factory()->NewAllocationSite();
+  DirectHandle<AllocationSite> other_site =
+      isolate->factory()->NewAllocationSite();
+  DirectHandle<Map> array_map(
+      isolate->raw_native_context()->GetInitialJSArrayMap(PACKED_SMI_ELEMENTS),
+      isolate);
+  DirectHandle<JSArray> tracked_array =
+      Cast<JSArray>(isolate->factory()->NewJSObjectFromMap(
+          array_map, AllocationType::kYoung, site));
+  tracked_array->set_length(Smi::zero());
+  Tagged<AllocationSite> cached_site;
+  EXPECT_TRUE(
+      isolate->allocation_site_cache()->Lookup(*tracked_array, &cached_site));
+  EXPECT_EQ(cached_site, *site);
+
+  DirectHandle<JSArray> old_array =
+      Cast<JSArray>(isolate->factory()->NewJSObjectFromMap(
+          array_map, AllocationType::kOld, site));
+  old_array->set_length(Smi::zero());
+  EXPECT_FALSE(
+      isolate->allocation_site_cache()->Lookup(*old_array, &cached_site));
+
+  // Minor GC prologue clears the cache.
+  InvokeMinorGC();
+  EXPECT_FALSE(
+      isolate->allocation_site_cache()->Lookup(*tracked_array, &cached_site));
+
+  // Direct slot collision overwrite: by the pigeonhole principle, at most
+  // AllocationSiteCache::kSize + 1 allocations produce two JSArrays mapping to
+  // the same cache index.
+  DirectHandle<JSArray> seen_by_index[AllocationSiteCache::kSize];
+  DirectHandle<JSArray> first_colliding;
+  DirectHandle<JSArray> second_colliding;
+  for (int i = 0; i <= AllocationSiteCache::kSize; ++i) {
+    DirectHandle<JSArray> candidate =
+        Cast<JSArray>(isolate->factory()->NewJSObjectFromMap(
+            array_map, AllocationType::kYoung));
+    candidate->set_length(Smi::zero());
+    size_t idx = AllocationSiteCache::ComputeIndex(*candidate);
+    if (!seen_by_index[idx].is_null() &&
+        AllocationSiteCache::ComputeIndex(*seen_by_index[idx]) == idx) {
+      first_colliding = seen_by_index[idx];
+      second_colliding = candidate;
+      break;
+    }
+    seen_by_index[idx] = candidate;
+  }
+  ASSERT_FALSE(first_colliding.is_null());
+  ASSERT_FALSE(second_colliding.is_null());
+  EXPECT_EQ(AllocationSiteCache::ComputeIndex(*first_colliding),
+            AllocationSiteCache::ComputeIndex(*second_colliding));
+
+  isolate->allocation_site_cache()->Update(*first_colliding, *site);
+  EXPECT_TRUE(
+      isolate->allocation_site_cache()->Lookup(*first_colliding, &cached_site));
+  EXPECT_EQ(cached_site, *site);
+
+  isolate->allocation_site_cache()->Update(*second_colliding, *other_site);
+  EXPECT_FALSE(
+      isolate->allocation_site_cache()->Lookup(*first_colliding, &cached_site));
+  EXPECT_TRUE(isolate->allocation_site_cache()->Lookup(*second_colliding,
+                                                       &cached_site));
+  EXPECT_EQ(cached_site, *other_site);
+
+  // Major GC prologue also clears the cache.
+  InvokeMajorGC();
+  EXPECT_FALSE(isolate->allocation_site_cache()->Lookup(*second_colliding,
+                                                        &cached_site));
+}
+
+TEST_F(HeapTest, AllocationSiteCachePopulatedFromCSA) {
+  if (!V8_ALLOCATION_SITE_TRACKING_BOOL || v8_flags.single_generation) {
+    GTEST_SKIP();
+  }
+  ManualGCScope manual_gc_scope(i_isolate());
+  FlagScope<bool> allow_natives(&v8_flags.allow_natives_syntax, true);
+  Isolate* isolate = i_isolate();
+  v8::HandleScope scope(v8_isolate());
+  v8::Local<v8::Context> context = v8::Context::New(v8_isolate());
+  v8::Context::Scope context_scope(context);
+
+  auto FindAllocationSite = [&](DirectHandle<JSFunction> fn) {
+    CHECK(fn->has_feedback_vector());
+    DirectHandle<FeedbackVector> vector(fn->feedback_vector(), isolate);
+    FeedbackMetadataIterator iter(handle(vector->metadata(), isolate));
+    while (iter.HasNext()) {
+      FeedbackSlot slot = iter.Next();
+      Tagged<MaybeObject> obj = vector->Get(slot);
+      if (Tagged<HeapObject> heap_obj;
+          obj.GetHeapObjectIfStrong(&heap_obj) && IsAllocationSite(heap_obj)) {
+        return direct_handle(Cast<AllocationSite>(heap_obj), isolate);
+      }
+    }
+    return DirectHandle<AllocationSite>();
+  };
+
+  // `[1, 2, 3]` creates its boilerplate on call 1 and runs CSA
+  // `CreateShallowArrayLiteral` -> `CloneFastJSArray` from call 2 onward.
+  RunJS(context,
+        "function makeEmpty() { return []; }"
+        "function makeShallow() { return [1, 2, 3]; }"
+        "function makeConstructed() { return new Array(); }"
+        "for (const f of [makeEmpty, makeShallow, makeConstructed]) {"
+        "  %EnsureFeedbackVectorForFunction(f);"
+        "  %NeverOptimizeFunction(f);"
+        "  f();"
+        "  f();"
+        "}");
+
+  const char* makers[] = {"makeEmpty", "makeShallow", "makeConstructed"};
+  for (const char* name : makers) {
+    v8::Local<v8::Function> v8_fn = v8::Local<v8::Function>::Cast(
+        context->Global()->Get(context, NewString(name)).ToLocalChecked());
+    DirectHandle<JSFunction> fn =
+        Cast<JSFunction>(v8::Utils::OpenDirectHandle(*v8_fn));
+    DirectHandle<AllocationSite> expected_site = FindAllocationSite(fn);
+    ASSERT_FALSE(expected_site.is_null()) << name;
+    if (std::string_view(name) == "makeShallow") {
+      EXPECT_TRUE(expected_site->PointsToLiteral());
+    }
+
+    isolate->allocation_site_cache()->Clear();
+    v8::Local<v8::Value> result =
+        v8_fn->Call(context, context->Global(), 0, nullptr).ToLocalChecked();
+    DirectHandle<JSArray> array =
+        Cast<JSArray>(v8::Utils::OpenDirectHandle(*result));
+
+    Tagged<AllocationSite> cached_site;
+    EXPECT_TRUE(isolate->allocation_site_cache()->Lookup(*array, &cached_site))
+        << name;
+    EXPECT_EQ(cached_site, *expected_site) << name;
+  }
+
+  // Once an empty literal's AllocationSite reaches TERMINAL_FAST_ELEMENTS_KIND
+  // (HOLEY_ELEMENTS), CreateEmptyArrayLiteral skips populating the cache.
+  RunJS(context, "const holeyInit = makeEmpty(); holeyInit[10] = {};");
+  isolate->allocation_site_cache()->Clear();
+  DirectHandle<JSArray> holey_empty = RunJS<JSArray>(context, "makeEmpty()");
+  EXPECT_EQ(holey_empty->GetElementsKind(), HOLEY_ELEMENTS);
+  Tagged<AllocationSite> cached_site;
+  EXPECT_FALSE(
+      isolate->allocation_site_cache()->Lookup(*holey_empty, &cached_site));
+}
 
 TEST_F(HeapTest, EnsureAllocationSiteDependentCodesProcessed) {
   if (!V8_ALLOCATION_SITE_TRACKING_BOOL) {
     return;
   }
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   Isolate* isolate = i_isolate();
   Heap* heap = this->heap();
   GlobalHandles* global_handles = isolate->global_handles();
 
   if (!isolate->use_optimizer()) return;
 
-  // The allocation site at the head of the list is ours.
   IndirectHandle<AllocationSite> site;
   {
     v8::HandleScope scope(v8_isolate());
@@ -4418,8 +4358,6 @@ TEST_F(HeapTest, EnsureAllocationSiteDependentCodesProcessed) {
     // One allocation site should have been created.
     int new_count = AllocationSitesCount(heap);
     EXPECT_EQ(new_count, count + 1);
-    site = Cast<AllocationSite>(global_handles->Create(
-        Cast<AllocationSite>(heap->allocation_sites_list())));
 
     RunJS(context, "%OptimizeFunctionOnNextCall(bar); bar();");
 
@@ -4428,8 +4366,20 @@ TEST_F(HeapTest, EnsureAllocationSiteDependentCodesProcessed) {
             *v8::Local<v8::Function>::Cast(context->Global()
                                                ->Get(context, NewString("bar"))
                                                .ToLocalChecked())));
+    Tagged<FeedbackVector> vector = bar_handle->feedback_vector();
+    FeedbackMetadataIterator iter(handle(vector->metadata(), isolate));
+    while (iter.HasNext()) {
+      FeedbackSlot slot = iter.Next();
+      Tagged<MaybeObject> obj = vector->Get(slot);
+      if (Tagged<HeapObject> heap_obj;
+          obj.GetHeapObjectIfStrong(&heap_obj) && IsAllocationSite(heap_obj)) {
+        site = Cast<AllocationSite>(global_handles->Create(heap_obj));
+        break;
+      }
+    }
+    ASSERT_FALSE(site.is_null());
 
-    // Expect a dependent code object for transitioning and pretenuring.
+    // Expect a dependent code object for transitioning.
     Tagged<DependentCode> dependency = site->dependent_code();
     EXPECT_NE(dependency,
               DependentCode::empty_dependent_code(ReadOnlyRoots(isolate)));
@@ -4443,8 +4393,8 @@ TEST_F(HeapTest, EnsureAllocationSiteDependentCodesProcessed) {
     Tagged<Smi> groups =
         dependency->Get(0 + DependentCode::kGroupsSlotOffset).ToSmi();
     EXPECT_EQ(static_cast<DependentCode::DependencyGroups>(groups.value()),
-              DependentCode::kAllocationSiteTransitionChangedGroup |
-                  DependentCode::kAllocationSiteTenuringChangedGroup);
+              DependentCode::DependencyGroups(
+                  DependentCode::kAllocationSiteTransitionChangedGroup));
   }
 
   // Now make sure that a gc should get rid of the function, even though we
@@ -4488,7 +4438,7 @@ int CountNativeContexts(Heap* heap) {
 }  // namespace
 
 TEST_F(TestWithHeapInternals, TestInternalWeakLists) {
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
 
   // Some flags turn Scavenge collections into Mark-sweep collections
   // and hence are incompatible with this test case.
@@ -4497,7 +4447,7 @@ TEST_F(TestWithHeapInternals, TestInternalWeakLists) {
       v8_flags.stress_concurrent_allocation) {
     return;
   }
-  v8_flags.retain_maps_for_n_gc = 0;
+  v8_flags.retain_maps_for_n_gc.Set(0);
 
   static const int kNumTestContexts = 10;
 
@@ -4600,7 +4550,7 @@ TEST_F(TestWithHeapInternals, TestInternalWeakLists) {
 }
 
 TEST_F(TestWithHeapInternals, CountForcedGC) {
-  v8_flags.expose_gc = true;
+  v8_flags.expose_gc.Set(true);
   v8::HandleScope scope(v8_isolate());
   v8::Local<v8::Context> new_context = v8::Context::New(v8_isolate());
   v8::Context::Scope context_scope(new_context);
@@ -4645,7 +4595,7 @@ TEST_F(HeapTest, PrintSharedFunctionInfo) {
 TEST_F(HeapTest, IncrementalMarkingPreservesMonomorphicCallIC) {
   if (!v8_flags.use_ic) return;
   if (!v8_flags.incremental_marking) return;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   v8::HandleScope scope(v8_isolate());
   v8::Local<v8::Value> fun1, fun2;
   {
@@ -4703,7 +4653,7 @@ void CheckIC(Isolate* isolate, DirectHandle<JSFunction> f, int slot_index,
 TEST_F(HeapTest, IncrementalMarkingPreservesMonomorphicIC) {
   if (!v8_flags.use_ic) return;
   if (!v8_flags.incremental_marking) return;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   v8::HandleScope scope(v8_isolate());
   // Prepare function f that contains a monomorphic IC for object
   // originating from the same native context.
@@ -4726,7 +4676,7 @@ TEST_F(HeapTest, IncrementalMarkingPreservesMonomorphicIC) {
 TEST_F(HeapTest, IncrementalMarkingPreservesPolymorphicIC) {
   if (!v8_flags.use_ic) return;
   if (!v8_flags.incremental_marking) return;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   v8::HandleScope scope(v8_isolate());
   v8::Local<v8::Value> obj1, obj2;
 
@@ -4774,7 +4724,7 @@ TEST_F(HeapTest, IncrementalMarkingPreservesPolymorphicIC) {
 TEST_F(HeapTest, ContextDisposeDoesntClearPolymorphicIC) {
   if (!v8_flags.use_ic) return;
   if (!v8_flags.incremental_marking) return;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   v8::HandleScope scope(v8_isolate());
   v8::Local<v8::Value> obj1, obj2;
 
@@ -4880,6 +4830,10 @@ void ReleaseStackTraceDataTest(v8::Isolate* isolate, const char* source,
     // reclaimed because of conservative stack scanning.
     DisableConservativeStackScanningScopeForTesting no_stack_scanning(heap);
     InvokeMemoryReducingMajorGCs(i_isolate);
+    // Finishing the sweeping makes sure the resource is disposed.
+    heap->EnsureSweepingCompleted(
+        Heap::SweepingForcedFinalizationMode::kUnifiedHeap,
+        CompleteSweepingReason::kTesting);
   }
 
   // External source has been released.
@@ -4891,9 +4845,9 @@ void ReleaseStackTraceDataTest(v8::Isolate* isolate, const char* source,
 TEST_F(TestWithPlatform, ReleaseStackTraceData) {
 #ifndef V8_LITE_MODE
   // ICs retain objects.
-  v8_flags.use_ic = false;
+  v8_flags.use_ic.Set(false);
 #endif  // V8_LITE_MODE
-  v8_flags.concurrent_recompilation = false;
+  v8_flags.concurrent_recompilation.Set(false);
   std::unique_ptr<v8::ArrayBuffer::Allocator> allocator(
       v8::ArrayBuffer::Allocator::NewDefaultAllocator());
   v8::Isolate::CreateParams create_params;
@@ -4934,7 +4888,7 @@ TEST_F(TestWithPlatform, ReleaseStackTraceData) {
 TEST_F(HeapTest, AllocationSiteCreation) {
   Isolate* isolate = i_isolate();
   HandleScope scope(isolate);
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
 
   // Array literals.
   CheckNumberOfAllocations(this,
@@ -5016,7 +4970,7 @@ TEST_F(HeapTest, AllocationSiteCreation) {
 }
 
 TEST_F(HeapTest, CellsInOptimizedCodeAreWeak) {
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   if (!i_isolate()->use_optimizer()) return;
   HandleScope outer_scope(i_isolate());
   IndirectHandle<Code> code;
@@ -5064,7 +5018,7 @@ TEST_F(HeapTest, CellsInOptimizedCodeAreWeak) {
 }
 
 TEST_F(HeapTest, ObjectsInOptimizedCodeAreWeak) {
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   if (!i_isolate()->use_optimizer()) return;
   HandleScope outer_scope(i_isolate());
   IndirectHandle<Code> code;
@@ -5111,7 +5065,7 @@ TEST_F(HeapTest, ObjectsInOptimizedCodeAreWeak) {
 
 TEST_F(HeapTest, NewSpaceObjectsInOptimizedCode) {
   if (v8_flags.single_generation) return;
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   ManualGCScope manual_gc_scope(i_isolate());
   if (!i_isolate()->use_optimizer()) return;
   HandleScope outer_scope(i_isolate());
@@ -5178,7 +5132,7 @@ TEST_F(HeapTest, NewSpaceObjectsInOptimizedCode) {
 }
 
 TEST_F(HeapTest, ObjectsInEagerlyDeoptimizedCodeAreWeak) {
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   if (!i_isolate()->use_optimizer()) return;
   HandleScope outer_scope(i_isolate());
   IndirectHandle<Code> code;
@@ -5230,7 +5184,7 @@ TEST_F(HeapTest, MonomorphicStaysMonomorphicAfterGC) {
   if (!v8_flags.use_ic) return;
   ManualGCScope manual_gc_scope(i_isolate());
   v8::HandleScope scope(v8_isolate());
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   RunJS(
       "function loadIC(obj) {"
       "  return obj.name;"
@@ -5262,7 +5216,7 @@ TEST_F(HeapTest, PolymorphicStaysPolymorphicAfterGC) {
   if (!v8_flags.use_ic) return;
   ManualGCScope manual_gc_scope(i_isolate());
   v8::HandleScope scope(v8_isolate());
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   RunJS(
       "function loadIC(obj) {"
       "  return obj.name;"
@@ -5295,15 +5249,11 @@ TEST_F(HeapTest, PolymorphicStaysPolymorphicAfterGC) {
 
 #ifdef DEBUG
 TEST_F(TestWithPlatform, AddInstructionChangesNewSpacePromotion) {
-  v8_flags.allow_natives_syntax = true;
-  v8_flags.expose_gc = true;
-  v8_flags.stress_compaction = true;
+  v8_flags.allow_natives_syntax.Set(true);
+  v8_flags.expose_gc.Set(true);
+  v8_flags.stress_compaction.Set(true);
   FlagList::EnforceFlagImplications();
   HeapAllocator::SetAllocationGcInterval(1000);
-  if (!v8_flags.allocation_site_pretenuring) {
-    HeapAllocator::SetAllocationGcInterval(-1);
-    return;
-  }
   v8::Isolate::CreateParams create_params;
   std::unique_ptr<v8::ArrayBuffer::Allocator> allocator(
       v8::ArrayBuffer::Allocator::NewDefaultAllocator());
@@ -5616,7 +5566,7 @@ Handle<WeakFixedArray> AddRetainedMap(Isolate* isolate,
 }
 
 void CheckMapRetainingFor(HeapTest* test, int n) {
-  v8_flags.retain_maps_for_n_gc = n;
+  v8_flags.retain_maps_for_n_gc.Set(n);
   IndirectHandle<NativeContext> native_context;
   // This global is used to visit the object's constructor alive when starting
   // incremental marking. The native context keeps the constructor alive. The
@@ -5789,11 +5739,6 @@ TEST_F(HeapTest, NewSpaceAllocationCounter) {
 }
 
 TEST_F(HeapTest, OldSpaceAllocationCounter) {
-  // Using the string forwarding table can free allocations during sweeping, due
-  // to ThinString trimming, thus failing this test.
-  // The flag (and handling of the forwarding table/ThinString transitions in
-  // young gen) is only temporary so we just skip this test for now.
-  if (v8_flags.always_use_string_forwarding_table) return;
   ManualGCScope manual_gc_scope(i_isolate());
   v8::HandleScope scope(v8_isolate());
   Isolate* isolate = i_isolate();
@@ -5839,7 +5784,7 @@ TEST_F(HeapTest, MessageObjectLeak) {
     }
   };
 
-  v8_flags.allow_natives_syntax = true;
+  v8_flags.allow_natives_syntax.Set(true);
   v8::Isolate* isolate = v8_isolate();
   v8::HandleScope scope(isolate);
   v8::Local<v8::ObjectTemplate> global = v8::ObjectTemplate::New(isolate);
@@ -5952,7 +5897,7 @@ TEST_F(HeapTest, Regress587004) {
   if (v8_flags.single_generation) return;
   ManualGCScope manual_gc_scope(i_isolate());
 #ifdef VERIFY_HEAP
-  v8_flags.verify_heap = false;
+  v8_flags.verify_heap.Set(false);
 #endif
   v8::HandleScope scope(v8_isolate());
   Isolate* isolate = i_isolate();
@@ -6194,7 +6139,7 @@ TEST_F(HeapTest, Regress598319) {
   static constexpr auto kSmallStepSize =
       v8::base::TimeDelta::FromMillisecondsD(0.1);
   static constexpr size_t kSmallMaxBytesToMark = 100;
-  while (!marking->IsMajorMarkingComplete()) {
+  while (!marking->IsMarkingComplete()) {
     marking->AdvanceForTesting(kSmallStepSize, kSmallMaxBytesToMark);
     MarkingProgressTracker& progress_tracker = page->marking_progress_tracker();
     if (progress_tracker.IsEnabled() &&
@@ -6221,10 +6166,10 @@ TEST_F(HeapTest, Regress598319) {
   // Finish marking with bigger steps to speed up test.
   static constexpr auto kLargeStepSize =
       v8::base::TimeDelta::FromMilliseconds(1000);
-  while (!marking->IsMajorMarkingComplete()) {
+  while (!marking->IsMarkingComplete()) {
     marking->AdvanceForTesting(kLargeStepSize);
   }
-  EXPECT_TRUE(marking->IsMajorMarkingComplete());
+  EXPECT_TRUE(marking->IsMarkingComplete());
 
   // All objects need to be black after marking. If a white object crossed the
   // progress bar, we would fail here.
@@ -6309,10 +6254,10 @@ TEST_F(HeapTest, Regress615489) {
     isolate->factory()->NewFixedArray(500, AllocationType::kOld)->Size();
   }
   static constexpr auto kStepSize = v8::base::TimeDelta::FromMilliseconds(100);
-  while (!marking->IsMajorMarkingComplete()) {
+  while (!marking->IsMarkingComplete()) {
     marking->AdvanceForTesting(kStepSize);
   }
-  EXPECT_TRUE(marking->IsMajorMarkingComplete());
+  EXPECT_TRUE(marking->IsMarkingComplete());
   size_t size_before = heap->SizeOfObjects();
   InvokeMajorGC();
   size_t size_after = heap->SizeOfObjects();
@@ -6320,25 +6265,12 @@ TEST_F(HeapTest, Regress615489) {
   EXPECT_LE(size_after, size_before);
 }
 
-namespace {
-class StaticOneByteResource : public v8::String::ExternalOneByteStringResource {
- public:
-  explicit StaticOneByteResource(const char* data) : data_(data) {}
-  ~StaticOneByteResource() override = default;
-  const char* data() const override { return data_; }
-  size_t length() const override { return strlen(data_); }
-
- private:
-  const char* data_;
-};
-}  // namespace
-
 TEST_F(HeapTest, Regress631969) {
   if (!v8_flags.incremental_marking) return;
   ManualGCScope manual_gc_scope(i_isolate());
   ManualEvacuationCandidatesSelectionScope
       manual_evacuation_candidate_selection_scope(manual_gc_scope);
-  v8_flags.parallel_compaction = false;
+  v8_flags.parallel_compaction.Set(false);
   v8::HandleScope scope(v8_isolate());
   Heap* heap = this->heap();
   // Get the heap in clean state.
@@ -6366,17 +6298,13 @@ TEST_F(HeapTest, Regress631969) {
   // Finish incremental marking.
   static constexpr auto kStepSize = v8::base::TimeDelta::FromMilliseconds(100);
   IncrementalMarking* marking = heap->incremental_marking();
-  while (!marking->IsMajorMarkingComplete()) {
+  while (!marking->IsMarkingComplete()) {
     marking->AdvanceForTesting(kStepSize);
   }
 
-  {
-    StaticOneByteResource external_string("12345678901234");
-    s3->MakeExternal(isolate, &external_string);
-    InvokeMajorGC();
-    // This avoids the GC from trying to free stack allocated resources.
-    Cast<ExternalOneByteString>(s3)->SetResource(isolate, nullptr);
-  }
+  CHECK(String::MakeExternal(isolate, s3,
+                             new StaticOneByteResource("12345678901234")));
+  InvokeMajorGC();
 }
 
 TEST_F(HeapTest, ContinuousRightTrimFixedArrayInBlackArea) {
@@ -6523,7 +6451,6 @@ TEST_F(HeapTest, Regress618958) {
 }
 
 TEST_F(HeapTest, YoungGenerationLargeObjectAllocationScavenge) {
-  if (v8_flags.minor_ms) return;
   ManualGCScope manual_gc_scope(i_isolate());
   v8::HandleScope scope(v8_isolate());
   Isolate* isolate = i_isolate();
@@ -6553,7 +6480,6 @@ TEST_F(HeapTest, YoungGenerationLargeObjectAllocationScavenge) {
 }
 
 TEST_F(HeapTest, YoungGenerationLargeObjectAllocationMarkCompact) {
-  if (v8_flags.minor_ms) return;
   ManualGCScope manual_gc_scope(i_isolate());
   v8::HandleScope scope(v8_isolate());
   Isolate* isolate = i_isolate();
@@ -6583,7 +6509,6 @@ TEST_F(HeapTest, YoungGenerationLargeObjectAllocationMarkCompact) {
 }
 
 TEST_F(HeapTest, YoungGenerationLargeObjectAllocationReleaseScavenger) {
-  if (v8_flags.minor_ms) return;
   v8::HandleScope scope(v8_isolate());
   Isolate* isolate = i_isolate();
   if (!isolate->serializer_enabled()) return;
@@ -6654,7 +6579,7 @@ Isolate* OOMCallbackTracker::oom_isolate = nullptr;
 // argument separators.
 
 void RunOutOfMemory() {
-  v8_flags.max_old_space_size = OOMCallbackTracker::kHeapLimit / MB;
+  v8_flags.max_old_space_size.Set(OOMCallbackTracker::kHeapLimit / MB);
   v8::Isolate::CreateParams create_params;
   std::unique_ptr<v8::ArrayBuffer::Allocator> allocator(
       v8::ArrayBuffer::Allocator::NewDefaultAllocator());
@@ -6673,10 +6598,10 @@ void RunOutOfMemory() {
 }
 
 void RunOutOfMemoryIneffectiveGC() {
-  v8_flags.max_old_space_size = OOMCallbackTracker::kHeapLimit / MB;
+  v8_flags.max_old_space_size.Set(OOMCallbackTracker::kHeapLimit / MB);
   // The test timeouts on some platforms with the default 95% heap size
   // threshold.
-  v8_flags.ineffective_gc_size_threshold = 0.8;
+  v8_flags.ineffective_gc_size_threshold.Set(0.8);
   v8::Isolate::CreateParams create_params;
   std::unique_ptr<v8::ArrayBuffer::Allocator> allocator(
       v8::ArrayBuffer::Allocator::NewDefaultAllocator());
@@ -6728,7 +6653,7 @@ void RunOutOfMemoryIneffectiveGC() {
 }
 
 void RunOutOfMemoryIneffectiveGCRunningJS() {
-  v8_flags.max_old_space_size = 10;
+  v8_flags.max_old_space_size.Set(10);
   v8::Isolate::CreateParams create_params;
   std::unique_ptr<v8::ArrayBuffer::Allocator> allocator(
       v8::ArrayBuffer::Allocator::NewDefaultAllocator());
@@ -7151,7 +7076,7 @@ DirectHandle<InstructionStream> DummyOptimizedCode(
 
 TEST_F(HeapTest, CodeObjectRegistry) {
   // We turn off compaction to ensure that code is not moving.
-  v8_flags.compact = false;
+  v8_flags.compact.Set(false);
 
   Isolate* isolate = i_isolate();
 
@@ -7246,6 +7171,50 @@ TEST_F(TestWithPlatform, HeapLimit) {
   isolate->Dispose();
 }
 
+#ifdef V8_COMPRESS_POINTERS
+TEST_F(TestWithPlatformAndHeapInternals,
+       NearHeapLimitCallbackClampedAtAllocatorLimit) {
+  FLAG_VALUE_SCOPE(max_old_space_size, 0);
+  FLAG_VALUE_SCOPE(max_heap_size, 0);
+  v8::Isolate::CreateParams create_params;
+  std::unique_ptr<v8::ArrayBuffer::Allocator> allocator(
+      v8::ArrayBuffer::Allocator::NewDefaultAllocator());
+  create_params.array_buffer_allocator = allocator.get();
+  constexpr size_t kInitialLimit =
+      Heap::kAllocatorLimitOnMaxOldGenerationSize - 64 * MB;
+  create_params.constraints.set_max_old_generation_size_in_bytes(kInitialLimit);
+  v8::Isolate* isolate = v8::Isolate::New(create_params);
+  Isolate* i_isolate = reinterpret_cast<Isolate*>(isolate);
+  Heap* heap = i_isolate->heap();
+
+  int callback_invocations = 0;
+  auto callback = [](void* data, size_t, size_t) -> size_t {
+    ++(*static_cast<int*>(data));
+    return Heap::kAllocatorLimitOnMaxOldGenerationSize + 64 * MB;
+  };
+
+  {
+    v8::Isolate::Scope isolate_scope(isolate);
+    isolate->AddNearHeapLimitCallback(callback, &callback_invocations);
+    EXPECT_LT(heap->MaxOldGenerationSize(),
+              Heap::kAllocatorLimitOnMaxOldGenerationSize);
+
+    EXPECT_TRUE(InvokeNearHeapLimitCallback(heap));
+    EXPECT_EQ(1, callback_invocations);
+    EXPECT_EQ(Heap::kAllocatorLimitOnMaxOldGenerationSize,
+              heap->MaxOldGenerationSize());
+
+    EXPECT_FALSE(InvokeNearHeapLimitCallback(heap));
+    EXPECT_EQ(2, callback_invocations);
+    EXPECT_EQ(Heap::kAllocatorLimitOnMaxOldGenerationSize,
+              heap->MaxOldGenerationSize());
+
+    isolate->RemoveNearHeapLimitCallback(callback, 0);
+  }
+  isolate->Dispose();
+}
+#endif  // V8_COMPRESS_POINTERS
+
 TEST_F(HeapTest, NoCodeRangeInJitlessMode) {
   if (!v8_flags.jitless) return;
   EXPECT_TRUE(i_isolate()->heap()->code_region().is_empty());
@@ -7319,7 +7288,7 @@ TEST_F(HeapTest, CodeLargeObjectSpace) {
     heap->CreateFillerObjectAt(obj.address(), size_in_bytes);
   }
 
-  EXPECT_TRUE(HeapLayout::InAnyLargeSpace(obj));
+  EXPECT_TRUE(TrustedHeapLayout::InAnyLargeSpace(obj));
   heap->RemoveHeapObjectAllocationTracker(&allocation_tracker);
 }
 
@@ -7357,7 +7326,7 @@ TEST_F(TestWithPlatform, CodeLargeObjectSpace64k) {
       heap->CreateFillerObjectAt(obj.address(), size_in_bytes);
     }
 
-    EXPECT_FALSE(HeapLayout::InAnyLargeSpace(obj));
+    EXPECT_FALSE(TrustedHeapLayout::InAnyLargeSpace(obj));
     heap->RemoveHeapObjectAllocationTracker(&allocation_tracker);
   }
 
@@ -7381,7 +7350,7 @@ TEST_F(TestWithPlatform, CodeLargeObjectSpace64k) {
       heap->CreateFillerObjectAt(obj.address(), size_in_bytes);
     }
 
-    EXPECT_TRUE(HeapLayout::InAnyLargeSpace(obj));
+    EXPECT_TRUE(TrustedHeapLayout::InAnyLargeSpace(obj));
     heap->RemoveHeapObjectAllocationTracker(&allocation_tracker);
   }
 
@@ -7437,7 +7406,7 @@ TEST_F(HeapTest, IsPendingAllocationLOSpace) {
 }
 
 TEST_F(HeapTest, Regress10900) {
-  v8_flags.compact_on_every_full_gc = true;
+  v8_flags.compact_on_every_full_gc.Set(true);
   Isolate* isolate = i_isolate();
   HandleScope handle_scope(isolate);
   for (int i = 0; i < 100; i++) {
@@ -7459,7 +7428,7 @@ v8::Local<v8::Value> GenerateGarbage(HeapTest* test) {
 }  // namespace
 
 TEST_F(HeapTest, Regress11181) {
-  v8_flags.compact_on_every_full_gc = true;
+  v8_flags.compact_on_every_full_gc.Set(true);
   unsigned int prev_runtime_stats = TracingFlags::runtime_stats.exchange(
       v8::tracing::TracingCategoryObserver::ENABLED_BY_NATIVE,
       std::memory_order_relaxed);
@@ -7614,7 +7583,7 @@ DirectHandle<AccessorInfo> TestAccessorInfo(Isolate* isolate) {
 
 TEST_F(HeapTest, StressHandles) {
   // For TestAllocateAfterFailures.
-  v8_flags.stress_concurrent_allocation = false;
+  v8_flags.stress_concurrent_allocation.Set(false);
   v8::HandleScope scope(v8_isolate());
   DirectHandle<Object> o = TestAllocateAfterFailures(i_isolate());
   CHECK(IsTrue(*o));
@@ -7622,7 +7591,7 @@ TEST_F(HeapTest, StressHandles) {
 
 TEST_F(HeapTest, StressJS) {
   // For TestAllocateAfterFailures in TestGetter.
-  v8_flags.stress_concurrent_allocation = false;
+  v8_flags.stress_concurrent_allocation.Set(false);
   Isolate* isolate = i_isolate();
   Factory* factory = isolate->factory();
   v8::HandleScope scope(v8_isolate());
@@ -7660,8 +7629,32 @@ TEST_F(HeapTest, StressJS) {
   CHECK_EQ(true, result->BooleanValue(v8_isolate()));
 }
 
+TEST_F(HeapTest, ClearLeftTrimmedSlotPreservesCageBase) {
+  ManualGCScope manual_gc_scope(i_isolate());
+  DisableConservativeStackScanningScopeForTesting no_css(heap());
+  HandleScope scope(i_isolate());
+
+  IndirectHandle<FixedArray> stale_handle =
+      i_isolate()->factory()->NewFixedArray(100);
+  IndirectHandle<FixedArrayBase> trimmed_handle(
+      heap()->LeftTrimFixedArray(*stale_handle, 10), i_isolate());
+  USE(trimmed_handle);
+
+  InvokeMajorGC();
+
+  FullObjectSlot slot(stale_handle.location());
+  EXPECT_TRUE(IsSmi(*slot));
+#if defined(V8_COMPRESS_POINTERS) || defined(V8_ENABLE_SANDBOX)
+  EXPECT_EQ((*slot).ptr(),
+            V8HeapCompressionScheme::DecompressTagged(Smi::zero().ptr()));
+#else
+  EXPECT_EQ(*slot, Smi::zero());
+#endif
+}
+
 TEST_F(HeapTest, ScavengerShortcutFlatConsToThinString) {
   if (v8_flags.single_generation || v8_flags.gc_global) return;
+  FLAG_VALUE_SCOPE(shortcut_strings, true);
   FLAG_VALUE_SCOPE(shortcut_strings_with_stack, true);
   ManualGCScope manual_gc_scope(i_isolate());
   Isolate* isolate = i_isolate();
@@ -7716,13 +7709,82 @@ TEST_F(HeapTest, ScavengerShortcutFlatConsToThinString) {
   // Identical pre-GC references must always relocate to the same HeapObject.
   EXPECT_EQ(slots->get(0), slots->get(2));
 
-  if (!v8_flags.minor_ms && !v8_flags.sticky_mark_bits &&
-      !v8_flags.stress_scavenger_conservative_object_pinning) {
+  if (!v8_flags.stress_scavenger_conservative_object_pinning) {
     for (int i = 0; i < 3; ++i) {
       EXPECT_EQ(slots->get(i), *canonical);
       EXPECT_FALSE(IsThinString(slots->get(i)));
     }
   }
+}
+
+TEST_F(HeapTest, NoShortcutStringsDisablesShortcutting) {
+  if (v8_flags.single_generation) return;
+  FLAG_VALUE_SCOPE(shortcut_strings, false);
+  FLAG_VALUE_SCOPE(shortcut_strings_with_stack, true);
+  ManualGCScope manual_gc_scope(i_isolate());
+  Isolate* isolate = i_isolate();
+  Factory* factory = isolate->factory();
+  HandleScope outer_scope(isolate);
+
+  IndirectHandle<String> canonical =
+      factory->InternalizeUtf8String("no_shortcut_prefix_0123456789_suffix");
+  ASSERT_TRUE(IsInternalizedString(*canonical));
+  ASSERT_FALSE(HeapLayout::InYoungGeneration(*canonical));
+
+  IndirectHandle<FixedArray> slots =
+      factory->NewFixedArray(3, AllocationType::kOld);
+
+  if (!v8_flags.gc_global) {
+    {
+      HandleScope inner_scope(isolate);
+      DirectHandle<String> prefix =
+          factory->NewStringFromAsciiChecked("no_shortcut_prefix_");
+      DirectHandle<String> suffix =
+          factory->NewStringFromAsciiChecked("0123456789_suffix");
+      DirectHandle<ConsString> flat_cons = Cast<ConsString>(
+          factory->NewConsString(prefix, suffix, AllocationType::kYoung)
+              .ToHandleChecked());
+      DirectHandle<String> thin =
+          String::Flatten(isolate, flat_cons, AllocationType::kYoung);
+      ASSERT_TRUE(flat_cons->IsFlat());
+      ASSERT_EQ(*factory->InternalizeString(thin), *canonical);
+      ASSERT_TRUE(IsThinString(*thin));
+      ASSERT_TRUE(HeapLayout::InYoungGeneration(*thin));
+      ASSERT_TRUE(HeapLayout::InYoungGeneration(*flat_cons));
+
+      slots->set(0, *thin);
+      slots->set(1, *flat_cons);
+    }
+
+    {
+      DisableConservativeStackScanningScopeForTesting no_css(heap());
+      InvokeAtomicMinorGC();
+    }
+
+    EXPECT_TRUE(IsThinString(slots->get(0)));
+    EXPECT_NE(slots->get(0), *canonical);
+    EXPECT_TRUE(IsConsString(slots->get(1)));
+    EXPECT_NE(slots->get(1), *canonical);
+  }
+
+  // Also verify Mark-Compact does not shortcut young ThinStrings.
+  {
+    HandleScope inner_scope(isolate);
+    DirectHandle<String> mc_thin = factory->NewStringFromAsciiChecked(
+        "no_shortcut_prefix_0123456789_suffix", AllocationType::kYoung);
+    ASSERT_EQ(*factory->InternalizeString(mc_thin), *canonical);
+    ASSERT_TRUE(IsThinString(*mc_thin));
+    ASSERT_TRUE(HeapLayout::InYoungGeneration(*mc_thin));
+    slots->set(2, *mc_thin);
+  }
+
+  {
+    DisableConservativeStackScanningScopeForTesting no_css(heap());
+    InvokeMajorGC();
+  }
+
+  EXPECT_TRUE(IsThinString(slots->get(2)));
+  EXPECT_NE(slots->get(2), *canonical);
 }
 
 }  // namespace internal

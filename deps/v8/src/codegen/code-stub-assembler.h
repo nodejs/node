@@ -40,7 +40,6 @@
 #include "src/objects/shared-function-info.h"
 #include "src/objects/smi.h"
 #include "src/objects/string.h"
-#include "src/objects/swiss-name-dictionary.h"
 #include "src/objects/tagged-index.h"
 #include "src/objects/tagged.h"
 #include "src/objects/templates.h"
@@ -82,7 +81,7 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   enum class AllocationFlag : uint8_t {
     kNone = 0,
     kDoubleAlignment = 1,
-    kPretenured = 1 << 1
+    kOld = 1 << 1
   };
 
   enum SlackTrackingMode {
@@ -175,8 +174,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
     GotoIfNot(TaggedIsPositiveSmi(value), fail);
     return UncheckedCast<Smi>(value);
   }
-
-  TNode<String> TaggedToDirectString(TNode<Object> value, Label* fail);
 
   TNode<HeapObject> TaggedToHeapObject(TNode<Object> value, Label* fail) {
     GotoIf(TaggedIsSmi(value), fail);
@@ -338,10 +335,32 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
     // This node makes the graph platform-specific. To make sure that the graph
     // structure is still platform independent, UniqueIntPtrConstants are used
     // here.
-#if V8_TARGET_ARCH_ARM64
+#if V8_TARGET_ARCH_ARM64 || V8_X64_16BYTE_STACK_ALIGNMENT
     return UniqueIntPtrConstant(16);
 #else
     return UniqueIntPtrConstant(kSystemPointerSize);
+#endif
+  }
+
+  // Number of fixed slots that Builtins::Generate_WasmToJsWrapperAsm pushes
+  // between the caller's return address and the spilled GP parameter
+  // registers. The first fixed slot is the signature slot
+  // (WasmToJSWrapperConstants::kSignatureOffset).
+  //  - arm64 pushes one extra padding slot to keep sp 16-byte aligned (all
+  //    pushes there come in pairs).
+  //  - x64 never needs a padding slot, not even with
+  //    V8_X64_16BYTE_STACK_ALIGNMENT: the area it pushes (1 signature slot +
+  //    5 GP param registers + 6 FP param registers = 12 slots) is already an
+  //    even number of slots, so the return address stays at the same
+  //    alignment as on entry and the callee's rbp stays 16-byte aligned.
+  // This must stay in sync with the asm builtins and with {size_of_sig} in
+  // TypedFrame::IterateParamsOfGenericWasmToJSWrapper (frames.cc).
+  TNode<IntPtrT> WasmToJSWrapperFixedSlotCount() {
+    // See StackAlignmentInBytes for why UniqueIntPtrConstant is used.
+#if V8_TARGET_ARCH_ARM64
+    return UniqueIntPtrConstant(2);
+#else
+    return UniqueIntPtrConstant(1);
 #endif
   }
 
@@ -626,8 +645,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
 
   // BigInt operations.
   void GotoIfLargeBigInt(TNode<BigInt> bigint, Label* true_label);
-  void GotoIfLazyClosure(TNode<JSAnyOrSharedFunctionInfo> value,
-                         Label* if_true);
 
   TNode<Word32T> NormalizeShift32OperandIfNecessary(TNode<Word32T> right32);
   TNode<Number> BitwiseOp(TNode<Word32T> left32, TNode<Word32T> right32,
@@ -778,6 +795,51 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
 
     BIND(&end);
     return value.value();
+  }
+
+  TNode<BoolT> LogicalOr(TNode<BoolT> left, TNode<BoolT> right) {
+    return Word32Or(left, right);
+  }
+
+  TNode<BoolT> LogicalOr(TNode<BoolT> left, const NodeGenerator<BoolT>& right) {
+    return Select<BoolT>(left, [this] { return Int32TrueConstant(); }, right);
+  }
+
+  TNode<BoolT> LogicalAnd(TNode<BoolT> left, TNode<BoolT> right) {
+    return Word32And(left, right);
+  }
+
+  TNode<BoolT> LogicalAnd(TNode<BoolT> left,
+                          const NodeGenerator<BoolT>& right) {
+    return Select<BoolT>(left, right, [this] { return Int32FalseConstant(); });
+  }
+
+  // Variadic version of LogicalOr. Callable arguments are short-circuited.
+  template <typename First, typename Second, typename... Rest>
+  TNode<BoolT> LogicalAny(First&& first, Second&& second, Rest&&... rest) {
+    TNode<BoolT> first_node;
+    if constexpr (std::invocable<First>) {
+      first_node = std::forward<First>(first)();
+    } else {
+      first_node = first;
+    }
+    if constexpr (!std::invocable<Second>) {
+      if constexpr (sizeof...(Rest) == 0) {
+        return LogicalOr(first_node, second);
+      } else {
+        return LogicalAny(LogicalOr(first_node, second),
+                          std::forward<Rest>(rest)...);
+      }
+    } else {
+      return LogicalOr(first_node, [&]() {
+        if constexpr (sizeof...(Rest) == 0) {
+          return std::forward<Second>(second)();
+        } else {
+          return LogicalAny(std::forward<Second>(second)(),
+                            std::forward<Rest>(rest)...);
+        }
+      });
+    }
   }
 
   template <class A>
@@ -1110,9 +1172,15 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   }
 
   TNode<RawPtrT> LoadExternalStringResourcePtr(TNode<ExternalString> object) {
-    return LoadExternalPointerFromObject(object,
-                                         offsetof(ExternalString, resource_),
-                                         kExternalStringResourceTag);
+    TNode<RawPtrT> wrapper = LoadCppHeapPointerFromObject(
+        object, offsetof(ExternalString, resource_),
+        kExternalStringResourceTag);
+    // The wrapper is only null while the string is being constructed, before
+    // it is visible to generated code.
+    CSA_DCHECK(this, WordNotEqual(wrapper, IntPtrConstant(kNullAddress)));
+    return Load<RawPtrT>(
+        wrapper, IntPtrConstant(
+                     Internals::kExternalStringResourceWrapperResourceOffset));
   }
 
   TNode<RawPtrT> LoadExternalStringResourceDataPtr(
@@ -1134,15 +1202,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   }
 
 #if V8_ENABLE_WEBASSEMBLY
-  // Returns WasmTrustedInstanceData|Smi.
-  TNode<Union<Smi, WasmTrustedInstanceData>>
-  LoadImportingInstanceDataFromWasmImportData(
-      TNode<WasmImportData> import_data) {
-    return LoadProtectedPointerField<Union<Smi, WasmTrustedInstanceData>>(
-        import_data,
-        offsetof(WasmImportData, protected_importing_instance_data_));
-  }
-
   // Returns WasmImportData or WasmTrustedInstanceData.
   TNode<Union<WasmImportData, WasmTrustedInstanceData>>
   LoadImplicitArgFromWasmInternalFunction(TNode<WasmInternalFunction> object) {
@@ -1283,10 +1342,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   TNode<Object> LoadConstructorOrBackPointer(TNode<Map> map) {
     return LoadObjectField(
         map, offsetof(Map, constructor_or_back_pointer_or_native_context_));
-  }
-
-  TNode<Simd128T> LoadSimd128(TNode<IntPtrT> ptr) {
-    return Load<Simd128T>(ptr);
   }
 
   // Reference is the CSA-equivalent of a Torque reference value, representing
@@ -1481,10 +1536,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   // is guaranteed to be computed, otherwise use LoadNameHash and handle the
   // non-computed case manually.
   TNode<Uint32T> LoadNameHashAssumeComputed(TNode<Name> name);
-
-  // Load the Name::RawHash() value of a name as an uint32 value. Follows
-  // through the forwarding table.
-  TNode<Uint32T> LoadNameRawHash(TNode<Name> name);
 
   // Load length field of a String object as Smi value.
   TNode<Smi> LoadStringLengthAsSmi(TNode<String> string);
@@ -1718,6 +1769,9 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   // cell for locals that may be reassigned, undefined otherwise.
   TNode<Object> GetFunctionContextSlotInitialValue(TNode<ScopeInfo> scope_info,
                                                    TNode<IntPtrT> index);
+  // Returns the function name, or SharedFunctionInfo::kNoSharedNameSentinel if
+  // there is none. Mirrors ScopeInfo::FunctionName.
+  TNode<Object> LoadScopeInfoFunctionName(TNode<ScopeInfo> scope_info);
 
   // Context manipulation:
   void StoreContextElementNoWriteBarrier(TNode<Context> context, int slot_index,
@@ -1762,6 +1816,9 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   // Load the initial map of a JSFunctionWithPrototype.
   TNode<Map> LoadJSFunctionInitialMap(TNode<JSFunction> function,
                                       Label* if_bailout);
+
+  // Load the "name" property of a JSFunction. Mirrors JSFunction::GetName.
+  TNode<String> LoadJSFunctionName(TNode<JSFunction> function);
 
   // Load the "prototype" property of a JSFunctionWithPrototype.
   // If |if_non_instance_prototype| label is provided then the non-instance
@@ -2024,15 +2081,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
       WriteBarrierMode barrier_mode = UPDATE_WRITE_BARRIER,
       int additional_offset = 0);
 
-  void StoreSharedObjectField(TNode<HeapObject> object, TNode<IntPtrT> offset,
-                              TNode<Object> value);
-
-  void StoreJSSharedStructPropertyArrayElement(TNode<PropertyArray> array,
-                                               TNode<IntPtrT> index,
-                                               TNode<Object> value) {
-    StoreFixedArrayOrPropertyArrayElement(array, index, value);
-  }
-
   void StoreWeakFixedArrayElement(TNode<WeakFixedArray> array,
                                   TNode<IntPtrT> index,
                                   TNode<MaybeObject> value,
@@ -2141,13 +2189,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
       TNode<IntPtrT> at_least_space_for,
       AllocationFlags = AllocationFlag::kNone);
   TNode<NameDictionary> AllocateNameDictionaryWithCapacity(
-      TNode<IntPtrT> capacity, AllocationFlags = AllocationFlag::kNone);
-
-  TNode<PropertyDictionary> AllocatePropertyDictionary(int at_least_space_for);
-  TNode<PropertyDictionary> AllocatePropertyDictionary(
-      TNode<IntPtrT> at_least_space_for,
-      AllocationFlags = AllocationFlag::kNone);
-  TNode<PropertyDictionary> AllocatePropertyDictionaryWithCapacity(
       TNode<IntPtrT> capacity, AllocationFlags = AllocationFlag::kNone);
 
   TNode<SimpleNameDictionary> AllocateSimpleNameDictionary(
@@ -2303,7 +2344,7 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
                                         Label* if_bailout);
   TNode<Object> GetConstructor(TNode<Map> map);
 
-  void FindNonDefaultConstructor(TNode<JSFunction> this_function,
+  void FindNonDefaultConstructor(TNode<Object> super_constructor,
                                  TVariable<Object>& constructor,
                                  Label* found_default_base_ctor,
                                  Label* found_something_else);
@@ -2426,6 +2467,12 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   void IncrementCallCount(TNode<FeedbackVector> feedback_vector,
                           TNode<UintPtrT> slot_id);
 
+  // Resuming a generator reenters its function through the unoptimized
+  // prologue, which counts the resume as another invocation. This undoes
+  // that, so that call frequencies inside resumable functions are relative
+  // to actual calls.
+  void UndoInvocationCountForResume(TNode<FeedbackVector> feedback_vector);
+
   // Specify DestroySource{true} if {from_array} is being supplanted by
   // {to_array}. This offers a slight performance benefit by simply copying the
   // array word by word. The source may be destroyed at the end of this macro.
@@ -2491,6 +2538,11 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   void MoveElements(ElementsKind kind, TNode<FixedArrayBase> elements,
                     TNode<IntPtrT> dst_index, TNode<IntPtrT> src_index,
                     TNode<IntPtrT> length);
+
+  // Copies |byte_length| bytes from |src| to |dst| inline, iterating forward.
+  // The regions may overlap if |dst| is below |src|.
+  void CopyElementBytesForward(TNode<IntPtrT> dst, TNode<IntPtrT> src,
+                               TNode<IntPtrT> byte_length, int element_size);
 
   // Efficiently copy elements from one array to another. The ElementsKind
   // needs to be the same. Copy from src_elements at
@@ -2722,11 +2774,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
                                     TVariable<FixedArrayBase>* var_elements,
                                     TNode<BInt> growth, Label* bailout);
 
-  // Allocation site manipulation
-  void InitializeAllocationMemento(TNode<HeapObject> base,
-                                   TNode<IntPtrT> base_allocation_size,
-                                   TNode<AllocationSite> allocation_site);
-
   TNode<IntPtrT> TryTaggedToInt32AsIntPtr(TNode<Object> value,
                                           Label* if_not_possible);
   TNode<Float64T> TryTaggedToFloat64(TNode<Object> value,
@@ -2801,11 +2848,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
                       Label* if_not_bigint, Label* if_bigint,
                       Label* if_bigint64, TVariable<BigInt>* var_bigint,
                       TVariable<Smi>* var_feedback);
-
-  // Ensures that {var_shared_value} is shareable across Isolates, and throws if
-  // not.
-  void SharedValueBarrier(TNode<Context> context,
-                          TVariable<Object>* var_shared_value);
 
   TNode<WordT> TimesSystemPointerSize(TNode<WordT> value);
   TNode<IntPtrT> TimesSystemPointerSize(TNode<IntPtrT> value) {
@@ -2883,14 +2925,16 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   TNode<Object> GetContinuationPreservedEmbedderData();
   void SetContinuationPreservedEmbedderData(TNode<Object> value);
 
+#ifdef DEBUG
+  void AssertIsStackOverflowError(TNode<Context> context,
+                                  TNode<Object> exception);
+#endif
+
   // Type checks.
   // Check whether the map is for an object with special properties, such as a
   // JSProxy or an object with interceptors.
   TNode<BoolT> InstanceTypeEqual(TNode<Int32T> instance_type, int type);
   TNode<BoolT> IsNoElementsProtectorCellInvalid();
-  TNode<BoolT> IsMegaDOMProtectorCellInvalid();
-  TNode<BoolT> IsAlwaysSharedSpaceJSObjectInstanceType(
-      TNode<Int32T> instance_type);
   TNode<BoolT> IsArrayIteratorProtectorCellInvalid();
   TNode<BoolT> IsBigIntInstanceType(TNode<Int32T> instance_type);
   TNode<BoolT> IsBigInt(TNode<HeapObject> object);
@@ -2904,7 +2948,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   TNode<BoolT> IsConstructorMap(TNode<Map> map);
   TNode<BoolT> IsConstructor(TNode<HeapObject> object);
   TNode<BoolT> IsDeprecatedMap(TNode<Map> map);
-  TNode<BoolT> IsPropertyDictionary(TNode<HeapObject> object);
   TNode<BoolT> IsOrderedNameDictionary(TNode<HeapObject> object);
   TNode<BoolT> IsGlobalDictionary(TNode<HeapObject> object);
   TNode<BoolT> IsExtensibleMap(TNode<Map> map);
@@ -2990,20 +3033,13 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   TNode<BoolT> IsJSPrimitiveWrapperInstanceType(TNode<Int32T> instance_type);
   TNode<BoolT> IsJSPrimitiveWrapperMap(TNode<Map> map);
   TNode<BoolT> IsJSPrimitiveWrapper(TNode<HeapObject> object);
-  TNode<BoolT> IsJSSharedArrayInstanceType(TNode<Int32T> instance_type);
-  TNode<BoolT> IsJSSharedArrayMap(TNode<Map> map);
-  TNode<BoolT> IsJSSharedArray(TNode<HeapObject> object);
-  TNode<BoolT> IsJSSharedArray(TNode<Object> object);
-  TNode<BoolT> IsJSSharedStructInstanceType(TNode<Int32T> instance_type);
-  TNode<BoolT> IsJSSharedStructMap(TNode<Map> map);
-  TNode<BoolT> IsJSSharedStruct(TNode<HeapObject> object);
-  TNode<BoolT> IsJSSharedStruct(TNode<Object> object);
   TNode<BoolT> IsJSWrappedFunction(TNode<HeapObject> object);
   TNode<BoolT> IsMapMap(TNode<Map> map);
   TNode<BoolT> IsMap(TNode<HeapObject> object);
   TNode<BoolT> IsMapInstanceType(TNode<Int32T> instance_type);
   TNode<BoolT> IsMapOrCustomMap(TNode<HeapObject> object);
   TNode<BoolT> IsName(TNode<HeapObject> object);
+  TNode<BoolT> IsNameDictionary(TNode<HeapObject> object);
   TNode<BoolT> IsNameInstanceType(TNode<Int32T> instance_type);
   TNode<BoolT> IsNullOrJSReceiver(TNode<HeapObject> object);
   TNode<BoolT> IsNullOrUndefined(TNode<Object> object);
@@ -3070,7 +3106,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   TNode<BoolT> IsTypedArraySpeciesProtectorCellInvalid();
   TNode<BoolT> IsRegExpSpeciesProtectorCellInvalid();
   TNode<BoolT> IsPromiseSpeciesProtectorCellInvalid();
-  TNode<BoolT> IsNumberStringNotRegexpLikeProtectorCellInvalid();
   TNode<BoolT> IsSetIteratorProtectorCellInvalid();
   TNode<BoolT> IsMapIteratorProtectorCellInvalid();
   TNode<BoolT> IsStringWrapperToPrimitiveProtectorCellInvalid();
@@ -3579,18 +3614,12 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   template <class Dictionary>
   void SetNumberOfElements(TNode<Dictionary> dictionary,
                            TNode<Smi> num_elements_smi) {
-    // Not supposed to be used for SwissNameDictionary.
-    static_assert(!(std::is_same_v<Dictionary, SwissNameDictionary>));
-
     StoreFixedArrayElement(dictionary, Dictionary::kNumberOfElementsIndex,
                            num_elements_smi, SKIP_WRITE_BARRIER);
   }
 
   template <class Dictionary>
   TNode<Smi> GetNumberOfDeletedElements(TNode<Dictionary> dictionary) {
-    // Not supposed to be used for SwissNameDictionary.
-    static_assert(!(std::is_same_v<Dictionary, SwissNameDictionary>));
-
     return CAST(LoadFixedArrayElement(
         dictionary, Dictionary::kNumberOfDeletedElementsIndex));
   }
@@ -3598,9 +3627,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   template <class Dictionary>
   void SetNumberOfDeletedElements(TNode<Dictionary> dictionary,
                                   TNode<Smi> num_deleted_smi) {
-    // Not supposed to be used for SwissNameDictionary.
-    static_assert(!(std::is_same_v<Dictionary, SwissNameDictionary>));
-
     StoreFixedArrayElement(dictionary,
                            Dictionary::kNumberOfDeletedElementsIndex,
                            num_deleted_smi, SKIP_WRITE_BARRIER);
@@ -3608,9 +3634,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
 
   template <class Dictionary>
   TNode<Smi> GetCapacity(TNode<Dictionary> dictionary) {
-    // Not supposed to be used for SwissNameDictionary.
-    static_assert(!(std::is_same_v<Dictionary, SwissNameDictionary>));
-
     return CAST(
         UnsafeLoadFixedArrayElement(dictionary, Dictionary::kCapacityIndex));
   }
@@ -3628,10 +3651,9 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
                            next_enum_index_smi, SKIP_WRITE_BARRIER);
   }
 
-  template <class Dictionary>
-  TNode<Smi> GetNameDictionaryFlags(TNode<Dictionary> dictionary);
-  template <class Dictionary>
-  void SetNameDictionaryFlags(TNode<Dictionary>, TNode<Smi> flags);
+  TNode<Smi> GetNameDictionaryFlags(TNode<NameDictionary> dictionary);
+  void SetNameDictionaryFlags(TNode<NameDictionary> dictionary,
+                              TNode<Smi> flags);
 
   enum LookupMode {
     kFindExisting,
@@ -3655,15 +3677,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
                             TVariable<IntPtrT>* var_name_index,
                             Label* if_not_found,
                             LookupMode mode = kFindExisting);
-  // Slow lookup for unique_names with forwarding index.
-  // Both resolving the actual hash and the lookup are handled via runtime.
-  template <typename Dictionary>
-  void NameDictionaryLookupWithForwardIndex(TNode<Dictionary> dictionary,
-                                            TNode<Name> unique_name,
-                                            Label* if_found,
-                                            TVariable<IntPtrT>* var_name_index,
-                                            Label* if_not_found,
-                                            LookupMode mode = kFindExisting);
 
   TNode<Word32T> ComputeSeededHash(TNode<IntPtrT> key);
 
@@ -3701,8 +3714,7 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
                          Label* if_found, Label* if_not_found,
                          Label* if_bailout);
 
-  // Operating mode for TryGetOwnProperty and
-  // CallGetterIfAccessorAndBailoutOnLazyClosures
+  // Operating mode for TryGetOwnProperty and CallGetterIfAccessor
   enum GetOwnPropertyMode {
     // kCallJSGetterDontUseCachedName is used when we want to get the result of
     // the getter call, and don't use cached_name_property when the getter is
@@ -3718,8 +3730,7 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
     // descriptor
     kReturnAccessorPair
   };
-  // Receiver handling mode for TryGetOwnProperty and
-  // CallGetterIfAccessorAndBailoutOnLazyClosures.
+  // Receiver handling mode for TryGetOwnProperty and CallGetterIfAccessor.
   enum ExpectedReceiverMode {
     // The receiver is guaranteed to be JSReceiver, no conversion is necessary
     // in case a function callback template has to be called.
@@ -4037,7 +4048,11 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
                               ElementsKind from_kind, ElementsKind to_kind,
                               Label* bailout);
 
-  void TrapAllocationMemento(TNode<JSObject> object, Label* memento_found);
+  // AllocationSiteCache manipulation.
+  TNode<RawPtrT> GetAllocationSiteCacheEntry(TNode<HeapObject> object);
+  void RecordAllocationSiteInCache(TNode<JSArray> object,
+                                   TNode<AllocationSite> allocation_site);
+  void TrapAllocationSiteInCache(TNode<JSObject> object, Label* site_found);
 
   // Helpers to look up Page metadata for a given address.
   // Equivalent to MemoryChunk::FromAddress().
@@ -4469,9 +4484,9 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   TNode<BoolT> IsJSArrayBufferViewDetachedOrOutOfBoundsBoolean(
       TNode<JSArrayBufferView> array_buffer_view);
 
-  void CheckJSTypedArrayIndex(TNode<JSTypedArray> typed_array,
-                              TNode<UintPtrT> index,
-                              Label* detached_or_out_of_bounds);
+  void CheckIsValidIntegerIndex(TNode<JSTypedArray> typed_array,
+                                TNode<UintPtrT> index,
+                                Label* detached_or_out_of_bounds);
 
   TNode<Uint8T> ElementsKindToElementByteShift(TNode<Int32T> elementsKind);
   TNode<RawPtrT> LoadJSTypedArrayDataPtr(TNode<JSTypedArray> typed_array);
@@ -4582,10 +4597,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   TNode<BoolT> IsContextPromiseHookEnabled(TNode<Uint32T> flags);
 #endif
   TNode<BoolT> IsIsolatePromiseHookEnabled(TNode<Uint32T> flags);
-  TNode<BoolT> IsAnyPromiseHookEnabled(TNode<Uint32T> flags);
-  TNode<BoolT> IsAnyPromiseHookEnabled() {
-    return IsAnyPromiseHookEnabled(PromiseHookFlags());
-  }
   TNode<BoolT> IsIsolatePromiseHookEnabledOrHasAsyncEventDelegate(
       TNode<Uint32T> flags);
   TNode<BoolT> IsIsolatePromiseHookEnabledOrHasAsyncEventDelegate() {
@@ -4814,6 +4825,12 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
                     TNode<Uint32T> number_of_valid_entries, Label* if_found,
                     TVariable<IntPtrT>* var_name_index, Label* if_not_found);
 
+#ifdef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+  void LookupTable(TNode<Name> unique_name, TNode<DescriptorArray> descriptors,
+                   TNode<Uint32T> number_of_valid_entries, Label* if_found,
+                   TVariable<IntPtrT>* var_name_index, Label* if_not_found);
+#endif  // V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+
   // Converts [Descriptor/Transition]Array entry number to a fixed array index.
   template <typename Array>
   TNode<IntPtrT> EntryIndexToIndex(TNode<Uint32T> entry_index);
@@ -4879,7 +4896,7 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   // or an accessor pair, as specified by |details|. |holder| is a JSReceiver
   // or empty std::nullopt if holder is not available.
   // Returns either the original value, or the result of the getter call.
-  TNode<Object> CallGetterIfAccessorAndBailoutOnLazyClosures(
+  TNode<Object> CallGetterIfAccessor(
       TNode<Object> value, std::optional<TNode<JSReceiver>> holder,
       TNode<Uint32T> details, TNode<Context> context, TNode<JSAny> receiver,
       ExpectedReceiverMode expected_receiver_mode, TNode<Object> name,
@@ -4905,93 +4922,6 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   TNode<IntPtrT> FeedbackIteratorHandlerOffset() {
     return IntPtrConstant(FeedbackIterator::kHandlerOffset);
   }
-
-  TNode<SwissNameDictionary> AllocateSwissNameDictionary(
-      TNode<IntPtrT> at_least_space_for);
-  TNode<SwissNameDictionary> AllocateSwissNameDictionary(
-      int at_least_space_for);
-
-  TNode<SwissNameDictionary> AllocateSwissNameDictionaryWithCapacity(
-      TNode<IntPtrT> capacity);
-
-  // MT stands for "minus tag".
-  TNode<IntPtrT> SwissNameDictionaryOffsetIntoDataTableMT(
-      TNode<SwissNameDictionary> dict, TNode<IntPtrT> index, int field_index);
-
-  // MT stands for "minus tag".
-  TNode<IntPtrT> SwissNameDictionaryOffsetIntoPropertyDetailsTableMT(
-      TNode<SwissNameDictionary> dict, TNode<IntPtrT> capacity,
-      TNode<IntPtrT> index);
-
-  TNode<IntPtrT> LoadSwissNameDictionaryNumberOfElements(
-      TNode<SwissNameDictionary> table, TNode<IntPtrT> capacity);
-
-  TNode<IntPtrT> LoadSwissNameDictionaryNumberOfDeletedElements(
-      TNode<SwissNameDictionary> table, TNode<IntPtrT> capacity);
-
-  // Specialized operation to be used when adding entries:
-  // If used capacity (= number of present + deleted elements) is less than
-  // |max_usable|, increment the number of present entries and return the used
-  // capacity value (prior to the incrementation). Otherwise, goto |bailout|.
-  TNode<Uint32T> SwissNameDictionaryIncreaseElementCountOrBailout(
-      TNode<ByteArray> meta_table, TNode<IntPtrT> capacity,
-      TNode<Uint32T> max_usable_capacity, Label* bailout);
-
-  // Specialized operation to be used when deleting entries: Decreases the
-  // number of present entries and increases the number of deleted ones. Returns
-  // new (= decremented) number of present entries.
-  TNode<Uint32T> SwissNameDictionaryUpdateCountsForDeletion(
-      TNode<ByteArray> meta_table, TNode<IntPtrT> capacity);
-
-  void StoreSwissNameDictionaryCapacity(TNode<SwissNameDictionary> table,
-                                        TNode<Int32T> capacity);
-
-  void StoreSwissNameDictionaryEnumToEntryMapping(
-      TNode<SwissNameDictionary> table, TNode<IntPtrT> capacity,
-      TNode<IntPtrT> enum_index, TNode<Int32T> entry);
-
-  TNode<Name> LoadSwissNameDictionaryKey(TNode<SwissNameDictionary> dict,
-                                         TNode<IntPtrT> entry);
-
-  void StoreSwissNameDictionaryKeyAndValue(TNode<SwissNameDictionary> dict,
-                                           TNode<IntPtrT> entry,
-                                           TNode<Object> key,
-                                           TNode<Object> value);
-
-  // Equivalent to SwissNameDictionary::SetCtrl, therefore preserves the copy of
-  // the first group at the end of the control table.
-  void SwissNameDictionarySetCtrl(TNode<SwissNameDictionary> table,
-                                  TNode<IntPtrT> capacity, TNode<IntPtrT> entry,
-                                  TNode<Uint8T> ctrl);
-
-  TNode<Uint64T> LoadSwissNameDictionaryCtrlTableGroup(TNode<IntPtrT> address);
-
-  TNode<Uint8T> LoadSwissNameDictionaryPropertyDetails(
-      TNode<SwissNameDictionary> table, TNode<IntPtrT> capacity,
-      TNode<IntPtrT> entry);
-
-  void StoreSwissNameDictionaryPropertyDetails(TNode<SwissNameDictionary> table,
-                                               TNode<IntPtrT> capacity,
-                                               TNode<IntPtrT> entry,
-                                               TNode<Uint8T> details);
-
-  TNode<SwissNameDictionary> CopySwissNameDictionary(
-      TNode<SwissNameDictionary> original);
-
-  void SwissNameDictionaryFindEntry(TNode<SwissNameDictionary> table,
-                                    TNode<Name> key, Label* found,
-                                    TVariable<IntPtrT>* var_found_entry,
-                                    Label* not_found);
-
-  void SwissNameDictionaryAdd(TNode<SwissNameDictionary> table, TNode<Name> key,
-                              TNode<Object> value,
-                              TNode<Uint8T> property_details,
-                              Label* needs_resize);
-
-  TNode<BoolT> IsMarked(TNode<Object> object);
-
-  void GetMarkBit(TNode<IntPtrT> object, TNode<IntPtrT>* cell,
-                  TNode<IntPtrT>* mask);
 
   TNode<BoolT> IsPageFlagSet(TNode<IntPtrT> object, int mask) {
     TNode<IntPtrT> header = MemoryChunkFromAddress(object);
@@ -5300,17 +5230,12 @@ class ToDirectStringAssembler : public CodeStubAssembler {
   // otherwise.
   TNode<String> ToDirect();
 
-  // Returns a pointer to the beginning of the string data.
-  // Jumps to if_bailout if the external string cannot be unpacked.
-  TNode<RawPtrT> PointerToData(Label* if_bailout) {
-    return TryToSequential(PTR_TO_DATA, if_bailout);
-  }
+  // Returns a pointer to the beginning of the string data. For an uncached
+  // external string, this calls into C++, which does not allocate.
+  TNode<RawPtrT> PointerToData() { return ToSequential(PTR_TO_DATA); }
 
   // Returns a pointer that, offset-wise, looks like a String.
-  // Jumps to if_bailout if the external string cannot be unpacked.
-  TNode<RawPtrT> PointerToString(Label* if_bailout) {
-    return TryToSequential(PTR_TO_STRING, if_bailout);
-  }
+  TNode<RawPtrT> PointerToString() { return ToSequential(PTR_TO_STRING); }
 
   // Jumps to {if_bailout} if the direct string's map changed since the last
   // TryToDirect, i.e. if a GC thinned it or swapped in an external resource.
@@ -5325,7 +5250,7 @@ class ToDirectStringAssembler : public CodeStubAssembler {
   TNode<Word32T> is_external() { return var_is_external_.value(); }
 
  private:
-  TNode<RawPtrT> TryToSequential(StringPointerKind ptr_kind, Label* if_bailout);
+  TNode<RawPtrT> ToSequential(StringPointerKind ptr_kind);
 
   TVariable<String> var_string_;
 #if V8_STATIC_ROOTS_BOOL

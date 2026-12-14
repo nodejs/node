@@ -259,14 +259,14 @@ void BytecodeExpectationsPrinter::PrintBytecodeOperand(
         *stream << 'U' << size_tag << '(';
         Runtime::FunctionId id =
             bytecode_iterator.GetRuntimeIdOperand(op_index);
-        *stream << "Runtime::k" << i::Runtime::FunctionForId(id)->name;
+        *stream << "Runtime::k" << i::Runtime::FunctionForId(id)->name();
         break;
       }
       case OperandType::kIntrinsicId: {
         *stream << 'U' << size_tag << '(';
         Runtime::FunctionId id =
             bytecode_iterator.GetIntrinsicIdOperand(op_index);
-        *stream << "Runtime::k" << i::Runtime::FunctionForId(id)->name;
+        *stream << "Runtime::k" << i::Runtime::FunctionForId(id)->name();
         break;
       }
       case OperandType::kNativeContextIndex: {
@@ -451,9 +451,9 @@ void BytecodeExpectationsPrinter::PrintExpectation(
     v8::V8::SetFlagsFromString(options_.extra_flags.c_str());
   }
 
-  i::v8_flags.compilation_cache = false;
-  i::v8_flags.lazy = false;
-  i::v8_flags.flush_bytecode = false;
+  i::v8_flags.compilation_cache.Set(false);
+  i::v8_flags.lazy.Set(false);
+  i::v8_flags.flush_bytecode.Set(false);
   i::Handle<i::BytecodeArray> bytecode_array;
   if (options_.module) {
     CHECK(options_.top_level && !options_.wrap);

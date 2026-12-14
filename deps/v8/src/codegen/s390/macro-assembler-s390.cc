@@ -505,7 +505,8 @@ void MacroAssembler::Move(DoubleRegister dst, DoubleRegister src) {
 }
 
 void MacroAssembler::Move(Register dst, const MemOperand& src) {
-  LoadU64(dst, src);
+  // TODO: Use a scratch register scope here once ported to s390x.
+  LoadU64(dst, src, r1);
 }
 
 // Wrapper around Assembler::mvc (SS-a format)
@@ -540,6 +541,35 @@ void MacroAssembler::RotateInsertSelectBits(Register dst, Register src,
           Operand(static_cast<intptr_t>(endBit.immediate() | 0x80)), shiftAmt);
   else
     risbg(dst, src, startBit, endBit, shiftAmt);
+}
+
+void MacroAssembler::RotateLeft(Register dst, Register src, Register shiftReg,
+                                const Operand& shiftAmt) {
+  rllg(dst, src, shiftReg, shiftAmt);
+}
+
+void MacroAssembler::RotateLeft(Register dst, Register src,
+                                const Operand& shiftAmt) {
+  RotateLeft(dst, src, r0, shiftAmt);
+}
+
+void MacroAssembler::RotateRight(Register dst, Register src, Register shiftReg,
+                                 const Operand& shiftAmt) {
+  if (shiftReg == r0) {
+    RotateLeft(dst, src, r0, Operand(64 - shiftAmt.immediate()));
+    return;
+  }
+
+  // Rotate right by (reg + imm) = rotate left by (-reg - imm).
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  lcgr(scratch, shiftReg);
+  RotateLeft(dst, src, scratch, Operand(-shiftAmt.immediate()));
+}
+
+void MacroAssembler::RotateRight(Register dst, Register src,
+                                 const Operand& shiftAmt) {
+  RotateRight(dst, src, r0, shiftAmt);
 }
 
 void MacroAssembler::BranchRelativeOnIdxHighP(Register dst, Register inc,
@@ -579,6 +609,8 @@ void MacroAssembler::PushArray(Register array, Register size, Register scratch,
 }
 
 void MacroAssembler::MultiPush(RegList regs, Register location) {
+  if (regs.is_empty()) return;
+
   int16_t num_to_push = regs.Count();
   int16_t stack_offset = num_to_push * kSystemPointerSize;
 
@@ -592,6 +624,8 @@ void MacroAssembler::MultiPush(RegList regs, Register location) {
 }
 
 void MacroAssembler::MultiPop(RegList regs, Register location) {
+  if (regs.is_empty()) return;
+
   int16_t stack_offset = 0;
 
   for (int16_t i = 0; i < Register::kNumRegisters; i++) {
@@ -604,6 +638,8 @@ void MacroAssembler::MultiPop(RegList regs, Register location) {
 }
 
 void MacroAssembler::MultiPushDoubles(DoubleRegList dregs, Register location) {
+  if (dregs.is_empty()) return;
+
   int16_t num_to_push = dregs.Count();
   int16_t stack_offset = num_to_push * kDoubleSize;
 
@@ -619,6 +655,8 @@ void MacroAssembler::MultiPushDoubles(DoubleRegList dregs, Register location) {
 
 void MacroAssembler::MultiPushV128(DoubleRegList dregs, Register scratch,
                                    Register location) {
+  if (dregs.is_empty()) return;
+
   int16_t num_to_push = dregs.Count();
   int16_t stack_offset = num_to_push * kSimd128Size;
 
@@ -633,6 +671,8 @@ void MacroAssembler::MultiPushV128(DoubleRegList dregs, Register scratch,
 }
 
 void MacroAssembler::MultiPopDoubles(DoubleRegList dregs, Register location) {
+  if (dregs.is_empty()) return;
+
   int16_t stack_offset = 0;
 
   for (int16_t i = 0; i < DoubleRegister::kNumRegisters; i++) {
@@ -647,6 +687,8 @@ void MacroAssembler::MultiPopDoubles(DoubleRegList dregs, Register location) {
 
 void MacroAssembler::MultiPopV128(DoubleRegList dregs, Register scratch,
                                   Register location) {
+  if (dregs.is_empty()) return;
+
   int16_t stack_offset = 0;
 
   for (int16_t i = 0; i < Simd128Register::kNumRegisters; i++) {
@@ -759,10 +801,19 @@ void MacroAssembler::LoadTaggedFieldWithoutDecompressing(
 void MacroAssembler::SmiUntag(Register dst, const MemOperand& src) {
   if (SmiValuesAre31Bits()) {
     LoadS32(dst, src);
+    SmiUntag(dst);
   } else {
-    LoadU64(dst, src);
+    // We can directly get the untagged value by loading the upper half on
+    // big endian. For little endian, such as in the case of the simulator,
+    // we will need to shift the offset to +4 to get the upper half.
+    DCHECK_EQ(kSmiShift, 32);
+#ifdef V8_TARGET_BIG_ENDIAN
+    LoadS32(dst, src);
+#else
+    LoadS32(dst, MemOperand(src.getIndexRegister(), src.getBaseRegister(),
+                            src.offset() + (kSmiShift / kBitsPerByte)));
+#endif
   }
-  SmiUntag(dst);
 }
 
 void MacroAssembler::SmiUntagField(Register dst, const MemOperand& src) {
@@ -2088,8 +2139,7 @@ void MacroAssembler::AssertUnreachable(AbortReason reason) {
 void MacroAssembler::AssertZeroExtended(Register int32_register) {
   if (!v8_flags.slow_debug_code) return;
   ASM_CODE_COMMENT(this);
-  mov(r0, Operand(kMaxUInt32));
-  CmpS64(int32_register, r0);
+  CmpU64(int32_register, Operand(kMaxUInt32));
   Check(le, AbortReason::k32BitValueInRegisterIsNotZeroExtended);
 }
 
@@ -2506,6 +2556,16 @@ void MacroAssembler::CheckPageFlag(
   if (cc == eq) {
     beq(condition_met);
   }
+}
+
+void MacroAssembler::JumpIfMarking(Label* is_marking) {
+  DCHECK(root_array_available());
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  LoadU8(scratch,
+         MemOperand(kRootRegister, IsolateData::is_marking_flag_offset()));
+  CmpU64(scratch, Operand(0));
+  bne(is_marking);
 }
 
 Register GetRegisterThatIsNotOneOf(Register reg1, Register reg2, Register reg3,
@@ -4062,10 +4122,11 @@ void MacroAssembler::LoadF64(DoubleRegister dst, const MemOperand& mem) {
 // Load Single Precision (32-bit) Floating Point number from memory
 void MacroAssembler::LoadF32(DoubleRegister dst, const MemOperand& mem) {
   if (is_uint12(mem.offset())) {
-    le_z(dst, mem);
+    lde(dst, mem);
   } else {
     DCHECK(is_int20(mem.offset()));
     ley(dst, mem);
+    lder(dst, dst);
   }
 }
 
@@ -4493,26 +4554,35 @@ void MacroAssembler::Popcnt32(Register dst, Register src) {
   DCHECK(src != r0);
   DCHECK(dst != r0);
 
-  popcnt(dst, src);
-  ShiftRightU32(r0, dst, Operand(16));
-  ar(dst, r0);
-  ShiftRightU32(r0, dst, Operand(8));
-  ar(dst, r0);
-  llgcr(dst, dst);
+  if (CpuFeatures::IsSupported(MISC_INSTR_EXT3)) {
+    LoadU32(dst, src);
+    popcnt(Condition(8), dst, dst);
+  } else {
+    popcnt(Condition(0), dst, src);
+    ShiftRightU32(r0, dst, Operand(16));
+    ar(dst, r0);
+    ShiftRightU32(r0, dst, Operand(8));
+    ar(dst, r0);
+    llgcr(dst, dst);
+  }
 }
 
 void MacroAssembler::Popcnt64(Register dst, Register src) {
   DCHECK(src != r0);
   DCHECK(dst != r0);
 
-  popcnt(dst, src);
-  ShiftRightU64(r0, dst, Operand(32));
-  AddS64(dst, r0);
-  ShiftRightU64(r0, dst, Operand(16));
-  AddS64(dst, r0);
-  ShiftRightU64(r0, dst, Operand(8));
-  AddS64(dst, r0);
-  LoadU8(dst, dst);
+  if (CpuFeatures::IsSupported(MISC_INSTR_EXT3)) {
+    popcnt(Condition(8), dst, src);
+  } else {
+    popcnt(Condition(0), dst, src);
+    ShiftRightU64(r0, dst, Operand(32));
+    AddS64(dst, r0);
+    ShiftRightU64(r0, dst, Operand(16));
+    AddS64(dst, r0);
+    ShiftRightU64(r0, dst, Operand(8));
+    AddS64(dst, r0);
+    LoadU8(dst, dst);
+  }
 }
 
 void MacroAssembler::SwapP(Register src, Register dst, Register scratch) {
@@ -4706,6 +4776,56 @@ void MacroAssembler::LoadEntrypointFromJSDispatchTable(Register destination,
   LoadU64(destination, MemOperand(scratch, JSDispatchEntry::kEntrypointOffset));
 }
 
+void MacroAssembler::LoadExternalPointerField(Register destination,
+                                              MemOperand field_operand,
+                                              ExternalPointerTagRange tag_range,
+                                              Register isolate_root) {
+  DCHECK(!AreAliased(destination, isolate_root));
+  ASM_CODE_COMMENT(this);
+#ifdef V8_COMPRESS_POINTERS
+  DCHECK(!tag_range.IsEmpty());
+  DCHECK(!IsSharedExternalPointerType(tag_range));
+  {
+    UseScratchRegisterScope temps(this);
+    Register external_table = temps.Acquire();
+    if (isolate_root == no_reg) {
+      DCHECK(root_array_available_);
+      isolate_root = kRootRegister;
+    }
+    LoadU64(external_table,
+            MemOperand(isolate_root,
+                       IsolateData::external_pointer_table_offset() +
+                           Internals::kExternalEntityTableBasePointerOffset));
+    LoadU32(destination, field_operand);
+    ShiftRightU64(destination, destination,
+                  Operand(kExternalPointerIndexShift));
+    ShiftLeftU64(destination, destination,
+                 Operand(kExternalPointerTableEntrySizeLog2));
+    LoadU64(destination, MemOperand(external_table, destination));
+  }
+
+  // We don't expect to see empty fields here. If this is ever needed, consider
+  // using an dedicated empty value entry for those tags instead (i.e. an entry
+  // with the right tag and nullptr payload).
+  // Although interceptor callbacks can be empty in general, once we decide
+  // to generate a code loading a callback value it's guaranteed that the
+  // external pointer handle is not empty.
+  DCHECK(!ExternalPointerCanBeEmpty(tag_range) ||
+         kAnyInterceptorInfoExternalPointerTagRange.Contains(tag_range));
+
+  if (tag_range.Size() == 1) {
+    // The common and simple case: we expect exactly one tag.
+    static_assert(!V8_ENABLE_SANDBOX_BOOL);
+    AndP(destination, destination, Operand(kExternalPointerPayloadMask));
+  } else {
+    // Not currently supported. Implement once needed.
+    DCHECK_NE(tag_range, kAnyExternalPointerTagRange);
+    UNREACHABLE();
+  }
+#else
+  LoadU64(destination, field_operand);
+#endif  // V8_COMPRESS_POINTERS
+}
 
 void MacroAssembler::LoadCodeInstructionStart(Register destination,
                                               Register code_object,

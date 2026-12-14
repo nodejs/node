@@ -189,12 +189,12 @@ MaybeHandle<JSObject> ConfigureInstance(Isolate* isolate, Handle<JSObject> obj,
   AccessCheckDisableScope access_check_scope(isolate, obj);
 
   // Walk the inheritance chain and copy all accessors to current object.
-  int max_number_of_properties = 0;
+  uint32_t max_number_of_properties = 0;
   Tagged<TemplateInfoT> info = *data;
   while (!info.is_null()) {
     Tagged<Object> props = info->property_accessors();
     if (!IsUndefined(props)) {
-      max_number_of_properties += Cast<ArrayList>(props)->length();
+      max_number_of_properties += Cast<ArrayList>(props)->length().value();
     }
     info = info->GetParent(isolate);
   }
@@ -240,11 +240,11 @@ MaybeHandle<JSObject> ConfigureInstance(Isolate* isolate, Handle<JSObject> obj,
   //  - <name, intrinsic marker, property details, property value>
   //    (intrinsic data property).
   // See ApiNatives::AddDataProperty()/AddAccessorProperty() for details.
-  int properties_length = properties->length();
+  const uint32_t properties_length = properties->length().value();
   if (properties_length == 0) return obj;
 
   int properties_count = 0;
-  for (int i = 0; i < properties_length;) {
+  for (uint32_t i = 0; i < properties_length;) {
     auto name = direct_handle(Cast<Name>(properties->get(i++)), isolate);
     Tagged<Object> bit = properties->get(i++);
     if (IsSmi(bit)) {
@@ -400,12 +400,12 @@ MaybeHandle<JSFunction> InstantiateFunction(
   RCS_SCOPE(isolate, RuntimeCallCounterId::kInstantiateFunction);
   bool should_cache = info->is_cacheable();
   if (should_cache) {
-    Handle<JSObject> result;
-    if (TemplateInfo::ProbeInstantiationsCache<JSObject>(
+    Handle<JSFunction> result;
+    if (TemplateInfo::ProbeInstantiationsCache<JSFunction>(
             isolate, native_context, info,
             TemplateInfo::CachingMode::kUnlimited)
             .ToHandle(&result)) {
-      return Cast<JSFunction>(result);
+      return result;
     }
   }
   DirectHandle<Object> prototype;

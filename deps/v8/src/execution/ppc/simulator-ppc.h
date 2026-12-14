@@ -410,21 +410,20 @@ class Simulator : public SimulatorBase {
     condition_reg_ = (condition_reg_ & ~condition_mask) | condition;
   }
 
-  void SetCR0(intptr_t result, bool setSO = false);
+  void SetCR0(intptr_t result);
   void SetCR6(bool true_for_all);
 
   constexpr void SetOV(bool overflow) {
     special_reg_xer_.fields.OV = overflow;
-    special_reg_xer_.fields.SO =
-        special_reg_xer_.fields.OV || special_reg_xer_.fields.OV32;
+    if (overflow) {
+      special_reg_xer_.fields.SO = true;
+    }
   }
 
   constexpr void SetCA(bool carry) { special_reg_xer_.fields.CA = carry; }
 
   constexpr void SetOV32(bool overflow) {
     special_reg_xer_.fields.OV32 = overflow;
-    special_reg_xer_.fields.SO =
-        special_reg_xer_.fields.OV || special_reg_xer_.fields.OV32;
   }
 
   constexpr void SetCA32(bool carry) { special_reg_xer_.fields.CA32 = carry; }
@@ -626,10 +625,11 @@ class Simulator : public SimulatorBase {
     base::Mutex mutex;
 
     void NotifyLoadExcl(uintptr_t addr, TransactionSize size,
-                        ThreadId thread_id);
-    void NotifyStore(uintptr_t addr, TransactionSize size, ThreadId thread_id);
+                        base::ThreadId thread_id);
+    void NotifyStore(uintptr_t addr, TransactionSize size,
+                     base::ThreadId thread_id);
     bool NotifyStoreExcl(uintptr_t addr, TransactionSize size,
-                         ThreadId thread_id);
+                         base::ThreadId thread_id);
 
     static GlobalMonitor* Get();
 
@@ -643,7 +643,7 @@ class Simulator : public SimulatorBase {
     MonitorAccess access_state_ = MonitorAccess::Open;
     uintptr_t tagged_addr_ = 0;
     TransactionSize size_ = TransactionSize::None;
-    ThreadId thread_id_ = ThreadId::Invalid();
+    base::ThreadId thread_id_ = base::ThreadId::Invalid();
   };
 };
 

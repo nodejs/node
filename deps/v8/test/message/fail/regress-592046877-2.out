@@ -1,0 +1,5 @@
+Got Execution Termination Exception
+*tla.mjs:4: Error: Top-level await promise never resolved
+await Promise.resolve();
+^
+Error: Top-level await promise never resolved

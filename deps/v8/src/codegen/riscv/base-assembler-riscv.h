@@ -95,11 +95,10 @@ class AssemblerRiscvBase {
   // Manages the jump elimination optimization if the second parameter is true.
   enum OffsetSize : int {
     kOffset21 = 21,  // RISCV jal
-    kOffset12 = 12,  // RISCV imm12
+    kOffset12 = 12,  // RISCV imm12, C_J
     kOffset20 = 20,  // RISCV imm20
     kOffset13 = 13,  // RISCV branch
     kOffset32 = 32,  // RISCV auipc + instr_I
-    kOffset11 = 11,  // RISCV C_J
     kOffset9 = 9     // RISCV compressed branch
   };
 

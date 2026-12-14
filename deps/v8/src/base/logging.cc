@@ -4,6 +4,7 @@
 
 #include "src/base/logging.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdarg>
 #include <cstdio>
@@ -141,6 +142,29 @@ DEFINE_PRINT_CHECK_OPERAND_CHAR(char)
 DEFINE_PRINT_CHECK_OPERAND_CHAR(signed char)
 DEFINE_PRINT_CHECK_OPERAND_CHAR(unsigned char)
 #undef DEFINE_PRINT_CHECK_OPERAND_CHAR
+
+namespace detail {
+std::string* FormatCheckOpString(const char* msg, std::string_view lhs_str,
+                                 std::string_view rhs_str) {
+  constexpr size_t kMaxInlineLength = 50;
+  std::string_view msg_view(msg);
+  const bool is_inline =
+      std::max(lhs_str.size(), rhs_str.size()) <= kMaxInlineLength;
+  const std::string_view prefix = is_inline ? " (" : "\n   ";
+  const std::string_view sep = is_inline ? " vs. " : "\n vs.\n   ";
+  const std::string_view suffix = is_inline ? ")" : "\n";
+  std::string* result = new std::string();
+  result->reserve(msg_view.size() + prefix.size() + lhs_str.size() +
+                  sep.size() + rhs_str.size() + suffix.size());
+  result->append(msg_view);
+  result->append(prefix);
+  result->append(lhs_str);
+  result->append(sep);
+  result->append(rhs_str);
+  result->append(suffix);
+  return result;
+}
+}  // namespace detail
 
 // Explicit instantiations for commonly used comparisons.
 #define DEFINE_MAKE_CHECK_OP_STRING(type)                           \

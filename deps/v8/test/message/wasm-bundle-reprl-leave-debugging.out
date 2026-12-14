@@ -1,0 +1,9 @@
+part 1: true
+fuzzcode.js:8: Error: part 1 throws
+throw new Error("part 1 throws");
+^
+Error: part 1 throws
+    at fuzzcode.js:8:7
+
+part 2 same module: false
+part 2 new module: false

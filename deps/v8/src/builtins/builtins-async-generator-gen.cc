@@ -233,8 +233,7 @@ void AsyncGeneratorBuiltinsAssembler::AsyncGeneratorAwaitResume(
                                  offsetof(JSGeneratorObject, resume_mode_),
                                  SmiConstant(resume_mode));
 
-  CallBuiltin(Builtin::kResumeGeneratorTrampoline, context, value,
-              async_generator_object);
+  CallResumeGeneratorTrampolineAndCatch(context, async_generator_object, value);
 
   TailCallBuiltin(Builtin::kAsyncGeneratorResumeNext, context,
                   async_generator_object);
@@ -497,8 +496,8 @@ TF_BUILTIN(AsyncGeneratorResumeNext, AsyncGeneratorBuiltinsAssembler) {
     StoreObjectFieldNoWriteBarrier(
         generator, offsetof(JSGeneratorObject, resume_mode_), resume_type);
 
-    CallBuiltin(Builtin::kResumeGeneratorTrampoline, context,
-                LoadValueFromAsyncGeneratorRequest(next), generator);
+    CallResumeGeneratorTrampolineAndCatch(
+        context, generator, LoadValueFromAsyncGeneratorRequest(next));
     var_state = LoadGeneratorState(generator);
     var_next = LoadFirstAsyncGeneratorRequestFromQueue(generator);
     Goto(&start);

@@ -211,11 +211,24 @@ class CompactOperationPrinter_Constant extends CompactOperationPrinter {
 
     const options = this.parseOptions(properties, 1);
     // Format of {options[0]} is "kind: value".
-    let [key, value] = options[0].split(":").map(x => x.trim());
+    const colon = options[0].indexOf(':');
+    if (colon < 0) {
+      throw new CompactOperationError(
+          `Unexpected constant option "${options[0]}"`);
+    }
+    const key = options[0].substring(0, colon).trim();
+    const value = options[0].substring(colon + 1).trim();
     this.kind = toEnum(Constant_Kind, key);
     this.value = value;
+    // Strip trailing hex bits on non-NaN floats in compact inline view while
+    // keeping the full value in hover Properties.
+    if ((this.kind === Constant_Kind.Float32 ||
+         this.kind === Constant_Kind.Float64) &&
+        !this.value.toLowerCase().includes('nan')) {
+      this.value = this.value.replace(/\s+\(0x[0-9a-fA-F]+\)$/, '');
+    }
     // We try to strip the address away if we have something else.
-    let index = this.value.search(/\s|</);
+    const index = this.value.search(/\s|</);
     if(this.value.startsWith("0x") && index > 0) {
       this.value = this.value.substring(index);
     }
@@ -528,21 +541,30 @@ class CompactOperationPrinter_Load extends CompactOperationPrinter {
       this.maybeUnaligned = true;
       ++idx;
     }
-    if(chooseOption(options[idx], 1, "protected") === 0) {
+    if (chooseOption(options[idx], 2, 'protected', 'trapping') < 2) {
       this.withTrapHandler = true;
+      ++idx;
+    }
+    if (chooseOption(options[idx], 1, 'immutable') === 0) {
+      ++idx;
+    }
+    if (idx < options.length &&
+        options[idx].startsWith('atomic with memory order ')) {
       ++idx;
     }
     this.loadedRep = toEnum(MemoryRepresentation, options[idx++]);
     this.resultRep = toEnum(RegisterRepresentation, options[idx++]);
-    if(idx < options.length && options[idx].startsWith("element size: 2^")) {
+    if (idx < options.length && options[idx].startsWith('element size: 2^')) {
       this.elementSizeLog2 = parseInt(options[idx].substring("element size: 2^".length));
       ++idx;
     }
-    if(idx < options.length) {
-      if(!options[idx].startsWith("offset: ")) {
-        throw new CompactOperationError(`Option "${options[idx]}" expected to start with "offset: "`);
-      }
+    if (idx < options.length && options[idx].startsWith('offset: ')) {
       this.offset = parseInt(options[idx].substring("offset: ".length));
+      ++idx;
+    }
+    while (idx < options.length) {
+      chooseOption(
+          options[idx++], undefined, 'not load eliminable', 'shared_base');
     }
   }
 
@@ -606,11 +628,15 @@ class CompactOperationPrinter_Store extends CompactOperationPrinter {
     if(idx < options.length && options[idx].startsWith("offset: ")) {
       this.offset = parseInt(options[idx++].substring("offset: ".length));
     }
-    if(idx < options.length) {
-      if(options[idx] !== "initializing") {
-        throw new CompactOperationError(`Option "${options[idx]}" expected to be "initializing`);
-      }
+    if (idx < options.length && options[idx] === 'initializing') {
       this.maybeInitializingOrTransitioning = true;
+      ++idx;
+    }
+    if (idx < options.length) {
+      chooseOption(options[idx++], undefined, 'not load eliminable');
+    }
+    if (idx < options.length) {
+      throw new CompactOperationError(`Unexpected option "${options[idx]}"`);
     }
   }
 
@@ -759,15 +785,15 @@ export class TurboshaftGraphOperation extends Node<TurboshaftGraphEdge<Turboshaf
 
   public buildOperationText(compact: boolean): string {
     if(!compact) {
-      return this.getNonCompactedOperationText();
+      return escapeHTML(this.getNonCompactedOperationText());
     }
     const that = this;
     if(this.compactPrinter) {
       return this.compactPrinter.Print(this.id, n => that.printInput(this.inputs[n].source));
     } else if(this.inputs.length == 0) {
-      return `v${this.id} ${this.title}`;
+      return `v${this.id} ${escapeHTML(this.title)}`;
     } else {
-      return `v${this.id} ${this.title}(${this.inputs.map(input => that.printInput(input.source)).join(", ")})`;
+      return `v${this.id} ${escapeHTML(this.title)}(${this.inputs.map(input => that.printInput(input.source)).join(", ")})`;
     }
   }
 

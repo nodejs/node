@@ -67,8 +67,6 @@ transitioning macro FuflfillPromiseReactionJob(
 }
 
 // https://tc39.es/ecma262/#sec-promisereactionjob
-extern builtin ResumeGeneratorTrampoline(Context, JSAny, JSGeneratorObject):
-    JSAny;
 extern builtin AsyncGeneratorResumeNext(Context, JSAsyncGeneratorObject): JSAny;
 
 transitioning macro ResumeGenerator(
@@ -84,7 +82,8 @@ transitioning macro ResumeGenerator(
     const asyncGen = %RawDownCast<JSAsyncGeneratorObject>(generator);
     asyncGen.is_awaiting = SmiConstant(0);
   }
-  ResumeGeneratorTrampoline(context, argument, generator);
+  generator::CallResumeGeneratorTrampolineAndCatch(
+      context, generator, argument);
   if (Is<JSAsyncGeneratorObject>(generator)) {
     const asyncGen = %RawDownCast<JSAsyncGeneratorObject>(generator);
     AsyncGeneratorResumeNext(context, asyncGen);

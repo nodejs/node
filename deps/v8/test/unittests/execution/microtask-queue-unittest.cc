@@ -13,6 +13,7 @@
 #include "include/v8-data.h"
 #include "include/v8-external.h"
 #include "include/v8-function.h"
+#include "src/debug/debug-interface.h"
 #include "src/heap/factory.h"
 #include "src/objects/foreign.h"
 #include "src/objects/js-array-inl.h"
@@ -20,6 +21,7 @@
 #include "src/objects/objects-inl.h"
 #include "src/objects/promise-inl.h"
 #include "src/objects/visitors.h"
+#include "test/common/flag-utils.h"
 #include "test/unittests/heap/heap-utils.h"
 #include "test/unittests/test-utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -58,8 +60,8 @@ class WithFinalizationRegistryMixin : public TMixin {
   static void SetUpTestSuite() {
     CHECK_NULL(save_flags_);
     save_flags_ = new SaveFlags();
-    v8_flags.expose_gc = true;
-    v8_flags.allow_natives_syntax = true;
+    v8_flags.expose_gc.Set(true);
+    v8_flags.allow_natives_syntax.Set(true);
     TMixin::SetUpTestSuite();
   }
 
@@ -88,8 +90,11 @@ using TestWithNativeContextAndFinalizationRegistry =  //
 
 namespace {
 
-void DummyPromiseHook(PromiseHookType type, Local<Promise> promise,
-                      Local<Value> parent) {}
+class DummyAsyncEventDelegate : public debug::AsyncEventDelegate {
+ public:
+  void AsyncEventOccurred(debug::DebugAsyncActionType type, int id,
+                          bool is_blackboxed, int skip_frame_count) override {}
+};
 
 }  // namespace
 
@@ -141,9 +146,9 @@ class MicrotaskQueueTest
     native_context()->set_microtask_queue(isolate(), microtask_queue());
 
     if (GetParam().runtime_promise_hook) {
-      // Use a PromiseHook to switch the implementation to ResolvePromise
-      // runtime, instead of ResolvePromise builtin.
-      v8_isolate()->SetPromiseHook(&DummyPromiseHook);
+      // Use an AsyncEventDelegate to switch the implementation to
+      // ResolvePromise runtime, instead of ResolvePromise builtin.
+      isolate()->set_async_event_delegate(&async_event_delegate_);
     }
   }
 
@@ -151,6 +156,9 @@ class MicrotaskQueueTest
     if (microtask_queue()) {
       microtask_queue()->RunMicrotasks(isolate());
       context()->DetachGlobal();
+    }
+    if (GetParam().runtime_promise_hook) {
+      isolate()->set_async_event_delegate(nullptr);
     }
   }
 
@@ -167,6 +175,7 @@ class MicrotaskQueueTest
   }
 
  private:
+  DummyAsyncEventDelegate async_event_delegate_;
   cppgc::Persistent<MicrotaskQueue> microtask_queue_;
 };
 
@@ -740,6 +749,169 @@ TEST_P(MicrotaskQueueTest, MicrotasksScope) {
   }
   EXPECT_TRUE(ran);
 }
+
+TEST_P(MicrotaskQueueTest,
+       CacheInvalidatedOnGCAndPopulatedByPrepareForContext) {
+  microtask_queue()->set_microtasks_policy(MicrotasksPolicy::kExplicit);
+
+  // Enqueue via Promise to populate the IsolateData microtask queue cache.
+  RunJS("var ran = 0; Promise.resolve().then(() => { ran++; });");
+  EXPECT_EQ(*native_context(), isolate()->current_microtask_native_context());
+  EXPECT_EQ(microtask_queue(),
+            isolate()->isolate_data()->current_microtask_queue());
+
+  // Minor GC must unconditionally clear the cache.
+  InvokeMinorGC(isolate());
+  EXPECT_EQ(Smi::zero(), isolate()->current_microtask_native_context());
+  EXPECT_EQ(nullptr, isolate()->isolate_data()->current_microtask_queue());
+
+  // Enqueue a second microtask to repopulate, then run Major GC.
+  RunJS("Promise.resolve().then(() => { ran++; });");
+  EXPECT_EQ(*native_context(), isolate()->current_microtask_native_context());
+  EXPECT_EQ(microtask_queue(),
+            isolate()->isolate_data()->current_microtask_queue());
+
+  InvokeAtomicMajorGC(isolate());
+  EXPECT_EQ(Smi::zero(), isolate()->current_microtask_native_context());
+  EXPECT_EQ(nullptr, isolate()->isolate_data()->current_microtask_queue());
+
+  // RunMicrotasks::PrepareForContext must repopulate the cache on miss and
+  // reuse it for the second microtask.
+  EXPECT_EQ(2, microtask_queue()->RunMicrotasks(isolate()));
+  EXPECT_EQ(2, Smi::ToInt(*RunJS<Smi>("ran")));
+  EXPECT_EQ(*native_context(), isolate()->current_microtask_native_context());
+  EXPECT_EQ(microtask_queue(),
+            isolate()->isolate_data()->current_microtask_queue());
+}
+
+TEST_P(MicrotaskQueueTest, CacheInvalidatedOnDetachMidRunMicrotasks) {
+  microtask_queue()->set_microtasks_policy(MicrotasksPolicy::kExplicit);
+
+  Local<v8::Context> sub_context = v8::Context::New(v8_isolate());
+  Utils::OpenDirectHandle(*sub_context)
+      ->native_context()
+      ->set_microtask_queue(isolate(), microtask_queue());
+
+  DirectHandle<JSArray> ran;
+  {
+    v8::Context::Scope scope(sub_context);
+    ran = RunJS<JSArray>("var ran = [false, false]; ran");
+    RunJS("Promise.resolve().then(() => { ran[0] = true; });");
+    // Enqueue a C++ callback in between that detaches sub_context while
+    // last_entered_context == sub_nc and the cache holds (sub_nc, mq).
+    Enqueue([&sub_context]() { sub_context->DetachGlobal(); });
+    RunJS("Promise.resolve().then(() => { ran[1] = true; });");
+  }
+
+  // RunMicrotasks executes: microtask 0 (populates cache + sets
+  // last_entered_context = sub_nc), callback (detaches sub_context and clears
+  // cache), microtask 1 (must bail out in PrepareForContext!).
+  microtask_queue()->RunMicrotasks(isolate());
+  EXPECT_TRUE(IsTrue(*Object::GetElement(isolate(), ran, 0).ToHandleChecked()));
+  EXPECT_TRUE(
+      IsFalse(*Object::GetElement(isolate(), ran, 1).ToHandleChecked()));
+  EXPECT_EQ(Smi::zero(), isolate()->current_microtask_native_context());
+  EXPECT_EQ(nullptr, isolate()->isolate_data()->current_microtask_queue());
+}
+
+TEST_P(MicrotaskQueueTest, CacheInvalidatedOnSetMicrotaskQueue) {
+  microtask_queue()->set_microtasks_policy(MicrotasksPolicy::kExplicit);
+  MicrotaskQueue* other_mq = MicrotaskQueue::New(isolate());
+  cppgc::Persistent<MicrotaskQueue> keep_alive(other_mq);
+
+  // Populate cache with native_context().
+  RunJS("Promise.resolve().then(() => {});");
+  EXPECT_EQ(*native_context(), isolate()->current_microtask_native_context());
+  EXPECT_EQ(microtask_queue(),
+            isolate()->isolate_data()->current_microtask_queue());
+  microtask_queue()->RunMicrotasks(isolate());
+
+  // SetMicrotaskQueue requires no entered context.
+  context()->Exit();
+  context()->SetMicrotaskQueue(other_mq);
+  EXPECT_EQ(Smi::zero(), isolate()->current_microtask_native_context());
+  EXPECT_EQ(nullptr, isolate()->isolate_data()->current_microtask_queue());
+
+  // Restore original queue and re-enter for TearDown.
+  context()->SetMicrotaskQueue(microtask_queue());
+  context()->Enter();
+}
+
+#ifdef V8_COMPRESS_POINTERS
+TEST_P(MicrotaskQueueTest, CacheSafeUnderHandleAliasingAndGC) {
+  microtask_queue()->set_microtasks_policy(MicrotasksPolicy::kExplicit);
+
+  // Regression test for crbug.com/508092629: simulate in-sandbox corruption
+  // aliasing a custom realm's CppHeapPointerHandle into main's NativeContext.
+  // The corruption intentionally breaks invariants checked by --verify-heap.
+#ifdef VERIFY_HEAP
+  FlagScope<bool> no_verify_heap(&v8_flags.verify_heap, false);
+#endif
+  DirectHandle<NativeContext> main_nc = native_context();
+  CppHeapPointerSlot main_slot =
+      main_nc->RawCppHeapPointerField(NativeContext::kMicrotaskQueueOffset);
+  CppHeapPointerHandle main_handle = main_slot.Relaxed_LoadHandle();
+
+  // Populate cache with aliased custom handle, restore main's handle,
+  // drop and sweep the custom MicrotaskQueue while main_nc stays alive, then
+  // enqueue >kMinimumCapacity microtasks in main_nc to force buffer growth.
+  {
+    cppgc::WeakPersistent<MicrotaskQueue> weak_custom_mq;
+    {
+      v8::HandleScope scope(v8_isolate());
+      MicrotaskQueue* custom_mq = MicrotaskQueue::New(isolate());
+      custom_mq->set_microtasks_policy(MicrotasksPolicy::kExplicit);
+      weak_custom_mq = custom_mq;
+      Local<v8::Context> sub_context = v8::Context::New(
+          v8_isolate(), nullptr, MaybeLocal<ObjectTemplate>(),
+          MaybeLocal<Value>(), DeserializeInternalFieldsCallback(), custom_mq);
+      Tagged<NativeContext> sub_nc =
+          Utils::OpenDirectHandle(*sub_context)->native_context();
+      CppHeapPointerHandle custom_handle =
+          sub_nc->RawCppHeapPointerField(NativeContext::kMicrotaskQueueOffset)
+              .Relaxed_LoadHandle();
+
+      // Alias custom handle into main_nc and populate the IsolateData cache.
+      main_slot.Release_StoreHandle(custom_handle);
+      RunJS("Promise.resolve().then(() => {});");
+      EXPECT_EQ(*main_nc, isolate()->current_microtask_native_context());
+      EXPECT_EQ(custom_mq,
+                isolate()->isolate_data()->current_microtask_queue());
+
+      // Restore main_nc's handle so main_nc no longer traces custom_mq, and
+      // clear custom_mq's pending microtasks. sub_context is not detached
+      // since that would invalidate the cache independently of the GC.
+      main_slot.Release_StoreHandle(main_handle);
+      custom_mq->ClearMicrotasks();
+      EXPECT_EQ(*main_nc, isolate()->current_microtask_native_context());
+      EXPECT_EQ(custom_mq,
+                isolate()->isolate_data()->current_microtask_queue());
+    }
+
+    // Force complete unified-heap GC & sweeping without conservative stack
+    // scanning; custom_mq must be reclaimed while main_nc remains alive.
+    {
+      DisableConservativeStackScanningScopeForTesting no_stack_scanning(
+          isolate()->heap());
+      InvokeAtomicMajorGC(isolate());
+      InvokeAtomicMajorGC(isolate());
+    }
+    EXPECT_EQ(nullptr, weak_custom_mq.Get());
+    EXPECT_EQ(Smi::zero(), isolate()->current_microtask_native_context());
+    EXPECT_EQ(nullptr, isolate()->isolate_data()->current_microtask_queue());
+
+    // Enqueue 20 microtasks (> kMinimumCapacity = 8) in main_nc; must use
+    // main's live queue without dereferencing freed custom_mq.
+    RunJS(
+        "var count = 0;"
+        "for (let i = 0; i < 20; i++) {"
+        "  Promise.resolve().then(() => { count++; });"
+        "}");
+    EXPECT_EQ(20, microtask_queue()->RunMicrotasks(isolate()));
+    EXPECT_EQ(20, Smi::ToInt(*RunJS<Smi>("count")));
+  }
+}
+#endif  // V8_COMPRESS_POINTERS
 
 INSTANTIATE_TEST_SUITE_P(
     , MicrotaskQueueTest,

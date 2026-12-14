@@ -18,7 +18,6 @@
 #include "src/objects/property-descriptor-object.h"
 #include "src/objects/property-descriptor.h"
 #include "src/objects/property-details.h"
-#include "src/objects/swiss-name-dictionary-inl.h"
 #include "src/runtime/runtime.h"
 
 namespace v8 {
@@ -240,6 +239,10 @@ RUNTIME_FUNCTION(Runtime_IsDictPropertyConstTrackingEnabled) {
       V8_DICT_PROPERTY_CONST_TRACKING_BOOL);
 }
 
+RUNTIME_FUNCTION(Runtime_IsDictPrototypesEnabled) {
+  return ReadOnlyRoots(isolate).boolean_value(V8_DICT_PROTOTYPES_BOOL);
+}
+
 RUNTIME_FUNCTION(Runtime_AddDictionaryProperty) {
   HandleScope scope(isolate);
   DirectHandle<JSObject> receiver = args.at<JSObject>(0);
@@ -248,29 +251,19 @@ RUNTIME_FUNCTION(Runtime_AddDictionaryProperty) {
 
   DCHECK(IsUniqueName(*name));
 
+  PropertyAttributes attributes = name->IsAnyPrivate() ? DONT_ENUM : NONE;
   PropertyDetails property_details(
-      PropertyKind::kData, NONE,
+      PropertyKind::kData, attributes,
       PropertyDetails::kConstIfDictConstnessTracking);
-  if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-    DirectHandle<SwissNameDictionary> dictionary(
-        receiver->property_dictionary_swiss(), isolate);
-    dictionary = SwissNameDictionary::Add(isolate, dictionary, name, value,
-                                          property_details);
-    // TODO(pthier): Add flags to swiss dictionaries and track interesting
-    // symbols.
-    receiver->SetProperties(*dictionary);
-  } else {
-    DirectHandle<NameDictionary> dictionary(receiver->property_dictionary(),
-                                            isolate);
-    ASSIGN_RETURN_FAILURE_ON_EXCEPTION(
-        isolate, dictionary,
-        NameDictionary::Add(isolate, dictionary, name, value,
-                            property_details));
-    if (name->IsInteresting(isolate)) {
-      dictionary->set_may_have_interesting_properties(true);
-    }
-    receiver->SetProperties(*dictionary);
+  DirectHandle<NameDictionary> dictionary(receiver->property_dictionary(),
+                                          isolate);
+  ASSIGN_RETURN_FAILURE_ON_EXCEPTION(
+      isolate, dictionary,
+      NameDictionary::Add(isolate, dictionary, name, value, property_details));
+  if (name->IsInteresting(isolate)) {
+    dictionary->set_may_have_interesting_properties(true);
   }
+  receiver->SetProperties(*dictionary);
 
   return *value;
 }
@@ -278,6 +271,7 @@ RUNTIME_FUNCTION(Runtime_AddDictionaryProperty) {
 RUNTIME_FUNCTION(Runtime_AddPrivateBrand) {
   HandleScope scope(isolate);
   DCHECK_EQ(args.length(), 4);
+  CHECK(IsJSReceiver(args[0]));
   DirectHandle<JSReceiver> receiver = args.at<JSReceiver>(0);
   DirectHandle<Symbol> brand = args.at<Symbol>(1);
   DirectHandle<Context> context = args.at<Context>(2);
@@ -286,12 +280,16 @@ RUNTIME_FUNCTION(Runtime_AddPrivateBrand) {
 
   LookupIterator it(isolate, receiver, brand, LookupIterator::OWN);
 
-  if (it.IsFound()) {
-    THROW_NEW_ERROR_RETURN_FAILURE(
-        isolate,
-        NewTypeError(MessageTemplate::kInvalidPrivateBrandReinitialization,
-                     brand));
-  }
+  // InitializeInstanceElements ( O, constructor )
+  // 1. Let methods be the value of constructor.[[PrivateMethods]].
+  // 2. If methods is not empty, then
+  //   a. If the host is a web browser, then
+  //     i. Perform ? HostEnsureCanAddPrivateElement(O).
+  //   b. If ? IsExtensible(O) is false, throw a TypeError exception.
+  //   c. For each PrivateElement method of methods, do
+  //     i. Perform ? PrivateMethodOrAccessorAdd(O, method).
+  MAYBE_RETURN(JSReceiver::CheckPrivateNameStore(&it, true),
+               ReadOnlyRoots(isolate).exception());
 
   PropertyAttributes attributes =
       static_cast<PropertyAttributes>(DONT_ENUM | DONT_DELETE | READ_ONLY);
@@ -307,13 +305,9 @@ RUNTIME_FUNCTION(Runtime_AddPrivateBrand) {
   DCHECK_EQ(context->scope_info()->scope_type(), ScopeType::CLASS_SCOPE);
   Maybe<bool> added_brand = Object::AddDataProperty(
       &it, context, attributes, Just(kThrowOnError), StoreOrigin::kMaybeKeyed);
-  // Objects in shared space are fixed shape, so private symbols cannot be
-  // added.
-  if (V8_UNLIKELY(IsAlwaysSharedSpaceJSObject(*receiver))) {
-    CHECK(added_brand.IsNothing());
+  if (added_brand.IsNothing()) {
     return ReadOnlyRoots(isolate).exception();
   }
-  CHECK(added_brand.IsJust());
   return *receiver;
 }
 
@@ -462,7 +456,8 @@ RUNTIME_FUNCTION(Runtime_OptimizeObjectForAddingMultipleProperties) {
   int properties = args.smi_value_at(1);
   // Conservative upper limit to prevent fuzz tests from going OOM.
   if (properties > 100000) return isolate->ThrowIllegalOperation();
-  if (object->HasFastProperties() && !IsJSGlobalProxy(*object)) {
+  if (object->HasFastProperties() && object->map()->is_extensible() &&
+      !IsJSGlobalProxy(*object)) {
     JSObject::NormalizeProperties(isolate, object, KEEP_INOBJECT_PROPERTIES,
                                   properties, "OptimizeForAdding");
   }
@@ -652,28 +647,12 @@ RUNTIME_FUNCTION(Runtime_GetProperty) {
         }
       } else if (!lookup_start_object->HasFastProperties()) {
         // Attempt dictionary lookup.
-        if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-          Tagged<SwissNameDictionary> dictionary =
-              lookup_start_object->property_dictionary_swiss();
-          InternalIndex entry = dictionary->FindEntry(isolate, *key);
-          if (entry.is_found() &&
-              (dictionary->DetailsAt(entry).kind() == PropertyKind::kData)) {
-            Tagged<Object> val = dictionary->ValueAt(entry);
-            if (!IsSharedFunctionInfo(val)) {
-              return val;
-            }
-          }
-        } else {
-          Tagged<NameDictionary> dictionary =
-              lookup_start_object->property_dictionary();
-          InternalIndex entry = dictionary->FindEntry(isolate, key);
-          if ((entry.is_found()) &&
-              (dictionary->DetailsAt(entry).kind() == PropertyKind::kData)) {
-            Tagged<Object> val = dictionary->ValueAt(entry);
-            if (!IsSharedFunctionInfo(val)) {
-              return val;
-            }
-          }
+        Tagged<NameDictionary> dictionary =
+            lookup_start_object->property_dictionary();
+        InternalIndex entry = dictionary->FindEntry(isolate, key);
+        if ((entry.is_found()) &&
+            (dictionary->DetailsAt(entry).kind() == PropertyKind::kData)) {
+          return dictionary->ValueAt(entry);
         }
       }
     } else if (IsSmi(*key_obj)) {
@@ -687,7 +666,7 @@ RUNTIME_FUNCTION(Runtime_GetProperty) {
       if (IsDoubleElementsKind(elements_kind)) {
         if (Smi::ToInt(*key_obj) >=
             static_cast<int>(
-                lookup_start_object->elements()->ulength().value())) {
+                lookup_start_object->elements()->length().value())) {
           elements_kind = IsHoleyElementsKind(elements_kind) ? HOLEY_ELEMENTS
                                                              : PACKED_ELEMENTS;
           JSObject::TransitionElementsKind(isolate, lookup_start_object,
@@ -789,15 +768,6 @@ RUNTIME_FUNCTION(Runtime_ShrinkNameDictionary) {
   return *NameDictionary::Shrink(isolate, dictionary);
 }
 
-RUNTIME_FUNCTION(Runtime_ShrinkSwissNameDictionary) {
-  HandleScope scope(isolate);
-  DCHECK_EQ(1, args.length());
-  DirectHandle<SwissNameDictionary> dictionary =
-      args.at<SwissNameDictionary>(0);
-
-  return *SwissNameDictionary::Shrink(isolate, dictionary);
-}
-
 // ES6 section 12.9.3, operator in.
 RUNTIME_FUNCTION(Runtime_HasProperty) {
   HandleScope scope(isolate);
@@ -861,6 +831,7 @@ RUNTIME_FUNCTION(Runtime_NewObject) {
   HandleScope scope(isolate);
   DCHECK_EQ(2, args.length());
   DirectHandle<JSFunction> target = args.at<JSFunction>(0);
+  CHECK(IsJSReceiver(args[1]));
   DirectHandle<JSReceiver> new_target = args.at<JSReceiver>(1);
   RETURN_RESULT_OR_FAILURE(
       isolate,
@@ -871,6 +842,7 @@ RUNTIME_FUNCTION(Runtime_GetDerivedMap) {
   HandleScope scope(isolate);
   DCHECK_EQ(3, args.length());
   DirectHandle<JSFunction> target = args.at<JSFunction>(0);
+  CHECK(IsJSReceiver(args[1]));
   DirectHandle<JSReceiver> new_target = args.at<JSReceiver>(1);
   DirectHandle<Object> rab_gsab = args.at(2);
   if (IsTrue(*rab_gsab)) {
@@ -1181,8 +1153,8 @@ RUNTIME_FUNCTION(Runtime_CopyDataPropertiesWithExcludedPropertiesOnStack) {
         isolate, source, MaybeDirectHandle<Object>());
   }
 
-  DirectHandleVector<Object> excluded_properties(isolate,
-                                                 excluded_property_count);
+  DirectHandleSmallVector<Object, 8> excluded_properties(
+      isolate, excluded_property_count);
   for (int i = 0; i < excluded_property_count; i++) {
     // Because the excluded properties on stack is from high address
     // to low address, so we need to use sub
@@ -1410,7 +1382,7 @@ Maybe<bool> CollectPrivateMembersFromReceiver(
     }
   }
 
-  uint32_t keys_len = keys->ulength().value();
+  const uint32_t keys_len = keys->length().value();
   for (uint32_t i = 0; i < keys_len; ++i) {
     DirectHandle<Object> obj_key(keys->get(i), isolate);
     Handle<Symbol> symbol(Cast<Symbol>(*obj_key), isolate);
@@ -1493,14 +1465,14 @@ MaybeDirectHandle<Object> Runtime::GetPrivateMember(
     case PrivateMemberType::kPrivateAccessor: {
       // The accessors are collected from the contexts, so there is no need to
       // perform brand checks.
-      auto pair = Cast<AccessorPair>(result.value);
-      if (IsNull(pair->getter())) {
+      DirectHandle<AccessorPair> pair = CheckedCast<AccessorPair>(result.value);
+      Tagged<Object> raw_getter = pair->getter();
+      if (IsNull(raw_getter)) {
         THROW_NEW_ERROR(
             isolate,
             NewError(MessageTemplate::kInvalidPrivateGetterAccess, desc));
       }
-      DCHECK(IsJSFunction(pair->getter()));
-      DirectHandle<JSFunction> getter(Cast<JSFunction>(pair->getter()),
+      DirectHandle<JSFunction> getter(CheckedCast<JSFunction>(raw_getter),
                                       isolate);
       return Execution::Call(isolate, getter, receiver, {});
     }
@@ -1529,15 +1501,15 @@ MaybeDirectHandle<Object> Runtime::SetPrivateMember(
     case PrivateMemberType::kPrivateAccessor: {
       // The accessors are collected from the contexts, so there is no need to
       // perform brand checks.
-      auto pair = Cast<AccessorPair>(result.value);
-      if (IsNull(pair->setter())) {
+      DirectHandle<AccessorPair> pair = CheckedCast<AccessorPair>(result.value);
+      Tagged<Object> raw_setter = pair->setter();
+      if (IsNull(raw_setter)) {
         THROW_NEW_ERROR(
             isolate,
             NewError(MessageTemplate::kInvalidPrivateSetterAccess, desc));
       }
-      DCHECK(IsJSFunction(pair->setter()));
       DirectHandle<Object> args[] = {value};
-      DirectHandle<JSFunction> setter(Cast<JSFunction>(pair->setter()),
+      DirectHandle<JSFunction> setter(CheckedCast<JSFunction>(raw_setter),
                                       isolate);
       return Execution::Call(isolate, setter, receiver, base::VectorOf(args));
     }
@@ -1600,17 +1572,19 @@ RUNTIME_FUNCTION(Runtime_SetPrivateMember) {
 RUNTIME_FUNCTION(Runtime_LoadPrivateSetter) {
   HandleScope scope(isolate);
   DCHECK_EQ(args.length(), 1);
-  DirectHandle<AccessorPair> pair = args.at<AccessorPair>(0);
-  DCHECK(IsJSFunction(pair->setter()));
-  return pair->setter();
+  DirectHandle<AccessorPair> pair = CheckedCast<AccessorPair>(args.at(0));
+  Tagged<Object> setter = pair->setter();
+  CHECK(IsJSFunction(setter));
+  return setter;
 }
 
 RUNTIME_FUNCTION(Runtime_LoadPrivateGetter) {
   HandleScope scope(isolate);
   DCHECK_EQ(args.length(), 1);
-  DirectHandle<AccessorPair> pair = args.at<AccessorPair>(0);
-  DCHECK(IsJSFunction(pair->getter()));
-  return pair->getter();
+  DirectHandle<AccessorPair> pair = CheckedCast<AccessorPair>(args.at(0));
+  Tagged<Object> getter = pair->getter();
+  CHECK(IsJSFunction(getter));
+  return getter;
 }
 
 RUNTIME_FUNCTION(Runtime_CreatePrivateAccessors) {
@@ -1621,119 +1595,6 @@ RUNTIME_FUNCTION(Runtime_CreatePrivateAccessors) {
   DirectHandle<AccessorPair> pair = isolate->factory()->NewAccessorPair();
   pair->SetComponents(args[0], args[1]);
   return *pair;
-}
-
-// TODO(v8:11330) This is only here while the CSA/Torque implementation of
-// SwissNameDictionary is work in progress.
-RUNTIME_FUNCTION(Runtime_SwissTableAllocate) {
-  HandleScope scope(isolate);
-  int at_least_space_for = args.smi_value_at(0);
-
-  return *isolate->factory()->NewSwissNameDictionary(at_least_space_for,
-                                                     AllocationType::kYoung);
-}
-
-// TODO(v8:11330) This is only here while the CSA/Torque implementation of
-// SwissNameDictionary is work in progress.
-RUNTIME_FUNCTION(Runtime_SwissTableAdd) {
-  HandleScope scope(isolate);
-  DirectHandle<SwissNameDictionary> table = args.at<SwissNameDictionary>(0);
-  DirectHandle<Name> key = args.at<Name>(1);
-  DirectHandle<Object> value = args.at(2);
-  PropertyDetails details(Cast<Smi>(args[3]));
-
-  DCHECK(IsUniqueName(*key));
-
-  return *SwissNameDictionary::Add(isolate, table, key, value, details);
-}
-
-// TODO(v8:11330) This is only here while the CSA/Torque implementation of
-// SwissNameDictionary is work in progress.
-RUNTIME_FUNCTION(Runtime_SwissTableFindEntry) {
-  HandleScope scope(isolate);
-  DisallowGarbageCollection no_gc;
-  auto table = Cast<SwissNameDictionary>(args[0]);
-  Tagged<Name> key = Cast<Name>(args[1]);
-  InternalIndex index = table->FindEntry(isolate, key);
-  return Smi::FromInt(index.is_found()
-                          ? index.as_int()
-                          : SwissNameDictionary::kNotFoundSentinel);
-}
-
-// TODO(v8:11330) This is only here while the CSA/Torque implementation of
-// SwissNameDictionary is work in progress.
-RUNTIME_FUNCTION(Runtime_SwissTableUpdate) {
-  HandleScope scope(isolate);
-  DisallowGarbageCollection no_gc;
-  auto table = Cast<SwissNameDictionary>(args[0]);
-  InternalIndex index(args.smi_value_at(1));
-  Tagged<Object> value = args[2];
-  table->ValueAtPut(index, value);
-
-  PropertyDetails details(Cast<Smi>(args[3]));
-  table->DetailsAtPut(index, details);
-
-  return ReadOnlyRoots(isolate).undefined_value();
-}
-
-// TODO(v8:11330) This is only here while the CSA/Torque implementation of
-// SwissNameDictionary is work in progress.
-RUNTIME_FUNCTION(Runtime_SwissTableDelete) {
-  HandleScope scope(isolate);
-  DirectHandle<SwissNameDictionary> table = args.at<SwissNameDictionary>(0);
-  InternalIndex index(args.smi_value_at(1));
-
-  return *SwissNameDictionary::DeleteEntry(isolate, table, index);
-}
-
-// TODO(v8:11330) This is only here while the CSA/Torque implementation of
-// SwissNameDictionary is work in progress.
-RUNTIME_FUNCTION(Runtime_SwissTableEquals) {
-  HandleScope scope(isolate);
-  DisallowGarbageCollection no_gc;
-  auto table = Cast<SwissNameDictionary>(args[0]);
-  auto other = Cast<SwissNameDictionary>(args[0]);
-  return Smi::FromInt(table->EqualsForTesting(other));
-}
-
-// TODO(v8:11330) This is only here while the CSA/Torque implementation of
-// SwissNameDictionary is work in progress.
-RUNTIME_FUNCTION(Runtime_SwissTableElementsCount) {
-  HandleScope scope(isolate);
-  DisallowGarbageCollection no_gc;
-  auto table = Cast<SwissNameDictionary>(args[0]);
-  return Smi::FromInt(table->NumberOfElements());
-}
-
-// TODO(v8:11330) This is only here while the CSA/Torque implementation of
-// SwissNameDictionary is work in progress.
-RUNTIME_FUNCTION(Runtime_SwissTableKeyAt) {
-  HandleScope scope(isolate);
-  DisallowGarbageCollection no_gc;
-  auto table = Cast<SwissNameDictionary>(args[0]);
-  InternalIndex index(args.smi_value_at(1));
-  return table->KeyAt(index);
-}
-
-// TODO(v8:11330) This is only here while the CSA/Torque implementation of
-// SwissNameDictionary is work in progress.
-RUNTIME_FUNCTION(Runtime_SwissTableValueAt) {
-  HandleScope scope(isolate);
-  DisallowGarbageCollection no_gc;
-  auto table = Cast<SwissNameDictionary>(args[0]);
-  InternalIndex index(args.smi_value_at(1));
-  return table->ValueAt(index);
-}
-
-// TODO(v8:11330) This is only here while the CSA/Torque implementation of
-// SwissNameDictionary is work in progress.
-RUNTIME_FUNCTION(Runtime_SwissTableDetailsAt) {
-  HandleScope scope(isolate);
-  DisallowGarbageCollection no_gc;
-  auto table = Cast<SwissNameDictionary>(args[0]);
-  InternalIndex index(args.smi_value_at(1));
-  PropertyDetails d = table->DetailsAt(index);
-  return d.AsSmi();
 }
 
 RUNTIME_FUNCTION(Runtime_IterableToListWithInterceptor) {
@@ -1780,6 +1641,9 @@ RUNTIME_FUNCTION(Runtime_CheckFastIterableToListPrototype) {
   // Switch prototype to fast mode in order to ensure that constness tracking
   // will invalidate the prototype's validity cell in case of modification.
   JSObject::MakePrototypesFast(prototype, kStartAtReceiver, isolate);
+  if (!V8_DICT_PROTOTYPES_BOOL && !prototype->HasFastProperties()) {
+    return ReadOnlyRoots(isolate).false_value();
+  }
 
   // 1. Check if the prototype has expected [Symbol.iterator] property (kData
   // and kConst).
@@ -1860,8 +1724,8 @@ RUNTIME_FUNCTION(Runtime_CheckFastIterableToListPrototype) {
     //  - <name, intrinsic marker, property details, property value>
     //    (intrinsic data property).
     // See ApiNatives::AddDataProperty()/AddAccessorProperty() for details.
-    int properties_length = properties->length();
-    for (int i = 0; i < properties_length;) {
+    const uint32_t properties_length = properties->length().value();
+    for (uint32_t i = 0; i < properties_length;) {
       Tagged<Name> name = Cast<Name>(properties->get(i++));
       Tagged<Object> intrinsic_marker_or_details = properties->get(i++);
       if (IsSmi(intrinsic_marker_or_details)) {

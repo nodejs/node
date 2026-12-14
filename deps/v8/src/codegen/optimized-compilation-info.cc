@@ -45,7 +45,7 @@ OptimizedCompilationInfo::OptimizedCompilationInfo(
   // Collect source positions for optimized code when profiling or if debugger
   // is active, to be able to get more precise source positions at the price of
   // more memory consumption.
-  if (isolate->NeedsDetailedOptimizedCodeLineInfo()) {
+  if (isolate->NeedsSourcePositionTables()) {
     // We might not have source positions if collection fails (e.g. because we
     // run out of stack space).
     if (bytecode_array_->HasSourcePositionTable()) {
@@ -256,6 +256,7 @@ Tagged<JSGlobalObject> OptimizedCompilationInfo::global_object() const {
 int OptimizedCompilationInfo::AddInlinedFunction(
     IndirectHandle<SharedFunctionInfo> inlined_function,
     IndirectHandle<BytecodeArray> inlined_bytecode, SourcePosition pos) {
+  DCHECK(!HasReachedMaxInliningId());
   int id = static_cast<int>(inlined_functions_.size());
   inlined_functions_.push_back(
       InlinedFunctionHolder(inlined_function, inlined_bytecode, pos));

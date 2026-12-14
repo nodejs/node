@@ -38,7 +38,7 @@ let feedbackVectorOffset = Sandbox.getFieldOffset(feedbackCellTypeId, 'value');
 let feedbackVectorLengthOffset =
     Sandbox.getFieldOffset(feedbackVectorTypeId, 'length');
 let feedbackVectorDataOffset =
-    Sandbox.getFieldOffset(feedbackVectorTypeId, 'data');
+    Sandbox.getFieldOffset(feedbackVectorTypeId, 'raw_feedback_slots');
 
 let addr = Sandbox.getAddressOf(load);
 let feedbackCell = getPtr(addr + feedbackCellOffset);

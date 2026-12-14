@@ -59,8 +59,6 @@ extern runtime WasmAllocateDescriptorStruct(
     |WasmCustomMap;
 extern runtime WasmArrayNewSegment(
     Context, WasmTrustedInstanceData, Smi, Smi, Smi, Smi, Map): Object;
-extern runtime WasmStringNewSegmentWtf8(
-    Context, WasmTrustedInstanceData, Smi, Smi, Smi, Smi): String|WasmNull;
 extern runtime WasmArrayInitSegment(
     Context, WasmTrustedInstanceData, Smi, Smi, WasmArray, Smi, Smi,
     Smi): JSAny;
@@ -141,9 +139,6 @@ const kWasmSharedArrayHeaderSize:
 
 extern macro WasmCrossInstanceCallSymbolConstant(): Symbol;
 
-extern macro WasmBuiltinsAssembler::LoadTrustedDataFromInstance(
-    WasmInstanceObject): WasmTrustedInstanceData;
-
 extern macro WasmBuiltinsAssembler::LoadInstanceDataFromFrame():
     WasmTrustedInstanceData;
 
@@ -155,8 +150,6 @@ extern macro WasmBuiltinsAssembler::LoadTablesFromInstanceData(
     WasmTrustedInstanceData): FixedArray;
 extern macro WasmBuiltinsAssembler::LoadFuncRefsFromInstanceData(
     WasmTrustedInstanceData): FixedArray;
-extern macro WasmBuiltinsAssembler::LoadManagedObjectMapsFromInstanceData(
-    WasmTrustedInstanceData): FixedArray;
 extern macro WasmBuiltinsAssembler::LoadContextFromWasmOrJsFrame():
     NativeContext;
 
@@ -165,6 +158,9 @@ extern macro WasmBuiltinsAssembler::StringToFloat64(String): float64;
 extern macro WasmBuiltinsAssembler::InSharedSpace(HeapObject): bool;
 extern macro WasmBuiltinsAssembler::LoadWasmRefFromSlot(
     HeapObject|TaggedZeroPattern, intptr): Object;
+
+extern macro WasmBuiltinsAssembler::SelectCallIndirectTarget(
+    bool, Smi, Symbol): Object;
 
 extern macro SwitchToTheCentralStackIfNeeded(): RawPtr;
 extern macro SwitchFromTheCentralStack(RawPtr): void;
@@ -179,19 +175,6 @@ builtin WasmInt32ToHeapNumber(val: int32): HeapNumber {
 
 builtin WasmInt32ToSharedHeapNumber(val: int32): HeapNumber {
   return AllocateSharedHeapNumberWithValue(Convert<float64>(val));
-}
-
-builtin WasmFuncRefToJS(
-    implicit context: Context)(val: WasmFuncRef|WasmNull): JSFunction|Null {
-  if (val == kWasmNull) return Null;
-
-  const func = Cast<WasmFuncRef>(val) otherwise unreachable;
-  const internal: WasmInternalFunction = func.internal;
-  const maybeExternal: Object = internal.external;
-  if (maybeExternal != Undefined) {
-    return %RawDownCast<JSFunction>(maybeExternal);
-  }
-  tail runtime::WasmInternalFunctionCreateExternal(context, internal);
 }
 
 builtin WasmTaggedNonSmiToInt32(implicit context: Context)(val: HeapObject):
@@ -758,33 +741,57 @@ builtin WasmWaitqueueNew(): HeapObject {
 
 // Type feedback collection support for `call_ref` and `call_indirect`.
 
-// See {TransitiveTypeFeedbackProcessor::ProcessFunction} for the vector layout.
-//
-// TODO(rstz): The counter might overflow if it exceeds the range of a Smi.
-// This can lead to incorrect inlining decisions.
-macro UpdateCallRefOrIndirectIC(
-    vector: FixedArray, index: intptr, target: Object): void {
-  const firstSlot = vector.objects[index];
-  const secondSlot = vector.objects[index + 1];
-  if (TaggedEqual(firstSlot, target)) {
-    // Monomorphic hit. Check for this case first to maximize its performance.
-    const count = UnsafeCast<Smi>(secondSlot) + SmiConstant(1);
-    vector.objects[index + 1] = count;
-    return;
-  }
+// Slow path for `UpdateCallRefOrIndirectIC`. Assumes the caller loaded
+// `firstSlot == vector.objects[index]` and checked
+// `!TaggedEqual(firstSlot, target)`.
+macro UpdateCallRefOrIndirectICSlow(
+    vector: FixedArray, index: intptr, firstSlot: Object,
+    target: Object): void {
   // Check for polymorphic hit; its performance is second-most-important.
   if (Is<FixedArray>(firstSlot)) {
     const entries = UnsafeCast<FixedArray>(firstSlot);
-    for (let i: intptr = 0; i < entries.length_intptr; i += 2) {
-      if (TaggedEqual(entries.objects[i], target)) {
+    const entriesObjects = &entries.objects;
+    const entriesLength = entriesObjects.length;
+    dcheck((entriesLength & 1) == 0);
+    for (let i: intptr = 0; i < entriesLength; i += 2) {
+      // Safe to use UncheckedAtIndex: `0 <= i < entriesLength` is checked by
+      // the loop condition, and `entriesLength` is even (2 slots per entry),
+      // so `i + 1 < entriesLength`. (Even with a corrupted odd in-sandbox
+      // length, `i + 1` stays within the sandbox.)
+      if (TaggedEqual(*entriesObjects.UncheckedAtIndex(i), target)) {
         // Polymorphic hit.
-        const count = UnsafeCast<Smi>(entries.objects[i + 1]) + SmiConstant(1);
-        entries.objects[i + 1] = count;
+        const countSlot = entriesObjects.UncheckedAtIndex(i + 1);
+        const count = UnsafeCast<Smi>(*countSlot) + SmiConstant(1);
+        *countSlot = count;
         return;
       }
     }
+    // Polymorphic miss.
+    const kMaxSlots = kMaxPolymorphism * 2;  // 2 slots per entry.
+    if (Unsigned(entriesLength) >= FromConstexpr<uintptr>(kMaxSlots)) {
+      // Polymorphic to megamorphic transition.
+      vector.objects[index] = ic::kMegamorphicSymbol;
+      // The second slot/counter has already been set to undefined below.
+    } else {
+      // Polymorphic(N) to polymorphic(N+1) transition.
+      const newEntries = UnsafeCast<FixedArray>(AllocateFixedArray(
+          ElementsKind::PACKED_ELEMENTS, entriesLength + 2,
+          AllocationFlag::kNone));
+      for (let i: intptr = 0; i < entriesLength; i++) {
+        newEntries.objects[i] = entries.objects[i];
+      }
+      newEntries.objects[entriesLength] = target;
+      newEntries.objects[entriesLength + 1] = SmiConstant(1);
+      vector.objects[index] = newEntries;
+    }
+    return;
+  }
+  if (firstSlot == ic::kMegamorphicSymbol) {
+    // The "ic::IsMegamorphic(firstSlot)" case doesn't need to do anything.
+    return;
   }
   // All other cases are some sort of miss.
+  const secondSlot = vector.objects[index + 1];
   if (TaggedEqual(secondSlot, SmiConstant(0))) {
     // Was uninitialized.
     // Note that we inspect the second slot (the call count, see feedback vector
@@ -796,29 +803,6 @@ macro UpdateCallRefOrIndirectIC(
     dcheck(TaggedEqual(firstSlot, SmiConstant(0)));
     vector.objects[index] = target;
     vector.objects[index + 1] = SmiConstant(1);
-  } else if (Is<FixedArray>(firstSlot)) {
-    // Polymorphic miss.
-    const entries = UnsafeCast<FixedArray>(firstSlot);
-    const kMaxSlots = kMaxPolymorphism * 2;  // 2 slots per entry.
-    if (entries.length == Unsigned(Int32Constant(kMaxSlots))) {
-      // Polymorphic to megamorphic transition.
-      vector.objects[index] = ic::kMegamorphicSymbol;
-      // The second slot/counter has already been set to undefined below.
-    } else {
-      // Polymorphic(N) to polymorphic(N+1) transition.
-      const newEntries = UnsafeCast<FixedArray>(AllocateFixedArray(
-          ElementsKind::PACKED_ELEMENTS, entries.length_intptr + 2,
-          AllocationFlag::kNone));
-      for (let i: intptr = 0; i < entries.length_intptr; i++) {
-        newEntries.objects[i] = entries.objects[i];
-      }
-      const newIndex = entries.length_intptr;
-      newEntries.objects[newIndex] = target;
-      newEntries.objects[newIndex + 1] = SmiConstant(1);
-      vector.objects[index] = newEntries;
-    }
-  } else if (firstSlot == ic::kMegamorphicSymbol) {
-    // The "ic::IsMegamorphic(firstSlot)" case doesn't need to do anything.
   } else {
     // Monomorphic miss.
     dcheck(
@@ -837,6 +821,43 @@ macro UpdateCallRefOrIndirectIC(
   }
 }
 
+// See {TransitiveTypeFeedbackProcessor::ProcessFunction} for the vector layout.
+//
+// TODO(rstz): The counter might overflow if it exceeds the range of a Smi.
+// This can lead to incorrect inlining decisions.
+macro UpdateCallRefOrIndirectIC(
+    vector: FixedArray, vectorIndex: int32, target: Object): void {
+  const vectorObjects = &vector.objects;
+  let index: intptr;
+  if constexpr (Is64()) {
+    // Zero-extending `vectorIndex` to 64-bit `intptr` puts `index` in
+    // `[0, 2^32 - 1]`, so `index + 1` is in `[1, 2^32]` (cannot overflow
+    // 64-bit `intptr`). Since `vectorObjects.length` is a zero-extended
+    // `uint32` (`[0, 2^32 - 1]`), a single check `index + 1 >= length` proves
+    // both `0 <= index < length` and `0 <= index + 1 < length` (and rejects
+    // `vectorIndex == -1` and `length <= 1`).
+    index = Signed(Convert<uintptr>(Unsigned(vectorIndex)));
+    if (index + 1 >= vectorObjects.length) unreachable;
+  } else {
+    index = Convert<intptr>(vectorIndex);
+    if (Unsigned(index) >= Unsigned(vectorObjects.length) ||
+        Unsigned(index + 1) >= Unsigned(vectorObjects.length)) {
+      unreachable;
+    }
+  }
+  // Safe to use UncheckedAtIndex: `0 <= index` and
+  // `index + 1 < vectorObjects.length` are verified above.
+  const firstSlot = *vectorObjects.UncheckedAtIndex(index);
+  if (TaggedEqual(firstSlot, target)) {
+    // Monomorphic hit. Check for this case first to maximize its performance.
+    const countSlot = vectorObjects.UncheckedAtIndex(index + 1);
+    const count = UnsafeCast<Smi>(*countSlot) + SmiConstant(1);
+    *countSlot = count;
+  } else deferred {
+    UpdateCallRefOrIndirectICSlow(vector, index, firstSlot, target);
+  }
+}
+
 // This is the return type of "CallRefIC" and "CallIndirectIC". The type is not
 // used anywhere else; Liftoff uses the two returned values directly.
 struct TargetAndImplicitArg {
@@ -848,11 +869,11 @@ builtin CallRefIC(
     vector: FixedArray, vectorIndex: int32,
     funcref: WasmFuncRef): TargetAndImplicitArg {
   dcheck(Is<WasmFuncRef>(funcref));
-  UpdateCallRefOrIndirectIC(vector, Convert<intptr>(vectorIndex), funcref);
+  UpdateCallRefOrIndirectIC(vector, vectorIndex, funcref);
 
   const internal = funcref.internal;
   return TargetAndImplicitArg{
-    target: internal.raw_call_target,
+    target: internal.call_target,
     implicit_arg: internal.implicit_arg
   };
 }
@@ -864,11 +885,12 @@ builtin CallIndirectIC(
   // only correctly inline same-instance calls anyway). Instead mark it as such,
   // so that we can prevent a deopt loop, see `TransitiveTypeFeedbackProcessor`.
   const instance = LoadInstanceDataFromFrame();
-  const truncatedTargetOrCrossInstance = TaggedEqual(implicitArg, instance) ?
-      SmiTag(Signed(Convert<uintptr>(target) & kSmiMaxValue)) :
-      WasmCrossInstanceCallSymbolConstant();
+  const truncatedTargetOrCrossInstance = SelectCallIndirectTarget(
+      TaggedEqual(implicitArg, instance),
+      SmiTag(Signed(Convert<uintptr>(target) & kSmiMaxValue)),
+      WasmCrossInstanceCallSymbolConstant());
   UpdateCallRefOrIndirectIC(
-      vector, Convert<intptr>(vectorIndex), truncatedTargetOrCrossInstance);
+      vector, vectorIndex, truncatedTargetOrCrossInstance);
 
   return TargetAndImplicitArg{target: target, implicit_arg: implicitArg};
 }
@@ -976,8 +998,6 @@ macro GetRefAt<T: type, From: type>(base: From, offset: intptr): &T {
   return torque_internal::unsafe::NewOffHeapReference<T>(
       %RawDownCast<RawPtr<T>>(base + offset));
 }
-
-extern macro LoadPointerFromRootRegister(intptr): RawPtr;
 
 builtin WasmStringNewWtf8(
     offset: uintptr, size: uint32, memory: uint32, utf8Config: Smi): String
@@ -1134,35 +1154,6 @@ builtin WasmStringNewWtf16Array(
     const context = LoadContextFromWasmOrJsFrame();
     tail runtime::WasmStringNewWtf16Array(
         context, array, SmiFromUint32(start), SmiFromUint32(end), config);
-  }
-}
-
-// For imports based string constants.
-// Always returns a String or WasmNull if it didn't trap; typed "JSAny" to
-// satisfy Torque's type checker for tail calls.
-builtin WasmStringFromDataSegment(
-    segmentLength: uint32, arrayStart: uint32, arrayEnd: uint32,
-    segmentIndex: Smi, segmentOffset: Smi, variant: Smi): JSAny|WasmNull {
-  const trustedData = LoadInstanceDataFromFrame();
-  try {
-    const segmentOffsetU: uint32 = Unsigned(SmiToInt32(segmentOffset));
-    if (segmentLength > Convert<uint32>(kSmiMax) - segmentOffsetU) {
-      goto SegmentOOB;
-    }
-    if (arrayStart > segmentLength) goto ArrayOutOfBounds;
-    if (arrayEnd < arrayStart) goto ArrayOutOfBounds;
-    const arrayLength = arrayEnd - arrayStart;
-    if (arrayLength > segmentLength - arrayStart) goto ArrayOutOfBounds;
-    const smiOffset = Convert<PositiveSmi>(segmentOffsetU + arrayStart)
-        otherwise SegmentOOB;
-    const smiLength = Convert<PositiveSmi>(arrayLength) otherwise SegmentOOB;
-    tail runtime::WasmStringNewSegmentWtf8(
-        LoadContextFromInstanceData(trustedData), trustedData, segmentIndex,
-        smiOffset, smiLength, variant);
-  } label SegmentOOB deferred {
-    tail ThrowWasmTrapElementSegmentOutOfBounds();
-  } label ArrayOutOfBounds deferred {
-    tail ThrowWasmTrapArrayOutOfBounds();
   }
 }
 

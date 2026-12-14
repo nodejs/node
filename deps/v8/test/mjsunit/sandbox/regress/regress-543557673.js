@@ -276,7 +276,7 @@ write32(forgedDescriptors + descriptorKey.offset, hiddenTagSymbol);
 const tableType = Sandbox.getInstanceTypeIdFor('WASM_TABLE_OBJECT_TYPE');
 const entriesOffset = Sandbox.getFieldOffset(tableType, 'entries');
 const fixedArrayType = Sandbox.getInstanceTypeIdFor('FIXED_ARRAY_TYPE');
-const fixedArrayDataOffset = Sandbox.getFieldOffset(fixedArrayType, 'data');
+const fixedArrayDataOffset = Sandbox.getFieldOffset(fixedArrayType, 'objects');
 const exnTableAddress = Sandbox.getAddressOf(a.exports.exceptions);
 const entries = read32(exnTableAddress + entriesOffset) & ~kHeapObjectTag;
 write32(entries + fixedArrayDataOffset, tagged(forged));

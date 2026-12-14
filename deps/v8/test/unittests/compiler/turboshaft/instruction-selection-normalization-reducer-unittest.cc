@@ -66,15 +66,22 @@ TEST_F(InstructionSelectionNormalizationReducerTest,
   }
 }
 
-TEST_F(InstructionSelectionNormalizationReducerTest, ReduceWasmDotsToArmDot) {
+class WasmDotNormalizationTest
+    : public InstructionSelectionNormalizationReducerTest,
+      public ::testing::WithParamInterface<bool> {};
+
+INSTANTIATE_TEST_SUITE_P(SignedAndUnsigned, WasmDotNormalizationTest,
+                         ::testing::Bool());
+
+TEST_P(WasmDotNormalizationTest, ReduceWasmDotsToArmDot) {
   // Input:
   //   I32x4Add(
-  //       I32x4DotI16x8S(I16x8SConvertI8x16Low(left),
-  //                      I16x8SConvertI8x16Low(right)),
-  //       I32x4DotI16x8S(I16x8SConvertI8x16High(left),
-  //                      I16x8SConvertI8x16High(right)))
+  //       I32x4DotI16x8S(I16x8{S,U}ConvertI8x16Low(left),
+  //                      I16x8{S,U}ConvertI8x16Low(right)),
+  //       I32x4DotI16x8S(I16x8{S,U}ConvertI8x16High(left),
+  //                      I16x8{S,U}ConvertI8x16High(right)))
   // Expected:
-  //   I32x4DotI8x16S(Shuffle(left), Shuffle(right))
+  //   I32x4DotI8x16{S,U}(Shuffle(left), Shuffle(right))
   if (!CpuFeatures::IsSupported(DOTPROD)) GTEST_SKIP();
 
   using BinopKind = Simd128BinopOp::Kind;
@@ -83,7 +90,7 @@ TEST_F(InstructionSelectionNormalizationReducerTest, ReduceWasmDotsToArmDot) {
                                          RegisterRepresentation::Simd128()};
   auto test = CreateFromGraph(
       base::VectorOf(parameter_reps),
-      [](TestInstance& test_instance) {
+      [is_unsigned = GetParam()](TestInstance& test_instance) {
         V<Simd128> left = test_instance.Capture(
             test_instance.GetParameter<Simd128>(0), "left");
         V<Simd128> right = test_instance.Capture(
@@ -96,8 +103,12 @@ TEST_F(InstructionSelectionNormalizationReducerTest, ReduceWasmDotsToArmDot) {
           return test_instance.Asm().Simd128Binop(
               left_extension, right_extension, BinopKind::kI32x4DotI16x8S);
         };
-        V<Simd128> low_dot = WasmDot(UnaryKind::kI16x8SConvertI8x16Low);
-        V<Simd128> high_dot = WasmDot(UnaryKind::kI16x8SConvertI8x16High);
+        V<Simd128> low_dot =
+            WasmDot(is_unsigned ? UnaryKind::kI16x8UConvertI8x16Low
+                                : UnaryKind::kI16x8SConvertI8x16Low);
+        V<Simd128> high_dot =
+            WasmDot(is_unsigned ? UnaryKind::kI16x8UConvertI8x16High
+                                : UnaryKind::kI16x8SConvertI8x16High);
         V<Simd128> add = test_instance.Asm().Simd128Binop(low_dot, high_dot,
                                                           BinopKind::kI32x4Add);
         test_instance.Asm().Return(test_instance.Capture(add, "add"));
@@ -112,7 +123,9 @@ TEST_F(InstructionSelectionNormalizationReducerTest, ReduceWasmDotsToArmDot) {
   ASSERT_EQ(test.CountOp(Opcode::kSimd128Shuffle), 2u);
   const auto* dot = test.GetCapture("add").GetFirst<Simd128BinopOp>();
   ASSERT_NE(dot, nullptr);
-  EXPECT_EQ(BinopKind::kI32x4DotI8x16S, dot->kind);
+  EXPECT_EQ(
+      GetParam() ? BinopKind::kI32x4DotI8x16U : BinopKind::kI32x4DotI8x16S,
+      dot->kind);
 
   constexpr std::array expected_shuffle = {0, 1, 8,  9,  2, 3, 10, 11,
                                            4, 5, 12, 13, 6, 7, 14, 15};
@@ -132,10 +145,10 @@ TEST_F(InstructionSelectionNormalizationReducerTest, ReduceWasmDotsToArmDot) {
 TEST_F(InstructionSelectionNormalizationReducerTest,
        ReduceWasmDotOfWideningLoads) {
   // Input:
-  //   I32x4DotI16x8S(Load8x8S/U(left), Load8x8S/U(right))
+  //   I32x4DotI16x8S(Load8x8{S,U}(left), Load8x8{S,U}(right))
   // Expected:
-  //   I32x4ExtAddPairwiseI16x8S/U(
-  //       I16x8ExtMulLowI8x16S/U(Load64Zero(left), Load64Zero(right)))
+  //   I32x4ExtAddPairwiseI16x8{S,U}(
+  //       I16x8ExtMulLowI8x16{S,U}(Load64Zero(left), Load64Zero(right)))
   using BinopKind = Simd128BinopOp::Kind;
   using TransformKind = Simd128LoadTransformOp::TransformKind;
   using UnaryKind = Simd128UnaryOp::Kind;

@@ -241,6 +241,21 @@ TEST(PageBackendTest, AllocateNormalUsesPool) {
   EXPECT_EQ(writeable_base1, writeable_base2);
 }
 
+TEST(PageBackendTest, ReleaseNormalPageMemory) {
+  v8::base::PageAllocator allocator;
+  PageBackend backend(allocator, allocator);
+  Address writeable_base = backend.TryAllocateNormalPageMemory();
+  ASSERT_NE(nullptr, writeable_base);
+  // Releasing also works for memory that is partially decommitted.
+  const size_t commit_page_size = allocator.CommitPageSize();
+  ASSERT_TRUE(allocator.DecommitPages(
+      writeable_base + kPageSize - commit_page_size, commit_page_size));
+  backend.ReleaseNormalPageMemory(writeable_base);
+  // The memory is returned to the OS and not kept in the pool.
+  EXPECT_EQ(0u, backend.page_pool().pooled());
+  EXPECT_EQ(nullptr, backend.Lookup(writeable_base));
+}
+
 TEST(PageBackendTest, AllocateLarge) {
   v8::base::PageAllocator allocator;
   PageBackend backend(allocator, allocator);

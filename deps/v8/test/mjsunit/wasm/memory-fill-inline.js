@@ -33,6 +33,10 @@ d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
     129,
     143,
     144,
+    145,
+    255,
+    256,
+    257,
   ];
 
   const func_names = [];
@@ -101,6 +105,87 @@ d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
     }
     // Test that we haven't written past the limit.
     assertEquals(0, array[dst + num_bytes]);
+  }
+})();
+
+(function InlineMemoryFillTails() {
+  print(arguments.callee.name);
+
+  const builder = new WasmModuleBuilder();
+  builder.addMemory(1, 1);
+  builder.exportMemoryAs('memory');
+  builder.addFunction('fill', makeSig([kWasmI32], []))
+      .addBody([
+        // Fill 1 byte at offset 1.
+        ...wasmI32Const(1), kExprLocalGet, 0, ...wasmI32Const(1),
+        kNumericPrefix, kExprMemoryFill, 0,
+        // Fill 15 bytes at offset 17.
+        ...wasmI32Const(17), kExprLocalGet, 0, ...wasmI32Const(15),
+        kNumericPrefix, kExprMemoryFill, 0
+      ])
+      .exportFunc();
+  const module = builder.instantiate();
+  const array = new Uint8Array(module.exports.memory.buffer, 0, 48);
+  array.fill(0xa5);
+  const expected = array.slice();
+  expected.fill(0x78, 1, 2);
+  expected.fill(0x78, 17, 32);
+  module.exports.fill(0x12345678);
+  assertArrayEquals(expected, array);
+})();
+
+(function InlineMemoryFillOverlappingStores() {
+  print(arguments.callee.name);
+
+  for (const memory64 of [false, true]) {
+    const builder = new WasmModuleBuilder();
+    if (memory64) {
+      builder.addMemory64(1, 1);
+    } else {
+      builder.addMemory(1, 1);
+    }
+    builder.exportMemoryAs('memory');
+    const address_type = memory64 ? kWasmI64 : kWasmI32;
+    const address_const = memory64 ? wasmI64Const : wasmI32Const;
+    for (let size = 16; size <= 144; ++size) {
+      builder.addFunction('fill' + size, makeSig([address_type, kWasmI32], []))
+          .addBody([
+            kExprLocalGet, 0,
+            kExprLocalGet, 1,
+            ...address_const(size),
+            kNumericPrefix, kExprMemoryFill, 0
+          ])
+          .exportFunc();
+    }
+    const module = builder.instantiate();
+    const array = new Uint8Array(module.exports.memory.buffer);
+    for (let size = 16; size <= 144; ++size) {
+      const fill = module.exports['fill' + size];
+      // Bytes before and after the range should be unchanged.
+      const offsets = Array.from({length: 16}, (_, i) => i);
+      offsets.push(kPageSize - size);
+      for (const dst of offsets) {
+        const start = Math.max(0, dst - 16);
+        const end = Math.min(kPageSize, dst + size + 16);
+        const guarded = array.subarray(start, end);
+        guarded.fill(0xa5);
+        const expected = guarded.slice();
+        expected.fill(0xff, dst - start, dst - start + size);
+        fill(memory64 ? BigInt(dst) : dst, 0xff);
+        assertArrayEquals(expected, guarded,
+                          `memory64=${memory64}, size=${size}, dst=${dst}`);
+      }
+
+      // An out-of-bounds fill must trap before any overlapping store executes.
+      const guarded = array.subarray(kPageSize - size - 16);
+      guarded.fill(0xa5);
+      const expected = guarded.slice();
+      const dst = kPageSize - size + 1;
+      assertTraps(kTrapMemOutOfBounds,
+                  () => fill(memory64 ? BigInt(dst) : dst, 0x1ff));
+      assertArrayEquals(expected, guarded,
+                        `memory64=${memory64}, size=${size}, out of bounds`);
+    }
   }
 })();
 

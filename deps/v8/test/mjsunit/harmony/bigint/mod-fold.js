@@ -214,3 +214,75 @@ for (const bits of [1024n, 2048n, 2112n]) {
   const wide = (1n << 1200n) - 1n;
   assertEquals(refMod(wide, p), wide % p);
 }
+
+// Exercise every fixed-width specialization (n = 2, 3, 4) and the dynamic
+// fallback (n = 5) at the tightest carry bound C == ~digit_t{0}, as well as
+// every corrective subtraction regime (R < B, R == B, B < R < 2B, R >= 2B,
+// and matching MSD with lower limbs differing at each position).
+for (const n of [2, 3, 4, 5]) {
+  const bits = BigInt(n * kDigitBits);
+  const digitBase = 1n << BigInt(kDigitBits);
+  const maxC = (1n << bits) - digitBase + 1n;  // q = 1, C = ~digit_t{0}
+  const q2 = (1n << (bits - 1n)) - 19n;        // q = 2 (MSB == 0)
+  const q3 = ((1n << bits) - 1n) / 3n;         // q = 3
+  const q4 = (1n << (bits - 2n)) - 1n;         // q = 4
+  for (const p of [maxC, q2, q3, q4]) {
+    // q2 already had checkAllDividendSizes run above; arm it directly here.
+    if (p === q2) {
+      checkRepeated(p, p * 2n + 1n);
+    } else {
+      checkAllDividendSizes(p, n);
+    }
+    const candidates = [
+      p,
+      p + 1n,
+      p * 2n - 1n,
+      p * 2n,
+      p * 2n + 1n,
+      p * 3n - 1n,
+      p * 3n,
+      p * 3n + 1n,
+      (1n << bits) - 1n,
+      (1n << (2n * bits)) - 1n,
+    ];
+    for (let limb = 0; limb < n; limb++) {
+      const delta = 1n << BigInt(limb * kDigitBits);
+      candidates.push(p + delta);
+      candidates.push((1n << bits) + p - delta);
+      candidates.push((1n << bits) + p + delta);
+    }
+    for (const a of candidates) {
+      assertEquals(refMod(a, p), a % p);
+    }
+  }
+}
+
+// Deterministic pseudo-random sweep on Ed25519 (MSB == 0) and Secp256k1
+// (MSB == 1) across all dividend lengths from n to 2n after cache arming.
+{
+  let seed = 0x9E3779B97F4A7C15n;
+  function next64() {
+    seed ^= (seed << 13n) & ((1n << 64n) - 1n);
+    seed ^= seed >> 7n;
+    seed ^= (seed << 17n) & ((1n << 64n) - 1n);
+    return seed;
+  }
+  function randLimbs(count) {
+    let v = 0n;
+    for (let i = 0; i < count; i++) {
+      const chunk = kDigitBits === 64 ? next64() : (next64() & 0xFFFFFFFFn);
+      v = (v << BigInt(kDigitBits)) | chunk;
+    }
+    return v | (1n << BigInt((count - 1) * kDigitBits));
+  }
+  const n256 = 256 / kDigitBits;
+  for (const p of [ed25519P, secp256k1P]) {
+    checkRepeated(p, p * 2n + 7n);
+    for (let size = n256; size <= 2 * n256; size++) {
+      for (let i = 0; i < 40; i++) {
+        const a = randLimbs(size);
+        assertEquals(refMod(a, p), a % p);
+      }
+    }
+  }
+}

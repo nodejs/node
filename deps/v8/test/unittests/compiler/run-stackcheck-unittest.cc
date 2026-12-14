@@ -15,7 +15,11 @@ TEST_F(RunStackCheckTest, TerminateAtMethodEntry) {
 
   T.CheckCall(T.NewNumber(23));
   T.isolate->stack_guard()->RequestTerminateExecution();
-  T.CheckThrows(T.undefined(), T.undefined());
+  v8::TryCatch try_catch(isolate());
+  CHECK(T.Call(T.undefined(), T.undefined()).is_null());
+  CHECK(T.isolate->has_exception());
+  CHECK(try_catch.HasTerminated());
+  isolate()->CancelTerminateExecution();
 }
 
 }  // namespace v8::internal::compiler

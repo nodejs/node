@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 
+#include "src/base/small-vector.h"
 #include "src/wasm/wasm-features.h"
 #include "src/wasm/wasm-limits.h"
 #include "src/wasm/wasm-module.h"
@@ -69,9 +70,9 @@ class WireBytesStorage {
 };
 
 // Callbacks will receive either {kFailedCompilation} or
-// {kFinishedBaselineCompilation}.
+// {kFinishedBlockingCompilation}.
 enum class CompilationEvent : uint8_t {
-  kFinishedBaselineCompilation,
+  kFinishedBlockingCompilation,
   kFinishedCompilationChunk,
   kFailedCompilation,
 };
@@ -139,7 +140,9 @@ class V8_EXPORT_PRIVATE CompilationState {
 
   size_t EstimateCurrentMemoryConsumption() const;
 
-  std::vector<WasmCode*> PublishCode(
+  // Uses inline capacity 1 to avoid heap allocation for single-function
+  // publishing (e.g. deopt).
+  base::SmallVector<WasmCode*, 1> PublishCode(
       base::Vector<UnpublishedWasmCode> unpublished_code);
 
   WasmDetectedFeatures detected_features() const;

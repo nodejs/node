@@ -79,6 +79,8 @@ add_header_library(
   HDRS
     printf_config.h
     ${printf_config_copts}
+  DEPENDS
+    libc.src.__support.macros.properties.types
 )
 
 add_header_library(
@@ -111,6 +113,7 @@ add_header_library(
     .core_structs
     libc.src.__support.arg_list
     libc.src.__support.ctype_utils
+    libc.src.__support.libc_errno
     libc.src.__support.str_to_integer
     libc.src.__support.CPP.algorithm
     libc.src.__support.CPP.bit
@@ -118,6 +121,7 @@ add_header_library(
     libc.src.__support.CPP.string_view
     libc.src.__support.CPP.type_traits
     libc.src.__support.common
+    libc.src.__support.macros.attributes
     ${parser_wchar_deps}
 )
 
@@ -128,6 +132,7 @@ add_header_library(
   DEPENDS
     .core_structs
     libc.src.__support.CPP.string_view
+    libc.src.__support.macros.attributes
     libc.src.__support.macros.optimization
     libc.src.string.memory_utils.inline_memcpy
     libc.src.string.memory_utils.inline_memset

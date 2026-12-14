@@ -22,17 +22,33 @@ MaglevCompilationUnit::MaglevCompilationUnit(MaglevCompilationInfo* info,
           MakeRef(info->broker(), info->broker()->CanonicalPersistentHandle(
                                       function->shared())),
           MakeRef(info->broker(), info->broker()->CanonicalPersistentHandle(
-                                      function->raw_feedback_cell()))) {}
+                                      function->raw_feedback_cell()))) {
+  DCHECK(info->broker()->IsMainThread());
+}
+
+MaglevCompilationUnit::MaglevCompilationUnit(
+    MaglevCompilationInfo* info, DirectHandle<JSFunction> function,
+    IndirectHandle<SharedFunctionInfo> shared_function_info,
+    IndirectHandle<BytecodeArray> bytecode)
+    : MaglevCompilationUnit(
+          info, nullptr, MakeRef(info->broker(), shared_function_info),
+          MakeRef(info->broker(), function->raw_feedback_cell()), nullptr,
+          nullptr, MakeRef(info->broker(), bytecode)) {
+  DCHECK(info->broker()->IsCanonicalHandle(shared_function_info));
+  DCHECK(info->broker()->IsCanonicalHandle(bytecode));
+}
 
 MaglevCompilationUnit::MaglevCompilationUnit(
     MaglevCompilationInfo* info, const MaglevCompilationUnit* caller,
     compiler::SharedFunctionInfoRef shared_function_info,
     compiler::FeedbackCellRef feedback_cell, ValueNode* context,
-    ValueNode* function)
+    ValueNode* function, compiler::OptionalBytecodeArrayRef bytecode)
     : info_(info),
       caller_(caller),
       shared_function_info_(shared_function_info),
-      bytecode_(shared_function_info.GetBytecodeArray(broker())),
+      bytecode_(bytecode.has_value()
+                    ? bytecode.value()
+                    : shared_function_info.GetBytecodeArray(broker())),
       feedback_cell_(feedback_cell),
       register_count_(bytecode_->register_count()),
       parameter_count_(bytecode_->parameter_count()),
@@ -62,17 +78,19 @@ std::pair<compiler::ScopeInfoRef, bool> GetIncomingContextScopeInfo(
           shared_function_info.is_toplevel() && scope_info.HasContext()};
 }
 
-std::optional<std::pair<compiler::ContextRef, size_t>>
-FindModuleOrScriptContext(compiler::JSHeapBroker* broker,
-                          compiler::ContextRef current) {
+// Only ScriptContexts are unique per (SharedFunctionInfo, NativeContext):
+// identical module scripts share a SharedFunctionInfo via the compilation cache
+// while creating distinct ModuleContexts, which lets cached direct eval reuse
+// a JSFunction and FeedbackCell across module instances.
+std::optional<std::pair<compiler::ContextRef, size_t>> FindScriptContext(
+    compiler::JSHeapBroker* broker, compiler::ContextRef current) {
   size_t dist = 0;
   while (true) {
     InstanceType instance_type = current.map(broker).instance_type();
     if (instance_type == NATIVE_CONTEXT_TYPE) {
       return std::nullopt;
     }
-    if (instance_type == MODULE_CONTEXT_TYPE ||
-        instance_type == SCRIPT_CONTEXT_TYPE) {
+    if (instance_type == SCRIPT_CONTEXT_TYPE) {
       return std::make_pair(current, dist);
     }
     size_t step = 1;
@@ -94,7 +112,7 @@ void MaglevCompilationUnit::InitializeSpecializationContextFromKnownContext(
         distance = 0;
       }
     } else if (v8_flags.always_specialize_for_script_context) {
-      if (auto found = FindModuleOrScriptContext(broker(), current)) {
+      if (auto found = FindScriptContext(broker(), current)) {
         specialization_context_ = found->first;
         distance = found->second;
       }
@@ -157,6 +175,18 @@ void MaglevCompilationUnit::InitializeSpecializationContextForInlined(
   // closure was created (e.g. when a factory function is inlined into `caller_`
   // and returns a fresh closure allocated in a new FunctionContext with the
   // same ScopeInfo as `caller_->specialization_context()`).
+  if (const Allocation* alloc = function->TryCast<Allocation>();
+      alloc != nullptr &&
+      alloc->object()->object_type() == vobj::ObjectType::kJSFunction) {
+    const VirtualObject* vobj = alloc->object();
+    const auto* data = vobj->specialization_context_data();
+    DCHECK_NOT_NULL(data);
+    DCHECK_EQ(vobj->shared_function_info(broker()), *shared_function_info_);
+    DCHECK_EQ(data->context_scope_info.value(), scope_info);
+    specialization_context_ = data->specialization_context;
+    incoming_context_scope_info_ = data->context_scope_info;
+    return;
+  }
   if (FastCreateClosure* fast_closure =
           function->TryCast<FastCreateClosure>()) {
     DCHECK_EQ(fast_closure->shared_function_info(), *shared_function_info_);
@@ -175,11 +205,11 @@ void MaglevCompilationUnit::InitializeSpecializationContextForInlined(
 
   // Case 3: Dynamic closure via `FeedbackCell` cannot specialize to a
   // `FunctionContext`, so walk `caller_->specialization_context()` outward to
-  // find an enclosing `SCRIPT_CONTEXT_TYPE` or `MODULE_CONTEXT_TYPE`.
+  // find an enclosing `SCRIPT_CONTEXT_TYPE`.
   std::optional<size_t> distance;
   if (caller_->specialization_context().has_value()) {
-    if (auto found = FindModuleOrScriptContext(
-            broker(), *caller_->specialization_context())) {
+    if (auto found =
+            FindScriptContext(broker(), *caller_->specialization_context())) {
       compiler::ScopeInfoRef outer_scope = found->first.scope_info(broker());
       compiler::ScopeInfoRef curr = scope_info;
       size_t dist = 0;

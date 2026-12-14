@@ -482,7 +482,7 @@ int InstructionScheduler::GetInstructionFlags(const Instruction* instr) const {
     case kIeee754Float64Sinh:
     case kIeee754Float64Tan:
     case kIeee754Float64Tanh:
-      return kNoOpcodeFlags;
+      return kHasSideEffect;
 
     case kArchStackPointerGreaterThan:
       // The ArchStackPointerGreaterThan instruction loads the current stack

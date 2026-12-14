@@ -134,19 +134,22 @@ void StringBuiltinsAssembler::GenerateStringEqual(TNode<String> left,
   TVARIABLE(String, var_left, left);
   TVARIABLE(String, var_right, right);
   Label if_equal(this), if_notequal(this), if_indirect(this, Label::kDeferred),
-      start(this, {&var_left, &var_right});
-
-  // Callers must handle the case where {lhs} and {rhs} refer to the same
-  // String object.
-  CSA_DCHECK(this, TaggedNotEqual(left, right));
+      restart(this, {&var_left, &var_right});
 
   CSA_DCHECK(this, IntPtrEqual(LoadStringLengthAsWord(left), length));
   CSA_DCHECK(this, IntPtrEqual(LoadStringLengthAsWord(right), length));
 
-  Goto(&start);
-  BIND(&start);
+  Goto(&restart);
+  BIND(&restart);
+
   TNode<String> lhs = var_left.value();
   TNode<String> rhs = var_right.value();
+
+  // {lhs} and {rhs} can be the same object even if the caller compared them
+  // before the call: a GC in between can shortcut a ThinString to its
+  // internalized target. After an indirect-string deref they can also become
+  // the same object.
+  GotoIf(TaggedEqual(lhs, rhs), &if_equal, GotoHint::kFallthrough);
 
   TNode<Uint16T> lhs_instance_type = LoadInstanceType(lhs);
   TNode<Uint16T> rhs_instance_type = LoadInstanceType(rhs);
@@ -156,16 +159,11 @@ void StringBuiltinsAssembler::GenerateStringEqual(TNode<String> left,
 
   BIND(&if_indirect);
   {
-    Label restart(this, {&var_left, &var_right});
     // Try to unwrap indirect strings, restart the above attempt on success.
     MaybeDerefIndirectStrings(&var_left, lhs_instance_type, &var_right,
                               rhs_instance_type, &restart);
 
     TailCallRuntime(Runtime::kStringEqual, NoContextConstant(), lhs, rhs);
-
-    BIND(&restart);
-    GotoIf(TaggedEqual(var_left.value(), var_right.value()), &if_equal);
-    Goto(&start);
   }
 
   BIND(&if_equal);
@@ -561,12 +559,13 @@ TNode<String> StringBuiltinsAssembler::StringAdd(
         AllocateNonEmptySeqOneByteString(new_length);
     bail_if_not_sequential();
     result = one_byte_result;
-    CopyStringCharacters(var_left.value(), result.value(), IntPtrConstant(0),
-                         IntPtrConstant(0), word_left_length,
-                         String::ONE_BYTE_ENCODING, String::ONE_BYTE_ENCODING);
-    CopyStringCharacters(var_right.value(), result.value(), IntPtrConstant(0),
-                         word_left_length, word_right_length,
-                         String::ONE_BYTE_ENCODING, String::ONE_BYTE_ENCODING);
+    static_assert(ConsString::kMinLength <= 16);
+    CopyShortOneByteStringCharacters(var_left.value(), result.value(),
+                                     IntPtrConstant(0), IntPtrConstant(0),
+                                     word_left_length);
+    CopyShortOneByteStringCharacters(var_right.value(), result.value(),
+                                     IntPtrConstant(0), word_left_length,
+                                     word_right_length);
     Goto(&done);
 
     BIND(&two_byte);
@@ -962,9 +961,6 @@ TF_BUILTIN(StringEqual, StringBuiltinsAssembler) {
   auto left = Parameter<String>(Descriptor::kLeft);
   auto right = Parameter<String>(Descriptor::kRight);
   auto length = UncheckedParameter<IntPtrT>(Descriptor::kLength);
-  // Callers must handle the case where {lhs} and {rhs} refer to the same
-  // String object.
-  CSA_DCHECK(this, TaggedNotEqual(left, right));
   GenerateStringEqual(left, right, length);
 }
 
@@ -1011,9 +1007,6 @@ TF_BUILTIN(WasmJSStringEqual, StringBuiltinsAssembler) {
   auto left = Parameter<String>(Descriptor::kLeft);
   auto right = Parameter<String>(Descriptor::kRight);
   auto length = UncheckedParameter<IntPtrT>(Descriptor::kLength);
-  // Callers must handle the case where {lhs} and {rhs} refer to the same
-  // String object.
-  CSA_DCHECK(this, TaggedNotEqual(left, right));
 #ifdef V8_IS_TSAN
   CallRuntime(Runtime::kTsanAcquireForInitializationFence, NoContextConstant(),
               right);
@@ -1593,8 +1586,7 @@ TNode<JSArray> StringBuiltinsAssembler::StringToArray(
     to_direct.BailIfTransitioned(&fill_thehole_and_call_runtime);
 
     // Don't allocate anything while {string_data} is live!
-    TNode<RawPtrT> string_data =
-        to_direct.PointerToData(&fill_thehole_and_call_runtime);
+    TNode<RawPtrT> string_data = to_direct.PointerToData();
     TNode<IntPtrT> string_data_offset = to_direct.offset();
 
     BuildFastLoop<IntPtrT>(
@@ -1603,8 +1595,7 @@ TNode<JSArray> StringBuiltinsAssembler::StringToArray(
           // TODO(jkummerow): Implement a CSA version of
           // DisallowGarbageCollection and use that to guard
           // ToDirectStringAssembler.PointerToData().
-          CSA_DCHECK(this, WordEqual(to_direct.PointerToData(&call_runtime),
-                                     string_data));
+          CSA_DCHECK(this, WordEqual(to_direct.PointerToData(), string_data));
           TNode<Uint8T> char_code =
               Load<Uint8T>(string_data, IntPtrAdd(index, string_data_offset));
           TNode<String> entry = StringFromSingleCharCode(char_code);
@@ -1655,53 +1646,90 @@ TF_BUILTIN(StringPrototypeSplit, StringBuiltinsAssembler) {
 
   TNode<Smi> smi_zero = SmiConstant(0);
 
-  RequireObjectCoercible(context, receiver, "String.prototype.split");
+  Label return_empty_array(this), return_subject_as_array(this);
+  Label slow_conversions(this), split_strings(this);
 
-  // Redirect to splitter method if {separator} is an Object and
-  // {separator[@@split]} is not undefined.
+  TVARIABLE(String, var_subject_string);
+  TVARIABLE(String, var_separator_string);
+  TVARIABLE(Number, var_limit_number);
+
+  // Fast path when both receiver and separator are already Strings (no
+  // RequireObjectCoercible, MaybeCallFunctionAtSymbol, or ToString needed).
+  GotoIf(TaggedIsSmi(receiver), &slow_conversions);
+  GotoIfNot(IsString(CAST(receiver)), &slow_conversions);
+  GotoIf(TaggedIsSmi(separator), &slow_conversions);
+  GotoIfNot(IsString(CAST(separator)), &slow_conversions);
   {
-    Label next(this);
+    var_subject_string = CAST(receiver);
+    var_separator_string = CAST(separator);
+    Label limit_is_undefined(this);
+    GotoIf(IsUndefined(limit), &limit_is_undefined);
+    // Other limits take the slow path, where only ToUint32(limit) is
+    // observable since receiver and separator are Strings.
+    GotoIfNot(TaggedIsPositiveSmi(limit), &slow_conversions);
+    var_limit_number = CAST(limit);
+    GotoIf(TaggedEqual(limit, smi_zero), &return_empty_array);
+    Goto(&split_strings);
 
-    auto if_regexp_call = [&] {
-      args.PopAndReturn(CallBuiltin<JSAny>(Builtin::kRegExpSplit, context,
-                                           separator, receiver, limit));
-    };
-    auto if_generic_call = [&](TNode<Object> fn) {
-      args.PopAndReturn(Call(context, fn, separator, receiver, limit));
-    };
-    MaybeCallFunctionAtSymbol(
-        context, separator, receiver, isolate()->factory()->split_symbol(),
-        DescriptorIndexNameValue{JSRegExp::kSymbolSplitFunctionDescriptorIndex,
-                                 RootIndex::ksplit_symbol,
-                                 Context::REGEXP_SPLIT_FUNCTION_INDEX},
-        if_regexp_call, if_generic_call);
-    Goto(&next);
-
-    BIND(&next);
+    BIND(&limit_is_undefined);
+    var_limit_number = NumberConstant(kMaxUInt32);
+    Goto(&split_strings);
   }
 
-  // String and integer conversions.
+  BIND(&slow_conversions);
+  {
+    RequireObjectCoercible(context, receiver, "String.prototype.split");
 
-  TNode<String> subject_string = ToString_Inline(context, receiver);
-  TNode<Number> limit_number = Select<Number>(
-      IsUndefined(limit), [=, this] { return NumberConstant(kMaxUInt32); },
-      [=, this] { return ToUint32(context, limit); });
-  const TNode<String> separator_string = ToString_Inline(context, separator);
+    // Redirect to splitter method if {separator} is an Object and
+    // {separator[@@split]} is not undefined.
+    {
+      Label next(this);
 
-  Label return_empty_array(this), return_subject_as_array(this);
+      auto if_regexp_call = [&] {
+        args.PopAndReturn(CallBuiltin<JSAny>(Builtin::kRegExpSplit, context,
+                                             separator, receiver, limit));
+      };
+      auto if_generic_call = [&](TNode<Object> fn) {
+        args.PopAndReturn(Call(context, fn, separator, receiver, limit));
+      };
+      MaybeCallFunctionAtSymbol(
+          context, separator, receiver, isolate()->factory()->split_symbol(),
+          DescriptorIndexNameValue{
+              JSRegExp::kSymbolSplitFunctionDescriptorIndex,
+              RootIndex::ksplit_symbol, Context::REGEXP_SPLIT_FUNCTION_INDEX},
+          if_regexp_call, if_generic_call);
+      Goto(&next);
 
-  // Shortcut for {limit} == 0.
-  GotoIf(TaggedEqual(limit_number, smi_zero), &return_empty_array);
+      BIND(&next);
+    }
 
-  // ECMA-262 says that if {separator} is undefined, the result should
-  // be an array of size 1 containing the entire string.
-  GotoIf(IsUndefined(separator), &return_subject_as_array);
+    // String and integer conversions.
+    var_subject_string = ToString_Inline(context, receiver);
+    var_limit_number = Select<Number>(
+        IsUndefined(limit), [=, this] { return NumberConstant(kMaxUInt32); },
+        [=, this] { return ToUint32(context, limit); });
+    var_separator_string = ToString_Inline(context, separator);
+
+    // Shortcut for {limit} == 0.
+    GotoIf(TaggedEqual(var_limit_number.value(), smi_zero),
+           &return_empty_array);
+
+    // ECMA-262 says that if {separator} is undefined, the result should
+    // be an array of size 1 containing the entire string.
+    GotoIf(IsUndefined(separator), &return_subject_as_array);
+    Goto(&split_strings);
+  }
+
+  BIND(&split_strings);
+  const TNode<String> subject_string = var_subject_string.value();
+  const TNode<String> separator_string = var_separator_string.value();
+  const TNode<Number> limit_number = var_limit_number.value();
+  const TNode<Smi> separator_length = LoadStringLengthAsSmi(separator_string);
 
   // If the separator string is empty then return the elements in the subject.
   {
     Label next(this);
-    GotoIfNot(SmiEqual(LoadStringLengthAsSmi(separator_string), smi_zero),
-              &next);
+    GotoIfNot(SmiEqual(separator_length, smi_zero), &next);
 
     TNode<Smi> subject_length = LoadStringLengthAsSmi(subject_string);
     GotoIf(SmiEqual(subject_length, smi_zero), &return_empty_array);
@@ -1712,20 +1740,81 @@ TF_BUILTIN(StringPrototypeSplit, StringBuiltinsAssembler) {
     BIND(&next);
   }
 
+  TVARIABLE(Smi, var_first_index);
+  Label next_split(this), call_index_of(this);
+
+  // Fast path for a single-char separator on short direct one-byte strings
+  // (SeqOneByteString or cached ExternalOneByteString). Avoids the
+  // StringIndexOf builtin call and C memchr transition.
+  {
+    GotoIfNot(SmiEqual(separator_length, SmiConstant(1)), &call_index_of);
+
+    TNode<IntPtrT> subject_length = LoadStringLengthAsWord(subject_string);
+    constexpr intptr_t kMaxInlineSearchLength = 32;
+    GotoIf(UintPtrGreaterThan(Unsigned(subject_length),
+                              UintPtrConstant(kMaxInlineSearchLength)),
+           &call_index_of);
+
+    TNode<Uint16T> subject_instance_type = LoadInstanceType(subject_string);
+    TNode<Uint16T> sep_instance_type = LoadInstanceType(separator_string);
+    constexpr int kSeparatorTypeShift = 8;
+    constexpr uint32_t kDirectOneByteMask = kIsIndirectStringMask |
+                                            kUncachedExternalStringMask |
+                                            kStringEncodingMask;
+    static_assert(LAST_STRING_TYPE < (1 << kSeparatorTypeShift));
+    static_assert(kDirectOneByteMask < (1 << kSeparatorTypeShift));
+    TNode<Word32T> both_instance_types = Word32Or(
+        subject_instance_type,
+        Word32Shl(sep_instance_type, Int32Constant(kSeparatorTypeShift)));
+    constexpr uint32_t kBothDirectOneByteMask =
+        kDirectOneByteMask | (kDirectOneByteMask << kSeparatorTypeShift);
+    constexpr uint32_t kBothDirectOneByteTag =
+        kOneByteStringTag | (kOneByteStringTag << kSeparatorTypeShift);
+    GotoIfNot(Word32Equal(Word32And(both_instance_types,
+                                    Int32Constant(kBothDirectOneByteMask)),
+                          Int32Constant(kBothDirectOneByteTag)),
+              &call_index_of);
+
+    TNode<RawPtrT> subject_data =
+        DirectStringData(subject_string, subject_instance_type);
+    TNode<RawPtrT> sep_data =
+        DirectStringData(separator_string, sep_instance_type);
+    TNode<Uint8T> sep_char = Load<Uint8T>(sep_data);
+
+    Label found(this);
+    TVARIABLE(IntPtrT, var_match_index);
+    BuildFastLoop<IntPtrT>(
+        IntPtrConstant(0), subject_length,
+        [&](TNode<IntPtrT> index) {
+          TNode<Uint8T> c = Load<Uint8T>(subject_data, index);
+          Label next_char(this);
+          GotoIfNot(Word32Equal(c, sep_char), &next_char);
+          var_match_index = index;
+          Goto(&found);
+          BIND(&next_char);
+        },
+        1, kNoLoopUnrolling, IndexAdvanceMode::kPost);
+    Goto(&return_subject_as_array);
+
+    BIND(&found);
+    var_first_index = SmiTag(var_match_index.value());
+    Goto(&next_split);
+  }
+
+  BIND(&call_index_of);
   // Fast path for a separator that does not occur in the subject string.
-  const TNode<Smi> first_index =
+  var_first_index =
       CAST(CallBuiltin(Builtin::kStringIndexOf, context, subject_string,
                        separator_string, smi_zero));
-  Label next_split(this);
-  Branch(SmiEqual(first_index, SmiConstant(-1)), &return_subject_as_array,
-         &next_split);
+  Branch(SmiEqual(var_first_index.value(), SmiConstant(-1)),
+         &return_subject_as_array, &next_split);
 
   BIND(&next_split);
 
   {
-    const TNode<JSAny> result =
-        CallRuntime<JSAny>(Runtime::kStringSplit, context, subject_string,
-                           separator_string, limit_number, first_index);
+    const TNode<JSAny> result = CallRuntime<JSAny>(
+        Runtime::kStringSplit, context, subject_string, separator_string,
+        limit_number, var_first_index.value());
     args.PopAndReturn(result);
   }
 
@@ -1753,7 +1842,7 @@ TF_BUILTIN(StringPrototypeSplit, StringBuiltinsAssembler) {
     TNode<JSArray> result = AllocateJSArray(kind, array_map, capacity, length);
 
     TNode<FixedArray> fixed_array = CAST(LoadElements(result));
-    StoreFixedArrayElement(fixed_array, 0, subject_string);
+    StoreFixedArrayElement(fixed_array, 0, var_subject_string.value());
 
     args.PopAndReturn(result);
   }
@@ -1985,6 +2074,72 @@ void StringBuiltinsAssembler::CopyStringCharacters(
 }
 // LINT.ThenChange(/src/builtins/builtins-string-tsa-inl.h)
 
+template <typename T>
+void StringBuiltinsAssembler::CopyShortOneByteStringCharacters(
+    TNode<T> from_string, TNode<String> to_string, TNode<IntPtrT> from_index,
+    TNode<IntPtrT> to_index, TNode<IntPtrT> character_count) {
+  CSA_DCHECK(this, IntPtrGreaterThan(character_count, IntPtrConstant(0)));
+  CSA_DCHECK(this, IntPtrLessThanOrEqual(character_count, IntPtrConstant(16)));
+  if (!Is64() || !UnalignedLoadSupported(MachineRepresentation::kWord64) ||
+      !UnalignedStoreSupported(MachineRepresentation::kWord64)) {
+    CopyStringCharacters<T>(from_string, to_string, from_index, to_index,
+                            character_count, String::ONE_BYTE_ENCODING,
+                            String::ONE_BYTE_ENCODING);
+    return;
+  }
+
+  Comment("CopyShortOneByteStringCharacters");
+  constexpr int kHeaderSize =
+      OFFSET_OF_DATA_START(SeqOneByteString) - kHeapObjectTag;
+  TNode<IntPtrT> from_end = IntPtrAdd(from_index, character_count);
+  TNode<IntPtrT> to_end = IntPtrAdd(to_index, character_count);
+
+  // Copies the first and the last {type}-sized chunk of the range. The chunks
+  // overlap unless the range is exactly two chunks long.
+  auto copy_first_and_last = [&](MachineType type) {
+    const int size = ElementSizeInBytes(type.representation());
+    compiler::Node* first = Load(
+        type, from_string, IntPtrAdd(from_index, IntPtrConstant(kHeaderSize)));
+    compiler::Node* last =
+        Load(type, from_string,
+             IntPtrAdd(from_end, IntPtrConstant(kHeaderSize - size)));
+    StoreNoWriteBarrier(type.representation(), to_string,
+                        IntPtrAdd(to_index, IntPtrConstant(kHeaderSize)),
+                        first);
+    StoreNoWriteBarrier(type.representation(), to_string,
+                        IntPtrAdd(to_end, IntPtrConstant(kHeaderSize - size)),
+                        last);
+  };
+
+  Label at_least_2(this), at_least_4(this), at_least_8(this), done(this);
+  GotoIf(IntPtrGreaterThanOrEqual(character_count, IntPtrConstant(4)),
+         &at_least_4);
+  GotoIf(IntPtrGreaterThanOrEqual(character_count, IntPtrConstant(2)),
+         &at_least_2);
+  CSA_DCHECK(this, IntPtrEqual(character_count, IntPtrConstant(1)));
+  StoreNoWriteBarrier(MachineRepresentation::kWord8, to_string,
+                      IntPtrAdd(to_index, IntPtrConstant(kHeaderSize)),
+                      Load(MachineType::Uint8(), from_string,
+                           IntPtrAdd(from_index, IntPtrConstant(kHeaderSize))));
+  Goto(&done);
+
+  BIND(&at_least_2);
+  copy_first_and_last(MachineType::Uint16());
+  Goto(&done);
+
+  BIND(&at_least_4);
+  GotoIf(IntPtrGreaterThanOrEqual(character_count, IntPtrConstant(8)),
+         &at_least_8);
+  copy_first_and_last(MachineType::Uint32());
+  Goto(&done);
+
+  BIND(&at_least_8);
+  copy_first_and_last(MachineType::Uint64());
+  Goto(&done);
+
+  BIND(&done);
+}
+
 // A wrapper around CopyStringCharacters which determines the correct string
 // encoding, allocates a corresponding sequential string, and then copies the
 // given character range using CopyStringCharacters.
@@ -2022,9 +2177,19 @@ TNode<String> StringBuiltinsAssembler::AllocAndCopyStringCharacters(
         Unsigned(TruncateIntPtrToInt32(character_count)));
     bail_if_source_transitioned();
 
-    CopyStringCharacters<T>(from, result, from_index, IntPtrConstant(0),
-                            character_count, String::ONE_BYTE_ENCODING,
-                            String::ONE_BYTE_ENCODING);
+    if (v8_flags.string_slices) {
+      // SubString slices anything longer.
+      static_assert(SlicedString::kMinLength <= 16);
+      CSA_DCHECK(this,
+                 IntPtrLessThan(character_count,
+                                IntPtrConstant(SlicedString::kMinLength)));
+      CopyShortOneByteStringCharacters<T>(from, result, from_index,
+                                          IntPtrConstant(0), character_count);
+    } else {
+      CopyStringCharacters<T>(from, result, from_index, IntPtrConstant(0),
+                              character_count, String::ONE_BYTE_ENCODING,
+                              String::ONE_BYTE_ENCODING);
+    }
     var_result = result;
     Goto(&end);
   }
@@ -2202,8 +2367,7 @@ TNode<String> StringBuiltinsAssembler::SubString(TNode<String> string,
   // Handle external string.
   BIND(&external_string);
   {
-    const TNode<RawPtrT> fake_sequential_string =
-        to_direct.PointerToString(&runtime);
+    const TNode<RawPtrT> fake_sequential_string = to_direct.PointerToString();
 
     var_result = AllocAndCopyStringCharacters(fake_sequential_string,
                                               direct_string, is_one_byte,

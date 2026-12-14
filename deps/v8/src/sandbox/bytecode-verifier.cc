@@ -135,7 +135,8 @@ void BytecodeVerifier::VerifyFull(IsolateForSandbox isolate,
     VerifyRegister(incoming_new_target_or_generator, true);
   }
 
-  uint32_t constant_pool_length = bytecode->constant_pool()->ulength().value();
+  const uint32_t constant_pool_length =
+      bytecode->constant_pool()->length().value();
 
   interpreter::BytecodeArrayIterator iterator(bytecode);
   interpreter::Bytecode previous_bytecode = interpreter::Bytecode::kIllegal;
@@ -286,8 +287,13 @@ void BytecodeVerifier::VerifyFull(IsolateForSandbox isolate,
 
 // static
 bool BytecodeVerifier::IsAllowedRuntimeFunction(Runtime::FunctionId id) {
-  // This is currently purely for fuzzer-cleanliness and so we only add
-  // functions to this blocklist if we see them cause crashes during fuzzing.
+  // This was purely for fuzzer-cleanliness and so we only added functions to
+  // this blocklist if we saw them cause crashes during fuzzing. Now that
+  // %InstallBytecode is disabled for fuzzing, this blocklist is currently not
+  // used in practice (as the bytecode compiler never emits calls to these
+  // functions). We are keeping the list in case %InstallBytecode is later
+  // re-enabled on the fuzzers.
+  //
   // It's unclear if we'll ever need this in production, but if we decide to
   // use it, we should do a more thorough audit to determine which functions
   // should be disallowed here.
@@ -303,16 +309,6 @@ bool BytecodeVerifier::IsAllowedRuntimeFunction(Runtime::FunctionId id) {
     case Runtime::kPatchLoadICUninitializedBaseline:
     case Runtime::kLoadIC_Miss_FromBaseline:
     case Runtime::kInstallBaselineCode:
-    case Runtime::kSwissTableAdd:
-    case Runtime::kSwissTableAllocate:
-    case Runtime::kSwissTableDelete:
-    case Runtime::kSwissTableDetailsAt:
-    case Runtime::kSwissTableElementsCount:
-    case Runtime::kSwissTableEquals:
-    case Runtime::kSwissTableFindEntry:
-    case Runtime::kSwissTableUpdate:
-    case Runtime::kSwissTableValueAt:
-    case Runtime::kSwissTableKeyAt:
     case Runtime::kDebugPrintPtr:
     case Runtime::kCopyDataPropertiesWithExcludedPropertiesOnStack:
 #if V8_ENABLE_SPARKPLUG_PLUS

@@ -178,15 +178,8 @@ transitioning javascript builtin ObjectGroupBy(
   // 3. For each Record { [[Key]], [[Elements]] } g of groups, do
   //   a. Let elements be CreateArrayFromList(g.[[Elements]]).
   //   b. Perform ! CreateDataPropertyOrThrow(obj, g.[[Key]], elements).
-  let properties: NameDictionary|SwissNameDictionary;
-
-  @if(V8_ENABLE_SWISS_NAME_DICTIONARY) {
-    properties =
-        AllocateSwissNameDictionary(Convert<intptr>(iter.usedCapacity));
-  }
-  @ifnot(V8_ENABLE_SWISS_NAME_DICTIONARY) {
-    properties = AllocateNameDictionary(Convert<intptr>(iter.usedCapacity));
-  }
+  const properties: NameDictionary =
+      AllocateNameDictionary(Convert<intptr>(iter.usedCapacity));
   const nullProtoMap = LoadSlowObjectWithNullPrototypeMap(context);
   const obj = AllocateJSObjectFromMap(nullProtoMap, properties);
 

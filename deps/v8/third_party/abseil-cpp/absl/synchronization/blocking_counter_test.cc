@@ -113,6 +113,13 @@ void ABSL_INTERNAL_C_SYMBOL(AbslInternalTraceSignal)(const void* object,
   tls_signal = {object, kind};
 }
 
+// BlockingCounter does not emit TraceObserved, but absl::Notification (linked
+// in from the same library) does. Define a no-op here so that every tracing
+// hook is provided by this test; otherwise the linker may pull in another
+// strong implementation of all hooks, which conflicts with the ones above.
+void ABSL_INTERNAL_C_SYMBOL(AbslInternalTraceObserved)(const void*,
+                                                       ObjectKind) {}
+
 }  // extern "C"
 
 TEST(BlockingCounterTest, TracesSignal) {

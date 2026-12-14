@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 // Flags: --allow-natives-syntax --super-ic --sparkplug --no-always-sparkplug
+// Flags: --sparkplug-reg-cache
 
 function run(f, ...args) {
   try { f(...args); } catch (e) {}

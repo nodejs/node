@@ -695,6 +695,7 @@ d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
   let types = {
     any: wasmRefNullType(kWasmAnyRef).shared(),
     eq: wasmRefNullType(kWasmEqRef).shared(),
+    i31: wasmRefNullType(kWasmI31Ref).shared(),
     struct: wasmRefNullType(kWasmStructRef).shared(),
     anyArray: wasmRefNullType(kWasmArrayRef).shared(),
     array: wasmRefNullType(array),
@@ -727,6 +728,7 @@ d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
       targets: {
         any: ['i31ref', 'structSuper', 'structSub', 'array', 'any'],
         eq: ['i31ref', 'structSuper', 'structSub', 'array'],
+        i31: ['i31ref'],
         struct: ['structSuper', 'structSub'],
         anyArray: ['array'],
         array: ['array'],
@@ -741,6 +743,7 @@ d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
       values: ['nullref', 'i31ref', 'structSuper', 'structSub', 'array'],
       targets: {
         eq: ['i31ref', 'structSuper', 'structSub', 'array'],
+        i31: ['i31ref'],
         struct: ['structSuper', 'structSub'],
         anyArray: ['array'],
         array: ['array'],

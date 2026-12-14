@@ -116,6 +116,28 @@ class Variable final : public ZoneObject {
     set_maybe_assigned();
   }
 
+  // Tracks whether a var declared without initializer has a single plain
+  // assignment that can be treated like an initializer, see
+  // --single-assignment-var-is-initializer.
+  void set_is_declared_without_initializer() {
+    if (single_assignment_state_ == SingleAssignmentState::kIneligible) {
+      single_assignment_state_ = SingleAssignmentState::kNotAssigned;
+    }
+  }
+  bool is_awaiting_single_assignment() const {
+    return single_assignment_state_ == SingleAssignmentState::kNotAssigned;
+  }
+  // Returns true if this is the first single assignment candidate for a var
+  // declared without initializer. All further assignments mark the variable as
+  // maybe assigned as usual.
+  bool TryRecordSingleAssignment() {
+    if (single_assignment_state_ != SingleAssignmentState::kNotAssigned) {
+      return false;
+    }
+    single_assignment_state_ = SingleAssignmentState::kAssignedOnce;
+    return true;
+  }
+
   bool requires_brand_check() const {
     return IsPrivateMethodOrAccessorVariableMode(mode());
   }
@@ -356,6 +378,17 @@ class Variable final : public ZoneObject {
   int initializer_position_;
   uint16_t bit_field_;
   uint16_t hole_check_analysis_bit_field_;
+
+  enum class SingleAssignmentState : uint8_t {
+    // Not a var declared without initializer.
+    kIneligible,
+    // Declared without initializer, no plain assignment seen yet.
+    kNotAssigned,
+    // The one plain assignment that is treated like an initializer was seen.
+    kAssignedOnce,
+  };
+  SingleAssignmentState single_assignment_state_ =
+      SingleAssignmentState::kIneligible;
 
   uint8_t HoleCheckBitmapIndex() const {
     return HoleCheckBitmapIndexField::decode(hole_check_analysis_bit_field_);

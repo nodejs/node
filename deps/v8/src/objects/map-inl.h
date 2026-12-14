@@ -392,10 +392,6 @@ void Map::set_visitor_id(VisitorId id) {
   visitor_id_.store(static_cast<uint8_t>(id), std::memory_order_relaxed);
 }
 
-int Map::instance_size_in_words() const {
-  return instance_size_in_words_.load(std::memory_order_relaxed);
-}
-
 int Map::instance_size_in_words(AcquireLoadTag) const {
   return instance_size_in_words_.load(std::memory_order_acquire);
 }
@@ -408,10 +404,6 @@ void Map::set_instance_size_in_words(int value) {
 void Map::set_instance_size_in_words(int value, ReleaseStoreTag) {
   instance_size_in_words_.store(static_cast<uint8_t>(value),
                                 std::memory_order_release);
-}
-
-int Map::instance_size() const {
-  return instance_size_in_words() << kTaggedSizeLog2;
 }
 
 int Map::instance_size(AcquireLoadTag tag) const {
@@ -492,7 +484,8 @@ int Map::GetConstructorFunctionIndex() const {
 
 void Map::SetConstructorFunctionIndex(int value) {
   CHECK(IsPrimitiveMap(this));
-  set_inobject_properties_start_or_constructor_function_index(value);
+  set_inobject_properties_start_or_constructor_function_index(
+      base::checked_cast<uint8_t>(value));
 }
 
 int Map::GetInObjectPropertyOffset(int index) const {
@@ -873,10 +866,6 @@ bool Map::has_frozen_elements() const {
   return IsFrozenElementsKind(elements_kind());
 }
 
-bool Map::has_shared_array_elements() const {
-  return IsSharedArrayElementsKind(elements_kind());
-}
-
 void Map::set_is_dictionary_map(bool value) {
   set_bit_field3(
       bit_field3().with_is_dictionary_map(value).with_is_unstable(value));
@@ -921,13 +910,8 @@ bool Map::CanTransition() const {
   // read only sapce.
   DCHECK_IMPLIES(InstanceTypeChecker::IsMaybeReadOnlyJSObject(type),
                  HeapLayout::InReadOnlySpace(this));
-  // Shared JS objects have fixed shapes and do not transition. Their maps are
-  // either in shared space or RO space.
-  DCHECK_IMPLIES(InstanceTypeChecker::IsAlwaysSharedSpaceJSObject(type),
-                 HeapLayout::InAnySharedSpace(this));
   return InstanceTypeChecker::IsJSObject(type) &&
-         !InstanceTypeChecker::IsMaybeReadOnlyJSObject(type) &&
-         !InstanceTypeChecker::IsAlwaysSharedSpaceJSObject(type);
+         !InstanceTypeChecker::IsMaybeReadOnlyJSObject(type);
 }
 
 bool IsBooleanMap(Tagged<Map> map) {
@@ -1132,7 +1116,8 @@ Tagged<NativeContext> Map::native_context() const {
 void Map::set_native_context(Tagged<NativeContext> value,
                              WriteBarrierMode mode) {
   DCHECK(IsContextMap(this) || IsMetaMap(this));
-  constructor_or_back_pointer_or_native_context_.store(this, value, mode);
+  constructor_or_back_pointer_or_native_context_.Release_Store(this, value,
+                                                               mode);
 }
 
 Tagged<Object> Map::native_context_or_null() const {
@@ -1141,17 +1126,12 @@ Tagged<Object> Map::native_context_or_null() const {
          (IsContextMap(this) || IsMetaMap(this)));
   return value;
 }
-void Map::set_native_context_or_null(Tagged<Object> value,
-                                     WriteBarrierMode mode) {
-  DCHECK((IsNull(value) || IsNativeContext(value)) &&
-         (IsContextMap(this) || IsMetaMap(this)));
-  constructor_or_back_pointer_or_native_context_.store(this, value, mode);
-}
 
 // Unlike native_context_or_null() this getter allows the value to be
 // equal to Smi::uninitialized_deserialization_value().
 Tagged<Object> Map::raw_native_context_or_null() const {
-  Tagged<Object> value = constructor_or_back_pointer_or_native_context_.load();
+  Tagged<Object> value =
+      constructor_or_back_pointer_or_native_context_.Acquire_Load();
   DCHECK(IsNull(value) || IsNativeContext(value) ||
          value == Smi::uninitialized_deserialization_value());
   DCHECK(IsContextMap(this) || IsMetaMap(this));
@@ -1347,7 +1327,7 @@ int NormalizedMapCache::GetIndex(Isolate* isolate, Tagged<Map> map,
 
 DEF_HEAP_OBJECT_PREDICATE(IsNormalizedMapCache) {
   if (!IsWeakFixedArray(obj)) return false;
-  if (Cast<WeakFixedArray>(obj)->ulength().value() !=
+  if (Cast<WeakFixedArray>(obj)->length().value() !=
       NormalizedMapCache::kEntries) {
     return false;
   }

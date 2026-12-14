@@ -38,9 +38,7 @@ DEFAULT_OUT_GN = Path('out.gn')
 TEST_MAP = {
     # This needs to stay in sync with group("v8_bot_default") in test/BUILD.gn.
     "bot_default": [
-        "debugger",
         "mjsunit",
-        "cctest",
         "wasm-spec-tests",
         "inspector",
         "webkit",
@@ -56,9 +54,7 @@ TEST_MAP = {
     ],
     # This needs to stay in sync with group("v8_default") in test/BUILD.gn.
     "default": [
-        "debugger",
         "mjsunit",
-        "cctest",
         "wasm-spec-tests",
         "inspector",
         "mkgrokdump",
@@ -72,7 +68,6 @@ TEST_MAP = {
     ],
     # This needs to stay in sync with group("v8_d8_default") in test/BUILD.gn.
     "d8_default": [
-        "debugger",
         "mjsunit",
         "webkit",
         "message",
@@ -81,9 +76,7 @@ TEST_MAP = {
     ],
     # This needs to stay in sync with "v8_optimize_for_size" in test/BUILD.gn.
     "optimize_for_size": [
-        "debugger",
         "mjsunit",
-        "cctest",
         "inspector",
         "webkit",
         "intl",
@@ -704,6 +697,12 @@ class BaseTestRunner(object):
 
     return False
 
+  @property
+  def _cet_shadow_stack_enabled(self):
+    return bool((self.build_config.cet_shadow_stack and
+                 utils.IsCetShadowStackSupported()) or
+                '--force-cet-shadow-stack' in self.options.extra_flags)
+
   def _get_statusfile_variables(self, context):
     """Returns all attributes accessible in status files.
 
@@ -716,6 +715,8 @@ class BaseTestRunner(object):
             '--sim-arm64-optional-features=all' in self.options.extra_flags,
         "byteorder":
             sys.byteorder,
+        "cet_shadow_stack_enabled":
+            self._cet_shadow_stack_enabled,
         "num_fuzzer":
             False,
         "deopt_fuzzer":

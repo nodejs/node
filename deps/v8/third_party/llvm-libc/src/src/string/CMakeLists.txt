@@ -22,9 +22,22 @@ add_header_library(
     allocating_string_utils.h
   DEPENDS
     .memory_utils.inline_memcpy
+    .string_utils
     libc.include.stdlib
-    libc.src.__support.CPP.optional
+    libc.src.__support.checked_ptr
     libc.src.__support.macros.config
+)
+
+add_header_library(
+  string_length
+  HDRS
+    string_length.h
+  DEPENDS
+    libc.hdr.limits_macros
+    libc.hdr.stdint_proxy
+    libc.hdr.types.size_t
+    libc.src.__support.CPP.limits
+    libc.src.__support.CPP.type_traits
 )
 
 add_entrypoint_object(
@@ -91,6 +104,11 @@ add_entrypoint_object(
     stpncpy.h
   DEPENDS
     .memory_utils.inline_bzero
+    .memory_utils.inline_memcpy
+    .string_utils
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.__support.macros.null_check
 )
 
 add_entrypoint_object(
@@ -199,6 +217,7 @@ add_entrypoint_object(
   HDRS
     strdup.h
   DEPENDS
+    .allocating_string_utils
     .memory_utils.inline_memcpy
     .string_utils
     libc.hdr.stdlib_macros
@@ -286,6 +305,10 @@ add_entrypoint_object(
     strncpy.cpp
   HDRS
     strncpy.h
+  DEPENDS
+    .memory_utils.inline_bzero
+    .memory_utils.inline_memcpy
+    .string_utils
 )
 
 add_entrypoint_object(
@@ -298,7 +321,7 @@ add_entrypoint_object(
     .memory_utils.inline_memcpy
     .string_utils
     libc.include.stdlib
-    libc.src.__support.CPP.new
+    libc.src.__support.checked_ptr
     libc.include.llvm-libc-types.size_t
 )
 
@@ -403,6 +426,20 @@ add_entrypoint_object(
     strtok_r.h
   DEPENDS
     .string_utils
+)
+
+add_entrypoint_object(
+  strverscmp
+  SRCS
+    strverscmp.cpp
+  HDRS
+    strverscmp.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.ctype_utils
+    libc.src.__support.macros.attributes
+    libc.src.__support.macros.config
+    libc.src.__support.macros.null_check
 )
 
 add_entrypoint_object(

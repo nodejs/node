@@ -5,6 +5,7 @@
 #include "src/base/emulated-virtual-address-subspace.h"
 
 #include "src/base/bits.h"
+#include "src/base/logging.h"
 #include "src/base/platform/platform.h"
 
 namespace v8 {
@@ -96,8 +97,12 @@ Address EmulatedVirtualAddressSubspace::AllocatePages(
 void EmulatedVirtualAddressSubspace::FreePages(Address address, size_t size) {
   if (MappedRegionContains(address, size)) {
     MutexGuard guard(&mutex_);
+    if (!parent_space_->DecommitPages(address, size)) [[unlikely]] {
+      // This can happen due to an out-of-memory condition, such as running out
+      // of available VMAs for the process.
+      FatalOOM(OOMType::kProcess, "EmulatedVirtualAddressSubspace::FreePages");
+    }
     CHECK_EQ(size, region_allocator_.FreeRegion(address));
-    CHECK(parent_space_->DecommitPages(address, size));
   } else {
     DCHECK(UnmappedRegionContains(address, size));
     parent_space_->FreePages(address, size);

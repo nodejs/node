@@ -5,6 +5,7 @@
 #include "src/compiler/turboshaft/snapshot-table.h"
 
 #include "src/base/vector.h"
+#include "src/compiler/turboshaft/snapshot-table-opindex.h"
 #include "test/unittests/test-utils.h"
 
 namespace v8::internal::compiler::turboshaft {
@@ -321,6 +322,107 @@ TEST_F(SnapshotTableTest, ChangeTrackingSnapshotTable) {
                            return values[0] || values[1];
                          });
   EXPECT_EQ(table.active_keys, std::set<int>({5, 7}));
+  table.Seal();
+}
+
+TEST_F(SnapshotTableTest, ChangeTrackingSparseOpIndexSnapshotTable) {
+  AccountingAllocator allocator;
+  Zone zone(&allocator, ZONE_NAME);
+
+  struct Table : ChangeTrackingSparseOpIndexSnapshotTable<Table, bool> {
+    using ChangeTrackingSparseOpIndexSnapshotTable::
+        ChangeTrackingSparseOpIndexSnapshotTable;
+    std::set<OpIndex> active_ops;
+
+    void OnNewKey(Key key, bool value) { EXPECT_FALSE(value); }
+    void OnValueChange(Key key, bool old_value, bool new_value) {
+      EXPECT_NE(old_value, new_value);
+      if (new_value) {
+        EXPECT_TRUE(active_ops.insert(key.data()).second);
+      } else {
+        EXPECT_EQ(active_ops.erase(key.data()), 1u);
+      }
+    }
+  } table(&zone);
+
+  using Key = Table::Key;
+  using Snapshot = Table::Snapshot;
+
+  OpIndex op1 = OpIndex::FromOffset(sizeof(OperationStorageSlot) * 2, 0);
+  OpIndex op2 = OpIndex::FromOffset(sizeof(OperationStorageSlot) * 4, 0);
+
+  table.StartNewSnapshot();
+  EXPECT_TRUE(table.Set(op1, true));
+  EXPECT_FALSE(table.Set(op1, true));
+  EXPECT_EQ(table.active_ops, std::set<OpIndex>({op1}));
+  Snapshot s0 = table.Seal();
+
+  // Branch 1: op1 becomes false, op2 becomes true.
+  table.StartNewSnapshot(s0);
+  EXPECT_TRUE(table.Set(op1, false));
+  EXPECT_TRUE(table.Set(op2, true));
+  EXPECT_EQ(table.active_ops, std::set<OpIndex>({op2}));
+  Snapshot s1 = table.Seal();
+
+  // Branch 2: rolling back from s1 to s0 restores op1 and clears op2.
+  table.StartNewSnapshot(s0);
+  EXPECT_EQ(table.active_ops, std::set<OpIndex>({op1}));
+  Snapshot s2 = table.Seal();
+
+  // Merge s1 and s2 with logical AND: both op1 and op2 become false.
+  table.StartNewSnapshot({s1, s2},
+                         [](Key key, base::Vector<const bool> values) {
+                           EXPECT_EQ(values.size(), 2u);
+                           return values[0] && values[1];
+                         });
+  EXPECT_TRUE(table.active_ops.empty());
+  EXPECT_FALSE(table.Get(op1));
+  EXPECT_FALSE(table.Get(op2));
+  table.Seal();
+}
+
+TEST_F(SnapshotTableTest, ChangeTrackingSparseOpIndexSnapshotTableOpIndexVal) {
+  AccountingAllocator allocator;
+  Zone zone(&allocator, ZONE_NAME);
+
+  // Verify there are no overload ambiguities when `Value` is also `OpIndex`
+  // (matching the default `KeyData = OpIndex`).
+  struct Table : ChangeTrackingSparseOpIndexSnapshotTable<Table, OpIndex> {
+    using ChangeTrackingSparseOpIndexSnapshotTable::
+        ChangeTrackingSparseOpIndexSnapshotTable;
+    int changes = 0;
+    OpIndex last_key = OpIndex::Invalid();
+    OpIndex last_val = OpIndex::Invalid();
+
+    void OnNewKey(Key key, OpIndex value) {
+      EXPECT_TRUE(HasKeyFor(key.data()));
+      EXPECT_EQ(Get(key.data()), value);
+      last_key = key.data();
+      last_val = value;
+    }
+    void OnValueChange(Key key, OpIndex old_value, OpIndex new_value) {
+      EXPECT_NE(old_value, new_value);
+      ++changes;
+      last_key = key.data();
+      last_val = new_value;
+    }
+  } table(&zone);
+
+  OpIndex op1 = OpIndex::FromOffset(sizeof(OperationStorageSlot) * 2, 0);
+  OpIndex op2 = OpIndex::FromOffset(sizeof(OperationStorageSlot) * 4, 0);
+  OpIndex op3 = OpIndex::FromOffset(sizeof(OperationStorageSlot) * 6, 0);
+
+  table.StartNewSnapshot();
+  table.NewKey(op1, op2);
+  EXPECT_EQ(table.last_key, op1);
+  EXPECT_EQ(table.last_val, op2);
+  EXPECT_EQ(table.Get(op1), op2);
+
+  EXPECT_TRUE(table.Set(op2, op3));
+  EXPECT_EQ(table.changes, 1);
+  EXPECT_EQ(table.last_key, op2);
+  EXPECT_EQ(table.last_val, op3);
+  EXPECT_EQ(table.Get(op2), op3);
   table.Seal();
 }
 

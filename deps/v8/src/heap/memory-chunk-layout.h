@@ -32,6 +32,13 @@ class V8_EXPORT_PRIVATE MemoryChunkLayout final {
                    ALIGN_TO_ALLOCATION_ALIGNMENT(kDoubleSize));
   }
 
+  // Fast offset-only check for whether a non-code object may live on a
+  // LargePage (false positives on the first object of a regular data page).
+  static constexpr bool MaybeIsLargeDataObject(Tagged<HeapObject> object) {
+    return MemoryChunk::AddressToOffset(object.address()) ==
+           ObjectStartOffsetInDataPage();
+  }
+
   static constexpr size_t AllocatableMemoryInDataPage() {
     constexpr size_t kAllocatableMemoryInDataPage =
         kRegularPageSize - ObjectStartOffsetInDataPage();

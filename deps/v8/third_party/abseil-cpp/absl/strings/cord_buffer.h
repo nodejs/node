@@ -331,17 +331,27 @@ class CordBuffer {
 
     // Returns the available area of the internal SSO data
     absl::Span<char> short_available() {
-      const size_t length = short_length();
-      return absl::Span<char>(short_rep.data + length,
-                              kInlineCapacity - length);
+      absl::Span<char> data = absl::MakeSpan(short_rep.data);
+      data.remove_prefix(short_length());
+      return data;
     }
 
     // Returns the available area of the internal SSO data
     absl::Span<char> long_available() const {
       assert(!is_short());
-      const size_t length = long_rep.rep->length;
-      return absl::Span<char>(long_rep.rep->Data() + length,
-                              long_rep.rep->Capacity() - length);
+      absl::Span<char> data(long_rep.rep->Data(), long_rep.rep->Capacity());
+      data.remove_prefix(long_rep.rep->length);
+      return data;
+    }
+
+    // Returns the internal SSO data value.
+    absl::string_view short_value() const {
+      assert(is_short());
+      const size_t length = short_length();
+      absl::base_internal::HardeningAssertLE(length, sizeof(short_rep.data));
+      absl::string_view value(short_rep.data, sizeof(short_rep.data));
+      value.remove_suffix(value.size() - length);
+      return value;
     }
 
     // Returns the length of the internal SSO data.
@@ -437,7 +447,7 @@ class CordBuffer {
   cord_internal::CordRep* ConsumeValue(absl::string_view& short_value) {
     cord_internal::CordRep* rep = nullptr;
     if (rep_.is_short()) {
-      short_value = absl::string_view(rep_.data(), rep_.short_length());
+      short_value = rep_.short_value();
     } else {
       rep = rep_.rep();
     }

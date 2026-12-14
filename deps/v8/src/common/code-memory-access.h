@@ -14,6 +14,7 @@
 #include "src/base/macros.h"
 #include "src/base/memory.h"
 #include "src/base/platform/mutex.h"
+#include "src/base/vector.h"
 #include "src/common/globals.h"
 
 namespace v8 {
@@ -168,7 +169,7 @@ class V8_EXPORT ThreadIsolation {
       Address addr, size_t size, bool enforce_write_api = false);
   // Register multiple consecutive allocations together.
   static void RegisterJitAllocations(Address start,
-                                     const std::vector<size_t>& sizes,
+                                     base::Vector<const size_t> sizes,
                                      JitAllocationType type);
 
   // Get writable reference to a previously registered allocation. All writes to
@@ -374,6 +375,9 @@ class V8_EXPORT ThreadIsolation {
   // The caller needs to hold a lock of the jit_pages_mutex_
   static std::optional<JitPageReference> TryLookupJitPageLocked(Address addr,
                                                                 size_t size);
+  // Allocations at or above this size split their JitPage to reduce lock
+  // contention.
+  static constexpr size_t kJitPageSplitThreshold = 0x40000;
   static JitPageReference SplitJitPageLocked(Address addr, size_t size);
   static JitPageReference SplitJitPage(Address addr, size_t size);
   static std::pair<JitPageReference, JitPageReference> SplitJitPages(

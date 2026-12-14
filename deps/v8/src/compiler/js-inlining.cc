@@ -28,6 +28,8 @@
 #include "src/wasm/canonical-types.h"
 #include "src/wasm/names-provider.h"
 #include "src/wasm/string-builder.h"
+#include "src/wasm/wasm-debug.h"
+#include "src/wasm/wasm-objects-inl.h"
 #endif  // V8_ENABLE_WEBASSEMBLY
 
 namespace v8 {
@@ -241,11 +243,11 @@ Reduction JSInliner::InlineCall(Node* call, Node* new_target, Node* context,
         graph()->NewNode(common()->EffectPhi(input_count),
                          static_cast<int>(effects.size()), &effects.front());
     ReplaceWithValue(call, value_output, effect_output, control_output);
-    return Changed(value_output);
+    return Replace(value_output);
   } else {
     ReplaceWithValue(call, jsgraph()->Dead(), jsgraph()->Dead(),
                      jsgraph()->Dead());
-    return Changed(call);
+    return Replace(jsgraph()->Dead());
   }
 }
 
@@ -390,7 +392,7 @@ FeedbackCellRef JSInliner::DetermineCallContext(Node* node,
 
     // The inlinee specializes to the context from the JSFunction object.
     *context_out =
-        jsgraph()->ConstantNoHole(function.context(broker()), broker());
+        jsgraph()->HeapConstantNoHole(function.context(broker()).object());
     return function.raw_feedback_cell(broker());
   }
 
@@ -445,11 +447,22 @@ JSInliner::WasmInlineResult JSInliner::TryWasmInlining(
     TRACE("- not inlining: wasm inlining into try catch is not supported");
     return {};
   }
+  if (wasm_call_params.has_break_on_entry() ||
+      (native_module->HasDebugInfo() &&
+       native_module->GetDebugInfo()->HasBreakpoint(fct_index))) {
+    TRACE("- not inlining: wasm function has breakpoints");
+    return {};
+  }
 
   TFGraph::SubgraphScope graph_scope(graph());
   SourcePosition call_pos = source_positions_->GetSourcePosition(call_node);
   // Calculate hypothetical inlining id, so if we can't inline, we do not add
   // the wasm function to the list of inlined functions.
+  if (info_->HasReachedMaxInliningId()) {
+    TRACE("- not inlining: maximum inlining id has been reached");
+    info_->set_could_not_inline_all_candidates();
+    return {};
+  }
   int inlining_id = static_cast<int>(info_->inlined_functions().size());
   bool can_inline_body = compiler::TryWasmInlining(
       fct_index, native_module, inlining_id, jsgraph(), source_positions_);
@@ -500,8 +513,16 @@ Reduction JSInliner::ReduceJSWasmCall(Node* node) {
     // surrounding exception handler, if present.
     subgraph_min_node_id = graph()->NodeCount();
 
+    DirectHandle<WasmInternalFunction> internal_function =
+        wasm_call_params.internal_function();
+    Handle<TrustedObject> implicit_arg =
+        broker()->CanonicalPersistentHandle(internal_function->implicit_arg());
+    DCHECK_IMPLIES(inline_result.can_inline_body,
+                   IsWasmTrustedInstanceData(*implicit_arg));
+
     BuildInlinedJSToWasmWrapper(graph()->zone(), jsgraph(), sig, isolate(),
-                                continuation_frame_state);
+                                continuation_frame_state, implicit_arg,
+                                internal_function->call_target());
 
     // Extract the inlinee start/end nodes.
     wrapper_start_node = graph()->start();
@@ -748,12 +769,19 @@ Reduction JSInliner::ReduceJSCall(Node* node) {
           broker()->local_isolate_or_isolate())) {
     // This case is expected to be very rare, since we generate source
     // positions for all functions when debugging or profiling are turned
-    // on (see Isolate::NeedsDetailedOptimizedCodeLineInfo). Source
+    // on (see Isolate::NeedsSourcePositionTables). Source
     // positions should only be missing here if there is a race between 1)
     // enabling/disabling the debugger/profiler, and 2) this compile job.
     // In that case, we simply don't inline.
     TRACE("Not inlining " << *shared_info << " into " << outer_shared_info
                           << " because source positions are missing.");
+    return NoChange();
+  }
+
+  if (info_->HasReachedMaxInliningId()) {
+    TRACE("Not inlining " << *shared_info << " into " << outer_shared_info
+                          << " because maximum inlining id has been reached.");
+    info_->set_could_not_inline_all_candidates();
     return NoChange();
   }
 
@@ -854,18 +882,10 @@ Reduction JSInliner::ReduceJSCall(Node* node) {
     if (NeedsImplicitReceiver(*shared_info)) {
       Effect effect = n.effect();
       Control control = n.control();
-      Node* frame_state_inside;
-      HeapObjectMatcher m(new_target);
-      if (m.HasResolvedValue() && m.Ref(broker()).IsJSFunction()) {
-        // If {new_target} is a JSFunction, then we cannot deopt in the
-        // NewObject call. Therefore we do not need the artificial frame state.
-        frame_state_inside = frame_state;
-      } else {
-        frame_state_inside = CreateArtificialFrameState(
-            node, frame_state, n.ArgumentCount(),
-            FrameStateType::kConstructCreateStub, *shared_info, bytecode_array,
-            caller_context);
-      }
+      Node* frame_state_inside = CreateArtificialFrameState(
+          node, frame_state, n.ArgumentCount(),
+          FrameStateType::kConstructCreateStub, *shared_info, bytecode_array,
+          caller_context);
       Node* create =
           graph()->NewNode(javascript()->Create(), call.target(), new_target,
                            caller_context, frame_state_inside, effect, control);
@@ -933,8 +953,8 @@ Reduction JSInliner::ReduceJSCall(Node* node) {
           broker());
       Node* receiver = effect = graph()->NewNode(
           simplified()->ConvertReceiver(p.convert_mode()), call.receiver(),
-          jsgraph()->ConstantNoHole(broker()->target_native_context(),
-                                    broker()),
+          jsgraph()->HeapConstantNoHole(
+              broker()->target_native_context().object()),
           global_proxy, effect, start);
       NodeProperties::ReplaceValueInput(node, receiver,
                                         JSCallNode::ReceiverIndex());

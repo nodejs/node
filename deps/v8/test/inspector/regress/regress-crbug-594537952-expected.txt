@@ -1,0 +1,12 @@
+Tests breakpoints, stepInto, and DiscardAllBaselineCode in Sparkplug closures after GC.
+
+Running test: setUp
+
+Running test: testBreakpointInSparkplugClosureAfterGC
+Breakpoint paused in innerBreakpoint: true
+
+Running test: testStepIntoSparkplugClosureAfterGC
+stepInto paused in innerStepInto: true
+
+Running test: testDiscardAllBaselineCodeAfterGC
+Breakpoint paused in innerDiscardAll after DiscardAllBaselineCode: true

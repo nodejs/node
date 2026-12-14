@@ -232,8 +232,8 @@ class CallForwardVarargsParameters final {
     return p.bit_field_;
   }
 
-  using ArityField = base::BitField<size_t, 0, 15>;
-  using StartIndexField = base::BitField<uint32_t, 15, 15>;
+  using ArityField = base::BitField<size_t, 0, 16>;
+  using StartIndexField = base::BitField<uint32_t, 16, 16>;
 
   uint32_t const bit_field_;
 };
@@ -945,15 +945,20 @@ const ForInParameters& ForInParametersOf(const Operator* op);
 #if V8_ENABLE_WEBASSEMBLY
 class JSWasmCallParameters final {
  public:
-  explicit JSWasmCallParameters(wasm::NativeModule* native_module,
-                                int function_index,
-                                SharedFunctionInfoRef shared_fct_info,
-                                FeedbackSource const& feedback);
+  explicit JSWasmCallParameters(
+      wasm::NativeModule* native_module, int function_index,
+      SharedFunctionInfoRef shared_fct_info, FeedbackSource const& feedback,
+      bool has_break_on_entry,
+      IndirectHandle<WasmInternalFunction> internal_function);
 
   wasm::NativeModule* native_module() const { return native_module_; }
   int function_index() const { return function_index_; }
   SharedFunctionInfoRef shared_fct_info() const { return shared_fct_info_; }
   FeedbackSource const& feedback() const { return feedback_; }
+  bool has_break_on_entry() const { return has_break_on_entry_; }
+  IndirectHandle<WasmInternalFunction> internal_function() const {
+    return internal_function_;
+  }
   int input_count() const;
   int arity_without_implicit_args() const;
 
@@ -962,6 +967,8 @@ class JSWasmCallParameters final {
   int function_index_;
   SharedFunctionInfoRef shared_fct_info_;
   const FeedbackSource feedback_;
+  bool has_break_on_entry_;
+  IndirectHandle<WasmInternalFunction> internal_function_;
 };
 
 JSWasmCallParameters const& JSWasmCallParametersOf(const Operator* op)
@@ -1113,10 +1120,11 @@ class V8_EXPORT_PRIVATE JSOperatorBuilder final
       Operator::Properties properties = Operator::kNoProperties);
 
 #if V8_ENABLE_WEBASSEMBLY
-  const Operator* CallWasm(wasm::NativeModule* native_module,
-                           int wasm_function_index,
-                           SharedFunctionInfoRef shared_fct_info,
-                           FeedbackSource const& feedback);
+  const Operator* CallWasm(
+      wasm::NativeModule* native_module, int wasm_function_index,
+      SharedFunctionInfoRef shared_fct_info, FeedbackSource const& feedback,
+      bool has_break_on_entry,
+      IndirectHandle<WasmInternalFunction> internal_function);
 #endif  // V8_ENABLE_WEBASSEMBLY
 
   const Operator* ConstructForwardVarargs(size_t arity, uint32_t start_index);
@@ -1206,7 +1214,7 @@ class V8_EXPORT_PRIVATE JSOperatorBuilder final
 
   // Used to implement Ignition's ResumeGenerator bytecode.
   const Operator* GeneratorRestoreRegister(int index);
-  const Operator* GeneratorRestoreInputOrDebugPos();
+  const Operator* GeneratorRestoreInput();
 
   const Operator* StackCheck(StackCheckKind kind);
   const Operator* Debugger();
@@ -1918,8 +1926,8 @@ class JSFindNonDefaultConstructorOrConstructNode final
               node->opcode());
   }
 
-#define INPUTS(V)                           \
-  V(ThisFunction, this_function, 0, Object) \
+#define INPUTS(V)                                   \
+  V(SuperConstructor, super_constructor, 0, Object) \
   V(NewTarget, new_target, 1, Object)
   INPUTS(DEFINE_INPUT_ACCESSORS)
 #undef INPUTS

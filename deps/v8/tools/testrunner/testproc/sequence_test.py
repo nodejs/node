@@ -15,48 +15,13 @@ TOOLS_PATH = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.append(TOOLS_PATH)
 
-from testrunner.testproc import base
 from testrunner.testproc.loader import LoadProc
 from testrunner.testproc.sequence import SequenceProc
-
-
-class FakeExecutionProc(base.TestProc):
-  """Simulates the pipeline sink consuming and running the tests.
-
-  Test execution is simulated for each test by calling run().
-  """
-
-  def __init__(self):
-    super(FakeExecutionProc, self).__init__()
-    self.tests = []
-
-  def next_test(self, test):
-    self.tests.append(test)
-    return True
-
-  def run(self):
-    test = self.tests.pop()
-    self._send_result(test, test.n)
-
-
-class FakeResultObserver(base.TestProcObserver):
-  """Observer to track all results sent back through the pipeline."""
-
-  def __init__(self):
-    super(FakeResultObserver, self).__init__()
-    self.tests = set([])
-
-  def _on_result_for(self, test, result):
-    self.tests.add(test.n)
-
-
-class FakeTest(object):
-  """Simple test representation to differentiate light/heavy tests."""
-
-  def __init__(self, n, is_heavy):
-    self.n = n
-    self.is_heavy = is_heavy
-    self.keep_output = False
+from testrunner.utils.test_utils import (
+    FakeExecutionProc,
+    FakeResultObserver,
+    FakeTest,
+)
 
 
 class TestSequenceProc(unittest.TestCase):
@@ -84,10 +49,12 @@ class TestSequenceProc(unittest.TestCase):
 
       # As in the real pipeline, running a test and returning its result
       # will add another test into the pipeline.
-      execution.run()
+      execution.complete(index=-1)
 
     # Ensure that all tests are processed and deliver results.
-    self.assertEqual(set(test.n for test in tests), results.tests)
+    self.assertEqual(
+        set(test.name for test in tests),
+        set(test.name for test, _ in results.results))
 
   def test_wrong_usage(self):
     with self.assertRaises(Exception):

@@ -79,7 +79,9 @@ const any_array_addr = Sandbox.getAddressOf(instance.exports.make_any());
 const i8_map = memory.getUint32(i8_array_addr, true) - 1;
 const any_map = memory.getUint32(any_array_addr, true) - 1;
 
-const kWasmTypeInfoOffset = 20;
+const kWasmTypeInfoOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('MAP_TYPE'),
+    'constructor_or_back_pointer_or_native_context');
 memory.setUint32(
     any_map + kWasmTypeInfoOffset,
     memory.getUint32(i8_map + kWasmTypeInfoOffset, true),

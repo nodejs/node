@@ -83,6 +83,7 @@ struct JSEntryStubs {
   JSEntryStub js_entry_stub;
   JSEntryStub js_construct_entry_stub;
   JSEntryStub js_run_microtasks_entry_stub;
+  JSEntryStub js_builtin_entry_stub;
 };
 
 /**

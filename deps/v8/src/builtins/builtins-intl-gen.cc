@@ -206,7 +206,7 @@ void IntlBuiltinsAssembler::ToLowerCaseImpl(
     TVARIABLE(IntPtrT, var_cursor, IntPtrConstant(0));
 
     const TNode<IntPtrT> start_address =
-        ReinterpretCast<IntPtrT>(to_direct.PointerToData(&call_c));
+        ReinterpretCast<IntPtrT>(to_direct.PointerToData());
     const TNode<IntPtrT> end_address =
         Signed(IntPtrAdd(start_address, ChangeUint32ToWord(length)));
 

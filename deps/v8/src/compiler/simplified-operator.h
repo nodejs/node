@@ -299,9 +299,13 @@ enum class CheckBoundsFlag : uint8_t {
   kConvertStringAndMinusZero = 1 << 0,  // instead of deopting on such inputs
   kAbortOnOutOfBounds = 1 << 1,         // instead of deopting if input is OOB
   kAllow64BitBounds = 1 << 2,           // the bounds may exceed 32 bit range
+  // Deopt with kSpeculativeBoundsCheckFailed instead of kOutOfBounds.
+  kSpeculativeBoundsCheck = 1 << 3,
 };
 using CheckBoundsFlags = base::Flags<CheckBoundsFlag>;
 DEFINE_OPERATORS_FOR_FLAGS(CheckBoundsFlags)
+
+std::ostream& operator<<(std::ostream&, CheckBoundsFlags);
 
 class CheckBoundsParameters final {
  public:
@@ -1222,8 +1226,8 @@ class V8_EXPORT_PRIVATE SimplifiedOperatorBuilder final
   const Operator* ArgumentsLength();
   const Operator* RestLength(int formal_parameter_count);
 
-  const Operator* NewDoubleElements(AllocationType);
-  const Operator* NewSmiOrObjectElements(AllocationType);
+  const Operator* NewDoubleElements();
+  const Operator* NewSmiOrObjectElements();
 
   // new-arguments-elements arguments-length
   const Operator* NewArgumentsElements(CreateArgumentsType type,
@@ -1326,11 +1330,8 @@ class V8_EXPORT_PRIVATE SimplifiedOperatorBuilder final
 #if V8_ENABLE_WEBASSEMBLY
   const Operator* AssertNotNull(wasm::ValueType type, TrapId trap_id);
   const Operator* IsNull(wasm::ValueType type);
-  const Operator* IsNotNull(wasm::ValueType type);
   const Operator* Null(wasm::ValueType type);
   const Operator* RttCanon(wasm::ModuleTypeIndex index);
-  const Operator* WasmTypeCheck(WasmTypeCheckConfig config);
-  const Operator* WasmTypeCheckAbstract(WasmTypeCheckConfig config);
   const Operator* WasmTypeCast(WasmTypeCheckConfig config);
   const Operator* WasmTypeCastAbstract(WasmTypeCheckConfig config);
   const Operator* WasmAnyConvertExtern();
@@ -1342,9 +1343,6 @@ class V8_EXPORT_PRIVATE SimplifiedOperatorBuilder final
   const Operator* WasmArrayGet(const wasm::ArrayType* type, bool is_signed);
   const Operator* WasmArraySet(const wasm::ArrayType* type);
   const Operator* WasmArrayLength(CheckForNull);
-  const Operator* WasmArrayInitializeLength();
-  const Operator* StringAsWtf16();
-  const Operator* StringPrepareForGetCodeunit();
 #endif
 
   const Operator* DateNow();

@@ -10,6 +10,7 @@
 #include <iterator>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -218,11 +219,12 @@ std::string PrintToString(Ts&&... ts) {
 template <typename T>
 auto GetUnderlyingEnumTypeForPrinting(T val) {
   auto underlying_val = static_cast<std::underlying_type_t<T>>(val);
-  // For single-byte enums, return a 16-bit integer to avoid printing the value
-  // as a character.
-  if constexpr (sizeof(underlying_val) == 1) {
+  // Widen sub-int enums (including single-byte enums, which would otherwise
+  // print as characters) to int/unsigned int so they reuse the explicit
+  // PrintCheckOperand instantiations in logging.cc.
+  if constexpr (sizeof(underlying_val) < sizeof(int)) {
     constexpr bool kIsSigned = std::is_signed_v<decltype(underlying_val)>;
-    using int_t = std::conditional_t<kIsSigned, int16_t, uint16_t>;
+    using int_t = std::conditional_t<kIsSigned, int, unsigned int>;
     return static_cast<int_t>(underlying_val);
   } else {
     return underlying_val;
@@ -256,7 +258,7 @@ template <typename T>
   requires(std::is_enum_v<T>)
 std::string PrintCheckOperand(T val) {
   std::string int_str =
-      detail::PrintToString(detail::GetUnderlyingEnumTypeForPrinting(val));
+      PrintCheckOperand(detail::GetUnderlyingEnumTypeForPrinting(val));
   if constexpr (has_output_operator<T, CheckMessageStream>) {
     std::string val_str = detail::PrintToString(val);
     // Printing the original enum might have printed a single non-printable
@@ -268,7 +270,7 @@ std::string PrintCheckOperand(T val) {
         val_str == int_str) {
       return int_str;
     }
-    return detail::PrintToString(val_str, " (", int_str, ")");
+    return val_str + " (" + int_str + ")";
   } else {
     return int_str;
   }
@@ -315,6 +317,15 @@ DEFINE_PRINT_CHECK_OPERAND_CHAR(signed char)
 DEFINE_PRINT_CHECK_OPERAND_CHAR(unsigned char)
 #undef DEFINE_PRINT_CHECK_OPERAND_CHAR
 
+namespace detail {
+// Out-of-line formatting helper for MakeCheckOpString so callers don't
+// instantiate CheckMessageStream per (Lhs, Rhs) pair. Caller takes ownership of
+// the returned string.
+V8_BASE_EXPORT std::string* FormatCheckOpString(const char* msg,
+                                                std::string_view lhs_str,
+                                                std::string_view rhs_str);
+}  // namespace detail
+
 // Build the error message string.  This is separate from the "Impl"
 // function template because it is not performance critical and so can
 // be out of line, while the "Impl" code should be inline. Caller
@@ -323,27 +334,18 @@ template <typename Lhs, typename Rhs>
 V8_NOINLINE std::string* MakeCheckOpString(Lhs lhs, Rhs rhs, char const* msg) {
   constexpr bool kLhsIsPrintable = requires { PrintCheckOperand(lhs); };
   constexpr bool kRhsIsPrintable = requires { PrintCheckOperand(rhs); };
-
-  CheckMessageStream ss;
-  ss << msg;
-  if constexpr (kLhsIsPrintable || kRhsIsPrintable) {
-    std::string tmp_lhs_str;
-    std::string tmp_rhs_str;
-    if constexpr (kLhsIsPrintable) tmp_lhs_str = PrintCheckOperand(lhs);
-    if constexpr (kRhsIsPrintable) tmp_rhs_str = PrintCheckOperand(rhs);
-    std::string_view lhs_str{kLhsIsPrintable ? std::string_view{tmp_lhs_str}
-                                             : "<unprintable>"};
-    std::string_view rhs_str{kRhsIsPrintable ? std::string_view{tmp_rhs_str}
-                                             : "<unprintable>"};
-
-    constexpr size_t kMaxInlineLength = 50;
-    if (std::max(lhs_str.size(), rhs_str.size()) <= kMaxInlineLength) {
-      ss << " (" << lhs_str << " vs. " << rhs_str << ")";
-    } else {
-      ss << "\n   " << lhs_str << "\n vs.\n   " << rhs_str << "\n";
-    }
+  if constexpr (kLhsIsPrintable && kRhsIsPrintable) {
+    return detail::FormatCheckOpString(msg, PrintCheckOperand(lhs),
+                                       PrintCheckOperand(rhs));
+  } else if constexpr (kLhsIsPrintable) {
+    return detail::FormatCheckOpString(msg, PrintCheckOperand(lhs),
+                                       "<unprintable>");
+  } else if constexpr (kRhsIsPrintable) {
+    return detail::FormatCheckOpString(msg, "<unprintable>",
+                                       PrintCheckOperand(rhs));
+  } else {
+    return new std::string(msg);
   }
-  return new std::string(ss.str());
 }
 
 // Commonly used instantiations of MakeCheckOpString<>. Explicitly instantiated

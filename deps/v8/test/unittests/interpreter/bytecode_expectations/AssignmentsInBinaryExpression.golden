@@ -241,7 +241,7 @@ bytecodes: [
   /*   55 E> */ B(Add), R(1), EmbeddedFeedback(),
                 B(Star1),
                 B(Ldar), R(0),
-                B(ToNumeric), FBV(0),
+                B(ToNumeric), EmbeddedFeedback(),
                 B(Star2),
                 B(Inc), EmbeddedFeedback(),
                 B(Star0),

@@ -4343,6 +4343,110 @@ TEST_F(AssemblerArmTest, move_pair) {
   CHECK_EQ(0xabababab, r[1]);
 }
 
+TEST_F(AssemblerArmTest, vmla_vmls_nan) {
+  Isolate* isolate = i_isolate();
+  HandleScope scope(isolate);
+
+  struct F32Args {
+    uint32_t d;
+    uint32_t n;
+    uint32_t m;
+    uint32_t vmla_res;
+    uint32_t vmls_res;
+  };
+  struct F64Args {
+    uint64_t d;
+    uint64_t n;
+    uint64_t m;
+    uint64_t vmla_res;
+    uint64_t vmls_res;
+  };
+
+  GeneratedCode<F_piiii> run_f32 =
+      AssembleCode<F_piiii>(isolate, [](MacroAssembler& assm) {
+        __ vldr(s0, r0, offsetof(F32Args, d));
+        __ vldr(s1, r0, offsetof(F32Args, n));
+        __ vldr(s2, r0, offsetof(F32Args, m));
+        __ vmla(s0, s1, s2);
+        __ vstr(s0, r0, offsetof(F32Args, vmla_res));
+
+        __ vldr(s0, r0, offsetof(F32Args, d));
+        __ vmls(s0, s1, s2);
+        __ vstr(s0, r0, offsetof(F32Args, vmls_res));
+      });
+
+  GeneratedCode<F_piiii> run_f64 =
+      AssembleCode<F_piiii>(isolate, [](MacroAssembler& assm) {
+        __ vldr(d0, r0, offsetof(F64Args, d));
+        __ vldr(d1, r0, offsetof(F64Args, n));
+        __ vldr(d2, r0, offsetof(F64Args, m));
+        __ vmla(d0, d1, d2);
+        __ vstr(d0, r0, offsetof(F64Args, vmla_res));
+
+        __ vldr(d0, r0, offsetof(F64Args, d));
+        __ vmls(d0, d1, d2);
+        __ vstr(d0, r0, offsetof(F64Args, vmls_res));
+      });
+
+  // Verify VMLA (FPAdd(d, FPMul(n, m))) and VMLS (FPAdd(d, FPNeg(FPMul(n,
+  // m)))), including sign-bit negation of NaN products in VMLS.
+  constexpr uint32_t kF32Zero = 0x00000000u;
+  constexpr uint32_t kF32One = 0x3f800000u;
+  constexpr uint32_t kF32Inf = 0x7f800000u;
+  constexpr uint32_t kF32NegInf = 0xff800000u;
+  constexpr uint32_t kF32DefaultNaN = 0x7fc00000u;
+  constexpr uint32_t kF32NegDefaultNaN = 0xffc00000u;
+  constexpr uint32_t kF32QNaN1 = 0x7fc00001u;
+  constexpr uint32_t kF32QNaN2 = 0x7fc00002u;
+  constexpr uint32_t kF32SNaN1 = 0x7f800001u;
+  constexpr uint32_t kF32SNaN2 = 0x7f800002u;
+  constexpr uint32_t kF32NegQNaN2 = 0xffc00002u;
+
+  const F32Args f32_cases[] = {
+      {kF32One, kF32Zero, kF32Inf, kF32DefaultNaN, kF32NegDefaultNaN},
+      {kF32Inf, kF32NegInf, kF32One, kF32DefaultNaN, kF32Inf},
+      {kF32Inf, kF32Inf, kF32One, kF32Inf, kF32DefaultNaN},
+      {kF32One, kF32QNaN1, kF32SNaN2, kF32QNaN2, kF32NegQNaN2},
+      {kF32One, kF32NegQNaN2, kF32One, kF32NegQNaN2, kF32QNaN2},
+      {kF32QNaN1, kF32SNaN2, kF32One, kF32QNaN1, kF32QNaN1},
+      {kF32SNaN1, kF32SNaN2, kF32One, kF32QNaN1, kF32QNaN1},
+  };
+  for (const F32Args& c : f32_cases) {
+    F32Args args = {c.d, c.n, c.m, 0, 0};
+    run_f32.Call(&args, 0, 0, 0, 0);
+    CHECK_EQ(c.vmla_res, args.vmla_res);
+    CHECK_EQ(c.vmls_res, args.vmls_res);
+  }
+
+  constexpr uint64_t kF64Zero = 0x0000000000000000ull;
+  constexpr uint64_t kF64One = 0x3ff0000000000000ull;
+  constexpr uint64_t kF64Inf = 0x7ff0000000000000ull;
+  constexpr uint64_t kF64NegInf = 0xfff0000000000000ull;
+  constexpr uint64_t kF64DefaultNaN = 0x7ff8000000000000ull;
+  constexpr uint64_t kF64NegDefaultNaN = 0xfff8000000000000ull;
+  constexpr uint64_t kF64QNaN1 = 0x7ff8000000000001ull;
+  constexpr uint64_t kF64QNaN2 = 0x7ff8000000000002ull;
+  constexpr uint64_t kF64SNaN1 = 0x7ff0000000000001ull;
+  constexpr uint64_t kF64SNaN2 = 0x7ff0000000000002ull;
+  constexpr uint64_t kF64NegQNaN2 = 0xfff8000000000002ull;
+
+  const F64Args f64_cases[] = {
+      {kF64One, kF64Zero, kF64Inf, kF64DefaultNaN, kF64NegDefaultNaN},
+      {kF64Inf, kF64NegInf, kF64One, kF64DefaultNaN, kF64Inf},
+      {kF64Inf, kF64Inf, kF64One, kF64Inf, kF64DefaultNaN},
+      {kF64One, kF64QNaN1, kF64SNaN2, kF64QNaN2, kF64NegQNaN2},
+      {kF64One, kF64NegQNaN2, kF64One, kF64NegQNaN2, kF64QNaN2},
+      {kF64QNaN1, kF64SNaN2, kF64One, kF64QNaN1, kF64QNaN1},
+      {kF64SNaN1, kF64SNaN2, kF64One, kF64QNaN1, kF64QNaN1},
+  };
+  for (const F64Args& c : f64_cases) {
+    F64Args args = {c.d, c.n, c.m, 0, 0};
+    run_f64.Call(&args, 0, 0, 0, 0);
+    CHECK_EQ(c.vmla_res, args.vmla_res);
+    CHECK_EQ(c.vmls_res, args.vmls_res);
+  }
+}
+
 #undef __
 
 }  // namespace test_assembler_arm

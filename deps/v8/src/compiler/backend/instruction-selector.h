@@ -37,11 +37,9 @@ namespace compiler {
 
 // Forward declarations.
 class BasicBlock;
-struct CallBuffer;  // TODO(bmeurer): Remove this.
 class Linkage;
 class OperandGenerator;
 class SwitchInfo;
-struct CaseInfo;
 class TurbofanStateObjectDeduplicator;
 class TurboshaftStateObjectDeduplicator;
 namespace compare_chain {
@@ -388,14 +386,9 @@ struct PushParameter {
 
   turboshaft::OpIndex node;
   LinkageLocation location;
-#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
-  // For Wasm return values in registers that need pointer decompression, `op`
-  // holds the temporary operand at the return location so `EmitPrepareResults`
-  // can decompress it into `node`'s virtual register.
-  InstructionOperand op;
-  bool needs_decompression = false;
-#endif  // V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
 };
+// Increasing the size of PushParameter increases compiler memory consumption.
+static_assert(sizeof(PushParameter) == 12);
 
 enum class FrameStateInputKind { kAny, kStackSlot };
 
@@ -531,6 +524,7 @@ class V8_EXPORT_PRIVATE InstructionSelector final
 
   void EmitIdentity(turboshaft::OpIndex node);
   void EmitIdentity(turboshaft::OpIndex node, turboshaft::OpIndex input);
+  bool CanEmitIdentityForTaggedBitcast(turboshaft::OpIndex node);
 
   // ===========================================================================
   // ============== Architecture-independent CPU feature methods. ==============
@@ -544,12 +538,13 @@ class V8_EXPORT_PRIVATE InstructionSelector final
 
   // Used in pattern matching during code generation.
   // Check if {node} can be covered while generating code for the current
-  // instruction. A node can be covered if the {user} of the node has the only
-  // edge, the two are in the same basic block, and there are no side-effects
-  // in-between. The last check is crucial for soundness.
-  // For pure nodes, CanCover(a,b) is checked to avoid duplicated execution:
-  // If this is not the case, code for b must still be generated for other
-  // users, and fusing is unlikely to improve performance.
+  // instruction. A node can be covered if {user} holds its single use edge
+  // (directly or via an implicitly covered intermediate input), no previously
+  // selected instruction already requires {node}'s value in a register, the
+  // two are in the same basic block, and there are no side-effects in-between.
+  // The single-use, unused-register, and effect checks are crucial for
+  // soundness, even for pure nodes (since covering a pure node can in turn
+  // cover an effectful input).
   bool CanCover(turboshaft::OpIndex user, turboshaft::OpIndex node) const;
 
   bool CanCoverTrappingLoad(turboshaft::OpIndex user,
@@ -787,7 +782,10 @@ class V8_EXPORT_PRIVATE InstructionSelector final
       return load_->result_rep;
     }
     bool is_trapping() const { return kind().with_trap_handler; }
-    bool is_atomic() const { return kind().is_atomic; }
+    bool is_atomic() const { return kind().is_atomic(); }
+    std::optional<AtomicMemoryOrder> memory_order() const {
+      return kind().memory_order();
+    }
     bool has_shared_base() const { return kind().shared_base; }
 
     turboshaft::OpIndex base() const {
@@ -900,7 +898,7 @@ class V8_EXPORT_PRIVATE InstructionSelector final
       return op_->kind.with_trap_handler ? MemoryAccessKind::kTrapping
                                          : MemoryAccessKind::kNormal;
     }
-    bool is_atomic() const { return op_->kind.is_atomic; }
+    bool is_atomic() const { return op_->kind.is_atomic(); }
 
     turboshaft::OpIndex base() const { return op_->base(); }
     turboshaft::OptionalOpIndex index() const { return op_->index(); }
@@ -946,7 +944,7 @@ class V8_EXPORT_PRIVATE InstructionSelector final
         : node_(node) {
       op128_ = &graph->Get(node).Cast<turboshaft::Simd128ShuffleOp>();
       // Initialize input mapping.
-      for (int i = 0; i < op128_->input_count; ++i) {
+      for (int i = 0; i < turboshaft::Simd128ShuffleOp::input_count; ++i) {
         input_mapping_.push_back(i);
       }
     }
@@ -983,6 +981,12 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   }
 #endif  // V8_ENABLE_SIMD128
 
+#if V8_TARGET_ARCH_64_BIT
+  // Whether {node} leaves the upper 32 bits of its 64-bit register zero.
+  bool ZeroExtendsWord32ToWord64(turboshaft::OpIndex node,
+                                 int recursion_depth = 0);
+#endif  // V8_TARGET_ARCH_64_BIT
+
  private:
   friend OperandGenerator;
 
@@ -1003,11 +1007,21 @@ class V8_EXPORT_PRIVATE InstructionSelector final
 
   void MarkAsTableSwitchTarget(const turboshaft::Block* block);
 
-  void TryRename(InstructionOperand* op);
+  bool TryRename(InstructionOperand* op);
   int GetRename(int virtual_register);
   void SetRename(turboshaft::OpIndex node, turboshaft::OpIndex rename);
   void UpdateRenames(Instruction* instruction);
   void UpdateRenamesInPhi(PhiInstruction* phi);
+  // Converts constant-renamed FrameState inputs (including outer frames) into
+  // ImmediateOperands.
+  void UpdateDeoptFrameStateConstantInputs(Instruction* instruction,
+                                           FrameStateDescriptor* descriptor,
+                                           size_t* input_index);
+  // Converts constant-renamed inputs in {values} (including nested objects)
+  // into ImmediateOperands.
+  void UpdateDeoptStateValueConstantInputs(Instruction* instruction,
+                                           StateValueList* values,
+                                           size_t* input_index);
 
   // Inform the instruction selection that {node} was just defined.
   void MarkAsDefined(turboshaft::OpIndex node);
@@ -1057,6 +1071,7 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   void MarkAsRepresentation(MachineRepresentation rep,
                             const InstructionOperand& op);
 
+  struct CallBuffer;
   enum CallBufferFlag {
     kCallCodeImmediate = 1u << 0,
     kCallAddressImmediate = 1u << 1,
@@ -1119,8 +1134,11 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   void VisitFloat64Ieee754Binop(turboshaft::OpIndex, InstructionCode code);
   void VisitFloat64Ieee754Unop(turboshaft::OpIndex, InstructionCode code);
 
-  void EmitDecompressTaggedParam(turboshaft::OpIndex node,
-                                 InstructionOperand temp_op);
+  // Emits pointer decompression from `src_op` into `node`'s register, or a
+  // 32-bit zero-extending move if `node`'s representation is compressed (left
+  // compressed by DecompressionOptimization).
+  void EmitDecompressTaggedValue(turboshaft::OpIndex node,
+                                 InstructionOperand src_op);
 
 #define DECLARE_GENERATOR_T(x) void Visit##x(turboshaft::OpIndex node);
   DECLARE_GENERATOR_T(Word32And)
@@ -1229,7 +1247,6 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   DECLARE_GENERATOR_T(Float64Mul)
   DECLARE_GENERATOR_T(Float64Mod)
   DECLARE_GENERATOR_T(Float64Pow)
-  DECLARE_GENERATOR_T(BitcastWord32ToWord64)
   DECLARE_GENERATOR_T(BitcastFloat32ToInt32)
   DECLARE_GENERATOR_T(BitcastFloat64ToInt64)
   DECLARE_GENERATOR_T(BitcastInt32ToFloat32)
@@ -1350,7 +1367,6 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   MACHINE_SIMD256_OP_LIST(DECLARE_GENERATOR_T)
   IF_WASM(DECLARE_GENERATOR_T, LoadStackPointer)
   IF_WASM(DECLARE_GENERATOR_T, SetStackPointer)
-  IF_WASM(DECLARE_GENERATOR_T, WasmFXArgBuffer)
 #undef DECLARE_GENERATOR_T
 
   // Visit the load node with a value and opcode to replace with.
@@ -1531,8 +1547,6 @@ class V8_EXPORT_PRIVATE InstructionSelector final
                                         ArchOpcode uint64_op);
 
 #if V8_TARGET_ARCH_64_BIT
-  bool ZeroExtendsWord32ToWord64(turboshaft::OpIndex node,
-                                 int recursion_depth = 0);
   void MarkNodeAsNotZeroExtended(turboshaft::OpIndex node);
   bool ZeroExtendsWord32ToWord64NoPhis(turboshaft::OpIndex node);
 
@@ -1568,6 +1582,41 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   struct CachedStateValues;
   class CachedStateValuesBuilder;
 
+  // An internal helper class for generating the operands to calls.
+  // TODO(bmeurer): Get rid of the CallBuffer business and make
+  // InstructionSelector::VisitCall platform independent instead.
+  struct CallBuffer {
+#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+    struct DecompressOutput {
+      InstructionOperand src_op;
+      turboshaft::OpIndex node;
+    };
+#endif  // V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+
+    explicit CallBuffer(Zone* zone);
+    void InitializeFor(const CallDescriptor* call_descriptor,
+                       FrameStateDescriptor* frame_state, bool is_tail_call);
+
+    const CallDescriptor* descriptor = nullptr;
+    FrameStateDescriptor* frame_state_descriptor = nullptr;
+    ZoneVector<PushParameter> output_nodes;
+    InstructionOperandVector outputs;
+    InstructionOperandVector instruction_args;
+    ZoneVector<PushParameter> pushed_nodes;
+#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+    ZoneVector<DecompressOutput> outputs_to_decompress;
+#endif
+
+    size_t input_count() const { return descriptor->InputCount(); }
+
+    size_t frame_state_value_count() const {
+      return (frame_state_descriptor == nullptr)
+                 ? 0
+                 : (frame_state_descriptor->GetTotalSize() +
+                    1);  // Include deopt id.
+    }
+  };
+
   // ===========================================================================
 
   Zone* const zone_;
@@ -1582,10 +1631,15 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   InstructionOperandVector continuation_inputs_;
   InstructionOperandVector continuation_outputs_;
   InstructionOperandVector continuation_temps_;
+  CallBuffer call_buffer_;
+#ifdef DEBUG
+  bool call_buffer_in_use_ = false;
+#endif
   BitVector defined_;
   BitVector used_;
   IntVector effect_level_;
   int current_effect_level_;
+  bool seen_call_in_block_ = false;
   IntVector virtual_registers_;
   IntVector virtual_register_rename_;
   InstructionScheduler* scheduler_;

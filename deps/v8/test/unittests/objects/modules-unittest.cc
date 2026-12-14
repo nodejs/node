@@ -190,7 +190,7 @@ MaybeLocal<Module> ResolveCallbackWithImportAttributes(
 
 TEST_F(ModuleTest, ModuleInstantiationWithImportAttributes) {
   bool prev_import_attributes = i::v8_flags.harmony_import_attributes;
-  i::v8_flags.harmony_import_attributes = true;
+  i::v8_flags.harmony_import_attributes.Set(true);
   HandleScope scope(isolate());
   v8::TryCatch try_catch(isolate());
 
@@ -281,7 +281,7 @@ TEST_F(ModuleTest, ModuleInstantiationWithImportAttributes) {
     CHECK_EQ(42, res->Int32Value(context()).FromJust());
   }
   CHECK(!try_catch.HasCaught());
-  i::v8_flags.harmony_import_attributes = prev_import_attributes;
+  i::v8_flags.harmony_import_attributes.Set(prev_import_attributes);
 
   fooModule_global.Reset();
   barModule_global.Reset();
@@ -1028,6 +1028,7 @@ TEST_F(ModuleTest, TerminateExecutionTopLevelAwaitSync) {
   CHECK(try_catch.HasTerminated());
   CHECK_EQ(module->GetStatus(), Module::kErrored);
   CHECK_EQ(module->GetException(), v8::Null(isolate()));
+  isolate()->CancelTerminateExecution();
 }
 
 TEST_F(ModuleTest, TerminateExecutionTopLevelAwaitAsync) {
@@ -1078,6 +1079,7 @@ TEST_F(ModuleTest, TerminateExecutionTopLevelAwaitAsync) {
   // The termination exception doesn't trigger the module's
   // catch handler, so the module isn't transitioned to kErrored.
   CHECK_EQ(module->GetStatus(), Module::kEvaluated);
+  isolate()->CancelTerminateExecution();
 }
 
 static v8::Global<Module> async_leaf_module_global;
@@ -1542,7 +1544,7 @@ static MaybeLocal<Module> ResolveModuleByIndexUnreachableCallback(
 
 TEST_F(ModuleTest, ModuleInstantiationByIndexWithSourceFaliure) {
   bool prev_import_attributes = i::v8_flags.js_source_phase_imports;
-  i::v8_flags.js_source_phase_imports = true;
+  i::v8_flags.js_source_phase_imports.Set(true);
   HandleScope scope(isolate());
   v8::TryCatch try_catch(isolate());
 
@@ -1576,7 +1578,7 @@ TEST_F(ModuleTest, ModuleInstantiationByIndexWithSourceFaliure) {
 
   // Should not leak to the outer try-catch.
   CHECK(!try_catch.HasCaught());
-  i::v8_flags.js_source_phase_imports = prev_import_attributes;
+  i::v8_flags.js_source_phase_imports.Set(prev_import_attributes);
 }
 
 #if V8_ENABLE_WEBASSEMBLY
@@ -1598,7 +1600,7 @@ MaybeLocal<v8::Object> ResolveSourceByIndexCallback(Local<Context> context,
 
 TEST_F(ModuleTest, ModuleInstantiationByIndexWithSource) {
   bool prev_import_attributes = i::v8_flags.js_source_phase_imports;
-  i::v8_flags.js_source_phase_imports = true;
+  i::v8_flags.js_source_phase_imports.Set(true);
   HandleScope scope(isolate());
   v8::TryCatch try_catch(isolate());
 
@@ -1650,7 +1652,7 @@ TEST_F(ModuleTest, ModuleInstantiationByIndexWithSource) {
                          .ToLocalChecked();
   CHECK(mod->StrictEquals(wasm_module_global.Get(isolate())));
 
-  i::v8_flags.js_source_phase_imports = prev_import_attributes;
+  i::v8_flags.js_source_phase_imports.Set(prev_import_attributes);
   wasm_module_global.Reset();
 }
 
@@ -2115,5 +2117,92 @@ TEST_F(ModuleTest, ErroredSyntheticModuleDependency) {
   errored_synthetic_dependency.Reset();
   isolate()->SetPromiseRejectCallback(nullptr);
 }
+
+#if defined(V8_ENABLE_MAGLEV) || defined(V8_ENABLE_TURBOFAN)
+struct DisableConcurrentRecompilation {
+  i::FlagScope<bool> concurrent_recompilation{
+      &i::v8_flags.concurrent_recompilation, false};
+};
+
+class SyncModuleContextSpecializationTest
+    : private DisableConcurrentRecompilation,
+      public v8::TestWithContext {
+ protected:
+  // Two modules with identical text and origin share a SharedFunctionInfo via
+  // the script compilation cache, so the eval cache reuses the eval JSFunction
+  // across distinct ModuleContexts. Optimizing it in the first instance must
+  // not specialize it to the first ModuleContext and bypass TDZ in the second.
+  void RunEvalTdzTest(const char* resource_name, i::CodeKind tier) {
+    if (i::v8_flags.jitless || i::v8_flags.disable_optimizing_compilers) return;
+    i::FlagScope<bool> specialize_scope(
+        &i::v8_flags.always_specialize_for_script_context, true);
+#ifdef V8_ENABLE_MAGLEV
+    i::FlagScope<bool> maglev_scope(&i::v8_flags.maglev,
+                                    tier == i::CodeKind::MAGLEV);
+#endif
+    i::FlagScope<bool> turbolev_scope(&i::v8_flags.turbolev, false);
+#ifdef V8_ENABLE_TURBOFAN
+    i::FlagScope<bool> turbofan_scope(&i::v8_flags.turbofan,
+                                      tier == i::CodeKind::TURBOFAN_JS);
+#endif
+    i::FlagScope<int> feedback_scope(
+        &i::v8_flags.invocation_count_for_feedback_allocation, 0);
+    i::FlagScope<int> maglev_count_scope(
+        &i::v8_flags.invocation_count_for_maglev, 5);
+    i::FlagScope<int> turbofan_count_scope(
+        &i::v8_flags.invocation_count_for_turbofan, 5);
+
+    const char* kSource =
+        "function readViaEval() { return eval('tdzConst'); }\n"
+        "if (globalThis.phase === 1) {\n"
+        "  globalThis.phase = 2;\n"
+        "} else {\n"
+        "  readViaEval();\n"
+        "}\n"
+        "const tdzConst = 42;\n"
+        "if (globalThis.phase === 2) {\n"
+        "  for (let i = 0; i < 20; ++i) readViaEval();\n"
+        "}\n";
+
+    HandleScope scope(isolate());
+    Local<Object> global = context()->Global();
+    CHECK(global->Set(context(), NewString("phase"), Int32::New(isolate(), 1))
+              .FromJust());
+
+    auto compile_and_eval = [&]() {
+      ScriptOrigin origin = ModuleOrigin(NewString(resource_name), isolate());
+      ScriptCompiler::Source source(NewString(kSource), origin);
+      Local<Module> module =
+          ScriptCompiler::CompileModule(isolate(), &source).ToLocalChecked();
+      CHECK(module->InstantiateModule(context(), ResolveCallback).FromJust());
+      module->Evaluate(context()).ToLocalChecked();
+      return module;
+    };
+
+    Local<Module> first = compile_and_eval();
+    ASSERT_EQ(Module::kEvaluated, first->GetStatus());
+
+    Local<Module> second = compile_and_eval();
+    ASSERT_EQ(Module::kErrored, second->GetStatus());
+    Local<Object> exception = second->GetException().As<Object>();
+    EXPECT_TRUE(exception->GetConstructorName()->StrictEquals(
+        NewString("ReferenceError")));
+  }
+};
+
+#ifdef V8_ENABLE_MAGLEV
+TEST_F(SyncModuleContextSpecializationTest,
+       EvalCacheDoesNotReuseStaleModuleContextInMaglev) {
+  RunEvalTdzTest("stale-module-context-maglev.js", i::CodeKind::MAGLEV);
+}
+#endif
+
+#ifdef V8_ENABLE_TURBOFAN
+TEST_F(SyncModuleContextSpecializationTest,
+       EvalCacheDoesNotReuseStaleModuleContextInTurboFan) {
+  RunEvalTdzTest("stale-module-context-turbofan.js", i::CodeKind::TURBOFAN_JS);
+}
+#endif
+#endif  // defined(V8_ENABLE_MAGLEV) || defined(V8_ENABLE_TURBOFAN)
 
 }  // anonymous namespace

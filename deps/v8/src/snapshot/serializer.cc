@@ -9,10 +9,10 @@
 
 #include "include/v8-internal.h"
 #include "src/base/logging.h"
+#include "src/base/synchronization-point-support.h"
 #include "src/base/unique-array.h"
 #include "src/codegen/assembler-inl.h"
 #include "src/common/globals.h"
-#include "src/common/synchronization-point-support.h"
 #include "src/handles/global-handles-inl.h"
 #include "src/heap/heap-inl.h"  // For Space::identity().
 #include "src/heap/mutable-page-inl.h"
@@ -26,6 +26,7 @@
 #include "src/objects/js-array-buffer-inl.h"
 #include "src/objects/map.h"
 #include "src/objects/objects-body-descriptors-inl.h"
+#include "src/objects/script-inl.h"
 #include "src/objects/slots-inl.h"
 #include "src/objects/slots.h"
 #include "src/objects/smi.h"
@@ -35,6 +36,7 @@
 #include "src/snapshot/embedded/embedded-data.h"
 #include "src/snapshot/serializer-deserializer.h"
 #include "src/snapshot/serializer-inl.h"
+#include "src/snapshot/trusted-section-serializer.h"
 
 namespace v8 {
 namespace internal {
@@ -85,6 +87,9 @@ int Serializer::TotalAllocationSize() const {
   int sum = 0;
   for (int space = 0; space < kNumberOfSnapshotSpaces; space++) {
     sum += allocation_size_[space];
+  }
+  if (const TrustedSectionSerializer* trusted = trusted_serializer()) {
+    sum += trusted->TotalAllocationSize();
   }
   return sum;
 }
@@ -341,10 +346,10 @@ void Serializer::PutBackReference(Tagged<HeapObject> object,
                                   SerializerReference reference) {
   uint32_t index = reference.back_ref_index();
   DCHECK_EQ(object, *back_refs_[index]);
-  uint32_t pos = static_cast<uint32_t>(sink_.Position());
+  size_t pos = sink_.Position();
   sink_.Put(kBackref, "Backref");
   sink_.PutUint30(index, "BackRefIndex");
-  uint8_t len = static_cast<uint8_t>(sink_.Position() - pos);
+  uint8_t len = base::checked_cast<uint8_t>(sink_.Position() - pos);
   backref_locations_.push_back({pos, index, len});
   if (index >= backref_counts_.size()) {
     backref_counts_.resize(num_back_refs_, 0);
@@ -413,6 +418,62 @@ ExternalReferenceEncoder::Value Serializer::EncodeExternalReference(
     v8::base::OS::Abort();
   }
   return result.FromJust();
+}
+
+void Serializer::PutTrustedExternalRef(uint32_t index) {
+  if (index == next_trusted_external_ref_) {
+    ++next_trusted_external_ref_;
+    sink_.Put(kNextTrustedExternalRef, "NextTrustedExternalRef");
+  } else {
+    DCHECK_LT(index, next_trusted_external_ref_);
+    sink_.Put(kTrustedExternalRef, "TrustedExternalRef");
+    sink_.PutUint30(index, "TrustedExternalRefIndex");
+  }
+}
+
+// The untrusted section must not contain external pointers or their tags, so
+// it refers to them by index into a table in the trusted section.
+bool Serializer::SerializeTrustedExternalReference(
+    ExternalReferenceEncoder::Value reference, ExternalPointerTag tag) {
+  TrustedSectionSerializer* trusted = trusted_serializer();
+  if (!V8_ENABLE_SANDBOX_BOOL || trusted == nullptr) return false;
+  PutTrustedExternalRef(trusted->AddExternalReference(reference, tag));
+  return true;
+}
+
+bool Serializer::SerializeTrustedExternalStringResource(
+    ExternalReferenceEncoder::Value reference) {
+  TrustedSectionSerializer* trusted = trusted_serializer();
+  if (!V8_ENABLE_SANDBOX_BOOL || trusted == nullptr) return false;
+  PutTrustedExternalRef(
+      trusted->AddCppHeapPointer(reference, kExternalStringResourceTag));
+  return true;
+}
+
+// The untrusted section can only reach exposed trusted objects, and exports
+// all of them. Which trusted objects a code cache may contain is decided by
+// SERIALIZABLE_TRUSTED_OBJECT_MAP_ROOT_LIST (see Serializer::PutRoot).
+bool Serializer::SerializeTrustedExport(Tagged<HeapObject> obj) {
+  TrustedSectionSerializer* trusted = trusted_serializer();
+  if (!V8_ENABLE_SANDBOX_BOOL || trusted == nullptr ||
+      !IsExposedTrustedObject(obj)) {
+    return false;
+  }
+  if (v8_flags.trace_serializer) {
+    PrintF(" Encoding trusted export reference to: ");
+    ShortPrint(obj);
+    PrintF("\n");
+  }
+  sink_.Put(kTrustedExportRef, "TrustedExportRef");
+  sink_.PutUint30(trusted->Export(obj), "TrustedExportIndex");
+  return true;
+}
+
+bool Serializer::SerializeTrustedJSDispatchEntry(JSDispatchHandle handle) {
+  TrustedSectionSerializer* trusted = trusted_serializer();
+  if (!V8_ENABLE_SANDBOX_BOOL || trusted == nullptr) return false;
+  PutTrustedExternalRef(trusted->AddJSDispatchEntry(handle));
+  return true;
 }
 
 void Serializer::RegisterObjectIsPending(Tagged<HeapObject> obj) {
@@ -525,6 +586,12 @@ void Serializer::Pad(int padding_offset) {
   while (!IsAligned(sink_.Position() + padding_offset, kPointerAlignment)) {
     sink_.Put(kNop, "Padding");
   }
+}
+
+void Serializer::FinishUntrustedSection() {
+  sink_.Put(kSynchronize, "EndOfUntrustedSection");
+  OptimizeBackReferences();
+  Pad();
 }
 
 void Serializer::InitializeCodeAddressMap() {
@@ -676,8 +743,8 @@ void Serializer::ObjectSerializer::SerializePrologue(SnapshotSpace space,
 }
 
 uint32_t Serializer::ObjectSerializer::SerializeBackingStore(
-    void* backing_store, uint32_t byte_length,
-    Maybe<uint32_t> max_byte_length) {
+    void* backing_store, uint32_t byte_length, Maybe<uint32_t> max_byte_length,
+    SharedFlag is_shared, bool is_immutable) {
   DisallowGarbageCollection no_gc;
   const SerializerReference* reference_ptr =
       serializer_->reference_map()->LookupBackingStore(backing_store);
@@ -686,6 +753,8 @@ uint32_t Serializer::ObjectSerializer::SerializeBackingStore(
   if (reference_ptr) {
     return reference_ptr->off_heap_backing_store_index();
   }
+  DCHECK(!(is_shared && is_immutable));
+  DCHECK(!(max_byte_length.IsJust() && is_immutable));
   if (max_byte_length.IsJust()) {
     sink_->Put(kOffHeapResizableBackingStore,
                "Off-heap resizable backing store");
@@ -693,6 +762,9 @@ uint32_t Serializer::ObjectSerializer::SerializeBackingStore(
     sink_->Put(kOffHeapBackingStore, "Off-heap backing store");
   }
   sink_->PutUint32(byte_length, "length");
+  uint8_t flags = OffHeapBackingStoreSharedBit::encode(is_shared.value()) |
+                  OffHeapBackingStoreImmutableBit::encode(is_immutable);
+  sink_->Put(flags, "flags");
   if (max_byte_length.IsJust()) {
     sink_->PutUint32(max_byte_length.FromJust(), "max length");
   }
@@ -734,7 +806,8 @@ void Serializer::ObjectSerializer::SerializeJSTypedArray() {
       void* backing_store = reinterpret_cast<void*>(
           reinterpret_cast<Address>(typed_array->DataPtr()) - byte_offset);
 
-      ref = SerializeBackingStore(backing_store, byte_length, max_byte_length);
+      ref = SerializeBackingStore(backing_store, byte_length, max_byte_length,
+                                  buffer->is_shared(), buffer->is_immutable());
     }
   }
   SerializeObject();
@@ -760,7 +833,8 @@ void Serializer::ObjectSerializer::SerializeJSArrayBuffer() {
     // Only serialize non-empty backing stores.
     if (!buffer->IsEmpty()) {
       ref = SerializeBackingStore(buffer->backing_store(), byte_length,
-                                  max_byte_length);
+                                  max_byte_length, buffer->is_shared(),
+                                  buffer->is_immutable());
     }
   }
   SerializeObject();
@@ -777,11 +851,12 @@ void Serializer::ObjectSerializer::SerializeNativeContext() {
 }
 
 void Serializer::ObjectSerializer::SerializeExternalString() {
-  // For external strings with known resources, their external pointer slots
-  // are serialized via VisitExternalPointer. For the rest we serialize them
-  // to look like ordinary sequential strings.
+  // For external strings with known resources, their resource slots are
+  // serialized via VisitCppHeapPointer. For the rest we serialize them to
+  // look like ordinary sequential strings.
   auto string = Cast<ExternalString>(object_);
-  Address resource = string->resource_as_address(isolate());
+  Address resource = reinterpret_cast<Address>(string->resource(isolate()));
+  CHECK(resource);
   ExternalReferenceEncoder::Value reference;
   if (serializer_->external_reference_encoder_.TryEncode(resource).To(
           &reference)) {
@@ -895,32 +970,6 @@ void Serializer::ObjectSerializer::SerializeStringAsSequentialString(
   }
 }
 
-// Clear and later restore the next link in the weak cell or allocation site.
-// TODO(all): replace this with proper iteration of weak slots in serializer.
-class V8_NODISCARD UnlinkWeakNextScope {
- public:
-  explicit UnlinkWeakNextScope(Heap* heap, Tagged<HeapObject> object) {
-    Isolate* isolate = heap->isolate();
-    if (TryCast<AllocationSiteWithWeakNext>(object, &object_)) {
-      next_ = object_->weak_next();
-      object_->set_weak_next(ReadOnlyRoots(isolate).undefined_value());
-    }
-  }
-
-  ~UnlinkWeakNextScope() {
-    if (next_ == Smi::zero()) return;
-    object_->set_weak_next(
-        Cast<UnionOf<Undefined, AllocationSiteWithWeakNext>>(next_),
-        UPDATE_WRITE_BARRIER);
-  }
-
- private:
-  Tagged<AllocationSiteWithWeakNext> object_;
-  Tagged<UnionOf<Smi, Undefined, AllocationSiteWithWeakNext>> next_ =
-      Smi::zero();
-  DISALLOW_GARBAGE_COLLECTION(no_gc_)
-};
-
 void Serializer::ObjectSerializer::Serialize(SlotType slot_type) {
   RecursionScope recursion(serializer_);
 
@@ -982,10 +1031,8 @@ void Serializer::ObjectSerializer::Serialize(SlotType slot_type) {
     return;
   }
   if (InstanceTypeChecker::IsScript(instance_type)) {
-    // Clear cached line ends & compiled lazy function positions.
-    Cast<Script>(object_)->set_line_ends(Smi::zero());
-    Cast<Script>(object_)->set_compiled_lazy_function_positions(
-        ReadOnlyRoots(isolate()).undefined_value());
+    SerializeScript();
+    return;
   }
 
   DCHECK(!IsFreeSpaceOrFiller(*object_));
@@ -1054,11 +1101,61 @@ void Serializer::ObjectSerializer::SerializeObject() {
 
 void Serializer::ObjectSerializer::SerializeContent(Tagged<Map> map, int size) {
   Tagged<HeapObject> raw = *object_;
-  UnlinkWeakNextScope unlink_weak_next(isolate()->heap(), raw);
   // Iterate references first.
   VisitObjectBody(isolate(), map, raw, this);
   // Then output data payload, if any.
   OutputRawData(raw.address() + size);
+}
+
+void Serializer::ObjectSerializer::SerializeScript() {
+  static_assert(std::is_same_v<Script::BodyDescriptor, StructBodyDescriptor>);
+  static_assert(sizeof(Struct) == kTaggedSize);
+  static_assert(sizeof(Tagged_t) == kTaggedSize);
+  static_assert(offsetof(Script, line_ends_) <
+                offsetof(Script, compiled_lazy_function_positions_));
+
+  DisallowGarbageCollection no_gc;
+  Tagged<Script> script = Cast<Script>(*object_);
+  Tagged<Map> map = script->map();
+  int size = script->SizeFromMap(map);
+
+  SnapshotSpace space = GetSnapshotSpace(isolate(), script);
+  SerializePrologue(space, size, map);
+
+  // Serialize the rest of the object, skipping cached line_ends (for non-Wasm
+  // scripts) and compiled_lazy_function_positions without mutating the live
+  // Script.
+  CHECK_EQ(0, bytes_processed_so_far_);
+  bytes_processed_so_far_ = kTaggedSize;
+
+  Address object_start = script.address();
+  ObjectSlot start(object_start + sizeof(Struct));
+  ObjectSlot line_ends_slot(object_start + offsetof(Script, line_ends_));
+  ObjectSlot compile_hints_slot(
+      object_start + offsetof(Script, compiled_lazy_function_positions_));
+  ObjectSlot end(object_start + size);
+
+  if (script->CanHaveLineEnds()) {
+    VisitPointers(script, start, line_ends_slot);
+    OutputRawData(line_ends_slot.address());
+    static constexpr Tagged_t kSmiZero =
+        static_cast<Tagged_t>(Smi::zero().ptr());
+    sink_->Put(FixedRawDataWithSize::Encode(1), "FixedRawData");
+    sink_->PutRaw(reinterpret_cast<const uint8_t*>(&kSmiZero), kTaggedSize,
+                  "ClearedLineEnds");
+    bytes_processed_so_far_ += kTaggedSize;
+    VisitPointers(script, line_ends_slot + 1, compile_hints_slot);
+  } else {
+    VisitPointers(script, start, compile_hints_slot);
+  }
+
+  OutputRawData(compile_hints_slot.address());
+  serializer_->PutRoot(RootIndex::kUndefinedValue);
+  bytes_processed_so_far_ += kTaggedSize;
+
+  VisitPointers(script, compile_hints_slot + 1, end);
+  OutputRawData(end.address());
+  DCHECK_EQ(bytes_processed_so_far_, size);
 }
 
 void Serializer::ObjectSerializer::VisitPointers(Tagged<HeapObject> host,
@@ -1140,7 +1237,11 @@ void Serializer::ObjectSerializer::VisitPointers(Tagged<HeapObject> host,
 
 void Serializer::ObjectSerializer::VisitInstructionStreamPointer(
     Tagged<Code> host, InstructionStreamSlot slot) {
-  DCHECK(!host->has_instruction_stream());
+  // Copies of the interpreter entry trampoline created for profiling have an
+  // on-heap InstructionStream, which is not serialized.
+  CHECK_WITH_MSG(!host->has_instruction_stream(),
+                 "Snapshots cannot contain copies of the interpreter entry "
+                 "trampoline (see --interpreted-frames-native-stack).");
 }
 
 // All of these visitor functions are unreachable since we don't serialize
@@ -1173,7 +1274,7 @@ void Serializer::ObjectSerializer::VisitCodeTarget(
 void Serializer::ObjectSerializer::OutputExternalReference(
     Address target, int target_size, bool sandboxify, ExternalPointerTag tag) {
   DCHECK_LE(target_size, sizeof(target));  // Must fit in Address.
-  DCHECK_IMPLIES(sandboxify, V8_ENABLE_SANDBOX_BOOL);
+  DCHECK_IMPLIES(sandboxify, COMPRESS_POINTERS_BOOL);
   DCHECK_IMPLIES(sandboxify,
                  tag != kExternalPointerNullTag || target == kNullAddress);
   ExternalReferenceEncoder::Value encoded_reference;
@@ -1237,15 +1338,34 @@ void Serializer::ObjectSerializer::VisitCppHeapPointer(
   OutputRawData(slot.address());
 
   PtrComprCageBase cage_base(isolate());
+
+  if (IsExternalString(*object_)) {
+    // API-registered resource (other external strings are serialized as
+    // sequential strings, see SerializeExternalString()); emit its index.
+    Address resource = reinterpret_cast<Address>(
+        Cast<ExternalString>(*object_)->resource(isolate()));
+    CHECK(resource);
+    ExternalReferenceEncoder::Value reference =
+        serializer_->EncodeExternalReference(resource);
+    DCHECK(reference.is_from_api());
+    // Untrusted sections refer to it through the trusted section instead, like
+    // for external pointers.
+    if (!serializer_->SerializeTrustedExternalStringResource(reference)) {
+      sink_->Put(kExternalStringResource, "ExternalStringResource");
+      sink_->PutUint30(reference.index(), "external string resource index");
+    }
+    bytes_processed_so_far_ += kCppHeapPointerSlotSize;
+    return;
+  }
+
   // Currently there's only very limited support for CppHeapPointerSlot
   // serialization.
   //
   // We serialize the slot as initialized-but-unused slot.  The actual API
   // wrapper serialization is implemented in
   // `ContextSerializer::SerializeApiWrapperFields()`.
-  DCHECK(IsJSApiWrapperObjectMap(object_->map()) || IsNativeContext(*object_) ||
-         IsCppGCManagedBase(*object_) ||
-         IsEmbedderDataArray(*object_));
+  DCHECK(JSObject::MayHaveEmbedderFields(object_->map()) ||
+         IsNativeContext(*object_) || IsCppGCManagedBase(*object_));
   static_assert(kCppHeapPointerSlotSize % kTaggedSize == 0);
   sink_->Put(
       FixedRawDataWithSize::Encode(kCppHeapPointerSlotSize >> kTaggedSizeLog2),
@@ -1267,7 +1387,7 @@ void Serializer::ObjectSerializer::VisitExternalPointer(
       InstanceTypeChecker::IsExternalString(instance_type)) {
     // If necessary, output any raw data preceding this slot.
     OutputRawData(slot.address());
-#ifdef V8_ENABLE_SANDBOX
+#ifdef V8_COMPRESS_POINTERS
     ExternalPointerHandle handle = slot.Relaxed_LoadHandle();
     const ExternalPointerTable& table =
         IsolateForSandbox(isolate()).GetExternalPointerTableFor(
@@ -1280,7 +1400,7 @@ void Serializer::ObjectSerializer::VisitExternalPointer(
 #else
     Address value = slot.load(isolate());
     ExternalPointerTag tag = kExternalPointerNullTag;
-#endif  // V8_ENABLE_SANDBOX
+#endif  // V8_COMPRESS_POINTERS
     if (slot.tag_range() == kExternalStringResourceDataTag ||
         slot.tag_range() == kArrayBufferExtensionTag) {
       // resource_data_ is initialized in PostProcessExternalString, and
@@ -1295,7 +1415,7 @@ void Serializer::ObjectSerializer::VisitExternalPointer(
       sink_->PutRaw(reinterpret_cast<const uint8_t*>(&kNullExternalPointer),
                     kExternalPointerSlotSize, "null external pointer");
     } else {
-      const bool sandboxify = V8_ENABLE_SANDBOX_BOOL;
+      const bool sandboxify = COMPRESS_POINTERS_BOOL;
       OutputExternalReference(value, kSystemPointerSize, sandboxify, tag);
     }
     bytes_processed_so_far_ += kExternalPointerSlotSize;
@@ -1329,7 +1449,11 @@ void Serializer::ObjectSerializer::VisitTrustedPointer(
   // Currently we cannot see pending objects here, but we may need to support
   // them in the future. They should already be supported by the deserializer.
   CHECK(!serializer_->SerializePendingObject(*slot_value));
-  sink_->Put(kTrustedPointerPrefix, "TrustedPointer");
+  // Split snapshots serialize exposed trusted objects in the trusted section
+  // and reference them with kTrustedExportRef.
+  if (serializer_->trusted_serializer() == nullptr) {
+    sink_->Put(kTrustedPointerPrefix, "TrustedPointer");
+  }
   serializer_->SerializeObject(slot_value, SlotType::kAnySlot);
 #else
   UNREACHABLE();
@@ -1357,10 +1481,8 @@ void Serializer::ObjectSerializer::VisitProtectedPointer(
   SBXCHECK(OutsideSandbox(host.address()));
   Tagged<Object> content = slot.load(isolate());
 
-  // Similar to the indirect pointer case, if the slot is empty (i.e. contains
-  // Smi::zero()), then we skip it here.
-  if (content == Smi::zero()) return;
-  DCHECK(!IsSmi(content));
+  // Empty slots (Smi::zero()) and Smi slots can be skipped here.
+  if (IsSmi(content)) return;
 
   // If necessary, output any raw data preceding this slot.
   OutputRawData(slot.address());
@@ -1422,6 +1544,8 @@ void Serializer::ObjectSerializer::VisitJSDispatchTableEntry(
                 kSystemPointerSize);
 #endif  // COMPRESS_POINTERS
   bytes_processed_so_far_ += RoundUp(kJSDispatchHandleSize, kTaggedSize);
+
+  if (serializer_->SerializeTrustedJSDispatchEntry(handle)) return;
 
   auto it = serializer_->dispatch_handle_map_.find(handle);
   if (it == serializer_->dispatch_handle_map_.end()) {

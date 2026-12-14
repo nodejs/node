@@ -22,7 +22,7 @@ bool GCAwareObjectTypeCheck(Tagged<Object> object, const Heap* heap) {
   // `heap_object` must be of type `T`. One of 4 cases can apply:
   // 1) A scavenger is ongoing and `object` is a promoted large object.
   if ((heap->gc_state() == Heap::SCAVENGE) &&
-      MemoryChunk::FromHeapObject(heap_object)->IsLargePage()) {
+      TrustedHeapLayout::InAnyLargeSpace(heap->isolate(), heap_object)) {
     return true;
   }
   // 2) A conservative scavenge is ongoing and `object` was pinned by

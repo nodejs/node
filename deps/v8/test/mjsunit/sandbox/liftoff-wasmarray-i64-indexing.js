@@ -8,11 +8,17 @@ d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
 
 // Prepare corruption utilities.
 const kHeapObjectTag = 1;
-const kWasmGlobalObjectBufferOffset = 0x10;
-const kFixedArrayElement0Offset = 0x8;
-const kMapOffset = 0;
-const kFuncRefMapTypeInfoOffset = 0x14;
-const kTypeInfoSupertypesOffset = 0x10;
+const kWasmGlobalObjectBufferOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('WASM_GLOBAL_OBJECT_TYPE'), 'buffer');
+const kFixedArrayElement0Offset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('FIXED_ARRAY_TYPE'), 'objects');
+const kMapOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('WASM_FUNC_REF_TYPE'), 'map');
+const kFuncRefMapTypeInfoOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('MAP_TYPE'),
+    'constructor_or_back_pointer_or_native_context');
+const kTypeInfoSupertypesOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('WASM_TYPE_INFO_TYPE'), 'supertypes');
 let memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 function getPtr(obj) {
   return Sandbox.getAddressOf(obj) + kHeapObjectTag;

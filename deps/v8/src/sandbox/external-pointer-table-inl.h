@@ -137,23 +137,11 @@ bool ExternalPointerTableEntry::HasEvacuationEntry() const {
   return payload.ContainsEvacuationEntry();
 }
 
-void ExternalPointerTableEntry::Evacuate(ExternalPointerTableEntry& dest,
-                                         EvacuateMarkMode mode) {
+void ExternalPointerTableEntry::Evacuate(ExternalPointerTableEntry& dest) {
   auto payload = payload_.load(std::memory_order_relaxed);
   // We expect to only evacuate entries containing external pointers.
   DCHECK(payload.ContainsPointer());
-
-  switch (mode) {
-    case EvacuateMarkMode::kTransferMark:
-      break;
-    case EvacuateMarkMode::kLeaveUnmarked:
-      DCHECK(!payload.HasMarkBitSet());
-      break;
-    case EvacuateMarkMode::kClearMark:
-      DCHECK(payload.HasMarkBitSet());
-      payload.ClearMarkBit();
-      break;
-  }
+  SBXCHECK(!payload.HasMarkBitSet());
 
   dest.payload_.store(payload, std::memory_order_relaxed);
 #if defined(LEAK_SANITIZER)
@@ -183,23 +171,18 @@ Address ExternalPointerTable::Get(ExternalPointerHandle handle,
 void ExternalPointerTable::Set(ExternalPointerHandle handle, Address value,
                                ExternalPointerTag tag) {
   DCHECK_NE(kNullExternalPointerHandle, handle);
+  DCHECK(!IsManagedExternalPointerType(tag));
   uint32_t index = HandleToIndex(handle);
-  // TODO(saelo): This works for now, but once we actually free the external
-  // object here, this will probably become awkward: it's likely not intuitive
-  // that a set_foo() call on some object causes another object to be freed.
-  // Probably at that point we should instead just forbid re-setting the
-  // external pointers if they are managed (via a DCHECK).
   FreeManagedResourceIfPresent(index);
-  TakeOwnershipOfManagedResourceIfNecessary(value, handle, tag);
   at(index).SetExternalPointer(value, tag);
 }
 
 Address ExternalPointerTable::Exchange(ExternalPointerHandle handle,
                                        Address value, ExternalPointerTag tag) {
   DCHECK_NE(kNullExternalPointerHandle, handle);
+  DCHECK_IMPLIES(IsManagedExternalPointerType(tag), value == kNullAddress);
   uint32_t index = HandleToIndex(handle);
   FreeManagedResourceIfPresent(index);
-  TakeOwnershipOfManagedResourceIfNecessary(value, handle, tag);
   return at(index).ExchangeExternalPointer(value, tag);
 }
 
@@ -289,8 +272,7 @@ void ExternalPointerTable::Mark(Space* space, ExternalPointerHandle handle,
 
 ExternalPointerHandle ExternalPointerTable::Evacuate(
     Space* from_space, Space* to_space, ExternalPointerHandle handle,
-    Address handle_location, EvacuateMarkMode mode,
-    ExternalPointerTagRange tag_range) {
+    Address handle_location, ExternalPointerTagRange tag_range) {
   DCHECK(from_space->BelongsTo(this));
   DCHECK(to_space->BelongsTo(this));
 
@@ -322,17 +304,7 @@ ExternalPointerHandle ExternalPointerTable::Evacuate(
   SBXCHECK(at(from_index)
                .payload_.compare_exchange_strong(old_payload, zapped_payload,
                                                  std::memory_order_acq_rel));
-  switch (mode) {
-    case EvacuateMarkMode::kTransferMark:
-      break;
-    case EvacuateMarkMode::kLeaveUnmarked:
-      DCHECK(!old_payload.HasMarkBitSet());
-      break;
-    case EvacuateMarkMode::kClearMark:
-      DCHECK(old_payload.HasMarkBitSet());
-      old_payload.ClearMarkBit();
-      break;
-  }
+  SBXCHECK(!old_payload.HasMarkBitSet());
   at(to_index).SetRawPayload(old_payload);
 #if defined(LEAK_SANITIZER)
   at(to_index).raw_pointer_for_lsan_ = at(from_index).raw_pointer_for_lsan_;
@@ -383,12 +355,6 @@ ExternalPointerHandle ExternalPointerTable::IndexToHandle(uint32_t index) {
   return handle;
 }
 
-bool ExternalPointerTable::Contains(Space* space,
-                                    ExternalPointerHandle handle) const {
-  DCHECK(space->BelongsTo(this));
-  return space->Contains(HandleToIndex(handle));
-}
-
 void ExternalPointerTable::Space::NotifyExternalPointerFieldInvalidated(
     Address field_address, ExternalPointerTagRange tag_range) {
   // We do not currently support invalidating fields containing managed
@@ -406,6 +372,15 @@ void ExternalPointerTable::Space::NotifyExternalPointerFieldInvalidated(
 void ExternalPointerTable::ManagedResource::ZapExternalPointerTableEntry() {
   if (owning_table_) {
     owning_table_->Zap(ept_entry_);
+  }
+  ept_entry_ = kNullExternalPointerHandle;
+}
+
+void ExternalPointerTable::ManagedResource::ClearExternalPointerTableEntry() {
+  if (owning_table_ && ept_entry_ != kNullExternalPointerHandle) {
+    uint32_t index = HandleToIndex(ept_entry_);
+    owning_table_->at(index).SetExternalPointer(
+        kNullAddress, owning_table_->GetTag(ept_entry_));
   }
   ept_entry_ = kNullExternalPointerHandle;
 }

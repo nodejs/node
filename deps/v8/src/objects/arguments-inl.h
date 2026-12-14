@@ -46,19 +46,19 @@ void SloppyArgumentsElements::set_arguments(
 
 Tagged<UnionOf<Smi, Hole>> SloppyArgumentsElements::mapped_entries(
     uint32_t index, RelaxedLoadTag tag) const {
-  DCHECK_LT(index, ulength().value());
+  DCHECK_LT(index, length().value());
   return objects()[index].Relaxed_Load();
 }
 
 void SloppyArgumentsElements::set_mapped_entries(
     uint32_t index, Tagged<UnionOf<Smi, Hole>> value) {
-  DCHECK_LT(index, ulength().value());
+  DCHECK_LT(index, length().value());
   objects()[index].store(this, value);
 }
 
 void SloppyArgumentsElements::set_mapped_entries(
     uint32_t index, Tagged<UnionOf<Smi, Hole>> value, RelaxedStoreTag tag) {
-  DCHECK_LT(index, ulength().value());
+  DCHECK_LT(index, length().value());
   objects()[index].Relaxed_Store(this, value);
 }
 

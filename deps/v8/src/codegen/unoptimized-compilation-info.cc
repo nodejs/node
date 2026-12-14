@@ -30,6 +30,7 @@ UnoptimizedCompilationInfo::UnoptimizedCompilationInfo(Zone* zone,
   // OptimizedCompilationInfo.
   DCHECK_NOT_NULL(literal);
   literal_ = literal;
+  compiled_with_outer_function_ = literal != parse_info->literal();
   source_range_map_ = parse_info->source_range_map();
 }
 
@@ -49,6 +50,13 @@ int UnoptimizedCompilationInfo::num_parameters_including_this() const {
 SourcePositionTableBuilder::RecordingMode
 UnoptimizedCompilationInfo::SourcePositionRecordingMode() const {
   if (flags().collect_source_positions()) {
+    return SourcePositionTableBuilder::RECORD_SOURCE_POSITIONS;
+  }
+
+  // Top-level code and code compiled together with its outer function usually
+  // runs right away and only once. Formatting an error stack while it runs
+  // would otherwise parse it a second time to collect its source positions.
+  if (literal_->is_toplevel() || compiled_with_outer_function_) {
     return SourcePositionTableBuilder::RECORD_SOURCE_POSITIONS;
   }
 

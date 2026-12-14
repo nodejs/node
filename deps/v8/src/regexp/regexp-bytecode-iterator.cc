@@ -26,7 +26,7 @@ BytecodeIterator::BytecodeIterator(DirectHandle<TrustedByteArray> bytecode,
       UpdatePointersCallback, this);
 #ifdef DEBUG
   if (V8_UNLIKELY(v8_flags.enable_slow_asserts)) {
-    DCHECK_LT(offset, bytecode->ulength().value());
+    DCHECK_LT(offset, bytecode->length().value());
     const uint8_t* start_with_offset = cursor_;
     cursor_ = start_;
     while (cursor_ < start_with_offset) advance();

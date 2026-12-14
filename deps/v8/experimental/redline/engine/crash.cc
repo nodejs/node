@@ -92,7 +92,10 @@ bool IsNoiseFrame(const std::string& function, std::string_view module) {
       "__restore_rt",
       "__asan",
       "__interceptor",
+      "___interceptor",
       "__sanitizer",
+      "__tsan",
+      "___tsan",
       "_start",
       "__libc_start",
   };
@@ -138,34 +141,114 @@ bool ParseBacktraceFrame(std::string_view line, std::string* module,
   return true;
 }
 
-// Parses a sanitizer frame: "#3 0x7f... in v8::internal::Foo(...)
-// file.cc:12:3".
+bool IsLocationToken(std::string_view token) {
+  if (token == "<null>" || token.starts_with("<null>:") ||
+      token.starts_with("(<unknown")) {
+    return true;
+  }
+  if (token.starts_with("(") && token.find("+0x") != std::string_view::npos) {
+    return true;
+  }
+  if (token.find('/') != std::string_view::npos &&
+      token.find("::") == std::string_view::npos &&
+      token.find("operator/") == std::string_view::npos &&
+      token.find('(') == std::string_view::npos) {
+    return true;
+  }
+  size_t colon = token.rfind(':');
+  if (colon != std::string_view::npos && colon > 0 &&
+      colon + 1 < token.size() &&
+      isdigit(static_cast<unsigned char>(token[colon + 1]))) {
+    return true;
+  }
+  for (std::string_view ext : {".cc", ".cpp", ".h", ".c", ".S"}) {
+    if (token.ends_with(ext)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Parses a sanitizer frame in ASan format ("#3 0x7f... in Foo(...) file:1:2")
+// or TSan format ("#3 Foo(...) file:1:2 (d8+0x...)").
 bool ParseSanitizerFrame(std::string_view line, std::string* symbol) {
-  if (line.empty() || line[0] != '#') {
+  if (line.size() < 3 || line[0] != '#') {
     return false;
   }
-  size_t in = line.find(" in ");
-  if (in == std::string_view::npos) {
+  size_t digits = 1;
+  while (digits < line.size() &&
+         isdigit(static_cast<unsigned char>(line[digits]))) {
+    digits++;
+  }
+  if (digits == 1 || digits >= line.size() || line[digits] != ' ') {
     return false;
   }
-  std::string_view rest = line.substr(in + 4);
-  // The function name ends at the parameter list or at the file position.
-  size_t end = 0;
+  std::string_view rest = Trim(line.substr(digits + 1));
+  bool has_addr_in = false;
+  if (rest.starts_with("0x")) {
+    size_t in = rest.find(" in ");
+    if (in == std::string_view::npos) {
+      return false;
+    }
+    has_addr_in = true;
+    rest = Trim(rest.substr(in + 4));
+  }
+  if (rest.empty() || rest.front() == '(' || rest.starts_with("<null>")) {
+    return false;
+  }
+  // Scan to the first location or module token outside parentheses.
+  size_t end = rest.size();
+  bool found_location = false;
   int depth = 0;
-  for (; end < rest.size(); end++) {
-    char c = rest[end];
+  for (size_t i = 0; i < rest.size(); i++) {
+    char c = rest[i];
     if (c == '(') {
       depth++;
-    }
-    if (c == ')') {
+    } else if (c == ')' && depth > 0) {
       depth--;
-    }
-    if (c == ' ' && depth <= 0) {
-      break;
+    } else if (c == ' ' && depth == 0) {
+      std::string_view tail = Trim(rest.substr(i + 1));
+      size_t next_space = tail.find(' ');
+      std::string_view next = tail.substr(0, next_space);
+      if (IsLocationToken(next)) {
+        end = i;
+        found_location = true;
+        break;
+      }
     }
   }
-  *symbol = std::string(rest.substr(0, end));
+  if (!has_addr_in && !found_location) {
+    return false;
+  }
+  *symbol = std::string(Trim(rest.substr(0, end)));
   return !symbol->empty();
+}
+
+// Extracts the function from a `SUMMARY: ThreadSanitizer:` line, or returns
+// an empty string if the summary names no non-noise frame.
+std::string TsanSummaryFunction(const std::vector<std::string_view>& lines,
+                                size_t from, std::string_view kind) {
+  constexpr std::string_view kSummary = "SUMMARY: ThreadSanitizer: ";
+  for (size_t i = from; i < lines.size(); i++) {
+    size_t pos = lines[i].find(kSummary);
+    if (pos == std::string_view::npos) {
+      continue;
+    }
+    std::string_view rest = Trim(lines[i].substr(pos + kSummary.size()));
+    if (!kind.empty() && rest.starts_with(kind)) {
+      rest = Trim(rest.substr(kind.size()));
+    }
+    size_t in = rest.find(" in ");
+    if (in == std::string_view::npos) {
+      return "";
+    }
+    std::string fn = ShortFunctionName(std::string(Trim(rest.substr(in + 4))));
+    if (!fn.empty() && !IsNoiseFrame(fn, "")) {
+      return fn;
+    }
+    return "";
+  }
+  return "";
 }
 
 }  // namespace
@@ -266,6 +349,29 @@ std::vector<std::string> RecursionCycle(
 }
 
 // static
+bool CrashSignature::TextsMatch(std::string_view a, std::string_view b) {
+  if (a == b) {
+    return true;
+  }
+  auto segv_frames = [](std::string_view s, std::string_view* frames) {
+    constexpr std::string_view kMap = "sig11 SEGV_MAPERR ";
+    constexpr std::string_view kAcc = "sig11 SEGV_ACCERR ";
+    if (s.starts_with(kMap)) {
+      *frames = s.substr(kMap.size());
+      return !frames->empty();
+    }
+    if (s.starts_with(kAcc)) {
+      *frames = s.substr(kAcc.size());
+      return !frames->empty();
+    }
+    return false;
+  };
+  std::string_view frames_a, frames_b;
+  return segv_frames(a, &frames_a) && segv_frames(b, &frames_b) &&
+         frames_a == frames_b;
+}
+
+// static
 CrashSignature CrashSignature::FromExecution(const Execution& execution) {
   return FromOutput(execution.signal, execution.exit_code,
                     execution.stderr_output);
@@ -286,6 +392,7 @@ CrashSignature CrashSignature::FromOutput(int signal, int exit_code,
     constexpr std::string_view kJsOom = "Fatal JavaScript out of memory: ";
     constexpr std::string_view kJsInvalidSize =
         "Fatal JavaScript invalid size error";
+    constexpr std::string_view kCsaDcheck = "abort: CSA_DCHECK failed: ";
     if (size_t oom_at = line.find(kOom); oom_at != std::string_view::npos) {
       text = "oom " + Truncated(Trim(line.substr(oom_at + kOom.size())), 60);
     } else if (size_t js_oom_at = line.find(kJsOom);
@@ -294,6 +401,22 @@ CrashSignature CrashSignature::FromOutput(int signal, int exit_code,
           "oom " + Truncated(Trim(line.substr(js_oom_at + kJsOom.size())), 60);
     } else if (line.find(kJsInvalidSize) != std::string_view::npos) {
       text = "oom invalid size";
+    } else if (size_t csa_at = line.find(kCsaDcheck);
+               csa_at != std::string_view::npos) {
+      // "abort: CSA_DCHECK failed: MESSAGE [FILE:LINE] [FILE:LINE] ...". The
+      // last location is the generated builtin. Without it, every failed
+      // CSA_DCHECK gets the same signal signature.
+      std::string_view rest = line.substr(csa_at + kCsaDcheck.size());
+      size_t open = rest.rfind('[');
+      size_t close = rest.rfind(']');
+      std::string location;
+      if (open != std::string_view::npos && close != std::string_view::npos &&
+          close > open) {
+        location = Basename(rest.substr(open + 1, close - open - 1));
+      }
+      size_t first = rest.find(" [");
+      text =
+          "csa " + location + " " + Truncated(Trim(rest.substr(0, first)), 80);
     } else if (size_t fatal_at = line.find(kFatal);
                fatal_at != std::string_view::npos) {
       std::string_view rest = line.substr(fatal_at + kFatal.size());
@@ -326,7 +449,29 @@ CrashSignature CrashSignature::FromOutput(int signal, int exit_code,
 
   // 2. Sanitizer reports.
   if (text.empty()) {
-    for (std::string_view line : lines) {
+    for (size_t i = 0; i < lines.size(); i++) {
+      std::string_view line = lines[i];
+      constexpr std::string_view kTsanWarning = "WARNING: ThreadSanitizer: ";
+      if (size_t warn = line.find(kTsanWarning);
+          warn != std::string_view::npos) {
+        std::string_view kind = line.substr(warn + kTsanWarning.size());
+        if (size_t pid = kind.rfind(" (pid="); pid != std::string_view::npos) {
+          kind = kind.substr(0, pid);
+        }
+        kind = Trim(kind);
+        text = "tsan " + std::string(kind);
+        std::string fn = TsanSummaryFunction(lines, i + 1, kind);
+        if (fn.empty()) {
+          std::vector<std::string> frames = CrashFrames(stderr_text);
+          if (!frames.empty()) {
+            fn = frames[0];
+          }
+        }
+        if (!fn.empty()) {
+          text += " " + fn;
+        }
+        break;
+      }
       size_t pos = line.find("ERROR: ");
       if (pos == std::string_view::npos) {
         continue;
@@ -345,7 +490,8 @@ CrashSignature CrashSignature::FromOutput(int signal, int exit_code,
       if (space != std::string_view::npos) {
         kind = kind.substr(0, space);
       }
-      text = "asan " + std::string(kind);
+      text = tool == "ThreadSanitizer" ? "tsan " : "asan ";
+      text += std::string(kind);
       std::vector<std::string> frames = CrashFrames(stderr_text);
       if (!frames.empty()) {
         text += " " + frames[0];
@@ -397,6 +543,42 @@ CrashSignature CrashSignature::FromOutput(int signal, int exit_code,
   signature.text = text;
   signature.hash = Fnv1a(text);
   return signature;
+}
+
+bool MakeReprlBundle(const std::string& header,
+                     const std::vector<std::string>& scripts,
+                     std::string* bundle) {
+  if (header.find(kBundleMarkerPrefix) != std::string::npos) {
+    return false;
+  }
+  // d8 accepts only white space and comments before the first marker.
+  size_t start = 0;
+  while (start < header.size()) {
+    size_t end = header.find('\n', start);
+    if (end == std::string::npos) {
+      end = header.size();
+    }
+    if (end > start && header.compare(start, 2, "//") != 0) {
+      return false;
+    }
+    start = end + 1;
+  }
+  for (const std::string& script : scripts) {
+    if (script.find(kBundleMarkerPrefix) != std::string::npos) {
+      return false;
+    }
+  }
+  bundle->assign(header);
+  if (!bundle->empty() && bundle->back() != '\n') {
+    bundle->push_back('\n');
+  }
+  for (const std::string& script : scripts) {
+    bundle->append(kBundleScriptMarker).append("\n").append(script);
+    if (script.empty() || script.back() != '\n') {
+      bundle->push_back('\n');
+    }
+  }
+  return true;
 }
 
 }  // namespace redline

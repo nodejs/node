@@ -47,7 +47,23 @@ development:
 - **Output Directory**: Use standard V8 output directories (e.g.,
   `out/x64.debug`).
 
-## 4. Available Tools
+## 4. Pre-Commit & Documentation Sync Verification
+
+Before committing or uploading any changes from your branch or worktree, verify
+the following:
+
+- **Documentation Sync (`docs/`)**: Search `docs/` (`git --no-pager grep` across
+  `docs/`) to check whether your changes contradict an existing `docs/` file or
+  change a design decision, trade-off, or cross-component invariant covered by
+  one. Most refactorings, bug fixes, and value-only constant retunes need no
+  `docs/` change; when an update is needed, apply a small, proportional edit in
+  the same CL following "Writing Guidelines" in `docs/README.md` (keep
+  `docs/security/triaging.md` unchanged unless explicitly requested by the
+  user).
+- **Formatting & Tests**: Run `git cl format` and verify that the regression
+  test and relevant test suites pass on your build configuration.
+
+## 5. Available Tools
 
 - **[create_worktree.sh](../../scripts/create_worktree.sh)**: Automates task
   isolation and setup. Automatically detects whether the repository is in a

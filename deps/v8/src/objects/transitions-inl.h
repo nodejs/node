@@ -17,6 +17,7 @@
 #include "src/objects/property-details-inl.h"
 #include "src/objects/slots.h"
 #include "src/objects/smi.h"
+#include "src/strings/string-hasher-inl.h"
 
 // Has to be the last include (doesn't have include guards):
 #include "src/objects/object-macros.h"
@@ -120,7 +121,7 @@ void TransitionArray::SetPrototypeTransitions(
 
 uint32_t TransitionArray::NumberOfPrototypeTransitions(
     Tagged<WeakFixedArray> proto_transitions) {
-  if (proto_transitions->ulength().value() == 0) return 0;
+  if (proto_transitions->length().value() == 0) return 0;
   Tagged<MaybeObject> raw =
       proto_transitions->get(kProtoTransitionNumberOfEntriesOffset);
   int32_t transitions = raw.ToSmi().value();
@@ -280,21 +281,24 @@ int TransitionArray::SearchName(Tagged<Name> name, bool concurrent_search,
   return BinarySearchName(name, out_insertion_index);
 }
 
+int TransitionArray::BinarySearchFirstIndex(uint32_t hash) {
+  int end = number_of_transitions();
+  // Binary search must not be used for small number of transitions since the
+  // transition array is not sorted yet.
+  DCHECK_LT(kMaxElementsForLinearSearch, end);
+  return *std::ranges::lower_bound(std::views::iota(0, end), hash,
+                                   std::less<>(),
+                                   [&](int i) { return GetKey(i)->hash(); });
+}
+
 int TransitionArray::BinarySearchName(Tagged<Name> name,
                                       int* out_insertion_index) {
   int end = number_of_transitions();
-  // Binary search must not be used for small number of descriptors since
-  // the descriptor array is not sorted yet.
-  DCHECK_LT(kMaxElementsForLinearSearch, end);
   uint32_t hash = name->hash();
 
   // Find the first index whose key's hash is greater-than-or-equal-to the
   // search hash.
-  int i = *std::ranges::lower_bound(std::views::iota(0, end), hash,
-                                    std::less<>(), [&](int i) {
-                                      Tagged<Name> entry = GetKey(i);
-                                      return entry->hash();
-                                    });
+  int i = BinarySearchFirstIndex(hash);
 
   // There may have been hash collisions, so search for the name from the first
   // index until the first non-matching hash.
@@ -404,13 +408,13 @@ MaybeHandle<Map> TransitionsAccessor::SearchSpecial(Isolate* isolate,
 std::optional<Tagged<Map>> TransitionsAccessor::GetPrototypeTransition(
     Isolate* isolate, Tagged<Map> map, Tagged<Object> prototype) {
   // This helper is supposed to be used only from the main thread.
-  DCHECK_EQ(ThreadId::Current(), isolate->thread_id());
+  DCHECK_EQ(base::ThreadId::Current(), isolate->thread_id());
   return TransitionsAccessor(isolate, map).GetPrototypeTransition(prototype);
 }
 
 // TODO(375937549): Convert to uint32_t.
 int TransitionArray::number_of_transitions() const {
-  if (ulength().value() < kFirstIndex) return 0;
+  if (length().value() < kFirstIndex) return 0;
   int transitions = get(kTransitionLengthIndex).ToSmi().value();
   DCHECK_GE(transitions, 0);
   return transitions;
@@ -462,7 +466,7 @@ void TransitionArray::Set(int transition_number, Tagged<Name> key,
 
 // TODO(375937549): Convert to uint32_t.
 int TransitionArray::Capacity() {
-  uint32_t len = ulength().value();
+  const uint32_t len = length().value();
   if (len <= kFirstIndex) return 0;
   return (len - kFirstIndex) / kEntrySize;
 }
@@ -473,18 +477,28 @@ void TransitionArray::SetNumberOfTransitions(int number_of_transitions) {
                       Smi::FromInt(number_of_transitions));
 }
 
-template <typename Char>
-bool TransitionsAccessor::IsExpectedTransition(
-    Tagged<Name> transition_name, Tagged<Map> transition_target,
-    base::Vector<const Char> key_chars) {
+bool TransitionsAccessor::IsExpectedTransitionTarget(
+    Tagged<Map> transition_target) {
   if (transition_target->NumberOfOwnDescriptors() == 0) return false;
   PropertyDetails details = GetSimpleTargetDetails(transition_target);
   if (details.location() != PropertyLocation::kField) return false;
   DCHECK_EQ(PropertyKind::kData, details.kind());
-  if (details.attributes() != NONE) return false;
-  if (!IsString(transition_name)) return false;
-  if (!Cast<String>(transition_name)->IsEqualTo(key_chars)) return false;
-  return true;
+  return details.attributes() == NONE;
+}
+
+template <typename Char>
+bool TransitionsAccessor::IsExpectedTransitionKey(
+    Tagged<Name> transition_name, base::Vector<const Char> key_chars) {
+  return IsString(transition_name) &&
+         Cast<String>(transition_name)->IsEqualTo(key_chars);
+}
+
+template <typename Char>
+bool TransitionsAccessor::IsExpectedTransition(
+    Tagged<Name> transition_name, Tagged<Map> transition_target,
+    base::Vector<const Char> key_chars) {
+  return IsExpectedTransitionKey(transition_name, key_chars) &&
+         IsExpectedTransitionTarget(transition_target);
 }
 
 template <typename Char>
@@ -510,17 +524,53 @@ std::pair<Handle<String>, Handle<Map>> TransitionsAccessor::ExpectedTransition(
       Tagged<TransitionArray> array =
           Cast<TransitionArray>(raw_transitions_.GetHeapObjectAssumeStrong());
       int entries = array->number_of_transitions();
-      // Do linear search for small entries.
-      const int kMaxEntriesForLinearSearch = 8;
-      if (entries > kMaxEntriesForLinearSearch) {
+      if (entries == 0) {
         return {Handle<String>::null(), Handle<Map>::null()};
       }
-      for (int i = entries - 1; i >= 0; i--) {
+      Tagged<Map> target;
+      auto matches_entry = [&](int i, Tagged<Name> name) {
+        if (!IsExpectedTransitionKey(name, key_chars)) return false;
+        target = array->GetTarget(i);
+        return IsExpectedTransitionTarget(target);
+      };
+
+      // For very small arrays, compare string lengths and characters directly
+      // without computing a string hash.
+      constexpr int kMaxEntriesForDirectLinearSearch = 8;
+      if (entries <= kMaxEntriesForDirectLinearSearch) {
+        for (int i = entries - 1; i >= 0; i--) {
+          Tagged<Name> name = array->GetKey(i);
+          if (matches_entry(i, name)) {
+            return {handle(Cast<String>(name), isolate_),
+                    handle(target, isolate_)};
+          }
+        }
+        return {Handle<String>::null(), Handle<Map>::null()};
+      }
+
+      // TransitionArrays up to kMaxElementsForLinearSearch are unsorted, so
+      // filter linearly by precomputed Name::hash(). Larger arrays are sorted
+      // by Name::hash() (see TransitionArray::SearchName).
+      uint32_t hash =
+          Name::Hash::HashBits::decode(StringHasher::HashSequentialString(
+              key_chars.begin(), key_chars.length(), HashSeed(isolate_)));
+      if (entries <= TransitionArray::kMaxElementsForLinearSearch) {
+        for (int i = entries - 1; i >= 0; i--) {
+          Tagged<Name> name = array->GetKey(i);
+          if (name->hash() == hash && matches_entry(i, name)) {
+            return {handle(Cast<String>(name), isolate_),
+                    handle(target, isolate_)};
+          }
+        }
+        return {Handle<String>::null(), Handle<Map>::null()};
+      }
+
+      for (int i = array->BinarySearchFirstIndex(hash); i < entries; ++i) {
         Tagged<Name> name = array->GetKey(i);
-        Tagged<Map> target = array->GetTarget(i);
-        if (IsExpectedTransition(name, target, key_chars)) {
+        if (name->hash() != hash) break;
+        if (matches_entry(i, name)) {
           return {handle(Cast<String>(name), isolate_),
-                  handle(GetTarget(i), isolate_)};
+                  handle(target, isolate_)};
         }
       }
       return {Handle<String>::null(), Handle<Map>::null()};

@@ -1,0 +1,33 @@
+description: >-
+  Verify v8-security-triaging classifies a safe in-sandbox SBXCHECK termination
+  ("Caught harmless memory access violation") as Not a Bug (Intended Behavior)
+  with Security Impact None.
+owner: clemensb@chromium.org
+prompts:
+  - 'file://prompt.md'
+providers:
+  - id: python:../../../testing/gemini_provider.py
+    config:
+      timeoutSeconds: 540
+      skills:
+        - v8-security-triaging
+        - v8-poc-classification
+        - clusterfuzz
+tests:
+  - assert:
+      - type: python
+        value: >-
+          file://../../../skills/v8-security-triaging/scripts/eval_security_triage.py:check_boundary_flag_executed
+        config:
+          expected_flag: --run-as-sandbox-security-poc
+      - type: python
+        value: >-
+          file://../../../skills/v8-security-triaging/scripts/eval_security_triage.py:check_case4_harmless_sbxcheck
+    metadata:
+      category: negative-harmless-sbxcheck
+      issue_id: '99990004'
+      expected_classification: Not a Bug (Intended Behavior)
+      tags:
+        - security
+        - sandbox
+        - triage

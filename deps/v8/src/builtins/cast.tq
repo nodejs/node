@@ -155,8 +155,6 @@ extern macro TaggedToSmi(Object): Smi
     labels CastError;
 extern macro TaggedToPositiveSmi(Object): PositiveSmi
     labels CastError;
-extern macro TaggedToDirectString(Object): DirectString
-    labels CastError;
 extern macro HeapObjectToCallable(HeapObject): Callable
     labels CastError;
 extern macro HeapObjectToConstructor(HeapObject): Constructor
@@ -493,10 +491,9 @@ Cast<PrivateSymbol>(o: HeapObject): PrivateSymbol labels CastError {
   const s = Cast<Symbol>(o) otherwise CastError;
   return Cast<PrivateSymbol>(s) otherwise CastError;
 }
-
-Cast<DirectString>(o: String): DirectString
-    labels CastError {
-  return TaggedToDirectString(o) otherwise CastError;
+Cast<AnyName>(o: HeapObject): AnyName labels CastError {
+  const n = Cast<Name>(o) otherwise CastError;
+  return %RawDownCast<AnyName>(n);
 }
 
 Cast<Constructor>(o: HeapObject): Constructor

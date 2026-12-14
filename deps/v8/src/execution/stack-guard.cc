@@ -4,7 +4,10 @@
 
 #include "src/execution/stack-guard.h"
 
+#include <optional>
+
 #include "src/base/atomicops.h"
+#include "src/common/assert-scope.h"
 #include "src/compiler-dispatcher/optimizing-compile-dispatcher.h"
 #include "src/execution/interrupts-scope.h"
 #include "src/execution/isolate.h"
@@ -87,23 +90,34 @@ void StackGuard::SetStackLimitForStackSwitching(uintptr_t limit) {
 }
 
 #ifdef USE_SIMULATOR
-void StackGuard::AdjustStackLimitForSimulator() {
-  ExecutionAccess access(isolate_);
-  uintptr_t climit = thread_local_.real_climit_;
-  // If the current limits are special (e.g. due to a pending interrupt) then
-  // leave them alone.
-  uintptr_t jslimit = SimulatorStack::JsLimitFromCLimit(isolate_, climit);
-  if (thread_local_.jslimit() == thread_local_.real_jslimit_) {
-    thread_local_.set_jslimit(jslimit);
+bool StackGuard::AdjustStackLimitForSimulator() {
+  if (V8_LIKELY(base::Stack::GetCurrentStackPosition() >=
+                thread_local_.real_climit_)) {
+    return false;
   }
+  ExecutionAccess access(isolate_);
+  // If the current limit is already special (e.g. due to a pending interrupt or
+  // an enclosing simulator call) then leave it alone.
+  if (thread_local_.jslimit() == thread_local_.real_jslimit_) {
+    // Use kInterruptLimit rather than the simulator stack pointer to preserve
+    // the invariant that jslimit_ is always either real_jslimit_ or
+    // kInterruptLimit (assumed by lock-free CAS updates during Wasm stack
+    // switching).
+    thread_local_.set_jslimit(kInterruptLimit);
+    return true;
+  }
+  DCHECK_EQ(thread_local_.jslimit(), kInterruptLimit);
+  return false;
 }
 
 void StackGuard::ResetStackLimitForSimulator() {
   ExecutionAccess access(isolate_);
   // If the current limits are special due to a pending interrupt then
   // leave them alone.
-  if (thread_local_.jslimit() != kInterruptLimit) {
+  if (!has_pending_interrupts(access)) {
     thread_local_.set_jslimit(thread_local_.real_jslimit_);
+  } else {
+    DCHECK_EQ(thread_local_.jslimit(), kInterruptLimit);
   }
 }
 #endif
@@ -314,6 +328,14 @@ Tagged<Object> StackGuard::HandleInterrupts(InterruptLevel level) {
   // All interrupts should be fully processed when returning from this method.
   ShouldBeZeroOnReturnScope should_be_zero_on_return(&interrupt_flags);
 
+  // Temporary backmergeable fix until debugger/inspector reentrancy through
+  // restricted interrupts is addressed properly (at which point full
+  // DisallowJSObjectModification can be enforced here).
+  std::optional<DisallowSideEffectsInInterruptHandler> no_side_effects;
+  if (level != InterruptLevel::kAnyEffect) {
+    no_side_effects.emplace(isolate_);
+  }
+
   if (TestAndClear(&interrupt_flags, TERMINATE_EXECUTION)) {
     TRACE_EVENT("v8.execute", "V8.TerminateExecution");
     return isolate_->TerminateExecution();
@@ -349,12 +371,6 @@ Tagged<Object> StackGuard::HandleInterrupts(InterruptLevel level) {
     wasm::GetWasmEngine()->ReportLiveCodeFromStackForGC(isolate_);
   }
 #endif  // V8_ENABLE_WEBASSEMBLY
-
-  if (TestAndClear(&interrupt_flags, DEOPT_MARKED_ALLOCATION_SITES)) {
-    TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.gc"),
-                "V8.GCDeoptMarkedAllocationSites");
-    isolate_->heap()->DeoptMarkedAllocationSites();
-  }
 
   if (TestAndClear(&interrupt_flags, INSTALL_CODE)) {
     TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.compile"),

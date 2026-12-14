@@ -733,7 +733,8 @@ MaybeDirectHandle<JSArray> CalendarsForLocale(Isolate* isolate,
                                               const icu::Locale& icu_locale,
                                               bool commonly_used, bool sort) {
   return GetKeywordValuesFromLocale<icu::Calendar>(
-      isolate, "calendar", "ca", icu_locale, nullptr, commonly_used, sort);
+      isolate, "calendar", "ca", icu_locale, Intl::IsLegacyIslamicCalendar,
+      commonly_used, sort);
 }
 
 }  // namespace
@@ -952,7 +953,7 @@ MaybeDirectHandle<JSObject> JSLocale::GetWeekInfo(
     }
   }
   if (length != 2) {
-    wi = wi->RightTrimOrEmpty(isolate, wi, length);
+    wi = FixedArray::RightTrimOrEmpty(isolate, wi, length);
   }
   DirectHandle<JSArray> we = factory->NewJSArrayWithElements(wi);
 
@@ -1073,10 +1074,11 @@ std::string JSLocale::ToString(DirectHandle<JSLocale> locale) {
   return Intl::ToLanguageTag(*icu_locale).FromJust();
 }
 
-DirectHandle<String> JSLocale::ToString(Isolate* isolate,
-                                        DirectHandle<JSLocale> locale) {
+MaybeDirectHandle<String> JSLocale::ToString(Isolate* isolate,
+                                             DirectHandle<JSLocale> locale) {
   std::string locale_str = JSLocale::ToString(locale);
-  return isolate->factory()->NewStringFromAsciiChecked(locale_str.c_str());
+  return isolate->factory()->NewStringFromOneByte(
+      base::OneByteVector(locale_str.data(), locale_str.length()));
 }
 
 }  // namespace internal

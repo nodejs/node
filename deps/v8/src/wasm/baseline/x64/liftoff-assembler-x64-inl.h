@@ -17,6 +17,7 @@
 #include "src/codegen/x64/register-x64.h"
 #include "src/compiler/backend/simd-shuffle.h"
 #include "src/compiler/linkage.h"
+#include "src/execution/x64/frame-constants-x64.h"
 #include "src/flags/flags.h"
 #include "src/heap/mutable-page.h"
 #include "src/wasm/baseline/liftoff-assembler.h"
@@ -46,6 +47,10 @@ static_assert((kLiftoffAssemblerFpCacheRegs &
                DoubleRegList{kScratchDoubleReg, kScratchDoubleReg2})
                   .is_empty(),
               "scratch registers must not be used as cache registers");
+static_assert(kLiftoffAssemblerGpCacheRegs ==
+              WasmDebugBreakFrameConstants::kPushedGpRegs);
+static_assert(kLiftoffAssemblerFpCacheRegs ==
+              WasmDebugBreakFrameConstants::kPushedFpRegs);
 
 inline constexpr Operand GetStackSlot(int offset) {
   return Operand(rbp, -offset);
@@ -56,22 +61,31 @@ constexpr Operand kInstanceDataOperand =
 
 constexpr Operand kOSRTargetSlot = GetStackSlot(kOSRTargetOffset);
 
+// Cold path of {GetMemOp} for offsets that do not fit in 31 bits. Materializes
+// the offset in {kScratchRegister2}. V8_NOINLINE keeps it out of the fast path,
+// V8_PRESERVE_MOST avoids caller-saved spills when {GetMemOp} is inlined into
+// callers, and inline allows multiple definitions across translation units.
+V8_NOINLINE V8_PRESERVE_MOST inline Operand GetMemOp_Slow(
+    LiftoffAssembler* assm, Register addr, Register offset_reg,
+    uintptr_t offset_imm, ScaleFactor scale_factor) {
+  Register scratch = kScratchRegister2;
+  assm->MacroAssembler::Move(scratch, offset_imm);
+  if (offset_reg != no_reg) assm->addq(scratch, offset_reg);
+  return Operand(addr, scratch, scale_factor, 0);
+}
+
 // Note: The returned Operand might contain {kScratchRegister2}; make sure not
 // to clobber that until after the last use of the Operand.
 inline Operand GetMemOp(LiftoffAssembler* assm, Register addr,
                         Register offset_reg, uintptr_t offset_imm,
                         ScaleFactor scale_factor = times_1) {
-  if (is_uint31(offset_imm)) {
+  if (V8_LIKELY(is_uint31(offset_imm))) {
     int32_t offset_imm32 = static_cast<int32_t>(offset_imm);
     return offset_reg == no_reg
                ? Operand(addr, offset_imm32)
                : Operand(addr, offset_reg, scale_factor, offset_imm32);
   }
-  // Offset immediate does not fit in 31 bits.
-  Register scratch = kScratchRegister2;
-  assm->MacroAssembler::Move(scratch, offset_imm);
-  if (offset_reg != no_reg) assm->addq(scratch, offset_reg);
-  return Operand(addr, scratch, scale_factor, 0);
+  return GetMemOp_Slow(assm, addr, offset_reg, offset_imm, scale_factor);
 }
 
 inline void LoadFromStack(LiftoffAssembler* assm, LiftoffRegister dst,
@@ -196,7 +210,7 @@ int LiftoffAssembler::PrepareStackFrame() {
   return offset;
 }
 
-void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
+void LiftoffAssembler::CallFrameSetupStub(int defined_function_index) {
 // The standard library used by gcc tryjobs does not consider `std::find` to be
 // `constexpr`, so wrap it in a `#ifdef __clang__` block.
 #ifdef __clang__
@@ -207,7 +221,7 @@ void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
 #endif
 
   LoadConstant(LiftoffRegister(kLiftoffFrameSetupFunctionReg),
-               WasmValue(declared_function_index));
+               WasmValue(defined_function_index));
   CallBuiltin(Builtin::kWasmLiftoffFrameSetup);
 }
 
@@ -298,16 +312,18 @@ void LiftoffAssembler::PatchPrepareStackFrame(
   patching_assembler.Nop(liftoff::kSubSpSize - patching_assembler.pc_offset());
 
   // If the frame is bigger than the stack, we throw the stack overflow
-  // exception unconditionally. Thereby we can avoid the integer overflow
-  // check in the condition code.
+  // exception unconditionally.
   RecordComment("OOL: stack check for large frame");
   Label continuation;
   if (max_stack_space < v8_flags.stack_size * 1024) {
+    Label overflow;
     movq(kScratchRegister,
          StackLimitAsOperand(StackLimitKind::kRealStackLimit));
     addq(kScratchRegister, Immediate(max_stack_space));
+    j(carry, &overflow, Label::kNear);
     cmpq(rsp, kScratchRegister);
     j(above_equal, &continuation, Label::kNear);
+    bind(&overflow);
   }
 
   if (v8_flags.wasm_growable_stacks) {
@@ -371,7 +387,7 @@ bool LiftoffAssembler::NeedsAlignment(ValueKind kind) {
   return is_reference(kind);
 }
 
-void LiftoffAssembler::CheckTierUp(int declared_func_index, int budget_used,
+void LiftoffAssembler::CheckTierUp(int defined_func_index, int budget_used,
                                    Label* ool_label,
                                    const FreezeCacheState& frozen) {
   Register instance_data = cache_state_.cached_instance_data;
@@ -385,7 +401,7 @@ void LiftoffAssembler::CheckTierUp(int declared_func_index, int budget_used,
        FieldMemOperand(instance_data,
                        WasmTrustedInstanceData::kTieringBudgetArrayOffset));
 
-  int offset = kInt32Size * declared_func_index;
+  int offset = kInt32Size * defined_func_index;
   subl(Operand{budget_array, offset}, Immediate(budget_used));
   j(negative, ool_label);
 }
@@ -414,6 +430,7 @@ void LiftoffAssembler::LoadConstant(LiftoffRegister reg, WasmValue value) {
 }
 
 void LiftoffAssembler::PrepareDebugTrap(MessageTemplate message) {
+  if constexpr (V8_X64_16BYTE_STACK_ALIGNMENT_BOOL) PushTaggedStackPadding();
   Push(Smi::FromInt(static_cast<int>(message)));
 }
 
@@ -555,8 +572,25 @@ void LiftoffAssembler::AtomicStoreTaggedPointer(
     Register dst_addr, Register offset_reg, int32_t offset_imm, Register src,
     LiftoffRegList pinned, AtomicMemoryOrder memory_order,
     uint32_t* trapping_store_pc) {
-  StoreTaggedPointer(dst_addr, offset_reg, offset_imm, src, pinned,
-                     trapping_store_pc);
+  if (memory_order != AtomicMemoryOrder::kSeqCst) {
+    StoreTaggedPointer(dst_addr, offset_reg, offset_imm, src, pinned,
+                       trapping_store_pc);
+    return;
+  }
+  DCHECK_GE(offset_imm, 0);
+  Operand dst_op = liftoff::GetMemOp(this, dst_addr, offset_reg,
+                                     static_cast<uint32_t>(offset_imm));
+  movq(kScratchRegister, src);
+  if (trapping_store_pc) *trapping_store_pc = pc_offset();
+  if constexpr (COMPRESS_POINTERS_BOOL) {
+    xchgl(kScratchRegister, dst_op);
+  } else {
+    xchgq(kScratchRegister, dst_op);
+  }
+
+  if (v8_flags.disable_write_barriers) return;
+
+  EmitWriteBarrier(dst_addr, dst_op, src, pinned);
 }
 
 void LiftoffAssembler::AtomicLoad(LiftoffRegister dst, Register src_addr,
@@ -4729,6 +4763,11 @@ bool LiftoffAssembler::emit_f16x8_neg(LiftoffRegister dst,
 
 bool LiftoffAssembler::emit_f16x8_sqrt(LiftoffRegister dst,
                                        LiftoffRegister src) {
+  if (UseAvx10_1()) {
+    CpuFeatureScope avx10_1_scope(this, AVX10_1);
+    vsqrtph(dst.fp(), src.fp());
+    return true;
+  }
   if (!CpuFeatures::IsSupported(F16C) || !CpuFeatures::IsSupported(AVX)) {
     return false;
   }
@@ -4738,11 +4777,19 @@ bool LiftoffAssembler::emit_f16x8_sqrt(LiftoffRegister dst,
   vcvtph2ps(ydst, src.fp());
   vsqrtps(ydst, ydst);
   vcvtps2ph(dst.fp(), ydst, 0);
+  // Liftoff does not hold 256-bit values across opcodes, so clear upper YMM
+  // state immediately to avoid AVX-256 <-> legacy-SSE transition penalties.
+  vzeroupper();
   return true;
 }
 
 bool LiftoffAssembler::emit_f16x8_ceil(LiftoffRegister dst,
                                        LiftoffRegister src) {
+  if (UseAvx10_1()) {
+    CpuFeatureScope avx10_1_scope(this, AVX10_1);
+    vrndscaleph(dst.fp(), src.fp(), kRoundUp);
+    return true;
+  }
   if (!CpuFeatures::IsSupported(F16C) || !CpuFeatures::IsSupported(AVX)) {
     return false;
   }
@@ -4752,11 +4799,17 @@ bool LiftoffAssembler::emit_f16x8_ceil(LiftoffRegister dst,
   vcvtph2ps(ydst, src.fp());
   vroundps(ydst, ydst, kRoundUp);
   vcvtps2ph(dst.fp(), ydst, 0);
+  vzeroupper();
   return true;
 }
 
 bool LiftoffAssembler::emit_f16x8_floor(LiftoffRegister dst,
                                         LiftoffRegister src) {
+  if (UseAvx10_1()) {
+    CpuFeatureScope avx10_1_scope(this, AVX10_1);
+    vrndscaleph(dst.fp(), src.fp(), kRoundDown);
+    return true;
+  }
   if (!CpuFeatures::IsSupported(F16C) || !CpuFeatures::IsSupported(AVX)) {
     return false;
   }
@@ -4766,11 +4819,17 @@ bool LiftoffAssembler::emit_f16x8_floor(LiftoffRegister dst,
   vcvtph2ps(ydst, src.fp());
   vroundps(ydst, ydst, kRoundDown);
   vcvtps2ph(dst.fp(), ydst, 0);
+  vzeroupper();
   return true;
 }
 
 bool LiftoffAssembler::emit_f16x8_trunc(LiftoffRegister dst,
                                         LiftoffRegister src) {
+  if (UseAvx10_1()) {
+    CpuFeatureScope avx10_1_scope(this, AVX10_1);
+    vrndscaleph(dst.fp(), src.fp(), kRoundToZero);
+    return true;
+  }
   if (!CpuFeatures::IsSupported(F16C) || !CpuFeatures::IsSupported(AVX)) {
     return false;
   }
@@ -4780,11 +4839,17 @@ bool LiftoffAssembler::emit_f16x8_trunc(LiftoffRegister dst,
   vcvtph2ps(ydst, src.fp());
   vroundps(ydst, ydst, kRoundToZero);
   vcvtps2ph(dst.fp(), ydst, 0);
+  vzeroupper();
   return true;
 }
 
 bool LiftoffAssembler::emit_f16x8_nearest_int(LiftoffRegister dst,
                                               LiftoffRegister src) {
+  if (UseAvx10_1()) {
+    CpuFeatureScope avx10_1_scope(this, AVX10_1);
+    vrndscaleph(dst.fp(), src.fp(), kRoundToNearest);
+    return true;
+  }
   if (!CpuFeatures::IsSupported(F16C) || !CpuFeatures::IsSupported(AVX)) {
     return false;
   }
@@ -4794,12 +4859,20 @@ bool LiftoffAssembler::emit_f16x8_nearest_int(LiftoffRegister dst,
   vcvtph2ps(ydst, src.fp());
   vroundps(ydst, ydst, kRoundToNearest);
   vcvtps2ph(dst.fp(), ydst, 0);
+  vzeroupper();
   return true;
 }
 
-template <void (Assembler::*avx_op)(YMMRegister, YMMRegister, YMMRegister)>
-bool F16x8CmpOpViaF32(LiftoffAssembler* assm, LiftoffRegister dst,
-                      LiftoffRegister lhs, LiftoffRegister rhs) {
+template <void (Assembler::*avx_op)(YMMRegister, YMMRegister, YMMRegister),
+          uint8_t avx10_imm>
+bool F16x8CmpOp(LiftoffAssembler* assm, LiftoffRegister dst,
+                LiftoffRegister lhs, LiftoffRegister rhs) {
+  if (UseAvx10_1()) {
+    CpuFeatureScope avx10_1_scope(assm, AVX10_1);
+    assm->vcmpph(KRegister::k1, lhs.fp(), rhs.fp(), avx10_imm);
+    assm->vpmovm2w(dst.fp(), KRegister::k1);
+    return true;
+  }
   if (!CpuFeatures::IsSupported(F16C)) return false;
   CpuFeatureScope f16c_scope(assm, F16C);
   CpuFeatureScope avx_scope(assm, AVX);
@@ -4809,27 +4882,28 @@ bool F16x8CmpOpViaF32(LiftoffAssembler* assm, LiftoffRegister dst,
   (assm->*avx_op)(ydst, ydst, kScratchSimd256Reg);
   assm->vextractf128(kScratchDoubleReg, ydst, 1);
   assm->vpackssdw(dst.fp(), dst.fp(), kScratchDoubleReg);
+  assm->vzeroupper();
   return true;
 }
 
 bool LiftoffAssembler::emit_f16x8_eq(LiftoffRegister dst, LiftoffRegister lhs,
                                      LiftoffRegister rhs) {
-  return F16x8CmpOpViaF32<&Assembler::vcmpeqps>(this, dst, lhs, rhs);
+  return F16x8CmpOp<&Assembler::vcmpeqps, 0x00>(this, dst, lhs, rhs);
 }
 
 bool LiftoffAssembler::emit_f16x8_ne(LiftoffRegister dst, LiftoffRegister lhs,
                                      LiftoffRegister rhs) {
-  return F16x8CmpOpViaF32<&Assembler::vcmpneqps>(this, dst, lhs, rhs);
+  return F16x8CmpOp<&Assembler::vcmpneqps, 0x04>(this, dst, lhs, rhs);
 }
 
 bool LiftoffAssembler::emit_f16x8_lt(LiftoffRegister dst, LiftoffRegister lhs,
                                      LiftoffRegister rhs) {
-  return F16x8CmpOpViaF32<&Assembler::vcmpltps>(this, dst, lhs, rhs);
+  return F16x8CmpOp<&Assembler::vcmpltps, 0x01>(this, dst, lhs, rhs);
 }
 
 bool LiftoffAssembler::emit_f16x8_le(LiftoffRegister dst, LiftoffRegister lhs,
                                      LiftoffRegister rhs) {
-  return F16x8CmpOpViaF32<&Assembler::vcmpleps>(this, dst, lhs, rhs);
+  return F16x8CmpOp<&Assembler::vcmpleps, 0x02>(this, dst, lhs, rhs);
 }
 
 template <void (Assembler::*avx_op)(YMMRegister, YMMRegister, YMMRegister)>
@@ -4850,6 +4924,7 @@ bool F16x8BinOpViaF32(LiftoffAssembler* assm, LiftoffRegister dst,
   assm->vcvtph2ps(kScratchSimd256Reg, rhs.fp());
   (assm->*avx_op)(ydst, ytmp, kScratchSimd256Reg);
   assm->vcvtps2ph(dst.fp(), ydst, 0);
+  assm->vzeroupper();
   return true;
 }
 
@@ -4875,46 +4950,74 @@ bool LiftoffAssembler::emit_f16x8_sub(LiftoffRegister dst, LiftoffRegister lhs,
 
 bool LiftoffAssembler::emit_f16x8_mul(LiftoffRegister dst, LiftoffRegister lhs,
                                       LiftoffRegister rhs) {
+  if (UseAvx10_1()) {
+    CpuFeatureScope avx10_1_scope(this, AVX10_1);
+    vmulph(dst.fp(), lhs.fp(), rhs.fp());
+    return true;
+  }
   return F16x8BinOpViaF32<&Assembler::vmulps>(this, dst, lhs, rhs);
 }
 
 bool LiftoffAssembler::emit_f16x8_div(LiftoffRegister dst, LiftoffRegister lhs,
                                       LiftoffRegister rhs) {
+  if (UseAvx10_1()) {
+    CpuFeatureScope avx10_1_scope(this, AVX10_1);
+    vdivph(dst.fp(), lhs.fp(), rhs.fp());
+    return true;
+  }
   return F16x8BinOpViaF32<&Assembler::vdivps>(this, dst, lhs, rhs);
 }
 
 bool LiftoffAssembler::emit_f16x8_min(LiftoffRegister dst, LiftoffRegister lhs,
                                       LiftoffRegister rhs) {
-  if (!CpuFeatures::IsSupported(F16C)) return false;
+  if (!UseAvx10_1() && !CpuFeatures::IsSupported(F16C)) return false;
   static constexpr RegClass res_rc = reg_class_for(kS128);
   LiftoffRegister tmp =
       GetUnusedRegister(res_rc, LiftoffRegList{dst, lhs, rhs});
   YMMRegister ytmp = YMMRegister::from_code(tmp.fp().code());
   YMMRegister ydst = YMMRegister::from_code(dst.fp().code());
   F16x8Min(ydst, lhs.fp(), rhs.fp(), kScratchSimd256Reg, ytmp);
+  if (!UseAvx10_1()) {
+    CpuFeatureScope avx_scope(this, AVX);
+    vzeroupper();
+  }
   return true;
 }
 
 bool LiftoffAssembler::emit_f16x8_max(LiftoffRegister dst, LiftoffRegister lhs,
                                       LiftoffRegister rhs) {
-  if (!CpuFeatures::IsSupported(F16C)) return false;
+  if (!UseAvx10_1() && !CpuFeatures::IsSupported(F16C)) return false;
   static constexpr RegClass res_rc = reg_class_for(kS128);
   LiftoffRegister tmp =
       GetUnusedRegister(res_rc, LiftoffRegList{dst, lhs, rhs});
   YMMRegister ytmp = YMMRegister::from_code(tmp.fp().code());
   YMMRegister ydst = YMMRegister::from_code(dst.fp().code());
   F16x8Max(ydst, lhs.fp(), rhs.fp(), kScratchSimd256Reg, ytmp);
+  if (!UseAvx10_1()) {
+    CpuFeatureScope avx_scope(this, AVX);
+    vzeroupper();
+  }
   return true;
 }
 
 bool LiftoffAssembler::emit_f16x8_pmin(LiftoffRegister dst, LiftoffRegister lhs,
                                        LiftoffRegister rhs) {
+  if (UseAvx10_1()) {
+    CpuFeatureScope avx10_1_scope(this, AVX10_1);
+    vminph(dst.fp(), rhs.fp(), lhs.fp());
+    return true;
+  }
   // Due to the way minps works, pmin(a, b) = minps(b, a).
   return F16x8BinOpViaF32<&Assembler::vminps>(this, dst, rhs, lhs);
 }
 
 bool LiftoffAssembler::emit_f16x8_pmax(LiftoffRegister dst, LiftoffRegister lhs,
                                        LiftoffRegister rhs) {
+  if (UseAvx10_1()) {
+    CpuFeatureScope avx10_1_scope(this, AVX10_1);
+    vmaxph(dst.fp(), rhs.fp(), lhs.fp());
+    return true;
+  }
   // Due to the way maxps works, pmax(a, b) = maxps(b, a).
   return F16x8BinOpViaF32<&Assembler::vmaxps>(this, dst, rhs, lhs);
 }
@@ -4925,6 +5028,8 @@ bool LiftoffAssembler::emit_i16x8_sconvert_f16x8(LiftoffRegister dst,
 
   YMMRegister ydst = YMMRegister::from_code(dst.fp().code());
   I16x8SConvertF16x8(ydst, src.fp(), kScratchSimd256Reg, kScratchRegister);
+  CpuFeatureScope avx_scope(this, AVX);
+  vzeroupper();
   return true;
 }
 
@@ -4934,6 +5039,8 @@ bool LiftoffAssembler::emit_i16x8_uconvert_f16x8(LiftoffRegister dst,
 
   YMMRegister ydst = YMMRegister::from_code(dst.fp().code());
   I16x8TruncF16x8U(ydst, src.fp(), kScratchSimd256Reg);
+  CpuFeatureScope avx_scope(this, AVX);
+  vzeroupper();
   return true;
 }
 
@@ -4942,6 +5049,8 @@ bool LiftoffAssembler::emit_f16x8_sconvert_i16x8(LiftoffRegister dst,
   if (!CpuFeatures::IsSupported(F16C)) return false;
 
   F16x8SConvertI16x8(dst.fp(), src.fp(), kScratchSimd256Reg);
+  CpuFeatureScope avx_scope(this, AVX);
+  vzeroupper();
   return true;
 }
 
@@ -4950,6 +5059,8 @@ bool LiftoffAssembler::emit_f16x8_uconvert_i16x8(LiftoffRegister dst,
   if (!CpuFeatures::IsSupported(F16C)) return false;
 
   F16x8UConvertI16x8(dst.fp(), src.fp(), kScratchSimd256Reg);
+  CpuFeatureScope avx_scope(this, AVX);
+  vzeroupper();
   return true;
 }
 
@@ -5036,6 +5147,8 @@ bool LiftoffAssembler::emit_f16x8_qfma(LiftoffRegister dst,
   YMMRegister tmp = YMMRegister::from_code(kScratchDoubleReg.code());
   YMMRegister tmp2 = YMMRegister::from_code(liftoff::kScratchDoubleReg2.code());
   F16x8Qfma(ydst, src1.fp(), src2.fp(), src3.fp(), tmp, tmp2);
+  CpuFeatureScope avx_scope(this, AVX);
+  vzeroupper();
   return true;
 }
 
@@ -5053,6 +5166,8 @@ bool LiftoffAssembler::emit_f16x8_qfms(LiftoffRegister dst,
   YMMRegister tmp = YMMRegister::from_code(kScratchDoubleReg.code());
   YMMRegister tmp2 = YMMRegister::from_code(liftoff::kScratchDoubleReg2.code());
   F16x8Qfms(ydst, src1.fp(), src2.fp(), src3.fp(), tmp, tmp2);
+  CpuFeatureScope avx_scope(this, AVX);
+  vzeroupper();
   return true;
 }
 
@@ -5160,6 +5275,8 @@ void LiftoffAssembler::RecordSpillsInSafepoint(
 }
 
 void LiftoffAssembler::DropStackSlotsAndRet(uint32_t num_stack_slots) {
+  // Like arm64's DropSlots, also drop the caller's padding slot (if any).
+  num_stack_slots = AddArgumentPaddingSlots(num_stack_slots);
   DCHECK_LT(num_stack_slots,
             (1 << 16) / kSystemPointerSize);  // 16 bit immediate
   ret(static_cast<int>(num_stack_slots * kSystemPointerSize));
@@ -5261,6 +5378,7 @@ void LiftoffAssembler::TailCallIndirect(
 }
 
 void LiftoffAssembler::CallBuiltin(Builtin builtin) {
+  DCHECK(!Builtins::BypassesReturnAddressPrediction(builtin));
   if (builtin != Builtin::kWasmLiftoffFrameSetup) {
     // {kWasmLiftoffFrameSetup} is called at function entry before {rbp} is
     // pushed, while {rsp} still points to the caller's return address
@@ -5303,7 +5421,21 @@ void LiftoffAssembler::AssertOSREmpty() {
 void LiftoffStackSlots::Construct(int param_slots) {
   DCHECK_LT(0, slots_.size());
   SortInPushOrder();
-  int last_stack_slot = param_slots;
+  // With V8_X64_16BYTE_STACK_ALIGNMENT, the outgoing argument area must be an
+  // even number of slots so that rsp is still 16-byte aligned at the call.
+  // Like arm64 (which claims RoundUp(param_slots, 2)), the padding slot sits
+  // at the HIGHEST address, above the last stack parameter, so the parameters'
+  // offsets from rsp are unchanged:
+  //
+  //   | padding (uninit.) |  <- slot param_slots, only if param_slots is odd
+  //   | param slot n-1    |
+  //   | ...               |
+  //   | param slot 0      |  <- rsp at the call
+  //
+  // Wasm call descriptors already have an even slot count. For builtins with
+  // an odd count, the callee drops the padding slot on return (see
+  // CodeGenerator::AssembleReturn), like on arm64.
+  int last_stack_slot = AddArgumentPaddingSlots(param_slots);
   for (auto& slot : slots_) {
     const int stack_slot = slot.dst_slot_;
     int stack_decrement = (last_stack_slot - stack_slot) * kSystemPointerSize;

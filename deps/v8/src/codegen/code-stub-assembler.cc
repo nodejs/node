@@ -9,6 +9,7 @@
 #include <array>
 #include <functional>
 #include <optional>
+#include <type_traits>
 
 #include "include/v8-internal.h"
 #include "src/base/iterator.h"
@@ -21,6 +22,7 @@
 #include "src/execution/frame-constants.h"
 #include "src/execution/frames-inl.h"
 #include "src/execution/frames.h"
+#include "src/execution/messages.h"
 #include "src/execution/protectors.h"
 #include "src/heap/heap-inl.h"  // For MutablePage. TODO(jkummerow): Drop.
 #include "src/heap/mutable-page.h"
@@ -29,6 +31,7 @@
 #include "src/logging/counters.h"
 #include "src/numbers/integer-literal-inl.h"
 #include "src/numbers/math-random.h"
+#include "src/objects/allocation-site.h"
 #include "src/objects/api-callbacks.h"
 #include "src/objects/cell.h"
 #include "src/objects/descriptor-array.h"
@@ -209,6 +212,23 @@ void CodeStubAssembler::IncrementCallCount(
   // Count is Smi, so we don't need a write barrier.
   StoreFeedbackVectorSlot(feedback_vector, slot_id, new_count,
                           SKIP_WRITE_BARRIER, kTaggedSize);
+}
+
+void CodeStubAssembler::UndoInvocationCountForResume(
+    TNode<FeedbackVector> feedback_vector) {
+  Comment("undo invocation count for resume");
+  constexpr int kOffset = offsetof(FeedbackVector, invocation_count_);
+  TNode<Uint32T> count = LoadObjectField<Uint32T>(feedback_vector, kOffset);
+  // Never go below one, since the prologue might not have counted this
+  // resume, for example after the count was reset or when entering through
+  // optimized code that deopted before the resume. The prologue increment
+  // wraps, so compare unsigned like debug coverage reads it.
+  Label done(this);
+  GotoIfNot(Uint32GreaterThan(count, Uint32Constant(1)), &done);
+  StoreObjectFieldNoWriteBarrier(feedback_vector, kOffset,
+                                 Uint32Sub(count, Uint32Constant(1)));
+  Goto(&done);
+  BIND(&done);
 }
 
 void CodeStubAssembler::FastCheck(TNode<BoolT> condition) {
@@ -1463,35 +1483,47 @@ void CodeStubAssembler::CheckObjectComparisonAllowed(TNode<AnyTaggedT> a,
                                                      TNode<AnyTaggedT> b,
                                                      SourceLocation loc) {
   // LINT.IfChange(CheckObjectComparisonAllowed)
+  static_assert(COMPRESS_POINTERS_BOOL);
   Label done(this);
   GotoIf(TaggedIsNotStrongHeapObject(a), &done);
   GotoIf(TaggedIsNotStrongHeapObject(b), &done);
-  TNode<HeapObject> obj_a = UncheckedCast<HeapObject>(a);
-  TNode<HeapObject> obj_b = UncheckedCast<HeapObject>(b);
-  TNode<IntPtrT> metadata_a = BasePageFromMemoryChunk(
-      MemoryChunkFromAddress(BitcastTaggedToWord(obj_a)));
-  TNode<IntPtrT> metadata_b = BasePageFromMemoryChunk(
-      MemoryChunkFromAddress(BitcastTaggedToWord(obj_b)));
-  TNode<Uint32T> metadata_flags_a =
-      UncheckedCast<Uint32T>(Load(MachineType::Uint32(), metadata_a,
-                                  IntPtrConstant(BasePage::FlagsOffset())));
-  TNode<Uint32T> metadata_flags_b =
-      UncheckedCast<Uint32T>(Load(MachineType::Uint32(), metadata_b,
-                                  IntPtrConstant(BasePage::FlagsOffset())));
+  TNode<UintPtrT> addr_a =
+      Unsigned(BitcastTaggedToWord(UncheckedCast<HeapObject>(a)));
+  TNode<UintPtrT> addr_b =
+      Unsigned(BitcastTaggedToWord(UncheckedCast<HeapObject>(b)));
 
-  constexpr uint32_t kExecutableAndTrustedMask =
-      BasePage::IsTrustedField::kMask | BasePage::IsExecutableField::kMask;
+  // Check cage membership via address ranges instead of reading BasePage
+  // metadata (avoiding an atomic isolate check that would invalidate
+  // LateLoadElimination across every TaggedEqual). Both the main pointer
+  // compression cage and trusted cage reserve their full ranges exclusively,
+  // so any object outside both belongs to the external code range.
+  //
   // This check might fail when we try to compare objects in different pointer
   // compression cages (e.g. the one used by code space or trusted space) with
   // each other. The main legitimate case when such "mixed" comparison could
   // happen is comparing two AbstractCode objects. If that's the case one must
   // use SafeEqual().
-  CSA_CHECK_AT(
-      this, loc,
-      Word32Equal(Word32And(metadata_flags_a,
-                            Uint32Constant(kExecutableAndTrustedMask)),
-                  Word32And(metadata_flags_b,
-                            Uint32Constant(kExecutableAndTrustedMask))));
+  TNode<UintPtrT> cage_base =
+      LoadImmutable<UintPtrT>(IsolateField(IsolateFieldId::kCageBase));
+  TNode<BoolT> a_in_main =
+      UintPtrLessThan(UintPtrSub(addr_a, cage_base),
+                      UintPtrConstant(kPtrComprCageReservationSize));
+  TNode<BoolT> b_in_main =
+      UintPtrLessThan(UintPtrSub(addr_b, cage_base),
+                      UintPtrConstant(kPtrComprCageReservationSize));
+  CSA_CHECK_AT(this, loc, Word32Equal(a_in_main, b_in_main));
+#ifdef V8_ENABLE_SANDBOX
+  GotoIf(a_in_main, &done);
+  TNode<UintPtrT> trusted_cage_base =
+      LoadImmutable<UintPtrT>(IsolateField(IsolateFieldId::kTrustedCageBase));
+  TNode<BoolT> a_in_trusted =
+      UintPtrLessThan(UintPtrSub(addr_a, trusted_cage_base),
+                      UintPtrConstant(kMaximalTrustedRangeSize));
+  TNode<BoolT> b_in_trusted =
+      UintPtrLessThan(UintPtrSub(addr_b, trusted_cage_base),
+                      UintPtrConstant(kMaximalTrustedRangeSize));
+  CSA_CHECK_AT(this, loc, Word32Equal(a_in_trusted, b_in_trusted));
+#endif
   Goto(&done);
   Bind(&done);
   // LINT.ThenChange(/src/objects/tagged-impl.cc:CheckObjectComparisonAllowed)
@@ -1622,6 +1654,7 @@ TNode<HeapObject> CodeStubAssembler::AllocateRaw(TNode<IntPtrT> size_in_bytes,
                                                  AllocationFlags flags,
                                                  TNode<RawPtrT> top_address,
                                                  TNode<RawPtrT> limit_address) {
+  CSA_DCHECK(this, WordIsAligned(size_in_bytes, kTaggedSize));
   Label if_out_of_memory(this, Label::kDeferred);
 
   // TODO(jgruber,jkummerow): Extract the slow paths (= probably everything
@@ -1634,10 +1667,11 @@ TNode<HeapObject> CodeStubAssembler::AllocateRaw(TNode<IntPtrT> size_in_bytes,
   bool size_in_bytes_is_constant = false;
   if (TryToIntPtrConstant(size_in_bytes, &size_in_bytes_constant)) {
     size_in_bytes_is_constant = true;
-    CHECK(Internals::IsValidSmi(size_in_bytes_constant));
+    CHECK(Internals::IsValidSmi(size_in_bytes_constant / kTaggedSize));
     CHECK_GT(size_in_bytes_constant, 0);
   } else {
-    GotoIfNot(IsValidPositiveSmi(size_in_bytes), &if_out_of_memory);
+    GotoIfNot(UintPtrLessThanOrEqual(size_in_bytes, IntPtrConstant(kMaxInt)),
+              &if_out_of_memory);
   }
 
   TNode<RawPtrT> top = Load<RawPtrT>(top_address);
@@ -1655,9 +1689,9 @@ TNode<HeapObject> CodeStubAssembler::AllocateRaw(TNode<IntPtrT> size_in_bytes,
 
     TNode<Smi> runtime_flags = SmiConstant(
         Smi::FromInt(needs_double_alignment ? kDoubleAligned : kTaggedAligned));
-    result =
-        CallRuntime(Runtime::kAllocateInYoungGeneration, NoContextConstant(),
-                    SmiTag(size_in_bytes), runtime_flags);
+    result = CallRuntime(
+        Runtime::kAllocateInYoungGeneration, NoContextConstant(),
+        SmiTag(WordShr(size_in_bytes, kTaggedSizeLog2)), runtime_flags);
     Goto(&out);
 
     BIND(&next);
@@ -1686,14 +1720,14 @@ TNode<HeapObject> CodeStubAssembler::AllocateRaw(TNode<IntPtrT> size_in_bytes,
   {
     TNode<Smi> runtime_flags = SmiConstant(
         Smi::FromInt(needs_double_alignment ? kDoubleAligned : kTaggedAligned));
-    if (flags & AllocationFlag::kPretenured) {
-      result =
-          CallRuntime(Runtime::kAllocateInOldGeneration, NoContextConstant(),
-                      SmiTag(size_in_bytes), runtime_flags);
+    if (flags & AllocationFlag::kOld) {
+      result = CallRuntime(
+          Runtime::kAllocateInOldGeneration, NoContextConstant(),
+          SmiTag(WordShr(size_in_bytes, kTaggedSizeLog2)), runtime_flags);
     } else {
-      result =
-          CallRuntime(Runtime::kAllocateInYoungGeneration, NoContextConstant(),
-                      SmiTag(size_in_bytes), runtime_flags);
+      result = CallRuntime(
+          Runtime::kAllocateInYoungGeneration, NoContextConstant(),
+          SmiTag(WordShr(size_in_bytes, kTaggedSizeLog2)), runtime_flags);
     }
     Goto(&out);
   }
@@ -1732,14 +1766,11 @@ TNode<HeapObject> CodeStubAssembler::AllocateRaw(TNode<IntPtrT> size_in_bytes,
   }
 
   BIND(&out);
-  if (v8_flags.sticky_mark_bits && (flags & AllocationFlag::kPretenured)) {
-    CSA_DCHECK(this, IsMarked(result.value()));
-  }
   if (v8_flags.verify_write_barriers) {
     TNode<ExternalReference> last_young_allocation_address =
         IsolateField(IsolateFieldId::kLastYoungAllocation);
 
-    if (flags & AllocationFlag::kPretenured) {
+    if (flags & AllocationFlag::kOld) {
       StoreNoWriteBarrier(MachineType::PointerRepresentation(),
                           last_young_allocation_address, IntPtrConstant(0));
     } else {
@@ -1791,16 +1822,11 @@ TNode<HeapObject> CodeStubAssembler::AllocateInNewSpace(
 TNode<HeapObject> CodeStubAssembler::Allocate(TNode<IntPtrT> size_in_bytes,
                                               AllocationFlags flags) {
   Comment("Allocate");
-  if (v8_flags.single_generation) flags |= AllocationFlag::kPretenured;
-  bool const new_space = !(flags & AllocationFlag::kPretenured);
+  if (v8_flags.single_generation) flags |= AllocationFlag::kOld;
+  bool const new_space = !(flags & AllocationFlag::kOld);
   if (!(flags & AllocationFlag::kDoubleAlignment)) {
-    TNode<HeapObject> heap_object =
-        OptimizedAllocate(size_in_bytes, new_space ? AllocationType::kYoung
-                                                   : AllocationType::kOld);
-    if (v8_flags.sticky_mark_bits && !new_space) {
-      CSA_DCHECK(this, IsMarked(heap_object));
-    }
-    return heap_object;
+    return OptimizedAllocate(size_in_bytes, new_space ? AllocationType::kYoung
+                                                      : AllocationType::kOld);
   }
   TNode<ExternalReference> top_address =
       IsolateField(new_space ? IsolateFieldId::kNewAllocationInfoTop
@@ -2006,7 +2032,7 @@ void CodeStubAssembler::StoreBoundedSizeToObject(TNode<HeapObject> object,
 #endif  // V8_ENABLE_SANDBOX
 }
 
-#ifdef V8_ENABLE_SANDBOX
+#ifdef V8_COMPRESS_POINTERS
 TNode<RawPtrT> CodeStubAssembler::ExternalPointerTableAddress(
     ExternalPointerTagRange tag_range) {
   if (IsSharedExternalPointerType(tag_range)) {
@@ -2017,12 +2043,12 @@ TNode<RawPtrT> CodeStubAssembler::ExternalPointerTableAddress(
   }
   return IsolateField(IsolateFieldId::kExternalPointerTable);
 }
-#endif  // V8_ENABLE_SANDBOX
+#endif  // V8_COMPRESS_POINTERS
 
 TNode<RawPtrT> CodeStubAssembler::LoadExternalPointerFromObject(
     TNode<HeapObject> object, TNode<IntPtrT> offset,
     ExternalPointerTagRange tag_range) {
-#ifdef V8_ENABLE_SANDBOX
+#ifdef V8_COMPRESS_POINTERS
   DCHECK(!tag_range.IsEmpty());
   TNode<RawPtrT> external_pointer_table_address =
       ExternalPointerTableAddress(tag_range);
@@ -2066,14 +2092,14 @@ TNode<RawPtrT> CodeStubAssembler::LoadExternalPointerFromObject(
       WordAnd(entry, UniqueUintPtrConstant(kExternalPointerPayloadMask)));
 #else
   return LoadObjectField<RawPtrT>(object, offset);
-#endif  // V8_ENABLE_SANDBOX
+#endif  // V8_COMPRESS_POINTERS
 }
 
 void CodeStubAssembler::StoreExternalPointerToObject(TNode<HeapObject> object,
                                                      TNode<IntPtrT> offset,
                                                      TNode<RawPtrT> pointer,
                                                      ExternalPointerTag tag) {
-#ifdef V8_ENABLE_SANDBOX
+#ifdef V8_COMPRESS_POINTERS
   DCHECK_NE(tag, kExternalPointerNullTag);
   TNode<RawPtrT> external_pointer_table_address =
       ExternalPointerTableAddress(tag);
@@ -2099,7 +2125,7 @@ void CodeStubAssembler::StoreExternalPointerToObject(TNode<HeapObject> object,
                       value);
 #else
   StoreObjectFieldNoWriteBarrier<RawPtrT>(object, offset, pointer);
-#endif  // V8_ENABLE_SANDBOX
+#endif  // V8_COMPRESS_POINTERS
 }
 
 TNode<RawPtrT> CodeStubAssembler::LoadCppHeapPointerFromObject(
@@ -2135,8 +2161,29 @@ TNode<RawPtrT> CodeStubAssembler::LoadCppHeapPointerFromObject(
 
   // 6. Extract the pointer.
   // pointer = entry >> kCppHeapPointerPayloadShift
-  return ReinterpretCast<RawPtrT>(
-      WordShr(entry, IntPtrConstant(kCppHeapPointerPayloadShift)));
+  TNode<IntPtrT> payload =
+      Signed(WordShr(entry, IntPtrConstant(kCppHeapPointerPayloadShift)));
+#ifdef V8_COMPRESS_CPPHEAP_POINTERS
+  constexpr bool kDecompressCppHeapPointer = true;
+#else
+  constexpr bool kDecompressCppHeapPointer = false;
+#endif  // V8_COMPRESS_CPPHEAP_POINTERS
+  TVARIABLE(IntPtrT, payload_var, payload);
+  Label done(this);
+  // Use UniqueInt32Constant instead of BoolConstant here in order to ensure
+  // that the graph structure does not depend on the value of the predicate
+  // (BoolConstant uses cached nodes).
+  GotoIfNot(UniqueInt32Constant(kDecompressCppHeapPointer), &done);
+  GotoIf(WordEqual(payload, IntPtrConstant(0)), &done, GotoHint::kFallthrough);
+  {
+    TNode<IntPtrT> cage_base =
+        Load<IntPtrT>(IsolateField(IsolateFieldId::kCppHeapCageBase));
+    payload_var = IntPtrAdd(cage_base, payload);
+    Goto(&done);
+  }
+  BIND(&done);
+  payload = payload_var.value();
+  return ReinterpretCast<RawPtrT>(payload);
 #else
   return LoadObjectField<RawPtrT>(object, offset);
 #endif  // V8_COMPRESS_POINTERS
@@ -2216,19 +2263,8 @@ TNode<Code> CodeStubAssembler::LoadCodeObjectFromJSDispatchTable(
 
   TNode<UintPtrT> shifted_value;
   if (JSDispatchEntry::kObjectPointerOffset == 0) {
-    shifted_value =
-#if defined(__illumos__) && defined(V8_HOST_ARCH_64_BIT)
-        // Pointers in illumos span both the low 2^47 range and the high 2^47
-        // range as well. Checking the high bit being set in illumos means all
-        // higher bits need to be set to 1 after shifting right. Use WordSar()
-        // so any high-bit check wouldn't be necessary.
-        UncheckedCast<UintPtrT>(WordSar(
-            UncheckedCast<IntPtrT>(value),
-            UniqueIntPtrConstant(JSDispatchEntry::kObjectPointerShift)));
-#else
-        WordShr(value,
-                UniqueUintPtrConstant(JSDispatchEntry::kObjectPointerShift));
-#endif /* __illumos__ and 64-bit */
+    shifted_value = WordShr(
+        value, UniqueUintPtrConstant(JSDispatchEntry::kObjectPointerShift));
   } else {
     shifted_value = UintPtrAdd(
         WordShr(value,
@@ -2338,11 +2374,12 @@ TNode<TrustedObject> CodeStubAssembler::ResolveTrustedPointerHandle(
       UintPtrConstant(Internals::kExternalEntityTableBasePointerOffset));
   TNode<Uint32T> index =
       Word32Shr(handle, Uint32Constant(kTrustedPointerHandleShift));
-  // We're using a 32-bit shift here to reduce code size, but for that we need
-  // to be sure that the offset will always fit into a 32-bit integer.
+  // Shift after zero-extending so ISel can fold the scale into the load
+  // addressing mode (e.g. arm64 `[base, index, uxtw #3]` / x64 `[base+idx*8]`).
   static_assert(kTrustedPointerTableReservationSize <= 4ULL * GB);
-  TNode<UintPtrT> offset = ChangeUint32ToWord(
-      Word32Shl(index, Uint32Constant(kTrustedPointerTableEntrySizeLog2)));
+  TNode<UintPtrT> offset =
+      WordShl(ChangeUint32ToWord(index),
+              UintPtrConstant(kTrustedPointerTableEntrySizeLog2));
   TNode<UintPtrT> value = Load<UintPtrT>(table, offset);
 
   if (IsFastTrustedPointerTagRange(tag_range)) {
@@ -2534,16 +2571,12 @@ TNode<HeapObject> CodeStubAssembler::LoadSlowProperties(
   CSA_SLOW_DCHECK(this, IsDictionaryMap(LoadMap(object)));
   TNode<Object> properties = LoadJSReceiverPropertiesOrHash(object);
   NodeGenerator<HeapObject> make_empty = [=, this]() -> TNode<HeapObject> {
-    if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      return EmptySwissPropertyDictionaryConstant();
-    } else {
-      return EmptyPropertyDictionaryConstant();
-    }
+    return EmptyPropertyDictionaryConstant();
   };
   NodeGenerator<HeapObject> cast_properties = [=, this] {
     TNode<HeapObject> dict = CAST(properties);
     CSA_DCHECK(this,
-               Word32Or(IsPropertyDictionary(dict), IsGlobalDictionary(dict)));
+               Word32Or(IsNameDictionary(dict), IsGlobalDictionary(dict)));
     return dict;
   };
   return Select<HeapObject>(TaggedIsSmi(properties), make_empty,
@@ -2745,8 +2778,7 @@ TNode<Uint32T> CodeStubAssembler::LoadJSReceiverIdentityHash(
     TNode<JSReceiver> receiver, Label* if_no_hash) {
   TVARIABLE(Uint32T, var_hash);
   Label done(this), if_smi(this), if_property_array(this),
-      if_swiss_property_dictionary(this), if_property_dictionary(this),
-      if_fixed_array(this);
+      if_property_dictionary(this), if_fixed_array(this);
 
   TNode<Object> raw_properties_or_hash =
       LoadObjectField(receiver, offsetof(JSReceiver, properties_or_hash_));
@@ -2757,11 +2789,6 @@ TNode<Uint32T> CodeStubAssembler::LoadJSReceiverIdentityHash(
 
   GotoIf(InstanceTypeEqual(properties_instance_type, PROPERTY_ARRAY_TYPE),
          &if_property_array);
-  if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-    GotoIf(
-        InstanceTypeEqual(properties_instance_type, SWISS_NAME_DICTIONARY_TYPE),
-        &if_swiss_property_dictionary);
-  }
   Branch(InstanceTypeEqual(properties_instance_type, NAME_DICTIONARY_TYPE),
          &if_property_dictionary, &if_fixed_array);
 
@@ -2784,16 +2811,6 @@ TNode<Uint32T> CodeStubAssembler::LoadJSReceiverIdentityHash(
     var_hash = DecodeWord32<PropertyArray::HashField>(length_and_hash);
     Goto(&done);
   }
-  if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-    BIND(&if_swiss_property_dictionary);
-    {
-      var_hash = LoadSwissNameDictionaryHash(CAST(properties));
-      CSA_DCHECK(this, Uint32LessThanOrEqual(var_hash.value(),
-                                             Uint32Constant(Smi::kMaxValue)));
-      Goto(&done);
-    }
-  }
-
   BIND(&if_property_dictionary);
   {
     var_hash = PositiveSmiToUint32(CAST(LoadFixedArrayElement(
@@ -2875,9 +2892,9 @@ TNode<Uint32T> CodeStubAssembler::UnseedArrayIndexValue(TNode<Uint32T> value) {
 #endif  // V8_ENABLE_SEEDED_ARRAY_INDEX_HASH
 
 TNode<Uint32T> CodeStubAssembler::LoadNameHashAssumeComputed(TNode<Name> name) {
-  TNode<Uint32T> hash_field = LoadNameRawHash(name);
+  TNode<Uint32T> hash_field = LoadNameRawHashField(name);
   CSA_DCHECK(this, IsClearWord32(hash_field, Name::kHashNotComputedMask));
-  return DecodeWord32<Name::HashBits>(hash_field);
+  return DecodeWord32<Name::Hash::HashBits>(hash_field);
 }
 
 TNode<Uint32T> CodeStubAssembler::LoadNameHash(TNode<Name> name,
@@ -2886,43 +2903,7 @@ TNode<Uint32T> CodeStubAssembler::LoadNameHash(TNode<Name> name,
   TNode<Uint32T> raw_hash_field = LoadNameRawHashField(name);
   GotoIf(IsSetWord32(raw_hash_field, Name::kHashNotComputedMask),
          if_hash_not_computed);
-  return DecodeWord32<Name::HashBits>(raw_hash_field);
-}
-
-TNode<Uint32T> CodeStubAssembler::LoadNameRawHash(TNode<Name> name) {
-  TVARIABLE(Uint32T, var_raw_hash);
-
-  Label if_forwarding_index(this, Label::kDeferred), done(this);
-
-  TNode<Uint32T> raw_hash_field = LoadNameRawHashField(name);
-  GotoIf(IsSetWord32(raw_hash_field, Name::kHashNotComputedMask),
-         &if_forwarding_index);
-
-  var_raw_hash = raw_hash_field;
-  Goto(&done);
-
-  BIND(&if_forwarding_index);
-  {
-    CSA_DCHECK(this,
-               IsEqualInWord32<Name::HashFieldTypeBits>(
-                   raw_hash_field, Name::HashFieldType::kForwardingIndex));
-    TNode<ExternalReference> function =
-        ExternalConstant(ExternalReference::raw_hash_from_forward_table());
-    const TNode<ExternalReference> isolate_ptr =
-        ExternalConstant(ExternalReference::isolate_address());
-    TNode<Uint32T> result = UncheckedCast<Uint32T>(CallCFunction(
-        function, MachineType::Uint32(),
-        std::make_pair(MachineType::Pointer(), isolate_ptr),
-        std::make_pair(
-            MachineType::Int32(),
-            DecodeWord32<Name::ForwardingIndexValueBits>(raw_hash_field))));
-
-    var_raw_hash = result;
-    Goto(&done);
-  }
-
-  BIND(&done);
-  return var_raw_hash.value();
+  return DecodeWord32<Name::Hash::HashBits>(raw_hash_field);
 }
 
 TNode<Smi> CodeStubAssembler::LoadStringLengthAsSmi(TNode<String> string) {
@@ -2972,7 +2953,7 @@ void CodeStubAssembler::DispatchMaybeObject(TNode<MaybeObject> maybe_object,
 void CodeStubAssembler::DcheckHasValidMap(TNode<HeapObject> object) {
 #ifdef V8_MAP_PACKING
   // Test if the map is an unpacked and valid map
-  CSA_DCHECK(this, IsMap(LoadMap(object)));
+  CSA_DCHECK(this, IsMapOrCustomMap(LoadMap(object)));
 #endif
 }
 
@@ -3822,9 +3803,7 @@ namespace {
 // ScopeInfo::ContextLocalNamesOffset: the tail starts with a
 // module_variable_count slot for module scopes only.
 TNode<IntPtrT> ScopeInfoContextLocalNamesOffset(CodeStubAssembler* csa,
-                                                TNode<ScopeInfo> scope_info) {
-  TNode<Uint32T> flags =
-      csa->LoadObjectField<Uint32T>(scope_info, offsetof(ScopeInfo, flags_));
+                                                TNode<Uint32T> flags) {
   TNode<BoolT> is_module = csa->Word32Equal(
       csa->DecodeWord32<ScopeInfo::Flags::ScopeTypeBits>(flags),
       csa->Uint32Constant(static_cast<uint32_t>(ScopeType::MODULE_SCOPE)));
@@ -3837,14 +3816,43 @@ TNode<IntPtrT> ScopeInfoContextLocalNamesOffset(CodeStubAssembler* csa,
       [=] { return csa->IntPtrConstant(OFFSET_OF_DATA_START(ScopeInfo)); });
 }
 
+// Mirrors ScopeInfo::ContextLocalInfosOffset: the infos follow either the
+// inlined names or the single hashtable slot.
+TNode<IntPtrT> ScopeInfoContextLocalInfosOffset(CodeStubAssembler* csa,
+                                                TNode<Uint32T> flags,
+                                                TNode<IntPtrT> count) {
+  TNode<IntPtrT> names_slots = csa->Select<IntPtrT>(
+      csa->IntPtrLessThan(
+          count, csa->IntPtrConstant(kScopeInfoMaxInlinedLocalNamesSize)),
+      [=] { return count; }, [=] { return csa->IntPtrConstant(1); });
+  return csa->IntPtrAdd(ScopeInfoContextLocalNamesOffset(csa, flags),
+                        csa->TimesTaggedSize(names_slots));
+}
+
+// Mirrors ScopeInfo::FunctionVariableInfoOffset.
+TNode<IntPtrT> ScopeInfoFunctionVariableInfoOffset(CodeStubAssembler* csa,
+                                                   TNode<Uint32T> flags,
+                                                   TNode<IntPtrT> count) {
+  TNode<IntPtrT> saved_class_variable_offset =
+      csa->IntPtrAdd(ScopeInfoContextLocalInfosOffset(csa, flags, count),
+                     csa->TimesTaggedSize(count));
+  return csa->Select<IntPtrT>(
+      csa->IsSetWord32<ScopeInfo::Flags::HasSavedClassVariableBit>(flags),
+      [=] {
+        return csa->IntPtrAdd(saved_class_variable_offset,
+                              csa->IntPtrConstant(kTaggedSize));
+      },
+      [=] { return saved_class_variable_offset; });
+}
+
 }  // namespace
 
 TNode<IntPtrT> CodeStubAssembler::IndexOfLocalName(TNode<ScopeInfo> scope_info,
                                                    TNode<Name> name,
                                                    Label* not_found) {
   TNode<IntPtrT> count = LoadScopeInfoContextLocalCount(scope_info);
-  TNode<IntPtrT> names_offset =
-      ScopeInfoContextLocalNamesOffset(this, scope_info);
+  TNode<IntPtrT> names_offset = ScopeInfoContextLocalNamesOffset(
+      this, LoadObjectField<Uint32T>(scope_info, offsetof(ScopeInfo, flags_)));
 
   TVARIABLE(IntPtrT, var_result);
   // Exits to |not_found| go through a local label so that no local variables
@@ -3894,15 +3902,9 @@ TNode<Object> CodeStubAssembler::GetFunctionContextSlotInitialValue(
     TNode<ScopeInfo> scope_info, TNode<IntPtrT> index) {
   TNode<IntPtrT> count = LoadScopeInfoContextLocalCount(scope_info);
   CSA_DCHECK(this, IntPtrLessThan(index, count));
-  // Mirrors ScopeInfo::ContextLocalInfosOffset: the infos follow either the
-  // inlined names or the single hashtable slot.
-  TNode<IntPtrT> names_offset =
-      ScopeInfoContextLocalNamesOffset(this, scope_info);
-  TNode<IntPtrT> names_slots = Select<IntPtrT>(
-      IntPtrLessThan(count, IntPtrConstant(kScopeInfoMaxInlinedLocalNamesSize)),
-      [=] { return count; }, [this] { return IntPtrConstant(1); });
-  TNode<IntPtrT> infos_offset =
-      IntPtrAdd(names_offset, TimesTaggedSize(names_slots));
+  TNode<IntPtrT> infos_offset = ScopeInfoContextLocalInfosOffset(
+      this, LoadObjectField<Uint32T>(scope_info, offsetof(ScopeInfo, flags_)),
+      count);
   TNode<Smi> info = CAST(LoadObjectField(
       scope_info, IntPtrAdd(infos_offset, TimesTaggedSize(index))));
   TNode<BoolT> maybe_assigned = Word32NotEqual(
@@ -3912,7 +3914,72 @@ TNode<Object> CodeStubAssembler::GetFunctionContextSlotInitialValue(
       maybe_assigned, [this] { return UndefinedContextCellConstant(); },
       [this] { return UndefinedConstant(); });
 }
+
+TNode<Object> CodeStubAssembler::LoadScopeInfoFunctionName(
+    TNode<ScopeInfo> scope_info) {
+  TNode<Uint32T> flags =
+      LoadObjectField<Uint32T>(scope_info, offsetof(ScopeInfo, flags_));
+  CSA_DCHECK(
+      this,
+      Word32NotEqual(
+          DecodeWord32<ScopeInfo::Flags::FunctionVariableBits>(flags),
+          Uint32Constant(static_cast<uint32_t>(VariableAllocationInfo::NONE))));
+  TNode<IntPtrT> offset = ScopeInfoFunctionVariableInfoOffset(
+      this, flags, LoadScopeInfoContextLocalCount(scope_info));
+  return LoadObjectField(
+      scope_info,
+      IntPtrAdd(offset, IntPtrConstant(offsetof(FunctionVariableInfo, name))));
+}
 // LINT.ThenChange(/src/objects/scope-info-inl.h:ContextLocalOffsets)
+
+TNode<String> CodeStubAssembler::LoadJSFunctionName(
+    TNode<JSFunction> function) {
+  CSA_DCHECK(this, IsJSFunction(function));
+
+  TVARIABLE(String, var_result);
+  Label done(this, &var_result), if_anonymous(this, Label::kDeferred),
+      if_empty(this, Label::kDeferred), if_scope_info(this);
+
+  TNode<SharedFunctionInfo> sfi = LoadObjectField<SharedFunctionInfo>(
+      function, offsetof(JSFunction, shared_function_info_));
+  TNode<Uint32T> sfi_flags =
+      LoadObjectField<Uint32T>(sfi, offsetof(SharedFunctionInfo, flags_));
+  GotoIf(IsSetWord32<SharedFunctionInfo::Flags::NameShouldPrintAsAnonymousBit>(
+             sfi_flags),
+         &if_anonymous);
+
+  TNode<Object> name_or_scope_info =
+      LoadObjectField(sfi, offsetof(SharedFunctionInfo, name_or_scope_info_));
+  static_assert(SharedFunctionInfo::kNoSharedNameSentinel.ptr() ==
+                Smi::zero().ptr());
+  GotoIf(TaggedIsSmi(name_or_scope_info), &if_empty);
+  GotoIfNot(IsString(CAST(name_or_scope_info)), &if_scope_info);
+  var_result = CAST(name_or_scope_info);
+  Goto(&done);
+
+  BIND(&if_scope_info);
+  {
+    TNode<Object> name = LoadScopeInfoFunctionName(CAST(name_or_scope_info));
+    GotoIf(TaggedIsSmi(name), &if_empty);
+    var_result = CAST(name);
+    Goto(&done);
+  }
+
+  BIND(&if_anonymous);
+  {
+    var_result = CAST(LoadRoot(RootIndex::kanonymous_string));
+    Goto(&done);
+  }
+
+  BIND(&if_empty);
+  {
+    var_result = EmptyStringConstant();
+    Goto(&done);
+  }
+
+  BIND(&done);
+  return var_result.value();
+}
 
 void CodeStubAssembler::StoreContextElementNoWriteBarrier(
     TNode<Context> context, int slot_index, TNode<Object> value) {
@@ -4373,19 +4440,6 @@ void CodeStubAssembler::UnsafeStoreObjectFieldNoWriteBarrier(
   DCHECK_NE(offsetof(HeapObject, map_), offset);  // Use StoreMap instead.
   OptimizedStoreFieldUnsafeNoWriteBarrier(MachineRepresentation::kTagged,
                                           object, offset, value);
-}
-
-void CodeStubAssembler::StoreSharedObjectField(TNode<HeapObject> object,
-                                               TNode<IntPtrT> offset,
-                                               TNode<Object> value) {
-  CSA_DCHECK(this, IsPageFlagSet(BitcastTaggedToWord(object),
-                                 MemoryChunk::IN_WRITABLE_SHARED_SPACE));
-  int const_offset;
-  if (TryToInt32Constant(offset, &const_offset)) {
-    StoreObjectField(object, const_offset, value);
-  } else {
-    Store(object, IntPtrSub(offset, IntPtrConstant(kHeapObjectTag)), value);
-  }
 }
 
 void CodeStubAssembler::StoreMap(TNode<HeapObject> object, TNode<Map> map) {
@@ -4855,7 +4909,7 @@ TNode<BigInt> CodeStubAssembler::AllocateRawBigInt(TNode<IntPtrT> length) {
   TNode<HeapObject> raw_result = Allocate(size);
   StoreMapNoWriteBarrier(raw_result, RootIndex::kBigIntMap);
 #ifdef BIGINT_NEEDS_PADDING
-  static_assert(arraysize(BigInt::padding_) == sizeof(int32_t));
+  static_assert(std::extent_v<decltype(BigInt::padding_)> == sizeof(int32_t));
   StoreObjectFieldNoWriteBarrier(raw_result, offsetof(BigInt, padding_),
                                  Int32Constant(0));
 #endif
@@ -5165,40 +5219,6 @@ TNode<NameDictionary> CodeStubAssembler::AllocateNameDictionaryWithCapacity(
   return result;
 }
 
-TNode<PropertyDictionary> CodeStubAssembler::AllocatePropertyDictionary(
-    int at_least_space_for) {
-  TNode<HeapObject> dict;
-  if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-    dict = AllocateSwissNameDictionary(at_least_space_for);
-  } else {
-    dict = AllocateNameDictionary(at_least_space_for);
-  }
-  return TNode<PropertyDictionary>::UncheckedCast(dict);
-}
-
-TNode<PropertyDictionary> CodeStubAssembler::AllocatePropertyDictionary(
-    TNode<IntPtrT> at_least_space_for, AllocationFlags flags) {
-  TNode<HeapObject> dict;
-  if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-    dict = AllocateSwissNameDictionary(at_least_space_for);
-  } else {
-    dict = AllocateNameDictionary(at_least_space_for, flags);
-  }
-  return TNode<PropertyDictionary>::UncheckedCast(dict);
-}
-
-TNode<PropertyDictionary>
-CodeStubAssembler::AllocatePropertyDictionaryWithCapacity(
-    TNode<IntPtrT> capacity, AllocationFlags flags) {
-  TNode<HeapObject> dict;
-  if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-    dict = AllocateSwissNameDictionaryWithCapacity(capacity);
-  } else {
-    dict = AllocateNameDictionaryWithCapacity(capacity, flags);
-  }
-  return TNode<PropertyDictionary>::UncheckedCast(dict);
-}
-
 TNode<SimpleNameDictionary> CodeStubAssembler::AllocateSimpleNameDictionary(
     int at_least_space_for) {
   return AllocateSimpleNameDictionary(IntPtrConstant(at_least_space_for));
@@ -5469,7 +5489,7 @@ void CodeStubAssembler::InitializeJSObjectFromMap(
                          RootIndex::kEmptyFixedArray);
   } else {
     CSA_DCHECK(this, Word32Or(Word32Or(IsPropertyArray(*properties),
-                                       IsPropertyDictionary(*properties)),
+                                       IsNameDictionary(*properties)),
                               IsEmptyFixedArray(*properties)));
     StoreObjectFieldNoWriteBarrier(
         object, offsetof(JSObject, properties_or_hash_), *properties);
@@ -5608,13 +5628,7 @@ TNode<JSArray> CodeStubAssembler::AllocateJSArray(
   Comment("begin allocation of JSArray passing in elements");
   CSA_SLOW_DCHECK(this, TaggedIsPositiveSmi(length));
 
-  int base_size = array_header_size;
-  if (allocation_site) {
-    DCHECK(V8_ALLOCATION_SITE_TRACKING_BOOL);
-    base_size += ALIGN_TO_ALLOCATION_ALIGNMENT(sizeof(AllocationMemento));
-  }
-
-  TNode<IntPtrT> size = IntPtrConstant(base_size);
+  TNode<IntPtrT> size = IntPtrConstant(array_header_size);
   TNode<JSArray> result =
       AllocateUninitializedJSArray(array_map, length, allocation_site, size);
   StoreObjectFieldNoWriteBarrier(result, offsetof(JSObject, elements_),
@@ -5702,11 +5716,6 @@ CodeStubAssembler::AllocateUninitializedJSArrayWithElements(
   BIND(&nonempty);
   {
     int base_size = ALIGN_TO_ALLOCATION_ALIGNMENT(array_header_size);
-    if (allocation_site) {
-      DCHECK(V8_ALLOCATION_SITE_TRACKING_BOOL);
-      base_size += ALIGN_TO_ALLOCATION_ALIGNMENT(sizeof(AllocationMemento));
-    }
-
     const int elements_offset = base_size;
 
     // Compute space for elements
@@ -5717,8 +5726,7 @@ CodeStubAssembler::AllocateUninitializedJSArrayWithElements(
     // For very large arrays in which the requested allocation exceeds the
     // maximal size of a regular heap object, we cannot use the allocation
     // folding trick. Instead, we first allocate the elements in large object
-    // space, and then allocate the JSArray (and possibly the allocation
-    // memento) in new space.
+    // space, and then allocate the JSArray in new space.
     Label next(this);
     GotoIf(IsRegularHeapObjectSize(size), &next);
 
@@ -5734,9 +5742,8 @@ CodeStubAssembler::AllocateUninitializedJSArrayWithElements(
       FillEntireFixedArrayWithSmiZero(kind, CAST(elements.value()), capacity);
     }
 
-    // The JSArray and possibly allocation memento next. Note that
-    // allocation_flags are *not* passed on here and the resulting JSArray
-    // will always be in new space.
+    // The JSArray next. Note that allocation_flags are *not* passed on here
+    // and the resulting JSArray will always be in new space.
     array = AllocateJSArray(array_map, elements.value(), length,
                             allocation_site, array_header_size);
 
@@ -5815,11 +5822,6 @@ CodeStubAssembler::AllocateUninitializedJSArrayWithElementsFolded(
   BIND(&nonempty);
   {
     int base_size = ALIGN_TO_ALLOCATION_ALIGNMENT(array_header_size);
-    if (allocation_site) {
-      DCHECK(V8_ALLOCATION_SITE_TRACKING_BOOL);
-      base_size += ALIGN_TO_ALLOCATION_ALIGNMENT(sizeof(AllocationMemento));
-    }
-
     const int elements_offset = base_size;
 
     // Compute space for elements
@@ -5876,15 +5878,13 @@ TNode<JSArray> CodeStubAssembler::AllocateUninitializedJSArray(
   StoreObjectFieldRoot(array, offsetof(JSArray, properties_or_hash_),
                        RootIndex::kEmptyFixedArray);
 
+  TNode<JSArray> js_array = CAST(array);
   if (allocation_site) {
     DCHECK(V8_ALLOCATION_SITE_TRACKING_BOOL);
-    InitializeAllocationMemento(
-        array,
-        IntPtrConstant(ALIGN_TO_ALLOCATION_ALIGNMENT(JSArray::kHeaderSize)),
-        *allocation_site);
+    RecordAllocationSiteInCache(js_array, *allocation_site);
   }
 
-  return CAST(array);
+  return js_array;
 }
 
 TNode<JSArray> CodeStubAssembler::AllocateJSArray(
@@ -6041,7 +6041,17 @@ TNode<JSArray> CodeStubAssembler::CloneFastJSArray(
       LoadJSArrayElementsMap(var_elements_kind.value(), native_context);
 
   TNode<JSArray> result = AllocateJSArray(array_map, var_new_elements.value(),
-                                          CAST(length), allocation_site);
+                                          CAST(length), std::nullopt);
+  if (allocation_site) {
+    Label done(this);
+    GotoIf(ElementsKindEqual(var_elements_kind.value(),
+                             Int32Constant(TERMINAL_FAST_ELEMENTS_KIND)),
+           &done);
+    RecordAllocationSiteInCache(result, *allocation_site);
+    Goto(&done);
+
+    BIND(&done);
+  }
   return result;
 }
 
@@ -6184,7 +6194,7 @@ TNode<FixedArray> CodeStubAssembler::ExtractToFixedArray(
         to_kind, capacity, allocation_flags, var_target_map.value());
     var_result = to_elements;
 
-#if !defined(V8_ENABLE_SINGLE_GENERATION) && !V8_ENABLE_STICKY_MARK_BITS_BOOL
+#ifndef V8_ENABLE_SINGLE_GENERATION
 #ifdef DEBUG
     TNode<IntPtrT> object_word = BitcastTaggedToWord(to_elements);
     TNode<IntPtrT> object_page_header = MemoryChunkFromAddress(object_word);
@@ -6650,9 +6660,78 @@ void CodeStubAssembler::TrySkipWriteBarrier(TNode<Object> object,
   TNode<BoolT> may_need_write_barrier =
       IsPageFlagSet(BitcastTaggedToWord(object),
                     MemoryChunk::kPointersFromHereAreInterestingMask);
-  // TODO(olivf): Also skip the WB with V8_ENABLE_STICKY_MARK_BITS if the mark
-  // bit is set.
   GotoIf(may_need_write_barrier, if_needs_write_barrier);
+}
+
+namespace {
+
+// Short element copies are done inline instead of calling into libc.
+// With pointer compression the 64-bit accesses may be unaligned, so this is
+// limited to architectures known to support that.
+#if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64
+constexpr bool kInlineShortElementCopies = true;
+#else
+constexpr bool kInlineShortElementCopies = false;
+#endif
+constexpr int kMaxInlineCopyElements = 16;
+
+}  // namespace
+
+void CodeStubAssembler::CopyElementBytesForward(TNode<IntPtrT> dst,
+                                                TNode<IntPtrT> src,
+                                                TNode<IntPtrT> byte_length,
+                                                int element_size) {
+  DCHECK(kInlineShortElementCopies);
+  DCHECK(element_size == 4 || element_size == 8);
+  TVARIABLE(RawPtrT, var_src, ReinterpretCast<RawPtrT>(src));
+  TVARIABLE(RawPtrT, var_dst, ReinterpretCast<RawPtrT>(dst));
+  TNode<RawPtrT> end_16 = RawPtrAdd(
+      var_src.value(), Signed(WordAnd(byte_length, IntPtrConstant(~15))));
+
+  Label loop_16(this, {&var_src, &var_dst});
+  Label after_16(this);
+  Goto(&loop_16);
+  BIND(&loop_16);
+  {
+    GotoIf(UintPtrGreaterThanOrEqual(var_src.value(), end_16), &after_16);
+    TNode<Uint64T> v0 = Load<Uint64T>(var_src.value(), IntPtrConstant(0));
+    TNode<Uint64T> v1 = Load<Uint64T>(var_src.value(), IntPtrConstant(8));
+    StoreNoWriteBarrier(MachineRepresentation::kWord64, var_dst.value(),
+                        IntPtrConstant(0), v0);
+    StoreNoWriteBarrier(MachineRepresentation::kWord64, var_dst.value(),
+                        IntPtrConstant(8), v1);
+    var_src = RawPtrAdd(var_src.value(), IntPtrConstant(16));
+    var_dst = RawPtrAdd(var_dst.value(), IntPtrConstant(16));
+    Goto(&loop_16);
+  }
+
+  BIND(&after_16);
+  Label after_8(this);
+  GotoIf(WordEqual(WordAnd(byte_length, IntPtrConstant(8)), IntPtrConstant(0)),
+         &after_8);
+  {
+    TNode<Uint64T> v = Load<Uint64T>(var_src.value(), IntPtrConstant(0));
+    StoreNoWriteBarrier(MachineRepresentation::kWord64, var_dst.value(),
+                        IntPtrConstant(0), v);
+    var_src = RawPtrAdd(var_src.value(), IntPtrConstant(8));
+    var_dst = RawPtrAdd(var_dst.value(), IntPtrConstant(8));
+    Goto(&after_8);
+  }
+  BIND(&after_8);
+
+  if (element_size == 4) {
+    Label after_4(this);
+    GotoIf(
+        WordEqual(WordAnd(byte_length, IntPtrConstant(4)), IntPtrConstant(0)),
+        &after_4);
+    {
+      TNode<Uint32T> v = Load<Uint32T>(var_src.value(), IntPtrConstant(0));
+      StoreNoWriteBarrier(MachineRepresentation::kWord32, var_dst.value(),
+                          IntPtrConstant(0), v);
+      Goto(&after_4);
+    }
+    BIND(&after_4);
+  }
 }
 
 void CodeStubAssembler::MoveElements(ElementsKind kind,
@@ -6681,8 +6760,9 @@ void CodeStubAssembler::MoveElements(ElementsKind kind,
     TrySkipWriteBarrier(elements, &needs_barrier);
   }
 
+  const int element_size = ElementsKindToByteSize(kind);
   const TNode<IntPtrT> source_byte_length =
-      IntPtrMul(length, IntPtrConstant(ElementsKindToByteSize(kind)));
+      IntPtrMul(length, IntPtrConstant(element_size));
   static const int32_t fa_base_data_offset =
       FixedArrayBase::kHeaderSize - kHeapObjectTag;
   TNode<IntPtrT> elements_intptr = BitcastTaggedToWord(elements);
@@ -6692,16 +6772,30 @@ void CodeStubAssembler::MoveElements(ElementsKind kind,
   TNode<IntPtrT> source_data_ptr =
       IntPtrAdd(elements_intptr,
                 ElementOffsetFromIndex(src_index, kind, fa_base_data_offset));
+
+  // Short moves that iterate forward (dst_index < src_index, e.g.
+  // Array.prototype.shift, shrinking splice and copyWithin) are done inline.
+  if (kInlineShortElementCopies) {
+    Label call_memmove(this);
+    GotoIfNot(IntPtrLessThan(dst_index, src_index), &call_memmove);
+    GotoIf(UintPtrGreaterThan(length, IntPtrConstant(kMaxInlineCopyElements)),
+           &call_memmove);
+    CopyElementBytesForward(target_data_ptr, source_data_ptr,
+                            source_byte_length, element_size);
+    Goto(&finished);
+
+    BIND(&call_memmove);
+  }
+
   TNode<ExternalReference> memmove =
       ExternalConstant(ExternalReference::libc_memmove_function());
   CallCFunction(memmove, MachineType::Pointer(),
                 std::make_pair(MachineType::Pointer(), target_data_ptr),
                 std::make_pair(MachineType::Pointer(), source_data_ptr),
                 std::make_pair(MachineType::UintPtr(), source_byte_length));
+  Goto(&finished);
 
   if (needs_barrier_check) {
-    Goto(&finished);
-
     BIND(&needs_barrier);
     {
       const TNode<IntPtrT> begin = src_index;
@@ -6714,7 +6808,13 @@ void CodeStubAssembler::MoveElements(ElementsKind kind,
       auto loop_body = [&](TNode<HeapObject> array, TNode<IntPtrT> offset) {
         const TNode<AnyTaggedT> element = Load<AnyTaggedT>(array, offset);
         const TNode<WordT> delta_offset = IntPtrAdd(offset, delta);
-        Store(array, delta_offset, element);
+        if (IsSmiElementsKind(kind)) {
+          // The elements are Smis or the hole.
+          UnsafeStoreNoWriteBarrier(MachineRepresentation::kTagged, array,
+                                    delta_offset, element);
+        } else {
+          Store(array, delta_offset, element);
+        }
       };
 
       Label iterate_forward(this);
@@ -6736,8 +6836,8 @@ void CodeStubAssembler::MoveElements(ElementsKind kind,
         Goto(&finished);
       }
     }
-    BIND(&finished);
   }
+  BIND(&finished);
 }
 
 void CodeStubAssembler::CopyElements(ElementsKind kind,
@@ -6787,16 +6887,27 @@ void CodeStubAssembler::CopyElements(ElementsKind kind,
   TNode<IntPtrT> dst_elements_intptr = BitcastTaggedToWord(dst_elements);
   TNode<IntPtrT> dst_data_ptr =
       IntPtrAdd(dst_elements_intptr, dst_offset_start);
+
+  if (kInlineShortElementCopies) {
+    Label call_memcpy(this);
+    GotoIf(UintPtrGreaterThan(length, IntPtrConstant(kMaxInlineCopyElements)),
+           &call_memcpy);
+    CopyElementBytesForward(dst_data_ptr, source_data_ptr, source_byte_length,
+                            ElementsKindToByteSize(kind));
+    Goto(&finished);
+
+    BIND(&call_memcpy);
+  }
+
   TNode<ExternalReference> memcpy =
       ExternalConstant(ExternalReference::libc_memcpy_function());
   CallCFunction(memcpy, MachineType::Pointer(),
                 std::make_pair(MachineType::Pointer(), dst_data_ptr),
                 std::make_pair(MachineType::Pointer(), source_data_ptr),
                 std::make_pair(MachineType::UintPtr(), source_byte_length));
+  Goto(&finished);
 
   if (needs_barrier_check) {
-    Goto(&finished);
-
     BIND(&needs_barrier);
     {
       const TNode<IntPtrT> begin = src_index;
@@ -6812,6 +6923,10 @@ void CodeStubAssembler::CopyElements(ElementsKind kind,
             if (write_barrier == SKIP_WRITE_BARRIER) {
               StoreNoWriteBarrier(MachineRepresentation::kTagged, dst_elements,
                                   delta_offset, element);
+            } else if (IsSmiElementsKind(kind)) {
+              // The elements are Smis or the hole.
+              UnsafeStoreNoWriteBarrier(MachineRepresentation::kTagged,
+                                        dst_elements, delta_offset, element);
             } else {
               Store(dst_elements, delta_offset, element);
             }
@@ -6819,8 +6934,8 @@ void CodeStubAssembler::CopyElements(ElementsKind kind,
           kLoopUnrolling, ForEachDirection::kForward);
       Goto(&finished);
     }
-    BIND(&finished);
   }
+  BIND(&finished);
 }
 
 template <class T>
@@ -7254,43 +7369,6 @@ TNode<FixedArrayBase> CodeStubAssembler::GrowElementsCapacity(
 template TNode<FixedArrayBase> CodeStubAssembler::GrowElementsCapacity<IntPtrT>(
     TNode<HeapObject>, TNode<FixedArrayBase>, ElementsKind, ElementsKind,
     TNode<IntPtrT>, TNode<IntPtrT>, compiler::CodeAssemblerLabel*);
-
-namespace {
-
-// Helper function for folded memento allocation.
-// Memento objects are designed to be put right after the objects they are
-// tracking on. So memento allocations have to be folded together with previous
-// object allocations.
-TNode<HeapObject> InnerAllocateMemento(CodeStubAssembler* csa,
-                                       TNode<HeapObject> previous,
-                                       TNode<IntPtrT> offset) {
-  return csa->UncheckedCast<HeapObject>(csa->BitcastWordToTagged(
-      csa->IntPtrAdd(csa->BitcastTaggedToWord(previous), offset)));
-}
-
-}  // namespace
-
-void CodeStubAssembler::InitializeAllocationMemento(
-    TNode<HeapObject> base, TNode<IntPtrT> base_allocation_size,
-    TNode<AllocationSite> allocation_site) {
-  DCHECK(V8_ALLOCATION_SITE_TRACKING_BOOL);
-  Comment("[Initialize AllocationMemento");
-  TNode<HeapObject> memento =
-      InnerAllocateMemento(this, base, base_allocation_size);
-  StoreMapNoWriteBarrier(memento, RootIndex::kAllocationMementoMap);
-  StoreObjectFieldNoWriteBarrier(
-      memento, offsetof(AllocationMemento, allocation_site_), allocation_site);
-  if (v8_flags.allocation_site_pretenuring) {
-    TNode<Int32T> count = LoadObjectField<Int32T>(
-        allocation_site, offsetof(AllocationSite, pretenure_create_count_));
-
-    TNode<Int32T> incremented_count = Int32Add(count, Int32Constant(1));
-    StoreObjectFieldNoWriteBarrier(
-        allocation_site, offsetof(AllocationSite, pretenure_create_count_),
-        incremented_count);
-  }
-  Comment("]");
-}
 
 TNode<IntPtrT> CodeStubAssembler::TryTaggedToInt32AsIntPtr(
     TNode<Object> acc, Label* if_not_possible) {
@@ -8419,6 +8497,22 @@ TNode<BoolT> CodeStubAssembler::IsExecutionTerminating() {
                      LoadRoot(RootIndex::kTerminationException));
 }
 
+#ifdef DEBUG
+void CodeStubAssembler::AssertIsStackOverflowError(TNode<Context> context,
+                                                   TNode<Object> exception) {
+  CSA_DCHECK(this, TaggedIsNotSmi(exception));
+  CSA_DCHECK(this, HasInstanceType(CAST(exception), JS_ERROR_TYPE));
+  TNode<Object> message = GetProperty(context, CAST(exception),
+                                      isolate()->factory()->message_string());
+  TNode<String> expected = StringConstant(
+      MessageFormatter::TemplateString(MessageTemplate::kStackOverflow));
+  CSA_DCHECK(this,
+             TaggedEqual(CallRuntime(Runtime::kStringEqual, NoContextConstant(),
+                                     message, expected),
+                         TrueConstant()));
+}
+#endif
+
 TNode<Object> CodeStubAssembler::GetContinuationPreservedEmbedderData() {
   TNode<ExternalReference> continuation_data =
       IsolateField(IsolateFieldId::kContinuationPreservedEmbedderData);
@@ -8468,14 +8562,6 @@ TNode<BoolT> CodeStubAssembler::IsUndetectableMap(TNode<Map> map) {
 TNode<BoolT> CodeStubAssembler::IsNoElementsProtectorCellInvalid() {
   TNode<Smi> invalid = SmiConstant(Protectors::kProtectorInvalid);
   TNode<PropertyCell> cell = NoElementsProtectorConstant();
-  TNode<Object> cell_value =
-      LoadObjectField(cell, offsetof(PropertyCell, value_));
-  return TaggedEqual(cell_value, invalid);
-}
-
-TNode<BoolT> CodeStubAssembler::IsMegaDOMProtectorCellInvalid() {
-  TNode<Smi> invalid = SmiConstant(Protectors::kProtectorInvalid);
-  TNode<PropertyCell> cell = MegaDOMProtectorConstant();
   TNode<Object> cell_value =
       LoadObjectField(cell, offsetof(PropertyCell, value_));
   return TaggedEqual(cell_value, invalid);
@@ -8540,16 +8626,6 @@ TNode<BoolT> CodeStubAssembler::IsRegExpSpeciesProtectorCellInvalid() {
 TNode<BoolT> CodeStubAssembler::IsPromiseSpeciesProtectorCellInvalid() {
   TNode<Smi> invalid = SmiConstant(Protectors::kProtectorInvalid);
   TNode<PropertyCell> cell = PromiseSpeciesProtectorConstant();
-  TNode<Object> cell_value =
-      LoadObjectField(cell, offsetof(PropertyCell, value_));
-  return TaggedEqual(cell_value, invalid);
-}
-
-// TODO(petamoriken): delete this unused function
-TNode<BoolT>
-CodeStubAssembler::IsNumberStringNotRegexpLikeProtectorCellInvalid() {
-  TNode<Smi> invalid = SmiConstant(Protectors::kProtectorInvalid);
-  TNode<PropertyCell> cell = NumberStringNotRegexpLikeProtectorConstant();
   TNode<Object> cell_value =
       LoadObjectField(cell, offsetof(PropertyCell, value_));
   return TaggedEqual(cell_value, invalid);
@@ -9022,56 +9098,6 @@ TNode<BoolT> CodeStubAssembler::IsJSArrayIterator(TNode<HeapObject> object) {
   return HasInstanceType(object, JS_ARRAY_ITERATOR_TYPE);
 }
 
-TNode<BoolT> CodeStubAssembler::IsAlwaysSharedSpaceJSObjectInstanceType(
-    TNode<Int32T> instance_type) {
-  return IsInRange(instance_type, FIRST_ALWAYS_SHARED_SPACE_JS_OBJECT_TYPE,
-                   LAST_ALWAYS_SHARED_SPACE_JS_OBJECT_TYPE);
-}
-
-TNode<BoolT> CodeStubAssembler::IsJSSharedArrayInstanceType(
-    TNode<Int32T> instance_type) {
-  return InstanceTypeEqual(instance_type, JS_SHARED_ARRAY_TYPE);
-}
-
-TNode<BoolT> CodeStubAssembler::IsJSSharedArrayMap(TNode<Map> map) {
-  return IsJSSharedArrayInstanceType(LoadMapInstanceType(map));
-}
-
-TNode<BoolT> CodeStubAssembler::IsJSSharedArray(TNode<HeapObject> object) {
-  return IsJSSharedArrayMap(LoadMap(object));
-}
-
-TNode<BoolT> CodeStubAssembler::IsJSSharedArray(TNode<Object> object) {
-  return Select<BoolT>(
-      TaggedIsSmi(object), [=, this] { return Int32FalseConstant(); },
-      [=, this] {
-        TNode<HeapObject> heap_object = CAST(object);
-        return IsJSSharedArray(heap_object);
-      });
-}
-
-TNode<BoolT> CodeStubAssembler::IsJSSharedStructInstanceType(
-    TNode<Int32T> instance_type) {
-  return InstanceTypeEqual(instance_type, JS_SHARED_STRUCT_TYPE);
-}
-
-TNode<BoolT> CodeStubAssembler::IsJSSharedStructMap(TNode<Map> map) {
-  return IsJSSharedStructInstanceType(LoadMapInstanceType(map));
-}
-
-TNode<BoolT> CodeStubAssembler::IsJSSharedStruct(TNode<HeapObject> object) {
-  return IsJSSharedStructMap(LoadMap(object));
-}
-
-TNode<BoolT> CodeStubAssembler::IsJSSharedStruct(TNode<Object> object) {
-  return Select<BoolT>(
-      TaggedIsSmi(object), [=, this] { return Int32FalseConstant(); },
-      [=, this] {
-        TNode<HeapObject> heap_object = CAST(object);
-        return IsJSSharedStruct(heap_object);
-      });
-}
-
 TNode<BoolT> CodeStubAssembler::IsJSAsyncGeneratorObject(
     TNode<HeapObject> object) {
   return HasInstanceType(object, JS_ASYNC_GENERATOR_OBJECT_TYPE);
@@ -9293,19 +9319,14 @@ TNode<BoolT> CodeStubAssembler::IsUniqueName(TNode<HeapObject> object) {
 // characters, or is outside MAX_SAFE_INTEGER/size_t range). Note that for
 // non-TypedArray receivers, there are additional strings that must be treated
 // as named property keys, namely the range [0xFFFFFFFF, MAX_SAFE_INTEGER].
-// The hash could be a forwarding index to an integer index.
-// For now we conservatively assume that all forwarded hashes could be integer
-// indices, allowing false negatives.
-// TODO(pthier): We could use 1 bit of the forward index to indicate whether the
-// forwarded hash contains an integer index, if this is turns out to be a
-// performance issue, at the cost of slowing down creating the forwarded string.
 TNode<BoolT> CodeStubAssembler::IsUniqueNameNoIndex(TNode<HeapObject> object) {
   TNode<Uint16T> instance_type = LoadInstanceType(object);
   return Select<BoolT>(
       IsInternalizedStringInstanceType(instance_type),
       [=, this] {
-        return IsSetWord32(LoadNameRawHashField(CAST(object)),
-                           Name::kDoesNotContainIntegerOrForwardingIndexMask);
+        return IsNotEqualInWord32<Name::Hash::HashFieldTypeBits>(
+            LoadNameRawHashField(CAST(object)),
+            Name::HashFieldType::kIntegerIndex);
       },
       [=, this] { return IsSymbolInstanceType(instance_type); });
 }
@@ -9322,7 +9343,7 @@ TNode<BoolT> CodeStubAssembler::IsUniqueNameNoCachedIndex(
   return Select<BoolT>(
       IsInternalizedStringInstanceType(instance_type),
       [=, this] {
-        return IsSetWord32(LoadNameRawHash(CAST(object)),
+        return IsSetWord32(LoadNameRawHashField(CAST(object)),
                            Name::kDoesNotContainCachedArrayIndexMask);
       },
       [=, this] { return IsSymbolInstanceType(instance_type); });
@@ -9357,20 +9378,6 @@ void CodeStubAssembler::GotoIfLargeBigInt(TNode<BigInt> bigint,
   Bind(&false_label);
 }
 
-void CodeStubAssembler::GotoIfLazyClosure(
-    TNode<JSAnyOrSharedFunctionInfo> value, Label* if_true) {
-  Label not_lazy_closure(this);
-  TNode<Uint8T> has_lazy_closures =
-      Load<Uint8T>(IsolateField(IsolateFieldId::kHasLazyClosures));
-  GotoIfNot(has_lazy_closures, &not_lazy_closure);
-  GotoIf(TaggedIsSmi(value), &not_lazy_closure);
-
-  TNode<HeapObject> heap_object = CAST(value);
-  GotoIf(IsSharedFunctionInfo(heap_object), if_true);
-  Goto(&not_lazy_closure);
-  BIND(&not_lazy_closure);
-}
-
 TNode<BoolT> CodeStubAssembler::IsPrimitiveInstanceType(
     TNode<Int32T> instance_type) {
   return Int32LessThanOrEqual(instance_type,
@@ -9398,13 +9405,13 @@ TNode<BoolT> CodeStubAssembler::IsEphemeronHashTable(TNode<HeapObject> object) {
   return HasInstanceType(object, EPHEMERON_HASH_TABLE_TYPE);
 }
 
-TNode<BoolT> CodeStubAssembler::IsPropertyDictionary(TNode<HeapObject> object) {
-  return HasInstanceType(object, PROPERTY_DICTIONARY_TYPE);
-}
-
 TNode<BoolT> CodeStubAssembler::IsOrderedNameDictionary(
     TNode<HeapObject> object) {
   return HasInstanceType(object, ORDERED_NAME_DICTIONARY_TYPE);
+}
+
+TNode<BoolT> CodeStubAssembler::IsNameDictionary(TNode<HeapObject> object) {
+  return HasInstanceType(object, NAME_DICTIONARY_TYPE);
 }
 
 TNode<BoolT> CodeStubAssembler::IsGlobalDictionary(TNode<HeapObject> object) {
@@ -9678,7 +9685,7 @@ TNode<Uint16T> CodeStubAssembler::StringCharCodeAt(TNode<String> string,
   const TNode<UintPtrT> offset =
       UintPtrAdd(index, Unsigned(to_direct.offset()));
   const TNode<BoolT> is_one_byte = to_direct.IsOneByte();
-  const TNode<RawPtrT> string_data = to_direct.PointerToData(&if_runtime);
+  const TNode<RawPtrT> string_data = to_direct.PointerToData();
 
   // Check if the {string} is a TwoByteSeqString or a OneByteSeqString.
   Branch(is_one_byte, &if_stringisonebyte, &if_stringistwobyte);
@@ -9792,6 +9799,7 @@ TNode<String> ToDirectStringAssembler::TryToDirect(Label* if_bailout) {
   Label if_isthin(this);
   Label out(this);
 
+  Comment("ToDirectStringAssembler::TryToDirect");
 #if V8_STATIC_ROOTS_BOOL
   // The seq string check is in the dispatch.
   Goto(&dispatch);
@@ -9977,12 +9985,15 @@ TNode<BoolT> ToDirectStringAssembler::IsOneByte() {
 #endif
 }
 
-TNode<RawPtrT> ToDirectStringAssembler::TryToSequential(
-    StringPointerKind ptr_kind, Label* if_bailout) {
+TNode<RawPtrT> ToDirectStringAssembler::ToSequential(
+    StringPointerKind ptr_kind) {
+  Comment("ToDirectStringAssembler::ToSequential");
   CHECK(ptr_kind == PTR_TO_DATA || ptr_kind == PTR_TO_STRING);
 
   TVARIABLE(RawPtrT, var_result);
-  Label out(this), if_issequential(this), if_isexternal(this, Label::kDeferred);
+  Label out(this), if_issequential(this), if_isexternal(this, Label::kDeferred),
+      if_isuncached(this, Label::kDeferred), have_data(this);
+  TVARIABLE(RawPtrT, var_data);
   Branch(is_external(), &if_isexternal, &if_issequential);
 
   BIND(&if_issequential);
@@ -10003,14 +10014,33 @@ TNode<RawPtrT> ToDirectStringAssembler::TryToSequential(
   BIND(&if_isexternal);
   {
 #if V8_STATIC_ROOTS_BOOL
-    GotoIf(IsUncachedExternalStringMap(var_map_.value()), if_bailout);
+    GotoIf(IsUncachedExternalStringMap(var_map_.value()), &if_isuncached);
 #else
     GotoIf(IsUncachedExternalStringInstanceType(var_instance_type_.value()),
-           if_bailout);
+           &if_isuncached);
 #endif
+    var_data = LoadExternalStringResourceDataPtr(CAST(var_string_.value()));
+    Goto(&have_data);
 
-    TNode<String> string = var_string_.value();
-    TNode<RawPtrT> result = LoadExternalStringResourceDataPtr(CAST(string));
+    // An uncached external string has no data pointer to load, so ask the
+    // resource. The result is only stable until the end of the current
+    // top-level task, see ExternalStringResourceBase::IsCacheable.
+    BIND(&if_isuncached);
+    {
+      Label if_isonebyte(this), if_istwobyte(this);
+      Branch(IsOneByte(), &if_isonebyte, &if_istwobyte);
+      BIND(&if_isonebyte);
+      var_data = ReinterpretCast<RawPtrT>(
+          ExternalOneByteStringGetChars(CAST(var_string_.value())));
+      Goto(&have_data);
+      BIND(&if_istwobyte);
+      var_data = ReinterpretCast<RawPtrT>(
+          ExternalTwoByteStringGetChars(CAST(var_string_.value())));
+      Goto(&have_data);
+    }
+
+    BIND(&have_data);
+    TNode<RawPtrT> result = var_data.value();
     if (ptr_kind == PTR_TO_STRING) {
       result = RawPtrSub(result,
                          IntPtrConstant(OFFSET_OF_DATA_START(SeqOneByteString) -
@@ -11069,108 +11099,45 @@ void CodeStubAssembler::TryToName(TNode<Object> key, Label* if_keyisindex,
 
     BIND(&if_string);
     {
-      TVARIABLE(Uint32T, var_raw_hash);
-      Label check_string_hash(this, {&var_raw_hash});
+      Label if_thinstring(this), if_has_cached_index(this);
 
-      // TODO(v8:12007): LoadNameRawHashField() should be an acquire load.
-      var_raw_hash = LoadNameRawHashField(CAST(key));
-      Goto(&check_string_hash);
-      BIND(&check_string_hash);
+      TNode<Uint32T> raw_hash_field = LoadNameRawHashField(CAST(key));
+      GotoIf(IsClearWord32(raw_hash_field,
+                           Name::kDoesNotContainCachedArrayIndexMask),
+             &if_has_cached_index);
+      // No cached array index. If the string knows that it contains an index,
+      // then it must be an uncacheable index. Handle this case in the
+      // runtime.
+      GotoIf(IsEqualInWord32<Name::Hash::HashFieldTypeBits>(
+                 raw_hash_field, Name::HashFieldType::kIntegerIndex),
+             if_bailout);
+
+      static_assert(base::bits::CountPopulation(kThinStringTagBit) == 1);
+      GotoIf(IsSetWord32(var_instance_type.value(), kThinStringTagBit),
+             &if_thinstring);
+
+      // Finally, check if |key| is internalized.
+      static_assert(kNotInternalizedTag != 0);
+      GotoIf(IsSetWord32(var_instance_type.value(), kIsNotInternalizedMask),
+             if_notinternalized != nullptr ? if_notinternalized : if_bailout);
+
+      *var_unique = CAST(key);
+      Goto(if_keyisunique);
+
+      BIND(&if_thinstring);
       {
-        Label if_thinstring(this), if_has_cached_index(this),
-            if_forwarding_index(this, Label::kDeferred);
-
-        TNode<Uint32T> raw_hash_field = var_raw_hash.value();
-        GotoIf(IsClearWord32(raw_hash_field,
-                             Name::kDoesNotContainCachedArrayIndexMask),
-               &if_has_cached_index);
-        // No cached array index. If the string knows that it contains an index,
-        // then it must be an uncacheable index. Handle this case in the
-        // runtime.
-        GotoIf(IsEqualInWord32<Name::HashFieldTypeBits>(
-                   raw_hash_field, Name::HashFieldType::kIntegerIndex),
-               if_bailout);
-
-        static_assert(base::bits::CountPopulation(kThinStringTagBit) == 1);
-        GotoIf(IsSetWord32(var_instance_type.value(), kThinStringTagBit),
-               &if_thinstring);
-
-        // Check if the hash field encodes a forwarding index.
-        GotoIf(IsEqualInWord32<Name::HashFieldTypeBits>(
-                   raw_hash_field, Name::HashFieldType::kForwardingIndex),
-               &if_forwarding_index);
-
-        // Finally, check if |key| is internalized.
-        static_assert(kNotInternalizedTag != 0);
-        GotoIf(IsSetWord32(var_instance_type.value(), kIsNotInternalizedMask),
-               if_notinternalized != nullptr ? if_notinternalized : if_bailout);
-
-        *var_unique = CAST(key);
+        *var_unique =
+            LoadObjectField<String>(CAST(key), offsetof(ThinString, actual_));
         Goto(if_keyisunique);
+      }
 
-        BIND(&if_thinstring);
-        {
-          *var_unique =
-              LoadObjectField<String>(CAST(key), offsetof(ThinString, actual_));
-          Goto(if_keyisunique);
-        }
-
-        BIND(&if_forwarding_index);
-        {
-          Label if_external(this), if_internalized(this);
-          Branch(IsEqualInWord32<Name::IsExternalForwardingIndexBit>(
-                     raw_hash_field, true),
-                 &if_external, &if_internalized);
-          BIND(&if_external);
-          {
-            // We know nothing about external forwarding indices, so load the
-            // forwarded hash and check all possibilities again.
-            TNode<ExternalReference> function = ExternalConstant(
-                ExternalReference::raw_hash_from_forward_table());
-            const TNode<ExternalReference> isolate_ptr =
-                ExternalConstant(ExternalReference::isolate_address());
-            TNode<Uint32T> result = UncheckedCast<Uint32T>(CallCFunction(
-                function, MachineType::Uint32(),
-                std::make_pair(MachineType::Pointer(), isolate_ptr),
-                std::make_pair(MachineType::Int32(),
-                               DecodeWord32<Name::ForwardingIndexValueBits>(
-                                   raw_hash_field))));
-
-            var_raw_hash = result;
-            Goto(&check_string_hash);
-          }
-
-          BIND(&if_internalized);
-          {
-            // Integer indices are not overwritten with internalized forwarding
-            // indices, so we are guaranteed forwarding to a unique name.
-            CSA_DCHECK(this,
-                       IsEqualInWord32<Name::IsExternalForwardingIndexBit>(
-                           raw_hash_field, false));
-            TNode<ExternalReference> function = ExternalConstant(
-                ExternalReference::string_from_forward_table());
-            const TNode<ExternalReference> isolate_ptr =
-                ExternalConstant(ExternalReference::isolate_address());
-            TNode<Object> result = CAST(CallCFunction(
-                function, MachineType::AnyTagged(),
-                std::make_pair(MachineType::Pointer(), isolate_ptr),
-                std::make_pair(MachineType::Int32(),
-                               DecodeWord32<Name::ForwardingIndexValueBits>(
-                                   raw_hash_field))));
-
-            *var_unique = CAST(result);
-            Goto(if_keyisunique);
-          }
-        }
-
-        BIND(&if_has_cached_index);
-        {
-          TNode<IntPtrT> index = Signed(ChangeUint32ToWord(
-              DecodeArrayIndexFromHashField(raw_hash_field)));
-          CSA_DCHECK(this, IntPtrLessThan(index, IntPtrConstant(INT_MAX)));
-          *var_index = index;
-          Goto(if_keyisindex);
-        }
+      BIND(&if_has_cached_index);
+      {
+        TNode<IntPtrT> index = Signed(
+            ChangeUint32ToWord(DecodeArrayIndexFromHashField(raw_hash_field)));
+        CSA_DCHECK(this, IntPtrLessThan(index, IntPtrConstant(INT_MAX)));
+        *var_index = index;
+        Goto(if_keyisindex);
       }
     }
 
@@ -11390,15 +11357,6 @@ TNode<Object> CodeStubAssembler::LoadValueByKeyIndex(
   return LoadFixedArrayElement(container, key_index, kKeyToValueOffset);
 }
 
-template <>
-V8_EXPORT_PRIVATE TNode<Object> CodeStubAssembler::LoadValueByKeyIndex(
-    TNode<SwissNameDictionary> container, TNode<IntPtrT> key_index) {
-  TNode<IntPtrT> offset_minus_tag = SwissNameDictionaryOffsetIntoDataTableMT(
-      container, key_index, SwissNameDictionary::kDataTableValueEntryIndex);
-
-  return Load<Object>(container, offset_minus_tag);
-}
-
 template <class ContainerType>
 TNode<Uint32T> CodeStubAssembler::LoadDetailsByKeyIndex(
     TNode<ContainerType> container, TNode<IntPtrT> key_index) {
@@ -11409,14 +11367,6 @@ TNode<Uint32T> CodeStubAssembler::LoadDetailsByKeyIndex(
       kTaggedSize;
   return Unsigned(LoadAndUntagToWord32FixedArrayElement(container, key_index,
                                                         kKeyToDetailsOffset));
-}
-
-template <>
-V8_EXPORT_PRIVATE TNode<Uint32T> CodeStubAssembler::LoadDetailsByKeyIndex(
-    TNode<SwissNameDictionary> container, TNode<IntPtrT> key_index) {
-  TNode<IntPtrT> capacity =
-      ChangeInt32ToIntPtr(LoadSwissNameDictionaryCapacity(container));
-  return LoadSwissNameDictionaryPropertyDetails(container, capacity, key_index);
 }
 
 // Stores the details for the entry with the given key_index.
@@ -11431,17 +11381,6 @@ void CodeStubAssembler::StoreDetailsByKeyIndex(TNode<ContainerType> container,
   StoreFixedArrayElement(container, key_index, details, kKeyToDetailsOffset);
 }
 
-template <>
-V8_EXPORT_PRIVATE void CodeStubAssembler::StoreDetailsByKeyIndex(
-    TNode<SwissNameDictionary> container, TNode<IntPtrT> key_index,
-    TNode<Smi> details) {
-  TNode<IntPtrT> capacity =
-      ChangeInt32ToIntPtr(LoadSwissNameDictionaryCapacity(container));
-  TNode<Uint8T> details_byte = UncheckedCast<Uint8T>(SmiToInt32(details));
-  StoreSwissNameDictionaryPropertyDetails(container, capacity, key_index,
-                                          details_byte);
-}
-
 // Stores the value for the entry with the given key_index.
 template <class ContainerType>
 void CodeStubAssembler::StoreValueByKeyIndex(TNode<ContainerType> container,
@@ -11453,30 +11392,6 @@ void CodeStubAssembler::StoreValueByKeyIndex(TNode<ContainerType> container,
       kTaggedSize;
   StoreFixedArrayElement(container, key_index, value, write_barrier,
                          kKeyToValueOffset);
-}
-
-template <>
-V8_EXPORT_PRIVATE void CodeStubAssembler::StoreValueByKeyIndex(
-    TNode<SwissNameDictionary> container, TNode<IntPtrT> key_index,
-    TNode<Object> value, WriteBarrierMode write_barrier) {
-  TNode<IntPtrT> offset_minus_tag = SwissNameDictionaryOffsetIntoDataTableMT(
-      container, key_index, SwissNameDictionary::kDataTableValueEntryIndex);
-
-  StoreToObjectWriteBarrier mode;
-  switch (write_barrier) {
-    case UNSAFE_SKIP_WRITE_BARRIER:
-    case SKIP_WRITE_BARRIER:
-      mode = StoreToObjectWriteBarrier::kNone;
-      break;
-    case UPDATE_WRITE_BARRIER:
-      mode = StoreToObjectWriteBarrier::kFull;
-      break;
-    default:
-      // We shouldn't see anything else.
-      UNREACHABLE();
-  }
-  StoreToObject(MachineRepresentation::kTagged, container, offset_minus_tag,
-                value, mode);
 }
 
 template V8_EXPORT_PRIVATE TNode<IntPtrT>
@@ -11604,13 +11519,11 @@ void CodeStubAssembler::NameDictionaryLookup(
   CSA_DCHECK(this, IsUniqueName(unique_name));
   static_assert(!NameDictionaryShape::kDoHashSpreading);
 
-  Label if_not_computed(this, Label::kDeferred);
-
   TNode<IntPtrT> capacity =
       PositiveSmiUntag(GetCapacity<Dictionary>(dictionary));
   TNode<IntPtrT> mask = IntPtrSub(capacity, IntPtrConstant(1));
   TNode<UintPtrT> hash =
-      ChangeUint32ToWord(LoadNameHash(unique_name, &if_not_computed));
+      ChangeUint32ToWord(LoadNameHashAssumeComputed(unique_name));
 
   // See Dictionary::FirstProbe().
   TNode<IntPtrT> count = IntPtrConstant(0);
@@ -11660,16 +11573,6 @@ void CodeStubAssembler::NameDictionaryLookup(
     var_entry = entry;
     Goto(&loop);
   }
-
-  BIND(&if_not_computed);
-  {
-    // Strings will only have the forwarding index with experimental shared
-    // memory features turned on. To minimize affecting the fast path, the
-    // forwarding index branch defers both fetching the actual hash value and
-    // the dictionary lookup to the runtime.
-    NameDictionaryLookupWithForwardIndex(dictionary, unique_name, if_found,
-                                         var_name_index, if_not_found, mode);
-  }
 }
 
 // Instantiate template methods to workaround GCC compilation issue.
@@ -11685,67 +11588,6 @@ template V8_EXPORT_PRIVATE void CodeStubAssembler::NameDictionaryLookup<
     SimpleNameDictionary>(TNode<SimpleNameDictionary>, TNode<Name>, Label*,
                           TVariable<IntPtrT>*, Label*, LookupMode);
 
-template <typename Dictionary>
-void CodeStubAssembler::NameDictionaryLookupWithForwardIndex(
-    TNode<Dictionary> dictionary, TNode<Name> unique_name, Label* if_found,
-    TVariable<IntPtrT>* var_name_index, Label* if_not_found, LookupMode mode) {
-  using ER = ExternalReference;  // To avoid super long lines below.
-  ER func_ref;
-  if constexpr (std::is_same_v<Dictionary, NameDictionary>) {
-    func_ref = mode == kFindInsertionIndex
-                   ? ER::name_dictionary_find_insertion_entry_forwarded_string()
-                   : ER::name_dictionary_lookup_forwarded_string();
-  } else if constexpr (std::is_same_v<Dictionary, GlobalDictionary>) {
-    func_ref =
-        mode == kFindInsertionIndex
-            ? ER::global_dictionary_find_insertion_entry_forwarded_string()
-            : ER::global_dictionary_lookup_forwarded_string();
-  } else if constexpr (std::is_same_v<Dictionary, SimpleNameDictionary>) {
-    func_ref =
-        mode == kFindInsertionIndex
-            ? ER::simple_name_dictionary_find_insertion_entry_forwarded_string()
-            : ER::simple_name_dictionary_lookup_forwarded_string();
-  } else {
-    static_assert(std::is_same_v<Dictionary, NameToIndexHashTable>);
-    auto ref0 =
-        ER::name_to_index_hashtable_find_insertion_entry_forwarded_string();
-    auto ref1 = ER::name_to_index_hashtable_lookup_forwarded_string();
-    func_ref = mode == kFindInsertionIndex ? ref0 : ref1;
-  }
-  const TNode<ER> function = ExternalConstant(func_ref);
-  const TNode<ER> isolate_ptr = ExternalConstant(ER::isolate_address());
-  TNode<IntPtrT> entry = UncheckedCast<IntPtrT>(
-      CallCFunction(function, MachineType::IntPtr(),
-                    std::make_pair(MachineType::Pointer(), isolate_ptr),
-                    std::make_pair(MachineType::TaggedPointer(), dictionary),
-                    std::make_pair(MachineType::TaggedPointer(), unique_name)));
-
-  if (var_name_index) *var_name_index = EntryToIndex<Dictionary>(entry);
-  switch (mode) {
-    case kFindInsertionIndex:
-      CSA_DCHECK(
-          this,
-          WordNotEqual(entry,
-                       IntPtrConstant(InternalIndex::NotFound().raw_value())));
-      Goto(if_not_found);
-      break;
-    case kFindExisting:
-      GotoIf(IntPtrEqual(entry,
-                         IntPtrConstant(InternalIndex::NotFound().raw_value())),
-             if_not_found);
-      Goto(if_found);
-      break;
-    case kFindExistingOrInsertionIndex:
-      GotoIfNot(IntPtrEqual(entry, IntPtrConstant(
-                                       InternalIndex::NotFound().raw_value())),
-                if_found);
-      NameDictionaryLookupWithForwardIndex(dictionary, unique_name, if_found,
-                                           var_name_index, if_not_found,
-                                           kFindInsertionIndex);
-      break;
-  }
-}
-
 TNode<Word32T> CodeStubAssembler::ComputeSeededHash(TNode<IntPtrT> key) {
   const TNode<ExternalReference> function_addr =
       ExternalConstant(ExternalReference::compute_integer_hash());
@@ -11759,17 +11601,6 @@ TNode<Word32T> CodeStubAssembler::ComputeSeededHash(TNode<IntPtrT> key) {
   return UncheckedCast<Word32T>(CallCFunction(
       function_addr, type_uint32, std::make_pair(type_ptr, isolate_ptr),
       std::make_pair(type_int32, TruncateIntPtrToInt32(key))));
-}
-
-template <>
-void CodeStubAssembler::NameDictionaryLookup(
-    TNode<SwissNameDictionary> dictionary, TNode<Name> unique_name,
-    Label* if_found, TVariable<IntPtrT>* var_name_index, Label* if_not_found,
-    LookupMode mode) {
-  // TODO(pthier): Support mode kFindExistingOrInsertionIndex for
-  // SwissNameDictionary.
-  SwissNameDictionaryFindEntry(dictionary, unique_name, if_found,
-                               var_name_index, if_not_found);
 }
 
 void CodeStubAssembler::NumberDictionaryLookup(
@@ -11970,32 +11801,6 @@ void CodeStubAssembler::AddToDictionary(
   }
 }
 
-template <>
-void CodeStubAssembler::AddToDictionary(
-    TNode<SwissNameDictionary> dictionary, TNode<Name> key, TNode<Object> value,
-    Label* bailout, std::optional<TNode<IntPtrT>> insertion_index) {
-  PropertyDetails d(PropertyKind::kData, NONE,
-                    PropertyDetails::kConstIfDictConstnessTracking);
-
-  PropertyDetails d_dont_enum(PropertyKind::kData, DONT_ENUM,
-                              PropertyDetails::kConstIfDictConstnessTracking);
-  TNode<Uint8T> details_byte_enum =
-      UncheckedCast<Uint8T>(Uint32Constant(d.ToByte()));
-  TNode<Uint8T> details_byte_dont_enum =
-      UncheckedCast<Uint8T>(Uint32Constant(d_dont_enum.ToByte()));
-
-  Label not_private(this);
-  TVARIABLE(Uint8T, var_details, details_byte_enum);
-
-  GotoIfNot(IsPrivateSymbol(key), &not_private);
-  var_details = details_byte_dont_enum;
-  Goto(&not_private);
-
-  BIND(&not_private);
-  // TODO(pthier): Use insertion_index if it was provided.
-  SwissNameDictionaryAdd(dictionary, key, value, var_details.value(), bailout);
-}
-
 template void CodeStubAssembler::AddToDictionary<NameDictionary>(
     TNode<NameDictionary>, TNode<Name>, TNode<Object>, Label*,
     std::optional<TNode<IntPtrT>>);
@@ -12007,15 +11812,6 @@ TNode<Smi> CodeStubAssembler::GetNumberOfElements(
       LoadFixedArrayElement(dictionary, Dictionary::kNumberOfElementsIndex));
 }
 
-template <>
-TNode<Smi> CodeStubAssembler::GetNumberOfElements(
-    TNode<SwissNameDictionary> dictionary) {
-  TNode<IntPtrT> capacity =
-      ChangeInt32ToIntPtr(LoadSwissNameDictionaryCapacity(dictionary));
-  return SmiFromIntPtr(
-      LoadSwissNameDictionaryNumberOfElements(dictionary, capacity));
-}
-
 template TNode<Smi> CodeStubAssembler::GetNumberOfElements(
     TNode<NameDictionary> dictionary);
 template TNode<Smi> CodeStubAssembler::GetNumberOfElements(
@@ -12023,32 +11819,15 @@ template TNode<Smi> CodeStubAssembler::GetNumberOfElements(
 template TNode<Smi> CodeStubAssembler::GetNumberOfElements(
     TNode<GlobalDictionary> dictionary);
 
-template <>
 TNode<Smi> CodeStubAssembler::GetNameDictionaryFlags(
     TNode<NameDictionary> dictionary) {
   return CAST(LoadFixedArrayElement(dictionary, NameDictionary::kFlagsIndex));
 }
 
-template <>
 void CodeStubAssembler::SetNameDictionaryFlags(TNode<NameDictionary> dictionary,
                                                TNode<Smi> flags) {
   StoreFixedArrayElement(dictionary, NameDictionary::kFlagsIndex, flags,
                          SKIP_WRITE_BARRIER);
-}
-
-template <>
-TNode<Smi> CodeStubAssembler::GetNameDictionaryFlags(
-    TNode<SwissNameDictionary> dictionary) {
-  // TODO(pthier): Add flags to swiss dictionaries.
-  Unreachable();
-  return SmiConstant(0);
-}
-
-template <>
-void CodeStubAssembler::SetNameDictionaryFlags(
-    TNode<SwissNameDictionary> dictionary, TNode<Smi> flags) {
-  // TODO(pthier): Add flags to swiss dictionaries.
-  Unreachable();
 }
 
 template <typename Array>
@@ -12132,6 +11911,7 @@ template TNode<IntPtrT> CodeStubAssembler::ToKeyIndex<DescriptorArray>(
 template TNode<IntPtrT> CodeStubAssembler::ToKeyIndex<TransitionArray>(
     TNode<Uint32T>);
 
+#ifndef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
 template <>
 TNode<Uint32T> CodeStubAssembler::GetSortedKeyIndex<DescriptorArray>(
     TNode<DescriptorArray> descriptors, TNode<Uint32T> descriptor_number) {
@@ -12139,6 +11919,7 @@ TNode<Uint32T> CodeStubAssembler::GetSortedKeyIndex<DescriptorArray>(
       DescriptorArrayGetDetails(descriptors, descriptor_number);
   return DecodeWord32<PropertyDetails::DescriptorPointer>(details);
 }
+#endif  // !V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
 
 template <>
 TNode<Uint32T> CodeStubAssembler::GetSortedKeyIndex<TransitionArray>(
@@ -12171,6 +11952,74 @@ TNode<Uint32T> CodeStubAssembler::DescriptorArrayGetDetails(
       descriptors, DescriptorArray::kHeaderSize,
       EntryIndexToIndex<DescriptorArray>(descriptor_number), details_offset));
 }
+
+#ifdef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+void CodeStubAssembler::LookupTable(TNode<Name> unique_name,
+                                    TNode<DescriptorArray> descriptors,
+                                    TNode<Uint32T> number_of_valid_entries,
+                                    Label* if_found,
+                                    TVariable<IntPtrT>* var_name_index,
+                                    Label* if_not_found) {
+  using Table = DescriptorLookupTable;
+  Comment("LookupTable");
+  TNode<UnionOf<DescriptorLookupTable, Undefined>> maybe_lookup_table =
+      LoadObjectField<UnionOf<DescriptorLookupTable, Undefined>>(
+          descriptors, offsetof(DescriptorArray, lookup_table_));
+  CSA_DCHECK(this, IsNotUndefined(maybe_lookup_table));
+  TNode<DescriptorLookupTable> lookup_table = CAST(maybe_lookup_table);
+
+  TNode<Uint32T> byte_length = LoadFixedArrayBaseLengthAsUint32(lookup_table);
+  TNode<Uint32T> capacity = Unsigned(Word32Shr(byte_length, Int32Constant(2)));
+  TNode<Uint32T> mask = Unsigned(Int32Sub(capacity, Int32Constant(1)));
+  TNode<Uint32T> hash = LoadNameHashAssumeComputed(unique_name);
+  CSA_DCHECK(this, Word32NotEqual(hash, Int32Constant(0)));
+  TNode<Uint32T> hash_tag =
+      Unsigned(Word32Shr(hash, Int32Constant(Table::kHashTagShift)));
+  // No GC can happen during the probe loop below, so it is safe to precompute
+  // a raw pointer to the start of the entries array for the sake of a better
+  // code on hot paths.
+  TNode<RawPtrT> entries_base = ReinterpretCast<RawPtrT>(
+      IntPtrAdd(BitcastTaggedToWord(lookup_table),
+                IntPtrConstant(Table::OffsetOfElementAt(0) - kHeapObjectTag)));
+  // First probe.
+  TVARIABLE(Uint32T, var_count, Uint32Constant(0));
+  TVARIABLE(Uint32T, var_slot, Word32And(hash, mask));
+
+  Label probe_loop(this, {&var_count, &var_slot});
+  Goto(&probe_loop);
+  BIND(&probe_loop);
+  {
+    TNode<IntPtrT> offset = Signed(
+        WordShl(ChangeUint32ToWord(var_slot.value()), IntPtrConstant(2)));
+    TNode<Uint32T> entry = UncheckedCast<Uint32T>(
+        Load(MachineType::Uint32(), entries_base, offset));
+    GotoIf(Word32Equal(entry, Int32Constant(Table::kEmptyEntry)), if_not_found);
+
+    Label next(this);
+    GotoIf(Word32NotEqual(DecodeWord32<Table::Entry::HashTagBits>(entry),
+                          hash_tag),
+           &next);
+
+    // The index stored in the entry is 1-based.
+    TNode<Uint32T> desc_index =
+        Unsigned(Int32Sub(DecodeWord32<Table::Entry::OneBasedIndexBits>(entry),
+                          Int32Constant(1)));
+    GotoIf(Uint32GreaterThanOrEqual(desc_index, number_of_valid_entries),
+           &next);
+    TNode<Name> current_name = GetKey<DescriptorArray>(descriptors, desc_index);
+    GotoIf(TaggedNotEqual(current_name, unique_name), &next);
+    *var_name_index = ToKeyIndex<DescriptorArray>(desc_index);
+    Goto(if_found);
+
+    BIND(&next);
+    // Next probe.
+    var_count = Unsigned(Int32Add(var_count.value(), Int32Constant(1)));
+    var_slot = Unsigned(
+        Word32And(Int32Add(var_slot.value(), var_count.value()), mask));
+    Goto(&probe_loop);
+  }
+}
+#endif  // V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
 
 template <typename Array>
 void CodeStubAssembler::LookupBinary(TNode<Name> unique_name,
@@ -12377,8 +12226,7 @@ void CodeStubAssembler::ForEachEnumerableOwnProperty(
           }
           BIND(&if_found_dict);
           {
-            TNode<PropertyDictionary> dictionary =
-                CAST(var_meta_storage.value());
+            TNode<NameDictionary> dictionary = CAST(var_meta_storage.value());
             TNode<IntPtrT> entry = var_entry.value();
 
             TNode<Uint32T> details = LoadDetailsByKeyIndex(dictionary, entry);
@@ -12389,7 +12237,7 @@ void CodeStubAssembler::ForEachEnumerableOwnProperty(
 
             var_details = details;
             var_value_or_accessor =
-                LoadValueByKeyIndex<PropertyDictionary>(dictionary, entry);
+                LoadValueByKeyIndex<NameDictionary>(dictionary, entry);
             Goto(&if_found);
           }
 
@@ -12401,12 +12249,10 @@ void CodeStubAssembler::ForEachEnumerableOwnProperty(
               TVARIABLE(Object, var_value);
               Label value_ready(this), slow_load(this, Label::kDeferred);
 
-              var_value = TNode<Object>(
-                  CodeStubAssembler::
-                      CallGetterIfAccessorAndBailoutOnLazyClosures(
-                          value_or_accessor, object, var_details.value(),
-                          context, object, kExpectingJSReceiver, next_key,
-                          &slow_load, kCallJSGetterUseCachedName));
+              var_value = CallGetterIfAccessor(
+                  value_or_accessor, object, var_details.value(), context,
+                  object, kExpectingJSReceiver, next_key, &slow_load,
+                  kCallJSGetterUseCachedName);
               Goto(&value_ready);
 
               BIND(&slow_load);
@@ -12607,18 +12453,25 @@ void CodeStubAssembler::Lookup(TNode<Name> unique_name, TNode<Array> array,
     number_of_valid_entries = NumberOfEntries(array);
   }
   GotoIf(Word32Equal(number_of_valid_entries, Int32Constant(0)), if_not_found);
-  Label linear_search(this), binary_search(this);
+  Label linear_search(this), non_linear_search(this);
   Branch(
       Uint32LessThanOrEqual(number_of_valid_entries,
                             Int32Constant(Array::kMaxElementsForLinearSearch)),
-      &linear_search, &binary_search);
+      &linear_search, &non_linear_search);
   BIND(&linear_search);
   {
     LookupLinear<Array>(unique_name, array, number_of_valid_entries, if_found,
                         var_name_index, if_not_found);
   }
-  BIND(&binary_search);
+  BIND(&non_linear_search);
   {
+#ifdef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+    if constexpr (std::is_same_v<Array, DescriptorArray>) {
+      LookupTable(unique_name, array, number_of_valid_entries, if_found,
+                  var_name_index, if_not_found);
+      return;
+    }
+#endif  // V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
     LookupBinary<Array>(unique_name, array, number_of_valid_entries, if_found,
                         var_name_index, if_not_found);
   }
@@ -12646,11 +12499,11 @@ void CodeStubAssembler::TryLookupPropertyInSimpleObject(
   }
   BIND(&if_isslowmap);
   {
-    TNode<PropertyDictionary> dictionary = CAST(LoadSlowProperties(object));
+    TNode<NameDictionary> dictionary = CAST(LoadSlowProperties(object));
     *var_meta_storage = dictionary;
 
-    NameDictionaryLookup<PropertyDictionary>(
-        dictionary, unique_name, if_found_dict, var_name_index, if_not_found);
+    NameDictionaryLookup<NameDictionary>(dictionary, unique_name, if_found_dict,
+                                         var_name_index, if_not_found);
   }
 }
 
@@ -12899,29 +12752,19 @@ template void CodeStubAssembler::LoadPropertyFromDictionary(
     TNode<NameDictionary> dictionary, TNode<IntPtrT> name_index,
     TVariable<Uint32T>* var_details, TVariable<Object>* var_value);
 
-template void CodeStubAssembler::LoadPropertyFromDictionary(
-    TNode<SwissNameDictionary> dictionary, TNode<IntPtrT> name_index,
-    TVariable<Uint32T>* var_details, TVariable<Object>* var_value);
-
-TNode<Object> CodeStubAssembler::CallGetterIfAccessorAndBailoutOnLazyClosures(
+TNode<Object> CodeStubAssembler::CallGetterIfAccessor(
     TNode<Object> value, std::optional<TNode<JSReceiver>> holder,
     TNode<Uint32T> details, TNode<Context> context, TNode<JSAny> receiver,
     ExpectedReceiverMode expected_receiver_mode, TNode<Object> name,
     Label* if_bailout, GetOwnPropertyMode mode) {
   TVARIABLE(Object, var_value, value);
-  Label done(this), if_accessor_info(this, Label::kDeferred), if_data(this),
-      if_not_data(this);
+  Label done(this), if_accessor_info(this, Label::kDeferred),
+      if_not_data(this, Label::kDeferred);
 
   TNode<Uint32T> kind = DecodeWord32<PropertyDetails::KindField>(details);
   Branch(
       Word32Equal(kind, Int32Constant(static_cast<int>(PropertyKind::kData))),
-      &if_data, &if_not_data);
-
-  BIND(&if_data);
-  {
-    GotoIfLazyClosure(CAST(value), if_bailout);
-    Goto(&done);
-  }
+      &done, &if_not_data);
 
   BIND(&if_not_data);
   // Accessor case.
@@ -13120,7 +12963,7 @@ void CodeStubAssembler::TryGetOwnProperty(
   }
   BIND(&if_found_dict);
   {
-    TNode<PropertyDictionary> dictionary = CAST(var_meta_storage.value());
+    TNode<NameDictionary> dictionary = CAST(var_meta_storage.value());
     TNode<IntPtrT> entry = var_entry.value();
     LoadPropertyFromDictionary(dictionary, entry, var_details, var_value);
 
@@ -13142,7 +12985,7 @@ void CodeStubAssembler::TryGetOwnProperty(
     if (var_raw_value) {
       *var_raw_value = *var_value;
     }
-    TNode<Object> value = CallGetterIfAccessorAndBailoutOnLazyClosures(
+    TNode<Object> value = CallGetterIfAccessor(
         var_value->value(), object, var_details->value(), context, receiver,
         expected_receiver_mode, unique_name, if_bailout, mode);
     *var_value = value;
@@ -13155,17 +12998,18 @@ void CodeStubAssembler::InitializePropertyDescriptorObject(
     TNode<Uint32T> details, Label* if_bailout) {
   Label if_data_property(this), if_accessor_property(this),
       test_configurable(this), test_property_type(this), done(this);
-  TVARIABLE(Smi, flags,
-            SmiConstant(PropertyDescriptorObject::HasEnumerableBit::kMask |
-                        PropertyDescriptorObject::HasConfigurableBit::kMask));
+  TVARIABLE(
+      Smi, flags,
+      SmiConstant(PropertyDescriptorObject::Flags::HasEnumerableBit::kMask |
+                  PropertyDescriptorObject::Flags::HasConfigurableBit::kMask));
 
   {  // test enumerable
     TNode<Uint32T> dont_enum =
         Uint32Constant(DONT_ENUM << PropertyDetails::AttributesField::kShift);
     GotoIf(Word32And(details, dont_enum), &test_configurable);
-    flags =
-        SmiOr(flags.value(),
-              SmiConstant(PropertyDescriptorObject::IsEnumerableBit::kMask));
+    flags = SmiOr(
+        flags.value(),
+        SmiConstant(PropertyDescriptorObject::Flags::IsEnumerableBit::kMask));
     Goto(&test_configurable);
   }
 
@@ -13174,9 +13018,9 @@ void CodeStubAssembler::InitializePropertyDescriptorObject(
     TNode<Uint32T> dont_delete =
         Uint32Constant(DONT_DELETE << PropertyDetails::AttributesField::kShift);
     GotoIf(Word32And(details, dont_delete), &test_property_type);
-    flags =
-        SmiOr(flags.value(),
-              SmiConstant(PropertyDescriptorObject::IsConfigurableBit::kMask));
+    flags = SmiOr(
+        flags.value(),
+        SmiConstant(PropertyDescriptorObject::Flags::IsConfigurableBit::kMask));
     Goto(&test_property_type);
   }
 
@@ -13213,9 +13057,10 @@ void CodeStubAssembler::InitializePropertyDescriptorObject(
     setter = BailoutIfTemplateInfo(setter);
 
     Label bind_undefined(this, Label::kDeferred), return_result(this);
-    flags = SmiOr(flags.value(),
-                  SmiConstant(PropertyDescriptorObject::HasGetBit::kMask |
-                              PropertyDescriptorObject::HasSetBit::kMask));
+    flags =
+        SmiOr(flags.value(),
+              SmiConstant(PropertyDescriptorObject::Flags::HasGetBit::kMask |
+                          PropertyDescriptorObject::Flags::HasSetBit::kMask));
     StoreObjectField(descriptor, offsetof(PropertyDescriptorObject, flags_),
                      flags.value());
     StoreObjectField(descriptor, offsetof(PropertyDescriptorObject, value_),
@@ -13230,14 +13075,16 @@ void CodeStubAssembler::InitializePropertyDescriptorObject(
   BIND(&if_data_property);
   {
     Label store_fields(this);
-    flags = SmiOr(flags.value(),
-                  SmiConstant(PropertyDescriptorObject::HasValueBit::kMask |
-                              PropertyDescriptorObject::HasWritableBit::kMask));
+    flags = SmiOr(
+        flags.value(),
+        SmiConstant(PropertyDescriptorObject::Flags::HasValueBit::kMask |
+                    PropertyDescriptorObject::Flags::HasWritableBit::kMask));
     TNode<Uint32T> read_only =
         Uint32Constant(READ_ONLY << PropertyDetails::AttributesField::kShift);
     GotoIf(Word32And(details, read_only), &store_fields);
-    flags = SmiOr(flags.value(),
-                  SmiConstant(PropertyDescriptorObject::IsWritableBit::kMask));
+    flags = SmiOr(
+        flags.value(),
+        SmiConstant(PropertyDescriptorObject::Flags::IsWritableBit::kMask));
     Goto(&store_fields);
 
     BIND(&store_fields);
@@ -13350,17 +13197,14 @@ TNode<JSAny> CodeStubAssembler::GetInterestingProperty(
       TNode<Object> properties =
           LoadObjectField(holder, offsetof(JSObject, properties_or_hash_));
       CSA_DCHECK(this, TaggedIsNotSmi(properties));
-      CSA_DCHECK(this, IsPropertyDictionary(CAST(properties)));
-      // TODO(pthier): Support swiss dictionaries.
-      if constexpr (!V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-        TNode<Smi> flags =
-            GetNameDictionaryFlags<NameDictionary>(CAST(properties));
-        GotoIf(IsSetSmi(flags,
-                        NameDictionary::MayHaveInterestingPropertiesBit::kMask),
-               &lookup);
-        *var_holder = LoadMapPrototype(holder_map);
-        *var_holder_map = LoadMap((*var_holder).value());
-      }
+      CSA_DCHECK(this, IsNameDictionary(CAST(properties)));
+      TNode<Smi> flags = GetNameDictionaryFlags(CAST(properties));
+      GotoIf(IsSetSmi(
+                 flags,
+                 NameDictionary::Flags::MayHaveInterestingPropertiesBit::kMask),
+             &lookup);
+      *var_holder = LoadMapPrototype(holder_map);
+      *var_holder_map = LoadMap((*var_holder).value());
       Goto(&loop);
     }
   }
@@ -15174,13 +15018,7 @@ void CodeStubAssembler::EmitElementStore(
       StoreElement(elements, elements_kind, intptr_key, float_value.value());
     }
   } else {
-    if (elements_kind == SHARED_ARRAY_ELEMENTS) {
-      TVARIABLE(Object, shared_value, value);
-      SharedValueBarrier(context, &shared_value);
-      StoreElement(elements, elements_kind, intptr_key, shared_value.value());
-    } else {
-      StoreElement(elements, elements_kind, intptr_key, value);
-    }
+    StoreElement(elements, elements_kind, intptr_key, value);
   }
 }
 
@@ -15218,8 +15056,8 @@ TNode<FixedArrayBase> CodeStubAssembler::CheckForCapacityGrow(
 
     BIND(&grow_bailout);
     {
-      GotoIf(IntPtrLessThan(key, IntPtrConstant(0)), bailout);
-      TNode<Number> tagged_key = ChangeUintPtrToTagged(Unsigned(key));
+      GotoIfNot(IsValidPositiveSmi(key), bailout);
+      TNode<Smi> tagged_key = SmiTag(key);
       TNode<Object> maybe_elements = CallRuntime(
           Runtime::kGrowArrayElements, NoContextConstant(), object, tagged_key);
       GotoIf(TaggedIsSmi(maybe_elements), bailout);
@@ -15275,7 +15113,7 @@ void CodeStubAssembler::TransitionElementsKind(TNode<JSObject> object,
                                                Label* bailout) {
   DCHECK(!IsHoleyElementsKind(from_kind) || IsHoleyElementsKind(to_kind));
   if (AllocationSite::ShouldTrack(from_kind, to_kind)) {
-    TrapAllocationMemento(object, bailout);
+    TrapAllocationSiteInCache(object, bailout);
   }
 
   if (!IsSimpleMapChangeTransition(from_kind, to_kind)) {
@@ -15306,95 +15144,67 @@ void CodeStubAssembler::TransitionElementsKind(TNode<JSObject> object,
   StoreMap(object, map);
 }
 
-void CodeStubAssembler::TrapAllocationMemento(TNode<JSObject> object,
-                                              Label* memento_found) {
-  DCHECK(V8_ALLOCATION_SITE_TRACKING_BOOL);
-  Comment("[ TrapAllocationMemento");
-  Label no_memento_found(this);
-  Label top_check(this), map_check(this);
-
-  TNode<ExternalReference> new_space_top_address =
-      IsolateField(IsolateFieldId::kNewAllocationInfoTop);
-  const int kMementoMapOffset =
-      ALIGN_TO_ALLOCATION_ALIGNMENT(JSArray::kHeaderSize);
-  const int kMementoLastWordOffset =
-      kMementoMapOffset + sizeof(AllocationMemento) - kTaggedSize;
-
-  // Bail out if the object is not in new space.
-  TNode<IntPtrT> object_word = BitcastTaggedToWord(object);
-  // TODO(v8:11641): Skip TrapAllocationMemento when allocation-site
-  // tracking is disabled.
-  TNode<IntPtrT> object_page_header = MemoryChunkFromAddress(object_word);
-  {
-    TNode<IntPtrT> page_flags = Load<IntPtrT>(
-        object_page_header, IntPtrConstant(MemoryChunk::FlagsOffset()));
-    if constexpr (v8_flags.sticky_mark_bits.value()) {
-#if V8_ENABLE_STICKY_MARK_BITS_BOOL
-      // Pages with only old objects contain no mementos.
-      GotoIfNot(
-          WordEqual(
-              WordAnd(page_flags,
-                      IntPtrConstant(
-                          MemoryChunk::STICKY_MARK_BIT_CONTAINS_ONLY_OLD)),
-              IntPtrConstant(0)),
-          &no_memento_found);
-#endif
-    } else {
-      GotoIf(WordEqual(
-                 WordAnd(page_flags,
-                         IntPtrConstant(MemoryChunk::kIsInYoungGenerationMask)),
-                 IntPtrConstant(0)),
-             &no_memento_found);
-    }
-    // TODO(v8:11799): Support allocation memento for a large object by
-    // allocating additional word for the memento after the large object.
-    GotoIf(WordNotEqual(WordAnd(page_flags,
-                                IntPtrConstant(MemoryChunk::kIsLargePageMask)),
-                        IntPtrConstant(0)),
-           &no_memento_found);
-  }
-
-  TNode<IntPtrT> memento_last_word = IntPtrAdd(
-      object_word, IntPtrConstant(kMementoLastWordOffset - kHeapObjectTag));
-  TNode<IntPtrT> memento_last_word_page_header =
-      MemoryChunkFromAddress(memento_last_word);
-
-  TNode<IntPtrT> new_space_top = Load<IntPtrT>(new_space_top_address);
-  TNode<IntPtrT> new_space_top_page_header =
-      MemoryChunkFromAddress(new_space_top);
-
-  // If the object is in new space, we need to check whether respective
-  // potential memento object is on the same page as the current top.
-  GotoIf(WordEqual(memento_last_word_page_header, new_space_top_page_header),
-         &top_check);
-
-  // The object is on a different page than allocation top. Bail out if the
-  // object sits on the page boundary as no memento can follow and we cannot
-  // touch the memory following it.
-  Branch(WordEqual(object_page_header, memento_last_word_page_header),
-         &map_check, &no_memento_found);
-
-  // If top is on the same page as the current object, we need to check whether
-  // we are below top.
-  BIND(&top_check);
-  {
-    Branch(UintPtrGreaterThanOrEqual(memento_last_word, new_space_top),
-           &no_memento_found, &map_check);
-  }
-
-  // Memento map check.
-  BIND(&map_check);
-  {
-    TNode<AnyTaggedT> maybe_mapword =
-        LoadObjectField(object, kMementoMapOffset);
-    TNode<AnyTaggedT> memento_mapword =
-        LoadRootMapWord(RootIndex::kAllocationMementoMap);
-    Branch(TaggedEqual(maybe_mapword, memento_mapword), memento_found,
-           &no_memento_found);
-  }
-  BIND(&no_memento_found);
-  Comment("] TrapAllocationMemento");
+// LINT.IfChange(AllocationSiteCache)
+TNode<RawPtrT> CodeStubAssembler::GetAllocationSiteCacheEntry(
+    TNode<HeapObject> object) {
+  TNode<Word32T> object_word =
+      TruncateIntPtrToInt32(BitcastTaggedToWord(object));
+  TNode<Word32T> index = Word32And(
+      Word32Xor(
+          Word32Shr(object_word, Int32Constant(AllocationSiteCache::kShift1)),
+          Word32Shr(object_word, Int32Constant(AllocationSiteCache::kShift2))),
+      Int32Constant(AllocationSiteCache::kMask));
+  static_assert(sizeof(AllocationSiteCache::Entry) == 2 * kTaggedSize);
+  TNode<IntPtrT> entry_offset = Signed(
+      ChangeUint32ToWord(Word32Shl(index, Int32Constant(kTaggedSizeLog2 + 1))));
+  TNode<RawPtrT> cache_base =
+      Load<RawPtrT>(IsolateField(IsolateFieldId::kAllocationSiteCache));
+  return RawPtrAdd(cache_base, entry_offset);
 }
+
+void CodeStubAssembler::RecordAllocationSiteInCache(
+    TNode<JSArray> object, TNode<AllocationSite> allocation_site) {
+  DCHECK(V8_ALLOCATION_SITE_TRACKING_BOOL);
+  Comment("[ RecordAllocationSiteInCache");
+  CSA_DCHECK(this, IsAllocationSite(allocation_site));
+  CSA_DCHECK(this, Word32NotEqual(LoadElementsKind(object),
+                                  Int32Constant(TERMINAL_FAST_ELEMENTS_KIND)));
+  TNode<RawPtrT> entry = GetAllocationSiteCacheEntry(object);
+  static_assert(sizeof(AllocationSiteCache::Entry) == 2 * kTaggedSize);
+  UnsafeStoreNoWriteBarrier(
+      MachineRepresentation::kTagged, entry,
+      IntPtrConstant(offsetof(AllocationSiteCache::Entry, object)), object);
+  UnsafeStoreNoWriteBarrier(
+      MachineRepresentation::kTagged, entry,
+      IntPtrConstant(offsetof(AllocationSiteCache::Entry, site)),
+      allocation_site);
+  Comment("] RecordAllocationSiteInCache");
+}
+
+void CodeStubAssembler::TrapAllocationSiteInCache(TNode<JSObject> object,
+                                                  Label* site_found) {
+  DCHECK(V8_ALLOCATION_SITE_TRACKING_BOOL);
+  Comment("[ TrapAllocationSiteInCache");
+  Label no_site_found(this);
+
+  TNode<RawPtrT> entry = GetAllocationSiteCacheEntry(object);
+  TNode<IntPtrT> object_offset =
+      IntPtrConstant(offsetof(AllocationSiteCache::Entry, object));
+  if (COMPRESS_POINTERS_BOOL) {
+    TNode<Int32T> object_word =
+        TruncateIntPtrToInt32(BitcastTaggedToWord(object));
+    TNode<Int32T> cached_object = Load<Int32T>(entry, object_offset);
+    Branch(Word32Equal(cached_object, object_word), site_found, &no_site_found);
+  } else {
+    TNode<IntPtrT> object_word = BitcastTaggedToWord(object);
+    TNode<IntPtrT> cached_object = Load<IntPtrT>(entry, object_offset);
+    Branch(WordEqual(cached_object, object_word), site_found, &no_site_found);
+  }
+
+  BIND(&no_site_found);
+  Comment("] TrapAllocationSiteInCache");
+}
+// LINT.ThenChange(/src/objects/allocation-site-inl.h:AllocationSiteCache)
 
 TNode<IntPtrT> CodeStubAssembler::MemoryChunkFromAddress(
     TNode<IntPtrT> address) {
@@ -15419,19 +15229,17 @@ TNode<IntPtrT> CodeStubAssembler::BasePageFromMemoryChunk(
                         MemoryChunkConstants::kMetadataPointerTableSizeMask));
   TNode<IntPtrT> offset = ChangeInt32ToIntPtr(
       Word32Shl(index, UniqueUint32Constant(kBasePageTableEntrySizeLog2)));
-  static_assert(offsetof(IsolateGroup::BasePageTableEntry, metadata_) == 0);
-  TNode<IntPtrT> metadata = Load<IntPtrT>(table, offset);
-  // Check that the Metadata belongs to this Chunk, since an attacker with write
-  // inside the sandbox could've swapped the index.
-  TNode<IntPtrT> metadata_chunk = MemoryChunkFromAddress(
-      Load<IntPtrT>(metadata, IntPtrConstant(BasePage::AreaStartOffset())));
-  CSA_CHECK(this, WordEqual(metadata_chunk, address));
+  TNode<RawPtrT> entry = RawPtrAdd(table, offset);
 
-  // Check that the page is accessible from the current isolate.
-  TNode<RawPtrT> isolate = Load<RawPtrT>(
-      table,
-      IntPtrAdd(offset, IntPtrConstant(offsetof(
-                            IsolateGroup::BasePageTableEntry, isolate_))));
+  // Check that the page is accessible from the current isolate before
+  // dereferencing `metadata` to prevent UAF if another isolate concurrently
+  // frees its page. Use an acquire load matching
+  // BasePageTableEntry::SetMetadata so subsequent loads from `metadata_` cannot
+  // be reordered before this check.
+  static_assert(kSystemPointerSize == sizeof(uint64_t));
+  TNode<RawPtrT> isolate = ReinterpretCast<RawPtrT>(AtomicLoad64<AtomicUint64>(
+      AtomicMemoryOrder::kAcqRel, entry,
+      IntPtrConstant(offsetof(IsolateGroup::BasePageTableEntry, isolate_))));
   TNode<RawPtrT> current_isolate = UncheckedCast<RawPtrT>(
       ExternalConstant(ExternalReference::isolate_address()));
   CSA_CHECK(
@@ -15441,6 +15249,14 @@ TNode<IntPtrT> CodeStubAssembler::BasePageFromMemoryChunk(
                    isolate,
                    IntPtrConstant(IsolateGroup::BasePageTableEntry::
                                       kReadOnlyOrSharedEntryIsolateSentinel))));
+
+  static_assert(offsetof(IsolateGroup::BasePageTableEntry, metadata_) == 0);
+  TNode<IntPtrT> metadata = Load<IntPtrT>(entry, IntPtrConstant(0));
+  // Check that the Metadata belongs to this Chunk, since an attacker with write
+  // inside the sandbox could've swapped the index.
+  TNode<IntPtrT> metadata_chunk = MemoryChunkFromAddress(
+      Load<IntPtrT>(metadata, IntPtrConstant(BasePage::AreaStartOffset())));
+  CSA_CHECK(this, WordEqual(metadata_chunk, address));
   return metadata;
 #else
   return Load<IntPtrT>(address, IntPtrConstant(MemoryChunk::MetadataOffset()));
@@ -15454,9 +15270,9 @@ TNode<IntPtrT> CodeStubAssembler::BasePageFromAddress(TNode<IntPtrT> address) {
 
 TNode<AllocationSite> CodeStubAssembler::CreateAllocationSiteInFeedbackVector(
     TNode<FeedbackVector> feedback_vector, TNode<UintPtrT> slot) {
-  TNode<IntPtrT> size = IntPtrConstant(sizeof(AllocationSiteWithWeakNext));
-  TNode<HeapObject> site = Allocate(size, AllocationFlag::kPretenured);
-  StoreMapNoWriteBarrier(site, RootIndex::kAllocationSiteWithWeakNextMap);
+  TNode<IntPtrT> size = IntPtrConstant(sizeof(AllocationSite));
+  TNode<HeapObject> site = Allocate(size, AllocationFlag::kOld);
+  StoreMapNoWriteBarrier(site, RootIndex::kAllocationSiteMap);
   // Should match AllocationSite::Initialize.
   TNode<WordT> field = UpdateWord<AllocationSite::ElementsKindBits>(
       IntPtrConstant(0), UintPtrConstant(GetInitialFastElementsKind()));
@@ -15469,33 +15285,9 @@ TNode<AllocationSite> CodeStubAssembler::CreateAllocationSiteInFeedbackVector(
   StoreObjectFieldNoWriteBarrier(site, offsetof(AllocationSite, nested_site_),
                                  zero);
 
-  // Pretenuring calculation field.
-  StoreObjectFieldNoWriteBarrier(
-      site, offsetof(AllocationSite, pretenure_data_), Int32Constant(0));
-
-  // Pretenuring memento creation count field.
-  StoreObjectFieldNoWriteBarrier(
-      site, offsetof(AllocationSite, pretenure_create_count_),
-      Int32Constant(0));
-
   // Store an empty fixed array for the code dependency.
   StoreObjectFieldRoot(site, offsetof(AllocationSite, dependent_code_),
                        DependentCode::kEmptyDependentCode);
-
-  // Link the object to the allocation site list
-  TNode<ExternalReference> site_list = ExternalConstant(
-      ExternalReference::allocation_sites_list_address(isolate()));
-  TNode<Object> next_site =
-      LoadBufferObject(ReinterpretCast<RawPtrT>(site_list), 0);
-
-  // TODO(mvstanton): This is a store to a weak pointer, which we may want to
-  // mark as such in order to skip the write barrier, once we have a unified
-  // system for weakness. For now we decided to keep it like this because having
-  // an initial write barrier backed store makes this pointer strong until the
-  // next GC, and allocation sites are designed to survive several GCs anyway.
-  StoreObjectField(site, offsetof(AllocationSiteWithWeakNext, weak_next_),
-                   next_site);
-  StoreFullTaggedNoWriteBarrier(site_list, site);
 
   StoreFeedbackVectorSlot(feedback_vector, slot, site);
   return CAST(site);
@@ -15677,6 +15469,24 @@ void CodeStubAssembler::BuildFastLoop(
 }
 
 // Instantiate BuildFastLoop for IntPtrT, UintPtrT and RawPtrT.
+template V8_EXPORT_PRIVATE void CodeStubAssembler::BuildFastLoop<IntPtrT>(
+    const VariableList& vars, TVariable<IntPtrT>& var_index,
+    TNode<IntPtrT> start_index, TNode<IntPtrT> end_index,
+    const FastLoopBody<IntPtrT>& body, TNode<IntPtrT> increment,
+    LoopUnrollingMode unrolling_mode, IndexAdvanceMode advance_mode,
+    IndexAdvanceDirection advance_direction);
+template V8_EXPORT_PRIVATE void CodeStubAssembler::BuildFastLoop<UintPtrT>(
+    const VariableList& vars, TVariable<UintPtrT>& var_index,
+    TNode<UintPtrT> start_index, TNode<UintPtrT> end_index,
+    const FastLoopBody<UintPtrT>& body, TNode<UintPtrT> increment,
+    LoopUnrollingMode unrolling_mode, IndexAdvanceMode advance_mode,
+    IndexAdvanceDirection advance_direction);
+template V8_EXPORT_PRIVATE void CodeStubAssembler::BuildFastLoop<RawPtrT>(
+    const VariableList& vars, TVariable<RawPtrT>& var_index,
+    TNode<RawPtrT> start_index, TNode<RawPtrT> end_index,
+    const FastLoopBody<RawPtrT>& body, TNode<RawPtrT> increment,
+    LoopUnrollingMode unrolling_mode, IndexAdvanceMode advance_mode,
+    IndexAdvanceDirection advance_direction);
 template V8_EXPORT_PRIVATE void CodeStubAssembler::BuildFastLoop<IntPtrT>(
     const VariableList& vars, TVariable<IntPtrT>& var_index,
     TNode<IntPtrT> start_index, TNode<IntPtrT> end_index,
@@ -18027,7 +17837,7 @@ TNode<Boolean> CodeStubAssembler::StrictEqual(
   //         }
   //       } else if (lhs->IsBigInt()) {
   //         if (rhs->IsBigInt()) {
-  //           return %BigIntEqualToBigInt(lhs, rhs);
+  //           return %BigIntEqual(lhs, rhs);
   //         } else {
   //           return false;
   //         }
@@ -18479,8 +18289,8 @@ void CodeStubAssembler::BranchIfSameValue(TNode<Object> lhs, TNode<Object> rhs,
             BIND(&if_lhsisbigint);
             {
               GotoIfNot(IsBigInt(CAST(rhs)), if_false);
-              const TNode<Object> result = CallRuntime(
-                  Runtime::kBigIntEqualToBigInt, NoContextConstant(), lhs, rhs);
+              const TNode<Object> result = CallBuiltin(
+                  Builtin::kBigIntEqual, NoContextConstant(), lhs, rhs);
               Branch(IsTrue(result), if_true, if_false);
             }
           }
@@ -18853,11 +18663,11 @@ TNode<HeapObject> CodeStubAssembler::GetSuperConstructor(
 }
 
 void CodeStubAssembler::FindNonDefaultConstructor(
-    TNode<JSFunction> this_function, TVariable<Object>& constructor,
+    TNode<Object> super_constructor, TVariable<Object>& constructor,
     Label* found_default_base_ctor, Label* found_something_else) {
   Label loop(this, &constructor);
 
-  constructor = GetSuperConstructor(this_function);
+  constructor = super_constructor;
 
   // Disable the optimization if the debugger is active, so that we can still
   // put breakpoints into default constructors.
@@ -19768,7 +19578,7 @@ TNode<UintPtrT>
 CodeStubAssembler::LoadVariableLengthJSArrayBufferViewByteLength(
     TNode<JSArrayBufferView> array, TNode<JSArrayBuffer> buffer,
     TypedArrayAccessMode mode, Label* fail) {
-  Label is_gsab(this), is_rab(this), end(this);
+  Label is_gsab(this, Label::kDeferred), is_rab(this), end(this);
   TVARIABLE(UintPtrT, result);
   TNode<UintPtrT> array_byte_offset = LoadJSArrayBufferViewByteOffset(array);
 
@@ -19915,7 +19725,8 @@ TNode<BoolT> CodeStubAssembler::IsJSArrayBufferViewDetachedOrOutOfBoundsBoolean(
   return result.value();
 }
 
-void CodeStubAssembler::CheckJSTypedArrayIndex(
+// https://tc39.es/ecma262/#sec-isvalidintegerindex
+void CodeStubAssembler::CheckIsValidIntegerIndex(
     TNode<JSTypedArray> typed_array, TNode<UintPtrT> index,
     Label* detached_or_out_of_bounds) {
   TNode<UintPtrT> len = LoadJSTypedArrayLengthAndValidate(
@@ -20252,15 +20063,13 @@ TNode<Uint32T> CodeStubAssembler::PromiseHookFlags() {
     ExternalReference::promise_hook_flags_address(isolate())));
 }
 
-TNode<BoolT> CodeStubAssembler::IsAnyPromiseHookEnabled(TNode<Uint32T> flags) {
-  uint32_t mask = Isolate::PromiseHookFields::HasContextPromiseHook::kMask |
-                  Isolate::PromiseHookFields::HasIsolatePromiseHook::kMask;
-  return IsSetWord32(flags, mask);
-}
-
 TNode<BoolT> CodeStubAssembler::IsIsolatePromiseHookEnabled(
     TNode<Uint32T> flags) {
+#ifdef V8_ENABLE_PROMISE_HOOKS
   return IsSetWord32<Isolate::PromiseHookFields::HasIsolatePromiseHook>(flags);
+#else
+  return Int32FalseConstant();
+#endif  // V8_ENABLE_PROMISE_HOOKS
 }
 
 #ifdef V8_ENABLE_JAVASCRIPT_PROMISE_HOOKS
@@ -20273,19 +20082,29 @@ TNode<BoolT> CodeStubAssembler::IsContextPromiseHookEnabled(
 TNode<BoolT>
 CodeStubAssembler::IsIsolatePromiseHookEnabledOrHasAsyncEventDelegate(
     TNode<Uint32T> flags) {
+#ifdef V8_ENABLE_PROMISE_HOOKS
   uint32_t mask = Isolate::PromiseHookFields::HasIsolatePromiseHook::kMask |
                   Isolate::PromiseHookFields::HasAsyncEventDelegate::kMask;
   return IsSetWord32(flags, mask);
+#else
+  return IsSetWord32<Isolate::PromiseHookFields::HasAsyncEventDelegate>(flags);
+#endif  // V8_ENABLE_PROMISE_HOOKS
 }
 
 // LINT.IfChange(PromiseHookFlags)
 TNode<BoolT> CodeStubAssembler::
     IsIsolatePromiseHookEnabledOrDebugIsActiveOrHasAsyncEventDelegate(
         TNode<Uint32T> flags) {
+#ifdef V8_ENABLE_PROMISE_HOOKS
   uint32_t mask = Isolate::PromiseHookFields::HasIsolatePromiseHook::kMask |
                   Isolate::PromiseHookFields::HasAsyncEventDelegate::kMask |
                   Isolate::PromiseHookFields::IsDebugActive::kMask;
   return IsSetWord32(flags, mask);
+#else
+  // Without V8_ENABLE_PROMISE_HOOKS, only HasAsyncEventDelegate and
+  // IsDebugActive can ever be set in promise_hook_flags_.
+  return NeedsAnyPromiseHooks(flags);
+#endif  // V8_ENABLE_PROMISE_HOOKS
 }
 // LINT.ThenChange(../compiler/turboshaft/wasm-wrappers.h:PromiseHookFlags)
 
@@ -20635,29 +20454,11 @@ TNode<Map> CodeStubAssembler::CheckEnumCache(TNode<JSReceiver> receiver,
     TNode<Smi> length;
     TNode<HeapObject> properties = LoadSlowProperties(receiver);
 
-    // g++ version 8 has a bug when using `if constexpr(false)` with a lambda:
-    // https://gcc.gnu.org/bugzilla/show_bug.cgi?id=85149
-    // TODO(miladfarca): Use `if constexpr` once all compilers handle this
-    // properly.
-    CSA_DCHECK(this, Word32Or(IsPropertyDictionary(properties),
+    CSA_DCHECK(this, Word32Or(IsNameDictionary(properties),
                               IsGlobalDictionary(properties)));
-    if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      length = Select<Smi>(
-          IsPropertyDictionary(properties),
-          [=, this] {
-            return GetNumberOfElements(
-                UncheckedCast<PropertyDictionary>(properties));
-          },
-          [=, this] {
-            return GetNumberOfElements(
-                UncheckedCast<GlobalDictionary>(properties));
-          });
-
-    } else {
-      static_assert(static_cast<int>(NameDictionary::kNumberOfElementsIndex) ==
-                    static_cast<int>(GlobalDictionary::kNumberOfElementsIndex));
-      length = GetNumberOfElements(UncheckedCast<HashTableBase>(properties));
-    }
+    static_assert(static_cast<int>(NameDictionary::kNumberOfElementsIndex) ==
+                  static_cast<int>(GlobalDictionary::kNumberOfElementsIndex));
+    length = GetNumberOfElements(UncheckedCast<HashTableBase>(properties));
 
     GotoIfNot(TaggedEqual(length, SmiConstant(0)), if_runtime);
     // Check that there are no elements on the {receiver} and its prototype
@@ -21081,14 +20882,6 @@ TNode<Smi> CodeStubAssembler::InitializeAndMaybeRefillMathRandom(
                             std::make_pair(type_tagged, native_context)));
 }
 
-TNode<String> CodeStubAssembler::TaggedToDirectString(TNode<Object> value,
-                                                      Label* fail) {
-  ToDirectStringAssembler to_direct(state(), CAST(value));
-  to_direct.TryToDirect(fail);
-  to_direct.PointerToData(fail);
-  return CAST(value);
-}
-
 PrototypeCheckAssembler::PrototypeCheckAssembler(
     compiler::CodeAssemblerState* state, Flags flags,
     TNode<NativeContext> native_context, TNode<Map> initial_prototype_map,
@@ -21103,7 +20896,6 @@ void PrototypeCheckAssembler::CheckAndBranch(TNode<HeapObject> prototype,
                                              Label* if_unmodified,
                                              Label* if_modified) {
   TNode<Map> prototype_map = LoadMap(prototype);
-  TNode<DescriptorArray> descriptors = LoadMapDescriptors(prototype_map);
 
   // The continuation of a failed fast check: if property identity checks are
   // enabled, we continue there (since they may still classify the prototype as
@@ -21125,6 +20917,7 @@ void PrototypeCheckAssembler::CheckAndBranch(TNode<HeapObject> prototype,
     // We need to make sure that relevant properties in the prototype have
     // not been tampered with. We do this by checking that their slots
     // in the prototype's descriptor array are still marked as const.
+    TNode<DescriptorArray> descriptors = LoadMapDescriptors(prototype_map);
 
     TNode<Uint32T> combined_details;
     for (int i = 0; i < properties_.length(); i++) {
@@ -21169,6 +20962,11 @@ void PrototypeCheckAssembler::CheckAndBranch(TNode<HeapObject> prototype,
 
     BIND(&property_identity_check);
 
+    // Logic below only handles maps with fast properties.
+    GotoIfMapHasSlowProperties(prototype_map, if_modified);
+
+    TNode<DescriptorArray> descriptors = LoadMapDescriptors(prototype_map);
+
     int max_descriptor_index = -1;
     for (int i = 0; i < properties_.length(); i++) {
       max_descriptor_index =
@@ -21180,9 +20978,6 @@ void PrototypeCheckAssembler::CheckAndBranch(TNode<HeapObject> prototype,
     GotoIfNot(Int32LessThan(Int32Constant(max_descriptor_index),
                             LoadNumberOfDescriptors(descriptors)),
               if_modified);
-
-    // Logic below only handles maps with fast properties.
-    GotoIfMapHasSlowProperties(prototype_map, if_modified);
 
     for (int i = 0; i < properties_.length(); i++) {
       const DescriptorIndexNameValue& p = properties_[i];
@@ -21214,791 +21009,6 @@ void PrototypeCheckAssembler::CheckAndBranch(TNode<HeapObject> prototype,
 
     Goto(if_unmodified);
   }
-}
-
-//
-// Begin of SwissNameDictionary macros
-//
-
-namespace {
-
-// Provides load and store functions that abstract over the details of accessing
-// the meta table in memory. Instead they allow using logical indices that are
-// independent from the underlying entry size in the meta table of a
-// SwissNameDictionary.
-class MetaTableAccessor {
- public:
-  MetaTableAccessor(CodeStubAssembler& csa, MachineType mt)
-      : csa{csa}, mt{mt} {}
-
-  TNode<Uint32T> Load(TNode<ByteArray> meta_table, TNode<IntPtrT> index) {
-    TNode<IntPtrT> offset = OverallOffset(meta_table, index);
-
-    return csa.UncheckedCast<Uint32T>(
-        csa.LoadFromObject(mt, meta_table, offset));
-  }
-
-  TNode<Uint32T> Load(TNode<ByteArray> meta_table, int index) {
-    return Load(meta_table, csa.IntPtrConstant(index));
-  }
-
-  void Store(TNode<ByteArray> meta_table, TNode<IntPtrT> index,
-             TNode<Uint32T> data) {
-    TNode<IntPtrT> offset = OverallOffset(meta_table, index);
-
-#ifdef DEBUG
-    int bits = mt.MemSize() * 8;
-    TNode<UintPtrT> max_value = csa.UintPtrConstant((1ULL << bits) - 1);
-
-    CSA_DCHECK(&csa, csa.UintPtrLessThanOrEqual(csa.ChangeUint32ToWord(data),
-                                                max_value));
-#endif
-
-    csa.StoreToObject(mt.representation(), meta_table, offset, data,
-                      StoreToObjectWriteBarrier::kNone);
-  }
-
-  void Store(TNode<ByteArray> meta_table, int index, TNode<Uint32T> data) {
-    Store(meta_table, csa.IntPtrConstant(index), data);
-  }
-
- private:
-  TNode<IntPtrT> OverallOffset(TNode<ByteArray> meta_table,
-                               TNode<IntPtrT> index) {
-    // TODO(v8:11330): consider using ElementOffsetFromIndex().
-
-    int offset_to_data_minus_tag =
-        OFFSET_OF_DATA_START(ByteArray) - kHeapObjectTag;
-
-    TNode<IntPtrT> overall_offset;
-    int size = mt.MemSize();
-    intptr_t constant;
-    if (csa.TryToIntPtrConstant(index, &constant)) {
-      intptr_t index_offset = constant * size;
-      overall_offset =
-          csa.IntPtrConstant(offset_to_data_minus_tag + index_offset);
-    } else {
-      TNode<IntPtrT> index_offset =
-          csa.IntPtrMul(index, csa.IntPtrConstant(size));
-      overall_offset = csa.IntPtrAdd(
-          csa.IntPtrConstant(offset_to_data_minus_tag), index_offset);
-    }
-
-#ifdef DEBUG
-    TNode<IntPtrT> byte_array_data_bytes =
-        csa.LoadFixedArrayBaseLength(meta_table);
-    TNode<IntPtrT> max_allowed_offset = csa.IntPtrAdd(
-        byte_array_data_bytes, csa.IntPtrConstant(offset_to_data_minus_tag));
-    CSA_DCHECK(&csa, csa.UintPtrLessThan(overall_offset, max_allowed_offset));
-#endif
-
-    return overall_offset;
-  }
-
-  CodeStubAssembler& csa;
-  MachineType mt;
-};
-
-// Type of functions that given a MetaTableAccessor, use its load and store
-// functions to generate code for operating on the meta table.
-using MetaTableAccessFunction = std::function<void(MetaTableAccessor&)>;
-
-// Helper function for macros operating on the meta table of a
-// SwissNameDictionary. Given a MetaTableAccessFunction, generates branching
-// code and uses the builder to generate code for each of the three possible
-// sizes per entry a meta table can have.
-void GenerateMetaTableAccess(CodeStubAssembler* csa, TNode<IntPtrT> capacity,
-                             MetaTableAccessFunction builder) {
-  MetaTableAccessor mta8 = MetaTableAccessor(*csa, MachineType::Uint8());
-  MetaTableAccessor mta16 = MetaTableAccessor(*csa, MachineType::Uint16());
-  MetaTableAccessor mta32 = MetaTableAccessor(*csa, MachineType::Uint32());
-
-  using Label = compiler::CodeAssemblerLabel;
-  Label small(csa), medium(csa), done(csa);
-
-  csa->GotoIf(
-      csa->IntPtrLessThanOrEqual(
-          capacity,
-          csa->IntPtrConstant(SwissNameDictionary::kMax1ByteMetaTableCapacity)),
-      &small);
-  csa->GotoIf(
-      csa->IntPtrLessThanOrEqual(
-          capacity,
-          csa->IntPtrConstant(SwissNameDictionary::kMax2ByteMetaTableCapacity)),
-      &medium);
-
-  builder(mta32);
-  csa->Goto(&done);
-
-  csa->Bind(&medium);
-  builder(mta16);
-  csa->Goto(&done);
-
-  csa->Bind(&small);
-  builder(mta8);
-  csa->Goto(&done);
-  csa->Bind(&done);
-}
-
-}  // namespace
-
-TNode<IntPtrT> CodeStubAssembler::LoadSwissNameDictionaryNumberOfElements(
-    TNode<SwissNameDictionary> table, TNode<IntPtrT> capacity) {
-  TNode<ByteArray> meta_table = LoadSwissNameDictionaryMetaTable(table);
-
-  TVARIABLE(Uint32T, nof, Uint32Constant(0));
-  MetaTableAccessFunction builder = [&](MetaTableAccessor& mta) {
-    nof = mta.Load(meta_table,
-                   SwissNameDictionary::kMetaTableElementCountFieldIndex);
-  };
-
-  GenerateMetaTableAccess(this, capacity, builder);
-  return ChangeInt32ToIntPtr(nof.value());
-}
-
-TNode<IntPtrT>
-CodeStubAssembler::LoadSwissNameDictionaryNumberOfDeletedElements(
-    TNode<SwissNameDictionary> table, TNode<IntPtrT> capacity) {
-  TNode<ByteArray> meta_table = LoadSwissNameDictionaryMetaTable(table);
-
-  TVARIABLE(Uint32T, nod, Uint32Constant(0));
-  MetaTableAccessFunction builder = [&](MetaTableAccessor& mta) {
-    nod =
-        mta.Load(meta_table,
-                 SwissNameDictionary::kMetaTableDeletedElementCountFieldIndex);
-  };
-
-  GenerateMetaTableAccess(this, capacity, builder);
-  return ChangeInt32ToIntPtr(nod.value());
-}
-
-void CodeStubAssembler::StoreSwissNameDictionaryEnumToEntryMapping(
-    TNode<SwissNameDictionary> table, TNode<IntPtrT> capacity,
-    TNode<IntPtrT> enum_index, TNode<Int32T> entry) {
-  TNode<ByteArray> meta_table = LoadSwissNameDictionaryMetaTable(table);
-  TNode<IntPtrT> meta_table_index = IntPtrAdd(
-      IntPtrConstant(SwissNameDictionary::kMetaTableEnumerationDataStartIndex),
-      enum_index);
-
-  MetaTableAccessFunction builder = [&](MetaTableAccessor& mta) {
-    mta.Store(meta_table, meta_table_index, Unsigned(entry));
-  };
-
-  GenerateMetaTableAccess(this, capacity, builder);
-}
-
-TNode<Uint32T>
-CodeStubAssembler::SwissNameDictionaryIncreaseElementCountOrBailout(
-    TNode<ByteArray> meta_table, TNode<IntPtrT> capacity,
-    TNode<Uint32T> max_usable_capacity, Label* bailout) {
-  TVARIABLE(Uint32T, used_var, Uint32Constant(0));
-
-  MetaTableAccessFunction builder = [&](MetaTableAccessor& mta) {
-    TNode<Uint32T> nof = mta.Load(
-        meta_table, SwissNameDictionary::kMetaTableElementCountFieldIndex);
-    TNode<Uint32T> nod =
-        mta.Load(meta_table,
-                 SwissNameDictionary::kMetaTableDeletedElementCountFieldIndex);
-    TNode<Uint32T> used = Uint32Add(nof, nod);
-    GotoIf(Uint32GreaterThanOrEqual(used, max_usable_capacity), bailout);
-    TNode<Uint32T> inc_nof = Uint32Add(nof, Uint32Constant(1));
-    mta.Store(meta_table, SwissNameDictionary::kMetaTableElementCountFieldIndex,
-              inc_nof);
-    used_var = used;
-  };
-
-  GenerateMetaTableAccess(this, capacity, builder);
-  return used_var.value();
-}
-
-TNode<Uint32T> CodeStubAssembler::SwissNameDictionaryUpdateCountsForDeletion(
-    TNode<ByteArray> meta_table, TNode<IntPtrT> capacity) {
-  TVARIABLE(Uint32T, new_nof_var, Uint32Constant(0));
-
-  MetaTableAccessFunction builder = [&](MetaTableAccessor& mta) {
-    TNode<Uint32T> nof = mta.Load(
-        meta_table, SwissNameDictionary::kMetaTableElementCountFieldIndex);
-    TNode<Uint32T> nod =
-        mta.Load(meta_table,
-                 SwissNameDictionary::kMetaTableDeletedElementCountFieldIndex);
-
-    TNode<Uint32T> new_nof = Uint32Sub(nof, Uint32Constant(1));
-    TNode<Uint32T> new_nod = Uint32Add(nod, Uint32Constant(1));
-
-    mta.Store(meta_table, SwissNameDictionary::kMetaTableElementCountFieldIndex,
-              new_nof);
-    mta.Store(meta_table,
-              SwissNameDictionary::kMetaTableDeletedElementCountFieldIndex,
-              new_nod);
-
-    new_nof_var = new_nof;
-  };
-
-  GenerateMetaTableAccess(this, capacity, builder);
-  return new_nof_var.value();
-}
-
-TNode<SwissNameDictionary> CodeStubAssembler::AllocateSwissNameDictionary(
-    TNode<IntPtrT> at_least_space_for) {
-  // Note that as AllocateNameDictionary, we return a table with initial
-  // (non-zero) capacity even if |at_least_space_for| is 0.
-
-  TNode<IntPtrT> capacity =
-      IntPtrMax(IntPtrConstant(SwissNameDictionary::kInitialCapacity),
-                SwissNameDictionaryCapacityFor(at_least_space_for));
-
-  return AllocateSwissNameDictionaryWithCapacity(capacity);
-}
-
-TNode<SwissNameDictionary> CodeStubAssembler::AllocateSwissNameDictionary(
-    int at_least_space_for) {
-  return AllocateSwissNameDictionary(IntPtrConstant(at_least_space_for));
-}
-
-TNode<SwissNameDictionary>
-CodeStubAssembler::AllocateSwissNameDictionaryWithCapacity(
-    TNode<IntPtrT> capacity) {
-  Comment("[ AllocateSwissNameDictionaryWithCapacity");
-  CSA_DCHECK(this, WordIsPowerOfTwo(capacity));
-  CSA_DCHECK(this, UintPtrGreaterThanOrEqual(
-                       capacity,
-                       IntPtrConstant(SwissNameDictionary::kInitialCapacity)));
-  CSA_DCHECK(this,
-             UintPtrLessThanOrEqual(
-                 capacity, IntPtrConstant(SwissNameDictionary::MaxCapacity())));
-
-  Comment("Size check.");
-  intptr_t capacity_constant;
-  if (ToParameterConstant(capacity, &capacity_constant)) {
-    CHECK_LE(capacity_constant, SwissNameDictionary::MaxCapacity());
-  } else {
-    Label if_out_of_memory(this, Label::kDeferred), next(this);
-    Branch(UintPtrGreaterThan(
-               capacity, IntPtrConstant(SwissNameDictionary::MaxCapacity())),
-           &if_out_of_memory, &next);
-
-    BIND(&if_out_of_memory);
-    CallRuntime(Runtime::kFatalProcessOutOfMemoryInAllocateRaw,
-                NoContextConstant());
-    Unreachable();
-
-    BIND(&next);
-  }
-
-  // TODO(v8:11330) Consider adding dedicated handling for constant capacties,
-  // similar to AllocateOrderedHashTableWithCapacity.
-
-  // We must allocate the ByteArray first. Otherwise, allocating the ByteArray
-  // may trigger GC, which may try to verify the un-initialized
-  // SwissNameDictionary.
-  Comment("Meta table allocation.");
-  TNode<IntPtrT> meta_table_payload_size =
-      SwissNameDictionaryMetaTableSizeFor(capacity);
-
-  TNode<ByteArray> meta_table =
-      AllocateNonEmptyByteArray(Unsigned(meta_table_payload_size));
-
-  Comment("SwissNameDictionary allocation.");
-  TNode<IntPtrT> total_size = SwissNameDictionarySizeFor(capacity);
-
-  TNode<SwissNameDictionary> table =
-      UncheckedCast<SwissNameDictionary>(Allocate(total_size));
-
-  StoreMapNoWriteBarrier(table, RootIndex::kSwissNameDictionaryMap);
-
-  Comment(
-      "Initialize the hash, capacity, meta table pointer, and number of "
-      "(deleted) elements.");
-
-  StoreSwissNameDictionaryHash(table,
-                               Uint32Constant(PropertyArray::kNoHashSentinel));
-  StoreSwissNameDictionaryCapacity(table, TruncateIntPtrToInt32(capacity));
-  StoreSwissNameDictionaryMetaTable(table, meta_table);
-
-  // Set present and deleted element count without doing branching needed for
-  // meta table access twice.
-  MetaTableAccessFunction builder = [&](MetaTableAccessor& mta) {
-    mta.Store(meta_table, SwissNameDictionary::kMetaTableElementCountFieldIndex,
-              Uint32Constant(0));
-    mta.Store(meta_table,
-              SwissNameDictionary::kMetaTableDeletedElementCountFieldIndex,
-              Uint32Constant(0));
-  };
-  GenerateMetaTableAccess(this, capacity, builder);
-
-  Comment("Initialize the ctrl table.");
-
-  TNode<IntPtrT> ctrl_table_start_offset_minus_tag =
-      SwissNameDictionaryCtrlTableStartOffsetMT(capacity);
-
-  TNode<IntPtrT> table_address_with_tag = BitcastTaggedToWord(table);
-  TNode<IntPtrT> ctrl_table_size_bytes =
-      IntPtrAdd(capacity, IntPtrConstant(SwissNameDictionary::kGroupWidth));
-  TNode<IntPtrT> ctrl_table_start_ptr =
-      IntPtrAdd(table_address_with_tag, ctrl_table_start_offset_minus_tag);
-  TNode<IntPtrT> ctrl_table_end_ptr =
-      IntPtrAdd(ctrl_table_start_ptr, ctrl_table_size_bytes);
-
-  // |ctrl_table_size_bytes| (= capacity + kGroupWidth) is divisible by four:
-  static_assert(SwissNameDictionary::kGroupWidth % 4 == 0);
-  static_assert(SwissNameDictionary::kInitialCapacity % 4 == 0);
-
-  // TODO(v8:11330) For all capacities except 4, we know that
-  // |ctrl_table_size_bytes| is divisible by 8. Consider initializing the ctrl
-  // table with WordTs in those cases. Alternatively, always initialize as many
-  // bytes as possbible with WordT and then, if necessary, the remaining 4 bytes
-  // with Word32T.
-
-  constexpr uint8_t kEmpty = swiss_table::Ctrl::kEmpty;
-  constexpr uint32_t kEmpty32 =
-      (kEmpty << 24) | (kEmpty << 16) | (kEmpty << 8) | kEmpty;
-  TNode<Int32T> empty32 = Int32Constant(kEmpty32);
-  BuildFastLoop<IntPtrT>(
-      ctrl_table_start_ptr, ctrl_table_end_ptr,
-      [=, this](TNode<IntPtrT> current) {
-        UnsafeStoreNoWriteBarrier(MachineRepresentation::kWord32, current,
-                                  empty32);
-      },
-      sizeof(uint32_t), kLoopUnrolling, IndexAdvanceMode::kPost);
-
-  Comment("Initialize the data table.");
-
-  TNode<IntPtrT> data_table_start_offset_minus_tag =
-      SwissNameDictionaryDataTableStartOffsetMT();
-  TNode<IntPtrT> data_table_ptr =
-      IntPtrAdd(table_address_with_tag, data_table_start_offset_minus_tag);
-  TNode<IntPtrT> data_table_size = IntPtrMul(
-      IntPtrConstant(SwissNameDictionary::kDataTableEntryCount * kTaggedSize),
-      capacity);
-
-  StoreFieldsNoWriteBarrier(data_table_ptr,
-                            IntPtrAdd(data_table_ptr, data_table_size),
-                            TheHoleConstant());
-
-  Comment("AllocateSwissNameDictionaryWithCapacity ]");
-
-  return table;
-}
-
-TNode<SwissNameDictionary> CodeStubAssembler::CopySwissNameDictionary(
-    TNode<SwissNameDictionary> original) {
-  Comment("[ CopySwissNameDictionary");
-
-  TNode<IntPtrT> capacity =
-      Signed(ChangeUint32ToWord(LoadSwissNameDictionaryCapacity(original)));
-
-  // We must allocate the ByteArray first. Otherwise, allocating the ByteArray
-  // may trigger GC, which may try to verify the un-initialized
-  // SwissNameDictionary.
-  Comment("Meta table allocation.");
-  TNode<IntPtrT> meta_table_payload_size =
-      SwissNameDictionaryMetaTableSizeFor(capacity);
-
-  TNode<ByteArray> meta_table =
-      AllocateNonEmptyByteArray(Unsigned(meta_table_payload_size));
-
-  Comment("SwissNameDictionary allocation.");
-  TNode<IntPtrT> total_size = SwissNameDictionarySizeFor(capacity);
-
-  TNode<SwissNameDictionary> table =
-      UncheckedCast<SwissNameDictionary>(Allocate(total_size));
-
-  StoreMapNoWriteBarrier(table, RootIndex::kSwissNameDictionaryMap);
-
-  Comment("Copy the hash and capacity.");
-
-  StoreSwissNameDictionaryHash(table, LoadSwissNameDictionaryHash(original));
-  StoreSwissNameDictionaryCapacity(table, TruncateIntPtrToInt32(capacity));
-  StoreSwissNameDictionaryMetaTable(table, meta_table);
-  // Not setting up number of (deleted elements), copying whole meta table
-  // instead.
-
-  TNode<ExternalReference> memcpy =
-      ExternalConstant(ExternalReference::libc_memcpy_function());
-
-  TNode<IntPtrT> old_table_address_with_tag = BitcastTaggedToWord(original);
-  TNode<IntPtrT> new_table_address_with_tag = BitcastTaggedToWord(table);
-
-  TNode<IntPtrT> ctrl_table_start_offset_minus_tag =
-      SwissNameDictionaryCtrlTableStartOffsetMT(capacity);
-
-  TNode<IntPtrT> ctrl_table_size_bytes =
-      IntPtrAdd(capacity, IntPtrConstant(SwissNameDictionary::kGroupWidth));
-
-  Comment("Copy the ctrl table.");
-  {
-    TNode<IntPtrT> old_ctrl_table_start_ptr = IntPtrAdd(
-        old_table_address_with_tag, ctrl_table_start_offset_minus_tag);
-    TNode<IntPtrT> new_ctrl_table_start_ptr = IntPtrAdd(
-        new_table_address_with_tag, ctrl_table_start_offset_minus_tag);
-
-    CallCFunction(
-        memcpy, MachineType::Pointer(),
-        std::make_pair(MachineType::Pointer(), new_ctrl_table_start_ptr),
-        std::make_pair(MachineType::Pointer(), old_ctrl_table_start_ptr),
-        std::make_pair(MachineType::UintPtr(), ctrl_table_size_bytes));
-  }
-
-  Comment("Copy the data table.");
-  {
-    TNode<IntPtrT> start_offset =
-        IntPtrConstant(SwissNameDictionary::DataTableStartOffset());
-    TNode<IntPtrT> data_table_size = IntPtrMul(
-        IntPtrConstant(SwissNameDictionary::kDataTableEntryCount * kTaggedSize),
-        capacity);
-
-    BuildFastLoop<IntPtrT>(
-        start_offset, IntPtrAdd(start_offset, data_table_size),
-        [=, this](TNode<IntPtrT> offset) {
-          TNode<Object> table_field = LoadObjectField(original, offset);
-          StoreObjectField(table, offset, table_field);
-        },
-        kTaggedSize, kLoopUnrolling, IndexAdvanceMode::kPost);
-  }
-
-  Comment("Copy the meta table");
-  {
-    TNode<IntPtrT> old_meta_table_address_with_tag =
-        BitcastTaggedToWord(LoadSwissNameDictionaryMetaTable(original));
-    TNode<IntPtrT> new_meta_table_address_with_tag =
-        BitcastTaggedToWord(meta_table);
-
-    TNode<IntPtrT> meta_table_size =
-        SwissNameDictionaryMetaTableSizeFor(capacity);
-
-    TNode<IntPtrT> old_data_start = IntPtrAdd(
-        old_meta_table_address_with_tag,
-        IntPtrConstant(OFFSET_OF_DATA_START(ByteArray) - kHeapObjectTag));
-    TNode<IntPtrT> new_data_start = IntPtrAdd(
-        new_meta_table_address_with_tag,
-        IntPtrConstant(OFFSET_OF_DATA_START(ByteArray) - kHeapObjectTag));
-
-    CallCFunction(memcpy, MachineType::Pointer(),
-                  std::make_pair(MachineType::Pointer(), new_data_start),
-                  std::make_pair(MachineType::Pointer(), old_data_start),
-                  std::make_pair(MachineType::UintPtr(), meta_table_size));
-  }
-
-  Comment("Copy the PropertyDetails table");
-  {
-    TNode<IntPtrT> property_details_start_offset_minus_tag =
-        SwissNameDictionaryOffsetIntoPropertyDetailsTableMT(table, capacity,
-                                                            IntPtrConstant(0));
-
-    // Offset to property details entry
-    TVARIABLE(IntPtrT, details_table_offset_minus_tag,
-              property_details_start_offset_minus_tag);
-
-    TNode<IntPtrT> start = ctrl_table_start_offset_minus_tag;
-
-    VariableList in_loop_variables({&details_table_offset_minus_tag}, zone());
-    BuildFastLoop<IntPtrT>(
-        in_loop_variables, start, IntPtrAdd(start, ctrl_table_size_bytes),
-        [&](TNode<IntPtrT> ctrl_table_offset) {
-          TNode<Uint8T> ctrl = Load<Uint8T>(original, ctrl_table_offset);
-
-          // TODO(v8:11330) Entries in the PropertyDetails table may be
-          // uninitialized if the corresponding buckets in the data/ctrl table
-          // are empty. Therefore, to avoid accessing un-initialized memory
-          // here, we need to check the ctrl table to determine whether we
-          // should copy a certain PropertyDetails entry or not.
-          // TODO(v8:11330) If this function becomes performance-critical, we
-          // may consider always initializing the PropertyDetails table entirely
-          // during allocation, to avoid the branching during copying.
-          Label done(this);
-          // |kNotFullMask| catches kEmpty and kDeleted, both of which indicate
-          // entries that we don't want to copy the PropertyDetails for.
-          GotoIf(IsSetWord32(ctrl, swiss_table::kNotFullMask), &done);
-
-          TNode<Uint8T> details =
-              Load<Uint8T>(original, details_table_offset_minus_tag.value());
-
-          StoreToObject(MachineRepresentation::kWord8, table,
-                        details_table_offset_minus_tag.value(), details,
-                        StoreToObjectWriteBarrier::kNone);
-          Goto(&done);
-          BIND(&done);
-
-          details_table_offset_minus_tag =
-              IntPtrAdd(details_table_offset_minus_tag.value(),
-                        IntPtrConstant(kOneByteSize));
-        },
-        kOneByteSize, kNoLoopUnrolling, IndexAdvanceMode::kPost);
-  }
-
-  Comment("CopySwissNameDictionary ]");
-
-  return table;
-}
-
-TNode<IntPtrT> CodeStubAssembler::SwissNameDictionaryOffsetIntoDataTableMT(
-    TNode<SwissNameDictionary> dict, TNode<IntPtrT> index, int field_index) {
-  TNode<IntPtrT> data_table_start = SwissNameDictionaryDataTableStartOffsetMT();
-
-  TNode<IntPtrT> offset_within_data_table = IntPtrMul(
-      index,
-      IntPtrConstant(SwissNameDictionary::kDataTableEntryCount * kTaggedSize));
-
-  if (field_index != 0) {
-    offset_within_data_table = IntPtrAdd(
-        offset_within_data_table, IntPtrConstant(field_index * kTaggedSize));
-  }
-
-  return IntPtrAdd(data_table_start, offset_within_data_table);
-}
-
-TNode<IntPtrT>
-CodeStubAssembler::SwissNameDictionaryOffsetIntoPropertyDetailsTableMT(
-    TNode<SwissNameDictionary> dict, TNode<IntPtrT> capacity,
-    TNode<IntPtrT> index) {
-  CSA_DCHECK(this,
-             WordEqual(capacity, ChangeUint32ToWord(
-                                     LoadSwissNameDictionaryCapacity(dict))));
-
-  TNode<IntPtrT> data_table_start = SwissNameDictionaryDataTableStartOffsetMT();
-
-  TNode<IntPtrT> gw = IntPtrConstant(SwissNameDictionary::kGroupWidth);
-  TNode<IntPtrT> data_and_ctrl_table_size = IntPtrAdd(
-      IntPtrMul(capacity,
-                IntPtrConstant(kOneByteSize +
-                               SwissNameDictionary::kDataTableEntryCount *
-                                   kTaggedSize)),
-      gw);
-
-  TNode<IntPtrT> property_details_table_start =
-      IntPtrAdd(data_table_start, data_and_ctrl_table_size);
-
-  TNode<IntPtrT> offset_within_details_table = index;
-  return IntPtrAdd(property_details_table_start, offset_within_details_table);
-}
-
-void CodeStubAssembler::StoreSwissNameDictionaryCapacity(
-    TNode<SwissNameDictionary> table, TNode<Int32T> capacity) {
-  StoreObjectFieldNoWriteBarrier<Word32T>(
-      table, SwissNameDictionary::CapacityOffset(), capacity);
-}
-
-TNode<Name> CodeStubAssembler::LoadSwissNameDictionaryKey(
-    TNode<SwissNameDictionary> dict, TNode<IntPtrT> entry) {
-  TNode<IntPtrT> offset_minus_tag = SwissNameDictionaryOffsetIntoDataTableMT(
-      dict, entry, SwissNameDictionary::kDataTableKeyEntryIndex);
-
-  // TODO(v8:11330) Consider using LoadObjectField here.
-  return CAST(Load<Object>(dict, offset_minus_tag));
-}
-
-TNode<Uint8T> CodeStubAssembler::LoadSwissNameDictionaryPropertyDetails(
-    TNode<SwissNameDictionary> table, TNode<IntPtrT> capacity,
-    TNode<IntPtrT> entry) {
-  TNode<IntPtrT> offset_minus_tag =
-      SwissNameDictionaryOffsetIntoPropertyDetailsTableMT(table, capacity,
-                                                          entry);
-  // TODO(v8:11330) Consider using LoadObjectField here.
-  return Load<Uint8T>(table, offset_minus_tag);
-}
-
-void CodeStubAssembler::StoreSwissNameDictionaryPropertyDetails(
-    TNode<SwissNameDictionary> table, TNode<IntPtrT> capacity,
-    TNode<IntPtrT> entry, TNode<Uint8T> details) {
-  TNode<IntPtrT> offset_minus_tag =
-      SwissNameDictionaryOffsetIntoPropertyDetailsTableMT(table, capacity,
-                                                          entry);
-
-  // TODO(v8:11330) Consider using StoreObjectField here.
-  StoreToObject(MachineRepresentation::kWord8, table, offset_minus_tag, details,
-                StoreToObjectWriteBarrier::kNone);
-}
-
-void CodeStubAssembler::StoreSwissNameDictionaryKeyAndValue(
-    TNode<SwissNameDictionary> dict, TNode<IntPtrT> entry, TNode<Object> key,
-    TNode<Object> value) {
-  static_assert(SwissNameDictionary::kDataTableKeyEntryIndex == 0);
-  static_assert(SwissNameDictionary::kDataTableValueEntryIndex == 1);
-
-  // TODO(v8:11330) Consider using StoreObjectField here.
-  TNode<IntPtrT> key_offset_minus_tag =
-      SwissNameDictionaryOffsetIntoDataTableMT(
-          dict, entry, SwissNameDictionary::kDataTableKeyEntryIndex);
-  StoreToObject(MachineRepresentation::kTagged, dict, key_offset_minus_tag, key,
-                StoreToObjectWriteBarrier::kFull);
-
-  TNode<IntPtrT> value_offset_minus_tag =
-      IntPtrAdd(key_offset_minus_tag, IntPtrConstant(kTaggedSize));
-  StoreToObject(MachineRepresentation::kTagged, dict, value_offset_minus_tag,
-                value, StoreToObjectWriteBarrier::kFull);
-}
-
-TNode<Uint64T> CodeStubAssembler::LoadSwissNameDictionaryCtrlTableGroup(
-    TNode<IntPtrT> address) {
-  TNode<RawPtrT> ptr = ReinterpretCast<RawPtrT>(address);
-  TNode<Uint64T> data = UnalignedLoad<Uint64T>(ptr, IntPtrConstant(0));
-
-#ifdef V8_TARGET_LITTLE_ENDIAN
-  return data;
-#else
-  // Reverse byte order.
-  // TODO(v8:11330) Doing this without using dedicated instructions (which we
-  // don't have access to here) will destroy any performance benefit Swiss
-  // Tables have. So we just support this so that we don't have to disable the
-  // test suite for SwissNameDictionary on big endian platforms.
-
-  TNode<Uint64T> result = Uint64Constant(0);
-  constexpr int count = sizeof(uint64_t);
-  for (int i = 0; i < count; ++i) {
-    int src_offset = i * 8;
-    int dest_offset = (count - i - 1) * 8;
-
-    TNode<Uint64T> mask = Uint64Constant(0xffULL << src_offset);
-    TNode<Uint64T> src_data = Word64And(data, mask);
-
-    TNode<Uint64T> shifted =
-        src_offset < dest_offset
-            ? Word64Shl(src_data, Uint64Constant(dest_offset - src_offset))
-            : Word64Shr(src_data, Uint64Constant(src_offset - dest_offset));
-    result = Unsigned(Word64Or(result, shifted));
-  }
-  return result;
-#endif
-}
-
-void CodeStubAssembler::SwissNameDictionarySetCtrl(
-    TNode<SwissNameDictionary> table, TNode<IntPtrT> capacity,
-    TNode<IntPtrT> entry, TNode<Uint8T> ctrl) {
-  CSA_DCHECK(this,
-             WordEqual(capacity, ChangeUint32ToWord(
-                                     LoadSwissNameDictionaryCapacity(table))));
-  CSA_DCHECK(this, UintPtrLessThan(entry, capacity));
-
-  TNode<IntPtrT> one = IntPtrConstant(1);
-  TNode<IntPtrT> offset = SwissNameDictionaryCtrlTableStartOffsetMT(capacity);
-
-  TNode<IntPtrT> offset_entry = IntPtrAdd(offset, entry);
-  StoreToObject(MachineRepresentation::kWord8, table, offset_entry, ctrl,
-                StoreToObjectWriteBarrier::kNone);
-
-  TNode<IntPtrT> mask = IntPtrSub(capacity, one);
-  TNode<IntPtrT> group_width = IntPtrConstant(SwissNameDictionary::kGroupWidth);
-
-  // See SwissNameDictionary::SetCtrl for description of what's going on here.
-
-  // ((entry - Group::kWidth) & mask) + 1
-  TNode<IntPtrT> copy_entry_lhs =
-      IntPtrAdd(WordAnd(IntPtrSub(entry, group_width), mask), one);
-  // ((Group::kWidth - 1) & mask)
-  TNode<IntPtrT> copy_entry_rhs = WordAnd(IntPtrSub(group_width, one), mask);
-  TNode<IntPtrT> copy_entry = IntPtrAdd(copy_entry_lhs, copy_entry_rhs);
-  TNode<IntPtrT> offset_copy_entry = IntPtrAdd(offset, copy_entry);
-
-  // |entry| < |kGroupWidth| implies |copy_entry| == |capacity| + |entry|
-  CSA_DCHECK(this, Word32Or(UintPtrGreaterThanOrEqual(entry, group_width),
-                            WordEqual(copy_entry, IntPtrAdd(capacity, entry))));
-
-  // |entry| >= |kGroupWidth| implies |copy_entry| == |entry|
-  CSA_DCHECK(this, Word32Or(UintPtrLessThan(entry, group_width),
-                            WordEqual(copy_entry, entry)));
-
-  // TODO(v8:11330): consider using StoreObjectFieldNoWriteBarrier here.
-  StoreToObject(MachineRepresentation::kWord8, table, offset_copy_entry, ctrl,
-                StoreToObjectWriteBarrier::kNone);
-}
-
-void CodeStubAssembler::SwissNameDictionaryFindEntry(
-    TNode<SwissNameDictionary> table, TNode<Name> key, Label* found,
-    TVariable<IntPtrT>* var_found_entry, Label* not_found) {
-  if (SwissNameDictionary::kUseSIMD) {
-    SwissNameDictionaryFindEntrySIMD(table, key, found, var_found_entry,
-                                     not_found);
-  } else {
-    SwissNameDictionaryFindEntryPortable(table, key, found, var_found_entry,
-                                         not_found);
-  }
-}
-
-void CodeStubAssembler::SwissNameDictionaryAdd(TNode<SwissNameDictionary> table,
-                                               TNode<Name> key,
-                                               TNode<Object> value,
-                                               TNode<Uint8T> property_details,
-                                               Label* needs_resize) {
-  if (SwissNameDictionary::kUseSIMD) {
-    SwissNameDictionaryAddSIMD(table, key, value, property_details,
-                               needs_resize);
-  } else {
-    SwissNameDictionaryAddPortable(table, key, value, property_details,
-                                   needs_resize);
-  }
-}
-
-void CodeStubAssembler::SharedValueBarrier(
-    TNode<Context> context, TVariable<Object>* var_shared_value) {
-  // The barrier ensures that the value can be shared across Isolates.
-  // The fast paths should be kept in sync with Object::Share.
-
-  TNode<Object> value = var_shared_value->value();
-  Label check_in_shared_heap(this), slow(this), skip_barrier(this), done(this);
-
-#if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
-  // Fast path: Read-only objects are trivially shared. This also filters small
-  // Smis.
-  TNode<Word32T> object_as_word32 =
-      TruncateIntPtrToInt32(BitcastTaggedToWord(value));
-  GotoIf(Uint32LessThan(object_as_word32,
-                        Int32Constant(kContiguousReadOnlyReservationSize)),
-         &done);
-  // Fast path: Smis are trivially shared. This is now the exact check.
-  GotoIf(TaggedIsSmi(value), &done);
-  TNode<IntPtrT> page_flags = LoadMemoryChunkFlags(CAST(value));
-#else   // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
-  // Fast path: Smis are trivially shared. This is now the exact check.
-  GotoIf(TaggedIsSmi(value), &done);
-  // Fast path: Read-only objects are trivially shared.
-  TNode<IntPtrT> page_flags = LoadMemoryChunkFlags(CAST(value));
-  GotoIf(WordNotEqual(
-             WordAnd(page_flags, IntPtrConstant(MemoryChunk::READ_ONLY_HEAP)),
-             IntPtrConstant(0)),
-         &done);
-#endif  // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
-
-  // Fast path: Check if the HeapObject is already shared.
-  TNode<Uint16T> value_instance_type =
-      LoadMapInstanceType(LoadMap(CAST(value)));
-  GotoIf(IsSharedStringInstanceType(value_instance_type), &skip_barrier);
-  GotoIf(IsAlwaysSharedSpaceJSObjectInstanceType(value_instance_type),
-         &skip_barrier);
-  GotoIf(IsHeapNumberInstanceType(value_instance_type), &check_in_shared_heap);
-#if V8_ENABLE_WEBASSEMBLY
-  GotoIf(IsWasmObjectInstanceType(value_instance_type), &check_in_shared_heap);
-#endif  // V8_ENABLE_WEBASSEMBLY
-  Goto(&slow);
-
-  BIND(&check_in_shared_heap);
-  {
-    Branch(WordNotEqual(
-               WordAnd(page_flags,
-                       IntPtrConstant(MemoryChunk::IN_WRITABLE_SHARED_SPACE)),
-               IntPtrConstant(0)),
-           &skip_barrier, &slow);
-  }
-
-  // Slow path: Call out to runtime to share primitives and to throw on
-  // non-shared JS objects.
-  BIND(&slow);
-  {
-    *var_shared_value =
-        CallRuntime(Runtime::kSharedValueBarrierSlow, context, value);
-    Goto(&skip_barrier);
-  }
-
-  BIND(&skip_barrier);
-  {
-    // We skip the check for types that signal that they are shared. We do
-    // ensure that they are allocated in shared space though.
-    CSA_DCHECK(this,
-               IsPageFlagSet(BitcastTaggedToWord(var_shared_value->value()),
-                             MemoryChunk::IN_WRITABLE_SHARED_SPACE));
-    Goto(&done);
-  }
-
-  BIND(&done);
 }
 
 TNode<ArrayList> CodeStubAssembler::AllocateArrayList(TNode<Uint32T> capacity) {
@@ -22165,45 +21175,6 @@ void CodeStubAssembler::StoreMathRandomState(
       state, offset + offsetof(MathRandom::State, s0), value.s0);
   StoreObjectFieldNoWriteBarrier<Uint64T>(
       state, offset + offsetof(MathRandom::State, s1), value.s1);
-}
-
-TNode<BoolT> CodeStubAssembler::IsMarked(TNode<Object> object) {
-  TNode<IntPtrT> cell;
-  TNode<IntPtrT> mask;
-  GetMarkBit(BitcastTaggedToWordForTagAndSmiBits(object), &cell, &mask);
-  // Marked only requires checking a single bit here.
-  return WordNotEqual(WordAnd(Load<IntPtrT>(cell), mask), IntPtrConstant(0));
-}
-
-void CodeStubAssembler::GetMarkBit(TNode<IntPtrT> object, TNode<IntPtrT>* cell,
-                                   TNode<IntPtrT>* mask) {
-  TNode<IntPtrT> page = BasePageFromAddress(object);
-  TNode<IntPtrT> bitmap =
-      IntPtrAdd(page, IntPtrConstant(MutablePage::MarkingBitmapOffset()));
-
-  {
-    // Temp variable to calculate cell offset in bitmap.
-    TNode<WordT> r0;
-    int shift = MarkingBitmap::kBitsPerCellLog2 + kTaggedSizeLog2 -
-                MarkingBitmap::kBytesPerCellLog2;
-    r0 = WordShr(object, IntPtrConstant(shift));
-    r0 = WordAnd(
-        r0,
-        IntPtrConstant((MemoryChunk::GetAlignmentMaskForAssembler() >> shift) &
-                       ~(MarkingBitmap::kBytesPerCell - 1)));
-    *cell = IntPtrAdd(bitmap, Signed(r0));
-  }
-  {
-    // Temp variable to calculate bit offset in cell.
-    TNode<WordT> r1;
-    r1 = WordShr(object, IntPtrConstant(kTaggedSizeLog2));
-    r1 =
-        WordAnd(r1, IntPtrConstant((1 << MarkingBitmap::kBitsPerCellLog2) - 1));
-    // It seems that LSB(e.g. cl) is automatically used, so no manual masking
-    // is needed. Uncomment the following line otherwise.
-    // WordAnd(r1, IntPtrConstant((1 << kBitsPerByte) - 1)));
-    *mask = WordShl(IntPtrConstant(1), r1);
-  }
 }
 
 // Word-to-Word32:

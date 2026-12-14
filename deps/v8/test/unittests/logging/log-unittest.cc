@@ -42,8 +42,10 @@
 #include "src/execution/vm-state-inl.h"
 #include "src/init/v8.h"
 #include "src/logging/log-file.h"
+#include "src/objects/cpp-heap-object-wrapper-inl.h"
 #include "src/objects/objects-inl.h"
 #include "src/profiler/cpu-profiler.h"
+#include "src/sandbox/cppheap-pointer-tag.h"
 #include "src/utils/ostreams.h"
 #include "src/utils/version.h"
 #include "test/unittests/test-utils.h"
@@ -58,11 +60,11 @@ namespace {
 class LogTest : public TestWithIsolate {
  public:
   static void SetUpTestSuite() {
-    i::v8_flags.log = true;
-    i::v8_flags.prof = true;
-    i::v8_flags.log_code = true;
-    i::v8_flags.logfile = i::LogFile::kLogToTemporaryFile;
-    i::v8_flags.logfile_per_isolate = false;
+    i::v8_flags.log.Set(true);
+    i::v8_flags.prof.Set(true);
+    i::v8_flags.log_code.Set(true);
+    i::v8_flags.logfile.Set(i::LogFile::kLogToTemporaryFile);
+    i::v8_flags.logfile_per_isolate.Set(false);
     TestWithIsolate::SetUpTestSuite();
   }
 };
@@ -292,7 +294,7 @@ class TestCodeEventHandler : public v8::CodeEventHandler {
 }  // namespace
 
 // Test for issue http://crbug.com/23768 in Chromium.
-// Heap can contain scripts with already disposed external sources.
+// Heap can contain scripts with a missing external string resource.
 // We need to verify that LogCompiledFunctions doesn't crash on them.
 namespace {
 
@@ -318,9 +320,9 @@ TEST_F(TestWithIsolate, Issue23768) {
   v8::Local<v8::Context> env = v8::Context::New(isolate());
   env->Enter();
 
-  SimpleExternalString source_ext_str("(function ext() {})();");
   v8::Local<v8::String> source =
-      v8::String::NewExternalTwoByte(isolate(), &source_ext_str)
+      v8::String::NewExternalTwoByte(
+          isolate(), new SimpleExternalString("(function ext() {})();"))
           .ToLocalChecked();
   // Script needs to have a name in order to trigger InitLineEnds execution.
   v8::Local<v8::String> origin =
@@ -331,9 +333,11 @@ TEST_F(TestWithIsolate, Issue23768) {
   i::DirectHandle<i::ExternalTwoByteString> i_source(
       i::Cast<i::ExternalTwoByteString>(*v8::Utils::OpenDirectHandle(*source)),
       i_isolate());
-  // This situation can happen if source was an external string disposed
-  // by its owner.
-  i_source->SetResource(i_isolate(), nullptr);
+  // Simulate a missing external string resource (possible via sandbox
+  // corruption of the wrapper handle).
+  i::CppHeapObjectWrapper(*i_source).SetCppHeapWrappable(
+      i_isolate(), nullptr, i::kExternalStringResourceTag);
+  CHECK_NULL(i_source->resource());
 
   // Must not crash.
   i_isolate()->v8_file_logger()->LogCompiledFunctions();
@@ -492,11 +496,11 @@ TEST_F(LogTest, Issue539892) {
 class LogAllTest : public LogTest {
  public:
   static void SetUpTestSuite() {
-    i::v8_flags.log_all = true;
-    i::v8_flags.log_deopt = true;
-    i::v8_flags.turbo_inlining = false;
-    i::v8_flags.log_timer_events = true;
-    i::v8_flags.allow_natives_syntax = true;
+    i::v8_flags.log_all.Set(true);
+    i::v8_flags.log_deopt.Set(true);
+    i::v8_flags.turbo_inlining.Set(false);
+    i::v8_flags.log_timer_events.Set(true);
+    i::v8_flags.allow_natives_syntax.Set(true);
     LogTest::SetUpTestSuite();
   }
 };
@@ -548,7 +552,7 @@ TEST_F(LogAllTest, LogAll) {
 class LogInterpretedFramesNativeStackTest : public LogTest {
  public:
   static void SetUpTestSuite() {
-    i::v8_flags.interpreted_frames_native_stack = true;
+    i::v8_flags.interpreted_frames_native_stack.Set(true);
     LogTest::SetUpTestSuite();
   }
 };
@@ -577,12 +581,12 @@ class LogInterpretedFramesNativeStackWithSerializationTest
       : array_buffer_allocator_(
             v8::ArrayBuffer::Allocator::NewDefaultAllocator()) {}
   static void SetUpTestSuite() {
-    i::v8_flags.log = true;
-    i::v8_flags.prof = true;
-    i::v8_flags.log_code = true;
-    i::v8_flags.logfile = i::LogFile::kLogToTemporaryFile;
-    i::v8_flags.logfile_per_isolate = false;
-    i::v8_flags.interpreted_frames_native_stack = true;
+    i::v8_flags.log.Set(true);
+    i::v8_flags.prof.Set(true);
+    i::v8_flags.log_code.Set(true);
+    i::v8_flags.logfile.Set(i::LogFile::kLogToTemporaryFile);
+    i::v8_flags.logfile_per_isolate.Set(false);
+    i::v8_flags.interpreted_frames_native_stack.Set(true);
     TestWithPlatform::SetUpTestSuite();
   }
 
@@ -666,8 +670,8 @@ TEST_F(LogInterpretedFramesNativeStackWithSerializationTest,
 class LogExternalLogEventListenerTest : public TestWithIsolate {
  public:
   static void SetUpTestSuite() {
-    i::v8_flags.log = false;
-    i::v8_flags.prof = false;
+    i::v8_flags.log.Set(false);
+    i::v8_flags.prof.Set(false);
     TestWithIsolate::SetUpTestSuite();
   }
 };
@@ -721,8 +725,8 @@ class LogExternalLogEventListenerInnerFunctionTest : public TestWithPlatform {
       : array_buffer_allocator_(
             v8::ArrayBuffer::Allocator::NewDefaultAllocator()) {}
   static void SetUpTestSuite() {
-    i::v8_flags.log = false;
-    i::v8_flags.prof = false;
+    i::v8_flags.log.Set(false);
+    i::v8_flags.prof.Set(false);
     TestWithPlatform::SetUpTestSuite();
   }
 
@@ -804,9 +808,9 @@ TEST_F(LogExternalLogEventListenerInnerFunctionTest,
 class LogExternalInterpretedFramesNativeStackTest : public TestWithIsolate {
  public:
   static void SetUpTestSuite() {
-    i::v8_flags.log = false;
-    i::v8_flags.prof = false;
-    i::v8_flags.interpreted_frames_native_stack = true;
+    i::v8_flags.log.Set(false);
+    i::v8_flags.prof.Set(false);
+    i::v8_flags.interpreted_frames_native_stack.Set(true);
     TestWithIsolate::SetUpTestSuite();
   }
 };
@@ -860,7 +864,7 @@ TEST_F(LogExternalInterpretedFramesNativeStackTest,
 class LogMapsTest : public LogTest {
  public:
   static void SetUpTestSuite() {
-    i::v8_flags.log_maps = true;
+    i::v8_flags.log_maps.Set(true);
     LogTest::SetUpTestSuite();
   }
 };
@@ -961,8 +965,8 @@ TEST_F(LogMapsTest, LogMapsDetailsStartup) {
 class LogMapsCodeTest : public LogTest {
  public:
   static void SetUpTestSuite() {
-    i::v8_flags.retain_maps_for_n_gc = 0xFFFFFFF;
-    i::v8_flags.log_maps = true;
+    i::v8_flags.retain_maps_for_n_gc.Set(0xFFFFFFF);
+    i::v8_flags.log_maps.Set(true);
     LogTest::SetUpTestSuite();
   }
 };
@@ -1086,7 +1090,7 @@ TEST_F(LogMapsTest, LogMapsDetailsContexts) {
 class LogTimerTest : public LogTest {
  public:
   static void SetUpTestSuite() {
-    i::v8_flags.log_timer_events = true;
+    i::v8_flags.log_timer_events.Set(true);
     LogTest::SetUpTestSuite();
   }
 };
@@ -1130,7 +1134,7 @@ TEST_F(LogTimerTest, ConsoleTimeEvents) {
 class LogFunctionEventsTest : public LogTest {
  public:
   static void SetUpTestSuite() {
-    i::v8_flags.log_function_events = true;
+    i::v8_flags.log_function_events.Set(true);
     LogTest::SetUpTestSuite();
   }
 };

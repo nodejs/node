@@ -16,6 +16,9 @@
 #include "src/heap/heap-inl.h"  // For Heap::code_range.
 #include "src/logging/counters.h"
 #include "src/profiler/profiler-stats.h"
+#if V8_ENABLE_WEBASSEMBLY
+#include "src/wasm/stacks.h"
+#endif  // V8_ENABLE_WEBASSEMBLY
 
 namespace v8 {
 namespace internal {
@@ -258,15 +261,6 @@ bool TickSample::GetStackSample(Isolate* v8_isolate, RegisterState* regs,
 
   i::Address js_entry_sp = isolate->js_entry_sp();
   if (js_entry_sp == 0) return true;  // Not executing JS now.
-#if V8_ENABLE_WEBASSEMBLY
-  // With stack-switching, the js_entry_sp and current sp may be in different
-  // stacks. Use the active stack base instead as the upper bound to correctly
-  // validate addresses in the stack frame iterator.
-  wasm::StackMemory* stack = isolate->isolate_data()->active_stack();
-  if (stack != nullptr && stack->jmpbuf()->parent != nullptr) {
-    js_entry_sp = stack->base();
-  }
-#endif
 
 #if defined(USE_SIMULATOR)
   if (use_simulator_reg_state) {
@@ -280,6 +274,53 @@ bool TickSample::GetStackSample(Isolate* v8_isolate, RegisterState* regs,
   USE(use_simulator_reg_state);
 #endif
   DCHECK(regs->sp);
+
+#if V8_ENABLE_WEBASSEMBLY
+  // With stack-switching and growable stacks, js_entry_sp and the current sp
+  // may reside in different stacks, or sp may be mid-transition between
+  // disjoint stack segments. Ensure [sp, js_entry_sp] stays within a single
+  // contiguous stack allocation, and keep high_bound_ one pointer slot below
+  // stack->base() so pointer reads never cross into the trailing kNoAccess
+  // guard page.
+  bool c_entry_on_secondary_wasm_stack = false;
+  wasm::StackMemory* stack = isolate->isolate_data()->active_stack();
+  const bool has_secondary_wasm_stack =
+      stack != nullptr && stack->jmpbuf()->parent != nullptr;
+  const bool on_central_stack =
+      isolate->thread_local_top()->is_on_central_stack_flag_;
+  const i::Address sp = reinterpret_cast<i::Address>(regs->sp);
+  if (!on_central_stack) {
+    if (!has_secondary_wasm_stack || stack->base() < i::kSystemPointerSize) {
+      i::ProfilerStats::Instance()->AddReason(
+          i::ProfilerStats::Reason::kNoFrameRegion);
+      return false;
+    }
+    const i::Address usable_base = stack->base() - i::kSystemPointerSize;
+    if (sp < stack->limit() || sp > usable_base) {
+      i::ProfilerStats::Instance()->AddReason(
+          i::ProfilerStats::Reason::kNoFrameRegion);
+      return false;
+    }
+    js_entry_sp = usable_base;
+  } else if (stack != nullptr) {
+    const i::Address c_entry_fp =
+        i::Isolate::c_entry_fp(isolate->thread_local_top());
+    bool disjoint_sp = has_secondary_wasm_stack && sp > js_entry_sp;
+    for (wasm::StackMemory* s = stack;
+         !disjoint_sp && s != nullptr && s->jmpbuf()->parent != nullptr;
+         s = s->jmpbuf()->parent) {
+      disjoint_sp = s->Contains(sp);
+      if (c_entry_fp != kNullAddress && s->Contains(c_entry_fp)) {
+        c_entry_on_secondary_wasm_stack = true;
+      }
+    }
+    if (disjoint_sp) {
+      i::ProfilerStats::Instance()->AddReason(
+          i::ProfilerStats::Reason::kNoFrameRegion);
+      return false;
+    }
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
 
   // Check whether we interrupted setup/teardown of a stack frame in JS code.
   // Avoid this check for C++ code, as that would trigger false positives.
@@ -326,6 +367,20 @@ bool TickSample::GetStackSample(Isolate* v8_isolate, RegisterState* regs,
     }
   }
 
+#if V8_ENABLE_WEBASSEMBLY
+  if (c_entry_on_secondary_wasm_stack) {
+    // Execution entered C++ from a secondary Wasm stack and switched SP to the
+    // central stack (SwitchToTheCentralStackIfNeeded) without re-entering JS.
+    // Do not walk native C++ frames on the central stack as V8 frames.
+    if (record_c_entry_frame == kIncludeCEntryFrame && frames_limit > 0 &&
+        isolate->c_function() != kNullAddress) {
+      frames[0] = reinterpret_cast<void*>(isolate->c_function());
+      sample_info->frames_count = 1;
+    }
+    return true;
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
+
   i::StackFrameIteratorForProfiler it(
       isolate, reinterpret_cast<i::Address>(regs->pc),
       reinterpret_cast<i::Address>(regs->fp),
@@ -363,18 +418,30 @@ bool TickSample::GetStackSample(Isolate* v8_isolate, RegisterState* regs,
       // bytecode_array might be garbage, so don't actually dereference it. We
       // avoid the frame->GetXXX functions since they call Cast<BytecodeArray>,
       // which has a heap access in its DCHECK.
-      i::Address bytecode_array = base::Memory<i::Address>(
-          frame->fp() + i::InterpreterFrameConstants::kBytecodeArrayFromFp);
-      i::Address bytecode_offset = base::Memory<i::Address>(
-          frame->fp() + i::InterpreterFrameConstants::kBytecodeOffsetFromFp);
+      const i::Address sample_sp = reinterpret_cast<i::Address>(regs->sp);
+      i::Address bytecode_array_addr =
+          frame->fp() + i::InterpreterFrameConstants::kBytecodeArrayFromFp;
+      i::Address bytecode_offset_addr =
+          frame->fp() + i::InterpreterFrameConstants::kBytecodeOffsetFromFp;
+      static_assert(i::InterpreterFrameConstants::kBytecodeOffsetFromFp <
+                    i::InterpreterFrameConstants::kBytecodeArrayFromFp);
+      if (sample_sp <= bytecode_offset_addr &&
+          bytecode_array_addr <= js_entry_sp) {
+        MSAN_MEMORY_IS_INITIALIZED(bytecode_array_addr, i::kSystemPointerSize);
+        MSAN_MEMORY_IS_INITIALIZED(bytecode_offset_addr, i::kSystemPointerSize);
+        i::Address bytecode_array =
+            base::Memory<i::Address>(bytecode_array_addr);
+        i::Address bytecode_offset =
+            base::Memory<i::Address>(bytecode_offset_addr);
 
-      // If the bytecode array is a heap object and the bytecode offset is a
-      // Smi, use those, otherwise fall back to using the frame's pc.
-      if (HAS_STRONG_HEAP_OBJECT_TAG(bytecode_array) &&
-          HAS_SMI_TAG(bytecode_offset)) {
-        frames[i++] = reinterpret_cast<void*>(
-            bytecode_array + i::Internals::SmiValue(bytecode_offset));
-        continue;
+        // If the bytecode array is a heap object and the bytecode offset is a
+        // Smi, use those, otherwise fall back to using the frame's pc.
+        if (HAS_STRONG_HEAP_OBJECT_TAG(bytecode_array) &&
+            HAS_SMI_TAG(bytecode_offset)) {
+          frames[i++] = reinterpret_cast<void*>(
+              bytecode_array + i::Internals::SmiValue(bytecode_offset));
+          continue;
+        }
       }
     }
     // For arm64, the PC for the frame sometimes doesn't come from the stack,

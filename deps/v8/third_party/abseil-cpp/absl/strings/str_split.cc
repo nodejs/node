@@ -21,6 +21,7 @@
 
 #include "absl/base/config.h"
 #include "absl/base/internal/raw_logging.h"
+#include "absl/strings/internal/string_search.h"
 #include "absl/strings/string_view.h"
 
 namespace absl {
@@ -31,9 +32,7 @@ namespace {
 // This GenericFind() template function encapsulates the finding algorithm
 // shared between the ByString and ByAnyChar delimiters. The FindPolicy
 // template parameter allows each delimiter to customize the actual find
-// function to use and the length of the found delimiter. For example, the
-// Literal delimiter will ultimately use absl::string_view::find(), and the
-// AnyOf delimiter will use absl::string_view::find_first_of().
+// function to use and the length of the found delimiter.
 template <typename FindPolicy>
 absl::string_view GenericFind(absl::string_view text,
                               absl::string_view delimiter, size_t pos,
@@ -54,12 +53,12 @@ absl::string_view GenericFind(absl::string_view text,
   return found;
 }
 
-// Finds using absl::string_view::find(), therefore the length of the found
-// delimiter is delimiter.length().
+// Finds using strings_internal::FindSubstring(), therefore the length of the
+// found delimiter is delimiter.length().
 struct LiteralPolicy {
   static size_t Find(absl::string_view text, absl::string_view delimiter,
                      size_t pos) {
-    return text.find(delimiter, pos);
+    return strings_internal::FindSubstring(text, delimiter, pos);
   }
   static size_t Length(absl::string_view delimiter) {
     return delimiter.length();

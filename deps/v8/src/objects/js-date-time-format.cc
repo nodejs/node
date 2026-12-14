@@ -103,7 +103,21 @@ JSDateTimeFormat::HourCycle DefaultHourCycle12(
       defaultHourCycle == JSDateTimeFormat::HourCycle::kH12) {
     return defaultHourCycle;
   }
-  if (std::strcmp(locale.getCountry(), "JP") == 0) {
+  const char* country = locale.getCountry();
+  icu::Locale max_locale;
+  if (country[0] == '\0') {
+    // Match ICU's DateTimePatternGenerator::getAllowedHourFormats by
+    // maximizing the locale when no region subtag is present (e.g., "ja" ->
+    // "ja-Jpan-JP"). Use the base name to avoid ICU's locale length limit
+    // with long extensions.
+    max_locale = icu::Locale::createFromName(locale.getBaseName());
+    UErrorCode status = U_ZERO_ERROR;
+    max_locale.addLikelySubtags(status);
+    if (U_SUCCESS(status)) {
+      country = max_locale.getCountry();
+    }
+  }
+  if (std::strcmp(country, "JP") == 0) {
     return JSDateTimeFormat::HourCycle::kH11;
   }
   return JSDateTimeFormat::HourCycle::kH12;
@@ -1911,8 +1925,8 @@ MaybeDirectHandle<String> JSDateTimeFormat::ToLocaleDateTime(
       (IsString(*locales) || IsUndefined(*locales)) && IsUndefined(*options);
   if (can_cache) {
     // Both locales and options are undefined, check the cache.
-    icu::SimpleDateFormat* cached_icu_simple_date_format =
-        static_cast<icu::SimpleDateFormat*>(
+    std::shared_ptr<icu::SimpleDateFormat> cached_icu_simple_date_format =
+        std::static_pointer_cast<icu::SimpleDateFormat>(
             isolate->get_cached_icu_object(cache_type, locales));
     if (cached_icu_simple_date_format != nullptr) {
       return FormatDateTime(isolate, *cached_icu_simple_date_format, x);
@@ -2057,7 +2071,7 @@ MaybeDirectHandle<JSDateTimeFormat> JSDateTimeFormat::UnwrapDateTimeFormat(
 }
 
 // Convert the input in the form of
-// [+-\u2212]hh:?mm  to the ID acceptable for SimpleTimeZone
+// [+-]hh:?mm  to the ID acceptable for SimpleTimeZone
 // GMT[+-]hh or GMT[+-]hh:mm or empty
 std::optional<std::string> GetOffsetTimeZone(Isolate* isolate,
                                              DirectHandle<String> time_zone) {
@@ -2069,19 +2083,13 @@ std::optional<std::string> GetOffsetTimeZone(Isolate* isolate,
     // Error
     return std::nullopt;
   }
-  std::string tz("GMT");
-  switch (flat.Get(0)) {
-    case 0x2212:
-    case '-':
-      tz += '-';
-      break;
-    case '+':
-      tz += '+';
-      break;
-    default:
-      // Error
-      return std::nullopt;
+  uint16_t sign = flat.Get(0);
+  if (sign != '+' && sign != '-') {
+    // Error
+    return std::nullopt;
   }
+  std::string tz("GMT");
+  tz += sign;
   // 00 - 23
   uint16_t h0 = flat.Get(1);
   uint16_t h1 = flat.Get(2);
@@ -2648,7 +2656,6 @@ MaybeDirectHandle<JSDateTimeFormat> JSDateTimeFormat::CreateDateTimeFormat(
   std::string calendar_stdstr;
   if (maybe_calendar.FromJust()) {
     calendar_stdstr = calendar_str->ToStdString();
-    icu::Locale default_locale;
     if (!Intl::IsWellFormedCalendar(calendar_stdstr)) {
       THROW_NEW_ERROR(isolate,
                       NewRangeError(MessageTemplate::kInvalid,
@@ -2692,7 +2699,7 @@ MaybeDirectHandle<JSDateTimeFormat> JSDateTimeFormat::CreateDateTimeFormat(
   //     localeData).
   //
   Intl::ResolvedLocale r;
-  if (!Intl::ResolveLocale(isolate, JSDateTimeFormat::GetAvailableLocales(),
+  if (!Intl::ResolveLocale(isolate, JSDateTimeFormat::GetAvailableLocales,
                            requested_locales, locale_matcher,
                            {"nu", "ca", "hc"})
            .To(&r)) {
@@ -2730,6 +2737,16 @@ MaybeDirectHandle<JSDateTimeFormat> JSDateTimeFormat::CreateDateTimeFormat(
       Intl::IsValidCalendar(icu_locale, calendar_stdstr)) {
     icu_locale.setUnicodeKeywordValue("ca", calendar_stdstr, status);
     DCHECK(U_SUCCESS(status));
+  }
+  if (maybe_calendar.FromJust() ||
+      r.extensions.find("ca") != r.extensions.end()) {
+    UErrorCode ca_status = U_ZERO_ERROR;
+    std::string ca =
+        icu_locale.getUnicodeKeywordValue<std::string>("ca", ca_status);
+    if (U_SUCCESS(ca_status) && Intl::IsLegacyIslamicCalendar(ca.c_str())) {
+      icu_locale.setUnicodeKeywordValue("ca", "islamic-tbla", status);
+      DCHECK(U_SUCCESS(status));
+    }
   }
 
   if (maybe_numberingSystem.FromJust() &&

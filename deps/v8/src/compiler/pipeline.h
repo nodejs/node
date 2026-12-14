@@ -148,6 +148,9 @@ class Pipeline : public AllStatic {
   // The following methods are for testing purposes only. Avoid production use.
   // ---------------------------------------------------------------------------
 
+  // Returns the hash that builtin PGO profiles are validated against.
+  V8_EXPORT_PRIVATE static int HashGraphForPGOForTesting(const TFGraph* graph);
+
   // Run the pipeline on JavaScript bytecode and generate code.
   V8_EXPORT_PRIVATE static MaybeHandle<Code> GenerateCodeForTesting(
       OptimizedCompilationInfo* info, Isolate* isolate);

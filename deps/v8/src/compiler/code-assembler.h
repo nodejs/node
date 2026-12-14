@@ -257,7 +257,6 @@ class CodeAssemblerParameterizedLabel;
   V(Float64Min, Float64T, Float64T, Float64T)                           \
   V(Float64InsertLowWord32, Float64T, Float64T, Word32T)                \
   V(Float64InsertHighWord32, Float64T, Float64T, Word32T)               \
-  V(I8x16Eq, I8x16T, I8x16T, I8x16T)                                    \
   V(IntPtrAdd, WordT, WordT, WordT)                                     \
   V(IntPtrSub, WordT, WordT, WordT)                                     \
   V(IntPtrMul, WordT, WordT, WordT)                                     \
@@ -376,8 +375,6 @@ TNode<Float64T> Float64Add(TNode<Float64T> a, TNode<Float64T> b);
   V(Word32BitwiseNot, Word32T, Word32T)                         \
   V(WordNot, WordT, WordT)                                      \
   V(Word64Not, Word64T, Word64T)                                \
-  V(I8x16BitMask, Int32T, I8x16T)                               \
-  V(I8x16Splat, I8x16T, Int32T)                                 \
   V(Int32AbsWithOverflow, PAIR_TYPE(Int32T, BoolT), Int32T)     \
   V(Int64AbsWithOverflow, PAIR_TYPE(Int64T, BoolT), Int64T)     \
   V(IntPtrAbsWithOverflow, PAIR_TYPE(IntPtrT, BoolT), IntPtrT)  \
@@ -427,6 +424,9 @@ class V8_EXPORT_PRIVATE CodeAssembler {
   bool IsWord64PopcntSupported() const;
   bool IsWord32CtzSupported() const;
   bool IsWord64CtzSupported() const;
+  bool IsWord32SelectSupported() const;
+  bool IsWord64SelectSupported() const;
+  bool IsWordSelectSupported() const;
 
   // A scheduler to ensure deterministic builtin compilation regardless of
   // v8_flags.concurrent_builtin_generation.
@@ -1338,6 +1338,14 @@ class V8_EXPORT_PRIVATE CodeAssembler {
   }
   TNode<Word32T> Word32Shr(TNode<Word32T> value, int shift);
   TNode<Word32T> Word32Sar(TNode<Word32T> value, int shift);
+
+  // Conditional moves; callers must check IsWord*SelectSupported() first.
+  TNode<Word32T> Word32Select(TNode<BoolT> condition, TNode<Word32T> true_value,
+                              TNode<Word32T> false_value);
+  TNode<Word64T> Word64Select(TNode<BoolT> condition, TNode<Word64T> true_value,
+                              TNode<Word64T> false_value);
+  TNode<WordT> WordSelect(TNode<BoolT> condition, TNode<WordT> true_value,
+                          TNode<WordT> false_value);
 
   // Convenience overloads.
   TNode<Int32T> Int32Sub(TNode<Int32T> left, int right) {

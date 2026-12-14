@@ -9,6 +9,7 @@
 #include "src/base/memcopy.h"
 #include "src/common/globals.h"
 #include "src/common/ptr-compr-inl.h"
+#include "src/execution/hole-fuzzing.h"
 #include "src/heap/base-page.h"
 #include "src/heap/heap-write-barrier-inl.h"
 #include "src/heap/mutable-page.h"
@@ -35,6 +36,7 @@ ReadOnlyHeap::~ReadOnlyHeap() {
     trap_handler::UnregisterCoveredMemory(wasm_null_, WasmNull::kSize);
   }
 #endif  // V8_ENABLE_WEBASSEMBLY && V8_STATIC_ROOTS_BOOL
+  if (v8_flags.hole_fuzzing) HoleFuzzing::UnregisterHoles(this);
 }
 
 // static
@@ -130,6 +132,7 @@ void ReadOnlyHeap::DecommitGuardRegions(Isolate* isolate) {
 
     HOLE_LIST(UNMAP_HOLE)
 #undef UNMAP_HOLE
+    if (v8_flags.hole_fuzzing) HoleFuzzing::RegisterHoles(this, isolate);
   }
 }
 

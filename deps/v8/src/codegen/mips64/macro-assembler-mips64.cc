@@ -4874,14 +4874,17 @@ void MacroAssembler::LoadAddress(Register dst, Label* target) {
 
 void MacroAssembler::LoadAddressPCRelative(Register dst, Label* target) {
   ASM_CODE_COMMENT(this);
+  BlockTrampolinePoolScope block_trampoline_pool(this);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  mov(scratch, ra);
   nal();
   // daddiu could handle 16-bit pc offset.
   int32_t offset = branch_offset_helper(target, OffsetSize::kOffset16);
   DCHECK(is_int16(offset));
-  mov(t8, ra);                    // Delay slot and pc base address
   daddiu(dst, ra, offset);        // Address that ra really points to
   daddiu(dst, dst, -kInstrSize);  // Fix offset computed based on ra
-  mov(ra, t8);
+  mov(ra, scratch);
 }
 
 void MacroAssembler::Push(Tagged<Smi> smi) {
@@ -6414,6 +6417,15 @@ void MacroAssembler::CheckPageFlag(Register object, Register scratch, int mask,
   Ld(scratch, MemOperand(scratch, MemoryChunk::FlagsOffset()));
   And(scratch, scratch, Operand(mask));
   Branch(condition_met, cc, scratch, Operand(zero_reg));
+}
+
+void MacroAssembler::JumpIfMarking(Label* is_marking) {
+  DCHECK(root_array_available());
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  Lbu(scratch,
+      MemOperand(kRootRegister, IsolateData::is_marking_flag_offset()));
+  Branch(is_marking, ne, scratch, Operand(zero_reg));
 }
 
 Register GetRegisterThatIsNotOneOf(Register reg1, Register reg2, Register reg3,

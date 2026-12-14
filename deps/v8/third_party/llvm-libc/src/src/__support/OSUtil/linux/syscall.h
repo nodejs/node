@@ -15,6 +15,7 @@
 #include "src/__support/macros/config.h"
 #include "src/__support/macros/optimization.h"
 #include "src/__support/macros/properties/architectures.h"
+#include "src/__support/macros/sanitizer.h"
 
 #ifdef LIBC_TARGET_ARCH_IS_X86_32
 #include "i386/syscall.h"
@@ -33,7 +34,7 @@ namespace LIBC_NAMESPACE_DECL {
 // This function performs no error checking. For most syscalls, it's better to
 // use linux_syscalls::syscall_checked below.
 template <typename R, typename... Ts>
-LIBC_INLINE R syscall_impl(long __number, Ts... ts) {
+[[gnu::always_inline]] LIBC_INLINE R syscall_impl(long __number, Ts... ts) {
   static_assert(sizeof...(Ts) <= 6, "Too many arguments for syscall");
   return cpp::bit_or_static_cast<R>(syscall_impl(__number, (long)ts...));
 }
@@ -46,13 +47,20 @@ LIBC_INLINE_VAR constexpr unsigned long MAX_ERRNO = 4095;
 // with the exception of a handful of syscalls (getpid, getuid, ...) that never
 // fail.
 template <typename R, typename... Ts>
-LIBC_INLINE ErrorOr<R> syscall_checked(long __number, Ts... ts) {
+[[gnu::always_inline]] LIBC_INLINE ErrorOr<R> syscall_checked(long __number,
+                                                              Ts... ts) {
   static_assert(sizeof...(Ts) <= 6, "Too many arguments");
   unsigned long ret =
       static_cast<unsigned long>(syscall_impl(__number, (long)ts...));
   if (ret >= -MAX_ERRNO)
     return Error(static_cast<int>(-ret));
   return cpp::bit_or_static_cast<R>(ret);
+}
+
+template <typename R>
+LIBC_INLINE long syscall_result_to_long(const ErrorOr<R> &res) {
+  return res.has_value() ? cpp::bit_or_static_cast<long>(res.value())
+                         : -static_cast<long>(res.error());
 }
 } // namespace linux_syscalls
 

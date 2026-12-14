@@ -45,7 +45,11 @@ V8_EXPORT_PRIVATE std::ostream& operator<<(std::ostream& os,
                                            PaddingSpace padding);
 
 template <typename Next>
+class AssertTypesReducer;
+template <typename Next>
 class ReducerBaseForwarder;
+template <typename Next>
+class ReschedulingReducer;
 template <typename Next>
 class WasmRevecReducer;
 
@@ -112,10 +116,15 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
     Asm().output_graph().Reset();
   }
 
-  // `trace_reduction` is a template parameter to avoid paying for tracing at
-  // runtime.
-  template <bool trace_reduction>
-  void VisitGraph() {
+  // `trace_reduction` is a runtime check in debug builds rather than a template
+  // parameter (and compiled out in release builds) to avoid doubling
+  // GraphVisitor template instantiations.
+  void VisitGraph(bool trace_reduction = false) {
+#ifdef DEBUG
+    ScopedModification<bool> set_trace(&trace_reduction_, trace_reduction);
+#else
+    USE(trace_reduction);
+#endif
     Asm().Analyze();
 
     // Creating initial old-to-new Block mapping.
@@ -126,7 +135,7 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
     }
 
     // Visiting the graph.
-    VisitAllBlocks<trace_reduction>();
+    VisitAllBlocks();
 
     Finalize();
   }
@@ -149,6 +158,12 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
         }
       }
     }
+
+#ifdef DEBUG
+    for (const Block& block : Asm().output_graph().blocks()) {
+      block.CheckPredecessorCount();
+    }
+#endif
 
     input_graph_.SwapWithCompanion();
   }
@@ -189,36 +204,43 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
     blocks_to_clone_.push_back({input_block, added_block_phi_input, new_block});
   }
 
-  // Visits and emits {input_block} right now (ie, in the current block). This
-  // should not be called recursively in order to avoid stack overflow (ie,
-  // processing {input_block} should never lead to calling CloneAndInlingBlock).
+  // Visits and emits {input_block} right now (ie, in the current block). To
+  // avoid stack overflow from recursive calls, any nested CloneAndInlineBlock
+  // triggered while visiting {input_block}'s terminator is queued into
+  // {block_to_clone_and_inline_now_} and processed iteratively.
   void CloneAndInlineBlock(const Block* input_block) {
     if (Asm().generating_unreachable_operations()) return;
 
-#ifdef DEBUG
-    // Making sure that we didn't call CloneAndInlineBlock recursively.
-    DCHECK(!is_in_recursive_inlining_);
+    if (is_in_recursive_inlining_) {
+      DCHECK_NULL(block_to_clone_and_inline_now_);
+      block_to_clone_and_inline_now_ = input_block;
+      return;
+    }
     ScopedModification<bool> recursive_guard(&is_in_recursive_inlining_, true);
+    ScopedModification<bool> set_true(&current_block_needs_variables_, true);
+#ifdef DEBUG
+    ScopedModification<bool> disable_tracing(&trace_reduction_, false);
 #endif
 
-    // Computing which input of Phi operations to use when visiting
-    // {input_block} (since {input_block} doesn't really have predecessors
-    // anymore).
-    int added_block_phi_input = input_block->GetPredecessorIndex(
-        Asm().current_block()->OriginForBlockEnd());
+    for (const Block* block = input_block; block != nullptr;
+         block = std::exchange(block_to_clone_and_inline_now_, nullptr)) {
+      // Computing which input of Phi operations to use when visiting
+      // {block} (since {block} doesn't really have predecessors anymore).
+      int added_block_phi_input = block->GetPredecessorIndex(
+          Asm().current_block()->OriginForBlockEnd());
 
-    // There is no guarantees that {input_block} will be entirely removed just
-    // because it's cloned/inlined, since it's possible that it has predecessors
-    // for which this optimization didn't apply. As a result, we add it to
-    // {blocks_needing_variables_}, so that if it's ever generated
-    // normally, Variables are used when emitting its content, so that
-    // they can later be merged when control flow merges with the current
-    // version of {input_block} that we just cloned.
-    blocks_needing_variables_.Add(input_block->index().id());
+      // There is no guarantees that {block} will be entirely removed just
+      // because it's cloned/inlined, since it's possible that it has
+      // predecessors for which this optimization didn't apply. As a result, we
+      // add it to {blocks_needing_variables_}, so that if it's ever generated
+      // normally, Variables are used when emitting its content, so that they
+      // can later be merged when control flow merges with the current version
+      // of {block} that we just cloned.
+      blocks_needing_variables_.Add(block->index().id());
 
-    ScopedModification<bool> set_true(&current_block_needs_variables_, true);
-    VisitBlockBody<CanHavePhis::kYes, ForCloning::kYes, false>(
-        input_block, added_block_phi_input);
+      VisitBlockBody<CanHavePhis::kYes, ForCloning::kYes>(
+          block, added_block_phi_input);
+    }
   }
 
   // {InlineOp} introduces two limitations unlike {CloneAndInlineBlock}:
@@ -226,7 +248,10 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
   // regular input block;
   // 2. {InlineOp} must not be used multiple times for the same input op.
   bool InlineOp(OpIndex index, const Block* input_block) {
-    return VisitOpAndUpdateMapping<false>(index, input_block);
+#ifdef DEBUG
+    ScopedModification<bool> disable_tracing(&trace_reduction_, false);
+#endif
+    return VisitOpAndUpdateMapping(index, input_block);
   }
 
   template <bool can_be_invalid = false>
@@ -441,10 +466,15 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
 #endif
     Asm().Goto(start);
     // Visiting `sub_graph`.
-    for (const Block* block : sub_graph) {
-      blocks_needing_variables_.Add(block->index().id());
-      VisitBlock<false>(block);
-      ProcessWaitingCloningAndInlining<false>();
+    {
+#ifdef DEBUG
+      ScopedModification<bool> disable_tracing(&trace_reduction_, false);
+#endif
+      for (const Block* block : sub_graph) {
+        blocks_needing_variables_.Add(block->index().id());
+        VisitBlock(block);
+        ProcessWaitingCloningAndInlining();
+      }
     }
 
     // 3. Restore initial old->new mapping
@@ -476,7 +506,6 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
  private:
   friend class RandomRescheduler;
 
-  template <bool trace_reduction>
   void VisitAllBlocks() {
     base::SmallVector<const Block*, 128> visit_stack;
 
@@ -484,8 +513,8 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
     while (!visit_stack.empty()) {
       const Block* block = visit_stack.back();
       visit_stack.pop_back();
-      VisitBlock<trace_reduction>(block);
-      ProcessWaitingCloningAndInlining<trace_reduction>();
+      VisitBlock(block);
+      ProcessWaitingCloningAndInlining();
 
       for (Block* child = block->LastChild(); child != nullptr;
            child = child->NeighboringChild()) {
@@ -494,13 +523,13 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
     }
   }
 
-  template <bool trace_reduction>
   void VisitBlock(const Block* input_block) {
     if (tick_counter_) tick_counter_->TickAndMaybeEnterSafepoint();
     Asm().SetCurrentOrigin(OpIndex::Invalid());
     current_block_needs_variables_ =
         blocks_needing_variables_.Contains(input_block->index().id());
-    if constexpr (trace_reduction) {
+#ifdef DEBUG
+    if (trace_reduction_) {
       StdoutStream{} << "\nold " << PrintAsBlockHeader{*input_block} << "\n";
       StdoutStream{}
           << "new "
@@ -508,13 +537,17 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
                                 Asm().output_graph().next_block_index()}
           << "\n";
     }
+#endif
     Block* new_block = MapToNewGraph(input_block);
     if (Asm().Bind(new_block)) {
-      VisitBlockBody<CanHavePhis::kYes, ForCloning::kNo, trace_reduction>(
-          input_block);
-      if constexpr (trace_reduction) TraceBlockFinished();
+      VisitBlockBody<CanHavePhis::kYes, ForCloning::kNo>(input_block);
+#ifdef DEBUG
+      if (trace_reduction_) TraceBlockFinished();
+#endif
     } else {
-      if constexpr (trace_reduction) TraceBlockUnreachable();
+#ifdef DEBUG
+      if (trace_reduction_) TraceBlockUnreachable();
+#endif
     }
 
     // If we eliminate a loop backedge, we need to turn the loop into a
@@ -533,8 +566,7 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
     }
   }
 
-  template <CanHavePhis can_have_phis, ForCloning for_cloning,
-            bool trace_reduction>
+  template <CanHavePhis can_have_phis, ForCloning for_cloning>
   void VisitBlockBody(const Block* input_block,
                       int added_block_phi_input = -1) {
     DCHECK_NOT_NULL(Asm().current_block());
@@ -579,8 +611,7 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
             new_index = MapToNewGraph(
                 Asm().input_graph().Get(index).input(added_block_phi_input));
           } else {
-            new_index =
-                VisitOpNoMappingUpdate<trace_reduction>(index, input_block);
+            new_index = VisitOpNoMappingUpdate(index, input_block);
           }
           new_phi_values.push_back(new_index);
           if (!Asm().current_block()) {
@@ -613,7 +644,7 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
       // into regular blocks.
       DCHECK_IMPLIES(op.Is<PhiOp>(), op.input_count == 1);
 
-      if (!VisitOpAndUpdateMapping<trace_reduction>(index, input_block)) {
+      if (!VisitOpAndUpdateMapping(index, input_block)) {
         stopped_early = true;
         break;
       }
@@ -632,14 +663,12 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
     const Operation& terminator =
         input_block->LastOperation(Asm().input_graph());
     DCHECK(terminator.IsBlockTerminator());
-    VisitBlockTerminator<trace_reduction>(terminator, input_block);
+    VisitBlockTerminator(terminator, input_block);
   }
 
-  template <bool trace_reduction>
   bool VisitOpAndUpdateMapping(OpIndex index, const Block* input_block) {
     if (Asm().current_block() == nullptr) return false;
-    OpIndex new_index =
-        VisitOpNoMappingUpdate<trace_reduction>(index, input_block);
+    OpIndex new_index = VisitOpNoMappingUpdate(index, input_block);
     const Operation& op = Asm().input_graph().Get(index);
     if (CanBeUsedAsInput(op) && new_index.valid()) {
       CreateOldToNewMapping(index, new_index);
@@ -647,18 +676,33 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
     return true;
   }
 
-  template <bool trace_reduction>
   OpIndex VisitOpNoMappingUpdate(OpIndex index, const Block* input_block) {
     Block* current_block = Asm().current_block();
     DCHECK_NOT_NULL(current_block);
     Asm().SetCurrentOrigin(index);
     current_block->SetOrigin(input_block);
-    OpIndex first_output_index = Asm().output_graph().next_operation_index();
-    USE(first_output_index);
     const Operation& op = Asm().input_graph().Get(index);
-    if constexpr (trace_reduction) TraceReductionStart(index);
+#ifdef DEBUG
+    OpIndex first_output_index = Asm().output_graph().next_operation_index();
+    if (trace_reduction_) TraceReductionStart(index);
+    if constexpr (kShouldVerifyAllocationEffects) {
+      // Nested VisitOpNoMappingUpdate calls (from InlineOp,
+      // CloneAndInlineBlock, CloneSubGraph) are only allowed from
+      // Goto/Branch/Switch/CheckException, so a non-terminator lowering cannot
+      // hide allocating operations behind a nested visit.
+      DCHECK_IMPLIES(current_visited_op_ != nullptr,
+                     current_visited_op_->Is<GotoOp>() ||
+                         current_visited_op_->Is<BranchOp>() ||
+                         current_visited_op_->Is<SwitchOp>() ||
+                         current_visited_op_->Is<CheckExceptionOp>());
+    }
+    ScopedModification<const Operation*> current_visited_op_scope(
+        &current_visited_op_, &op);
+#endif
     if (ShouldSkipOperation(op)) {
-      if constexpr (trace_reduction) TraceOperationSkipped();
+#ifdef DEBUG
+      if (trace_reduction_) TraceOperationSkipped();
+#endif
       return OpIndex::Invalid();
     }
     OpIndex new_index;
@@ -671,14 +715,15 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
       TURBOSHAFT_OPERATION_LIST(EMIT_INSTR_CASE)
 #undef EMIT_INSTR_CASE
     }
-    if constexpr (trace_reduction) {
+#ifdef DEBUG
+    if (trace_reduction_) {
       if (CanBeUsedAsInput(op) && !new_index.valid()) {
         TraceOperationSkipped();
       } else {
         TraceReductionResult(current_block, first_output_index, new_index);
       }
     }
-#ifdef DEBUG
+    VerifyAllocationEffects(op, first_output_index);
     DCHECK_IMPLIES(new_index.valid(),
                    Asm().output_graph().BelongsToThisGraph(new_index));
     if (V8_UNLIKELY(v8_flags.turboshaft_verify_reductions)) {
@@ -705,7 +750,67 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
     return new_index;
   }
 
-  template <bool trace_reduction>
+#ifdef DEBUG
+  static constexpr bool kShouldVerifyAllocationEffects =
+      // AssertTypesReducer inserts calls to type checking builtins after
+      // arbitrary operations. These only allocate to report a failed check
+      // before aborting.
+      !reducer_list_contains<ReducerList, AssertTypesReducer>::value &&
+      // WasmRevecReducer reorders operations via InlineOp from non-terminator
+      // ops, and contains no lowering reducers.
+      !reducer_list_contains<ReducerList, WasmRevecReducer>::value &&
+      // ReschedulingReducer (RandomRescheduler) only reschedules operations
+      // and contains no lowering reducers.
+      !reducer_list_contains<ReducerList, ReschedulingReducer>::value;
+
+  static bool NeverReturns(const Operation& op) {
+    if (op.Is<UnreachableOp>() || op.Is<DeoptimizeOp>()) return true;
+    const CallOp* call = op.TryCast<CallOp>();
+    return call != nullptr &&
+           call->descriptor->descriptor->runtime_function_id() ==
+               Runtime::kAbort;
+  }
+
+  // Verify that an op *not* marked as can_allocate does not produce any
+  // allocating ops.
+  void VerifyAllocationEffects(const Operation& input_op,
+                               OpIndex first_output_index) {
+    if constexpr (!kShouldVerifyAllocationEffects) return;
+    if (input_op.Effects().can_allocate) return;
+    // Emitting a Goto can inline or clone its destination, whose operations
+    // are verified individually. A Branch or Switch can be reduced to a Goto.
+    // CheckException only inlines DidntThrow and didnt_throw_block, whose
+    // operations are verified individually. None of them directly lower to
+    // allocating operations.
+    if (input_op.Is<GotoOp>() || input_op.Is<BranchOp>() ||
+        input_op.Is<SwitchOp>() || input_op.Is<CheckExceptionOp>()) {
+      return;
+    }
+
+    const Graph& graph = Asm().output_graph();
+    const OpIndex end = graph.next_operation_index();
+    for (OpIndex index = first_output_index; index < end;
+         index = graph.NextIndex(index)) {
+      const Operation& op = graph.Get(index);
+      if (!op.Effects().can_allocate) continue;
+      // Allocations on paths that never return to the code after the lowering
+      // can be ignored.
+      OpIndex next = graph.NextIndex(index);
+      if (op.Is<CallOp>() && next < end && graph.Get(next).Is<DidntThrowOp>()) {
+        next = graph.NextIndex(next);
+      }
+      while (next < end && graph.Get(next).Is<ConstantOp>()) {
+        next = graph.NextIndex(next);
+      }
+      if (next < end && NeverReturns(graph.Get(next))) continue;
+      FATAL(
+          "%s is not marked as can_allocate, but its lowering emits %s, which "
+          "can allocate",
+          OpcodeName(input_op.opcode), OpcodeName(op.opcode));
+    }
+  }
+#endif  // DEBUG
+
   void VisitBlockTerminator(const Operation& terminator,
                             const Block* input_block) {
     if (Asm().CanAutoInlineBlocksWithSinglePredecessor() &&
@@ -732,22 +837,20 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
     }
     // Just going through the regular VisitOp function.
     OpIndex index = Asm().input_graph().Index(terminator);
-    VisitOpAndUpdateMapping<trace_reduction>(index, input_block);
+    VisitOpAndUpdateMapping(index, input_block);
   }
 
-  template <bool trace_reduction>
   void ProcessWaitingCloningAndInlining() {
-    InlineWaitingBlock<trace_reduction>();
+    InlineWaitingBlock();
     while (!blocks_to_clone_.empty()) {
       BlockToClone item = blocks_to_clone_.back();
       blocks_to_clone_.pop_back();
-      DoCloneBlock<trace_reduction>(
-          item.input_block, item.added_block_phi_input, item.new_output_block);
-      InlineWaitingBlock<trace_reduction>();
+      DoCloneBlock(item.input_block, item.added_block_phi_input,
+                   item.new_output_block);
+      InlineWaitingBlock();
     }
   }
 
-  template <bool trace_reduction>
   void InlineWaitingBlock() {
     while (block_to_inline_now_) {
       Block* input_block = block_to_inline_now_;
@@ -759,20 +862,21 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
       // be cloned in the same fashion multiple times and will indeed require
       // Variables.
       ScopedModification<bool> set_true(&current_block_needs_variables_, true);
-      if constexpr (trace_reduction) {
+#ifdef DEBUG
+      if (trace_reduction_) {
         StdoutStream{} << "Inlining " << PrintAsBlockHeader{*input_block}
                        << "\n";
       }
-      VisitBlockBody<CanHavePhis::kNo, ForCloning::kNo, trace_reduction>(
-          input_block);
+#endif
+      VisitBlockBody<CanHavePhis::kNo, ForCloning::kNo>(input_block);
     }
   }
 
-  template <bool trace_reduction>
   void DoCloneBlock(const Block* input_block, int added_block_phi_input,
                     Block* output_block) {
     DCHECK_EQ(output_block->PredecessorCount(), 1);
-    if constexpr (trace_reduction) {
+#ifdef DEBUG
+    if (trace_reduction_) {
       StdoutStream{} << "\nCloning old " << PrintAsBlockHeader{*input_block}
                      << "\n";
       StdoutStream{}
@@ -781,16 +885,20 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
                                 Asm().output_graph().next_block_index()}
           << "\n";
     }
+#endif
 
     ScopedModification<bool> set_true(&current_block_needs_variables_, true);
 
     Asm().BindReachable(output_block);
-    VisitBlockBody<CanHavePhis::kYes, ForCloning::kYes, trace_reduction>(
-        input_block, added_block_phi_input);
+    VisitBlockBody<CanHavePhis::kYes, ForCloning::kYes>(input_block,
+                                                        added_block_phi_input);
 
-    if constexpr (trace_reduction) TraceBlockFinished();
+#ifdef DEBUG
+    if (trace_reduction_) TraceBlockFinished();
+#endif
   }
 
+#ifdef DEBUG
   void TraceReductionStart(OpIndex index) {
     StdoutStream{} << "╭── o" << index.id() << ": "
                    << PaddingSpace{5 - CountDecimalDigits(index.id())}
@@ -833,6 +941,7 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
     StdoutStream{} << "\n";
   }
   void TraceBlockFinished() { StdoutStream{} << "\n"; }
+#endif  // DEBUG
 
   // These functions take an operation from the old graph and use the assembler
   // to emit a corresponding operation in the new graph, translating inputs and
@@ -1084,13 +1193,14 @@ class GraphVisitor : public OutputGraphAssembler<GraphVisitor<AfterNext>,
   };
   ZoneVector<BlockToClone> blocks_to_clone_;
 
-#ifdef DEBUG
-  // Recursively inlining blocks is still allowed (mainly for
-  // LoopUnrollingReducer), but it shouldn't be actually recursive. This is
-  // checked by the {is_in_recursive_inlining_}, which is set to true while
-  // recursively inlining a block. Trying to inline a block while
-  // {is_in_recursive_inlining_} is true will lead to a DCHECK failure.
+  // When CloneAndInlineBlock is called while already inlining a block (from its
+  // terminator), {block_to_clone_and_inline_now_} queues the next block so the
+  // outer CloneAndInlineBlock loop can inline it iteratively without recursion.
+  const Block* block_to_clone_and_inline_now_ = nullptr;
   bool is_in_recursive_inlining_ = false;
+#ifdef DEBUG
+  bool trace_reduction_ = false;
+  const Operation* current_visited_op_ = nullptr;
 #endif
 };
 
@@ -1101,15 +1211,7 @@ class CopyingPhaseImpl {
                   bool trace_reductions = false) {
     Assembler<GraphVisitor, Reducers...> phase(
         data, input_graph, input_graph.GetOrCreateCompanion(), phase_zone);
-#ifdef DEBUG
-    if (trace_reductions) {
-      phase.template VisitGraph<true>();
-    } else {
-      phase.template VisitGraph<false>();
-    }
-#else
-    phase.template VisitGraph<false>();
-#endif  // DEBUG
+    phase.VisitGraph(trace_reductions);
   }
 };
 

@@ -14,5 +14,8 @@ include_rules = [
   "+cppgc/name-provider.h",
   "+cppgc/garbage-collected.h",
   "+cppgc/macros.h",
-  "+cppgc/persistent.h"
+  "+cppgc/persistent.h",
+  # Heavyweight C++ standard library headers (<fstream>, <iostream>, <regex>,
+  # <sstream>) are banned in PRESUBMIT.py (_CheckPublicApiHeaders), since
+  # checkdeps ignores angle-bracket and slashless #include directives.
 ]

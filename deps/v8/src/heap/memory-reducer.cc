@@ -83,8 +83,7 @@ void MemoryReducer::TimerTask::RunInternal() {
       GetCommitedSize(heap),
       false,
       low_allocation_rate || optimize_for_memory,
-      heap->incremental_marking()->IsStopped() &&
-          heap->incremental_marking()->CanAndShouldBeStarted(),
+      heap->incremental_marking()->CanAndShouldBeStarted(),
   };
   memory_reducer_->NotifyTimer(event);
 }
@@ -310,31 +309,32 @@ void LimitBasedMemoryReducer::TimerTask::RunInternal() {
                                    heap->OldGenerationAllocationCounter(),
                                    heap->EmbedderAllocationCounter(),
                                    heap->ExternalAllocationCounter());
-  if (!heap->incremental_marking()->CanAndShouldBeStarted() ||
-      heap->incremental_marking()->IsMinorMarking()) {
-    memory_reducer_->NotifyPossibleGarbage();
-    return;
-  }
   if (heap->incremental_marking()->IsMarking()) {
     // The task will be rescheduled when the GC is finalized through
     // NotifyMarkCompact().
     return;
   }
+  if (!heap->incremental_marking()->CanAndShouldBeStarted()) {
+    memory_reducer_->NotifyPossibleGarbage();
+    return;
+  }
+  bool should_start_marking = false;
+  const char* reason = "initial limit";
   if (heap->limits()->using_initial_limit()) {
-    if (!heap->incremental_marking()->IsBelowActivationThresholds()) {
-      heap->StartIncrementalMarking(GCFlag::kReduceMemoryFootprint,
-                                    GarbageCollectionReason::kMemoryReducer,
-                                    kGCCallbackFlagCollectAllExternalMemory);
-    }
+    should_start_marking =
+        !heap->incremental_marking()->IsBelowActivationThresholds();
   } else {
     heap->limits()->UpdateAllocationLimits(
         heap->CurrentHeapGrowingMode(), heap->limits()->AtMostCurrentLimits(),
         "MemoryReducer");
-    GCFlags gc_flags = GCFlag::kReduceMemoryFootprint;
-    heap->StartIncrementalMarkingIfAllocationLimitIsReached(
-        heap->main_thread_local_heap(), gc_flags,
-        kGCCallbackFlagCollectAllExternalMemory,
-        GarbageCollectionReason::kMemoryReducer);
+    Heap::IncrementalMarkingLimit limit;
+    std::tie(limit, reason) = heap->IncrementalMarkingLimitReached();
+    should_start_marking = limit != Heap::IncrementalMarkingLimit::kNoLimit;
+  }
+  if (should_start_marking) {
+    heap->StartIncrementalMarking(
+        GCFlag::kReduceMemoryFootprint, GarbageCollectionReason::kMemoryReducer,
+        kGCCallbackFlagCollectAllExternalMemory, reason);
   }
 }
 

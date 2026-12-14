@@ -12,4 +12,3 @@ assertEquals(0, globalThis.eval_list.length);
 
 assertFalse(Object.hasOwn(ns, 'non-existent'));
 assertArrayEquals(['defer-1'], globalThis.eval_list);
-

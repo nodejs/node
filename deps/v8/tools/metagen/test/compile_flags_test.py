@@ -12,10 +12,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-# Only this file's directory is on sys.path when it runs as a script,
-# so the `metagen` package is not importable yet. Import through it
-# anyway, so the patches below land on the module object metagen.py
-# holds.
+# Run as a script, only this file's directory is on sys.path. Import
+# through the `metagen` package, so that the patches below apply to the
+# modules that metagen.py uses.
 _TOOLS = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _TOOLS not in sys.path:
@@ -184,8 +183,8 @@ class FilterTest(unittest.TestCase):
 
   def test_drops_clang_modules_family(self):
     # A use_clang_modules build passes all of these. -fbuiltin-module-map
-    # is the easy one to miss: it names no path, so it does nothing until
-    # the resource dir actually has builtin headers in it.
+    # has no path argument and only has an effect if the resource dir has
+    # builtin headers.
     modules_flags = [
         '-fmodules',
         '-fmodule-map-file=/x/module.modulemap',
@@ -212,7 +211,7 @@ class BazelCompileFlagsTest(unittest.TestCase):
   ARGUMENTS = [
       'clang++',
       '-c',
-      'harvest-driver.cc',
+      'parse-driver.cc',
       '-o',
       'driver.o',
       '-MMD',
@@ -233,7 +232,7 @@ class BazelCompileFlagsTest(unittest.TestCase):
   def entry(self, **overrides):
     entry = {
         'directory': '/build',
-        'file': 'harvest-driver.cc',
+        'file': 'parse-driver.cc',
         'arguments': list(self.ARGUMENTS),
     }
     entry.update(overrides)
@@ -243,8 +242,8 @@ class BazelCompileFlagsTest(unittest.TestCase):
     with tempfile.TemporaryDirectory() as tmp:
       flags, cwd = compile_flags.get_compile_args_from_file(
           self.write(tmp, [self.entry()]))
-    # argv[0], the input file, the compile/dep/output flags, the plugin
-    # and backend pairs and the instrumentation families all go.
+    # The compiler path, the input file and all flags that _filter drops
+    # are gone.
     self.assertEqual(flags,
                      ['-DV8_ENABLE_SANDBOX', '-I../../include', '-std=c++20'])
     self.assertEqual(cwd, '/build')
@@ -254,7 +253,7 @@ class BazelCompileFlagsTest(unittest.TestCase):
       entry = self.entry(arguments=['clang-cl.exe', '/std:c++20', '/WX'])
       flags, _ = compile_flags.get_compile_args_from_file(
           self.write(tmp, [entry]))
-    # /WX would escalate libclang's own warnings into errors.
+    # With /WX, libclang's own warnings would be errors.
     self.assertEqual(flags, ['/std:c++20'])
 
   def test_response_file_is_rejected(self):
@@ -265,12 +264,12 @@ class BazelCompileFlagsTest(unittest.TestCase):
     self.assertIn('response file', str(e.exception))
 
   def test_a_command_string_is_rejected(self):
-    # A `command` string would need the shell tokenization this path
-    # deliberately lacks.
+    # A `command` string would have to be tokenized, which is not
+    # supported.
     with tempfile.TemporaryDirectory() as tmp:
       entry = self.entry()
       del entry['arguments']
-      entry['command'] = 'clang++ -c harvest-driver.cc'
+      entry['command'] = 'clang++ -c parse-driver.cc'
       with self.assertRaises(RuntimeError) as e:
         compile_flags.get_compile_args_from_file(self.write(tmp, [entry]))
     self.assertIn('no `arguments` array', str(e.exception))

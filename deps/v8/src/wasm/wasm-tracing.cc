@@ -4,7 +4,7 @@
 
 #include "src/wasm/wasm-tracing.h"
 
-#include <sstream>
+#include <ostream>
 #include <type_traits>
 
 #include "absl/strings/str_format.h"
@@ -16,16 +16,13 @@
 
 namespace v8::internal::wasm {
 
-static thread_local base::LeakyObject<wasm::WasmTracesForTesting>
-    wasm_traces_object;
+namespace {
 
-wasm::WasmTracesForTesting& GetWasmTracesForTesting() {
-  return *wasm_traces_object.get();
-}
+thread_local base::LeakyObject<WasmTracesForTesting> wasm_traces_object;
 
 template <typename T, typename BitRepT = T>
-static void PrintMemoryTraceValue(const uint8_t* ptr, const char* type_str,
-                                  std::ostream& outs) {
+void PrintMemoryTraceValue(const uint8_t* ptr, const char* type_str,
+                           std::ostream& outs) {
   static_assert(sizeof(T) == sizeof(BitRepT));
   static_assert(sizeof(T) <= sizeof(MemoryTraceEntry::value_bytes));
 
@@ -41,17 +38,29 @@ static void PrintMemoryTraceValue(const uint8_t* ptr, const char* type_str,
   }
 }
 
+WasmOpcode DecodeOpcode(base::Vector<const uint8_t> wire_bytes,
+                        int frame_position) {
+  const uint8_t* pc = wire_bytes.begin() + frame_position;
+  WasmOpcode opcode = static_cast<WasmOpcode>(*pc);
+  if (WasmOpcodes::IsPrefixOpcode(opcode)) {
+    opcode = Decoder(wire_bytes)
+                 .read_prefixed_opcode<Decoder::NoValidationTag>(pc)
+                 .first;
+  }
+  return opcode;
+}
+
+}  // namespace
+
+wasm::WasmTracesForTesting& GetWasmTracesForTesting() {
+  return *wasm_traces_object.get();
+}
+
 void PrintMemoryTraceString(const wasm::MemoryTraceEntry& trace_entry,
                             wasm::NativeModule* native_module,
                             std::ostream& outs) {
-  base::Vector<const uint8_t> wire_bytes = native_module->wire_bytes();
-  const uint8_t* pc = wire_bytes.begin() + trace_entry.frame_position;
-  wasm::WasmOpcode opcode = wasm::WasmOpcode(*pc);
-  if (wasm::WasmOpcodes::IsPrefixOpcode(opcode)) {
-    opcode = wasm::Decoder(wire_bytes)
-                 .read_prefixed_opcode<wasm::Decoder::NoValidationTag>(pc)
-                 .first;
-  }
+  WasmOpcode opcode =
+      DecodeOpcode(native_module->wire_bytes(), trace_entry.frame_position);
 
   outs << absl::StreamFormat(
       "%-8s func %5d:0x%-4x mem %d %-12s %s %016x val: ",
@@ -102,14 +111,8 @@ void PrintMemoryTraceString(const wasm::MemoryTraceEntry& trace_entry,
 void PrintGlobalTraceString(const wasm::GlobalTraceEntry& trace_entry,
                             wasm::NativeModule* native_module,
                             std::ostream& outs) {
-  const base::Vector<const uint8_t>& wire_bytes = native_module->wire_bytes();
-  const uint8_t* pc = wire_bytes.begin() + trace_entry.frame_position;
-  wasm::WasmOpcode opcode = wasm::WasmOpcode(*pc);
-  if (wasm::WasmOpcodes::IsPrefixOpcode(opcode)) {
-    opcode = wasm::Decoder(wire_bytes)
-                 .read_prefixed_opcode<wasm::Decoder::NoValidationTag>(pc)
-                 .first;
-  }
+  WasmOpcode opcode =
+      DecodeOpcode(native_module->wire_bytes(), trace_entry.frame_position);
 
   const wasm::WasmModule* module = native_module->module();
   wasm::CanonicalValueType type =

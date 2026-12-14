@@ -51,7 +51,7 @@ Tagged<HeapObject> LargeObjectSpaceObjectIterator::Next() {
 // OldLargeObjectSpace
 
 LargeObjectSpace::LargeObjectSpace(Heap* heap, AllocationSpace id)
-    : Space(heap, id, nullptr), size_(0), page_count_(0), objects_size_(0) {}
+    : Space(heap, id), size_(0), page_count_(0), objects_size_(0) {}
 
 size_t LargeObjectSpace::Available() const {
   // We return zero here since we cannot take advantage of already allocated
@@ -77,7 +77,8 @@ void LargeObjectSpace::AdvanceAndInvokeAllocationObservers(Address soon_object,
 
   if (object_size >= allocation_counter_.NextBytes()) {
     // Ensure that there is a valid object
-    heap_->CreateFillerObjectAt(soon_object, static_cast<int>(object_size));
+    heap_->CreateFillerObjectAt(soon_object, static_cast<int>(object_size),
+                                GetExecutability(identity()));
 
     allocation_counter_.InvokeAllocationObservers(soon_object, object_size,
                                                   object_size);
@@ -125,8 +126,7 @@ AllocationResult OldLargeObjectSpace::AllocateRaw(LocalHeap* local_heap,
   LargePage* page = AllocateLargePage(object_size_in_bytes, executable, hint);
   if (page == nullptr) return AllocationResult::Failure();
   Tagged<HeapObject> object = page->GetObject();
-  if (v8_flags.sticky_mark_bits ||
-      heap()->incremental_marking()->black_allocation()) {
+  if (heap()->incremental_marking()->black_allocation()) {
     heap()->marking_state()->TryMarkAndAccountLiveBytes(object, object_size);
   }
   DCHECK_IMPLIES(heap()->incremental_marking()->black_allocation(),
@@ -180,9 +180,8 @@ void OldLargeObjectSpace::PromoteNewLargeObject(LargePage* page) {
 #endif  // DEBUG
   static_cast<LargeObjectSpace*>(page->owner())->RemovePage(page);
   page->ClearFlagNonExecutable(MemoryChunk::FROM_PAGE);
-  AddPage(page, static_cast<size_t>(page->GetObject()->Size()));
-  page->SetOldGenerationPageFlags(
-      heap()->incremental_marking()->marking_mode());
+  AddPage(page, page->GetObject()->SafeSize().value());
+  page->SetOldGenerationPageFlags(heap()->incremental_marking()->IsMarking());
 }
 
 void LargeObjectSpace::AddPage(LargePage* page, size_t object_size) {
@@ -204,22 +203,22 @@ void LargeObjectSpace::RemovePage(LargePage* page) {
 
 void LargeObjectSpace::ShrinkPageToObjectSize(LargePage* page,
                                               Tagged<HeapObject> object,
-                                              size_t object_size) {
+                                              SafeHeapObjectSize object_size) {
   MemoryChunk* chunk = page->Chunk();
 #ifdef DEBUG
   DCHECK_EQ(object, page->GetObject());
-  DCHECK_EQ(object_size, page->GetObject()->Size());
+  DCHECK_EQ(object_size.value(), page->GetObject()->SafeSize().value());
   DCHECK(!page->is_executable());
 #endif  // DEBUG
 
   const size_t used_committed_size =
-      ::RoundUp(chunk->Offset(object.address()) + object_size,
+      ::RoundUp(chunk->Offset(object.address()) + object_size.value(),
                 MemoryAllocator::GetCommitPageSize());
 
   // Object shrunk since last GC.
-  if (object_size < page->area_size()) {
-    page->ClearOutOfLiveRangeSlots(object.address() + object_size);
-    const Address new_area_end = page->area_start() + object_size;
+  if (object_size.value() < page->area_size()) {
+    page->ClearOutOfLiveRangeSlots(object.address() + object_size.value());
+    const Address new_area_end = page->area_start() + object_size.value();
 
     // Object shrunk enough that we can even free some OS pages.
     if (used_committed_size < page->size()) {
@@ -236,7 +235,7 @@ void LargeObjectSpace::ShrinkPageToObjectSize(LargePage* page,
   }
 
   DCHECK_EQ(used_committed_size, page->size());
-  DCHECK_EQ(object_size, page->area_size());
+  DCHECK_EQ(object_size.value(), page->area_size());
 }
 
 void LargeObjectSpace::UpdateAccountingAfterResizingObject(
@@ -357,9 +356,6 @@ AllocationResult NewLargeObjectSpace::AllocateRaw(LocalHeap* local_heap,
   Tagged<HeapObject> result = page->GetObject();
   MemoryChunk* chunk = page->Chunk();
   page->SetFlagNonExecutable(MemoryChunk::TO_PAGE);
-  if (v8_flags.minor_ms) {
-    page->ClearLiveness();
-  }
   chunk->InitializationMemoryFence();
   DCHECK(page->is_large());
   DCHECK_EQ(page->owner_identity(), NEW_LO_SPACE);
@@ -398,7 +394,7 @@ void NewLargeObjectSpace::FreeDeadObjects(
       RemovePage(page);
       heap()->memory_allocator()->Free(free_mode, page);
     } else {
-      surviving_object_size += static_cast<size_t>(object->Size());
+      surviving_object_size += object->SafeSize().value();
     }
   }
   // Right-trimming does not update the objects_size_ counter. We are lazily

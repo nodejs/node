@@ -22,9 +22,9 @@ assertEquals("Wed, 17 Jul 0622 00:00:00 GMT",
     dateKO.toUTCString(), "dateKO.toUTCString()");
 assertEquals("الخميس، 1 محرم 1 هـ",
     dateDisplay.format(dateOK), "dateDisplay.format(dateOK)");
-assertEquals("الأربعاء، 30 ذو الحجة 0 هـ",
+assertEquals("الأربعاء، 29 ذو الحجة 0 هـ",
     dateDisplay.format(dateKO), "dateDisplay.format(dateKO)");
 assertEquals("الخميس، 1 محرم 1 هـ",
     dateDisplay2.format(dateOK), "dateDisplay.format(dateOK)");
-assertEquals("الأربعاء، 30 ذو الحجة 0 هـ",
+assertEquals("الأربعاء، 29 ذو الحجة 0 هـ",
     dateDisplay2.format(dateKO), "dateDisplay.format(dateKO)");

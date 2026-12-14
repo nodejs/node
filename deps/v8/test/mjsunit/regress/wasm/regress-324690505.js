@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// Flags: --wasm-imported-strings-utf8
+// Flags: --wasm-imported-strings-utf8 --wasm-allow-mixed-eh-for-testing
 
 d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
 

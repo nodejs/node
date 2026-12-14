@@ -7,7 +7,7 @@
 @highestInstanceTypeWithinParentClassRange
 @cppObjectLayoutDefinition
 extern class JSReceiver extends HeapObject {
-  properties_or_hash: SwissNameDictionary|FixedArrayBase|PropertyArray|Smi;
+  properties_or_hash: FixedArrayBase|PropertyArray|Smi;
 }
 
 type Constructor extends JSReceiver;
@@ -105,16 +105,9 @@ macro GetDerivedRabGsabTypedArrayMap(
 
 macro AllocateFastOrSlowJSObjectFromMap(
     implicit context: Context)(map: Map): JSObject {
-  let properties: EmptyFixedArray|NameDictionary|SwissNameDictionary =
-      kEmptyFixedArray;
+  let properties: EmptyFixedArray|NameDictionary = kEmptyFixedArray;
   if (IsDictionaryMap(map)) {
-    @if(V8_ENABLE_SWISS_NAME_DICTIONARY) {
-      properties =
-          AllocateSwissNameDictionary(kSwissNameDictionaryInitialCapacity);
-    }
-    @ifnot(V8_ENABLE_SWISS_NAME_DICTIONARY) {
-      properties = AllocateNameDictionary(kNameDictionaryInitialCapacity);
-    }
+    properties = AllocateNameDictionary(kNameDictionaryInitialCapacity);
   }
   return AllocateJSObjectFromMap(
       map, properties, kEmptyFixedArray, AllocationFlag::kNone,
@@ -223,9 +216,7 @@ extern class JSValidIteratorWrapper extends JSObject {
 
 extern macro AllocateJSObjectFromMap(Map): JSObject;
 extern macro AllocateJSObjectFromMap(
-    Map,
-    NameDictionary|SwissNameDictionary|EmptyFixedArray|PropertyArray): JSObject;
+    Map, NameDictionary|EmptyFixedArray|PropertyArray): JSObject;
 extern macro AllocateJSObjectFromMap(
-    Map, NameDictionary|SwissNameDictionary|EmptyFixedArray|PropertyArray,
-    FixedArray, constexpr AllocationFlag,
-    constexpr SlackTrackingMode): JSObject;
+    Map, NameDictionary|EmptyFixedArray|PropertyArray, FixedArray,
+    constexpr AllocationFlag, constexpr SlackTrackingMode): JSObject;

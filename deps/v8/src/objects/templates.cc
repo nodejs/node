@@ -171,7 +171,7 @@ std::optional<Tagged<Name>> FunctionTemplateInfo::TryGetCachedPropertyName(
 
 uint32_t FunctionTemplateInfo::GetCFunctionsCount() const {
   i::DisallowHeapAllocation no_gc;
-  return Cast<FixedArray>(GetCFunctionOverloads())->ulength().value();
+  return Cast<FixedArray>(GetCFunctionOverloads())->length().value();
 }
 
 CFunctionWithSignature FunctionTemplateInfo::GetCFunction(
@@ -222,15 +222,15 @@ DirectHandle<JSObject> CreateSlowJSObjectWithProperties(
   DirectHandle<JSObject> object = isolate->factory()->NewSlowJSObjectFromMap(
       isolate->slow_object_with_object_prototype_map(), num_properties_set,
       AllocationType::kYoung);
-  Handle<PropertyDictionary> properties = handle(
-      Cast<PropertyDictionary>(object->raw_properties_or_hash()), isolate);
+  Handle<NameDictionary> properties =
+      handle(Cast<NameDictionary>(object->raw_properties_or_hash()), isolate);
   for (int i = 0; i < static_cast<int>(property_values.size()); ++i) {
     Local<Value> property_value;
     if (!property_values[i].ToLocal(&property_value)) {
       continue;
     }
     properties =
-        PropertyDictionary::Add(
+        NameDictionary::Add(
             isolate, properties,
             Cast<String>(handle(property_names->get(i), isolate)),
             Utils::OpenDirectHandle(*property_value), PropertyDetails::Empty())
@@ -250,7 +250,7 @@ DirectHandle<JSObject> DictionaryTemplateInfo::NewInstance(
   Isolate* isolate = Isolate::Current();
   DirectHandle<FixedArray> property_names(self->property_names(), isolate);
 
-  const uint32_t property_names_len = property_names->ulength().value();
+  const uint32_t property_names_len = property_names->length().value();
   CHECK_EQ(property_names_len, property_values.size());
   const uint32_t num_properties_set = static_cast<uint32_t>(std::count_if(
       property_values.begin(), property_values.end(),

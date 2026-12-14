@@ -96,6 +96,7 @@ class RememberedSet : public AllStatic {
     SlotSet* slot_set = page->slot_set<type, access_mode>();
     if (slot_set == nullptr) {
       slot_set = page->AllocateSlotSet(type);
+      RegisterPageIfNeeded(page);
     }
     RememberedSetOperations::Insert<access_mode>(slot_set, slot_offset);
   }
@@ -108,6 +109,7 @@ class RememberedSet : public AllStatic {
     SlotSet* slot_set = chunk->slot_set<type, AccessMode::NON_ATOMIC>();
     if (slot_set == nullptr) {
       chunk->set_slot_set<type, AccessMode::NON_ATOMIC>(&other_slot_set);
+      RegisterPageIfNeeded(chunk);
       return;
     }
     slot_set->Merge(&other_slot_set, chunk->BucketsInSlotSet());
@@ -124,13 +126,10 @@ class RememberedSet : public AllStatic {
     if (typed_slot_set == nullptr) {
       chunk->set_typed_slot_set<RememberedSetType::OLD_TO_NEW,
                                 AccessMode::NON_ATOMIC>(&other_typed_slot_set);
+      RegisterPageIfNeeded(chunk);
       return;
     }
     typed_slot_set->Merge(&other_typed_slot_set);
-    delete &other_typed_slot_set;
-  }
-
-  static void DeleteTyped(TypedSlotSet&& other_typed_slot_set) {
     delete &other_typed_slot_set;
   }
 
@@ -241,6 +240,7 @@ class RememberedSet : public AllStatic {
     TypedSlotSet* slot_set = memory_chunk->typed_slot_set<type>();
     if (slot_set == nullptr) {
       slot_set = memory_chunk->AllocateTypedSlotSet(type);
+      RegisterPageIfNeeded(memory_chunk);
     }
     slot_set->Insert(slot_type, offset);
   }
@@ -249,6 +249,7 @@ class RememberedSet : public AllStatic {
     TypedSlotSet* slot_set = page->typed_slot_set<type>();
     if (slot_set == nullptr) {
       slot_set = page->AllocateTypedSlotSet(type);
+      RegisterPageIfNeeded(page);
     }
     slot_set->Merge(other.get());
   }
@@ -292,6 +293,15 @@ class RememberedSet : public AllStatic {
       chunk->ReleaseSlotSet(OLD_TO_OLD);
       chunk->ReleaseSlotSet(TRUSTED_TO_CODE);
       chunk->ReleaseTypedSlotSet(OLD_TO_OLD);
+    }
+  }
+
+ private:
+  static void RegisterPageIfNeeded(MutablePage* page) {
+    if constexpr (type == OLD_TO_NEW || type == OLD_TO_NEW_BACKGROUND) {
+      if (!page->is_in_old_to_new_pages()) {
+        page->heap()->RegisterPageWithOldToNewSlots(page);
+      }
     }
   }
 };

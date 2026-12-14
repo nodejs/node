@@ -67,14 +67,14 @@ transitioning macro RegExpExec(
 }
 
 extern macro RegExpBuiltinsAssembler::ConstructNewResultFromMatchInfo(
-    implicit context: Context)(JSRegExp, RegExpMatchInfo, String,
+    implicit context: Context)(RegExpData, RegExpMatchInfo, String,
     Number): JSRegExpResult|JSRegExpResultWithIndices;
 
 const kGlobalOrSticky: constexpr int31
     generates 'JSRegExp::kGlobal | JSRegExp::kSticky';
 
 extern macro RegExpBuiltinsAssembler::RegExpExecInternal_Single(
-    implicit context: Context)(JSRegExp, String,
+    implicit context: Context)(RegExpData, String,
     Number): RegExpMatchInfo labels IfDidNotMatch;
 
 // https://tc39.es/ecma262/#sec-regexp.prototype.exec
@@ -84,8 +84,8 @@ extern macro RegExpBuiltinsAssembler::RegExpExecInternal_Single(
 // indices as returned by RegExpExecStub on successful match, and jumps to
 // IfDidNotMatch otherwise.
 transitioning macro RegExpPrototypeExecBodyWithoutResult(
-    implicit context: Context)(regexp: JSRegExp, string: String,
-    regexpLastIndex: Number,
+    implicit context: Context)(regexp: JSRegExp, data: RegExpData,
+    string: String, regexpLastIndex: Number,
     isFastPath: constexpr bool): RegExpMatchInfo labels IfDidNotMatch {
   if (isFastPath) {
     dcheck(HasInitialRegExpMap(regexp));
@@ -103,7 +103,7 @@ transitioning macro RegExpPrototypeExecBodyWithoutResult(
   if (shouldUpdateLastIndex) {
     try {
       const lastIndex = regexpLastIndex;
-      const matchIndices = RegExpExecInternal_Single(regexp, string, lastIndex)
+      const matchIndices = RegExpExecInternal_Single(data, string, lastIndex)
           otherwise DidNotMatch;
       const newLastIndex: Smi = matchIndices.GetEndOfCapture(0);
       StoreLastIndex(regexp, newLastIndex, isFastPath);
@@ -114,7 +114,7 @@ transitioning macro RegExpPrototypeExecBodyWithoutResult(
     }
   } else {
     const lastIndex = SmiConstant(0);
-    return RegExpExecInternal_Single(regexp, string, lastIndex)
+    return RegExpExecInternal_Single(data, string, lastIndex)
         otherwise IfDidNotMatch;
   }
 }
@@ -124,15 +124,16 @@ transitioning macro RegExpPrototypeExecBodyWithoutResultFast(
     implicit context: Context)(regexp: JSRegExp,
     string: String): RegExpMatchInfo labels IfDidNotMatch {
   const lastIndex = LoadLastIndexAsLength(regexp, true);
-  return RegExpPrototypeExecBodyWithoutResult(regexp, string, lastIndex, true)
+  return RegExpPrototypeExecBodyWithoutResultFast(regexp, string, lastIndex)
       otherwise IfDidNotMatch;
 }
 
 transitioning macro RegExpPrototypeExecBodyWithoutResultFast(
     implicit context: Context)(regexp: JSRegExp, string: String,
     lastIndex: Number): RegExpMatchInfo labels IfDidNotMatch {
-  return RegExpPrototypeExecBodyWithoutResult(regexp, string, lastIndex, true)
-      otherwise IfDidNotMatch;
+  const data = LoadRegExpDataFromObject(regexp, kJSRegExpRegExpDataOffset);
+  return RegExpPrototypeExecBodyWithoutResult(
+      regexp, data, string, lastIndex, true) otherwise IfDidNotMatch;
 }
 
 // https://tc39.es/ecma262/#sec-regexp.prototype.exec
@@ -149,10 +150,10 @@ transitioning macro RegExpPrototypeExecBody(
         receiver);
   }
   const lastIndex = LoadLastIndexAsLength(regexp, isFastPath);
+  const data = LoadRegExpDataFromObject(regexp, kJSRegExpRegExpDataOffset);
   const matchIndices: RegExpMatchInfo = RegExpPrototypeExecBodyWithoutResult(
-      regexp, string, lastIndex, isFastPath) otherwise return Null;
-  return ConstructNewResultFromMatchInfo(
-      regexp, matchIndices, string, lastIndex);
+      regexp, data, string, lastIndex, isFastPath) otherwise return Null;
+  return ConstructNewResultFromMatchInfo(data, matchIndices, string, lastIndex);
 }
 
 macro LoadRegExpFunction(nativeContext: NativeContext): JSFunction {

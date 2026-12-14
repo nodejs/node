@@ -146,7 +146,7 @@ def pad_tables(out: str) -> str:
                     r'Hash(str, len)&0x%x' % (new_table_length - 1), out)
   out = checked_sub(
       r'if \(key <= MAX_HASH_VALUE\)',
-      r'DCHECK_LT(key, arraysize(kPerfectKeywordLengthTable));DCHECK_LT(key, arraysize(kPerfectKeywordHashTable));',
+      r'DCHECK_LT(key, std::size(kPerfectKeywordLengthTable));DCHECK_LT(key, std::size(kPerfectKeywordHashTable));',
       out)
 
   return out
@@ -200,6 +200,8 @@ def wrap_namespace(out):
 #ifndef V8_PARSING_KEYWORDS_GEN_H_
 #define V8_PARSING_KEYWORDS_GEN_H_
 
+#include <iterator>
+
 #include "src/parsing/token.h"
 
 namespace v8 {
@@ -211,7 +213,8 @@ namespace internal {
 }  // namespace v8
 
 #endif  // V8_PARSING_KEYWORDS_GEN_H_
-""" % (out)
+""" % (
+      out)
 
 
 def trim_character_set_warning(out: str) -> str:

@@ -697,6 +697,12 @@ bool Decoder::DecodeSpecial(Instruction* instr) {
     case AGSI:
       Format(instr, "agsi\t'd2('r3),'ic");
       break;
+    case ALSI:
+      Format(instr, "alsi\t'd2('r3),'ic");
+      break;
+    case ALGSI:
+      Format(instr, "algsi\t'd2('r3),'ic");
+      break;
     /* RXY-a format */
     case LT:
       Format(instr, "lt\t'r1,'d2('r2d,'r3)");

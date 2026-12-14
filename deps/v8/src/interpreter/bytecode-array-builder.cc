@@ -525,26 +525,21 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::BinaryOperationSmiLiteral(
   return *this;
 }
 
-BytecodeArrayBuilder& BytecodeArrayBuilder::UnaryOperation(Token::Value op,
-                                                           int feedback_slot) {
+BytecodeArrayBuilder& BytecodeArrayBuilder::UnaryOperation(Token::Value op) {
   switch (op) {
     case Token::kInc:
-      DCHECK_EQ(feedback_slot, kFeedbackIsEmbedded);
       OutputInc(kUninitializedEmbeddedFeedback);
       break;
     case Token::kDec:
-      DCHECK_EQ(feedback_slot, kFeedbackIsEmbedded);
       OutputDec(kUninitializedEmbeddedFeedback);
       break;
     case Token::kAdd:
-      OutputToNumber(feedback_slot);
+      OutputToNumber(kUninitializedEmbeddedFeedback);
       break;
     case Token::kSub:
-      DCHECK_EQ(feedback_slot, kFeedbackIsEmbedded);
       OutputNegate(kUninitializedEmbeddedFeedback);
       break;
     case Token::kBitNot:
-      DCHECK_EQ(feedback_slot, kFeedbackIsEmbedded);
       OutputBitwiseNot(kUninitializedEmbeddedFeedback);
       break;
     default:
@@ -575,8 +570,9 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::GetSuperConstructor(Register out) {
 
 BytecodeArrayBuilder&
 BytecodeArrayBuilder::FindNonDefaultConstructorOrConstruct(
-    Register this_function, Register new_target, RegisterList output) {
-  OutputFindNonDefaultConstructorOrConstruct(this_function, new_target, output);
+    Register super_constructor, Register new_target, RegisterList output) {
+  OutputFindNonDefaultConstructorOrConstruct(super_constructor, new_target,
+                                             output);
   return *this;
 }
 
@@ -1018,6 +1014,13 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::LoadAsyncIteratorProperty(
   return *this;
 }
 
+BytecodeArrayBuilder& BytecodeArrayBuilder::LoadDisposeProperty(
+    Register object, int feedback_slot) {
+  size_t name_index = DisposeSymbolConstantPoolEntry();
+  OutputGetNamedProperty(object, name_index, feedback_slot);
+  return *this;
+}
+
 BytecodeArrayBuilder& BytecodeArrayBuilder::DefineKeyedOwnPropertyInLiteral(
     Register object, Register name, DefineKeyedOwnPropertyInLiteralFlags flags,
     int feedback_slot) {
@@ -1255,13 +1258,13 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::ToBoolean(ToBooleanMode mode) {
   return *this;
 }
 
-BytecodeArrayBuilder& BytecodeArrayBuilder::ToNumber(int feedback_slot) {
-  OutputToNumber(feedback_slot);
+BytecodeArrayBuilder& BytecodeArrayBuilder::ToNumber() {
+  OutputToNumber(kUninitializedEmbeddedFeedback);
   return *this;
 }
 
-BytecodeArrayBuilder& BytecodeArrayBuilder::ToNumeric(int feedback_slot) {
-  OutputToNumeric(feedback_slot);
+BytecodeArrayBuilder& BytecodeArrayBuilder::ToNumeric() {
+  OutputToNumeric(kUninitializedEmbeddedFeedback);
   return *this;
 }
 

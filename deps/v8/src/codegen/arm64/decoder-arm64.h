@@ -150,71 +150,80 @@ class V8_EXPORT_PRIVATE DispatchingDecoderVisitor : public DecoderVisitor {
   std::list<DecoderVisitor*> visitors_;
 };
 
+// Decodes instructions and calls the matching visitor function of a V. V
+// provides the functions DecoderVisitor declares but need not derive from it;
+// when it does not, as for the simulator, the calls are not virtual.
 template <typename V>
-class Decoder : public V {
+class Decoder {
  public:
-  Decoder() {}
-  virtual ~Decoder() {}
+  explicit Decoder(V* visitor) : visitor_(visitor) {}
 
   // Top-level instruction decoder function. Decodes an instruction and calls
-  // the visitor functions registered with the Decoder class.
-  virtual void Decode(Instruction* instr);
+  // the corresponding visitor function.
+  void Decode(Instruction* instr) { Decode(visitor_, instr); }
+
+  // Decodes an instruction for visitor without a Decoder object. The
+  // simulator uses this, as its visitor is itself, so it need not load the
+  // visitor for every instruction it executes.
+  static void Decode(V* visitor, Instruction* instr);
 
  private:
   // Decode the PC relative addressing instruction, and call the corresponding
   // visitors.
   // On entry, instruction bits 27:24 = 0x0.
-  void DecodePCRelAddressing(Instruction* instr);
+  static void DecodePCRelAddressing(V* visitor, Instruction* instr);
 
   // Decode the data processing immediate instruction, and call the
   // corresponding visitors.
   // On entry, instruction bits 27:24 = 0x1.
-  void DecodeDataProcessingImmediate(Instruction* instr);
+  static void DecodeDataProcessingImmediate(V* visitor, Instruction* instr);
 
   // Decode the branch, system command, and exception generation parts of
   // the instruction tree, and call the corresponding visitors.
   // On entry, instruction bits 27:24 = {0x4, 0x5, 0x6, 0x7}.
-  void DecodeBranchSystemException(Instruction* instr);
+  static void DecodeBranchSystemException(V* visitor, Instruction* instr);
 
   // Decode the load and store parts of the instruction tree, and call
   // the corresponding visitors.
   // On entry, instruction bits 27:24 = {0x8, 0x9, 0xC, 0xD}.
-  void DecodeLoadStore(Instruction* instr);
+  static void DecodeLoadStore(V* visitor, Instruction* instr);
 
   // Decode the logical immediate and move wide immediate parts of the
   // instruction tree, and call the corresponding visitors.
   // On entry, instruction bits 27:24 = 0x2.
-  void DecodeLogical(Instruction* instr);
+  static void DecodeLogical(V* visitor, Instruction* instr);
 
   // Decode the bitfield and extraction parts of the instruction tree,
   // and call the corresponding visitors.
   // On entry, instruction bits 27:24 = 0x3.
-  void DecodeBitfieldExtract(Instruction* instr);
+  static void DecodeBitfieldExtract(V* visitor, Instruction* instr);
 
   // Decode the data processing parts of the instruction tree, and call the
   // corresponding visitors.
   // On entry, instruction bits 27:24 = {0x1, 0xA, 0xB}.
-  void DecodeDataProcessing(Instruction* instr);
+  static void DecodeDataProcessing(V* visitor, Instruction* instr);
 
   // Decode the floating point parts of the instruction tree, and call the
   // corresponding visitors.
   // On entry, instruction bits 27:24 = {0xE, 0xF}.
-  void DecodeFP(Instruction* instr);
+  static void DecodeFP(V* visitor, Instruction* instr);
 
   // Decode the Advanced SIMD (NEON) load/store part of the instruction tree,
   // and call the corresponding visitors.
   // On entry, instruction bits 29:25 = 0x6.
-  void DecodeNEONLoadStore(Instruction* instr);
+  static void DecodeNEONLoadStore(V* visitor, Instruction* instr);
 
   // Decode the Advanced SIMD (NEON) data processing part of the instruction
   // tree, and call the corresponding visitors.
   // On entry, instruction bits 27:25 = 0x7.
-  void DecodeNEONVectorDataProcessing(Instruction* instr);
+  static void DecodeNEONVectorDataProcessing(V* visitor, Instruction* instr);
 
   // Decode the Advanced SIMD (NEON) scalar data processing part of the
   // instruction tree, and call the corresponding visitors.
   // On entry, instruction bits 28:25 = 0xF.
-  void DecodeNEONScalarDataProcessing(Instruction* instr);
+  static void DecodeNEONScalarDataProcessing(V* visitor, Instruction* instr);
+
+  V* const visitor_;
 };
 
 }  // namespace internal

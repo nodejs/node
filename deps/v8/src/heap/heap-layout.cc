@@ -3,36 +3,10 @@
 // found in the LICENSE file.
 
 #include "src/heap/heap-layout-inl.h"
-#include "src/heap/marking-inl.h"
 #include "src/heap/memory-chunk.h"
 #include "src/objects/objects-inl.h"
 
 namespace v8::internal {
-
-// TODO(333906585): Due to cyclic dependency, we cannot pull in marking-inl.h
-// here. Fix it and make the call inlined.
-//
-// static
-bool HeapLayout::InYoungGenerationForStickyMarkbits(const MemoryChunk* chunk,
-                                                    Tagged<HeapObject> object) {
-  CHECK(v8_flags.sticky_mark_bits.value());
-  return !chunk->IsOnlyOldOrMajorMarkingOn() &&
-         !MarkingBitmap::MarkBitFromAddress(Isolate::Current(),
-                                            object.address())
-              .template Get<AccessMode::ATOMIC>();
-}
-
-// static
-bool TrustedHeapLayout::InYoungGenerationForStickyMarkbits(
-    Tagged<HeapObject> object) {
-  CHECK(v8_flags.sticky_mark_bits.value());
-  Isolate* isolate = Isolate::Current();
-  MutablePage* page = MutablePage::FromHeapObject(isolate, object);
-  return !page->IsOnlyOldOrMajorMarkingOn() &&
-         !MarkingBitmap::MarkBitFromAddress(isolate, page->marking_bitmap(),
-                                            object.address())
-              .template Get<AccessMode::ATOMIC>();
-}
 
 // static
 void HeapLayout::CheckYoungGenerationConsistency(const MemoryChunk* chunk) {

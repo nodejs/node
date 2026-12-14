@@ -34,6 +34,7 @@ enum CpuFeature {
   F16C,
   APX_F,
   AVX10_1,
+  AVX10_2,
 
 #elif V8_TARGET_ARCH_ARM
   // - Standard configurations. The baseline is ARMv6+VFPv2.
@@ -64,6 +65,10 @@ enum CpuFeature {
   CSSC,
   // Standardization of memory operations
   MOPS,
+  // Scalable Matrix Extension
+  SME,
+  // Scalable Matrix Extension version 2
+  SME2,
   // Scalable Vector Extension
   SVE,
   // Scalable Vector Bit Permutes instructions
@@ -101,6 +106,7 @@ enum CpuFeature {
   VECTOR_ENHANCE_FACILITY_2,
   VECTOR_ENHANCE_FACILITY_3,
   MISC_INSTR_EXT2,
+  MISC_INSTR_EXT3,
   MISC_INSTR_EXT4,
 
 #elif V8_TARGET_ARCH_RISCV64 || V8_TARGET_ARCH_RISCV32
@@ -158,6 +164,7 @@ class V8_EXPORT_PRIVATE CpuFeatures : public AllStatic {
   static void SetUnsupported(CpuFeatureSet f_set) { supported_.Remove(f_set); }
 
   static bool SupportsSimd128();
+  static bool SupportsCetSS() { return supports_cetss_; }
 
   static inline bool SupportsOptimizer();
 
@@ -171,13 +178,17 @@ class V8_EXPORT_PRIVATE CpuFeatures : public AllStatic {
     return dcache_line_size_;
   }
 
+  static inline unsigned streaming_vlen() {
+    DCHECK_NE(streaming_vlen_, 0);
+    return streaming_vlen_;
+  }
+
   static inline unsigned vlen() {
     DCHECK_NE(vlen_, 0);
     return vlen_;
   }
 
-  // Current thread's SVE vector length in bytes, 0 if unavailable.
-  static unsigned svevlen();
+  static inline unsigned vlenb() { return vlen() / CHAR_BIT; }
 
   static void PrintInformation();
 
@@ -199,7 +210,10 @@ class V8_EXPORT_PRIVATE CpuFeatures : public AllStatic {
   // CpuFeatures::SupportsSimd128().
   static bool supports_simd_128_;
   static bool supports_cetss_;
-  // VLEN is the length in bits of the vector registers on RISC-V.
+  // Length in bits of the scalable vector registers in streaming SVE mode on
+  // Arm64.
+  static unsigned streaming_vlen_;
+  // VLEN is the length in bits of the vector registers on Arm64 and RISC-V.
   static unsigned vlen_;
 };
 

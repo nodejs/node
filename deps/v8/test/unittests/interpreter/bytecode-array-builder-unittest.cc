@@ -65,6 +65,11 @@ TEST_F(BytecodeArrayBuilderTest, AllBytecodesGenerated) {
   RegisterList triple = BytecodeUtils::NewRegisterList(0, 3);
   RegisterList reg_list = BytecodeUtils::NewRegisterList(0, 10);
 
+  // SwitchOnGeneratorState must be the first bytecode in the bytecode array.
+  static_assert(Bytecodes::kSwitchOnGeneratorStateIsFirstBytecode);
+  BytecodeJumpTable* gen_jump_table = builder.AllocateJumpTable(1, 0);
+  builder.SwitchOnGeneratorState(reg, gen_jump_table);
+
   // Emit argument creation operations.
   builder.CreateArguments(CreateArgumentsType::kMappedArguments)
       .CreateArguments(CreateArgumentsType::kUnmappedArguments)
@@ -366,11 +371,11 @@ TEST_F(BytecodeArrayBuilderTest, AllBytecodesGenerated) {
                                  kFeedbackIsEmbedded);
 
   // Emit unary and count operator invocations.
-  builder.UnaryOperation(Token::kInc, kFeedbackIsEmbedded)
-      .UnaryOperation(Token::kDec, kFeedbackIsEmbedded)
-      .UnaryOperation(Token::kAdd, 1)
-      .UnaryOperation(Token::kSub, kFeedbackIsEmbedded)
-      .UnaryOperation(Token::kBitNot, kFeedbackIsEmbedded);
+  builder.UnaryOperation(Token::kInc)
+      .UnaryOperation(Token::kDec)
+      .UnaryOperation(Token::kAdd)
+      .UnaryOperation(Token::kSub)
+      .UnaryOperation(Token::kBitNot);
 
   // Emit unary operator invocations.
   builder.LogicalNot(ToBooleanMode::kConvertToBoolean)
@@ -401,7 +406,7 @@ TEST_F(BytecodeArrayBuilderTest, AllBytecodesGenerated) {
       .CompareNull();
 
   // Emit conversion operator invocations.
-  builder.ToNumber(1).ToNumeric(1).ToObject(reg).ToName().ToString().ToBoolean(
+  builder.ToNumber().ToNumeric().ToObject(reg).ToName().ToString().ToBoolean(
       ToBooleanMode::kConvertToBoolean);
 
   // Emit GetSuperConstructor.
@@ -548,10 +553,9 @@ TEST_F(BytecodeArrayBuilderTest, AllBytecodesGenerated) {
     builder.JumpIfTrue(ToBooleanMode::kAlreadyBoolean, &after_suspend)
         .SuspendGenerator(reg, reg_list, 0)
         .Bind(&after_suspend)
+        .Bind(gen_jump_table, 0)
         .ResumeGenerator(reg, reg_list);
   }
-  BytecodeJumpTable* gen_jump_table = builder.AllocateJumpTable(1, 0);
-  builder.SwitchOnGeneratorState(reg, gen_jump_table).Bind(gen_jump_table, 0);
 
   // Intrinsics handled by the interpreter.
   builder.CallRuntime(Runtime::kInlineAsyncFunctionReject, reg_list);

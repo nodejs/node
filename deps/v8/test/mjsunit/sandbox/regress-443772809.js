@@ -5,7 +5,7 @@
 // Flags: --allow-natives-syntax --expose-gc --sandbox-testing
 
 const kHeapObjectTag = 1;
-const kDispatchHandleOffset = Sandbox.getFieldOffset(Sandbox.getInstanceTypeIdFor("JS_FUNCTION"), "dispatch_handle");
+const kDispatchHandleOffset = Sandbox.getFieldOffset(Sandbox.getInstanceTypeIdFor("JS_FUNCTION_TYPE"), "dispatch_handle");
 
 const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 const nuke_handle_from_heap_and_hope_nothing_important_is_gone = (dispatch_handle) => {

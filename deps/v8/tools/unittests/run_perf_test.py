@@ -350,6 +350,10 @@ class PerfTest(unittest.TestCase):
     warmup_cache = TEST_WORKSPACE / 'test_cache.json'
     mock.patch('run_perf.WARMUP_CACHE_FILE', warmup_cache).start()
     mock.patch('psutil.boot_time', return_value=42).start()
+    mock.patch(
+        'psutil.virtual_memory',
+        return_value=mock.MagicMock(
+            total=16 * 1024 * 1024 * 1024, free=1024 * 1024 * 1024)).start()
     mock.patch('time.time', return_value=123).start()
     cache_handler = run_perf.CacheHandler(warmup_cache)
 
@@ -362,6 +366,28 @@ class PerfTest(unittest.TestCase):
     self.assertEqual(0, self._CallMain('--checked-warmup'))
 
     # No warm-up ran, cache is only trimmed.
+    self.assertDictEqual({'test': 87}, cache_handler.read_cache())
+
+  def testWarmup_ReclaimVmPages(self):
+    warmup_cache = TEST_WORKSPACE / 'test_cache.json'
+    mock.patch('run_perf.WARMUP_CACHE_FILE', warmup_cache).start()
+    mock.patch('psutil.boot_time', return_value=42).start()
+    mib = 1024 * 1024
+    mock.patch(
+        'psutil.virtual_memory',
+        side_effect=[
+            mock.MagicMock(total=8 * mib, free=1 * mib),
+            mock.MagicMock(total=8 * mib, free=1 * mib),
+        ]).start()
+    mock.patch('time.time', return_value=123).start()
+    cache_handler = run_perf.CacheHandler(warmup_cache)
+    cache_handler.write_cache({'test': 87})
+    self._WriteTestInput(V8_JSON)
+
+    mmap_spy = mock.patch('mmap.mmap', wraps=run_perf.mmap.mmap).start()
+    self._MockCommand(1 * ['.'], 1 * ['Richards: 1\nDeltaBlue: 2\n'])
+    self.assertEqual(0, self._CallMain('--checked-warmup'))
+    mmap_spy.assert_called_once_with(-1, 2 * mib)
     self.assertDictEqual({'test': 87}, cache_handler.read_cache())
 
   def testWarmup_Needed(self):
@@ -431,6 +457,50 @@ class PerfTest(unittest.TestCase):
         (os.path.join('out', 'x64.release', 'd7'), '--flag', 'run.js'),
         (os.path.join('out', 'x64.release',
                       'd7'), '--flag', '--variant-a-flag', 'run.js'),
+        (os.path.join('out', 'x64.release',
+                      'd7'), '--flag', '--variant-b-flag', 'run.js'))
+
+  def testOneRunVariantsWithArchs(self):
+    config = copy.deepcopy(V8_VARIANTS_JSON)
+
+    # VariantA is restricted to another architecture and must not run.
+    config['variants'][1]['archs'] = ['arm']
+
+    self._WriteTestInput(config)
+    self._MockCommand(['.', '.'], [
+        'x\nRichards: 3.3\nDeltaBlue: 3000\ny\n',
+        'x\nRichards: 1.1\nDeltaBlue: 1000\ny\n'
+    ])
+    self.assertEqual(0, self._CallMain())
+    self._VerifyResultTraces([
+        {
+            'units': 'score',
+            'graphs': ['test', 'default', 'Richards'],
+            'results': [1.1],
+            'stddev': ''
+        },
+        {
+            'units': 'score',
+            'graphs': ['test', 'default', 'DeltaBlue'],
+            'results': [1000],
+            'stddev': ''
+        },
+        {
+            'units': 'score',
+            'graphs': ['test', 'VariantB', 'Richards'],
+            'results': [3.3],
+            'stddev': ''
+        },
+        {
+            'units': 'score',
+            'graphs': ['test', 'VariantB', 'DeltaBlue'],
+            'results': [3000],
+            'stddev': ''
+        },
+    ])
+    self._VerifyErrors([])
+    self._VerifyMockMultiple(
+        (os.path.join('out', 'x64.release', 'd7'), '--flag', 'run.js'),
         (os.path.join('out', 'x64.release',
                       'd7'), '--flag', '--variant-b-flag', 'run.js'))
 
@@ -506,6 +576,18 @@ class PerfTest(unittest.TestCase):
     self._VerifyErrors([])
     self._VerifyMock(os.path.join(
       'out', 'x64.release', 'd7'), '--flag', 'run.js', '--', '2', 'test_name')
+
+  def testOneRunWithV8RootMain(self):
+    test_input = dict(V8_JSON)
+    test_input['main'] = '${v8_root}/experimental/d8/run.js'
+    self._WriteTestInput(test_input)
+    self._MockCommand(['.'], ['Richards: 1.234\nDeltaBlue: 10657567'])
+    self.assertEqual(0, self._CallMain())
+    self._VerifyErrors([])
+    expected_main = os.path.normpath(
+        os.path.join(run_perf.V8_BASE, 'experimental/d8/run.js'))
+    self._VerifyMock(
+        os.path.join('out', 'x64.release', 'd7'), '--flag', expected_main)
 
   def testOneRunVariantsWithTestFlags(self):
     config = dict(V8_VARIANTS_JSON)

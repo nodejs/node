@@ -438,6 +438,304 @@ TEST_F(DoubleEndedSplitVectorTest, AppendGeneralCase) {
   EXPECT_EQ(vec[2], 2);
 }
 
+class UnhandledLiveRangeQueueTest : public TestWithZone {
+ protected:
+  using Queue = LinearScanAllocator::UnhandledLiveRangeQueue;
+
+  TopLevelLiveRange* MakeRange(int vreg, int start, int end) {
+    return TestRangeBuilder(zone()).Id(vreg).Build(start, end);
+  }
+
+  LiveRange* At(const Queue& queue, size_t index) const {
+    return queue.buffer_[index];
+  }
+
+  void VerifyQueue(const Queue& queue) {
+    auto compare = [](const LiveRange* a, const LiveRange* b) {
+      return b->ShouldBeAllocatedBefore(a);
+    };
+    EXPECT_TRUE(
+        std::is_heap(queue.buffer_.begin(), queue.buffer_.end(), compare));
+    for (size_t i = 0; i < queue.buffer_.size(); ++i) {
+      EXPECT_TRUE(queue.buffer_[i]->IsInUnhandledQueue());
+      EXPECT_EQ(queue.buffer_[i]->unhandled_queue_index(), i);
+    }
+  }
+};
+
+TEST_F(UnhandledLiveRangeQueueTest, InsertPopAndErase) {
+  Queue queue(zone());
+  EXPECT_TRUE(queue.empty());
+
+  // Single-element erase.
+  TopLevelLiveRange* solo = MakeRange(0, 10, 20);
+  queue.insert(solo);
+  EXPECT_EQ(queue.size(), 1u);
+  EXPECT_EQ(queue.top(), solo);
+  VerifyQueue(queue);
+  queue.erase(solo);
+  EXPECT_TRUE(queue.empty());
+  EXPECT_FALSE(solo->IsInUnhandledQueue());
+
+  // Build a 12-element heap where each element starts >= its parent so layout
+  // is exact: [10, 40, 20, 50, 60, 25, 30, 70, 80, 65, 90, 35].
+  TopLevelLiveRange* r10 = MakeRange(1, 10, 12);
+  TopLevelLiveRange* r40 = MakeRange(2, 40, 42);
+  TopLevelLiveRange* r20 = MakeRange(3, 20, 22);
+  TopLevelLiveRange* r50 = MakeRange(4, 50, 52);
+  TopLevelLiveRange* r60 = MakeRange(5, 60, 62);
+  TopLevelLiveRange* r25 = MakeRange(6, 25, 27);
+  TopLevelLiveRange* r30 = MakeRange(7, 30, 32);
+  TopLevelLiveRange* r70 = MakeRange(8, 70, 72);
+  TopLevelLiveRange* r80 = MakeRange(9, 80, 82);
+  TopLevelLiveRange* r65 = MakeRange(10, 65, 67);
+  TopLevelLiveRange* r90 = MakeRange(11, 90, 92);
+  TopLevelLiveRange* r35 = MakeRange(12, 35, 37);
+
+  for (LiveRange* r :
+       {r10, r40, r20, r50, r60, r25, r30, r70, r80, r65, r90, r35}) {
+    queue.insert(r);
+    VerifyQueue(queue);
+  }
+
+  // Erase internal node r60 (index 4, children r65 & r90): replacement r35
+  // must sift UP past parent r40 to index 1.
+  EXPECT_EQ(r60->unhandled_queue_index(), 4u);
+  queue.erase(r60);
+  EXPECT_FALSE(r60->IsInUnhandledQueue());
+  EXPECT_EQ(r35->unhandled_queue_index(), 1u);
+  EXPECT_EQ(r40->unhandled_queue_index(), 4u);
+  VerifyQueue(queue);
+
+  // Erase internal node r35 (index 1, 2 levels of children): replacement r90
+  // triggers multi-level SiftDown(root=1) including the trailing single left
+  // child (index 9).
+  EXPECT_EQ(r35->unhandled_queue_index(), 1u);
+  queue.erase(r35);
+  EXPECT_FALSE(r35->IsInUnhandledQueue());
+  EXPECT_EQ(r40->unhandled_queue_index(), 1u);
+  EXPECT_EQ(r65->unhandled_queue_index(), 4u);
+  EXPECT_EQ(r90->unhandled_queue_index(), 9u);
+  VerifyQueue(queue);
+
+  // Insert r45 (sifts to index 4, pushing r65 to index 10) and r42 (stays at
+  // back index 11), then erase internal node r40 (index 1): Floyd's SiftDown
+  // descends to a leaf and SiftUp(..., root=1) climbs all the way back up to
+  // stop at root=1.
+  TopLevelLiveRange* r45 = MakeRange(13, 45, 47);
+  TopLevelLiveRange* r42 = MakeRange(14, 42, 44);
+  queue.insert(r45);
+  queue.insert(r42);
+  EXPECT_EQ(r40->unhandled_queue_index(), 1u);
+  EXPECT_EQ(r42->unhandled_queue_index(), 11u);
+  queue.erase(r40);
+  EXPECT_FALSE(r40->IsInUnhandledQueue());
+  EXPECT_EQ(r42->unhandled_queue_index(), 1u);
+  VerifyQueue(queue);
+
+  // Erase root element.
+  EXPECT_EQ(queue.top(), r10);
+  queue.erase(r10);
+  EXPECT_FALSE(r10->IsInUnhandledQueue());
+  VerifyQueue(queue);
+
+  // Re-insert a previously erased range (`r60`), test same-start tie-breaking
+  // via controlflow_hint (`r25_hinted`), and test direct back-element erase
+  // (`r95`).
+  queue.insert(r60);
+  VerifyQueue(queue);
+  TopLevelLiveRange* r25_hinted = MakeRange(15, 25, 28);
+  r25_hinted->set_controlflow_hint(0);
+  queue.insert(r25_hinted);
+  TopLevelLiveRange* r95 = MakeRange(16, 95, 97);
+  queue.insert(r95);
+  EXPECT_EQ(r95->unhandled_queue_index(), queue.size() - 1);
+  queue.erase(r95);
+  EXPECT_FALSE(r95->IsInUnhandledQueue());
+  VerifyQueue(queue);
+
+  std::vector<LiveRange*> popped;
+  while (!queue.empty()) {
+    LiveRange* cur = queue.top();
+    popped.push_back(cur);
+    queue.pop();
+    EXPECT_FALSE(cur->IsInUnhandledQueue());
+    VerifyQueue(queue);
+  }
+
+  ASSERT_EQ(popped.size(), 12u);
+  EXPECT_EQ(popped[0], r20);
+  EXPECT_EQ(popped[1], r25_hinted);
+  EXPECT_EQ(popped[2], r25);
+  EXPECT_EQ(popped[3], r30);
+  EXPECT_EQ(popped[4], r42);
+  EXPECT_EQ(popped[5], r45);
+  EXPECT_EQ(popped[6], r50);
+  EXPECT_EQ(popped[7], r60);
+  EXPECT_EQ(popped[8], r65);
+  EXPECT_EQ(popped[9], r70);
+  EXPECT_EQ(popped[10], r80);
+  EXPECT_EQ(popped[11], r90);
+}
+
+TEST_F(UnhandledLiveRangeQueueTest, UnionTransitionWithNextStart) {
+  Queue queue(zone());
+  TopLevelLiveRange* range =
+      TestRangeBuilder(zone()).Id(1).Add(0, 4).Add(10, 14).Build();
+
+  // Unhandled -> popped -> spilled without register -> unspilled ->
+  // re-inserted -> popped -> assigned register -> inactive next_start_ ->
+  // spilled -> unspilled -> re-inserted -> erased.
+  AllocatedOperand spill_slot(LocationOperand::STACK_SLOT,
+                              MachineRepresentation::kTagged, 0);
+  range->SetSpillOperand(&spill_slot);
+
+  queue.insert(range);
+  VerifyQueue(queue);
+  EXPECT_EQ(queue.top(), range);
+  queue.pop();
+  EXPECT_FALSE(range->IsInUnhandledQueue());
+
+  range->Spill();
+  EXPECT_FALSE(range->IsInUnhandledQueue());
+  range->Unspill();
+  EXPECT_FALSE(range->IsInUnhandledQueue());
+
+  queue.insert(range);
+  VerifyQueue(queue);
+  queue.pop();
+  EXPECT_FALSE(range->IsInUnhandledQueue());
+
+  range->set_assigned_register(0);
+  EXPECT_FALSE(range->IsInUnhandledQueue());
+  EXPECT_EQ(range->NextStart(), LifetimePosition::Invalid());
+  EXPECT_EQ(range->NextStartAfter(LifetimePosition::FromInt(5)),
+            LifetimePosition::FromInt(10));
+  EXPECT_EQ(range->NextStart(), LifetimePosition::FromInt(10));
+
+  range->Spill();
+  EXPECT_FALSE(range->IsInUnhandledQueue());
+  range->Unspill();
+  EXPECT_FALSE(range->IsInUnhandledQueue());
+
+  queue.insert(range);
+  VerifyQueue(queue);
+  queue.erase(range);
+  EXPECT_FALSE(range->IsInUnhandledQueue());
+  EXPECT_TRUE(queue.empty());
+}
+
+TEST_F(UnhandledLiveRangeQueueTest, EraseLateStartRanges) {
+  Queue queue(zone());
+  constexpr int kNumEarlyRanges = 4096;
+  queue.reserve(kNumEarlyRanges + 2);
+  for (int i = 0; i < kNumEarlyRanges; ++i) {
+    queue.insert(MakeRange(i, i * 2, i * 2 + 1));
+  }
+
+  TopLevelLiveRange* late_first =
+      MakeRange(kNumEarlyRanges, kNumEarlyRanges * 4, kNumEarlyRanges * 4 + 1);
+  TopLevelLiveRange* late_second = MakeRange(
+      kNumEarlyRanges + 1, kNumEarlyRanges * 4 + 2, kNumEarlyRanges * 4 + 3);
+  queue.insert(late_first);
+  queue.insert(late_second);
+
+  // Repeatedly erase and re-insert far-future leaf ranges (the
+  // crbug.com/593234878 lookup pattern), exercising O(1) index lookup instead
+  // of an O(N) heap scan.
+  for (int i = 0; i < 2000; ++i) {
+    LiveRange* to_erase = (i % 2 == 0) ? late_first : late_second;
+    EXPECT_EQ(to_erase->unhandled_queue_index(),
+              static_cast<uint32_t>(kNumEarlyRanges));
+    queue.erase(to_erase);
+    EXPECT_FALSE(to_erase->IsInUnhandledQueue());
+    queue.insert(to_erase);
+    EXPECT_TRUE(to_erase->IsInUnhandledQueue());
+  }
+
+  VerifyQueue(queue);
+  EXPECT_EQ(queue.size(), static_cast<size_t>(kNumEarlyRanges + 2));
+}
+
+TEST_F(UnhandledLiveRangeQueueTest, RandomizedDifferentialTest) {
+  struct RefCompare {
+    bool operator()(const LiveRange* a, const LiveRange* b) const {
+      return a->ShouldBeAllocatedBefore(b);
+    }
+  };
+
+  constexpr int kPoolSize = 64;
+  std::vector<TopLevelLiveRange*> pool;
+  pool.reserve(kPoolSize);
+  uint32_t rng = 0x12345678u;
+  auto next_rand = [&rng]() -> uint32_t {
+    rng = rng * 1664525u + 1013904223u;
+    return rng;
+  };
+
+  for (int i = 0; i < kPoolSize; ++i) {
+    int start = static_cast<int>((next_rand() % 32) * 2);
+    TestRangeBuilder builder(zone());
+    builder.Id(i).Add(start, start + 4);
+    if (next_rand() % 2 == 0) {
+      builder.AddUse(start + static_cast<int>(next_rand() % 4));
+    }
+    TopLevelLiveRange* r = builder.Build();
+    if (next_rand() % 3 == 0) {
+      r->set_controlflow_hint(static_cast<int>(next_rand() % 8));
+    }
+    pool.push_back(r);
+  }
+
+  Queue queue(zone());
+  std::set<LiveRange*, RefCompare> ref;
+
+  for (int step = 0; step < 500; ++step) {
+    uint32_t op = next_rand() % 10;
+    if (op < 5 || queue.empty()) {
+      // Insert a range not currently in the queue.
+      LiveRange* candidate = pool[next_rand() % kPoolSize];
+      if (!candidate->IsInUnhandledQueue()) {
+        queue.insert(candidate);
+        auto [_, inserted] = ref.insert(candidate);
+        EXPECT_TRUE(inserted);
+      }
+    } else if (op < 7) {
+      // Pop minimum.
+      LiveRange* top = queue.top();
+      EXPECT_EQ(top, *ref.begin());
+      queue.pop();
+      ref.erase(ref.begin());
+      EXPECT_FALSE(top->IsInUnhandledQueue());
+    } else {
+      // Erase an arbitrary queued element.
+      size_t pick = next_rand() % queue.size();
+      LiveRange* target = At(queue, pick);
+      queue.erase(target);
+      EXPECT_EQ(ref.erase(target), 1u);
+      EXPECT_FALSE(target->IsInUnhandledQueue());
+    }
+
+    EXPECT_EQ(queue.size(), ref.size());
+    EXPECT_EQ(queue.empty(), ref.empty());
+    if (!queue.empty()) {
+      EXPECT_EQ(queue.top(), *ref.begin());
+    }
+    VerifyQueue(queue);
+  }
+
+  // Drain remaining elements.
+  while (!queue.empty()) {
+    LiveRange* top = queue.top();
+    EXPECT_EQ(top, *ref.begin());
+    queue.pop();
+    ref.erase(ref.begin());
+    EXPECT_FALSE(top->IsInUnhandledQueue());
+    VerifyQueue(queue);
+  }
+  EXPECT_TRUE(ref.empty());
+}
+
 }  // namespace compiler
 }  // namespace internal
 }  // namespace v8

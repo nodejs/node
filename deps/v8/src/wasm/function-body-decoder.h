@@ -23,6 +23,7 @@ class Zone;
 
 namespace v8::internal::wasm {
 
+class FunctionBodyHints;
 class WasmDetectedFeatures;
 class WasmEnabledFeatures;
 struct WasmModule;  // forward declaration of module interface.
@@ -43,7 +44,8 @@ enum class LoadTransformationKind : uint8_t { kSplat, kExtend, kZeroExtend };
 
 V8_EXPORT_PRIVATE DecodeResult ValidateFunctionBody(
     Zone* zone, WasmEnabledFeatures enabled, const WasmModule* module,
-    WasmDetectedFeatures* detected, const FunctionBody& body);
+    WasmDetectedFeatures* detected, const FunctionBody& body,
+    FunctionBodyHints* hints_out = nullptr);
 
 struct BodyLocalDecls {
   // The size of the encoded declarations.
@@ -66,8 +68,7 @@ V8_EXPORT_PRIVATE bool ValidateAndDecodeLocalDeclsForTesting(
     Zone* zone);
 
 V8_EXPORT_PRIVATE BitVector* AnalyzeLoopAssignmentForTesting(
-    Zone* zone, uint32_t num_locals, const uint8_t* start, const uint8_t* end,
-    bool* loop_is_innermost);
+    Zone* zone, uint32_t num_locals, const uint8_t* start, const uint8_t* end);
 
 // Computes the length of the opcode at the given address.
 V8_EXPORT_PRIVATE unsigned OpcodeLength(const uint8_t* pc, const uint8_t* end);

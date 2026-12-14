@@ -12,4 +12,4 @@ assertPromiseResult(
     e => assertException(
         e, TypeError,
         'Illegal call to WebAssembly.instantiate callback: ' +
-            'Argument is not a WasmModuleObject'));
+            'Argument is not a WebAssembly.Module'));

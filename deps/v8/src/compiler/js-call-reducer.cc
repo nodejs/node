@@ -501,8 +501,7 @@ class IteratingArrayBuiltinReducerAssembler : public JSCallReducerAssembler {
       MapInference* inference, const bool has_stability_dependency,
       ElementsKind kind, SharedFunctionInfoRef shared,
       NativeContextRef native_context, ArrayEverySomeVariant variant);
-  TNode<Object> ReduceArrayPrototypeAt(ZoneVector<MapRef> kinds,
-                                       bool needs_fallback_builtin_call);
+  TNode<Object> ReduceArrayPrototypeAt(ZoneRefSet<Map> const& maps);
   TNode<Object> ReduceArrayPrototypeIndexOfIncludes(
       ElementsKind kind, ArrayIndexOfIncludesVariant variant);
   TNode<Number> ReduceArrayPrototypePush(MapInference* inference);
@@ -1267,7 +1266,8 @@ TNode<String> JSCallReducerAssembler::ReduceStringPrototypeCharAt(
   }
 
   DCHECK_EQ(speculation_mode, SpeculationMode::kAllowSpeculation);
-  TNode<Number> bounded_index = CheckBounds(index, length);
+  TNode<Number> bounded_index =
+      CheckBounds(index, length, CheckBoundsFlag::kSpeculativeBoundsCheck);
   return StringFromSingleCharCode(TNode<Number>::UncheckedCast(
       StringCharCodeAt(receiver_string, bounded_index)));
 }
@@ -1299,7 +1299,8 @@ TNode<Number> JSCallReducerAssembler::ReduceStringPrototypeCharCodeAt(
   }
   DCHECK_EQ(speculation_mode, SpeculationMode::kAllowSpeculation);
 
-  TNode<Number> bounded_index = CheckBounds(index, length);
+  TNode<Number> bounded_index =
+      CheckBounds(index, length, CheckBoundsFlag::kSpeculativeBoundsCheck);
   return TNode<Number>::UncheckedCast(
       (StringCharCodeAt(receiver_string, bounded_index)));
 }
@@ -1424,24 +1425,16 @@ TNode<Object> JSCallReducerAssembler::ReduceJSCallMathMinMaxWithArrayLike(
 }
 
 TNode<Object> IteratingArrayBuiltinReducerAssembler::ReduceArrayPrototypeAt(
-    ZoneVector<MapRef> maps, bool needs_fallback_builtin_call) {
+    ZoneRefSet<Map> const& maps) {
+  DCHECK_NE(0, maps.size());
   TNode<JSArray> receiver = ReceiverInputAs<JSArray>();
   TNode<Object> index = ArgumentOrZeroIfUndefined(0);
   TNode<Number> index_num = CheckSmi(index);
-  TNode<FixedArrayBase> elements = LoadElements(receiver);
-
-  TNode<Map> receiver_map =
-      TNode<Map>::UncheckedCast(LoadField(AccessBuilder::ForMap(), receiver));
 
   auto out = MakeLabel(MachineRepresentation::kTagged);
 
-  for (MapRef map : maps) {
+  auto emit_at = [&](MapRef map) {
     DCHECK(map.supports_fast_array_iteration(broker()));
-    auto correct_map_label = MakeLabel(), wrong_map_label = MakeLabel();
-    TNode<Boolean> is_map_equal = ReferenceEqual(receiver_map, Constant(map));
-    Branch(is_map_equal, &correct_map_label, &wrong_map_label);
-    Bind(&correct_map_label);
-
     TNode<Number> length = LoadJSArrayLength(receiver, map.elements_kind());
 
     // If index is less than 0, then subtract from length.
@@ -1464,6 +1457,7 @@ TNode<Object> IteratingArrayBuiltinReducerAssembler::ReduceArrayPrototypeAt(
     }
 
     // Retrieving element at index.
+    TNode<FixedArrayBase> elements = LoadElements(receiver);
     TNode<Object> element = LoadElement<Object>(
         AccessBuilder::ForFixedArrayElement(map.elements_kind()), elements,
         real_index_num);
@@ -1477,32 +1471,21 @@ TNode<Object> IteratingArrayBuiltinReducerAssembler::ReduceArrayPrototypeAt(
       element = ConvertHoleToUndefined(element, map.elements_kind());
     }
     Goto(&out, element);
+  };
 
-    Bind(&wrong_map_label);
+  if (maps.size() > 1) {
+    TNode<Map> receiver_map = LoadMap(receiver);
+    for (size_t i = 0; i < maps.size() - 1; ++i) {
+      MapRef map = maps[i];
+      auto correct_map_label = MakeLabel(), wrong_map_label = MakeLabel();
+      TNode<Boolean> is_map_equal = ReferenceEqual(receiver_map, Constant(map));
+      Branch(is_map_equal, &correct_map_label, &wrong_map_label);
+      Bind(&correct_map_label);
+      emit_at(map);
+      Bind(&wrong_map_label);
+    }
   }
-
-  if (needs_fallback_builtin_call) {
-    JSCallNode n(node_ptr());
-    CallParameters const& p = n.Parameters();
-
-    // We set SpeculationMode to kDisallowSpeculation to avoid infinite
-    // recursion on the node we're creating (since, after all, it's calling
-    // Array.Prototype.at).
-    const Operator* op = javascript()->Call(
-        JSCallNode::ArityForArgc(1), p.frequency(), p.feedback(),
-        ConvertReceiverMode::kNotNullOrUndefined,
-        SpeculationMode::kDisallowSpeculation, CallFeedbackRelation::kTarget);
-    Node* fallback_builtin = node_ptr()->InputAt(0);
-
-    TNode<Object> res = MayThrow(_ {
-      return AddNode<Object>(graph()->NewNode(
-          op, fallback_builtin, receiver, index, n.feedback_vector(),
-          ContextInput(), n.frame_state(), effect(), control()));
-    });
-    Goto(&out, res);
-  } else {
-    Goto(&out, UndefinedConstant());
-  }
+  emit_at(maps[maps.size() - 1]);
 
   Bind(&out);
   return out.PhiAt<Object>(0);
@@ -1675,6 +1658,20 @@ FrameState SortContinueFromSnapshotLazyFrameState(
       ContinuationFrameStateMode::LAZY);
 }
 
+FrameState SortContinueFromSnapshotAfterCallbackEagerFrameState(
+    const SortFrameStateParams& params, TNode<Object> result) {
+  Node* checkpoint_params[] = {params.receiver, params.comparefn,
+                               params.temp_array, params.original_length,
+                               result};
+  return CreateJavaScriptBuiltinContinuationFrameState(
+      params.jsgraph, params.shared,
+      Builtin::
+          kArraySortContinueFromSnapshotAfterCallbackEagerDeoptContinuation,
+      params.target, params.context, checkpoint_params,
+      arraysize(checkpoint_params), params.outer_frame_state,
+      ContinuationFrameStateMode::EAGER);
+}
+
 // ---- Array.prototype.forEach
 // --------------------------------------------------
 
@@ -1775,11 +1772,11 @@ TNode<Object> IteratingArrayBuiltinReducerAssembler::ReduceArrayPrototypeSort(
   //   Call Array.prototype.sort with kDisallowSpeculation to prevent
   //   re-reduction.
   //
-  // On any deopt the ArraySortContinueFromSnapshot{Eager,Lazy}DeoptContinuation
-  // builtins hand temp_array + the original length to the generic PowerSort
-  // tail.  This preserves the spec's snapshot semantics across deopts:
-  // comparefn side effects on the receiver are overwritten by the writeback
-  // and never leak into the final result.
+  // On any deopt the ArraySortContinueFromSnapshot*DeoptContinuation builtins
+  // pass temp_array + the original length to the generic PowerSort tail.
+  // This preserves the spec's snapshot semantics across deopts: comparefn
+  // side effects on the receiver are overwritten by the writeback and never
+  // leak into the final result.
   static constexpr int32_t kMaxInlineSortSize = JSArray::kMaxInlineSortLength;
 
   FrameState outer_frame_state = FrameStateInput();
@@ -1925,10 +1922,15 @@ TNode<Object> IteratingArrayBuiltinReducerAssembler::ReduceArrayPrototypeSort(
         // loop is unsafe: the JSCall's effect chain wipes the dominating
         // frame state, and Turboshaft's graph builder DCHECKs that a
         // dominating frame state exists for SpeculativeToNumber.
-        Checkpoint(SortContinueFromSnapshotEagerFrameState(frame_state_params));
+        Checkpoint(SortContinueFromSnapshotAfterCallbackEagerFrameState(
+            frame_state_params, cmp_result));
 
         // Convert comparefn result to a number.
         TNode<Number> cmp_num = SpeculativeToNumber(cmp_result);
+
+        // Restore the plain frame state so that no later deopt in this
+        // iteration converts the result again.
+        Checkpoint(SortContinueFromSnapshotEagerFrameState(frame_state_params));
 
         // If cmp >= 0: insertion point found; exit.
         GotoIfNot(NumberLessThan(cmp_num, ZeroConstant()), &inner_exit);
@@ -3231,13 +3233,14 @@ Reduction JSCallReducer::ReduceFunctionPrototypeApply(Node* node) {
     if (arity == 0) {
       // Neither thisArg nor argArray was provided.
       convert_mode = ConvertReceiverMode::kNullOrUndefined;
-      node->ReplaceInput(n.TargetIndex(), n.receiver());
-      node->ReplaceInput(n.ReceiverIndex(), jsgraph()->UndefinedConstant());
+      node->ReplaceInput(JSCallNode::TargetIndex(), n.receiver());
+      node->ReplaceInput(JSCallNode::ReceiverIndex(),
+                         jsgraph()->UndefinedConstant());
     } else {
       DCHECK_EQ(arity, 1);
       // The argArray was not provided, just remove the {target}.
       convert_mode = ConvertReceiverMode::kAny;
-      node->RemoveInput(n.TargetIndex());
+      node->RemoveInput(JSCallNode::TargetIndex());
       --arity;
     }
     // Change {node} to a {JSCall} and try to reduce further.
@@ -3264,10 +3267,10 @@ Reduction JSCallReducer::ReduceFunctionPrototypeApply(Node* node) {
   // to expand this {node} to control-flow.
   if (!NodeProperties::CanBeNullOrUndefined(broker(), arguments_list, effect)) {
     // Massage the value inputs appropriately.
-    node->ReplaceInput(n.TargetIndex(), target);
-    node->ReplaceInput(n.ReceiverIndex(), this_argument);
-    node->ReplaceInput(n.ArgumentIndex(0), arguments_list);
-    while (arity-- > 1) node->RemoveInput(n.ArgumentIndex(1));
+    node->ReplaceInput(JSCallNode::TargetIndex(), target);
+    node->ReplaceInput(JSCallNode::ReceiverIndex(), this_argument);
+    node->ReplaceInput(JSCallNode::ArgumentIndex(0), arguments_list);
+    while (arity-- > 1) node->RemoveInput(JSCallNode::ArgumentIndex(1));
 
     // Morph the {node} to a {JSCallWithArrayLike}.
     NodeProperties::ChangeOp(
@@ -3492,7 +3495,8 @@ Reduction JSCallReducer::ReduceFunctionPrototypeCall(Node* node) {
   HeapObjectMatcher m(target);
   if (m.HasResolvedValue() && m.Ref(broker()).IsJSFunction()) {
     JSFunctionRef function = m.Ref(broker()).AsJSFunction();
-    context = jsgraph()->ConstantNoHole(function.context(broker()), broker());
+    context =
+        jsgraph()->HeapConstantNoHole(function.context(broker()).object());
   } else {
     context = effect = graph()->NewNode(
         simplified()->LoadField(AccessBuilder::ForJSFunctionContext()), target,
@@ -3509,12 +3513,13 @@ Reduction JSCallReducer::ReduceFunctionPrototypeCall(Node* node) {
   if (arity == 0) {
     // The thisArg was not provided, use undefined as receiver.
     convert_mode = ConvertReceiverMode::kNullOrUndefined;
-    node->ReplaceInput(n.TargetIndex(), n.receiver());
-    node->ReplaceInput(n.ReceiverIndex(), jsgraph()->UndefinedConstant());
+    node->ReplaceInput(JSCallNode::TargetIndex(), n.receiver());
+    node->ReplaceInput(JSCallNode::ReceiverIndex(),
+                       jsgraph()->UndefinedConstant());
   } else {
     // Just remove the target, which is the first value input.
     convert_mode = ConvertReceiverMode::kAny;
-    node->RemoveInput(n.TargetIndex());
+    node->RemoveInput(JSCallNode::TargetIndex());
     --arity;
   }
   NodeProperties::ChangeOp(
@@ -3723,6 +3728,12 @@ Reduction JSCallReducer::ReduceObjectPrototypeHasOwnProperty(Node* node) {
           }
           // Replace builtin call with several internalized string comparisons.
           CallParameters const& p = call_node.Parameters();
+          if (p.speculation_mode() != SpeculationMode::kAllowSpeculation &&
+              !inference.RelyOnMapsViaStability(dependencies())) {
+            // Without valid feedback / allowed speculation we cannot insert map
+            // checks, so give up if stability dependencies aren't enough.
+            return inference.NoChange();
+          }
           inference.RelyOnMapsPreferStability(dependencies(), jsgraph(),
                                               &effect, control, p.feedback());
 #define __ gasm.
@@ -3774,7 +3785,7 @@ Reduction JSCallReducer::ReduceObjectPrototypeIsPrototypeOf(Node* node) {
   // and don't explicitly rule out Primitive {value}s, since all of them
   // have null as their prototype, so the prototype chain walk inside the
   // JSHasInPrototypeChain operator immediately aborts and yields false.
-  NodeProperties::ReplaceValueInput(node, value, n.TargetIndex());
+  NodeProperties::ReplaceValueInput(node, value, JSCallNode::TargetIndex());
   for (int i = node->op()->ValueInputCount(); i > 2; i--) {
     node->RemoveInput(2);
   }
@@ -3788,9 +3799,9 @@ Reduction JSCallReducer::ReduceReflectApply(Node* node) {
   CallParameters const& p = n.Parameters();
   int arity = p.arity_without_implicit_args();
   // Massage value inputs appropriately.
-  static_assert(n.ReceiverIndex() > n.TargetIndex());
-  node->RemoveInput(n.ReceiverIndex());
-  node->RemoveInput(n.TargetIndex());
+  static_assert(JSCallNode::ReceiverIndex() > JSCallNode::TargetIndex());
+  node->RemoveInput(JSCallNode::ReceiverIndex());
+  node->RemoveInput(JSCallNode::TargetIndex());
   while (arity < 3) {
     node->InsertInput(graph()->zone(), arity++, jsgraph()->UndefinedConstant());
   }
@@ -3814,9 +3825,9 @@ Reduction JSCallReducer::ReduceReflectConstruct(Node* node) {
   TNode<Object> arg_argument_list = n.ArgumentOrUndefined(1, jsgraph());
   TNode<Object> arg_new_target = n.ArgumentOr(2, arg_target);
 
-  static_assert(n.ReceiverIndex() > n.TargetIndex());
-  node->RemoveInput(n.ReceiverIndex());
-  node->RemoveInput(n.TargetIndex());
+  static_assert(JSCallNode::ReceiverIndex() > JSCallNode::TargetIndex());
+  node->RemoveInput(JSCallNode::ReceiverIndex());
+  node->RemoveInput(JSCallNode::TargetIndex());
 
   // TODO(jgruber): This pattern essentially ensures that we have the correct
   // number of inputs for a given argument count. Wrap it in a helper function.
@@ -4349,7 +4360,8 @@ Reduction JSCallReducer::ReduceWasmMethodWrapper(Node* node,
   }
 
   // Duplicate the receiver into the first argument slot...
-  node->InsertInput(graph()->zone(), n.FirstArgumentIndex(), n.receiver());
+  node->InsertInput(graph()->zone(), JSCallNode::FirstArgumentIndex(),
+                    n.receiver());
   NodeProperties::ChangeOp(
       node, javascript()->Call(
                 JSCallNode::ArityForArgc(n.ArgumentCount() + 1), p.frequency(),
@@ -4364,7 +4376,7 @@ Reduction JSCallReducer::ReduceWasmMethodWrapper(Node* node,
     TRACE_BROKER_MISSING(broker(), "target value for context " << context);
     return NoChange();
   }
-  node->ReplaceInput(n.TargetIndex(),
+  node->ReplaceInput(JSCallNode::TargetIndex(),
                      jsgraph()->ConstantNoHole(target.value(), broker()));
   return Changed(node).FollowedBy(ReduceJSCall(node));
 }
@@ -4421,13 +4433,16 @@ Reduction JSCallReducer::ReduceCallWasmFunction(
 
   // Keep the instance data (and thus the NativeModule) alive via a GC root.
   broker()->CanonicalPersistentHandle(instance_data);
+  Handle<WasmInternalFunction> internal_function =
+      broker()->CanonicalPersistentHandle(function_data->internal());
 
   // TODO(mliedtke): We should be able to remove module, signature, native
   // module and function index from the SharedFunctionInfoRef. However, for some
   // reason I may dereference the SharedFunctionInfoRef here but not in
   // JSInliningHeuristic later on.
   const Operator* op = javascript()->CallWasm(
-      native_module, wasm_function_index, shared, p.feedback());
+      native_module, wasm_function_index, shared, p.feedback(),
+      instance_data->break_on_entry(), internal_function);
 
   size_t actual_arity = n.ArgumentCount();
   DCHECK(JSCallNode::kFeedbackVectorIsLastInput);
@@ -4438,7 +4453,7 @@ Reduction JSCallReducer::ReduceCallWasmFunction(
   // Remove additional inputs.
   while (actual_arity > expected_arity) {
     int removal_index =
-        static_cast<int>(n.FirstArgumentIndex() + expected_arity);
+        static_cast<int>(JSCallNode::FirstArgumentIndex() + expected_arity);
     DCHECK_LT(removal_index, static_cast<int>(node->InputCount()));
     node->RemoveInput(removal_index);
     actual_arity--;
@@ -4446,7 +4461,7 @@ Reduction JSCallReducer::ReduceCallWasmFunction(
 
   // Add missing inputs.
   while (actual_arity < expected_arity) {
-    int insertion_index = n.ArgumentIndex(n.ArgumentCount());
+    int insertion_index = JSCallNode::ArgumentIndex(n.ArgumentCount());
     node->InsertInput(graph()->zone(), insertion_index,
                       jsgraph()->UndefinedConstant());
     actual_arity++;
@@ -4502,7 +4517,7 @@ Reduction JSCallReducer::ReduceCallApiFunction(Node* node,
     //
     receiver = effect = graph()->NewNode(
         simplified()->ConvertReceiver(p.convert_mode()), receiver,
-        jsgraph()->ConstantNoHole(native_context(), broker()), global_proxy,
+        jsgraph()->HeapConstantNoHole(native_context().object()), global_proxy,
         effect, control);
   } else {
     // Try to infer the {receiver} maps from the graph.
@@ -4595,8 +4610,8 @@ Reduction JSCallReducer::ReduceCallApiFunction(Node* node,
       // first if necessary.
       receiver = effect = graph()->NewNode(
           simplified()->ConvertReceiver(p.convert_mode()), receiver,
-          jsgraph()->ConstantNoHole(native_context(), broker()), global_proxy,
-          effect, control);
+          jsgraph()->HeapConstantNoHole(native_context().object()),
+          global_proxy, effect, control);
 
       Callable callable = Builtins::CallableFor(isolate(), builtin_name);
       auto call_descriptor = Linkage::GetStubCallDescriptor(
@@ -4634,7 +4649,9 @@ Reduction JSCallReducer::ReduceCallApiFunction(Node* node,
   FastApiCallFunction c_function = fast_api_call::GetFastApiCallTarget(
       broker(), function_template_info, argc);
 
-  if (c_function.address) {
+  if (c_function.address &&
+      (!fast_api_call::NeedsEagerFrameState(c_function.signature) ||
+       p.speculation_mode() == SpeculationMode::kAllowSpeculation)) {
     FastApiCallReducerAssembler a(this, node, function_template_info,
                                   c_function, receiver, shared, target, argc,
                                   effect);
@@ -4857,13 +4874,15 @@ JSCallReducer::ReduceCallOrConstructWithArrayLikeOrSpreadOfCreateArguments(
       case IrOpcode::kJSCallWithArrayLike: {
         // Ignore uses as argumentsList input to calls with array like.
         JSCallWithArrayLikeNode n(user);
-        if (edge.index() == n.ArgumentIndex(0)) continue;
+        if (edge.index() == JSCallWithArrayLikeNode::ArgumentIndex(0)) continue;
         break;
       }
       case IrOpcode::kJSConstructWithArrayLike: {
         // Ignore uses as argumentsList input to calls with array like.
         JSConstructWithArrayLikeNode n(user);
-        if (edge.index() == n.ArgumentIndex(0)) continue;
+        if (edge.index() == JSConstructWithArrayLikeNode::ArgumentIndex(0)) {
+          continue;
+        }
         break;
       }
       case IrOpcode::kJSCallWithSpread: {
@@ -5319,13 +5338,14 @@ Reduction JSCallReducer::ReduceJSCall(Node* node) {
 
     // Patch the {node} to use [[BoundTargetFunction]] and [[BoundThis]].
     NodeProperties::ReplaceValueInput(node, bound_target_function,
-                                      n.TargetIndex());
-    NodeProperties::ReplaceValueInput(node, bound_this, n.ReceiverIndex());
+                                      JSCallNode::TargetIndex());
+    NodeProperties::ReplaceValueInput(node, bound_this,
+                                      JSCallNode::ReceiverIndex());
 
     // Insert the [[BoundArguments]] for {node}.
     for (uint32_t i = 0; i < bound_arguments_length; ++i) {
       Node* value = NodeProperties::GetValueInput(target, 2 + i);
-      node->InsertInput(graph()->zone(), n.ArgumentIndex(i), value);
+      node->InsertInput(graph()->zone(), JSCallNode::ArgumentIndex(i), value);
       arity++;
     }
 
@@ -5362,6 +5382,10 @@ Reduction JSCallReducer::ReduceJSCall(Node* node) {
     feedback_target = feedback.AsCall().target();
   } else {
     DCHECK_EQ(p.feedback_relation(), CallFeedbackRelation::kReceiver);
+    DCHECK_EQ(feedback.AsCall().call_feedback_content(),
+              CallFeedbackContent::kReceiver);
+    DCHECK(feedback.AsCall().target().has_value() &&
+           feedback.AsCall().target()->map(broker()).is_callable());
     feedback_target = native_context().function_prototype_apply(broker());
   }
 
@@ -5378,12 +5402,16 @@ Reduction JSCallReducer::ReduceJSCall(Node* node) {
         effect, control);
 
     // Specialize the JSCall node to the {target_function}.
-    NodeProperties::ReplaceValueInput(node, target_function, n.TargetIndex());
+    NodeProperties::ReplaceValueInput(node, target_function,
+                                      JSCallNode::TargetIndex());
     NodeProperties::ReplaceEffectInput(node, effect);
 
     // Try to further reduce the JSCall {node}.
     return Changed(node).FollowedBy(ReduceJSCall(node));
   } else if (feedback_target.has_value() && feedback_target->IsFeedbackCell()) {
+    DCHECK_EQ(p.feedback_relation(), CallFeedbackRelation::kTarget);
+    DCHECK_EQ(feedback.AsCall().call_feedback_content(),
+              CallFeedbackContent::kTarget);
     FeedbackCellRef feedback_cell = feedback_target.value().AsFeedbackCell();
     // TODO(neis): This check seems unnecessary.
     if (feedback_cell.feedback_vector(broker()).has_value()) {
@@ -5394,7 +5422,8 @@ Reduction JSCallReducer::ReduceJSCall(Node* node) {
                            target, effect, control);
 
       // Specialize the JSCall node to the {target_closure}.
-      NodeProperties::ReplaceValueInput(node, target_closure, n.TargetIndex());
+      NodeProperties::ReplaceValueInput(node, target_closure,
+                                        JSCallNode::TargetIndex());
       NodeProperties::ReplaceEffectInput(node, effect);
 
       // Try to further reduce the JSCall {node}.
@@ -5986,33 +6015,54 @@ Reduction JSCallReducer::ReduceJSConstruct(Node* node) {
     OptionalHeapObjectRef feedback_target = feedback.AsCall().target();
     if (feedback_target.has_value() && feedback_target->IsAllocationSite()) {
       // The feedback is an AllocationSite, which means we have called the
-      // Array function and collected transition (and pretenuring) feedback
-      // for the resulting arrays.  This has to be kept in sync with the
-      // implementation in Ignition.
+      // Array function with new.target equal to Array and collected transition
+      // feedback for the resulting arrays. Keep in sync with
+      // CollectConstructFeedback in ic-callable.tq.
+      JSFunctionRef array_function_ref =
+          native_context().array_function(broker());
+      HeapObjectMatcher mtarget(target);
+      HeapObjectMatcher mnew_target(new_target);
+      auto could_be_array = [&](const HeapObjectMatcher& m) {
+        return !m.HasResolvedValue() ||
+               m.Ref(broker()).equals(array_function_ref);
+      };
+      if (could_be_array(mtarget) && could_be_array(mnew_target)) {
+        Node* array_function =
+            jsgraph()->ConstantNoHole(array_function_ref, broker());
 
-      Node* array_function = jsgraph()->ConstantNoHole(
-          native_context().array_function(broker()), broker());
+        // Check that the {target} and {new_target} are still the
+        // {array_function}.
+        if (!mtarget.HasResolvedValue()) {
+          Node* check = graph()->NewNode(simplified()->ReferenceEqual(), target,
+                                         array_function);
+          effect = graph()->NewNode(
+              simplified()->CheckIf(DeoptimizeReason::kWrongCallTarget), check,
+              effect, control);
+        }
+        if (new_target != target && !mnew_target.HasResolvedValue()) {
+          Node* check = graph()->NewNode(simplified()->ReferenceEqual(),
+                                         new_target, array_function);
+          effect = graph()->NewNode(
+              simplified()->CheckIf(DeoptimizeReason::kWrongCallTarget), check,
+              effect, control);
+        }
 
-      // Check that the {target} is still the {array_function}.
-      Node* check = graph()->NewNode(simplified()->ReferenceEqual(), target,
-                                     array_function);
-      effect = graph()->NewNode(
-          simplified()->CheckIf(DeoptimizeReason::kWrongCallTarget), check,
-          effect, control);
-
-      // Turn the {node} into a {JSCreateArray} call.
-      NodeProperties::ReplaceEffectInput(node, effect);
-      // TODO(jgruber): What we really want to check here is the layout of
-      // CreateArray, not JSConstructNode. Coincidentally, the NewTargetIndex
-      // also 1 there.
-      static_assert(JSConstructNode::NewTargetIndex() == 1);
-      node->ReplaceInput(n.NewTargetIndex(), array_function);
-      node->RemoveInput(n.FeedbackVectorIndex());
-      NodeProperties::ChangeOp(
-          node,
-          javascript()->CreateArray(arity, feedback_target->AsAllocationSite(),
-                                    FeedbackSource()));
-      return Changed(node);
+        // Turn the {node} into a {JSCreateArray} call.
+        NodeProperties::ReplaceEffectInput(node, effect);
+        // TODO(jgruber): What we really want to check here is the layout of
+        // CreateArray, not JSConstructNode. Coincidentally, TargetIndex and
+        // NewTargetIndex are 0 and 1 in both.
+        static_assert(JSConstructNode::TargetIndex() == 0);
+        static_assert(JSConstructNode::NewTargetIndex() == 1);
+        node->ReplaceInput(JSConstructNode::TargetIndex(), array_function);
+        node->ReplaceInput(JSConstructNode::NewTargetIndex(), array_function);
+        node->RemoveInput(n.FeedbackVectorIndex());
+        NodeProperties::ChangeOp(
+            node,
+            javascript()->CreateArray(
+                arity, feedback_target->AsAllocationSite(), FeedbackSource()));
+        return Changed(node);
+      }
     } else if (feedback_target.has_value() &&
                !HeapObjectMatcher(new_target).HasResolvedValue() &&
                feedback_target->map(broker()).is_constructor()) {
@@ -6027,10 +6077,11 @@ Reduction JSCallReducer::ReduceJSConstruct(Node* node) {
           effect, control);
 
       // Specialize the JSConstruct node to the {new_target_feedback}.
-      node->ReplaceInput(n.NewTargetIndex(), new_target_feedback);
+      node->ReplaceInput(JSConstructNode::NewTargetIndex(),
+                         new_target_feedback);
       NodeProperties::ReplaceEffectInput(node, effect);
       if (target == new_target) {
-        node->ReplaceInput(n.TargetIndex(), new_target_feedback);
+        node->ReplaceInput(JSConstructNode::TargetIndex(), new_target_feedback);
       }
 
       // Try to further reduce the JSConstruct {node}.
@@ -6079,7 +6130,7 @@ Reduction JSCallReducer::ReduceJSConstruct(Node* node) {
           // NewTargetIndex also 1 there. Also, there's no point in the
           // ReplaceInput call below since it replaces new_target with itself.
           static_assert(JSConstructNode::NewTargetIndex() == 1);
-          node->ReplaceInput(n.NewTargetIndex(), new_target);
+          node->ReplaceInput(JSConstructNode::NewTargetIndex(), new_target);
           node->RemoveInput(n.FeedbackVectorIndex());
           NodeProperties::ChangeOp(
               node,
@@ -6104,7 +6155,7 @@ Reduction JSCallReducer::ReduceJSConstruct(Node* node) {
             // Drop the value inputs.
             node->RemoveInput(n.FeedbackVectorIndex());
             for (int i = n.ArgumentCount() - 1; i >= 0; i--) {
-              node->RemoveInput(n.ArgumentIndex(i));
+              node->RemoveInput(JSConstructNode::ArgumentIndex(i));
             }
             NodeProperties::ChangeOp(node, javascript()->Create());
             return Changed(node);
@@ -6142,18 +6193,19 @@ Reduction JSCallReducer::ReduceJSConstruct(Node* node) {
       }
 
       // Patch {node} to use [[BoundTargetFunction]].
-      node->ReplaceInput(n.TargetIndex(), jsgraph()->ConstantNoHole(
-                                              bound_target_function, broker()));
+      node->ReplaceInput(
+          JSConstructNode::TargetIndex(),
+          jsgraph()->ConstantNoHole(bound_target_function, broker()));
 
       // Patch {node} to use [[BoundTargetFunction]]
       // as new.target if {new_target} equals {target}.
       if (target == new_target) {
         node->ReplaceInput(
-            n.NewTargetIndex(),
+            JSConstructNode::NewTargetIndex(),
             jsgraph()->ConstantNoHole(bound_target_function, broker()));
       } else {
         node->ReplaceInput(
-            n.NewTargetIndex(),
+            JSConstructNode::NewTargetIndex(),
             graph()->NewNode(
                 common()->Select(MachineRepresentation::kTagged),
                 graph()->NewNode(simplified()->ReferenceEqual(), target,
@@ -6164,7 +6216,8 @@ Reduction JSCallReducer::ReduceJSConstruct(Node* node) {
 
       // Insert the [[BoundArguments]] for {node}.
       for (uint32_t i = 0; i < bound_arguments_length; ++i) {
-        node->InsertInput(graph()->zone(), n.ArgumentIndex(i), args[i]);
+        node->InsertInput(graph()->zone(), JSConstructNode::ArgumentIndex(i),
+                          args[i]);
         arity++;
       }
 
@@ -6189,15 +6242,16 @@ Reduction JSCallReducer::ReduceJSConstruct(Node* node) {
         static_cast<int>(CreateBoundFunctionParametersOf(target->op()).arity());
 
     // Patch the {node} to use [[BoundTargetFunction]].
-    node->ReplaceInput(n.TargetIndex(), bound_target_function);
+    node->ReplaceInput(JSConstructNode::TargetIndex(), bound_target_function);
 
     // Patch {node} to use [[BoundTargetFunction]]
     // as new.target if {new_target} equals {target}.
     if (target == new_target) {
-      node->ReplaceInput(n.NewTargetIndex(), bound_target_function);
+      node->ReplaceInput(JSConstructNode::NewTargetIndex(),
+                         bound_target_function);
     } else {
       node->ReplaceInput(
-          n.NewTargetIndex(),
+          JSConstructNode::NewTargetIndex(),
           graph()->NewNode(common()->Select(MachineRepresentation::kTagged),
                            graph()->NewNode(simplified()->ReferenceEqual(),
                                             target, new_target),
@@ -6207,7 +6261,8 @@ Reduction JSCallReducer::ReduceJSConstruct(Node* node) {
     // Insert the [[BoundArguments]] for {node}.
     for (uint32_t i = 0; i < bound_arguments_length; ++i) {
       Node* value = NodeProperties::GetValueInput(target, 2 + i);
-      node->InsertInput(graph()->zone(), n.ArgumentIndex(i), value);
+      node->InsertInput(graph()->zone(), JSConstructNode::ArgumentIndex(i),
+                        value);
       arity++;
     }
 
@@ -6565,36 +6620,25 @@ Reduction JSCallReducer::ReduceArrayPrototypeAt(Node* node) {
 
   MapInference inference(broker(), receiver, effect);
   if (!inference.HaveMaps()) return NoChange();
+  ZoneRefSet<Map> const& maps = inference.GetMaps();
 
-  // Collecting maps, and checking if a fallback builtin call will be required
-  // (it is required if at least one map doesn't support fast array iteration).
-  ZoneVector<MapRef> maps(broker()->zone());
-  bool needs_fallback_builtin_call = false;
-  for (MapRef map : inference.GetMaps()) {
-    if (map.supports_fast_array_iteration(broker())) {
-      maps.push_back(map);
-    } else {
-      needs_fallback_builtin_call = true;
+  for (MapRef map : maps) {
+    if (!map.supports_fast_array_iteration(broker())) {
+      return inference.NoChange();
     }
+  }
+
+  if (!dependencies()->DependOnNoElementsProtector()) {
+    return inference.NoChange();
   }
 
   inference.RelyOnMapsPreferStability(dependencies(), jsgraph(), &effect,
                                       control, p.feedback());
 
-  if (maps.empty()) {
-    // No map in the feedback supports fast iteration. Keeping the builtin call.
-    return NoChange();
-  }
-
-  if (!dependencies()->DependOnNoElementsProtector()) {
-    return NoChange();
-  }
-
   IteratingArrayBuiltinReducerAssembler a(this, node);
   a.InitializeEffectControl(effect, control);
 
-  TNode<Object> subgraph =
-      a.ReduceArrayPrototypeAt(maps, needs_fallback_builtin_call);
+  TNode<Object> subgraph = a.ReduceArrayPrototypeAt(maps);
   return ReplaceWithSubgraph(&a, subgraph);
 }
 
@@ -7173,31 +7217,26 @@ Reduction JSCallReducer::ReduceArrayIterator(Node* node,
   // array. So don't bother optimizing in that case.
   if (array_kind == ArrayIteratorKind::kTypedArray &&
       !inference.AllOfInstanceTypesAre(InstanceType::JS_TYPED_ARRAY_TYPE)) {
-    return NoChange();
+    return inference.NoChange();
   }
 
   if (array_kind == ArrayIteratorKind::kTypedArray) {
-    DCHECK(!inference.AnyOfInstanceTypesAre(
-        InstanceType::JS_DETACHED_TYPED_ARRAY_TYPE));
+    CallParameters const& p = CallParametersOf(node->op());
+    if (p.speculation_mode() != SpeculationMode::kAllowSpeculation) {
+      return inference.NoChange();
+    }
+
+    // The detach check below relies on the {elements_kinds} of these maps.
+    std::set<ElementsKind> elements_kinds;
+    for (MapRef map : inference.GetMaps()) {
+      elements_kinds.insert(map.elements_kind());
+    }
+    inference.RelyOnMapsPreferStability(dependencies(), jsgraph(), &effect,
+                                        control, p.feedback());
+
     // Make sure we deopt when the JSArrayBuffer is detached.
     if (!dependencies()->DependOnArrayBufferDetachingProtector()) {
-      CallParameters const& p = CallParametersOf(node->op());
-      if (p.speculation_mode() != SpeculationMode::kAllowSpeculation) {
-        return NoChange();
-      }
-
-      std::set<ElementsKind> elements_kinds;
-      for (MapRef map : inference.GetMaps()) {
-        elements_kinds.insert(map.elements_kind());
-      }
-
-      // The following detach check is built with the given {elements_kinds} in
-      // mind, so we have to install dependency on those.
-      inference.RelyOnMapsPreferStability(
-          dependencies(), jsgraph(), &effect, control,
-          CallParametersOf(node->op()).feedback());
-
-      JSCallReducerAssembler a(this, node);
+      JSCallReducerAssembler a(this, node, effect, control);
       a.CheckIfTypedArrayWasDetachedOrOutOfBounds(
           TNode<JSTypedArray>::UncheckedCast(receiver),
           std::move(elements_kinds), p.feedback());
@@ -7310,7 +7349,7 @@ Reduction JSCallReducer::ReduceGeneratorPrototypeNext(Node* node) {
         simplified()->LoadField(AccessBuilder::ForMapNativeContext()),
         receiver_context_map, effect, control);
     Node* target_native_context =
-        jsgraph()->ConstantNoHole(native_context(), broker());
+        jsgraph()->HeapConstantNoHole(native_context().object());
     Node* check_realm =
         graph()->NewNode(simplified()->ReferenceEqual(),
                          receiver_native_context, target_native_context);
@@ -7374,8 +7413,7 @@ Reduction JSCallReducer::ReduceGeneratorPrototypeNext(Node* node) {
   // continuation also handles the deopt-on-throw case (close the generator
   // and rethrow); see frame_state setup above.
   Node* lazy_deopt_parameters[] = {
-      jsgraph()->UndefinedConstant(), /* receiver of the JS continuation */
-      receiver,                       /* generator argument */
+      receiver, /* receiver of the JS continuation */
   };
   Node* frame_state = CreateJavaScriptBuiltinContinuationFrameState(
       jsgraph(), MakeRef(broker(), outer_shared),
@@ -7757,8 +7795,10 @@ Reduction JSCallReducer::ReduceStringPrototypeStringCodePointAt(Node* node) {
 
   // TODO(olivf): Support SpeculationMode::kOutOfBands.
   // Check that the {index} is within range.
-  index = effect = graph()->NewNode(simplified()->CheckBounds(p.feedback()),
-                                    index, receiver_length, effect, control);
+  index = effect = graph()->NewNode(
+      simplified()->CheckBounds(p.feedback(),
+                                CheckBoundsFlag::kSpeculativeBoundsCheck),
+      index, receiver_length, effect, control);
 
   // Return the character from the {receiver} as single character string.
   Node* value = effect = graph()->NewNode(simplified()->StringCodePointAt(),
@@ -8052,7 +8092,7 @@ Reduction JSCallReducer::ReduceStringPrototypeLocaleCompareIntl(Node* node) {
   // preserves any IfException edge attached to the JSCall.
   node->RemoveInput(n.FeedbackVectorIndex());
   if (n.ArgumentCount() == 3) {
-    node->RemoveInput(n.ArgumentIndex(2));  // drop options
+    node->RemoveInput(JSCallNode::ArgumentIndex(2));  // drop options
   } else if (n.ArgumentCount() == 1) {
     node->InsertInput(graph()->zone(), n.LastArgumentIndex() + 1,
                       jsgraph()->UndefinedConstant());  // pad locales
@@ -8373,7 +8413,7 @@ Reduction JSCallReducer::ReducePromisePrototypeFinally(Node* node) {
   Node* catch_true;
   Node* then_true;
   {
-    Node* context = jsgraph()->ConstantNoHole(native_context(), broker());
+    Node* context = jsgraph()->HeapConstantNoHole(native_context().object());
     Node* constructor = jsgraph()->ConstantNoHole(
         native_context().promise_function(broker()), broker());
 
@@ -8434,7 +8474,7 @@ Reduction JSCallReducer::ReducePromisePrototypeFinally(Node* node) {
   // input with the {on_finally} value.
   Node* target = jsgraph()->ConstantNoHole(
       native_context().promise_then(broker()), broker());
-  NodeProperties::ReplaceValueInput(node, target, n.TargetIndex());
+  NodeProperties::ReplaceValueInput(node, target, JSCallNode::TargetIndex());
   NodeProperties::ReplaceEffectInput(node, effect);
   NodeProperties::ReplaceControlInput(node, control);
   for (; arity > 2; --arity) node->RemoveInput(2);
@@ -8707,7 +8747,7 @@ Reduction JSCallReducer::ReduceArrayBufferViewByteLengthAccessor(
     return inference.NoChange();
   }
 
-  JSCallReducerAssembler a(this, node);
+  JSCallReducerAssembler a(this, node, effect, control);
   TNode<JSTypedArray> typed_array =
       TNode<JSTypedArray>::UncheckedCast(receiver);
   TNode<Number> length = a.ArrayBufferViewByteLength(
@@ -10011,8 +10051,8 @@ std::optional<Reduction> JSCallReducer::TryReduceJSCallMathMinMaxWithArrayLike(
             effect, control);
 
         // Specialize the JSCallWithArrayLike node to the {target_function}.
-        NodeProperties::ReplaceValueInput(node, target_function,
-                                          n.TargetIndex());
+        NodeProperties::ReplaceValueInput(
+            node, target_function, JSCallWithArrayLikeNode::TargetIndex());
         NodeProperties::ReplaceEffectInput(node, effect);
         // Try to further reduce the Call MathMin/Max with double array.
         return Changed(node).FollowedBy(

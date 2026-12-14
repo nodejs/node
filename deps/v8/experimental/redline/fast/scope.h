@@ -46,7 +46,8 @@ class Tree;
 // Results are valid until the tree is modified.
 
 enum class ScopeKind {
-  kScript,        // the whole program
+  kScript,        // the whole program (or a // JS_BUNDLE_SCRIPT part)
+  kModule,        // an ES module in a bundle
   kFunction,      // function/method/getter/setter/constructor (params + body)
   kArrow,         // arrow function (no own this/arguments)
   kFunctionBody,  // body of a function with non-simple parameters: its
@@ -74,6 +75,7 @@ enum class BindingKind {
   kCatchParameter,
   kFunctionName,  // the name of a named function expression (inner binding)
   kClassName,     // the inner binding of a (named) class
+  kImport,        // ES module import binding (immutable, module-scoped)
   kImplicit,      // `arguments` in non-arrow functions
 };
 
@@ -114,13 +116,13 @@ struct Binding {
   bool is_lexical() const {
     return kind == BindingKind::kLet || kind == BindingKind::kConst ||
            kind == BindingKind::kUsing || kind == BindingKind::kAwaitUsing ||
-           kind == BindingKind::kClass;
+           kind == BindingKind::kClass || kind == BindingKind::kImport;
   }
   bool is_constant() const {
     return kind == BindingKind::kConst || kind == BindingKind::kUsing ||
            kind == BindingKind::kAwaitUsing ||
            kind == BindingKind::kFunctionName ||
-           kind == BindingKind::kClassName;
+           kind == BindingKind::kClassName || kind == BindingKind::kImport;
   }
   // True if renaming the binding and all its references cannot change the
   // program's meaning: no dynamic scoping involved, not `arguments`, not a
@@ -153,11 +155,12 @@ struct Scope {
   int32_t start = -1;
   int32_t end = -1;
 
-  // True for scopes that can declare `var`s: script, function (or its
+  // True for scopes that can declare `var`s: script, module, function (or its
   // separate body scope), static block, field initializer.
   bool is_var_scope() const {
-    return kind == ScopeKind::kScript || kind == ScopeKind::kFunction ||
-           kind == ScopeKind::kArrow || kind == ScopeKind::kFunctionBody ||
+    return kind == ScopeKind::kScript || kind == ScopeKind::kModule ||
+           kind == ScopeKind::kFunction || kind == ScopeKind::kArrow ||
+           kind == ScopeKind::kFunctionBody ||
            kind == ScopeKind::kStaticBlock || kind == ScopeKind::kFieldInit;
   }
   // True if names in this scope or an enclosing one may be resolved
@@ -184,6 +187,9 @@ class ScopeAnalysis {
   static std::unique_ptr<ScopeAnalysis> Analyze(Tree* tree);
 
   Scope* root() const { return root_; }
+  // Root scopes: `{root_}` for a classic script, or one root per non-raw
+  // bundle module in a `--bundle` program.
+  const std::vector<Scope*>& roots() const { return roots_; }
   // All scopes / bindings in creation order (pre-order of the tree).
   const std::vector<Scope*>& scopes() const { return scopes_; }
   const std::vector<Binding*>& bindings() const { return bindings_; }
@@ -260,6 +266,7 @@ class ScopeAnalysis {
                                        bool initialized_only) const;
 
   Scope* root_ = nullptr;
+  std::vector<Scope*> roots_;
   // Object storage: a deque keeps addresses stable without one heap
   // allocation per object. scopes_/bindings_ list the same objects in
   // creation order.

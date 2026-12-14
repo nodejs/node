@@ -5,7 +5,8 @@
 d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
 d8.file.execute('test/mjsunit/value-helper.js');
 
-(function I32x4DotI8x16S() {
+function I32x4DotI8x16(
+    {extMulLow, extMulHigh, extAddPairwise, InputArray, load8}) {
   const builder = new WasmModuleBuilder();
   builder.addMemory(1, 1, false);
   builder.exportMemoryAs('memory');
@@ -25,12 +26,12 @@ d8.file.execute('test/mjsunit/value-helper.js');
         kExprLocalGet, 1,
         kSimdPrefix, kExprS128LoadMem, 0, 0,
         kExprLocalTee, 4,
-        ...SimdInstr(kExprI16x8ExtMulLowI8x16S),
-        ...SimdInstr(kExprI32x4ExtAddPairwiseI16x8S),
+        ...SimdInstr(extMulLow),
+        ...SimdInstr(extAddPairwise),
         kExprLocalGet, 3,
         kExprLocalGet, 4,
-        ...SimdInstr(kExprI16x8ExtMulHighI8x16S),
-        ...SimdInstr(kExprI32x4ExtAddPairwiseI16x8S),
+        ...SimdInstr(extMulHigh),
+        ...SimdInstr(extAddPairwise),
         ...SimdInstr(kExprI32x4Add),
         kSimdPrefix, kExprS128StoreMem, 0, 0,
       ])
@@ -46,12 +47,12 @@ d8.file.execute('test/mjsunit/value-helper.js');
         kExprLocalGet, 1,
         kSimdPrefix, kExprS128LoadMem, 0, 0,
         kExprLocalTee, 4,
-        ...SimdInstr(kExprI16x8ExtMulHighI8x16S),
-        ...SimdInstr(kExprI32x4ExtAddPairwiseI16x8S),
+        ...SimdInstr(extMulHigh),
+        ...SimdInstr(extAddPairwise),
         kExprLocalGet, 3,
         kExprLocalGet, 4,
-        ...SimdInstr(kExprI16x8ExtMulLowI8x16S),
-        ...SimdInstr(kExprI32x4ExtAddPairwiseI16x8S),
+        ...SimdInstr(extMulLow),
+        ...SimdInstr(extAddPairwise),
         ...SimdInstr(kExprI32x4Add),
         kSimdPrefix, kExprS128StoreMem, 0, 0,
       ])
@@ -66,104 +67,104 @@ d8.file.execute('test/mjsunit/value-helper.js');
         kExprLocalGet, 2,
         // Lane 0: (0,1) + (8,9)
         kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 0,
+        load8, 0, 0,
         kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 0,
+        load8, 0, 0,
         kExprI32Mul,
         kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 1,
+        load8, 0, 1,
         kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 1,
-        kExprI32Mul,
-        kExprI32Add,
-        kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 8,
-        kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 8,
+        load8, 0, 1,
         kExprI32Mul,
         kExprI32Add,
         kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 9,
+        load8, 0, 8,
         kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 9,
+        load8, 0, 8,
+        kExprI32Mul,
+        kExprI32Add,
+        kExprLocalGet, 0,
+        load8, 0, 9,
+        kExprLocalGet, 1,
+        load8, 0, 9,
         kExprI32Mul,
         kExprI32Add,
         kExprLocalSet, 2,
 
         // Lane 1: (2,3) + (10,11)
         kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 2,
+        load8, 0, 2,
         kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 2,
+        load8, 0, 2,
         kExprI32Mul,
         kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 3,
+        load8, 0, 3,
         kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 3,
-        kExprI32Mul,
-        kExprI32Add,
-        kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 10,
-        kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 10,
+        load8, 0, 3,
         kExprI32Mul,
         kExprI32Add,
         kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 11,
+        load8, 0, 10,
         kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 11,
+        load8, 0, 10,
+        kExprI32Mul,
+        kExprI32Add,
+        kExprLocalGet, 0,
+        load8, 0, 11,
+        kExprLocalGet, 1,
+        load8, 0, 11,
         kExprI32Mul,
         kExprI32Add,
         kExprLocalSet, 3,
 
         // Lane 2: (4,5) + (12,13)
         kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 4,
+        load8, 0, 4,
         kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 4,
+        load8, 0, 4,
         kExprI32Mul,
         kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 5,
+        load8, 0, 5,
         kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 5,
-        kExprI32Mul,
-        kExprI32Add,
-        kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 12,
-        kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 12,
+        load8, 0, 5,
         kExprI32Mul,
         kExprI32Add,
         kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 13,
+        load8, 0, 12,
         kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 13,
+        load8, 0, 12,
+        kExprI32Mul,
+        kExprI32Add,
+        kExprLocalGet, 0,
+        load8, 0, 13,
+        kExprLocalGet, 1,
+        load8, 0, 13,
         kExprI32Mul,
         kExprI32Add,
         kExprLocalSet, 4,
 
         // Lane 3: (6,7) + (14,15)
         kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 6,
+        load8, 0, 6,
         kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 6,
+        load8, 0, 6,
         kExprI32Mul,
         kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 7,
+        load8, 0, 7,
         kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 7,
-        kExprI32Mul,
-        kExprI32Add,
-        kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 14,
-        kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 14,
+        load8, 0, 7,
         kExprI32Mul,
         kExprI32Add,
         kExprLocalGet, 0,
-        kExprI32LoadMem8S, 0, 15,
+        load8, 0, 14,
         kExprLocalGet, 1,
-        kExprI32LoadMem8S, 0, 15,
+        load8, 0, 14,
+        kExprI32Mul,
+        kExprI32Add,
+        kExprLocalGet, 0,
+        load8, 0, 15,
+        kExprLocalGet, 1,
+        load8, 0, 15,
         kExprI32Mul,
         kExprI32Add,
         kExprLocalSet, 5,
@@ -182,7 +183,7 @@ d8.file.execute('test/mjsunit/value-helper.js');
 
 
   const instance = builder.instantiate();
-  const mem = new Int8Array(instance.exports.memory.buffer);
+  const mem = new InputArray(instance.exports.memory.buffer);
   const simd_result =
       new Int32Array(instance.exports.memory.buffer, store_offset, 4);
   const inverted_simd_result =
@@ -205,9 +206,10 @@ d8.file.execute('test/mjsunit/value-helper.js');
       }
     }
   }
-})();
+}
 
-(function I32x4DotI8x16SAddReduce() {
+function I32x4DotI8x16AddReduce(
+    {extMulLow, extMulHigh, extAddPairwise, InputArray}) {
   const builder = new WasmModuleBuilder();
   builder.addMemory(1, 1, false);
   builder.exportMemoryAs('memory');
@@ -222,12 +224,12 @@ d8.file.execute('test/mjsunit/value-helper.js');
         kExprLocalGet, 1,
         kSimdPrefix, kExprS128LoadMem, 0, 0,
         kExprLocalTee, 3,
-        ...SimdInstr(kExprI16x8ExtMulLowI8x16S),
-        ...SimdInstr(kExprI32x4ExtAddPairwiseI16x8S),
+        ...SimdInstr(extMulLow),
+        ...SimdInstr(extAddPairwise),
         kExprLocalGet, 2,
         kExprLocalGet, 3,
-        ...SimdInstr(kExprI16x8ExtMulHighI8x16S),
-        ...SimdInstr(kExprI32x4ExtAddPairwiseI16x8S),
+        ...SimdInstr(extMulHigh),
+        ...SimdInstr(extAddPairwise),
         ...SimdInstr(kExprI32x4Add),
         kExprLocalTee, 4,
         kSimdPrefix, kExprI32x4ExtractLane, 0,
@@ -244,7 +246,7 @@ d8.file.execute('test/mjsunit/value-helper.js');
       .exportFunc();
 
   const instance = builder.instantiate();
-  const mem = new Int8Array(instance.exports.memory.buffer);
+  const mem = new InputArray(instance.exports.memory.buffer);
   for (let i = 0; i < 64; ++i) {
     mem[i] = int8_array[i % int8_array.length];
   }
@@ -264,9 +266,10 @@ d8.file.execute('test/mjsunit/value-helper.js');
           instance.exports.simd_dot_reduce(left, right));
     }
   }
-})();
+}
 
-(function I32x4DotI8x16SAddReduceLoopWithTwoDotChains() {
+function I32x4DotI8x16AddReduceLoopWithTwoDotChains(
+    {extMulLow, extMulHigh, extAddPairwise, InputArray}) {
   const builder = new WasmModuleBuilder();
   builder.addMemory(1, 1, false);
   builder.exportMemoryAs('memory');
@@ -295,12 +298,12 @@ d8.file.execute('test/mjsunit/value-helper.js');
             kExprLocalGet, 1,
             kSimdPrefix, kExprS128LoadMem, 0, 0,
             kExprLocalTee, 7,
-            ...SimdInstr(kExprI16x8ExtMulLowI8x16S),
-            ...SimdInstr(kExprI32x4ExtAddPairwiseI16x8S),
+            ...SimdInstr(extMulLow),
+            ...SimdInstr(extAddPairwise),
             kExprLocalGet, 6,
             kExprLocalGet, 7,
-            ...SimdInstr(kExprI16x8ExtMulHighI8x16S),
-            ...SimdInstr(kExprI32x4ExtAddPairwiseI16x8S),
+            ...SimdInstr(extMulHigh),
+            ...SimdInstr(extAddPairwise),
             ...SimdInstr(kExprI32x4Add),
 
             kExprLocalGet, 2,
@@ -309,12 +312,12 @@ d8.file.execute('test/mjsunit/value-helper.js');
             kExprLocalGet, 3,
             kSimdPrefix, kExprS128LoadMem, 0, 0,
             kExprLocalTee, 7,
-            ...SimdInstr(kExprI16x8ExtMulLowI8x16S),
-            ...SimdInstr(kExprI32x4ExtAddPairwiseI16x8S),
+            ...SimdInstr(extMulLow),
+            ...SimdInstr(extAddPairwise),
             kExprLocalGet, 6,
             kExprLocalGet, 7,
-            ...SimdInstr(kExprI16x8ExtMulHighI8x16S),
-            ...SimdInstr(kExprI32x4ExtAddPairwiseI16x8S),
+            ...SimdInstr(extMulHigh),
+            ...SimdInstr(extAddPairwise),
             ...SimdInstr(kExprI32x4Add),
 
             ...SimdInstr(kExprI32x4Add),
@@ -345,7 +348,7 @@ d8.file.execute('test/mjsunit/value-helper.js');
       .exportFunc();
 
   const instance = builder.instantiate();
-  const mem = new Int8Array(instance.exports.memory.buffer);
+  const mem = new InputArray(instance.exports.memory.buffer);
   for (let i = 0; i < 128; ++i) {
     mem[i] = int8_array[i % int8_array.length];
   }
@@ -373,4 +376,25 @@ d8.file.execute('test/mjsunit/value-helper.js');
       }
     }
   }
-})();
+}
+
+const signed = {
+  extMulLow: kExprI16x8ExtMulLowI8x16S,
+  extMulHigh: kExprI16x8ExtMulHighI8x16S,
+  extAddPairwise: kExprI32x4ExtAddPairwiseI16x8S,
+  InputArray: Int8Array,
+  load8: kExprI32LoadMem8S,
+};
+const unsigned = {
+  extMulLow: kExprI16x8ExtMulLowI8x16U,
+  extMulHigh: kExprI16x8ExtMulHighI8x16U,
+  extAddPairwise: kExprI32x4ExtAddPairwiseI16x8U,
+  // The negative entries in int8_array become bytes in [128, 255].
+  InputArray: Uint8Array,
+  load8: kExprI32LoadMem8U,
+};
+for (const variant of [signed, unsigned]) {
+  I32x4DotI8x16(variant);
+  I32x4DotI8x16AddReduce(variant);
+  I32x4DotI8x16AddReduceLoopWithTwoDotChains(variant);
+}

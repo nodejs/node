@@ -1052,6 +1052,15 @@ MaybeAssignedFlag ScopeInfo::ContextLocalMaybeAssignedFlag(int var) const {
   return MaybeAssignedFlagBit::decode(value);
 }
 
+bool ScopeInfo::ContextSlotMayHaveContextCell(int slot_index) const {
+  if (!HasContextCells()) return false;
+  // The header slots and the function name variable never have a cell.
+  int var = slot_index - ContextHeaderLength();
+  if (var < 0 || var >= ContextLocalCount()) return false;
+  // This has to match BytecodeArrayBuilder::StoreContextSlot.
+  return ContextLocalMaybeAssignedFlag(var) == kMaybeAssigned;
+}
+
 // LINT.IfChange(VariableIsSynthetic)
 // static
 bool ScopeInfo::VariableIsSynthetic(Tagged<String> name) {
@@ -1434,7 +1443,7 @@ template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE)
         LocalIsolate* isolate, Zone* zone, SourceTextModuleDescriptor* descr);
 
 uint32_t SourceTextModuleInfo::RegularExportCount() const {
-  uint32_t len = regular_exports()->ulength().value();
+  const uint32_t len = regular_exports()->length().value();
   DCHECK_EQ(len % kRegularExportLength, 0);
   return len / kRegularExportLength;
 }
@@ -1457,7 +1466,7 @@ Tagged<FixedArray> SourceTextModuleInfo::RegularExportExportNames(int i) const {
 bool SourceTextModuleInfo::HasStarExports() const {
   DisallowGarbageCollection no_gc;
   Tagged<FixedArray> exports = special_exports();
-  const uint32_t length = exports->ulength().value();
+  const uint32_t length = exports->length().value();
   for (uint32_t i = 0; i < length; ++i) {
     // Star exports are the only special exports without a name.
     if (IsUndefined(

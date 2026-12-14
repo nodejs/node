@@ -83,7 +83,7 @@ void BytecodeArray::PrintJson(std::ostream& os) {
 
   os << "]";
 
-  uint32_t constant_pool_length = constant_pool()->ulength().value();
+  const uint32_t constant_pool_length = constant_pool()->length().value();
   if (constant_pool_length > 0) {
     os << ", \"constantPool\": [";
     for (uint32_t i = 0; i < constant_pool_length; i++) {
@@ -159,18 +159,18 @@ void BytecodeArray::Disassemble(Handle<BytecodeArray> handle,
     iterator.Advance();
   }
 
-  os << "Constant pool (size = " << handle->constant_pool()->ulength().value()
+  os << "Constant pool (size = " << handle->constant_pool()->length().value()
      << ")\n";
 #ifdef OBJECT_PRINT
-  if (handle->constant_pool()->ulength().value() > 0) {
+  if (handle->constant_pool()->length().value() > 0) {
     Print(handle->constant_pool(), os);
   }
 #endif
 
-  os << "Handler Table (size = " << handle->handler_table()->ulength().value()
+  os << "Handler Table (size = " << handle->handler_table()->length().value()
      << ")\n";
 #ifdef ENABLE_DISASSEMBLER
-  if (handle->handler_table()->ulength().value() > 0) {
+  if (handle->handler_table()->length().value() > 0) {
     HandlerTable table(*handle);
     table.HandlerTableRangePrint(os);
   }
@@ -179,9 +179,9 @@ void BytecodeArray::Disassemble(Handle<BytecodeArray> handle,
   Tagged<TrustedByteArray> source_position_table =
       handle->SourcePositionTable();
   os << "Source Position Table (size = "
-     << source_position_table->ulength().value() << ")\n";
+     << source_position_table->length().value() << ")\n";
 #ifdef OBJECT_PRINT
-  if (source_position_table->ulength().value() > 0) {
+  if (source_position_table->length().value() > 0) {
     os << Brief(source_position_table) << std::endl;
   }
 #endif

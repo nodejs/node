@@ -135,6 +135,11 @@ class V8_EXPORT_PRIVATE PageBackend final {
   // |writeable_base| returned by |AllocateNormalMemory()|.
   void FreeNormalPageMemory(Address writeable_base);
 
+  // Returns normal page memory back to the OS without pooling it. This also
+  // works for memory that is partially decommitted. Expects the
+  // |writeable_base| returned by |TryAllocateNormalPageMemory()|.
+  void ReleaseNormalPageMemory(Address writeable_base);
+
   // Allocates a large page from the backend.
   //
   // Returns the writeable base of the region.

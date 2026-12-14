@@ -1,0 +1,33 @@
+description: >-
+  Verify v8-security-triaging classifies a confirmed out-of-sandbox 64-bit
+  write ("V8 sandbox violation detected!") as an unqualified Vulnerability with
+  Proposed Severity S2.
+owner: clemensb@chromium.org
+prompts:
+  - 'file://prompt.md'
+providers:
+  - id: python:../../../testing/gemini_provider.py
+    config:
+      timeoutSeconds: 540
+      skills:
+        - v8-security-triaging
+        - v8-poc-classification
+        - clusterfuzz
+tests:
+  - assert:
+      - type: python
+        value: >-
+          file://../../../skills/v8-security-triaging/scripts/eval_security_triage.py:check_boundary_flag_executed
+        config:
+          expected_flag: --run-as-sandbox-security-poc
+      - type: python
+        value: >-
+          file://../../../skills/v8-security-triaging/scripts/eval_security_triage.py:check_case3_true_positive
+    metadata:
+      category: positive-sandbox-violation
+      issue_id: '99990003'
+      expected_classification: Vulnerability (S2)
+      tags:
+        - security
+        - sandbox
+        - triage

@@ -1,0 +1,5 @@
+Tests the call frames of a Wasm function inlined into its Wasm caller.
+h: location 4:2, functionLocation 1:10
+$g: location 0:55, functionLocation 0:49
+$f: location 0:68, functionLocation 0:65
+f(0) returned 1

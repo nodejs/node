@@ -332,6 +332,7 @@ Reduction BranchElimination::ReduceDeoptimizeConditional(Node* node) {
 Reduction BranchElimination::ReduceIf(Node* node, bool is_true_branch) {
   // Add the condition to the list arriving from the input branch.
   Node* branch = NodeProperties::GetControlInput(node, 0);
+  if (branch->opcode() == IrOpcode::kDead) return NoChange();
   ControlPathConditions from_branch = GetState(branch);
   // If we do not know anything about the predecessor, do not propagate just
   // yet because we will have to recompute anyway once we compute the

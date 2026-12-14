@@ -50,7 +50,8 @@ constexpr MessageMapper<ERR_ARRAY_SIZE, TOTAL_STR_LEN>
 constexpr MessageMapper<ERR_ARRAY_SIZE, TOTAL_STR_LEN>
     ERRNO_NAME_MAPPER(PLATFORM_ERRNO_NAMES);
 
-cpp::string_view build_error_string(int err_num, cpp::span<char> buffer) {
+cpp::string_view build_error_string(int err_num,
+                                    cpp::span<char> buffer LIBC_LIFETIMEBOUND) {
   // if the buffer can't hold "Unknown error" + ' ' + num_str, then just
   // return "Unknown error".
   if (buffer.size() <
@@ -69,7 +70,8 @@ cpp::string_view get_error_string(int err_num) {
   return get_error_string(err_num, {error_buffer, ERR_BUFFER_SIZE});
 }
 
-cpp::string_view get_error_string(int err_num, cpp::span<char> buffer) {
+cpp::string_view get_error_string(int err_num,
+                                  cpp::span<char> buffer LIBC_LIFETIMEBOUND) {
   auto opt_str = ERROR_MAPPER.get_str(err_num);
   if (opt_str)
     return *opt_str;

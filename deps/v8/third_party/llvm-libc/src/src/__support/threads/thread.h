@@ -15,6 +15,7 @@
 #define LLVM_LIBC_SRC___SUPPORT_THREADS_THREAD_H
 
 #include "hdr/stdint_proxy.h"
+#include "hdr/types/clockid_t.h"
 #include "hdr/types/struct_sched_param.h"
 #include "src/__support/CPP/atomic.h"
 #include "src/__support/CPP/optional.h"
@@ -62,9 +63,6 @@ bool set_tss_value(unsigned int key, void *value);
 void *get_tss_value(unsigned int key);
 
 struct Thread {
-  // NB: Default stacksize of 64kb is exceedingly small compared to the 2mb norm
-  // and will break many programs expecting the full 2mb.
-  static constexpr size_t DEFAULT_STACKSIZE = 1 << 16;
   static constexpr size_t DEFAULT_GUARDSIZE = EXEC_PAGESIZE;
   static constexpr bool DEFAULT_DETACHED = false;
 
@@ -73,24 +71,25 @@ struct Thread {
   constexpr Thread() : attrib(nullptr) {}
   constexpr Thread(ThreadAttributes *attr) : attrib(attr) {}
 
+  // When stack is nullptr and stacksize is 0, the platform default stack size
+  // is used.
   int run(ThreadRunnerPosix *func, void *arg, void *stack = nullptr,
-          size_t stacksize = DEFAULT_STACKSIZE,
-          size_t guardsize = DEFAULT_GUARDSIZE,
-          bool detached = DEFAULT_DETACHED) {
+          size_t stacksize = 0, size_t guardsize = DEFAULT_GUARDSIZE,
+          bool detached = DEFAULT_DETACHED,
+          cpp::optional<SchedParameters> sched_params = cpp::nullopt) {
     ThreadRunner runner;
     runner.posix_runner = func;
     return run(ThreadStyle::POSIX, runner, arg, stack, stacksize, guardsize,
-               detached);
+               detached, sched_params);
   }
 
   int run(ThreadRunnerStdc *func, void *arg, void *stack = nullptr,
-          size_t stacksize = DEFAULT_STACKSIZE,
-          size_t guardsize = DEFAULT_GUARDSIZE,
+          size_t stacksize = 0, size_t guardsize = DEFAULT_GUARDSIZE,
           bool detached = DEFAULT_DETACHED) {
     ThreadRunner runner;
     runner.stdc_runner = func;
     return run(ThreadStyle::STDC, runner, arg, stack, stacksize, guardsize,
-               detached);
+               detached, cpp::nullopt);
   }
 
   int join(int *val) {
@@ -117,7 +116,8 @@ struct Thread {
 
   // Return 0 on success or an error value on failure.
   int run(ThreadStyle style, ThreadRunner runner, void *arg, void *stack,
-          size_t stacksize, size_t guardsize, bool detached);
+          size_t stacksize, size_t guardsize, bool detached,
+          cpp::optional<SchedParameters> sched_params = cpp::nullopt);
 
   // Return 0 on success or an error value on failure.
   int join(ThreadReturnValue &retval);
@@ -159,6 +159,9 @@ struct Thread {
   // Get the scheduling policy and parameters of the thread.
   // Return SchedParameters on success, or an error number on failure.
   ErrorOr<SchedParameters> getschedparam() const;
+
+  // Get the ID of the CPU-time clock of the thread.
+  clockid_t getcpuclockid() const;
 
   // Send a signal to the thread.
   ErrorOr<void> kill(int sig);

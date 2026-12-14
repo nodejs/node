@@ -26,9 +26,12 @@ LIBC_INLINE float acoshf(float x) {
   using namespace acoshf_internal;
   using FPBits_t = typename fputil::FPBits<float>;
   FPBits_t xbits(x);
+  uint32_t x_u = xbits.uintval();
 
-  if (LIBC_UNLIKELY(x <= 1.0f)) {
-    if (x == 1.0f)
+  // Check x <= 1.0f with integer bits so quiet NaN does not raise FE_INVALID.
+  if (LIBC_UNLIKELY(x_u <= 0x3f80'0000U ||
+                    (xbits.is_neg() && !xbits.is_nan()))) {
+    if (x_u == 0x3f80'0000U)
       return 0.0f;
     // x < 1.
     fputil::set_errno_if_required(EDOM);
@@ -36,7 +39,6 @@ LIBC_INLINE float acoshf(float x) {
     return FPBits_t::quiet_nan().get_val();
   }
 
-  uint32_t x_u = xbits.uintval();
   double x_d = static_cast<double>(x);
 
   if (LIBC_UNLIKELY(x_u >= 0x4580'0000U)) {
@@ -79,7 +81,7 @@ LIBC_INLINE float acoshf(float x) {
 #endif // LIBC_MATH_HAS_SKIP_ACCURATE_PASS
       double y_inv = 0.5 / x_d;
       return static_cast<float>(
-          fputil::multiply_add(y_inv, -y_inv, log_eval(y)));
+          fputil::sub_multiply(log_eval(y), y_inv, y_inv));
 
     } else {
 // x > 2^26
@@ -114,7 +116,7 @@ LIBC_INLINE float acoshf(float x) {
   // For 1 < x < 2^12, we use the formula:
   //   acosh(x) = log(x + sqrt(x^2 - 1))
   return static_cast<float>(log_eval(
-      x_d + fputil::sqrt<double>(fputil::multiply_add(x_d, x_d, -1.0))));
+      x_d + fputil::sqrt<double>(fputil::multiply_sub(x_d, x_d, 1.0))));
 }
 
 } // namespace math

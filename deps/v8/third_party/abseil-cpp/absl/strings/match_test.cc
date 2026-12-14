@@ -16,12 +16,38 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 
 #include "gtest/gtest.h"
 #include "absl/strings/ascii.h"
+#include "absl/strings/internal/string_search.h"
 #include "absl/strings/string_view.h"
 
 namespace {
+
+struct BrokenDcabCase {
+  std::string haystack;
+  std::string needle;
+};
+
+// Builds a long periodic needle (`M >> 255`) and an adversarial haystack whose
+// first block escalates to Two-Way and whose subsequent blocks match Two-Way's
+// full right half before failing the left half (`memory = 65532`) and hitting
+// 'z' (`skip = max(255, 65532)`).
+BrokenDcabCase BuildBrokenDcabCase() {
+  std::string dcab_needle;
+  dcab_needle.reserve(65536);
+  for (int i = 0; i < 16384; ++i) {
+    dcab_needle.append("dcab");
+  }
+  const std::string broken_dcab = "ddab" + dcab_needle.substr(4) + "zzzz";
+  std::string dcab_haystack;
+  dcab_haystack.reserve(broken_dcab.size() * 8 + dcab_needle.size());
+  for (int i = 0; i < 8; ++i) {
+    dcab_haystack.append(broken_dcab);
+  }
+  return {std::move(dcab_haystack), std::move(dcab_needle)};
+}
 
 TEST(MatchTest, StartsWith) {
   const std::string s1("123\0abc", 7);
@@ -102,6 +128,280 @@ TEST(MatchTest, ContainsNull) {
   EXPECT_FALSE(absl::StrContains(cs, sv2));
 }
 
+TEST(MatchTest, FindSubstringEdgeCasesAndShortNeedles) {
+  // Empty needle.
+  EXPECT_EQ(absl::strings_internal::FindSubstring("", "", 0), size_t{0});
+  EXPECT_EQ(absl::strings_internal::FindSubstring("", "", 1),
+            absl::string_view::npos);
+  EXPECT_EQ(absl::strings_internal::FindSubstring("abc", "", 0), size_t{0});
+  EXPECT_EQ(absl::strings_internal::FindSubstring("abc", "", 2), size_t{2});
+  EXPECT_EQ(absl::strings_internal::FindSubstring("abc", "", 3), size_t{3});
+  EXPECT_EQ(absl::strings_internal::FindSubstring("abc", "", 4),
+            absl::string_view::npos);
+
+  // Single-character needle.
+  EXPECT_EQ(absl::strings_internal::FindSubstring("", "a", 0),
+            absl::string_view::npos);
+  EXPECT_EQ(absl::strings_internal::FindSubstring("ababa", "a", 0), size_t{0});
+  EXPECT_EQ(absl::strings_internal::FindSubstring("ababa", "a", 1), size_t{2});
+  EXPECT_EQ(absl::strings_internal::FindSubstring("ababa", "a", 4), size_t{4});
+  EXPECT_EQ(absl::strings_internal::FindSubstring("ababa", "a", 5),
+            absl::string_view::npos);
+  EXPECT_EQ(absl::strings_internal::FindSubstring("ababa", "a", 6),
+            absl::string_view::npos);
+  EXPECT_EQ(absl::strings_internal::FindSubstring("ababa", "z", 0),
+            absl::string_view::npos);
+
+  // `pos` boundary values and `rem <= needle.size()`.
+  EXPECT_EQ(absl::strings_internal::FindSubstring("ab", "abc", 0),
+            absl::string_view::npos);
+  EXPECT_EQ(absl::strings_internal::FindSubstring("abc", "abc", 0), size_t{0});
+  EXPECT_EQ(absl::strings_internal::FindSubstring("abc", "abd", 0),
+            absl::string_view::npos);
+  EXPECT_EQ(absl::strings_internal::FindSubstring("xxabc", "abc", 2),
+            size_t{2});
+  EXPECT_EQ(absl::strings_internal::FindSubstring("xxabd", "abc", 2),
+            absl::string_view::npos);
+  EXPECT_EQ(absl::strings_internal::FindSubstring("xxabc", "abc", 3),
+            absl::string_view::npos);
+  EXPECT_EQ(absl::strings_internal::FindSubstring("xxabc", "abc", 5),
+            absl::string_view::npos);
+  EXPECT_EQ(absl::strings_internal::FindSubstring("xxabc", "abc", 6),
+            absl::string_view::npos);
+
+  // Non-zero `pos` entering `FindSubstringImpl` (`rem > needle.size()`).
+  EXPECT_EQ(absl::strings_internal::FindSubstring("abxxaby", "ab", 1),
+            size_t{4});
+  EXPECT_EQ(absl::strings_internal::FindSubstring("abxxaby", "ac", 1),
+            absl::string_view::npos);
+
+  // Unrolled short-needle lengths (`MatchInterior`) with matches and interior
+  // mismatches at every interior byte position.
+  for (size_t m = 2; m <= 12; ++m) {
+    std::string needle(m, '\0');
+    for (size_t i = 0; i < m; ++i) {
+      needle[i] = static_cast<char>('a' + i);
+    }
+
+    EXPECT_EQ(absl::strings_internal::FindSubstring(needle + "...", needle),
+              size_t{0});
+    EXPECT_EQ(absl::strings_internal::FindSubstring(needle + "..." + needle,
+                                                    needle, 1),
+              m + 3);
+    EXPECT_EQ(absl::strings_internal::FindSubstring("..." + needle, needle),
+              size_t{3});
+
+    for (size_t mismatch_idx = 1; mismatch_idx + 1 < m; ++mismatch_idx) {
+      std::string decoy = needle;
+      decoy[mismatch_idx] = '!';
+      std::string h = "." + decoy + ".";
+      EXPECT_EQ(absl::strings_internal::FindSubstring(h, needle),
+                absl::string_view::npos)
+          << "m=" << m << " mismatch_idx=" << mismatch_idx;
+      h.append(needle);
+      EXPECT_EQ(absl::strings_internal::FindSubstring(h, needle),
+                decoy.size() + 2)
+          << "m=" << m << " mismatch_idx=" << mismatch_idx;
+    }
+  }
+}
+
+TEST(MatchTest, FindSubstringLinearScaling) {
+  // Adversarial patterns where naive substring search or pure Horspool search
+  // exhibits quadratic O(N * M) time.
+  const std::string haystack(1 << 18, 'a');  // 256 KiB
+
+  // 1. Mismatch on right-most byte: 'a' * 128 KiB + 'b'.
+  std::string suffix_mismatch(1 << 17, 'a');
+  suffix_mismatch.push_back('b');
+  EXPECT_EQ(absl::strings_internal::FindSubstring(haystack, suffix_mismatch),
+            absl::string_view::npos);
+
+  // 2. Mismatch on left-most byte: 'b' + 'a' * 128 KiB.
+  std::string prefix_mismatch = "b" + std::string(1 << 17, 'a');
+  EXPECT_EQ(absl::strings_internal::FindSubstring(haystack, prefix_mismatch),
+            absl::string_view::npos);
+
+  // 3. Mismatch buried in the middle (both ends 'a'): 'a'*64K + 'b' + 'a'*64K.
+  std::string interior_mismatch =
+      std::string(1 << 16, 'a') + "b" + std::string(1 << 16, 'a');
+  EXPECT_EQ(absl::strings_internal::FindSubstring(haystack, interior_mismatch),
+            absl::string_view::npos);
+
+  // Verify small `n - m` (< 256) with large `m` still runs in linear time.
+  const std::string tight_haystack((1 << 17) + 200, 'a');
+  EXPECT_EQ(
+      absl::strings_internal::FindSubstring(tight_haystack, interior_mismatch),
+      absl::string_view::npos);
+
+  // 4. All-identical-char needle in periodic mismatch haystack.
+  std::string periodic_haystack;
+  periodic_haystack.reserve(1 << 18);
+  const std::string block = std::string(4095, 'a') + "b";
+  for (int i = 0; i < 64; ++i) {
+    periodic_haystack.append(block);
+  }
+  const std::string all_a_needle(4096, 'a');
+  EXPECT_EQ(
+      absl::strings_internal::FindSubstring(periodic_haystack, all_a_needle),
+      absl::string_view::npos);
+  periodic_haystack.append(all_a_needle);
+  EXPECT_EQ(
+      absl::strings_internal::FindSubstring(periodic_haystack, all_a_needle),
+      periodic_haystack.size() - all_a_needle.size());
+
+  // 5. Period-2 Two-Way adversarial case: ("ab")^k + "cc" + ("ab")^k in
+  // ("ab")^(N/2), where BMH alone would be O(N * M).
+  constexpr size_t kAbSize = 1 << 19;  // 512 KiB
+  std::string ab_haystack;
+  ab_haystack.reserve(kAbSize);
+  while (ab_haystack.size() < kAbSize) {
+    ab_haystack.append("ab");
+  }
+  std::string ab_needle;
+  ab_needle.reserve(kAbSize / 2 + 2);
+  for (size_t i = 0; i < kAbSize / 8; ++i) {
+    ab_needle.append("ab");
+  }
+  ab_needle.append("cc");
+  for (size_t i = 0; i < kAbSize / 8; ++i) {
+    ab_needle.append("ab");
+  }
+  EXPECT_EQ(absl::strings_internal::FindSubstring(ab_haystack, ab_needle),
+            absl::string_view::npos);
+
+  std::string ab_with_match = ab_haystack;
+  ab_with_match.replace(kAbSize / 4, ab_needle.size(), ab_needle);
+  EXPECT_EQ(absl::strings_internal::FindSubstring(ab_with_match, ab_needle),
+            kAbSize / 4);
+
+  // 6. Long periodic needle (M >> 255) interrupted by non-needle bytes after
+  // Two-Way `memory` is populated.
+  BrokenDcabCase dcab = BuildBrokenDcabCase();
+  EXPECT_EQ(absl::strings_internal::FindSubstring(dcab.haystack, dcab.needle),
+            absl::string_view::npos);
+  dcab.haystack.append(dcab.needle);
+  EXPECT_EQ(absl::strings_internal::FindSubstring(dcab.haystack, dcab.needle),
+            dcab.haystack.size() - dcab.needle.size());
+
+  const std::string matching_needle(1 << 17, 'a');
+  EXPECT_EQ(absl::strings_internal::FindSubstring(haystack, matching_needle),
+            size_t{0});
+}
+
+TEST(MatchTest, FindSubstringEscalateAtExactLimit) {
+  const std::string needle =
+      std::string(250, 'a') + "c" + std::string(249, 'a');
+  const std::string haystack_plus_one = "b" + std::string(500, 'a');
+  EXPECT_EQ(absl::strings_internal::FindSubstring(haystack_plus_one, needle),
+            absl::string_view::npos);
+  const std::string haystack_offset_limit =
+      std::string(100, 'b') + std::string(500, 'a');
+  EXPECT_EQ(
+      absl::strings_internal::FindSubstring(haystack_offset_limit, needle),
+      absl::string_view::npos);
+}
+
+TEST(MatchTest, FindSubstringBMHPositionsAndBoundaries) {
+  // Construct haystacks with enough false-positive leading matches and trailing
+  // text to trigger escalation to `FindBMH` across needle lengths.
+  for (size_t m : {size_t{3}, size_t{16}, size_t{255}, size_t{256}, size_t{257},
+                   size_t{600}}) {
+    std::string needle(m, '\0');
+    for (size_t i = 0; i < m; ++i) {
+      needle[i] = static_cast<char>('A' + (i % 26));
+    }
+    const size_t n = m + 1500;
+    const std::string base_haystack =
+        std::string(40, needle[0]) + std::string(n - 40, '.');
+
+    // Mismatch (both when `last_needle` is absent and when `last_needle` is
+    // present so BMH runs across the full haystack).
+    EXPECT_EQ(absl::strings_internal::FindSubstring(base_haystack, needle),
+              absl::string_view::npos);
+    std::string bmh_haystack = base_haystack;
+    bmh_haystack[42 + m - 1] = needle[m - 1];
+    EXPECT_EQ(absl::strings_internal::FindSubstring(bmh_haystack, needle),
+              absl::string_view::npos);
+
+    // Match at exact transition point, across consecutive offsets (covering all
+    // steps of the 3x unrolled skip loop), near tail, and at exact end.
+    const size_t offsets[] = {0,           40,        42,   43,  44,
+                              45,          500,       501,  502, n - m - 260,
+                              n - m - 255, n - m - 1, n - m};
+    for (size_t pos : offsets) {
+      std::string h = bmh_haystack;
+      h.replace(pos, m, needle);
+      EXPECT_EQ(absl::strings_internal::FindSubstring(h, needle), pos)
+          << "m=" << m << " pos=" << pos;
+    }
+
+    // Interior mismatch inside BMH followed by a valid match at the end.
+    std::string h = bmh_haystack;
+    h.replace(300, m, needle);
+    h[300 + m / 2] = '#';
+    EXPECT_EQ(absl::strings_internal::FindSubstring(h, needle),
+              absl::string_view::npos);
+    h.replace(n - m, m, needle);
+    EXPECT_EQ(absl::strings_internal::FindSubstring(h, needle), n - m);
+  }
+}
+
+TEST(MatchTest, FindSubstringBMHEmbeddedNullAndNonAscii) {
+  std::string needle(300, '\0');
+  for (size_t i = 0; i < 300; ++i) {
+    needle[i] = static_cast<char>((i * 37) & 0xFF);
+  }
+  // Ensure embedded '\0' and high-bit bytes (> 127) are present.
+  needle[50] = '\0';
+  needle[150] = '\x80';
+  needle[250] = '\xFF';
+
+  std::string haystack(1500, needle[0]);
+  for (size_t i = 10; i < 1500; ++i) {
+    haystack[i] = '\x7F';
+  }
+  haystack[20 + 299] = needle[299];
+  EXPECT_EQ(absl::strings_internal::FindSubstring(haystack, needle),
+            absl::string_view::npos);
+
+  haystack.replace(900, 300, needle);
+  EXPECT_EQ(absl::strings_internal::FindSubstring(haystack, needle),
+            size_t{900});
+}
+
+TEST(MatchTest, FindSubstringTwoWayOverlapEdgeCases) {
+  // Explicit Two-Way long-period (`period > m / 2`) overlap edge cases.
+  EXPECT_EQ(absl::strings_internal::FindSubstring("bzzzaazzza", "azzza"),
+            size_t{5});
+  EXPECT_EQ(absl::strings_internal::FindSubstring("bbbzaaaazaaa", "aaazaaa"),
+            size_t{5});
+  EXPECT_EQ(
+      absl::strings_internal::FindSubstring("bbbbzaaaaazaaaa", "aaaazaaaa"),
+      size_t{6});
+
+  // Scaled long-period (`periodic == false`) Two-Way edge cases where decoys
+  // force `FindSubstringImpl` -> `FindBMH` -> `FindTwoWay` before the overlap.
+  {
+    const std::string needle1 = "a" + std::string(300, 'z') + "a";
+    const std::string decoy1 =
+        "a" + std::string(150, 'z') + "y" + std::string(149, 'z') + "a";
+    const std::string hay1 = decoy1 + "x" + decoy1 + "x" + "b" +
+                             std::string(300, 'z') + "a" + needle1;
+    EXPECT_EQ(absl::strings_internal::FindSubstring(hay1, needle1),
+              hay1.size() - needle1.size());
+
+    const std::string needle2 =
+        std::string(200, 'a') + "z" + std::string(200, 'a');
+    const std::string decoy2 =
+        std::string(200, 'a') + "y" + std::string(200, 'a');
+    const std::string hay2 = decoy2 + "x" + decoy2 + "x" +
+                             std::string(200, 'b') + "z" + "a" + needle2;
+    EXPECT_EQ(absl::strings_internal::FindSubstring(hay2, needle2),
+              hay2.size() - needle2.size());
+  }
+}
+
 TEST(MatchTest, EqualsIgnoreCase) {
   std::string text = "the";
   absl::string_view data(text);
@@ -174,20 +474,67 @@ TEST(MatchTest, ContainsCharIgnoreCase) {
 }
 
 TEST(MatchTest, ContainsIgnoreCaseLinearScaling) {
-  // Adversarial case where naive shift-by-one substring scan exhibits
-  // quadratic O(N * M) time: haystack = 'a' * N, needle = 'a' * (M - 1) + 'b'.
-  //
-  // Boyer-Moore-Horspool inspects the last byte first, immediately detecting
-  // the mismatch ('a' != 'b') at each window offset and shifting by 1,
-  // completing in linear O(N) time.
-  const std::string haystack(1 << 17, 'a');  // 128 KiB
-  std::string needle(1 << 16, 'a');          // 64 KiB
+  // Adversarial patterns where naive scan or pure Horspool search exhibits
+  // quadratic O(N * M) time.
+  const std::string haystack(1 << 18, 'a');  // 256 KiB
+  std::string needle(1 << 17, 'a');          // 128 KiB
   needle.push_back('b');
-
   EXPECT_FALSE(absl::StrContainsIgnoreCase(haystack, needle));
 
-  std::string matching_needle(1 << 16, 'A');
+  std::string matching_needle(1 << 17, 'A');
   EXPECT_TRUE(absl::StrContainsIgnoreCase(haystack, matching_needle));
+
+  // Mismatch buried in the middle (both ends 'a'): 'a'*64K + 'b' + 'a'*64K.
+  std::string interior_mismatch =
+      std::string(1 << 16, 'a') + "b" + std::string(1 << 16, 'a');
+  EXPECT_FALSE(absl::StrContainsIgnoreCase(haystack, interior_mismatch));
+
+  // Verify small `n - m` (< 256) with large `m` still runs in linear time.
+  const std::string tight_haystack((1 << 17) + 200, 'a');
+  EXPECT_FALSE(absl::StrContainsIgnoreCase(tight_haystack, interior_mismatch));
+
+  // All-identical-char needle in periodic mismatch haystack.
+  std::string periodic_haystack;
+  periodic_haystack.reserve(1 << 18);
+  const std::string block = std::string(4095, 'a') + "b";
+  for (int i = 0; i < 64; ++i) {
+    periodic_haystack.append(block);
+  }
+  const std::string all_a_needle(4096, 'a');
+  EXPECT_FALSE(absl::StrContainsIgnoreCase(periodic_haystack, all_a_needle));
+  periodic_haystack.append(all_a_needle);
+  EXPECT_TRUE(absl::StrContainsIgnoreCase(periodic_haystack, all_a_needle));
+
+  // Period-2 Two-Way adversarial case: ("aB")^k + "cC" + ("Ab")^k in
+  // ("ab")^(N/2), where BMH alone would be O(N * M).
+  constexpr size_t kAbSize = 1 << 19;  // 512 KiB
+  std::string ab_haystack;
+  ab_haystack.reserve(kAbSize);
+  while (ab_haystack.size() < kAbSize) {
+    ab_haystack.append("ab");
+  }
+  std::string ab_mixed_needle;
+  ab_mixed_needle.reserve(kAbSize / 2 + 2);
+  for (size_t i = 0; i < kAbSize / 8; ++i) {
+    ab_mixed_needle.append("aB");
+  }
+  ab_mixed_needle.append("cC");
+  for (size_t i = 0; i < kAbSize / 8; ++i) {
+    ab_mixed_needle.append("Ab");
+  }
+  EXPECT_FALSE(absl::StrContainsIgnoreCase(ab_haystack, ab_mixed_needle));
+
+  std::string ab_with_match = ab_haystack;
+  ab_with_match.replace(kAbSize / 4, ab_mixed_needle.size(),
+                        absl::AsciiStrToLower(ab_mixed_needle));
+  EXPECT_TRUE(absl::StrContainsIgnoreCase(ab_with_match, ab_mixed_needle));
+
+  // Long periodic needle (M >> 255) interrupted by non-needle bytes after
+  // Two-Way `memory` is populated.
+  BrokenDcabCase dcab = BuildBrokenDcabCase();
+  EXPECT_FALSE(absl::StrContainsIgnoreCase(dcab.haystack, dcab.needle));
+  dcab.haystack.append(dcab.needle);
+  EXPECT_TRUE(absl::StrContainsIgnoreCase(dcab.haystack, dcab.needle));
 }
 
 std::string MakeBMHNeedle(size_t m) {

@@ -1,0 +1,7 @@
+Regression test for crbug.com/593904876.
+
+Running test: testIndirectCallAcrossPoolEmission
+indirect ok
+
+Running test: testDirectCallAcrossPoolEmission
+direct ok

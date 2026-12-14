@@ -12,7 +12,7 @@ const write32 = (p, value) => memory.setUint32(p, value, true);
 
 const cell_offset = field('JS_FUNCTION_TYPE', 'feedback_cell');
 const value_offset = field('FEEDBACK_CELL_TYPE', 'value');
-const data_offset = field('FEEDBACK_VECTOR_TYPE', 'data');
+const data_offset = field('FEEDBACK_VECTOR_TYPE', 'raw_feedback_slots');
 const get_vector = fn =>
     read32(read32(Sandbox.getAddressOf(fn) + cell_offset) - 1 + value_offset) -
     1;

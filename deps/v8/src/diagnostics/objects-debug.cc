@@ -26,7 +26,6 @@
 #include "src/objects/data-handler-inl.h"
 #include "src/objects/debug-objects-inl.h"
 #include "src/objects/elements.h"
-#include "src/objects/embedder-data-array-inl.h"
 #include "src/objects/embedder-data-slot-inl.h"
 #include "src/objects/feedback-cell-inl.h"
 #include "src/objects/field-type.h"
@@ -82,24 +81,19 @@
 #endif  // V8_INTL_SUPPORT
 #include "src/objects/hole.h"
 #include "src/objects/js-raw-json-inl.h"
-#include "src/objects/js-shared-array.h"
-#include "src/objects/js-struct.h"
 #ifdef V8_TEMPORAL_SUPPORT
 #include "src/objects/js-temporal-objects-inl.h"
 #endif  // V8_TEMPORAL_SUPPORT
 #include "src/objects/js-weak-refs-inl.h"
 #include "src/objects/literal-objects-inl.h"
 #include "src/objects/maybe-object.h"
-#include "src/objects/megadom-handler-inl.h"
 #include "src/objects/microtask-inl.h"
 #include "src/objects/module-inl.h"
 #include "src/objects/oddball-inl.h"
 #include "src/objects/promise-inl.h"
 #include "src/objects/property-descriptor-object-inl.h"
 #include "src/objects/sort-state.h"
-#include "src/objects/string-forwarding-table-inl.h"
 #include "src/objects/struct-inl.h"
-#include "src/objects/swiss-name-dictionary-inl.h"
 #include "src/objects/synthetic-module-inl.h"
 #include "src/objects/template-objects-inl.h"
 #include "src/objects/transitions-inl.h"
@@ -193,6 +187,23 @@ void TaggedIndex::TaggedIndexVerify(Tagged<TaggedIndex> obj, Isolate* isolate) {
   CHECK(IsTaggedIndex(obj));
 }
 
+namespace {
+
+template <typename Dictionary>
+void VerifyBaseNameDictionary(Isolate* isolate, Tagged<Dictionary> dictionary) {
+  dictionary->FixedArrayVerify(isolate);
+  ReadOnlyRoots roots(isolate);
+  for (InternalIndex i : dictionary->IterateEntries()) {
+    Tagged<Object> key;
+    if (!dictionary->ToKey(roots, i, &key)) continue;
+    if (Cast<Name>(key)->IsAnyPrivate()) {
+      CHECK(!dictionary->DetailsAt(i).IsEnumerable());
+    }
+  }
+}
+
+}  // namespace
+
 void HeapObject::HeapObjectVerify(Isolate* isolate) {
   // Cast away heapobject-ness so that the IsHeapObject test is non-trivial.
   CHECK(IsHeapObject(Tagged<Object>(this)));
@@ -202,11 +213,11 @@ void HeapObject::HeapObjectVerify(Isolate* isolate) {
   Object::VerifyPointer(isolate, map());
   CHECK(IsMap(map()));
 
-  CHECK(CheckRequiredAlignment());
+  CHECK(CheckRequiredAlignment(isolate));
 
   // Only TrustedObjects live in trusted space. See also TrustedObjectVerify.
   CHECK_IMPLIES(!Is<TrustedObject>(this) && !IsFreeSpaceOrFiller(this),
-                !TrustedHeapLayout::InTrustedSpace(this));
+                !TrustedHeapLayout::InTrustedSpace(isolate, this));
 
   switch (map()->instance_type()) {
 #define STRING_TYPE_CASE(TYPE, size, name, CamelName) case TYPE:
@@ -226,6 +237,12 @@ void HeapObject::HeapObjectVerify(Isolate* isolate) {
       Cast<String>(this)->StringVerify(isolate);
     }
     break;
+    case NAME_DICTIONARY_TYPE:
+      VerifyBaseNameDictionary(isolate, Cast<NameDictionary>(this));
+      break;
+    case GLOBAL_DICTIONARY_TYPE:
+      VerifyBaseNameDictionary(isolate, Cast<GlobalDictionary>(this));
+      break;
     // FixedArray types
     case HASH_TABLE_TYPE:
     case ORDERED_HASH_MAP_TYPE:
@@ -233,8 +250,6 @@ void HeapObject::HeapObjectVerify(Isolate* isolate) {
     case ORDERED_NAME_DICTIONARY_TYPE:
     case NAME_TO_INDEX_HASH_TABLE_TYPE:
     case REGISTERED_SYMBOL_TABLE_TYPE:
-    case NAME_DICTIONARY_TYPE:
-    case GLOBAL_DICTIONARY_TYPE:
     case NUMBER_DICTIONARY_TYPE:
     case SIMPLE_NAME_DICTIONARY_TYPE:
     case SIMPLE_NUMBER_DICTIONARY_TYPE:
@@ -466,7 +481,7 @@ void BytecodeArray::BytecodeArrayVerify(Isolate* isolate) {
     // Use the raw accessor here as source positions may not be available.
     auto o = raw_source_position_table(kAcquireLoad);
     Object::VerifyPointer(isolate, o);
-    CHECK(o == Smi::zero() || IsTrustedByteArray(o));
+    CHECK(IsSmi(o) || IsTrustedByteArray(o));
   }
 
   // TODO(oth): Walk bytecodes and immediate values to validate sanity.
@@ -492,7 +507,6 @@ void JSReceiver::JSReceiverVerify(Isolate* isolate) {
   Object::VerifyPointer(isolate, properties_or_hash);
   CHECK(IsFixedArrayBase(properties_or_hash) || IsSmi(properties_or_hash) ||
         IsPropertyArray(properties_or_hash) ||
-        IsSwissNameDictionary(properties_or_hash) ||
         IsGlobalDictionary(properties_or_hash));
 }
 
@@ -517,7 +531,7 @@ void VerifyJSObjectElements(Isolate* isolate, Tagged<JSObject> object) {
   CHECK(!IsByteArray(object->elements()));
 
   if (object->HasDoubleElements()) {
-    if (object->elements()->ulength().value() > 0) {
+    if (object->elements()->length().value() > 0) {
       CHECK(IsFixedDoubleArray(object->elements()));
     }
     return;
@@ -529,7 +543,7 @@ void VerifyJSObjectElements(Isolate* isolate, Tagged<JSObject> object) {
   }
 
   Tagged<FixedArray> elements = Cast<FixedArray>(object->elements());
-  uint32_t elements_len = elements->ulength().value();
+  const uint32_t elements_len = elements->length().value();
   if (object->HasSmiElements()) {
     // We might have a partially initialized backing store, in which case we
     // allow the hole + smi values.
@@ -659,7 +673,7 @@ void JSObject::JSObjectVerify(Isolate* isolate) {
       Tagged<FixedArray> keys = enum_cache->keys();
       Tagged<FixedArray> indices = enum_cache->indices();
       CHECK_LE(static_cast<uint32_t>(map()->EnumLength()),
-               keys->ulength().value());
+               keys->length().value());
       CHECK_IMPLIES(indices != ReadOnlyRoots(isolate).empty_fixed_array(),
                     keys->length() == indices->length());
     }
@@ -741,20 +755,32 @@ void Map::MapVerify(Isolate* isolate) {
         CHECK_EQ(IsInobjectSlackTrackingInProgress(),
                  parent->IsInobjectSlackTrackingInProgress());
       }
-      if (descriptors == parent->instance_descriptors()) {
-        if (NumberOfOwnDescriptors() == parent->NumberOfOwnDescriptors() + 1) {
-          // Descriptors sharing through property transitions takes over
-          // ownership from the parent map.
-          CHECK(!parent->owns_descriptors());
-        } else {
-          CHECK_EQ(NumberOfOwnDescriptors(), parent->NumberOfOwnDescriptors());
+      if (NumberOfOwnDescriptors() == parent->NumberOfOwnDescriptors()) {
+        // Special transition maps (such as an elements kind transition maps)
+        // must not have descriptors in the descriptor array that do not belong
+        // to the map.
+        CHECK_EQ(NumberOfOwnDescriptors(),
+                 descriptors->number_of_descriptors());
+        if (descriptors == parent->instance_descriptors()) {
           // Descriptors sharing through special transitions properly takes over
           // ownership from the parent map unless it uses the canonical empty
           // descriptor array.
           if (descriptors != ReadOnlyRoots(isolate).empty_descriptor_array()) {
             CHECK_IMPLIES(owns_descriptors(), !parent->owns_descriptors());
-            CHECK_IMPLIES(parent->owns_descriptors(), !owns_descriptors());
           }
+        }
+      } else {
+        CHECK_EQ(NumberOfOwnDescriptors(),
+                 parent->NumberOfOwnDescriptors() + 1);
+        if (descriptors == parent->instance_descriptors()) {
+          // Descriptors sharing through property transitions takes over
+          // ownership from the parent map, which must not be a root map or a
+          // special transition map.
+          CHECK(!parent->owns_descriptors());
+          CHECK(!IsUndefined(parent->GetBackPointer()));
+          CHECK_NE(
+              parent->NumberOfOwnDescriptors(),
+              Cast<Map>(parent->GetBackPointer())->NumberOfOwnDescriptors());
         }
       }
     }
@@ -762,7 +788,11 @@ void Map::MapVerify(Isolate* isolate) {
   if (!is_wasm_struct) {
     VerifyDescriptorInObjectBits(instance_descriptors(),
                                  NumberOfOwnDescriptors());
+#ifdef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+    SLOW_DCHECK(instance_descriptors()->VerifyLookupTable());
+#else
     SLOW_DCHECK(instance_descriptors()->IsSortedNoDuplicates());
+#endif  // V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
   }
   SLOW_DCHECK(TransitionsAccessor(isolate, this).IsSortedNoDuplicates());
   SLOW_DCHECK(
@@ -792,10 +822,6 @@ void Map::MapVerify(Isolate* isolate) {
       // native context field must already be initialized.
       CHECK(IsNativeContext(map()->native_context_or_null()));
     }
-  } else if (InstanceTypeChecker::IsAlwaysSharedSpaceJSObject(
-                 instance_type())) {
-    // Shared objects' maps must use the RO meta map.
-    CHECK_EQ(map(), GetReadOnlyRoots().meta_map());
   }
 
 #if V8_ENABLE_WEBASSEMBLY
@@ -826,6 +852,15 @@ void Map::MapVerify(Isolate* isolate) {
       CHECK_EQ(immediate_supertype_map(),
                wasm_type_info()->supertypes(subtyping_depth));
     }
+    if (instance_type() == WASM_STRUCT_TYPE ||
+        instance_type() == WASM_CUSTOM_MAP_TYPE) {
+      CHECK_EQ(instance_size(),
+               WasmStruct::MapInstanceSize(
+                   WasmStruct::DecodeInstanceSizeFromMap(this)));
+      CHECK_EQ(WasmStruct::GcSafeTaggedFieldMask(this),
+               WasmStruct::ComputeTaggedFieldMask(WasmStruct::GcSafeType(this),
+                                                  instance_type()));
+    }
     // For the time being, installing prototypes requires the "js interop" flag,
     // not just "custom descriptors".
     CHECK_IMPLIES(!IsNull(prototype()), v8_flags.wasm_js_interop);
@@ -841,38 +876,6 @@ void Map::MapVerify(Isolate* isolate) {
     CHECK_EQ(header_end_offset +
                  JSObject::GetEmbedderFieldCount(this) * kEmbedderDataSlotSize,
              inobject_fields_start_offset);
-
-    if (IsJSSharedStructMap(this) || IsJSSharedArrayMap(this)) {
-      if (COMPRESS_POINTERS_IN_MULTIPLE_CAGES_BOOL) {
-        // TODO(v8:14089): Verify what should be checked in this configuration
-        // and again merge with the else-branch below.
-        // CHECK(InSharedHeap());
-        CHECK(IsUndefined(GetBackPointer()));
-        // Object maybe_cell = prototype_validity_cell(kRelaxedLoad);
-        // if (maybe_cell.IsCell()) CHECK(maybe_cell.InSharedHeap());
-        CHECK(!is_extensible());
-        CHECK(!is_prototype_map());
-        CHECK(OnlyHasSimpleProperties());
-        // CHECK(instance_descriptors().InSharedHeap());
-        if (IsJSSharedArrayMap(this)) {
-          CHECK(has_shared_array_elements());
-        }
-      } else {
-        CHECK(HeapLayout::InAnySharedSpace(this));
-        CHECK(IsUndefined(GetBackPointer()));
-        Tagged<Object> maybe_cell = prototype_validity_cell(kRelaxedLoad);
-        if (IsCell(maybe_cell)) {
-          CHECK(HeapLayout::InAnySharedSpace(Cast<Cell>(maybe_cell)));
-        }
-        CHECK(!is_extensible());
-        CHECK(!is_prototype_map());
-        CHECK(OnlyHasSimpleProperties());
-        CHECK(HeapLayout::InAnySharedSpace(instance_descriptors()));
-        if (IsJSSharedArrayMap(this)) {
-          CHECK(has_shared_array_elements());
-        }
-      }
-    }
 
     // Check constructor value in JSFunction's maps.
     if (IsJSFunctionMap(this) && !IsMap(constructor_or_back_pointer())) {
@@ -901,8 +904,7 @@ void Map::MapVerify(Isolate* isolate) {
   CHECK_IMPLIES(IsJSObjectMap(this) && !CanHaveFastTransitionableElementsKind(),
                 IsDictionaryElementsKind(elements_kind()) ||
                     IsTerminalElementsKind(elements_kind()) ||
-                    IsAnyHoleyNonextensibleElementsKind(elements_kind()) ||
-                    IsSharedArrayElementsKind(elements_kind()));
+                    IsAnyHoleyNonextensibleElementsKind(elements_kind()));
   CHECK_IMPLIES(is_deprecated(), !is_stable());
   if (is_prototype_map()) {
     CHECK(prototype_info() == Smi::zero() ||
@@ -932,17 +934,6 @@ void Map::DictionaryMapVerify(Isolate* isolate) {
   CHECK_EQ(Map::GetVisitorId(this), visitor_id());
 }
 
-void EmbedderDataArray::EmbedderDataArrayVerify(Isolate* isolate) {
-  CHECK(Is<EmbedderDataArray>(this));
-  CHECK(length_.load().IsSmi());
-  EmbedderDataSlot start(this, 0);
-  EmbedderDataSlot end(this, length());
-  for (EmbedderDataSlot slot = start; slot < end; ++slot) {
-    Tagged<Object> e = slot.load_tagged();
-    Object::VerifyPointer(isolate, e);
-  }
-}
-
 void FixedArrayBase::FixedArrayBaseVerify(Isolate* isolate) {
   CHECK_LE(length_, FixedArrayBase::kMaxLength);
 }
@@ -950,7 +941,7 @@ void FixedArrayBase::FixedArrayBaseVerify(Isolate* isolate) {
 void FixedArray::FixedArrayVerify(Isolate* isolate) {
   CHECK_LE(length_, FixedArray::kMaxLength);
 
-  uint32_t len = ulength().value();
+  const uint32_t len = length().value();
   for (uint32_t i = 0; i < len; ++i) {
     Object::VerifyPointer(isolate, get(i));
   }
@@ -965,7 +956,7 @@ void TrustedFixedArray::TrustedFixedArrayVerify(Isolate* isolate) {
   TrustedObjectVerify(isolate);
   CHECK_LE(length_, TrustedFixedArray::kMaxLength);
 
-  uint32_t len = ulength().value();
+  const uint32_t len = length().value();
   for (uint32_t i = 0; i < len; ++i) {
     Object::VerifyPointer(isolate, get(i));
   }
@@ -976,7 +967,7 @@ void ProtectedFixedArray::ProtectedFixedArrayVerify(Isolate* isolate) {
 
   CHECK_LE(length_, ProtectedFixedArray::kMaxLength);
 
-  uint32_t len = ulength().value();
+  const uint32_t len = length().value();
   for (uint32_t i = 0; i < len; ++i) {
     Tagged<Object> element = get(i);
     CHECK(IsSmi(element) || IsTrustedObject(element));
@@ -1018,7 +1009,7 @@ void FeedbackCell::FeedbackCellVerify(Isolate* isolate) {
 void ClosureFeedbackCellArray::ClosureFeedbackCellArrayVerify(
     Isolate* isolate) {
   CHECK_LE(length_, kMaxCapacity);
-  uint32_t len = ulength().value();
+  const uint32_t len = length().value();
   for (uint32_t i = 0; i < len; ++i) {
     Object::VerifyPointer(isolate, get(i));
   }
@@ -1044,7 +1035,7 @@ void FeedbackVector::FeedbackVectorVerify(Isolate* isolate) {
 
 void WeakFixedArray::WeakFixedArrayVerify(Isolate* isolate) {
   CHECK_LE(length_, kMaxCapacity);
-  uint32_t len = ulength().value();
+  const uint32_t len = length().value();
   for (uint32_t i = 0; i < len; ++i) {
     Object::VerifyMaybeObjectPointer(isolate, get(i));
   }
@@ -1053,7 +1044,7 @@ void WeakFixedArray::WeakFixedArrayVerify(Isolate* isolate) {
 void WeakHomomorphicFixedArray::WeakHomomorphicFixedArrayVerify(
     Isolate* isolate) {
   CHECK_LE(length_, kMaxCapacity);
-  uint32_t len = ulength().value();
+  const uint32_t len = length().value();
   for (uint32_t i = 0; i < len; ++i) {
     Object::VerifyMaybeObjectPointer(isolate, get(i));
   }
@@ -1061,7 +1052,7 @@ void WeakHomomorphicFixedArray::WeakHomomorphicFixedArrayVerify(
 
 void TrustedWeakFixedArray::TrustedWeakFixedArrayVerify(Isolate* isolate) {
   CHECK_LE(length_, kMaxCapacity);
-  uint32_t len = ulength().value();
+  const uint32_t len = length().value();
   for (uint32_t i = 0; i < len; ++i) {
     Object::VerifyMaybeObjectPointer(isolate, get(i));
   }
@@ -1070,7 +1061,7 @@ void TrustedWeakFixedArray::TrustedWeakFixedArrayVerify(Isolate* isolate) {
 void ProtectedWeakFixedArray::ProtectedWeakFixedArrayVerify(Isolate* isolate) {
   TrustedObjectVerify(isolate);
   CHECK_LE(length_, kMaxCapacity);
-  uint32_t len = ulength().value();
+  const uint32_t len = length().value();
   for (uint32_t i = 0; i < len; ++i) {
     Tagged<UnionOf<MaybeWeak<TrustedObject>, Smi>> p = get(i);
     Tagged<HeapObject> heap_object;
@@ -1101,7 +1092,7 @@ void ScriptContextTable::ScriptContextTableVerify(Isolate* isolate) {
 
 void ArrayList::ArrayListVerify(Isolate* isolate) {
   CHECK_LE(capacity_, kMaxCapacity);
-  const uint32_t len = ulength().value();
+  const uint32_t len = length().value();
   const uint32_t cap = capacity().value();
   CHECK_LE(len, cap);
   CHECK_IMPLIES(cap == 0, this == ReadOnlyRoots(isolate).empty_array_list());
@@ -1216,7 +1207,7 @@ void TrustedByteArray::TrustedByteArrayVerify(Isolate* isolate) {
 }
 
 void FixedDoubleArray::FixedDoubleArrayVerify(Isolate* isolate) {
-  uint32_t len = ulength().value();
+  const uint32_t len = length().value();
   for (uint32_t i = 0; i < len; ++i) {
     if (!is_the_hole(i)
 #ifdef V8_ENABLE_UNDEFINED_DOUBLE
@@ -1245,7 +1236,18 @@ void Context::ContextVerify(Isolate* isolate) {
 }
 
 void NativeContext::NativeContextVerify(Isolate* isolate) {
-  ContextVerify(isolate);
+  if (has_extension()) VerifyExtensionSlot(extension());
+  CHECK(Is<NativeContext>(this));
+  CHECK(length_.load().IsSmi());
+  for (int i = 0; i < FIRST_EMBEDDER_DATA_INDEX; i++) {
+    Object::VerifyPointer(isolate, elements()[i].load());
+  }
+  for (int i = 0; i < V8_EMBEDDER_DATA_ARRAY_SIZE; i++) {
+    Object::VerifyPointer(isolate, EmbedderDataSlot(this, i).load_tagged());
+  }
+  for (int i = LAST_EMBEDDER_DATA_INDEX + 1; i < length(); i++) {
+    Object::VerifyPointer(isolate, elements()[i].load());
+  }
   CHECK(retained_maps() == Smi::zero() || IsWeakArrayList(retained_maps()));
   CHECK_EQ(length(), NativeContext::NATIVE_CONTEXT_SLOTS);
   CHECK_EQ(kVariableSizeSentinel, map()->instance_size());
@@ -1288,6 +1290,11 @@ void DescriptorArray::DescriptorArrayEntryTypesVerify(Isolate* isolate) {
   // Header: enum_cache_ is strong.
   Object::VerifyPointer(isolate, enum_cache());
   CHECK(IsEnumCache(enum_cache()));
+#ifdef V8_ADD_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+  Object::VerifyPointer(isolate, lookup_table());
+  CHECK(Is<DescriptorLookupTable>(lookup_table()) ||
+        IsUndefined(lookup_table()));
+#endif  // V8_ADD_DESCRIPTOR_ARRAY_LOOKUP_TABLE
   // Descriptors tail: verify each (key, details, value) triple. Key and
   // details slots are always strong; only the value slot may be weak.
   const int nof = number_of_all_descriptors();
@@ -1361,7 +1368,7 @@ void DescriptorArray::DescriptorArrayVerify(Isolate* isolate) {
 void TransitionArray::TransitionArrayVerify(Isolate* isolate) {
   WeakFixedArrayVerify(isolate);
   CHECK_LE(static_cast<uint32_t>(LengthFor(number_of_transitions())),
-           ulength().value());
+           length().value());
 
   ReadOnlyRoots roots(isolate);
   Tagged<Map> owner;
@@ -1435,8 +1442,8 @@ void SloppyArgumentsElementsVerify(Isolate* isolate,
   bool is_fast = kind == FAST_SLOPPY_ARGUMENTS_ELEMENTS;
   Tagged<Context> context_object = elements->context();
   Tagged<FixedArray> arg_elements = elements->arguments();
-  const uint32_t elements_len = elements->ulength().value();
-  const uint32_t arg_elements_len = arg_elements->ulength().value();
+  const uint32_t elements_len = elements->length().value();
+  const uint32_t arg_elements_len = arg_elements->length().value();
   if (arg_elements_len == 0) {
     CHECK(arg_elements == ReadOnlyRoots(isolate).empty_fixed_array());
     return;
@@ -1575,12 +1582,6 @@ void String::StringVerify(Isolate* isolate) {
     CHECK(HasHashCode());
     CHECK(!HeapLayout::InYoungGeneration(this));
   }
-  const uint32_t raw_hash = raw_hash_field();
-  if (IsForwardingIndex(raw_hash)) {
-    const int forwarding_index =
-        Name::ForwardingIndexValueBits::decode(raw_hash);
-    CHECK_LT(forwarding_index, isolate->string_forwarding_table()->size());
-  }
 }
 
 void ConsString::ConsStringVerify(Isolate* isolate) {
@@ -1588,6 +1589,10 @@ void ConsString::ConsStringVerify(Isolate* isolate) {
   CHECK(Is<ConsString>(this));
   CHECK_GE(length(), ConsString::kMinLength);
   CHECK(length() == first()->length() + second()->length());
+  if (IsOneByteRepresentation()) {
+    CHECK(first()->IsOneByteRepresentation());
+    CHECK(second()->IsOneByteRepresentation());
+  }
   if (IsFlat()) {
     // A flat cons can only be created by String::SlowFlatten.
     // Afterwards, the first part may be externalized or internalized.
@@ -1599,7 +1604,6 @@ void ConsString::ConsStringVerify(Isolate* isolate) {
 void ThinString::ThinStringVerify(Isolate* isolate) {
   StringVerify(isolate);
   CHECK(Is<ThinString>(this));
-  CHECK(!HasForwardingIndex(kAcquireLoad));
   CHECK(IsInternalizedString(actual()));
   CHECK(IsSeqString(actual()) || IsExternalString(actual()));
 }
@@ -1656,6 +1660,10 @@ void JSFunction::JSFunctionVerify(Isolate* isolate) {
     // The function is not yet fully initialized. This can happen if GC occurs
     // during the allocation of the dispatch handle.
     return;
+  }
+  if (Tagged<FeedbackVector> feedback_vector;
+      TryCast<FeedbackVector>(raw_feedback_cell()->value(), &feedback_vector)) {
+    CHECK_EQ(feedback_vector->shared_function_info(), shared());
   }
 
   Object::VerifyPointer(isolate, code(isolate));
@@ -1858,7 +1866,7 @@ void JSGlobalProxy::JSGlobalProxyVerify(Isolate* isolate) {
   CHECK(Is<JSGlobalProxy>(this));
   CHECK(map()->is_access_check_needed());
   // Make sure that this object has no properties, elements.
-  CHECK_EQ(0, Cast<FixedArray>(elements())->ulength().value());
+  CHECK_EQ(0, Cast<FixedArray>(elements())->length().value());
 }
 
 void JSGlobalObject::JSGlobalObjectVerify(Isolate* isolate) {
@@ -1866,7 +1874,7 @@ void JSGlobalObject::JSGlobalObjectVerify(Isolate* isolate) {
   CHECK(IsJSGlobalObject(self));
   // Do not check the dummy global object for the builtins.
   if (global_dictionary(kAcquireLoad)->NumberOfElements() == 0 &&
-      elements()->ulength().value() == 0) {
+      elements()->length().value() == 0) {
     return;
   }
   Cast<JSObject>(self)->JSObjectVerify(isolate);
@@ -1961,12 +1969,6 @@ void Cell::CellVerify(Isolate* isolate) {
   Object::VerifyMaybeObjectPointer(isolate, maybe_value());
 }
 
-void MegaDomHandler::MegaDomHandlerVerify(Isolate* isolate) {
-  CHECK(Is<MegaDomHandler>(this));
-  Object::VerifyMaybeObjectPointer(isolate, accessor());
-  Object::VerifyMaybeObjectPointer(isolate, context());
-}
-
 void PropertyCell::PropertyCellVerify(Isolate* isolate) {
   CHECK(Is<PropertyCell>(this));
   Object::VerifyPointer(isolate, name_.load());
@@ -1981,7 +1983,7 @@ void TrustedObject::TrustedObjectVerify(Isolate* isolate) {
 #if defined(V8_ENABLE_SANDBOX)
   // All trusted objects must live in trusted space.
   // TODO(saelo): Some objects are trusted but do not yet live in trusted space.
-  CHECK(TrustedHeapLayout::InTrustedSpace(this) || Is<Code>(this));
+  CHECK(TrustedHeapLayout::InTrustedSpace(isolate, this) || Is<Code>(this));
 #endif
 }
 
@@ -2026,7 +2028,7 @@ void Code::CodeVerify(Isolate* isolate) {
   CHECK(Is<Code>(this));
   if (has_instruction_stream()) {
     Tagged<InstructionStream> istream = instruction_stream();
-    CHECK_EQ(istream->code(kAcquireLoad), Tagged{this});
+    CHECK_EQ(istream->code(isolate, kAcquireLoad), Tagged{this});
     CHECK_EQ(safepoint_table_offset(), 0);
     CHECK_LE(safepoint_table_offset(), handler_table_offset());
     CHECK_LE(handler_table_offset(), constant_pool_offset());
@@ -2071,7 +2073,7 @@ void CodeWrapper::CodeWrapperVerify(Isolate* isolate) {
 void InstructionStream::InstructionStreamVerify(Isolate* isolate) {
   TrustedObjectVerify(isolate);
   Tagged<Code> code;
-  if (!TryGetCode(&code, kAcquireLoad)) return;
+  if (!TryGetCode(isolate, &code, kAcquireLoad)) return;
   CHECK(
       IsAligned(code->instruction_size(),
                 static_cast<unsigned>(InstructionStream::kMetadataAlignment)));
@@ -2114,7 +2116,7 @@ void JSArray::JSArrayVerify(Isolate* isolate) {
   if (!self->ElementsAreSafeToExamine()) return;
   if (IsUndefined(elements())) return;
   CHECK(IsFixedArray(elements()) || IsFixedDoubleArray(elements()));
-  uint32_t elements_len = elements()->ulength().value();
+  const uint32_t elements_len = elements()->length().value();
   if (elements_len == 0) {
     CHECK_EQ(elements(), ReadOnlyRoots(isolate).empty_fixed_array());
   }
@@ -2222,19 +2224,19 @@ void JSDateTimeFormat::JSDateTimeFormatVerify(Isolate* isolate) {
   CHECK(IsForeign(icu_simple_date_format_.load()));
   CHECK(IsForeign(icu_date_interval_format_.load()));
   CHECK(IsUndefined(bound_format()) || IsJSFunction(bound_format()));
-  CHECK(IsSmi(flags_.load()));
+  CHECK(flags_.IsSmi());
 }
 
 void JSDisplayNames::JSDisplayNamesVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
   CHECK(IsCppGCManagedBase(internal_.load()));
-  CHECK(IsSmi(flags_.load()));
+  CHECK(flags_.IsSmi());
 }
 
 void JSDurationFormat::JSDurationFormatVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
-  CHECK(IsSmi(style_flags_.load()));
-  CHECK(IsSmi(display_flags_.load()));
+  CHECK(style_flags_.IsSmi());
+  CHECK(display_flags_.IsSmi());
   CHECK(IsForeign(icu_locale_.load()));
   CHECK(IsForeign(icu_number_formatter_.load()));
 }
@@ -2243,7 +2245,7 @@ void JSListFormat::JSListFormatVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
   CHECK(IsString(locale()));
   CHECK(IsForeign(icu_formatter_.load()));
-  CHECK(IsSmi(flags_.load()));
+  CHECK(flags_.IsSmi());
 }
 
 void JSNumberFormat::JSNumberFormatVerify(Isolate* isolate) {
@@ -2256,7 +2258,7 @@ void JSNumberFormat::JSNumberFormatVerify(Isolate* isolate) {
 void JSPluralRules::JSPluralRulesVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
   CHECK(IsString(locale()));
-  CHECK(IsSmi(flags_.load()));
+  CHECK(flags_.IsSmi());
   CHECK(IsCppGCManagedBase(internal_.load()));
 }
 
@@ -2265,28 +2267,28 @@ void JSRelativeTimeFormat::JSRelativeTimeFormatVerify(Isolate* isolate) {
   CHECK(IsString(locale()));
   CHECK(IsString(numberingSystem()));
   CHECK(IsForeign(icu_formatter_.load()));
-  CHECK(IsSmi(flags_.load()));
+  CHECK(flags_.IsSmi());
 }
 
 void JSSegmenter::JSSegmenterVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
   CHECK(IsString(locale()));
   CHECK(IsForeign(icu_break_iterator_.load()));
-  CHECK(IsSmi(flags_.load()));
+  CHECK(flags_.IsSmi());
 }
 
 void JSSegments::JSSegmentsVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
   CHECK(IsCppGCManagedBase(icu_iterator_with_text_.load()));
   CHECK(IsString(raw_string()));
-  CHECK(IsSmi(flags_.load()));
+  CHECK(flags_.IsSmi());
 }
 
 void JSSegmentIterator::JSSegmentIteratorVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
   CHECK(IsCppGCManagedBase(icu_iterator_with_text_.load()));
   CHECK(IsString(raw_string()));
-  CHECK(IsSmi(flags_.load()));
+  CHECK(flags_.IsSmi());
 }
 
 void JSSegmentDataObject::JSSegmentDataObjectVerify(Isolate* isolate) {
@@ -2303,57 +2305,6 @@ void JSSegmentDataObjectWithIsWordLike::JSSegmentDataObjectWithIsWordLikeVerify(
 }
 #endif  // V8_INTL_SUPPORT
 
-namespace {
-
-void VerifyElementIsShared(Tagged<Object> element) {
-  // Exception for ThinStrings:
-  // When storing a ThinString in a shared object, we want to store the actual
-  // string, which is shared when sharing the string table.
-  // It is possible that a stored shared string migrates to a ThinString later
-  // on, which is fine as the ThinString resides in shared space if the original
-  // string was in shared space.
-  if (IsThinString(element)) {
-    CHECK(v8_flags.shared_string_table);
-    CHECK(HeapLayout::InWritableSharedSpace(Cast<ThinString>(element)));
-  } else {
-    CHECK(IsShared(element));
-  }
-}
-
-}  // namespace
-
-void JSSharedStruct::JSSharedStructVerify(Isolate* isolate) {
-  CHECK(Is<JSSharedStruct>(this));
-  CHECK(HeapLayout::InWritableSharedSpace(Tagged<HeapObject>(this)));
-  JSObjectVerify(isolate);
-  CHECK(HasFastProperties());
-  // Shared structs can only point to primitives or other shared HeapObjects,
-  // even internally.
-  Tagged<Map> struct_map = map();
-  CHECK(HeapLayout::InAnySharedSpace(property_array()));
-  Tagged<DescriptorArray> descriptors = struct_map->instance_descriptors();
-  for (InternalIndex i : struct_map->IterateOwnDescriptors()) {
-    PropertyDetails details = descriptors->GetDetails(i);
-    CHECK_EQ(PropertyKind::kData, details.kind());
-
-    if (JSSharedStruct::IsRegistryKeyDescriptor(isolate, struct_map, i)) {
-      CHECK_EQ(PropertyLocation::kDescriptor, details.location());
-      CHECK(IsInternalizedString(descriptors->GetStrongValue(i)));
-    } else if (JSSharedStruct::IsElementsTemplateDescriptor(isolate, struct_map,
-                                                            i)) {
-      CHECK_EQ(PropertyLocation::kDescriptor, details.location());
-      CHECK(IsNumberDictionary(descriptors->GetStrongValue(i)));
-    } else {
-      CHECK_EQ(PropertyLocation::kField, details.location());
-      CHECK(details.representation().IsTagged());
-      CHECK(!IsNumberDictionary(descriptors->GetStrongValue(i)));
-      CHECK(!IsInternalizedString(descriptors->GetStrongValue(i)));
-      FieldIndex field_index = FieldIndex::ForDetails(struct_map, details);
-      VerifyElementIsShared(RawFastPropertyAt(field_index));
-    }
-  }
-}
-
 void JSDisposableStackBase::JSDisposableStackBaseVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
   const int len = length();
@@ -2368,20 +2319,6 @@ void JSSyncDisposableStack::JSSyncDisposableStackVerify(Isolate* isolate) {
 
 void JSAsyncDisposableStack::JSAsyncDisposableStackVerify(Isolate* isolate) {
   JSDisposableStackBaseVerify(isolate);
-}
-
-void JSSharedArray::JSSharedArrayVerify(Isolate* isolate) {
-  CHECK(Is<JSSharedArray>(this));
-  JSObjectVerify(isolate);
-  CHECK(HasFastProperties());
-  // Shared arrays can only point to primitives or other shared HeapObjects,
-  // even internally.
-  Tagged<FixedArray> storage = Cast<FixedArray>(elements());
-  uint32_t length = storage->ulength().value();
-  for (uint32_t j = 0; j < length; j++) {
-    Tagged<Object> element_value = storage->get(j);
-    VerifyElementIsShared(element_value);
-  }
 }
 
 // TODO(42203505): Review and improve the verifiers for the hierarchy of
@@ -2434,6 +2371,60 @@ void JSIteratorZipHelper::JSIteratorZipHelperVerify(Isolate* isolate) {
 void JSIteratorZipKeyedHelper::JSIteratorZipKeyedHelperVerify(
     Isolate* isolate) {
   JSIteratorZipHelperVerify(isolate);
+}
+
+void JSIteratorChunksHelper::JSIteratorChunksHelperVerify(Isolate* isolate) {
+  JSIteratorHelperSimpleVerify(isolate);
+  CHECK_GE(chunk_size().value(), 1);
+}
+
+void JSIteratorWindowsHelper::JSIteratorWindowsHelperVerify(Isolate* isolate) {
+  JSIteratorHelperSimpleVerify(isolate);
+  const int window_size = this->window_size().value();
+  CHECK_GE(window_size, 1);
+  const JSIteratorWindowsHelperMode mode = this->mode();
+  CHECK(mode == JSIteratorWindowsHelperMode::kOnlyFull ||
+        mode == JSIteratorWindowsHelperMode::kAllowPartial);
+  const JSIteratorHelperState state = this->state();
+  const int element_count = this->element_count().value();
+  const uint32_t buffer_length = buffer()->length().value();
+  const int start_index = this->start_index().value();
+  if (window_size == 1 || state == JSIteratorHelperState::kSuspendedStart ||
+      state == JSIteratorHelperState::kCompleted) {
+    // No buffer is used for window_size == 1, before starting, or after
+    // completion.
+    CHECK_EQ(element_count, 0);
+    CHECK_EQ(buffer_length, 0);
+    CHECK_EQ(start_index, 0);
+  } else {
+    if (state == JSIteratorHelperState::kSuspendedYield) {
+      CHECK_EQ(element_count, window_size);
+    } else {
+      CHECK_EQ(state, JSIteratorHelperState::kExecuting);
+      CHECK_GE(element_count, 0);
+      CHECK_LE(element_count, window_size);
+    }
+    CHECK_LE(static_cast<uint32_t>(element_count), buffer_length);
+    CHECK_GE(start_index, 0);
+    if (buffer_length > 0) {
+      CHECK_LT(static_cast<uint32_t>(start_index), buffer_length);
+    } else {
+      CHECK_EQ(start_index, 0);
+    }
+    if (window_size <= 1024) {
+      // The double capacity implementation.
+      CHECK_LE(buffer_length,
+               static_cast<uint32_t>(std::max(2 * window_size - 1, 16)));
+      CHECK_LE(static_cast<uint32_t>(start_index + element_count),
+               buffer_length);
+    } else {
+      // The circular buffer implementation.
+      CHECK_LE(buffer_length, static_cast<uint32_t>(window_size));
+      if (element_count < window_size) {
+        CHECK_EQ(start_index, 0);
+      }
+    }
+  }
 }
 
 void WeakCell::WeakCellVerify(Isolate* isolate) {
@@ -2533,7 +2524,7 @@ void JSRegExpStringIterator::JSRegExpStringIteratorVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
   CHECK(IsJSReceiver(iterating_reg_exp()));
   CHECK(IsString(iterated_string()));
-  CHECK(flags_.load().IsSmi());
+  CHECK(flags_.IsSmi());
 }
 
 void JSPrimitiveWrapper::JSPrimitiveWrapperVerify(Isolate* isolate) {
@@ -2702,81 +2693,6 @@ void SmallOrderedNameDictionary::SmallOrderedNameDictionaryVerify(
   }
 }
 
-void SwissNameDictionary::SwissNameDictionaryVerify(Isolate* isolate) {
-  this->SwissNameDictionaryVerify(isolate, false);
-}
-
-void SwissNameDictionary::SwissNameDictionaryVerify(Isolate* isolate,
-                                                    bool slow_checks) {
-  DisallowHeapAllocation no_gc;
-
-  CHECK(IsValidCapacity(Capacity()));
-
-  meta_table()->ByteArrayVerify(isolate);
-
-  uint32_t seen_deleted = 0;
-  uint32_t seen_present = 0;
-
-  for (uint32_t i = 0; i < Capacity(); i++) {
-    ctrl_t ctrl = GetCtrl(i);
-
-    if (IsFull(ctrl) || slow_checks) {
-      Tagged<Object> key = KeyAt(i);
-      Tagged<Object> value = ValueAtRaw(i);
-
-      if (IsFull(ctrl)) {
-        ++seen_present;
-
-        Tagged<Name> name = Cast<Name>(key);
-        if (slow_checks) {
-          CHECK_EQ(swiss_table::H2(name->hash()), ctrl);
-        }
-
-        CHECK(!IsTheHole(key));
-        CHECK(!IsTheHole(value));
-        name->NameVerify(isolate);
-        Object::ObjectVerify(value, isolate);
-      } else if (IsDeleted(ctrl)) {
-        ++seen_deleted;
-        CHECK(IsTheHole(key));
-        CHECK(IsTheHole(value));
-      } else if (IsEmpty(ctrl)) {
-        CHECK(IsTheHole(key));
-        CHECK(IsTheHole(value));
-      } else {
-        // Something unexpected. Note that we don't use kSentinel at the moment.
-        UNREACHABLE();
-      }
-    }
-  }
-
-  CHECK_EQ(seen_present, NumberOfElements());
-  if (slow_checks) {
-    CHECK_EQ(seen_deleted, NumberOfDeletedElements());
-
-    // Verify copy of first group at end (= after Capacity() slots) of control
-    // table.
-    for (uint32_t i = 0;
-         i < std::min(static_cast<uint32_t>(Group::kWidth), Capacity()); ++i) {
-      CHECK_EQ(CtrlTable()[i], CtrlTable()[Capacity() + i]);
-    }
-    // If 2 * capacity is smaller than the capacity plus group width, the slots
-    // after that must be empty.
-    for (uint32_t i = 2 * Capacity(); i < Capacity() + kGroupWidth; ++i) {
-      CHECK_EQ(Ctrl::kEmpty, CtrlTable()[i]);
-    }
-
-    for (uint32_t enum_index = 0; enum_index < UsedCapacity(); ++enum_index) {
-      uint32_t entry = EntryForEnumerationIndex(enum_index);
-      CHECK_LT(entry, Capacity());
-      ctrl_t ctrl = GetCtrl(entry);
-
-      // Enum table must not point to empty slots.
-      CHECK(IsFull(ctrl) || IsDeleted(ctrl));
-    }
-  }
-}
-
 void JSMessageObject::JSMessageObjectVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
   CHECK(IsScript(script()));
@@ -2867,7 +2783,7 @@ void IrRegExpData::IrRegExpDataVerify(Isolate* isolate) {
       CHECK_EQ(max_register_count(), JSRegExp::kUninitializedValue);
       CHECK_EQ(ticks_until_tier_up(), JSRegExp::kUninitializedValue);
       CHECK_EQ(backtrack_limit(), JSRegExp::kUninitializedValue);
-      CHECK_EQ(bit_field(), 0);
+      CHECK_EQ(bit_field().value(), 0u);
 
       break;
     }
@@ -2963,7 +2879,7 @@ void CheckArrayBufferViewTrackingConsistency(Tagged<JSArrayBuffer> ab,
                                              Isolate* isolate) {
   if (ab->is_shared()) return;
   Tagged<MaybeObject> views = ab->views_or_detach_key();
-  if (!IsUndefined(ab->DetachKey(isolate))) {
+  if (ab->has_detach_key()) {
     CHECK_EQ(ab->views(), JSArrayBuffer::kManyViews);
     CHECK(!views.IsSmi() && views.IsStrong() && Is<Cell>(views));
     return;
@@ -3104,7 +3020,7 @@ void ModuleRequest::ModuleRequestVerify(Isolate* isolate) {
   CHECK(Is<ModuleRequest>(this));
   Object::VerifyPointer(isolate, specifier());
   Object::VerifyPointer(isolate, import_attributes());
-  uint32_t import_attributes_len = import_attributes()->ulength().value();
+  const uint32_t import_attributes_len = import_attributes()->length().value();
   CHECK_EQ(0, import_attributes_len % ModuleRequest::kAttributeEntrySize);
 
   for (uint32_t i = 0; i < import_attributes_len;
@@ -3157,7 +3073,7 @@ void SourceTextModule::SourceTextModuleVerify(Isolate* isolate) {
 }
 
 void SyntheticModule::SyntheticModuleVerify(Isolate* isolate) {
-  uint32_t export_names_len = export_names()->ulength().value();
+  const uint32_t export_names_len = export_names()->length().value();
   for (uint32_t i = 0; i < export_names_len; i++) {
     CHECK(IsString(export_names()->get(i)));
   }
@@ -3266,7 +3182,7 @@ void ClassBoilerplate::ClassBoilerplateVerify(Isolate* isolate) {
 
 void PropertyDescriptorObject::PropertyDescriptorObjectVerify(
     Isolate* isolate) {
-  CHECK(IsSmi(flags_.load()));
+  CHECK(flags_.IsSmi());
   Object::VerifyPointer(isolate, value_.load());
   Object::VerifyPointer(isolate, get_.load());
   Object::VerifyPointer(isolate, set_.load());
@@ -3305,7 +3221,7 @@ void WasmTrustedInstanceData::WasmTrustedInstanceDataVerify(Isolate* isolate) {
     VerifyProtectedPointerField(isolate, offset);
   }
 
-  uint32_t num_dispatch_tables = dispatch_tables()->ulength().value();
+  const uint32_t num_dispatch_tables = dispatch_tables()->length().value();
   for (uint32_t i = 0; i < num_dispatch_tables; ++i) {
     Tagged<Object> table = dispatch_tables()->get(i);
     if (table == Smi::zero()) continue;
@@ -3318,13 +3234,13 @@ void WasmTrustedInstanceData::WasmTrustedInstanceDataVerify(Isolate* isolate) {
   // BackingStore kept alive in shared_memory_backing_stores.
   const wasm::WasmModule* mod = module();
   uint32_t num_memories = static_cast<uint32_t>(mod->memories.size());
-  CHECK_EQ(num_memories, memory_objects()->ulength().value());
+  CHECK_EQ(num_memories, memory_objects()->length().value());
   CHECK_EQ(2 * num_memories, memory_bases_and_sizes()->length().value());
   bool has_shared_memory = std::any_of(
       mod->memories.begin(), mod->memories.end(),
       [](const wasm::WasmMemory& mem) { return mem.is_shared.value(); });
   CHECK_EQ(has_shared_memory ? num_memories : 0,
-           shared_memory_backing_stores()->ulength().value());
+           shared_memory_backing_stores()->length().value());
   for (uint32_t i = 0; i < num_memories; ++i) {
     Address size_or_address = memory_bases_and_sizes()->get(2 * i + 1);
     // For non-shared memories, or shared memories that have not been attached
@@ -3363,9 +3279,9 @@ void WasmDispatchTable::WasmDispatchTableVerify(Isolate* isolate) {
   // Check invariants of the "uses" list (which are specific to
   // WasmDispatchTable, not inherent to any ProtectedWeakFixedArray).
   Tagged<ProtectedWeakFixedArray> uses = protected_uses();
-  if (uses->ulength().value() > 0) {
+  const uint32_t capacity = uses->length().value();
+  if (capacity > 0) {
     CHECK(IsSmi(uses->get(0)));
-    uint32_t capacity = uses->ulength().value();
     CHECK(capacity & 1);  // Capacity is odd: reserved slot + 2*num_entries.
     int used_length = Cast<Smi>(uses->get(0)).value();
     CHECK_GE(used_length, 0);
@@ -3416,6 +3332,10 @@ void WasmTableObject::WasmTableObjectVerify(Isolate* isolate) {
 void WasmValueObject::WasmValueObjectVerify(Isolate* isolate) {
   JSObjectVerify(isolate);
   CHECK(Is<WasmValueObject>(this));
+  if (HasInitialLayout()) {
+    CHECK(IsString(InObjectPropertyAtOffset(kTypeOffset)));
+    CHECK(Is<JSAny>(InObjectPropertyAtOffset(kValueOffset)));
+  }
 }
 
 void WasmExceptionPackage::WasmExceptionPackageVerify(Isolate* isolate) {
@@ -3431,12 +3351,29 @@ void WasmExceptionTag::WasmExceptionTagVerify(Isolate* isolate) {
 
 void WasmFuncRef::WasmFuncRefVerify(Isolate* isolate) {
   CHECK(Is<WasmFuncRef>(this));
+  CHECK(IsWasmTypeInfo(map()->constructor_or_back_pointer()));
+  // If Wasm instantiation fails, trusted objects are unpublished.
+  // Orphaned WasmFuncRef objects might still point to them though.
+  if (trusted_internal_.is_unpublished(isolate)) return;
+  Tagged<WasmInternalFunction> internal_func = internal(isolate);
+  Object::VerifyPointer(isolate, internal_func);
+  CHECK_EQ(map()->wasm_type_info()->type_index(),
+           internal_func->sig()->index());
 }
 
 void WasmNull::WasmNullVerify(Isolate* isolate) { CHECK(Is<WasmNull>(this)); }
 
 void WasmImportData::WasmImportDataVerify(Isolate* isolate) {
+  TrustedObjectVerify(isolate);
   CHECK(Is<WasmImportData>(this));
+  Tagged<UnionOf<WasmTrustedInstanceData, TrustedForeign>>
+      instance_data_or_wrapper =
+          protected_importing_instance_data_or_wrapper_handle_.load();
+  if (!instance_data_or_wrapper.is_null()) {
+    Object::VerifyPointer(isolate, instance_data_or_wrapper);
+    CHECK(IsWasmTrustedInstanceData(instance_data_or_wrapper) ||
+          IsTrustedForeign(instance_data_or_wrapper));
+  }
   Object::VerifyPointer(isolate, native_context_.load());
   CHECK(IsNativeContext(native_context_.load()));
   Object::VerifyPointer(isolate, callable_.load());
@@ -3446,11 +3383,19 @@ void WasmImportData::WasmImportDataVerify(Isolate* isolate) {
 }
 
 void WasmInternalFunction::WasmInternalFunctionVerify(Isolate* isolate) {
+  ExposedTrustedObjectVerify(isolate);
   CHECK(Is<WasmInternalFunction>(this));
+  Object::VerifyPointer(isolate, protected_implicit_arg_.load());
+  CHECK(IsWasmTrustedInstanceData(protected_implicit_arg_.load()) ||
+        IsWasmImportData(protected_implicit_arg_.load()));
   Object::VerifyPointer(isolate, external_.load());
   CHECK(IsUndefined(external_.load()) || IsJSFunction(external_.load()));
   Object::VerifyPointer(isolate, function_index_.load());
   CHECK(IsSmi(function_index_.load()));
+  if (!v8_flags.wasm_jitless) {
+    CHECK_NE(call_target(), wasm::kInvalidWasmCodePointer);
+  }
+  CHECK_NOT_NULL(sig());
 }
 
 void WasmFunctionData::WasmFunctionDataVerify(Isolate* isolate) {
@@ -3484,7 +3429,6 @@ void WasmExportedFunctionData::WasmExportedFunctionDataVerify(
             wrapper->builtin_id() == Builtin::kJSToWasmInterpreterWrapper ||
             wrapper->builtin_id() == Builtin::kJSToWasmInterpreterWrapperAsm ||
 #endif  // V8_ENABLE_DRUMBRAKE
-            wrapper->builtin_id() == Builtin::kWasmPromising ||
             wrapper->builtin_id() == Builtin::kWasmStressSwitch)));
   }
 }
@@ -3494,6 +3438,7 @@ void WasmCapiFunctionData::WasmCapiFunctionDataVerify(Isolate* isolate) {
   WasmFunctionDataVerify(isolate);
   Object::VerifyPointer(isolate, embedder_data_.load());
   CHECK(Is<CppGCManagedBase>(embedder_data_.load()));
+  CHECK_NE(callback(), kNullAddress);
 }
 
 void WasmSuspenderObject::WasmSuspenderObjectVerify(Isolate* isolate) {
@@ -3538,6 +3483,7 @@ void WasmModuleObject::WasmModuleObjectVerify(Isolate* isolate) {
   CHECK(Is<WasmModuleObject>(this));
   Object::VerifyPointer(isolate, managed_native_module());
   Object::VerifyPointer(isolate, script());
+  CHECK(IsSmi(flags_.load()));
 }
 
 void WasmInstanceObject::WasmInstanceObjectVerify(Isolate* isolate) {
@@ -3744,7 +3690,7 @@ void ForInEnumeratorHolder::ForInEnumeratorHolderVerify(Isolate* isolate) {
   CHECK_GE(Smi::ToInt(elements_length()), 0);
   CHECK_GE(Smi::ToInt(cache_length()), Smi::ToInt(elements_length()));
   CHECK_LE(Smi::ToInt(cache_length()) - Smi::ToInt(elements_length()),
-           static_cast<int>(named_keys()->ulength().value()));
+           static_cast<int>(named_keys()->length().value()));
 }
 
 void AliasedArgumentsEntry::AliasedArgumentsEntryVerify(Isolate* isolate) {
@@ -3806,7 +3752,7 @@ void FunctionTemplateInfo::FunctionTemplateInfoVerify(Isolate* isolate) {
 void ObjectTemplateInfo::ObjectTemplateInfoVerify(Isolate* isolate) {
   CHECK(Is<ObjectTemplateInfo>(this));
   Object::VerifyPointer(isolate, constructor_.load());
-  CHECK(IsSmi(Tagged<Object>(data_.load())));
+  CHECK(data_.IsSmi());
 }
 
 void DictionaryTemplateInfo::DictionaryTemplateInfoVerify(Isolate* isolate) {
@@ -3848,17 +3794,25 @@ void AllocationSite::AllocationSiteVerify(Isolate* isolate) {
   CHECK(IsAllocationSite(nested_site()) || nested_site() == Smi::zero());
 }
 
-void AllocationMemento::AllocationMementoVerify(Isolate* isolate) {
-  CHECK(Is<Struct>(this));
-  CHECK(Is<AllocationMemento>(this));
-  CHECK(IsAllocationSite(allocation_site_.load()));
+void AllocationSiteCache::Verify() const {
+  for (int i = 0; i < kSize; ++i) {
+    Tagged_t raw_object = entries_[i].object;
+    Tagged_t raw_site = entries_[i].site;
+    if (raw_object == kNullAddress) {
+      CHECK_EQ(raw_site, kNullAddress);
+    } else {
+      Address object = Decompress(raw_object);
+      Address site = Decompress(raw_site);
+      CHECK(Is<JSArray>(Tagged<MaybeObject>(object)));
+      CHECK(Is<AllocationSite>(Tagged<MaybeObject>(site)));
+    }
+  }
 }
 
 void Script::ScriptVerify(Isolate* isolate) {
   CHECK(Is<Script>(this));
   Object::VerifyPointer(isolate, source());
   Object::VerifyPointer(isolate, name());
-  Object::VerifyPointer(isolate, context_data());
   Object::VerifyPointer(isolate, line_ends());
   Object::VerifyPointer(isolate, eval_from_shared_or_wrapped_arguments());
   Object::VerifyPointer(isolate, eval_from_position_.load());
@@ -3883,7 +3837,7 @@ void Script::ScriptVerify(Isolate* isolate) {
 #else   // V8_ENABLE_WEBASSEMBLY
   CHECK(CanHaveLineEnds());
 #endif  // V8_ENABLE_WEBASSEMBLY
-  uint32_t infos_len = infos()->ulength().value();
+  const uint32_t infos_len = infos()->length().value();
   for (uint32_t i = 0; i < infos_len; ++i) {
     Tagged<MaybeObject> maybe_object = infos()->get(i);
     Tagged<HeapObject> heap_object;
@@ -3897,7 +3851,7 @@ void Script::ScriptVerify(Isolate* isolate) {
 void NormalizedMapCache::NormalizedMapCacheVerify(Isolate* isolate) {
   Cast<WeakFixedArray>(this)->WeakFixedArrayVerify(isolate);
   if (v8_flags.enable_slow_asserts) {
-    uint32_t len = ulength().value();
+    const uint32_t len = length().value();
     for (uint32_t i = 0; i < len; i++) {
       Tagged<MaybeObject> e = WeakFixedArray::get(i);
       Tagged<HeapObject> heap_object;
@@ -3961,7 +3915,7 @@ void UncompiledDataWithPreparseDataAndJob::
 }
 
 void CallSiteInfo::CallSiteInfoVerify(Isolate* isolate) {
-  CHECK(IsSmi(flags_.load()));
+  CHECK(flags_.IsSmi());
   CHECK(IsSmi(code_offset_or_source_position_.load()));
   Object::VerifyPointer(isolate, receiver_or_instance_.load());
   Object::VerifyPointer(isolate, function_.load());
@@ -3983,7 +3937,7 @@ void StackFrameInfo::StackFrameInfoVerify(Isolate* isolate) {
   CHECK(Is<StackFrameInfo>(this));
   Object::VerifyPointer(isolate, shared_or_script_.load());
   Object::VerifyPointer(isolate, function_name_.load());
-  CHECK(IsSmi(Tagged<Object>(flags_.load())));
+  CHECK(flags_.IsSmi());
   CHECK(IsSmi(Tagged<Object>(bytecode_offset_or_source_position_.load())));
 }
 
@@ -4015,7 +3969,7 @@ void SloppyArgumentsElements::SloppyArgumentsElementsVerify(Isolate* isolate) {
     Object::VerifyPointer(isolate, o);
     CHECK(IsFixedArray(o));
   }
-  uint32_t len = ulength().value();
+  const uint32_t len = length().value();
   for (uint32_t i = 0; i < len; ++i) {
     auto o = mapped_entries(i, kRelaxedLoad);
     CHECK(IsSmi(o) || IsTheHole(o));
@@ -4044,10 +3998,6 @@ class StringTableVerifier : public RootVisitor {
         CHECK(IsInternalizedString(object));
         CHECK_IMPLIES(v8_flags.shared_string_table,
                       HeapLayout::InAnySharedSpace(object));
-        // Internalized forwarding indices are never allowed in the string
-        // table.
-        uint32_t raw_hash = Cast<Name>(object)->raw_hash_field();
-        CHECK(!Name::IsInternalizedForwardingIndex(raw_hash));
       }
     }
   }
@@ -4082,11 +4032,6 @@ void JSObject::IncrementSpillStatistics(Isolate* isolate,
     info->number_of_slow_used_properties_ += dict->NumberOfElements();
     info->number_of_slow_unused_properties_ +=
         dict->Capacity() - dict->NumberOfElements();
-  } else if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-    Tagged<SwissNameDictionary> dict = property_dictionary_swiss();
-    info->number_of_slow_used_properties_ += dict->NumberOfElements();
-    info->number_of_slow_unused_properties_ +=
-        dict->Capacity() - dict->NumberOfElements();
   } else {
     Tagged<NameDictionary> dict = property_dictionary();
     info->number_of_slow_used_properties_ += dict->NumberOfElements();
@@ -4107,12 +4052,11 @@ void JSObject::IncrementSpillStatistics(Isolate* isolate,
     case PACKED_FROZEN_ELEMENTS:
     case PACKED_SEALED_ELEMENTS:
     case PACKED_NONEXTENSIBLE_ELEMENTS:
-    case FAST_STRING_WRAPPER_ELEMENTS:
-    case SHARED_ARRAY_ELEMENTS: {
+    case FAST_STRING_WRAPPER_ELEMENTS: {
       info->number_of_objects_with_fast_elements_++;
       int holes = 0;
       Tagged<FixedArray> e = Cast<FixedArray>(elements());
-      uint32_t len = e->ulength().value();
+      const uint32_t len = e->length().value();
       for (uint32_t i = 0; i < len; i++) {
         if (IsTheHole(e->get(i))) holes++;
       }
@@ -4130,7 +4074,7 @@ void JSObject::IncrementSpillStatistics(Isolate* isolate,
         info->number_of_objects_with_fast_elements_++;
         Tagged<FixedArrayBase> e = Cast<FixedArrayBase>(elements());
         info->number_of_fast_used_elements_ +=
-            static_cast<int>(e->ulength().value());
+            static_cast<int>(e->length().value());
         break;
       }
     case DICTIONARY_ELEMENTS:
@@ -4185,6 +4129,26 @@ void JSObject::SpillInformation::Print() {
   PrintF("\n");
 }
 
+#ifdef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+bool DescriptorArray::VerifyLookupTable() {
+  int nof = number_of_descriptors();
+  if (nof <= kMaxElementsForLinearSearch) {
+    if (!IsUndefined(lookup_table())) {
+      Print(this);
+      return false;
+    }
+    return true;
+  }
+  if (!Is<DescriptorLookupTable>(lookup_table()) ||
+      !Cast<DescriptorLookupTable>(lookup_table())
+           ->Verify(nof, number_of_all_descriptors(),
+                    [this](uint32_t i) { return GetKey(InternalIndex(i)); })) {
+    Print(this);
+    return false;
+  }
+  return true;
+}
+#else
 bool DescriptorArray::IsSortedNoDuplicates() {
   // Up to the linear search limit the array is not sorted and that's fine.
   if (number_of_descriptors() <= kMaxElementsForLinearSearch) return true;
@@ -4208,6 +4172,7 @@ bool DescriptorArray::IsSortedNoDuplicates() {
   }
   return true;
 }
+#endif  // V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
 
 bool TransitionArray::IsSortedNoDuplicates() {
   // Up to the linear search limit the array is not sorted and that's fine.

@@ -58,6 +58,7 @@ struct ObjectTraits {
 };
 
 using InSharedSpace = base::StrongAlias<struct InSharedSpaceTag, bool>;
+using InTrustedSpace = base::StrongAlias<struct InTrustedSpaceTag, bool>;
 
 class V8_NODISCARD AllocationWitness {
  public:
@@ -171,8 +172,9 @@ V8_OBJECT class HeapObject {
   // Given a heap object's map pointer, returns the heap size in bytes
   // Useful when the map pointer field is used for other purposes.
   // GC internal.
-  V8_EXPORT_PRIVATE int SizeFromMap(Tagged<Map> map) const;
-  V8_EXPORT_PRIVATE SafeHeapObjectSize SafeSizeFromMap(Tagged<Map> map) const;
+  inline int SizeFromMap(Tagged<Map> map) const;
+  inline SafeHeapObjectSize SafeSizeFromMap(Tagged<Map> map) const;
+  V8_EXPORT_PRIVATE int SizeFromMapSlow(Tagged<Map> map) const;
 
   template <class T>
   inline T ReadField(size_t offset) const
@@ -210,13 +212,6 @@ V8_OBJECT class HeapObject {
   inline T Acquire_ReadField(size_t offset) const
     requires((std::is_arithmetic_v<T> || std::is_enum_v<T>) &&
              !std::is_floating_point_v<T>);
-
-  // Atomically compares and swaps a field using seq cst memory ordering.
-  // Contains the required logic to properly handle number comparison.
-  template <typename CompareAndSwapImpl>
-  static Tagged<Object> SeqCst_CompareAndSwapField(
-      Tagged<Object> expected_value, Tagged<Object> new_value,
-      CompareAndSwapImpl compare_and_swap_impl);
 
   //
   // SandboxedPointer_t field accessors.
@@ -355,10 +350,11 @@ V8_OBJECT class HeapObject {
 #endif
 
   static inline AllocationAlignment RequiredAlignment(
-      InSharedSpace in_shared_space, Tagged<Map> map);
+      InSharedSpace in_shared_space, InTrustedSpace in_trusted_space,
+      Tagged<Map> map);
   static inline AllocationAlignment RequiredAlignment(
       AllocationSpace allocation_space, Tagged<Map> map);
-  bool CheckRequiredAlignment() const;
+  bool CheckRequiredAlignment(const Isolate* isolate) const;
 
   // Whether the object needs rehashing. That is the case if the object's
   // content depends on v8_flags.hash_seed. When the object is deserialized into
@@ -466,7 +462,6 @@ HEAP_OBJECT_TYPE_LIST(IS_TYPE_FUNCTION_DECL)
 IS_TYPE_FUNCTION_DECL(HashTableBase)
 IS_TYPE_FUNCTION_DECL(SloppyArgumentsElements)
 IS_TYPE_FUNCTION_DECL(SmallOrderedHashTable)
-IS_TYPE_FUNCTION_DECL(PropertyDictionary)
 IS_TYPE_FUNCTION_DECL(AnyHole)
 #undef IS_TYPE_FUNCTION_DECL
 

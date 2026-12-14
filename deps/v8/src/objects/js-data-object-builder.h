@@ -106,10 +106,15 @@ class JSDataObjectBuilder {
     kNormalHeapNumbers,
     kHeapNumbersGuaranteedUniquelyOwned
   };
+  // If `prototype` is non-null, the object is created with that prototype
+  // instead of the one of the object literal root map (Object.prototype).
+  // The prototype transition is applied to the root map before any property
+  // transitions, so that the resulting map stays in fast mode.
   JSDataObjectBuilder(Isolate* isolate, ElementsKind elements_kind,
                       int expected_named_properties,
                       DirectHandle<Map> expected_final_map,
-                      HeapNumberMode heap_number_mode);
+                      HeapNumberMode heap_number_mode,
+                      DirectHandle<JSPrototype> prototype = {});
 
   // Builds and returns an object whose properties are based on a property
   // iterator.
@@ -123,7 +128,28 @@ class JSDataObjectBuilder {
       PropertyIterator&& it,
       MaybeDirectHandle<FixedArrayBase> maybe_elements = {});
 
+  // Fast path for constructing a plain JSObject directly from a non-deprecated
+  // fast JSObject target map (`property_count ==
+  // map->NumberOfOwnDescriptors()`, all `NONE`-attributed data fields) when all
+  // property keys have already been matched in descriptor order and the object
+  // has no indexed elements. `get_value(i)` is invoked both during validation
+  // and after object allocation, so its backing storage must remain rooted
+  // across GC. Returns an empty MaybeHandle if `map` has non-fast elements, an
+  // in-object property count other than `property_count`, or any property value
+  // fails representation or FieldType checks against `map`'s descriptors.
+  template <typename GetValueFunction>
+  V8_INLINE static MaybeHandle<JSObject> TryBuildFastObject(
+      Isolate* isolate, DirectHandle<Map> map, int property_count,
+      HeapNumberMode heap_number_mode, GetValueFunction&& get_value);
+
  private:
+  template <typename ValueIterator>
+  V8_INLINE static Handle<JSObject> AllocateAndInitialiseFastObject(
+      Isolate* isolate, DirectHandle<Map> map, int property_count,
+      uint32_t extra_heap_numbers_needed, HeapNumberMode heap_number_mode,
+      ValueIterator&& value_it,
+      MaybeDirectHandle<FixedArrayBase> maybe_elements = {});
+
   template <typename ValueIterator>
   V8_INLINE void CreateAndInitialiseObject(
       ValueIterator&& value_it, DirectHandle<FixedArrayBase> elements);
@@ -182,6 +208,8 @@ class JSDataObjectBuilder {
 
   DirectHandle<Map> expected_final_map_ = {};
   int property_count_in_expected_final_map_ = 0;
+
+  DirectHandle<JSPrototype> prototype_ = {};
 };
 
 }  // namespace internal

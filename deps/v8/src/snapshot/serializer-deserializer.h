@@ -5,8 +5,8 @@
 #ifndef V8_SNAPSHOT_SERIALIZER_DESERIALIZER_H_
 #define V8_SNAPSHOT_SERIALIZER_DESERIALIZER_H_
 
-#include <type_traits>
-
+#include "src/base/bit-field.h"
+#include "src/base/discriminated-union.h"
 #include "src/codegen/external-reference-encoder.h"
 #include "src/objects/visitors.h"
 #include "src/snapshot/references.h"
@@ -35,9 +35,8 @@ class SerializerDeserializer : public RootVisitor {
 
   // clang-format off
 #define UNUSED_SERIALIZER_BYTE_CODES(V)                           \
-  /* Free range 0x27..0x2f */                                     \
-                                                          V(0x27) \
-  V(0x28) V(0x29) V(0x2a) V(0x2b) V(0x2c) V(0x2d) V(0x2e) V(0x2f)
+  /* Free range 0x2c..0x2f */                                     \
+  V(0x2c) V(0x2d) V(0x2e) V(0x2f)
   // clang-format on
 
   // The static assert below will trigger when the number of preallocated spaces
@@ -58,7 +57,7 @@ class SerializerDeserializer : public RootVisitor {
 
   enum Bytecode : uint8_t {
     //
-    // ---------- byte code range 0x00..0x26 ----------
+    // ---------- byte code range 0x00..0x2b ----------
     //
 
     // 0x00..0x03  Allocate new object, in specified space.
@@ -157,6 +156,23 @@ class SerializerDeserializer : public RootVisitor {
     // Reference to previously allocated object, also registering it in the
     // fixed backref table for subsequent 1-byte kFixedBackref references.
     kRegisterFixedBackref,
+    // The host external string's resource, as an index into the API external
+    // references. The deserializer stores a newly allocated cppgc wrapper for
+    // it. Trusted sections only; an untrusted section refers to the resource
+    // through the trusted section's table instead (kTrustedExternalRef).
+    kExternalStringResource,
+    // Starts a record of the context's embedder data in a kEmbedderFieldsData
+    // section, whose other records start with kNewObject.
+    kContextDataHolder,
+    // Reference to the next sequential external reference in the trusted
+    // section.
+    kNextTrustedExternalRef,
+    // Reference to the next sequential top-level object in the untrusted
+    // section.
+    kNextUntrustedRoot,
+    // Marks that deferred objects (terminated by kSynchronize) follow the
+    // preceding top-level object in an untrusted section.
+    kDeferredObjects,
 
     //
     // ---------- byte code range 0x30..0x7f ----------
@@ -189,9 +205,12 @@ class SerializerDeserializer : public RootVisitor {
       case kSandboxedApiReference:
       case kSandboxedExternalReference:
       case kSandboxedRawExternalReference:
+      case kTrustedPointerPrefix:
       case kInitializeSelfTrustedPointer:
       case kAllocateJSDispatchEntry:
+      case kJSDispatchEntry:
       case kProtectedPointerPrefix:
+      case kExternalStringResource:
         return true;
       case kNewObject:
       case kBackref:
@@ -202,11 +221,13 @@ class SerializerDeserializer : public RootVisitor {
       case kSharedHeapObjectCache:
       case kNop:
       case kSynchronize:
+      case kDeferredObjects:
       case kVariableRepeatRoot:
       case kOffHeapBackingStore:
       case kOffHeapResizableBackingStore:
       case kEmbedderFieldsData:
       case kApiWrapperFieldsData:
+      case kContextDataHolder:
       case kVariableRawData:
       case kClearedWeakReference:
       case kWeakPrefix:
@@ -215,11 +236,11 @@ class SerializerDeserializer : public RootVisitor {
       case kNewContextlessMetaMap:
       case kNewContextfulMetaMap:
       case kExtendedMapBitFieldEx:
-      case kTrustedPointerPrefix:
-      case kJSDispatchEntry:
       case kTrustedExportRef:
       case kUntrustedRef:
+      case kNextUntrustedRoot:
       case kTrustedExternalRef:
+      case kNextTrustedExternalRef:
       case kRegisterFixedBackref:
       case kRootArrayConstants:
       case kFixedRawData:
@@ -327,17 +348,45 @@ class SerializerDeserializer : public RootVisitor {
   static constexpr int kReadOnlyHeapRefOffsetBits =
       kPageSizeBits - kObjectAlignmentBits;
 
-  // An entry in the table of external references at the start of the trusted
-  // section of a code cache, see kTrustedExternalRef.
-  struct EncodedExternalReference {
-    ExternalReferenceEncoder::Value reference;
-    ExternalPointerTag tag;
-    // Explicit padding, so that code caches are deterministic.
-    uint16_t padding = 0;
+  using OffHeapBackingStoreSharedBit = base::BitField8<bool, 0, 1>;
+  using OffHeapBackingStoreImmutableBit =
+      OffHeapBackingStoreSharedBit::Next<bool, 1>;
+
+  // The kinds of entries in the table of external references at the start of
+  // the trusted section, see kTrustedExternalRef. The kind says which pointer
+  // table the deserializer adds an entry to.
+  enum class ExternalReferenceKind : uint8_t {
+    kExternalPointer,
+    kCppHeapPointer,
+    kJSDispatch,
   };
-  static_assert(sizeof(EncodedExternalReference) == sizeof(uint64_t));
-  static_assert(
-      std::has_unique_object_representations_v<EncodedExternalReference>);
+  using ExternalRefKindBits = base::BitField8<ExternalReferenceKind, 0, 2>;
+  using ExternalRefIsApiBits = ExternalRefKindBits::Next<bool, 1>;
+  using JSDispatchKindBits = base::BitField16<ExternalReferenceKind, 0, 2>;
+  static_assert(ExternalRefKindBits::kShift == JSDispatchKindBits::kShift &&
+                ExternalRefKindBits::kSize == JSDispatchKindBits::kSize);
+  using JSDispatchParamCountBits = JSDispatchKindBits::Next<uint16_t, 2>;
+  using JSDispatchBuiltinBits = JSDispatchParamCountBits::Next<uint16_t, 12>;
+  static constexpr uint16_t kJSDispatchParamEscape =
+      JSDispatchParamCountBits::kMax;
+
+  struct EncodedExternalPointer {
+    uint32_t index;
+    ExternalPointerTag tag;
+    bool is_api_reference;
+  };
+  struct EncodedCppHeapPointer {
+    uint32_t index;
+    CppHeapPointerTag tag;
+    bool is_api_reference;
+  };
+  struct EncodedJSDispatchEntry {
+    uint16_t builtin;
+    uint16_t parameter_count;
+  };
+  using EncodedExternalReference =
+      base::DiscriminatedUnion<ExternalReferenceKind, EncodedExternalPointer,
+                               EncodedCppHeapPointer, EncodedJSDispatchEntry>;
 };
 
 struct SerializeEmbedderFieldsCallback {

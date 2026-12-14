@@ -14,6 +14,7 @@
 #include "src/heap/concurrent-marking.h"
 #include "src/heap/factory.h"
 #include "src/heap/incremental-marking.h"
+#include "src/heap/large-page-inl.h"
 #include "src/heap/live-object-range-inl.h"
 #include "src/heap/memory-chunk-inl.h"
 #include "src/heap/memory-chunk-layout.h"
@@ -50,6 +51,41 @@ TEST_F(MarkCompactTest, Promotion) {
   InvokeMajorGC();
   InvokeMajorGC();
   EXPECT_TRUE(heap->InSpace(*array, OLD_SPACE));
+}
+
+TEST_F(MarkCompactTest, RightTrimLargeFixedArrayMarkingNoUnderflow) {
+  if (!v8_flags.incremental_marking) return;
+  ManualGCScope manual_gc_scope(i_isolate());
+  FlagScope<bool> use_progress_bar(&v8_flags.use_marking_progress_bar, true);
+
+  Isolate* isolate = i_isolate();
+  Heap* heap = isolate->heap();
+  v8::HandleScope sc(v8_isolate());
+
+  const int array_length =
+      (kMaxRegularHeapObjectSize * 2 - FixedArray::SizeFor(0)) / kTaggedSize;
+  DirectHandle<FixedArray> array =
+      isolate->factory()->NewFixedArray(array_length, AllocationType::kOld);
+  // Keep the array in a global handle so incremental root marking visits it.
+  v8::Global<v8::Value> global_root(v8_isolate(),
+                                    v8::Utils::ToLocal(Cast<Object>(array)));
+  LargePage* page = LargePage::FromHeapObject(isolate, *array);
+  ASSERT_TRUE(page->marking_progress_tracker().IsEnabled());
+  ASSERT_EQ(2u, page->marking_progress_tracker().TotalNumberOfChunks());
+
+  // Shrink the array below one chunk before marking starts. The progress
+  // tracker still has 2 chunks, so visiting chunk 1 hits start >= end.
+  constexpr int kTrimmedLength = 1;
+  heap->RightTrimArray(*array, kTrimmedLength, array_length);
+  ASSERT_LT(static_cast<size_t>(array->Size()),
+            MarkingProgressTracker::kChunkSize);
+
+  SimulateIncrementalMarking();
+  EXPECT_EQ(2u, page->marking_progress_tracker().GetCurrentChunkForTesting());
+  EXPECT_GT(page->live_bytes(), 0u);
+  EXPECT_LE(page->live_bytes(), static_cast<size_t>(array->Size()));
+
+  InvokeMajorGC();
 }
 
 TEST_F(MarkCompactTest, MarkCompactCollector) {
@@ -235,8 +271,8 @@ TEST_F(MarkCompactTest, IncrementalMarkingUsingTasks) {
 
   heap()->StartIncrementalMarking(GCFlag::kNoFlags,
                                   GarbageCollectionReason::kTesting);
-  EXPECT_TRUE(marking->IsMajorMarking());
-  while (marking->IsMajorMarking()) {
+  EXPECT_TRUE(marking->IsMarking());
+  while (marking->IsMarking()) {
     ASSERT_TRUE(
         v8::platform::PumpMessageLoop(V8::GetCurrentPlatform(), v8_isolate()));
   }

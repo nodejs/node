@@ -69,4 +69,3 @@ class B3 extends A {
 }
 try { new B3(); } catch (_) {}
 assertEquals(0, globalThis.eval_list.length);
-

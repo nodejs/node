@@ -51,12 +51,20 @@ crashes, hangs, or unexpected behavior where no specific issue ID is provided.
 - **Create a Regression Test**: Design and implement a clean, semantic
   regression test. Verify it fails on the unfixed code and passes cleanly on the
   fixed code.
+- **Check & Update Documentation (`docs/`)**: Search `docs/`
+  (`git --no-pager grep` across `docs/`) to check whether the fix contradicts an
+  existing `docs/` file, changes a design-level trade-off or cross-component
+  invariant covered by one, or exposes a factually wrong or stale statement in a
+  `docs/` file read during debugging. Most bug fixes need no `docs/` change;
+  when an update is warranted, apply a small, proportional edit following
+  "Writing Guidelines" in `docs/README.md` (keep `docs/security/triaging.md`
+  unchanged unless explicitly requested by the user).
 - Verify the fix against the repro or by running relevant unit tests.
 - Ensure no new failures are introduced in related areas.
 
 ### 5. Finalization
 
 - Format the code using `git cl format`.
-- **Present the Fix & Test**: Present both the fix diff and the accompanying
-  working regression test to the user/main agent.
+- **Present the Fix, Test & Docs**: Present the fix diff, the accompanying
+  working regression test, and any updated `docs/` files to the user/main agent.
 - Do not create commits or upload CLs unless explicitly requested.

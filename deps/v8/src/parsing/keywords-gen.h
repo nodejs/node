@@ -8,6 +8,8 @@
 #ifndef V8_PARSING_KEYWORDS_GEN_H_
 #define V8_PARSING_KEYWORDS_GEN_H_
 
+#include <iterator>
+
 #include "src/parsing/token.h"
 
 namespace v8 {
@@ -224,8 +226,8 @@ inline Token::Value PerfectKeywordHash::GetToken(const char* str, int len) {
   if (base::IsInRange(len, MIN_WORD_LENGTH, MAX_WORD_LENGTH)) {
     unsigned int key = Hash(str, len) & 0x7f;
 
-    DCHECK_LT(key, arraysize(kPerfectKeywordLengthTable));
-    DCHECK_LT(key, arraysize(kPerfectKeywordHashTable));
+    DCHECK_LT(key, std::size(kPerfectKeywordLengthTable));
+    DCHECK_LT(key, std::size(kPerfectKeywordHashTable));
     if (len == kPerfectKeywordLengthTable[key]) {
       const char* s = kPerfectKeywordHashTable[key].name;
 

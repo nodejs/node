@@ -32,14 +32,11 @@ class WasmGCLowering final : public AdvancedReducer {
   Reduction Reduce(Node* node) final;
 
  private:
-  Reduction ReduceWasmTypeCheck(Node* node);
-  Reduction ReduceWasmTypeCheckAbstract(Node* node);
   Reduction ReduceWasmTypeCast(Node* node);
   Reduction ReduceWasmTypeCastAbstract(Node* node);
   Reduction ReduceAssertNotNull(Node* node);
   Reduction ReduceNull(Node* node);
   Reduction ReduceIsNull(Node* node);
-  Reduction ReduceIsNotNull(Node* node);
   Reduction ReduceRttCanon(Node* node);
   Reduction ReduceWasmAnyConvertExtern(Node* node);
   Reduction ReduceWasmExternConvertAny(Node* node);
@@ -48,13 +45,8 @@ class WasmGCLowering final : public AdvancedReducer {
   Reduction ReduceWasmArrayGet(Node* node);
   Reduction ReduceWasmArraySet(Node* node);
   Reduction ReduceWasmArrayLength(Node* node);
-  Reduction ReduceWasmArrayInitializeLength(Node* node);
-  Reduction ReduceStringAsWtf16(Node* node);
-  Reduction ReduceStringPrepareForGetCodeunit(Node* node);
   Node* Null(wasm::ValueType type);
   Node* IsNull(Node* object, wasm::ValueType type);
-  Node* BuildLoadExternalPointerFromObject(Node* object, int offset,
-                                           ExternalPointerTag tag);
   void UpdateSourcePosition(Node* new_node, Node* old_node);
   NullCheckStrategy null_check_strategy_;
   WasmGraphAssembler gasm_;

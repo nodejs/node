@@ -263,6 +263,7 @@ class BytecodeGraphBuilder {
   void BuildBinarySmiOpWithEmbeddedFeedback(const Operator* op);
   void BuildDelete(LanguageMode language_mode);
   void BuildCastOperator(const Operator* op);
+  void BuildToNumberOrToNumeric(Object::Conversion mode);
   void BuildHoleCheckAndThrow(Node* condition, Runtime::FunctionId runtime_id,
                               Node* name = nullptr);
 
@@ -283,7 +284,7 @@ class BytecodeGraphBuilder {
   JSTypeHintLowering::LoweringResult TryBuildSimplifiedForInPrepare(
       Node* receiver, FeedbackSlot slot);
   JSTypeHintLowering::LoweringResult TryBuildSimplifiedToNumber(
-      Node* input, FeedbackSlot slot);
+      Node* input, BinaryOperationHint hint);
   JSTypeHintLowering::LoweringResult TryBuildSimplifiedConstruct(
       const Operator* op, Node* const* args, int arg_count, FeedbackSlot slot);
   JSTypeHintLowering::LoweringResult TryBuildSimplifiedGetIterator(
@@ -1157,7 +1158,8 @@ Node* BytecodeGraphBuilder::BuildLoadFeedbackCell(int index) {
 
 void BytecodeGraphBuilder::CreateNativeContextNode() {
   DCHECK_NULL(native_context_node_);
-  native_context_node_ = jsgraph()->ConstantNoHole(native_context(), broker());
+  native_context_node_ =
+      jsgraph()->HeapConstantNoHole(native_context().object());
 }
 
 Node* BytecodeGraphBuilder::BuildLoadNativeContextField(int index) {
@@ -1735,8 +1737,7 @@ void BytecodeGraphBuilder::VisitLdaContextSlot() {
 void BytecodeGraphBuilder::VisitLdaImmutableContextSlot() {
   // LdaImmutableContextSlot is emitted for kNotAssigned context slots, which
   // the debugger may still mutate at runtime.
-  bool immutable =
-      !broker()->isolate()->is_context_slot_not_assigned_unreliable();
+  bool immutable = !broker()->is_context_slot_not_assigned_unreliable();
   const Operator* op = javascript()->LoadContextNoCell(
       bytecode_iterator().GetUnsignedImmediateOperand(2),
       bytecode_iterator().GetContextSlotOperand(1), immutable);
@@ -1764,8 +1765,7 @@ void BytecodeGraphBuilder::VisitLdaCurrentContextSlot() {
 void BytecodeGraphBuilder::VisitLdaImmutableCurrentContextSlot() {
   // LdaImmutableCurrentContextSlot is emitted for kNotAssigned context slots,
   // which the debugger may still mutate at runtime.
-  bool immutable =
-      !broker()->isolate()->is_context_slot_not_assigned_unreliable();
+  bool immutable = !broker()->is_context_slot_not_assigned_unreliable();
   const Operator* op = javascript()->LoadContextNoCell(
       0, bytecode_iterator().GetContextSlotOperand(0), immutable);
   Node* node = NewNode(op);
@@ -2530,11 +2530,11 @@ void BytecodeGraphBuilder::VisitCreateArrayLiteral() {
   int bytecode_flags = bytecode_iterator().GetFlag8Operand(2);
   int literal_flags =
       interpreter::CreateArrayLiteralFlags::FlagsBits::decode(bytecode_flags);
-  // Disable allocation site mementos. Only unoptimized code will collect
+  // Disable allocation site tracking. Only unoptimized code will collect
   // feedback about allocation site. Once the code is optimized we expect the
-  // data to converge. So, we disable allocation site mementos in optimized
+  // data to converge. So, we disable allocation site tracking in optimized
   // code. We can revisit this when we have data to the contrary.
-  literal_flags |= ArrayLiteral::kDisableMementos;
+  literal_flags |= ArrayLiteral::kDisableAllocationSiteTracking;
   uint32_t number_of_elements =
       array_boilerplate_description.constants_elements_length();
   static_assert(JSCreateLiteralArrayNode::FeedbackVectorIndex() == 0);
@@ -2608,7 +2608,8 @@ void BytecodeGraphBuilder::VisitGetTemplateObject() {
       javascript()->GetTemplateObject(description, shared_info(), source);
   DCHECK(IrOpcode::IsFeedbackCollectingOpcode(op->opcode()));
   Node* template_object = NewNode(op, feedback_vector_node());
-  environment()->BindAccumulator(template_object);
+  environment()->BindAccumulator(template_object,
+                                 Environment::kAttachFrameState);
 }
 
 Node* const* BytecodeGraphBuilder::GetCallArgumentsFromRegisters(
@@ -3530,13 +3531,13 @@ void BytecodeGraphBuilder::VisitGetSuperConstructor() {
 }
 
 void BytecodeGraphBuilder::VisitFindNonDefaultConstructorOrConstruct() {
-  Node* this_function =
+  Node* super_constructor =
       environment()->LookupRegister(bytecode_iterator().GetRegisterOperand(0));
   Node* new_target =
       environment()->LookupRegister(bytecode_iterator().GetRegisterOperand(1));
 
   Node* node = NewNode(javascript()->FindNonDefaultConstructorOrConstruct(),
-                       this_function, new_target);
+                       super_constructor, new_target);
 
   // The outputs of the JSFindNonDefaultConstructor node are [boolean_thing,
   // object_thing]. In some cases we reduce it to JSCreate, which has only one
@@ -3770,44 +3771,36 @@ void BytecodeGraphBuilder::VisitToBoolean() {
   environment()->BindAccumulator(value, Environment::kAttachFrameState);
 }
 
-void BytecodeGraphBuilder::VisitToNumber() {
+void BytecodeGraphBuilder::BuildToNumberOrToNumeric(Object::Conversion mode) {
   PrepareEagerCheckpoint();
   Node* object = environment()->LookupAccumulator();
 
-  FeedbackSlot slot = bytecode_iterator().GetSlotOperand(0);
+  BinaryOperationHint hint =
+      bytecode_iterator()
+          .GetEmbeddedOperationHint<v8::internal::BinaryOperationFeedback>();
   JSTypeHintLowering::LoweringResult lowering =
-      TryBuildSimplifiedToNumber(object, slot);
+      TryBuildSimplifiedToNumber(object, hint);
 
   Node* node = nullptr;
   if (lowering.IsSideEffectFree()) {
     node = lowering.value();
   } else {
     DCHECK(!lowering.Changed());
-    node = NewNode(javascript()->ToNumber(), object);
+    node = NewNode(mode == Object::Conversion::kToNumber
+                       ? javascript()->ToNumber()
+                       : javascript()->ToNumeric(),
+                   object);
   }
 
   environment()->BindAccumulator(node, Environment::kAttachFrameState);
 }
 
+void BytecodeGraphBuilder::VisitToNumber() {
+  BuildToNumberOrToNumeric(Object::Conversion::kToNumber);
+}
+
 void BytecodeGraphBuilder::VisitToNumeric() {
-  PrepareEagerCheckpoint();
-  Node* object = environment()->LookupAccumulator();
-
-  // If we have some kind of Number feedback, we do the same lowering as for
-  // ToNumber.
-  FeedbackSlot slot = bytecode_iterator().GetSlotOperand(0);
-  JSTypeHintLowering::LoweringResult lowering =
-      TryBuildSimplifiedToNumber(object, slot);
-
-  Node* node = nullptr;
-  if (lowering.IsSideEffectFree()) {
-    node = lowering.value();
-  } else {
-    DCHECK(!lowering.Changed());
-    node = NewNode(javascript()->ToNumeric(), object);
-  }
-
-  environment()->BindAccumulator(node, Environment::kAttachFrameState);
+  BuildToNumberOrToNumeric(Object::Conversion::kToNumeric);
 }
 
 void BytecodeGraphBuilder::VisitJump() { BuildJump(); }
@@ -4071,12 +4064,6 @@ void BytecodeGraphBuilder::VisitSuspendGenerator() {
   Node* suspend_id = jsgraph()->SmiConstant(
       bytecode_iterator().GetUnsignedImmediateOperand(3));
 
-  // The offsets used by the bytecode iterator are relative to a different base
-  // than what is used in the interpreter, hence the addition.
-  Node* offset =
-      jsgraph()->ConstantNoHole(bytecode_iterator().current_offset() +
-                                (BytecodeArray::kHeaderSize - kHeapObjectTag));
-
   const BytecodeLivenessState* liveness = bytecode_analysis().GetInLivenessFor(
       bytecode_iterator().current_offset());
 
@@ -4084,17 +4071,16 @@ void BytecodeGraphBuilder::VisitSuspendGenerator() {
   // are live.
   // TODO(leszeks): We could get this count from liveness rather than the
   // register list.
-  int value_input_count = 3 + parameter_count_without_receiver + register_count;
+  int value_input_count = 2 + parameter_count_without_receiver + register_count;
 
   Node** value_inputs = local_zone()->AllocateArray<Node*>(value_input_count);
   value_inputs[0] = generator;
   value_inputs[1] = suspend_id;
-  value_inputs[2] = offset;
 
   int count_written = 0;
   // Store the parameters.
   for (int i = 0; i < parameter_count_without_receiver; i++) {
-    value_inputs[3 + count_written++] =
+    value_inputs[2 + count_written++] =
         environment()->LookupRegister(bytecode_iterator().GetParameter(i));
   }
 
@@ -4104,9 +4090,9 @@ void BytecodeGraphBuilder::VisitSuspendGenerator() {
       int index_in_parameters_and_registers =
           parameter_count_without_receiver + i;
       while (count_written < index_in_parameters_and_registers) {
-        value_inputs[3 + count_written++] = jsgraph()->OptimizedOutConstant();
+        value_inputs[2 + count_written++] = jsgraph()->OptimizedOutConstant();
       }
-      value_inputs[3 + count_written++] =
+      value_inputs[2 + count_written++] =
           environment()->LookupRegister(interpreter::Register(i));
       DCHECK_EQ(count_written, index_in_parameters_and_registers + 1);
     }
@@ -4114,7 +4100,7 @@ void BytecodeGraphBuilder::VisitSuspendGenerator() {
 
   // Use the actual written count rather than the register count to create the
   // node.
-  MakeNode(javascript()->GeneratorStore(count_written), 3 + count_written,
+  MakeNode(javascript()->GeneratorStore(count_written), 2 + count_written,
            value_inputs, false);
 
   // TODO(leszeks): This over-approximates the liveness at exit, only the
@@ -4218,10 +4204,9 @@ void BytecodeGraphBuilder::VisitResumeGenerator() {
     }
   }
 
-  // Update the accumulator with the generator's input_or_debug_pos.
-  Node* input_or_debug_pos =
-      NewNode(javascript()->GeneratorRestoreInputOrDebugPos(), generator);
-  environment()->BindAccumulator(input_or_debug_pos);
+  // Update the accumulator with the generator's input.
+  Node* input = NewNode(javascript()->GeneratorRestoreInput(), generator);
+  environment()->BindAccumulator(input);
 }
 
 void BytecodeGraphBuilder::VisitWide() {
@@ -4538,12 +4523,12 @@ BytecodeGraphBuilder::TryBuildSimplifiedForInPrepare(Node* enumerator,
 
 JSTypeHintLowering::LoweringResult
 BytecodeGraphBuilder::TryBuildSimplifiedToNumber(Node* value,
-                                                 FeedbackSlot slot) {
+                                                 BinaryOperationHint hint) {
   Node* effect = environment()->GetEffectDependency();
   Node* control = environment()->GetControlDependency();
   JSTypeHintLowering::LoweringResult result =
       type_hint_lowering().ReduceToNumberOperation(value, effect, control,
-                                                   slot);
+                                                   hint);
   ApplyEarlyReduction(result);
   return result;
 }

@@ -6,6 +6,7 @@
 
 #include "src/snapshot/snapshot.h"
 
+#include "include/v8-cppgc.h"
 #include "src/api/api-inl.h"  // For OpenHandle.
 #include "src/base/numerics/safe_conversions.h"
 #include "src/baseline/baseline-batch-compiler.h"
@@ -25,6 +26,7 @@
 #include "src/snapshot/shared-heap-serializer.h"
 #include "src/snapshot/snapshot-utils.h"
 #include "src/snapshot/startup-serializer.h"
+#include "src/tracing/trace-event.h"
 #include "src/utils/memcopy.h"
 #include "src/utils/version.h"
 
@@ -258,7 +260,7 @@ void Snapshot::ClearReconstructableDataForSerialization(
 #if V8_ENABLE_WEBASSEMBLY
     // Clear the cached js-to-wasm wrappers.
     isolate->heap()->SetJSToWasmWrappers(
-        ReadOnlyRoots(isolate).empty_weak_fixed_array());
+        isolate->heap()->empty_protected_weak_fixed_array());
 #endif  // V8_ENABLE_WEBASSEMBLY
 
     // Must happen after heap iteration since SFI::DiscardCompiled may allocate.
@@ -676,18 +678,12 @@ uint32_t SnapshotImpl::ExtractNumContexts(const v8::StartupData* data) {
   return GetHeaderValue(data, kNumberOfContextsOffset);
 }
 
-uint32_t Snapshot::GetExpectedChecksum(const v8::StartupData* data) {
-  return SnapshotImpl::GetHeaderValue(data, SnapshotImpl::kChecksumOffset);
-}
-uint32_t Snapshot::CalculateChecksum(const v8::StartupData* data) {
-  return Checksum(SnapshotImpl::ChecksummedContent(data));
-}
-
 bool Snapshot::VerifyChecksum(const v8::StartupData* data) {
   base::ElapsedTimer timer;
   if (v8_flags.profile_deserialization) timer.Start();
-  uint32_t expected = GetExpectedChecksum(data);
-  uint32_t result = CalculateChecksum(data);
+  uint32_t expected =
+      SnapshotImpl::GetHeaderValue(data, SnapshotImpl::kChecksumOffset);
+  uint32_t result = Checksum(SnapshotImpl::ChecksummedContent(data));
   if (v8_flags.profile_deserialization) {
     double ms = timer.Elapsed().InMillisecondsF();
     PrintF("[Verifying snapshot checksum took %0.3f ms]\n", ms);
@@ -953,13 +949,8 @@ SnapshotCreatorImpl::SnapshotCreatorImpl(
     isolate_->set_array_buffer_allocator(params.array_buffer_allocator);
   }
   isolate_->set_api_external_references(params.external_references);
-  v8::CppHeap* cpp_heap = params.cpp_heap;
-  if (!cpp_heap) {
-    cpp_heap = v8::CppHeap::Create(i::V8::GetCurrentPlatform(),
-                                   CppHeapCreateParams{{}})
-                   .release();
-  }
-  isolate_->heap()->ConfigureHeap(params.constraints, *cpp_heap);
+  isolate_->heap()->ConfigureHeap(
+      params.constraints, std::unique_ptr<v8::CppHeap>(params.cpp_heap));
 
   InitInternal(params.snapshot_blob ? params.snapshot_blob
                                     : Snapshot::DefaultSnapshotBlob());
@@ -1018,7 +1009,7 @@ size_t SnapshotCreatorImpl::AddData(DirectHandle<NativeContext> context,
     list =
         direct_handle(Cast<ArrayList>(context->serialized_objects()), isolate_);
   }
-  size_t index = list->ulength().value();
+  const size_t index = list->length().value();
   list = ArrayList::Add(isolate_, list, obj);
   context->set_serialized_objects(*list);
   return index;
@@ -1036,7 +1027,7 @@ size_t SnapshotCreatorImpl::AddData(Address object) {
     list = direct_handle(
         Cast<ArrayList>(isolate_->heap()->serialized_objects()), isolate_);
   }
-  size_t index = list->ulength().value();
+  const size_t index = list->length().value();
   list = ArrayList::Add(isolate_, list, obj);
   isolate_->heap()->SetSerializedObjects(*list);
   return index;
@@ -1142,7 +1133,7 @@ StartupData SnapshotCreatorImpl::CreateBlob(
 
   // RO space is usually writable when serializing a snapshot s.t. preceding
   // heap initialization can also extend RO space. There are notable exceptions
-  // though, including --stress-snapshot and serializer cctests.
+  // though, including --stress-snapshot and serializer unittests.
   if (isolate_->heap()->read_only_space()->writable()) {
     // Promote objects from mutable heap spaces to read-only space prior to
     // serialization. Objects can be promoted if a) they are themselves

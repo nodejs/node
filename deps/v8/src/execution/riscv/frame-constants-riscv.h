@@ -62,7 +62,7 @@ class WasmLiftoffSetupFrameConstants : public TypedFrameConstants {
 
   // SP-relative.
   static constexpr int kWasmInstanceDataOffset = 2 * kSystemPointerSize;
-  static constexpr int kDeclaredFunctionIndexOffset = 1 * kSystemPointerSize;
+  static constexpr int kDefinedFunctionIndexOffset = 1 * kSystemPointerSize;
   static constexpr int kNativeModuleOffset = 0;
 };
 
@@ -81,6 +81,9 @@ class WasmDebugBreakFrameConstants : public TypedFrameConstants {
 
   static constexpr DoubleRegList kPushedFpRegs =
       wasm::kLiftoffAssemblerFpCacheRegs;
+
+  static constexpr Simd128RegList kPushedSimd128Regs =
+      wasm::kLiftoffAssemblerSimd128CacheRegs;
 
   static constexpr int kNumPushedGpRegisters = kPushedGpRegs.Count();
   static constexpr int kNumPushedFpRegisters = kPushedFpRegs.Count();

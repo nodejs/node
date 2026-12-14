@@ -15,7 +15,5 @@ const p = Promise.resolve(1);
 for (let i = 0; i < a.length; ++i) a[i] = p;
 testAsync(assert => {
   assert.plan(1);
-  Promise.all(a).then(assert.unreachable, reason => {
-    assert.equals(true, reason instanceof RangeError);
-  });
+  assert.throwsAsync(Promise.all(a), RangeError);
 });

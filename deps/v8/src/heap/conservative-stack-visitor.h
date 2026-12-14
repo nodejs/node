@@ -86,7 +86,7 @@ class V8_EXPORT_PRIVATE ConservativeStackVisitor
   static constexpr bool kOnlyVisitMainV8Cage = false;
 
   static bool FilterPage(const MemoryChunk* chunk) {
-    return v8_flags.sticky_mark_bits || !chunk->IsFromPage();
+    return !chunk->IsFromPage();
   }
   static bool FilterLargeObject(Tagged<HeapObject>, MapWord) { return true; }
   static bool FilterNormalObject(Tagged<HeapObject>, MapWord, MarkingBitmap*) {

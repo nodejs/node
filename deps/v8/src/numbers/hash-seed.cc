@@ -5,6 +5,7 @@
 #include "src/numbers/hash-seed.h"
 
 #include <cstddef>
+#include <iterator>
 
 #include "src/execution/isolate.h"
 #include "src/flags/flags.h"
@@ -70,7 +71,7 @@ static constexpr HashSeed::Data kDefaultSeed = [] {
 
 }  // anonymous namespace
 
-static_assert(HashSeed::kSecretsCount == arraysize(RAPIDHASH_DEFAULT_SECRET));
+static_assert(HashSeed::kSecretsCount == std::size(RAPIDHASH_DEFAULT_SECRET));
 const HashSeed::Data* const HashSeed::kDefaultData = &kDefaultSeed;
 
 #ifdef V8_ENABLE_SEEDED_ARRAY_INDEX_HASH

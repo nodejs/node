@@ -110,10 +110,6 @@ void DefaultWasmAsyncResolvePromiseCallback(
     v8::Local<v8::Promise::Resolver> resolver,
     v8::Local<v8::Value> compilation_result, WasmAsyncSuccess success);
 
-namespace heap {
-class HeapTester;
-}  // namespace heap
-
 namespace maglev {
 class MaglevConcurrentDispatcher;
 }  // namespace maglev
@@ -123,6 +119,7 @@ class Stack;
 }  // namespace regexp
 
 class AddressToIndexHashMap;
+class AllocationSiteCache;
 class AstStringConstants;
 class Bootstrapper;
 class BuiltinsConstantsTableBuilder;
@@ -158,12 +155,11 @@ class PersistentHandlesList;
 class ReadOnlyArtifacts;
 class RootVisitor;
 class SetupIsolateDelegate;
-class SharedStructTypeRegistry;
 class Simulator;
 class SnapshotData;
 class StackFrame;
-class StringForwardingTable;
 class StringTable;
+class PrototypeHasCache;
 class StubCache;
 class ThreadManager;
 class ThreadState;
@@ -205,6 +201,7 @@ namespace wasm {
 #if V8_ENABLE_DRUMBRAKE
 class WasmExecutionTimer;
 #endif  // V8_ENABLE_DRUMBRAKE
+class LiftoffCompilationContext;
 class WasmCodeLookupCache;
 class WasmOrphanedGlobalHandle;
 }
@@ -493,21 +490,25 @@ V8_EXPORT_PRIVATE void FreeCurrentEmbeddedBlob();
 
 using DebugObjectCache = std::vector<Handle<HeapObject>>;
 
+START_ALLOW_USE_DEPRECATED()
+using ModifyCodeGenCallbackLegacy = ModifyCodeGenerationFromStringsCallback2;
+END_ALLOW_USE_DEPRECATED()
+
 #define ISOLATE_INIT_LIST(V)                                                \
   /* Assembler state. */                                                    \
   V(FatalErrorCallback, exception_behavior, nullptr)                        \
   V(OOMErrorCallbackWithData, oom_behavior, nullptr)                        \
   V(void*, oom_callback_data, nullptr)                                      \
   V(LogEventCallback, event_logger, nullptr)                                \
-  V(ModifyCodeGenerationFromStringsCallback2, modify_code_gen_callback,     \
-    nullptr)                                                                \
+  V(ModifyCodeGenCallbackLegacy, modify_code_gen_callback, nullptr)         \
+  V(HostGetCodeForEvalCallback, host_get_code_for_eval_callback, nullptr)   \
+  V(HostEnsureCanCompileStringsCallback,                                    \
+    host_ensure_can_compile_strings_callback, nullptr)                      \
   V(DynamicScriptCompiledFromEmbedderCallback, dynamic_script_callback,     \
     nullptr)                                                                \
   V(AllowWasmCodeGenerationCallback, allow_wasm_code_gen_callback, nullptr) \
   V(WasmModuleCallback, wasm_module_callback, nullptr)                      \
-  V(ExtensionCallback, deprecated_wasm_module_callback, nullptr)            \
   V(WasmInstanceCallback, wasm_instance_callback, nullptr)                  \
-  V(ExtensionCallback, deprecated_wasm_instance_callback, nullptr)          \
   V(SharedArrayBufferConstructorEnabledCallback,                            \
     sharedarraybuffer_constructor_enabled_callback, nullptr)                \
   V(WasmStreamingCallback, wasm_streaming_callback, nullptr)                \
@@ -549,6 +550,7 @@ using DebugObjectCache = std::vector<Handle<HeapObject>>;
   V(bool, compilation_assert, true)                                         \
   V(bool, no_exception_assert, true)                                        \
   V(bool, js_object_modification_assert, true)                              \
+  V(bool, allow_side_effects_in_interrupt_handler, true)                    \
   V(uint32_t, wasm_switch_to_the_central_stack_counter, 0)
 
 #define THREAD_LOCAL_TOP_ACCESSOR(type, name)                         \
@@ -586,7 +588,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   // and reused on subsequent entries.
   class PerIsolateThreadData {
    public:
-    PerIsolateThreadData(Isolate* isolate, ThreadId thread_id)
+    PerIsolateThreadData(Isolate* isolate, base::ThreadId thread_id)
         : isolate_(isolate),
           thread_id_(thread_id),
           stack_limit_(0),
@@ -601,7 +603,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
     PerIsolateThreadData(const PerIsolateThreadData&) = delete;
     PerIsolateThreadData& operator=(const PerIsolateThreadData&) = delete;
     Isolate* isolate() const { return isolate_; }
-    ThreadId thread_id() const { return thread_id_; }
+    base::ThreadId thread_id() const { return thread_id_; }
 
     FIELD_ACCESSOR(uintptr_t, stack_limit)
     FIELD_ACCESSOR(ThreadState*, thread_state)
@@ -609,13 +611,13 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
     FIELD_ACCESSOR(Simulator*, simulator)
 #endif
 
-    bool Matches(Isolate* isolate, ThreadId thread_id) const {
+    bool Matches(Isolate* isolate, base::ThreadId thread_id) const {
       return isolate_ == isolate && thread_id_ == thread_id;
     }
 
    private:
     Isolate* isolate_;
-    ThreadId thread_id_;
+    base::ThreadId thread_id_;
     uintptr_t stack_limit_;
     ThreadState* thread_state_;
 
@@ -720,7 +722,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
 
   // Find the PerThread for given (isolate, thread) combination
   // If one does not yet exist, return null.
-  PerIsolateThreadData* FindPerThreadDataForThread(ThreadId thread_id);
+  PerIsolateThreadData* FindPerThreadDataForThread(base::ThreadId thread_id);
 
   // Discard the PerThread for this particular (isolate, thread) combination
   // If one does not yet exist, no-op.
@@ -782,17 +784,6 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
     return OwnsStringTables() ? string_table_.get()
                               : shared_space_isolate()->string_table_.get();
   }
-  StringForwardingTable* string_forwarding_table() const {
-    return OwnsStringTables()
-               ? string_forwarding_table_.get()
-               : shared_space_isolate()->string_forwarding_table_.get();
-  }
-
-  SharedStructTypeRegistry* shared_struct_type_registry() const {
-    return is_shared_space_isolate()
-               ? shared_struct_type_registry_.get()
-               : shared_space_isolate()->shared_struct_type_registry_.get();
-  }
 
   // Access to top context (where the current function object was created).
   Tagged<Context> context() const { return thread_local_top()->context_; }
@@ -826,10 +817,10 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   }
 
   // Access to current thread id.
-  inline void set_thread_id(ThreadId id) {
+  inline void set_thread_id(base::ThreadId id) {
     thread_local_top()->thread_id_.store(id, std::memory_order_relaxed);
   }
-  inline ThreadId thread_id() const {
+  inline base::ThreadId thread_id() const {
     return thread_local_top()->thread_id_.load(std::memory_order_relaxed);
   }
 
@@ -911,6 +902,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   //   objects which are partially deserialized.
   // - The snapshot generator being invoked on GC can trigger DCHECKs where the
   //   graph is not yet consistent.
+  // - ObjectStatsCollector cannot walk partially deserialized objects.
   //
   // TODO(leszeks): Make the verifier a bit more deserialization compatible.
   void RegisterDeserializerStarted() { ++num_active_deserializers_; }
@@ -951,13 +943,15 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   class V8_NODISCARD ExceptionScope {
    public:
     // Scope currently can only be used for regular exceptions,
-    // not termination exception.
+    // not termination exception. Saves and restores both the pending exception
+    // and pending message.
     inline explicit ExceptionScope(Isolate* isolate);
     inline ~ExceptionScope();
 
    private:
     Isolate* isolate_;
     Handle<Object> exception_;
+    Handle<Object> pending_message_;
   };
 
   void SetCaptureStackTraceForUncaughtExceptions(
@@ -968,9 +962,12 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
       v8::Isolate::AbortOnUncaughtExceptionCallback callback);
 
   enum PrintStackMode { kPrintStackConcise, kPrintStackVerbose };
-  void PrintCurrentStackTrace(std::ostream& out,
-                              PrintCurrentStackTraceFilterCallback
-                                  should_include_frame_callback = nullptr);
+  void PrintCurrentStackTrace(
+      std::ostream& out,
+      PrintCurrentStackTraceFilterCallback should_include_frame_callback =
+          nullptr,
+      PrintCurrentStackTraceWithOriginFilterCallback origin_filter_callback =
+          nullptr);
   void PrintStack(StringStream* accumulator,
                   PrintStackMode mode = kPrintStackVerbose,
                   AllowAllocation allow_allocation = AllowAllocation{true});
@@ -1139,11 +1136,43 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   Tagged<Object> StackOverflow();
   Tagged<Object> TerminateExecution();
   void CancelTerminateExecution();
+  V8_WARN_UNUSED_RESULT bool CheckTerminationAfterCallback();
+
+  // Returns true if a termination exception caught by |try_catch| must be
+  // propagated rather than swallowed, because |try_catch| has an enclosing
+  // v8::TryCatch handler, execution is still nested inside an outer V8 API
+  // call (!CallDepthIsZero()), or side-effect checking is active.
+  // v8::debug::SideEffectCheckScope may span multiple sequential top-level V8
+  // API calls where CallDepthIsZero() is true between calls, and the
+  // side-effect termination exception must remain pending until
+  // Debug::StopSideEffectCheckMode() converts it into an EvalError.
+  bool MustPropagateTerminationException(const v8::TryCatch* try_catch) const;
 
   void RequestInterrupt(InterruptCallback callback, void* data);
   void InvokeApiInterruptCallbacks();
 
   bool is_executing_api_interrupt() const { return api_interrupt_depth_ > 0; }
+
+  class V8_NODISCARD PauseApiInterruptScopeForTesting final {
+   public:
+    explicit PauseApiInterruptScopeForTesting(Isolate* isolate)
+        : isolate_(isolate), saved_depth_(isolate->api_interrupt_depth_) {
+      DCHECK_LT(0, saved_depth_);
+      isolate_->api_interrupt_depth_ = 0;
+    }
+    ~PauseApiInterruptScopeForTesting() {
+      DCHECK_EQ(0, isolate_->api_interrupt_depth_);
+      isolate_->api_interrupt_depth_ = saved_depth_;
+    }
+    PauseApiInterruptScopeForTesting(const PauseApiInterruptScopeForTesting&) =
+        delete;
+    PauseApiInterruptScopeForTesting& operator=(
+        const PauseApiInterruptScopeForTesting&) = delete;
+
+   private:
+    Isolate* const isolate_;
+    const int saved_depth_;
+  };
 
   void RequestInvalidateNoProfilingProtector();
 
@@ -1367,6 +1396,9 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   StubCache* load_stub_cache() const { return load_stub_cache_; }
   StubCache* store_stub_cache() const { return store_stub_cache_; }
   StubCache* define_own_stub_cache() const { return define_own_stub_cache_; }
+  PrototypeHasCache* prototype_has_cache() const {
+    return prototype_has_cache_;
+  }
   Deoptimizer* GetAndClearCurrentDeoptimizer() {
     Deoptimizer* result = current_deoptimizer_;
     CHECK_NOT_NULL(result);
@@ -1402,6 +1434,10 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
     return descriptor_lookup_cache_;
   }
 
+  AllocationSiteCache* allocation_site_cache() const {
+    return isolate_data_.allocation_site_cache();
+  }
+
   V8_INLINE HandleScopeData* handle_scope_data() {
     return &isolate_data_.handle_scope_data_;
   }
@@ -1422,6 +1458,8 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   }
   wasm::WasmOrphanedGlobalHandle* NewWasmOrphanedGlobalHandle();
   wasm::StackPool& stack_pool() { return stack_pool_; }
+  wasm::LiftoffCompilationContext* wasm_liftoff_context();
+  void ReleaseWasmLiftoffContext();
 #endif  // V8_ENABLE_WEBASSEMBLY
 
   GlobalHandles* global_handles() const { return global_handles_; }
@@ -1594,16 +1632,24 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
 
   bool initialized_from_snapshot() { return initialized_from_snapshot_; }
 
-  bool NeedsSourcePositions() const;
+  // Returns true if source positions and eager Script line ends computation
+  // are needed. Implies NeedsSourcePositionTables().
+  bool NeedsSourcePositionsAndLineEnds() const;
 
   bool IsLoggingCodeCreation() const;
 
   bool AllowsCodeCompaction() const;
 
-  bool NeedsDetailedOptimizedCodeLineInfo() const;
+  // Returns true if source position tables are needed for bytecode and
+  // optimized code (without necessarily eagerly computing Script line ends).
+  bool NeedsSourcePositionTables() const;
 
   bool is_best_effort_code_coverage() const {
     return code_coverage_mode() == debug::CoverageMode::kBestEffort;
+  }
+
+  bool requires_bytecode_for_code_coverage() const {
+    return !is_best_effort_code_coverage();
   }
 
   bool is_precise_count_code_coverage() const {
@@ -1684,8 +1730,10 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
       kDefaultSimpleDateFormatForTime, kDefaultSimpleDateFormatForDate};
   static constexpr int kICUObjectCacheTypeCount = 5;
 
-  icu::UMemory* get_cached_icu_object(ICUObjectCacheType cache_type,
-                                      DirectHandle<Object> locales);
+  // Returns a shared_ptr, not a raw pointer, so that the object stays alive
+  // while the caller uses it, even if the cache entry is replaced.
+  std::shared_ptr<icu::UMemory> get_cached_icu_object(
+      ICUObjectCacheType cache_type, DirectHandle<Object> locales);
   void set_icu_object_in_cache(ICUObjectCacheType cache_type,
                                DirectHandle<Object> locales,
                                std::shared_ptr<icu::UMemory> obj);
@@ -1714,8 +1762,6 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
     UpdateNoElementsProtectorOnSetElement(object);
   }
   void UpdateTypedArraySpeciesLookupChainProtectorOnSetPrototype(
-      DirectHandle<JSObject> object);
-  void UpdateNumberStringNotRegexpLikeProtectorOnSetPrototype(
       DirectHandle<JSObject> object);
   void UpdateNoElementsProtectorOnNormalizeElements(
       DirectHandle<JSObject> object) {
@@ -1889,8 +1935,12 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
 #endif  // V8_ENABLE_JAVASCRIPT_PROMISE_HOOKS
 
   bool HasContextPromiseHooks() const {
+#ifdef V8_ENABLE_JAVASCRIPT_PROMISE_HOOKS
     return PromiseHookFields::HasContextPromiseHook::decode(
         promise_hook_flags_);
+#else
+    return false;
+#endif  // V8_ENABLE_JAVASCRIPT_PROMISE_HOOKS
   }
 
   Address promise_hook_flags_address() {
@@ -1899,10 +1949,6 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
 
   static constexpr int promise_hook_flags_offset() {
     return offsetof(Isolate, promise_hook_flags_);
-  }
-
-  Address promise_hook_address() {
-    return reinterpret_cast<Address>(&promise_hook_);
   }
 
   Address async_event_delegate_address() {
@@ -1919,14 +1965,21 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
 
   void SetReleaseCppHeapCallback(v8::Isolate::ReleaseCppHeapCallback callback);
 
-  void RunReleaseCppHeapCallback(std::unique_ptr<v8::CppHeap> cpp_heap);
+  void RunReleaseCppHeapCallback(std::unique_ptr<CppHeap> cpp_heap);
   std::shared_ptr<bool> cpp_heap_isolate_alive_token() const;
 
+#ifdef V8_ENABLE_PROMISE_HOOKS
   void SetPromiseHook(PromiseHook hook);
   void RunPromiseHook(PromiseHookType type, DirectHandle<JSPromise> promise,
                       DirectHandle<Object> parent);
   void RunAllPromiseHooks(PromiseHookType type, DirectHandle<JSPromise> promise,
                           DirectHandle<Object> parent);
+#else
+  void RunPromiseHook(PromiseHookType type, DirectHandle<JSPromise> promise,
+                      DirectHandle<Object> parent) {}
+  void RunAllPromiseHooks(PromiseHookType type, DirectHandle<JSPromise> promise,
+                          DirectHandle<Object> parent) {}
+#endif  // V8_ENABLE_PROMISE_HOOKS
   void UpdatePromiseHookProtector();
   void PromiseHookStateUpdated();
 
@@ -2091,24 +2144,6 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
       DirectHandle<NativeContext>, DirectHandle<JSObject> Error,
       DirectHandle<JSArray> sites);
   bool HasPrepareStackTraceCallback() const;
-
-  void SetAddCrashKeyCallback(AddCrashKeyCallback callback);
-  void AddCrashKey(CrashKeyId id, const std::string& value) {
-    if (add_crash_key_callback_) {
-      add_crash_key_callback_(id, value);
-    }
-  }
-
-  v8::CrashKey AllocateCrashKeyString(const char key[], CrashKeySize size);
-  v8::CrashKey AddCrashKeyString(const char key[], CrashKeySize size,
-                                 std::string_view value);
-  void SetCrashKeyString(CrashKey crash_key, std::string_view value);
-
-  void SetCrashKeyStringCallbacks(
-      AllocateCrashKeyStringCallback allocate_callback,
-      SetCrashKeyStringCallback set_callback);
-
-  bool HasCrashKeyStringCallbacks();
 
 #if defined(V8_ENABLE_ETW_STACK_WALKING)
   // Specifies the callback called when an ETW tracing session starts.
@@ -2348,13 +2383,12 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   Tagged<Object> current_microtask_native_context() const {
     return isolate_data_.current_microtask_native_context_;
   }
-  void set_current_microtask_native_context(Tagged<Object> context) {
-    isolate_data_.current_microtask_native_context_ = context;
+  void ClearCurrentMicrotaskQueueCache() {
+    isolate_data_.ClearCurrentMicrotaskQueueCache();
   }
-  Address current_microtask_native_context_address() {
-    return reinterpret_cast<Address>(
-        &isolate_data_.current_microtask_native_context_);
-  }
+#ifdef VERIFY_HEAP
+  void VerifyCurrentMicrotaskQueueCache();
+#endif  // VERIFY_HEAP
 
   struct PromiseHookFields {
     using HasContextPromiseHook = base::BitField<bool, 0, 1>;
@@ -2390,7 +2424,11 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   }
 #endif  // V8_ENABLE_DRUMBRAKE
 
-  bool owns_shareable_data() { return owns_shareable_data_; }
+  bool owns_shareable_data() const {
+    DCHECK_EQ(owns_shareable_data_, !isolate_data_.uses_shared_heap_flag_ ||
+                                        is_shared_space_isolate());
+    return owns_shareable_data_;
+  }
 
   bool log_object_relocation() const { return log_object_relocation_; }
 
@@ -2406,17 +2444,10 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
 
 #if V8_ENABLE_WEBASSEMBLY
   bool IsOnCentralStack();
+  bool IsOnCentralStack(Address addr);
   std::vector<std::unique_ptr<wasm::StackMemory>>& wasm_stacks() {
     return wasm_stacks_;
   }
-
-  // Centralizes all the shared logic for switching stacks: saving the register
-  // state, updating the active stack, the stack pointer, the stack limit, the
-  // central stack info, ...
-  template <wasm::JumpBuffer::StackState new_state_of_old_stack,
-            wasm::JumpBuffer::StackState expected_target_state>
-  void SwitchStacks(wasm::StackMemory* from, wasm::StackMemory* to, Address sp,
-                    Address fp, Address pc);
 
   // Retires {stack}, to be called when returning or throwing from this
   // stack.
@@ -2426,6 +2457,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   void RetireWasmStack(wasm::StackMemory* stack);
 #else
   bool IsOnCentralStack() { return true; }
+  bool IsOnCentralStack(Address addr) { return true; }
 #endif
 
   // Access to the global "locals block list cache". Caches outer-stack
@@ -2475,8 +2507,8 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   // kNotAssigned in ScopeInfo, making the kNotAssigned flag unreliable for
   // constant-folding optimizations in this isolate.
   bool is_context_slot_not_assigned_unreliable() const {
-    return context_slot_not_assigned_is_unreliable_.load(
-        std::memory_order_relaxed);
+    DCHECK_EQ(base::ThreadId::Current(), thread_id());
+    return is_context_slot_not_assigned_unreliable_;
   }
 
   void MarkContextSlotNotAssignedIsUnreliable();
@@ -2547,19 +2579,19 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
    public:
     ThreadDataTable() = default;
 
-    PerIsolateThreadData* Lookup(ThreadId thread_id);
+    PerIsolateThreadData* Lookup(base::ThreadId thread_id);
     void Insert(PerIsolateThreadData* data);
     void Remove(PerIsolateThreadData* data);
     void RemoveAllThreads();
 
    private:
     struct Hasher {
-      std::size_t operator()(const ThreadId& t) const {
+      std::size_t operator()(const base::ThreadId& t) const {
         return std::hash<int>()(t.ToInteger());
       }
     };
 
-    std::unordered_map<ThreadId, PerIsolateThreadData*, Hasher> table_;
+    std::unordered_map<base::ThreadId, PerIsolateThreadData*, Hasher> table_;
   };
 
   // These items form a stack synchronously with threads Enter'ing and Exit'ing
@@ -2602,8 +2634,12 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   void NotifyExceptionPropagationCallback();
 
   bool HasIsolatePromiseHooks() const {
+#ifdef V8_ENABLE_PROMISE_HOOKS
     return PromiseHookFields::HasIsolatePromiseHook::decode(
         promise_hook_flags_);
+#else
+    return false;
+#endif  // V8_ENABLE_PROMISE_HOOKS
   }
 
   bool HasAsyncEventDelegate() const {
@@ -2612,12 +2648,6 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   }
 
   void AddCrashKeysForIsolateAndHeapPointers();
-
-#if V8_ENABLE_WEBASSEMBLY
-  bool IsOnCentralStack(Address addr);
-#else
-  bool IsOnCentralStack(Address addr) { return true; }
-#endif
 
   // This class contains a collection of data accessible from both C++ runtime
   // and compiled code (including assembly stubs, builtins, interpreter bytecode
@@ -2635,9 +2665,8 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   Heap heap_;
   ReadOnlyHeap* read_only_heap_ = nullptr;
 
-  // These are guaranteed empty when !OwnsStringTables().
+  // Guaranteed empty when !OwnsStringTables().
   std::unique_ptr<StringTable> string_table_;
-  std::unique_ptr<StringForwardingTable> string_forwarding_table_;
 
   const int id_;
   std::atomic<EntryStackItem*> entry_stack_ = nullptr;
@@ -2659,6 +2688,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   StubCache* load_stub_cache_ = nullptr;
   StubCache* store_stub_cache_ = nullptr;
   StubCache* define_own_stub_cache_ = nullptr;
+  PrototypeHasCache* prototype_has_cache_ = nullptr;
   Deoptimizer* current_deoptimizer_ = nullptr;
   bool deoptimizer_lazy_throw_ = false;
   MaterializedObjectStore* materialized_object_store_ = nullptr;
@@ -2695,7 +2725,9 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   base::RandomNumberGenerator* random_number_generator_ = nullptr;
   base::RandomNumberGenerator* fuzzer_rng_ = nullptr;
   v8::Isolate::ReleaseCppHeapCallback release_cpp_heap_callback_ = nullptr;
+#ifdef V8_ENABLE_PROMISE_HOOKS
   PromiseHook promise_hook_ = nullptr;
+#endif  // V8_ENABLE_PROMISE_HOOKS
   HostImportModuleDynamicallyCallback host_import_module_dynamically_callback_ =
       nullptr;
   HostImportModuleWithPhaseDynamicallyCallback
@@ -2705,7 +2737,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
 
   std::atomic<bool> battery_saver_mode_enabled_ = false;
   std::atomic<bool> memory_saver_mode_enabled_ = false;
-  std::atomic<bool> context_slot_not_assigned_is_unreliable_ = false;
+  bool is_context_slot_not_assigned_unreliable_ = false;
 
   // Helper function for RunHostImportModuleDynamicallyCallback.
   // Unpacks import attributes, if present, from the second argument to dynamic
@@ -2959,11 +2991,6 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   // Stores the isolate containing the shared space.
   std::optional<Isolate*> shared_space_isolate_;
 
-  // Used to deduplicate registered SharedStructType shapes.
-  //
-  // This is guaranteed empty when !is_shared_space_isolate().
-  std::unique_ptr<SharedStructTypeRegistry> shared_struct_type_registry_;
-
 #ifdef V8_COMPRESS_POINTERS
   // Stores the external pointer table space for the shared external pointer
   // table.
@@ -3000,15 +3027,8 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
 #endif  // V8_ENABLE_DRUMBRAKE
   wasm::WasmOrphanedGlobalHandle* wasm_orphaned_handle_ = nullptr;
   wasm::StackPool stack_pool_;
+  std::unique_ptr<wasm::LiftoffCompilationContext> wasm_liftoff_context_;
 #endif  // V8_ENABLE_WEBASSEMBLY
-
-  // Enables the host application to provide a mechanism for recording a
-  // predefined set of data as crash keys to be used in postmortem debugging
-  // in case of a crash.
-  AddCrashKeyCallback add_crash_key_callback_ = nullptr;
-
-  AllocateCrashKeyStringCallback allocate_crash_key_string_callback_;
-  SetCrashKeyStringCallback set_crash_key_string_callback_;
 
 #ifdef V8_ENABLE_WASM_SIMD256_REVEC
   compiler::turboshaft::WasmRevecVerifier* wasm_revec_verifier_for_test_ =
@@ -3028,7 +3048,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
 #endif
 
 #ifdef V8_ENABLE_CHECKS
-  ThreadId current_thread_id_;
+  base::ThreadId current_thread_id_ = base::ThreadId::Invalid();
   int current_thread_counter_ = 0;
 #endif
 
@@ -3036,7 +3056,6 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
 
   friend class HandleScopeImplementer;
   friend class GlobalSafepoint;
-  friend class heap::HeapTester;
   friend class IsolateForPointerCompression;
   friend class IsolateForSandbox;
   friend class IsolateGroup;
@@ -3140,7 +3159,7 @@ class StackLimitCheck {
   static bool HasOverflowed(LocalIsolate* local_isolate);
 
   // Use this to check for stack-overflow when entering runtime from JS code.
-  bool JsHasOverflowed(uintptr_t gap = 0) const;
+  V8_EXPORT_PRIVATE bool JsHasOverflowed(uintptr_t gap = 0) const;
 
 #if V8_ENABLE_WEBASSEMBLY
   // Use this to check for stack-overflow when entering runtime from Wasm code.
@@ -3174,14 +3193,35 @@ class StackLimitCheck {
 
 // This macro may be used in context that disallows JS execution.
 // That is why it checks only for a stack overflow and termination.
-#define STACK_CHECK(isolate, result_value)                                     \
+#define STACK_CHECK_VALUE(isolate, result_value)                               \
   do {                                                                         \
-    StackLimitCheck stack_check(isolate);                                      \
+    internal::Isolate* __isolate__ = (isolate);                                \
+    internal::StackLimitCheck stack_check(__isolate__);                        \
     if (V8_UNLIKELY(stack_check.InterruptRequested()) &&                       \
         V8_UNLIKELY(stack_check.HandleStackOverflowAndTerminationRequest())) { \
       return result_value;                                                     \
     }                                                                          \
   } while (false)
+
+#define STACK_CHECK(isolate) STACK_CHECK_VALUE(isolate, internal::kNullMaybe)
+
+// Unlike STACK_CHECK*, STACK_OVERFLOW_CHECK* checks only for physical stack
+// overflow and intentionally skips pending termination interrupts. Use this
+// only in bounded, side-effect-free helpers (e.g. JSWrappedFunction name and
+// length getters) where turning a pending termination request into an
+// exception would break callers.
+#define STACK_OVERFLOW_CHECK_VALUE(isolate, result_value) \
+  do {                                                    \
+    internal::Isolate* __isolate__ = (isolate);           \
+    internal::StackLimitCheck stack_check(__isolate__);   \
+    if (V8_UNLIKELY(stack_check.HasOverflowed())) {       \
+      __isolate__->StackOverflow();                       \
+      return result_value;                                \
+    }                                                     \
+  } while (false)
+
+#define STACK_OVERFLOW_CHECK(isolate) \
+  STACK_OVERFLOW_CHECK_VALUE(isolate, internal::kNullMaybe)
 
 class StackTraceFailureMessage {
  public:
@@ -3222,7 +3262,7 @@ class V8_NODISCARD MutexGuardIfOffThread<Isolate> final {
   MutexGuardIfOffThread(base::Mutex* mutex, Isolate* isolate) {
     DCHECK_NOT_NULL(mutex);
     DCHECK_NOT_NULL(isolate);
-    DCHECK_EQ(ThreadId::Current(), isolate->thread_id());
+    DCHECK_EQ(base::ThreadId::Current(), isolate->thread_id());
   }
 
   MutexGuardIfOffThread(const MutexGuardIfOffThread&) = delete;

@@ -298,17 +298,13 @@ std::unique_ptr<InstanceTypeTree> AssignInstanceTypes() {
 //   subclasses sharing the IT.
 // - debug_reader_classes_range: triples of (ClassName, FIRST_TYPE, LAST_TYPE)
 //   for classes with a body spanning a contiguous IT range.
-// Body-less Torque declarations (`extern class X extends Y;`) get no entry
-// in the debug-reader lists -- Torque emits no TqClass for them.
-// The `it_list_*` streams below reproduce metagen's
-// INSTANCE_TYPE_LIST_{SINGLE,MULTIPLE,RANGE} buckets (instance_types.py)
-// so the torque path (V8_USE_METAGEN=0) can drive the same
-// instance-type-checker.h / instance-type-inl.h consumers as metagen.
-// Unlike the debug-reader lists, these include body-less declarations
-// (HasUndefinedLayout()), because the checkers map IT -> class for every
-// IT-bearing class, not just those Torque has a layout for.
-// TODO(jgruber): remove together with the V8_USE_METAGEN switch
-// once metagen is the sole instance-type generator.
+// Classes declared without a body (`extern class X extends Y;`) are not in
+// the debug reader lists, since Torque emits no TqClass for them.
+// The `it_list_*` streams are the INSTANCE_TYPE_LIST_{SINGLE,MULTIPLE,RANGE}
+// lists that metagen emits (see tools/metagen/instance_types.py), for builds
+// with V8_USE_METAGEN=0. They include classes without a body, because the
+// checkers need every class with an instance type.
+// TODO(jgruber): Remove with the V8_USE_METAGEN switch.
 void PrintInstanceTypes(InstanceTypeTree* root, std::ostream& definitions,
                         std::ostream& values,
                         std::ostream& debug_reader_classes_single,
@@ -322,13 +318,12 @@ void PrintInstanceTypes(InstanceTypeTree* root, std::ostream& definitions,
       CapifyStringWithUnderscores(root->type->name()) + "_TYPE";
   std::string inner_indent = indent;
 
-  // Every type gets FIRST_/LAST_ range markers, aliasing the sole value for
-  // single-instance-type classes. Generated CSA references the range markers
-  // unconditionally (see GetClassInstanceTypeRange), so the single-vs-range
-  // decision in DownCastForTorqueClass is made against the values in the
-  // active instance-types.h (which may be metagen's, whose class hierarchy
-  // can diverge from Torque's) instead of being baked in at Torque codegen
-  // time.
+  // Every class gets FIRST_ and LAST_ constants, also one with a single
+  // value. Generated CSA code uses them for every class (see
+  // GetClassInstanceTypeRange), so DownCastForTorqueClass chooses between an
+  // equality check and a range check from the values in the instance-types.h
+  // that is compiled in. That can be metagen's, whose class hierarchy can
+  // differ from Torque's.
   definitions << indent << "V(FIRST_" << type_name << ", " << root->start
               << ") \\\n";
   if (root->num_values > 1) {
@@ -404,9 +399,9 @@ void ImplementationVisitor::GenerateInstanceTypes(
                        it_list_multiple, it_list_range, "  ");
   }
 
-  // Emit `torque-generated/instance-types.h`: IT enum + IT-name list. Pure
-  // IT concern; consumed via src/objects/instance-types-gen.h's forwarder
-  // when V8_USE_METAGEN is 0.
+  // Emit `torque-generated/instance-types.h`: the instance types and the list
+  // of their names. src/objects/instance-types-gen.h includes it when
+  // V8_USE_METAGEN is 0.
   std::stringstream header;
   const std::string file_name = "instance-types.h";
   {
@@ -426,12 +421,11 @@ void ImplementationVisitor::GenerateInstanceTypes(
   }
   WriteFile(output_directory + "/" + file_name, header.str());
 
-  // Emit `torque-generated/debug-reader-classes-list.h`: layout-availability
-  // concern (which classes Torque has a body for, and therefore emits a
-  // TqClass debug reader for). Consumed by tools/debug_helper and
-  // tools/gen-postmortem-metadata.py. Separate file (and separate include
-  // guard) from instance-types.h so consumers can include it independently
-  // of the IT enum, which they get from metagen via the forwarder.
+  // Emit `torque-generated/debug-reader-classes-list.h`: the classes with a
+  // Torque body, for which Torque emits a TqClass debug reader. Used by
+  // tools/debug_helper and tools/gen-postmortem-metadata.py. It is a separate
+  // file because its users get the instance types from metagen, through
+  // src/objects/instance-types-gen.h.
   std::stringstream debug_classes_header;
   const std::string debug_classes_file = "debug-reader-classes-list.h";
   {
@@ -466,13 +460,10 @@ void ImplementationVisitor::GenerateInstanceTypes(
             debug_classes_header.str());
 
   // Emit `torque-generated/instance-type-checker-lists.h`: the
-  // INSTANCE_TYPE_LIST_{SINGLE,MULTIPLE,RANGE} buckets that metagen emits
-  // into metagen/instance-types.h. Provided here so the torque path
-  // (V8_USE_METAGEN=0) can satisfy the same consumers. It is
-  // included only from src/objects/instance-types-gen.h's #else (torque)
-  // branch and is additionally guarded below, so the metagen path never
-  // sees it. Remove this file (and the #else include) once metagen is the
-  // sole instance-type generator.
+  // INSTANCE_TYPE_LIST_{SINGLE,MULTIPLE,RANGE} lists, which metagen emits
+  // into metagen/instance-types.h. Only src/objects/instance-types-gen.h
+  // includes this file, and only with V8_USE_METAGEN=0. Remove it with the
+  // V8_USE_METAGEN switch.
   std::stringstream it_lists_header;
   const std::string it_lists_file = "instance-type-checker-lists.h";
   {

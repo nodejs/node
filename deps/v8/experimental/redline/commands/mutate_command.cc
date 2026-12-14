@@ -38,6 +38,7 @@
 #include "experimental/redline/fast/printer.h"
 #include "experimental/redline/generators/generator.h"
 #include "experimental/redline/mutators/mutator.h"
+#include "experimental/redline/wasm/typing.h"
 
 namespace redline {
 
@@ -210,7 +211,11 @@ class Evaluator {
  public:
   Evaluator(const Options& options, SyntaxChecker* checker,
             ScriptRunner* runner)
-      : options_(options), checker_(checker), runner_(runner) {}
+      : options_(options),
+        checker_(checker),
+        runner_(runner),
+        on_demand_(runner_ != nullptr ? MakeOnDemandPrelude(options.prelude)
+                                      : nullptr) {}
 
   void Evaluate(Component* component, const std::string& name, int index,
                 const std::string& source, const std::string& detail) {
@@ -250,7 +255,7 @@ class Evaluator {
     // The prelude is an execution-time detail (test harness shims); it is
     // never part of the program itself, so it is not printed or saved.
     std::string exec_source =
-        options_.prelude.empty() ? source : options_.prelude + "\n" + source;
+        ScriptWithPrelude(options_.prelude, on_demand_.get(), source);
     if (!runner_->Run(exec_source, &result, &error)) {
       REDLINE_WARN(kLog, "execution failed: %s", error.c_str());
       return;
@@ -346,6 +351,9 @@ class Evaluator {
   const Options& options_;
   SyntaxChecker* checker_;
   ScriptRunner* runner_;
+  // With the tunable `prelude.on_demand`: the part of the prelude for each
+  // program, as in a session.
+  std::unique_ptr<OnDemandPrelude> on_demand_;
   size_t input_index_ = 0;
   uint64_t total_ = 0;
   uint64_t invalid_ = 0;
@@ -518,6 +526,7 @@ int RunBench(const Flags& flags, bool audit) {
   }
 
   Evaluator evaluator(options, &checker, runner.get());
+  const wasm::TypingStats wt_before = wasm::TypingManager::Instance().Stats();
   Stopwatch stopwatch;
   uint64_t noop = 0;
   uint64_t mutation_time_us = 0;
@@ -536,11 +545,48 @@ int RunBench(const Flags& flags, bool audit) {
           Random rng(options.seed + static_cast<uint64_t>(i) * 7919 +
                      Program::HashSource(g->name()) + input * 104729);
           std::unique_ptr<fast::Tree> tree = parent->CopyTree();
-          Builder builder(tree.get(), &rng);
+          Builder builder(tree.get(), &rng, &env);
           Stopwatch sw;
           std::vector<fast::Statement*> out;
           Builder::Slot slot;
           bool generated = false;
+          if (g->requirements() & (kClassSlot | kLiteralSlot)) {
+            // A member generator: a new member of a class body or object
+            // literal of the input.
+            std::vector<Builder::MemberSlot> slots;
+            for (const Builder::MemberSlot& s : builder.MemberSlots()) {
+              if (s.owner->Is<fast::ClassBody>() ==
+                  ((g->requirements() & kClassSlot) != 0)) {
+                slots.push_back(s);
+              }
+            }
+            std::vector<fast::Node*> members;
+            if (!slots.empty()) {
+              Builder::MemberSlot member_slot = rng.Pick(slots);
+              GenContext ctx(builder, *generators, env);
+              ctx.syntax = builder.ContextAt(member_slot.owner);
+              ctx.visible = builder.VisibleAt(member_slot.owner);
+              ctx.member_owner = member_slot.owner;
+              ctx.member_out = &members;
+              g->stats().invocations++;
+              if (g->Generate(ctx, &out) && !members.empty()) {
+                g->stats().produced++;
+                for (fast::Node* member : members) {
+                  builder.InsertMember(member_slot, member);
+                  member_slot.index++;
+                }
+                generated = true;
+              }
+            }
+            mutation_time_us += sw.ElapsedUs();
+            if (!generated) {
+              noop++;
+              continue;
+            }
+            evaluator.Evaluate(g, g->name(), i, fast::Print(tree->root()),
+                               StringPrintf("%zu members", members.size()));
+            continue;
+          }
           for (int attempt = 0; attempt < 10 && !generated; attempt++) {
             slot = builder.RandomInsertionSlot();
             if (!slot.valid()) {
@@ -635,6 +681,31 @@ int RunBench(const Flags& flags, bool audit) {
                             static_cast<double>(total + noop)
                       : 0.0,
          stopwatch.ElapsedSeconds());
+  const wasm::TypingStats wt_after = wasm::TypingManager::Instance().Stats();
+  const uint64_t wt_analyses = wt_after.analyses - wt_before.analyses;
+  const uint64_t wt_failures = wt_after.failures - wt_before.failures;
+  const uint64_t wt_cache_hits = wt_after.cache_hits - wt_before.cache_hits;
+  const uint64_t wt_resets = wt_after.resets - wt_before.resets;
+  const uint64_t wt_refusals = wt_after.refusals - wt_before.refusals;
+  const uint64_t wt_body_checks = wt_after.body_checks - wt_before.body_checks;
+  const uint64_t wt_body_invalid =
+      wt_after.body_checks_invalid - wt_before.body_checks_invalid;
+  if (wt_analyses > 0 || wt_body_checks > 0) {
+    const double invalid_pct =
+        wt_body_checks > 0 ? 100.0 * static_cast<double>(wt_body_invalid) /
+                                 static_cast<double>(wt_body_checks)
+                           : 0.0;
+    printf(
+        "wasm typing: analyses=%llu failures=%llu cache_hits=%llu resets=%llu "
+        "refusals=%llu body_checks=%llu invalid=%llu (%.2f%%)\n",
+        static_cast<unsigned long long>(wt_analyses),
+        static_cast<unsigned long long>(wt_failures),
+        static_cast<unsigned long long>(wt_cache_hits),
+        static_cast<unsigned long long>(wt_resets),
+        static_cast<unsigned long long>(wt_refusals),
+        static_cast<unsigned long long>(wt_body_checks),
+        static_cast<unsigned long long>(wt_body_invalid), invalid_pct);
+  }
   if (options.audit && evaluator.PrintAudit() > 0) {
     return kExitFailure;
   }

@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "src/__support/CPP/bit.h"
+#include "src/__support/bytes.h"
 #include "src/__support/common.h"
 #include "src/__support/endian_internal.h"
 #include "src/__support/macros/config.h"
@@ -21,26 +22,12 @@ using bitmask_t = uint32_t;
 using bitmask_t = uintptr_t;
 #endif
 
-// Helper function to spread a byte across the whole word.
-// Accumutively, the procedure looks like:
-//    byte                  = 0x00000000000000ff
-//    byte | (byte << 8)    = 0x000000000000ffff
-//    byte | (byte << 16)   = 0x00000000ffffffff
-//    byte | (byte << 32)   = 0xffffffffffffffff
-LIBC_INLINE constexpr bitmask_t repeat_byte(bitmask_t byte) {
-  size_t shift_amount = 8;
-  while (shift_amount < sizeof(bitmask_t) * 8) {
-    byte |= byte << shift_amount;
-    shift_amount <<= 1;
-  }
-  return byte;
-}
-
 using BitMask = BitMaskAdaptor<bitmask_t, 0x8ul>;
 using IteratableBitMask = IteratableBitMaskAdaptor<BitMask>;
 
 struct Group {
-  LIBC_INLINE_VAR static constexpr bitmask_t MASK = repeat_byte(0x80ul);
+  LIBC_INLINE_VAR static constexpr bitmask_t MASK =
+      repeat_byte<bitmask_t>(0x80ul);
   bitmask_t data;
 
   // Load a group of control words from an arbitary address.
@@ -101,8 +88,9 @@ struct Group {
     //  - The check for key equality will catch these.
     //  - This only happens if there is at least 1 true match.
     //  - The chance of this happening is very low (< 1% chance per byte).
-    static constexpr bitmask_t ONES = repeat_byte(0x01ul);
-    auto cmp = data ^ repeat_byte(static_cast<bitmask_t>(byte) & 0xFFul);
+    static constexpr bitmask_t ONES = repeat_byte<bitmask_t>(0x01ul);
+    auto cmp =
+        data ^ repeat_byte<bitmask_t>(static_cast<bitmask_t>(byte) & 0xFFul);
     auto result =
         LIBC_NAMESPACE::Endian::to_little_endian((cmp - ONES) & ~cmp & MASK);
     return {BitMask{result}};

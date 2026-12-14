@@ -1,14 +1,15 @@
-//===-- String utils --------------------------------------------*- C++ -*-===//
+//===----------------------------------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
-//
-// Standalone string utility functions. Utilities requiring memory allocations
-// should be placed in allocating_string_utils.h instead.
-//
+///
+/// \file
+/// Standalone string utility functions. Utilities requiring memory allocations
+/// should be placed in allocating_string_utils.h instead.
+///
 //===----------------------------------------------------------------------===//
 
 #ifndef LLVM_LIBC_SRC_STRING_STRING_UTILS_H
@@ -16,6 +17,7 @@
 
 #include "hdr/types/size_t.h"
 #include "src/__support/CPP/bitset.h"
+#include "src/__support/CPP/type_traits.h"
 #include "src/__support/macros/attributes.h"
 #include "src/__support/macros/config.h"
 #include "src/__support/macros/optimization.h" // LIBC_UNLIKELY
@@ -55,7 +57,7 @@ LIBC_INLINE size_t complementary_span(const char *src, const char *segment) {
 // calls will use 'context' when a nullptr is passed in for 'src'. Once the null
 // terminating character is reached, returns a nullptr.
 template <bool SkipDelim = true>
-LIBC_INLINE char *string_token(char *__restrict src,
+LIBC_INLINE char *string_token(char *__restrict src LIBC_LIFETIMEBOUND,
                                const char *__restrict delimiter_string,
                                char **__restrict context) {
   // Return nullptr immediately if both src AND context are nullptr
@@ -101,8 +103,8 @@ LIBC_INLINE size_t strlcpy(char *__restrict dst, const char *__restrict src,
 }
 
 template <bool ReturnNull = true>
-LIBC_INLINE constexpr static char *strchr_implementation(const char *src,
-                                                         int c) {
+LIBC_INLINE constexpr static char *
+strchr_implementation(const char *src LIBC_LIFETIMEBOUND, int c) {
   char ch = static_cast<char>(c);
   for (; *src && *src != ch; ++src)
     ;
@@ -110,8 +112,8 @@ LIBC_INLINE constexpr static char *strchr_implementation(const char *src,
   return *src == ch ? const_cast<char *>(src) : ret;
 }
 
-LIBC_INLINE constexpr static char *strrchr_implementation(const char *src,
-                                                          int c) {
+LIBC_INLINE constexpr static char *
+strrchr_implementation(const char *src LIBC_LIFETIMEBOUND, int c) {
   char ch = static_cast<char>(c);
   char *last_occurrence = nullptr;
   while (true) {
@@ -127,13 +129,22 @@ LIBC_INLINE constexpr static char *strrchr_implementation(const char *src,
 // 'src'. If 'ch' is not found, returns nullptr.
 LIBC_INLINE void *find_first_character(const unsigned char *src,
                                        unsigned char ch, size_t max_strlen) {
-  return find_first_character_impl(src, ch, max_strlen);
+  return const_cast<void *>(find_first_character_impl(src, ch, max_strlen));
 }
 
-LIBC_INLINE size_t strnlen(const char *s, size_t max_len) {
-  const void *temp = internal::find_first_character(
-      reinterpret_cast<const unsigned char *>(s), '\0', max_len);
-  return temp ? reinterpret_cast<const char *>(temp) - s : max_len;
+// TODO: optimize this
+template <typename T> LIBC_INLINE size_t strnlen(const T *s, size_t max_len) {
+  if constexpr (cpp::is_same_v<T, char>) {
+    const void *temp = internal::find_first_character(
+        reinterpret_cast<const unsigned char *>(s), '\0', max_len);
+    return temp ? static_cast<size_t>(reinterpret_cast<const char *>(temp) - s)
+                : max_len;
+  } else {
+    size_t len = 0;
+    for (; len < max_len && s[len]; ++len)
+      ;
+    return len;
+  }
 }
 
 } // namespace internal

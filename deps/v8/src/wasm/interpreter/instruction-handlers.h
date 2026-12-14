@@ -922,12 +922,14 @@
   V(s2s_Table64Size)                             \
   V(s2s_TableFill)                               \
   V(s2s_Table64Fill)                             \
+  V(s2s_TrapMemOutOfBounds)                      \
   V(s2s_Unreachable)                             \
   V(s2s_Unwind)                                  \
   V(s2s_OnLoopBegin)                             \
   V(s2s_OnLoopBeginNoRefSlots)                   \
   /* Exception handling */                       \
   V(s2s_Throw)                                   \
+  V(s2s_ThrowRef)                                \
   V(s2s_Rethrow)                                 \
   V(s2s_Catch)                                   \
   /* Atomics */                                  \

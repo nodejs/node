@@ -42,14 +42,18 @@ new F0();
 
 let f0Addr = Sandbox.getAddressOf(F0);
 
-// Scan the heap forward from F0 to find the StoreHandler (Instance Type 139)
+const kStoreHandlerType = Sandbox.getInstanceTypeIdFor('STORE_HANDLER_TYPE');
+const kStoreHandlerSmiHandlerOffset =
+    Sandbox.getFieldOffset(kStoreHandlerType, 'smi_handler');
+
+// Scan the heap forward from F0 to find the StoreHandler
 let storeHandlerAddr = 0;
 let addr = f0Addr;
 for (let i = 0; i < 200; i++) {
     try {
         addr += Sandbox.getSizeOfObjectAt(addr);
         let type = Sandbox.getInstanceTypeIdOfObjectAt(addr);
-        if (type == 139) { // STORE_HANDLER_TYPE
+        if (type == kStoreHandlerType) {
             storeHandlerAddr = addr;
             break;
         }
@@ -59,15 +63,16 @@ for (let i = 0; i < 200; i++) {
 }
 
 assertNotSame(storeHandlerAddr, 0);
-// Read the Code object pointer from offset 4 of the StoreHandler
-let val = memory.readTagged(storeHandlerAddr + 4);
+// Read the Code object pointer from the StoreHandler's smi_handler field
+let val = memory.readTagged(storeHandlerAddr + kStoreHandlerSmiHandlerOffset);
 // Must be a tagged pointer.
 assertEquals(val & 1, 1)
 let codeAddr = val & ~3;
 // Copy the Code object to writable memory. This is necessary as the Code may live in read-only space.
 let newCodeAddr = memory.copyObjectAt(codeAddr);
 // Update pointer in StoreHandler to point to the copy
-memory.writeTagged(storeHandlerAddr + 4, newCodeAddr | 1);
+memory.writeTagged(
+    storeHandlerAddr + kStoreHandlerSmiHandlerOffset, newCodeAddr | 1);
 // Corrupt offset 0x18 of the copied Code object
 memory.writeTagged(newCodeAddr + 0x18, 0);
 // Trigger the corrupted handler.

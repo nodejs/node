@@ -9,6 +9,7 @@
 #include "src/base/iterator.h"
 #include "src/common/globals.h"
 #include "src/flags/flags.h"
+#include "src/heap/cppgc-js/cpp-heap.h"
 #include "src/heap/factory.h"
 #include "src/heap/gc-tracer-inl.h"
 #include "src/heap/heap-layout-inl.h"
@@ -30,6 +31,10 @@ void HeapInternalsBase::SetForceOOM(Heap* heap, bool value) {
   heap->set_force_oom(value);
 }
 
+void HeapInternalsBase::SetForceGCOnNextAllocation(Heap* heap, bool value) {
+  heap->set_force_gc_on_next_allocation(value);
+}
+
 void HeapInternalsBase::SetDelaySweeperTasksForTesting(Heap* heap, bool value) {
   heap->delay_sweeper_tasks_for_testing_ = value;
 }
@@ -38,8 +43,16 @@ int HeapInternalsBase::MemoryReducerStateId(Heap* heap) {
   return reinterpret_cast<MemoryReducer*>(heap->memory_reducer())->state_.id();
 }
 
+MinorGCJob* HeapInternalsBase::minor_gc_job(Heap* heap) {
+  return heap->minor_gc_job();
+}
+
 size_t HeapInternalsBase::OldGenerationSpaceAvailable(Heap* heap) {
   return heap->OldGenerationSpaceAvailable();
+}
+
+bool HeapInternalsBase::InvokeNearHeapLimitCallback(Heap* heap) {
+  return heap->InvokeNearHeapLimitCallback();
 }
 
 void HeapInternalsBase::SimulateIncrementalMarking(Heap* heap,
@@ -55,26 +68,18 @@ void HeapInternalsBase::SimulateIncrementalMarking(Heap* heap,
                                   CompleteSweepingReason::kTesting);
   }
 
-  if (marking->IsMinorMarking()) {
-    // If minor incremental marking is running, we need to finalize it first
-    // because of the AdvanceForTesting call in this function which is currently
-    // only possible for MajorMC.
-    heap->CollectGarbage(NEW_SPACE,
-                         GarbageCollectionReason::kFinalizeMinorMSForMajorGC);
-  }
-
   if (marking->IsStopped()) {
     heap->StartIncrementalMarking(GCFlag::kNoFlags,
                                   GarbageCollectionReason::kTesting);
   }
-  CHECK(marking->IsMajorMarking());
+  CHECK(marking->IsMarking());
   if (!force_completion) return;
 
   SafepointScope scope(heap->isolate(), kGlobalSafepointForSharedSpaceIsolate);
   MarkingBarrier::PublishAll(heap);
   marking->MarkRootsForTesting();
 
-  while (!marking->IsMajorMarkingComplete()) {
+  while (!marking->IsMarkingComplete()) {
     marking->AdvanceForTesting(kStepSize);
   }
 }
@@ -84,101 +89,6 @@ int FixedArrayLenFromSize(int size) {
                    FixedArray::kMaxRegularLength});
 }
 
-namespace {
-
-void FillPageInPagedSpace(NormalPage* page,
-                          std::vector<Handle<FixedArray>>* out_handles) {
-  Heap* heap = page->heap();
-  ManualGCScope manual_gc_scope(heap->isolate());
-  DCHECK(page->SweepingDone());
-  PagedSpaceBase* paged_space = static_cast<PagedSpaceBase*>(page->owner());
-  heap->FreeLinearAllocationAreas();
-
-  PauseAllocationObserversScope no_observers_scope(heap);
-
-  CollectionEpoch epoch = heap->tracer()->CurrentEpoch();
-
-  for (NormalPage* p : *paged_space) {
-    if (p != page) paged_space->UnlinkFreeListCategories(p);
-  }
-
-  // If min_block_size is larger than OFFSET_OF_DATA_START(FixedArray), all
-  // blocks in the free list can be used to allocate a fixed array. This
-  // guarantees that we can fill the whole page.
-  DCHECK_LT(OFFSET_OF_DATA_START(FixedArray),
-            paged_space->free_list()->min_block_size());
-
-  std::vector<int> available_sizes;
-  // Collect all free list block sizes
-  page->ForAllFreeListCategories(
-      [&available_sizes](FreeListCategory* category) {
-        category->IterateNodesForTesting(
-            [&available_sizes](Tagged<FreeSpace> node) {
-              int node_size = node->Size();
-              if (node_size >= kMaxRegularHeapObjectSize) {
-                available_sizes.push_back(node_size);
-              }
-            });
-      });
-
-  Isolate* isolate = heap->isolate();
-
-  // Allocate as many max size arrays as possible, while making sure not to
-  // leave behind a block too small to fit a FixedArray.
-  const int max_array_length = FixedArrayLenFromSize(kMaxRegularHeapObjectSize);
-  for (size_t i = 0; i < available_sizes.size(); ++i) {
-    int available_size = available_sizes[i];
-    while (available_size > kMaxRegularHeapObjectSize) {
-      Handle<FixedArray> fixed_array = isolate->factory()->NewFixedArray(
-          max_array_length, AllocationType::kYoung);
-      if (out_handles) out_handles->push_back(fixed_array);
-      available_size -= kMaxRegularHeapObjectSize;
-    }
-  }
-
-  heap->FreeLinearAllocationAreas();
-
-  // Allocate FixedArrays in remaining free list blocks, from largest
-  // category to smallest.
-  std::vector<std::vector<int>> remaining_sizes;
-  page->ForAllFreeListCategories(
-      [&remaining_sizes](FreeListCategory* category) {
-        remaining_sizes.push_back({});
-        std::vector<int>& sizes_in_category =
-            remaining_sizes[remaining_sizes.size() - 1];
-        category->IterateNodesForTesting(
-            [&sizes_in_category](Tagged<FreeSpace> node) {
-              int node_size = node->Size();
-              DCHECK_LT(0, FixedArrayLenFromSize(node_size));
-              sizes_in_category.push_back(node_size);
-            });
-      });
-  for (const std::vector<int>& sizes_in_category :
-       base::Reversed(remaining_sizes)) {
-    for (int size : sizes_in_category) {
-      DCHECK_LE(size, kMaxRegularHeapObjectSize);
-      int array_length = FixedArrayLenFromSize(size);
-      DCHECK_LT(0, array_length);
-      Handle<FixedArray> fixed_array = isolate->factory()->NewFixedArray(
-          array_length, AllocationType::kYoung);
-      if (out_handles) out_handles->push_back(fixed_array);
-    }
-  }
-
-  DCHECK_EQ(0, page->AvailableInFreeList());
-  DCHECK_EQ(0, page->AvailableInFreeListFromAllocatedBytes());
-
-  for (NormalPage* p : *paged_space) {
-    if (p != page) paged_space->RelinkFreeListCategories(p);
-  }
-
-  // Allocations in this method should not require a GC.
-  CHECK_EQ(epoch, heap->tracer()->CurrentEpoch());
-  heap->FreeLinearAllocationAreas();
-}
-
-}  // namespace
-
 void HeapInternalsBase::SimulateFullSpace(
     NewSpace* new_space, std::vector<Handle<FixedArray>>* out_handles) {
   Heap* heap = new_space->heap();
@@ -186,25 +96,16 @@ void HeapInternalsBase::SimulateFullSpace(
                                  kGlobalSafepointForSharedSpaceIsolate);
   heap->FreeLinearAllocationAreas();
   // If you see this check failing, disable the flag at the start of your test:
-  // v8_flags.stress_concurrent_allocation = false;
+  // v8_flags.stress_concurrent_allocation.Set(false);
   // Background thread allocating concurrently interferes with this function.
   CHECK(!v8_flags.stress_concurrent_allocation);
   new_space->heap()->EnsureSweepingCompleted(
       Heap::SweepingForcedFinalizationMode::kUnifiedHeap,
       CompleteSweepingReason::kTesting);
-  if (v8_flags.minor_ms) {
-    auto* space = heap->paged_new_space()->paged_space();
-    space->AllocatePageUpToCapacityForTesting();
-    for (NormalPage* page : *space) {
-      FillPageInPagedSpace(page, out_handles);
-    }
-    DCHECK_IMPLIES(space->free_list(), space->free_list()->Available() == 0);
-  } else {
-    SemiSpaceNewSpace* space = SemiSpaceNewSpace::From(heap->new_space());
-    do {
-      FillCurrentPage(space, out_handles);
-    } while (space->AddFreshPage());
-  }
+  NewSpace* space = heap->new_space();
+  do {
+    FillCurrentPage(space, out_handles);
+  } while (space->AddFreshPage());
 }
 
 void HeapInternalsBase::SimulateFullSpace(PagedSpace* space) {
@@ -213,7 +114,7 @@ void HeapInternalsBase::SimulateFullSpace(PagedSpace* space) {
                                  kGlobalSafepointForSharedSpaceIsolate);
   heap->FreeLinearAllocationAreas();
   // If you see this check failing, disable the flag at the start of your test:
-  // v8_flags.stress_concurrent_allocation = false;
+  // v8_flags.stress_concurrent_allocation.Set(false);
   // Background thread allocating concurrently interferes with this function.
   CHECK(!v8_flags.stress_concurrent_allocation);
   heap->EnsureSweepingCompleted(
@@ -274,7 +175,7 @@ std::vector<Handle<FixedArray>> CreatePadding(
 }
 
 void FillCurrentSemiSpacePageButNBytes(
-    SemiSpaceNewSpace* space, int extra_bytes,
+    NewSpace* space, int extra_bytes,
     std::vector<Handle<FixedArray>>* out_handles = nullptr) {
   // We cannot rely on `space->limit()` to point to the end of the current page
   // in the case where inline allocations are disabled, it actually points to
@@ -294,22 +195,9 @@ void FillCurrentSemiSpacePageButNBytes(
   }
 }
 
-void FillCurrentSemiSpacePage(SemiSpaceNewSpace* space,
+void FillCurrentSemiSpacePage(NewSpace* space,
                               std::vector<Handle<FixedArray>>* out_handles) {
   FillCurrentSemiSpacePageButNBytes(space, 0, out_handles);
-}
-
-void FillCurrentPagedSpacePage(NewSpace* space, Address top,
-                               std::vector<Handle<FixedArray>>* out_handles) {
-  if (top == kNullAddress) return;
-  NormalPage* page = NormalPage::FromAllocationAreaAddress(top);
-  space->heap()->EnsureSweepingCompleted(
-      Heap::SweepingForcedFinalizationMode::kV8Only,
-      CompleteSweepingReason::kTesting);
-  ManualGCScope manual_gc_scope(space->heap()->isolate());
-  SafepointScope safepoint_scope(space->heap()->isolate(),
-                                 kGlobalSafepointForSharedSpaceIsolate);
-  FillPageInPagedSpace(page, out_handles);
 }
 
 }  // namespace
@@ -321,19 +209,14 @@ std::vector<Handle<FixedArray>> HeapInternalsBase::CreatePadding(
 
 void HeapInternalsBase::FillCurrentPage(
     NewSpace* space, std::vector<Handle<FixedArray>>* out_handles) {
-  const Address top = space->heap()->NewSpaceTop();
   space->heap()->FreeMainThreadLinearAllocationAreas();
   PauseAllocationObserversScope pause_observers(space->heap());
-  if (v8_flags.minor_ms) {
-    FillCurrentPagedSpacePage(space, top, out_handles);
-  } else {
-    FillCurrentSemiSpacePage(SemiSpaceNewSpace::From(space), out_handles);
-  }
+  FillCurrentSemiSpacePage(space, out_handles);
   space->heap()->FreeMainThreadLinearAllocationAreas();
 }
 
 void HeapInternalsBase::FillCurrentPageButNBytes(
-    SemiSpaceNewSpace* space, int extra_bytes,
+    NewSpace* space, int extra_bytes,
     std::vector<Handle<FixedArray>>* out_handles) {
   space->heap()->FreeMainThreadLinearAllocationAreas();
   PauseAllocationObserversScope pause_observers(space->heap());
@@ -350,7 +233,6 @@ ManualGCScope::ManualGCScope(Isolate* isolate)
     : isolate_(isolate),
       flag_concurrent_marking_(v8_flags.concurrent_marking),
       flag_concurrent_sweeping_(v8_flags.concurrent_sweeping),
-      flag_concurrent_minor_ms_marking_(v8_flags.concurrent_minor_ms_marking),
       flag_stress_concurrent_allocation_(v8_flags.stress_concurrent_allocation),
       flag_stress_incremental_marking_(v8_flags.stress_incremental_marking),
       flag_parallel_marking_(v8_flags.parallel_marking),
@@ -367,37 +249,33 @@ ManualGCScope::ManualGCScope(Isolate* isolate)
     }
   }
 
-  v8_flags.concurrent_marking = false;
-  v8_flags.concurrent_sweeping = false;
-  v8_flags.concurrent_minor_ms_marking = false;
-  v8_flags.stress_incremental_marking = false;
-  v8_flags.stress_concurrent_allocation = false;
+  v8_flags.concurrent_marking.Set(false);
+  v8_flags.concurrent_sweeping.Set(false);
+  v8_flags.stress_incremental_marking.Set(false);
+  v8_flags.stress_concurrent_allocation.Set(false);
   // Parallel marking has a dependency on concurrent marking.
-  v8_flags.parallel_marking = false;
-  v8_flags.detect_ineffective_gcs_near_heap_limit = false;
+  v8_flags.parallel_marking.Set(false);
+  v8_flags.detect_ineffective_gcs_near_heap_limit.Set(false);
   // CppHeap concurrent marking has a dependency on concurrent marking.
-  v8_flags.cppheap_concurrent_marking = false;
+  v8_flags.cppheap_concurrent_marking.Set(false);
 
   if (isolate_) {
-    CppHeap::From(isolate_->heap()->cpp_heap())
-        ->UpdateGCCapabilitiesFromFlagsForTesting();
+    isolate_->heap()->cpp_heap()->UpdateGCCapabilitiesFromFlagsForTesting();
   }
 }
 
 ManualGCScope::~ManualGCScope() {
-  v8_flags.concurrent_marking = flag_concurrent_marking_;
-  v8_flags.concurrent_sweeping = flag_concurrent_sweeping_;
-  v8_flags.concurrent_minor_ms_marking = flag_concurrent_minor_ms_marking_;
-  v8_flags.stress_concurrent_allocation = flag_stress_concurrent_allocation_;
-  v8_flags.stress_incremental_marking = flag_stress_incremental_marking_;
-  v8_flags.parallel_marking = flag_parallel_marking_;
-  v8_flags.detect_ineffective_gcs_near_heap_limit =
-      flag_detect_ineffective_gcs_near_heap_limit_;
-  v8_flags.cppheap_concurrent_marking = flag_cppheap_concurrent_marking_;
+  v8_flags.concurrent_marking.Set(flag_concurrent_marking_);
+  v8_flags.concurrent_sweeping.Set(flag_concurrent_sweeping_);
+  v8_flags.stress_concurrent_allocation.Set(flag_stress_concurrent_allocation_);
+  v8_flags.stress_incremental_marking.Set(flag_stress_incremental_marking_);
+  v8_flags.parallel_marking.Set(flag_parallel_marking_);
+  v8_flags.detect_ineffective_gcs_near_heap_limit.Set(
+      flag_detect_ineffective_gcs_near_heap_limit_);
+  v8_flags.cppheap_concurrent_marking.Set(flag_cppheap_concurrent_marking_);
 
   if (isolate_) {
-    CppHeap::From(isolate_->heap()->cpp_heap())
-        ->UpdateGCCapabilitiesFromFlagsForTesting();
+    isolate_->heap()->cpp_heap()->UpdateGCCapabilitiesFromFlagsForTesting();
   }
 }
 

@@ -6,13 +6,15 @@ add_object_library(
   HDRS
     file.h
   DEPENDS
+    libc.hdr.errno_macros
     libc.hdr.fcntl_macros
     libc.hdr.func.free
+    libc.hdr.stdint_proxy
     libc.hdr.stdio_macros
-    libc.hdr.types.mode_t
     libc.hdr.sys_stat_macros
-    libc.hdr.types.FILE
+    libc.hdr.types.mode_t
     libc.hdr.types.off_t
+    libc.hdr.types.size_t
     libc.src.__support.alloc_checker
     libc.src.__support.CPP.new
     libc.src.__support.CPP.type_traits
@@ -25,7 +27,9 @@ add_object_library(
     libc.src.__support.OSUtil.linux.syscall_wrappers.write
     libc.src.__support.error_or
     libc.src.__support.File.file
-    libc.src.errno.errno
+    libc.src.__support.File.file_impl
+    libc.src.__support.File.file_io_result
+    libc.src.__support.macros.attributes
 )
 
 add_object_library(
@@ -39,6 +43,7 @@ add_object_library(
     libc.hdr.types.pid_t
     libc.src.__support.CPP.new
     libc.src.__support.File.file
+    libc.src.__support.macros.attributes
     libc.src.__support.macros.config
     libc.src.__support.threads.mutex
 )
@@ -53,12 +58,11 @@ add_object_library(
     libc.hdr.fcntl_macros
     libc.hdr.sys_stat_macros
     libc.src.__support.OSUtil.linux.stat.kernel_statx_types
-    libc.src.__support.OSUtil.osutil
     libc.src.__support.OSUtil.linux.syscall_wrappers.close
-    libc.src.__support.OSUtil.linux.syscall_wrappers.open
     libc.src.__support.OSUtil.linux.syscall_wrappers.fcntl
+    libc.src.__support.OSUtil.linux.syscall_wrappers.getdents64
+    libc.src.__support.OSUtil.linux.syscall_wrappers.open
     libc.src.__support.OSUtil.linux.syscall_wrappers.statx
     libc.src.__support.error_or
-    libc.src.errno.errno
     libc.src.__support.File.dir
 )

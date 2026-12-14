@@ -6,6 +6,7 @@
 #define V8_REGEXP_REGEXP_COMPILER_H_
 
 #include <bitset>
+#include <iterator>
 
 #include "include/v8config.h"
 #include "src/base/bit-field.h"
@@ -23,7 +24,6 @@ class Isolate;
 namespace regexp {
 
 class Diagnostics;
-class DynamicBitSet;
 class SpecialLoopState;
 
 class NonAssertingLabel : public Label {
@@ -45,19 +45,19 @@ constexpr int kSpaceRanges[] = {
     '\t',   '\r' + 1, ' ',    ' ' + 1, 0x00A0, 0x00A1, 0x1680,
     0x1681, 0x2000,   0x200B, 0x2028,  0x202A, 0x202F, 0x2030,
     0x205F, 0x2060,   0x3000, 0x3001,  0xFEFF, 0xFF00, kRangeEndMarker};
-constexpr int kSpaceRangeCount = arraysize(kSpaceRanges);
+constexpr int kSpaceRangeCount = std::size(kSpaceRanges);
 
 constexpr int kWordRanges[] = {'0',     '9' + 1, 'A',     'Z' + 1,        '_',
                                '_' + 1, 'a',     'z' + 1, kRangeEndMarker};
-constexpr int kWordRangeCount = arraysize(kWordRanges);
+constexpr int kWordRangeCount = std::size(kWordRanges);
 constexpr int kDigitRanges[] = {'0', '9' + 1, kRangeEndMarker};
-constexpr int kDigitRangeCount = arraysize(kDigitRanges);
+constexpr int kDigitRangeCount = std::size(kDigitRanges);
 constexpr int kSurrogateRanges[] = {kLeadSurrogateStart,
                                     kLeadSurrogateStart + 1, kRangeEndMarker};
-constexpr int kSurrogateRangeCount = arraysize(kSurrogateRanges);
+constexpr int kSurrogateRangeCount = std::size(kSurrogateRanges);
 constexpr int kLineTerminatorRanges[] = {0x000A, 0x000B, 0x000D,         0x000E,
                                          0x2028, 0x202A, kRangeEndMarker};
-constexpr int kLineTerminatorRangeCount = arraysize(kLineTerminatorRanges);
+constexpr int kLineTerminatorRangeCount = std::size(kLineTerminatorRanges);
 
 // More makes code generation slower, less makes V8 benchmark score lower.
 constexpr uint32_t kMaxLookaheadForBoyerMoore = 8;
@@ -475,15 +475,14 @@ class Trace {
         kNoStore;  // Store current position plus value to register.
   };
 
-  int FindAffectedRegisters(DynamicBitSet* affected_registers, Zone* zone);
-  void PerformDeferredActions(RegExpMacroAssembler* macro, int max_register,
-                              const DynamicBitSet& affected_registers,
-                              DynamicBitSet* registers_to_pop,
-                              DynamicBitSet* registers_to_clear, Zone* zone);
-  void RestoreAffectedRegisters(RegExpMacroAssembler* macro, int max_register,
-                                const DynamicBitSet& registers_to_pop,
-                                const DynamicBitSet& registers_to_clear);
-  void ScanDeferredActions(Trace* top, int reg, RegisterFlushInfo* info);
+  // Indexed by register.
+  using RegisterFlushInfos = base::SmallVector<RegisterFlushInfo, 16>;
+
+  void ScanDeferredActions(RegisterFlushInfos* infos) const;
+  void PerformDeferredActions(RegExpMacroAssembler* macro,
+                              const RegisterFlushInfos& infos);
+  void RestoreAffectedRegisters(RegExpMacroAssembler* macro,
+                                const RegisterFlushInfos& infos);
 
   // Whether we are at the start of the string.
   using AtStartField = base::BitField<TriBool, 0, 2>;
@@ -555,6 +554,11 @@ class FrequencyCollator {
     total_samples_++;
   }
 
+  // Replaces the sampled frequencies with a static table of typical subject
+  // string frequencies, so that generated code does not depend on the subject
+  // (see --regexp-static-frequencies).
+  void UseStaticFrequencies();
+
   // Does not measure in percent, but rather per-128 (the table size from the
   // regexp macro assembler).
   int Frequency(int in_character) {
@@ -573,6 +577,7 @@ class FrequencyCollator {
         : counter_(0), character_(character) {}
 
     void Increment() { counter_++; }
+    void Add(int n) { counter_ += n; }
     int counter() { return counter_; }
     int character() { return character_; }
 

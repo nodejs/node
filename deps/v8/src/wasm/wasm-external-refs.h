@@ -22,7 +22,6 @@ namespace wasm {
 
 class StackMemory;
 class WasmCode;
-class CanonicalSig;
 
 using Address = uintptr_t;
 
@@ -93,8 +92,6 @@ V8_EXPORT_PRIVATE void wasm_int128_sub_wrapper(Address data);
 V8_EXPORT_PRIVATE void wasm_int64_mul_wide_s_wrapper(Address data);
 
 V8_EXPORT_PRIVATE void wasm_int64_mul_wide_u_wrapper(Address data);
-
-V8_EXPORT_PRIVATE void float64_pow_wrapper(Address data);
 
 V8_EXPORT_PRIVATE void f64x2_ceil_wrapper(Address data);
 
@@ -213,13 +210,12 @@ void resume_jspi_stack(Isolate* isolate, wasm::StackMemory* to, Address sp,
 void resume_wasmfx_stack(Isolate* isolate, wasm::StackMemory* to, Address sp,
                          Address fp, Address pc);
 Address suspend_wasmfx_stack(Isolate* isolate, Address sp, Address fp,
-                             Address pc, Address wanted_tag_raw,
-                             Address cont_raw, Address arg_buffer,
-                             const uint32_t sig_index);
+                             Address pc, uintptr_t tag_index, Address cont_raw,
+                             Address arg_buffer);
 Address switch_wasmfx_stack(Isolate* isolate, Address sp, Address fp,
-                            Address pc, Address wanted_tag_raw,
-                            Address cont_raw, wasm::StackMemory* target_stack,
-                            Address arg_buffer, const uint32_t sig_index);
+                            Address pc, uintptr_t tag_index, Address cont_raw,
+                            wasm::StackMemory* target_stack, Address arg_buffer,
+                            const uint32_t sig_index);
 void return_jspi_stack(Isolate* isolate, wasm::StackMemory* to);
 void return_wasmfx_stack(Isolate* isolate, wasm::StackMemory* to);
 void retire_stack(Isolate* isolate, wasm::StackMemory* stack);

@@ -41,7 +41,7 @@ constexpr int64_t kMaxExactlyRepresentableValue =
 constexpr int64_t kMaxSaturatedValue = kMaxExactlyRepresentableValue + 1;
 
 inline Range RefinedInputRange(ValueNode* node) {
-  node = node->UnwrapIdentities();
+  node = node->UnwrapAliases();
   Range refined = Range::All();
   switch (node->opcode()) {
     case Opcode::kInt32BitwiseAnd:
@@ -58,10 +58,18 @@ inline Range RefinedInputRange(ValueNode* node) {
         refined = Range(int64_t{INT32_MIN} >> s, int64_t{INT32_MAX} >> s);
       }
       break;
-    case Opcode::kInt32ShiftRightLogical:
-      if (auto shift = node->TryGetInt32ConstantInput(1)) {
-        int32_t s = *shift & 0x1f;
-        refined = Range(0, int64_t{UINT32_MAX} >> s);
+    case Opcode::kInt32Min:
+      for (int i = 0; i < 2; ++i) {
+        if (auto bound = node->TryGetInt32ConstantInput(i)) {
+          refined = Range::Intersect(refined, Range(INT32_MIN, *bound));
+        }
+      }
+      break;
+    case Opcode::kInt32Max:
+      for (int i = 0; i < 2; ++i) {
+        if (auto bound = node->TryGetInt32ConstantInput(i)) {
+          refined = Range::Intersect(refined, Range(*bound, INT32_MAX));
+        }
       }
       break;
     default:
@@ -71,7 +79,6 @@ inline Range RefinedInputRange(ValueNode* node) {
 }
 
 inline int64_t GetMaxExactValueOfRange(Range range) {
-  if (range.is_empty()) return kMaxSaturatedValue;
   std::optional<int64_t> min = range.min();
   std::optional<int64_t> max = range.max();
   if (!min.has_value() || !max.has_value()) {
@@ -125,14 +132,10 @@ class PropagateTruncationProcessor {
       // eventually be used, in which case it must prevent truncations of its
       // inputs (which is why we check `has_eager_deopt_info` rather than
       // `can_eager_deopt` in the condition above).
-      node->eager_deopt_info()->ForEachInput([&](ValueNode* node) {
-        UnsetCanTruncateToInt32ForDeoptFrameInput(node);
-      });
+      UnsetCanTruncateToInt32ForDeoptInfo(node->eager_deopt_info());
     }
     if constexpr (NodeT::kProperties.can_lazy_deopt()) {
-      node->lazy_deopt_info()->ForEachInput([&](ValueNode* node) {
-        UnsetCanTruncateToInt32ForDeoptFrameInput(node);
-      });
+      UnsetCanTruncateToInt32ForDeoptInfo(node->lazy_deopt_info());
     }
 
     if (IsInt32BitwiseBinaryOperationNode(node->opcode())) {
@@ -180,14 +183,10 @@ class PropagateTruncationProcessor {
     // Non value nodes does not need to be truncated, but we should
     // propagate that we do not want to truncate its inputs.
     if constexpr (NodeT::kProperties.has_eager_deopt_info()) {
-      node->eager_deopt_info()->ForEachInput([&](ValueNode* node) {
-        UnsetCanTruncateToInt32ForDeoptFrameInput(node);
-      });
+      UnsetCanTruncateToInt32ForDeoptInfo(node->eager_deopt_info());
     }
     if constexpr (NodeT::kProperties.can_lazy_deopt()) {
-      node->lazy_deopt_info()->ForEachInput([&](ValueNode* node) {
-        UnsetCanTruncateToInt32ForDeoptFrameInput(node);
-      });
+      UnsetCanTruncateToInt32ForDeoptInfo(node->lazy_deopt_info());
     }
     UnsetCanTruncateToInt32Inputs(node);
     return ProcessResult::kContinue;
@@ -199,6 +198,8 @@ class PropagateTruncationProcessor {
   ProcessResult Process(ReturnedValue* node) {
     return ProcessSingleInputSpecialNode(node);
   }
+
+  ProcessResult Process(AssumeType* node) { return ProcessResult::kContinue; }
 
   ProcessResult Process(Dead* node) { return ProcessResult::kContinue; }
 
@@ -222,6 +223,20 @@ class PropagateTruncationProcessor {
     return ProcessResult::kContinue;
   }
 
+  ProcessResult Process(StoreIntTypedArrayElement* node) {
+    return ProcessIntStore(node,
+                           node->elements_kind() == UINT8_CLAMPED_ELEMENTS);
+  }
+  ProcessResult Process(StoreIntConstantTypedArrayElement* node) {
+    return ProcessIntStore(node,
+                           node->elements_kind() == UINT8_CLAMPED_ELEMENTS);
+  }
+  ProcessResult Process(StoreInt32DataViewElement* node) {
+    return ProcessIntStore(node,
+                           node->external_array_type() ==
+                               ExternalArrayType::kExternalUint8ClampedArray);
+  }
+
   void PostProcessGraph(Graph* graph) {}
 
  private:
@@ -229,9 +244,9 @@ class PropagateTruncationProcessor {
   ZoneAbslFlatHashMap<ValueNode*, int64_t> max_exact_value_;
 
   static ValueNode* UnwrapForTruncation(ValueNode* node) {
-    node = node->UnwrapIdentities();
+    node = node->UnwrapAliases();
     if (node->Is<ChangeInt32ToFloat64>()) {
-      return node->input_node(0)->UnwrapIdentities();
+      return node->input_node(0)->UnwrapAliases();
     }
     return node;
   }
@@ -240,8 +255,8 @@ class PropagateTruncationProcessor {
     return node->can_truncate_to_int32() && IsAdditiveOperation(node->opcode());
   }
 
-  // Largest absolute value an input can hold, as an operand of `user_opcode`.
-  static int64_t GetMaxExactInputValue(Opcode user_opcode, ValueNode* node) {
+  // Largest absolute value an input can hold, as an operand of `user`.
+  static int64_t GetMaxExactInputValue(ValueNode* user, ValueNode* node) {
     node = UnwrapForTruncation(node);
     if (auto constant = node->TryCast<Float64Constant>()) {
       return GetMaxExactValueOfRange(constant->GetStaticRange());
@@ -262,10 +277,14 @@ class PropagateTruncationProcessor {
     // either, since refusing a node also refuses everything it is computed
     // from, so its static range still describes the value it holds.
     int64_t max_abs_value = GetMaxExactValueOfRange(node->GetStaticRange());
-    if (user_opcode == Opcode::kFloat64SpeculateSafeAdd) {
+    if (auto* safe_add = user->TryCast<Float64SpeculateSafeAdd>();
+        safe_add && !safe_add->range().IsSafeInt()) {
       // Speculative truncation reaches a Float64 operand through a conversion
       // that range checks it against the additive safe integer feedback range,
-      // so that check bounds it too.
+      // so that check bounds it too. Non-speculating safe additions (whose
+      // static range is already a safe integer) emit no range check, and
+      // additions that abandon speculation clear `can_truncate_to_int32` so
+      // any speculating user range-checks their result.
       max_abs_value = std::min(max_abs_value, -kMinAdditiveSafeIntegerFeedback);
     }
     return max_abs_value;
@@ -312,10 +331,10 @@ class PropagateTruncationProcessor {
       int64_t max_abs_value = 0;
       for (int i = 0; i < node->input_count(); i++) {
         ValueNode* input = UnwrapForTruncation(node->input_node(i));
-        max_abs_value = add_saturated(
-            max_abs_value, IsTruncatableAdditiveOperation(input)
-                               ? max_exact_value_.at(input)
-                               : GetMaxExactInputValue(node->opcode(), input));
+        max_abs_value = add_saturated(max_abs_value,
+                                      IsTruncatableAdditiveOperation(input)
+                                          ? max_exact_value_.at(input)
+                                          : GetMaxExactInputValue(node, input));
       }
       stack.pop_back();
       max_exact_value_.emplace(node, max_abs_value);
@@ -359,6 +378,23 @@ class PropagateTruncationProcessor {
 #endif  // DEBUG
   }
 
+  // An integer store keeps only the low bits of its value, which commutes with
+  // truncation. A clamped store saturates instead.
+  template <typename NodeT>
+  ProcessResult ProcessIntStore(NodeT* node, bool is_clamped) {
+    // Index is the only truncatable input besides Value.
+    static_assert(std::is_same_v<NodeT, StoreIntTypedArrayElement> ||
+                  std::is_same_v<NodeT, StoreIntConstantTypedArrayElement> ||
+                  std::is_same_v<NodeT, StoreInt32DataViewElement>);
+    static_assert(!NodeT::kProperties.has_eager_deopt_info());
+    static_assert(!NodeT::kProperties.can_lazy_deopt());
+    node->IndexInput().node()->set_can_truncate_to_int32(false);
+    if (is_clamped) {
+      node->ValueInput().node()->set_can_truncate_to_int32(false);
+    }
+    return ProcessResult::kContinue;
+  }
+
   ProcessResult ProcessSingleInputSpecialNode(ValueNode* node) {
     if (!node->can_truncate_to_int32()) {
       ValueNode* input_node = node->input_node(0);
@@ -369,13 +405,9 @@ class PropagateTruncationProcessor {
     return ProcessResult::kContinue;
   }
 
-  void UnsetCanTruncateToInt32ForDeoptFrameInput(ValueNode* node) {
-    // TODO(victorgomes): Technically if node is in the int32 range, this use
-    // would still allow truncation.
-    if (!node->is_tagged()) {
-      node->set_can_truncate_to_int32(false);
-    }
-  }
+  // Outlined from Process<NodeT> to avoid instantiating ForEachInput per NodeT.
+  static void UnsetCanTruncateToInt32ForDeoptInfo(EagerDeoptInfo* deopt_info);
+  static void UnsetCanTruncateToInt32ForDeoptInfo(LazyDeoptInfo* deopt_info);
 };
 
 // This pass performs the truncation optimization by replacing floating-point
@@ -518,6 +550,10 @@ class TruncationProcessor {
     ValueNode* input = node->input_node(index);
     if (input->Is<Phi>()) return true;
     if (input->is_conversion()) return IsSafeIntInputOrPhi(input, 0);
+    // A truncatable Float64 operation that stayed Float64 after partial
+    // truncation holds its value modulo 2^32, so it must be consumed truncated
+    // even if its cached range was reset.
+    if (input->is_float64() && input->can_truncate_to_int32()) return true;
     return input->GetStaticRange().IsSafeInt();
   }
 
@@ -529,15 +565,19 @@ class TruncationProcessor {
     }
     DCHECK(!IsUnsafeIntConstant(node, 0) && !IsUnsafeIntConstant(node, 1));
     if (node->range().IsSafeInt()) {
-      // Non-speculating truncation.
-      ProcessFloat64BinaryOp<Int32Add>(node);
+      // Non-speculating truncation. Lower to Float64Add first in case not all
+      // inputs are Int32.
+      ProcessFloat64BinaryOp<Int32Add>(node->OverwriteWith<Float64Add>());
       return;
     }
     // Checking both inputs are usually expensive, so we only speculate if one
     // of the inputs is already a safe int. However since truncation happens
     // before phi representation selector, we also speculate if we see a phi.
     if (!IsSafeIntInputOrPhi(node, 0) && !IsSafeIntInputOrPhi(node, 1)) {
-      // Don't truncate this node.
+      // Don't truncate this node. Neither operand is truncated, so this is an
+      // exact Float64Add; clear `can_truncate_to_int32` so speculating users
+      // still range-check it.
+      node->set_can_truncate_to_int32(false);
       node->OverwriteWith<Float64Add>();
       return;
     }

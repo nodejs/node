@@ -20,8 +20,6 @@ inline SafeHeapObjectSize FixedArrayBase::length() const {
   return SafeHeapObjectSize(length_);
 }
 
-inline SafeHeapObjectSize FixedArrayBase::ulength() const { return length(); }
-
 inline SafeHeapObjectSize FixedArrayBase::length(AcquireLoadTag tag) const {
   return SafeHeapObjectSize(base::AsAtomic32::Acquire_Load(&length_));
 }
@@ -38,10 +36,6 @@ inline void FixedArrayBase::set_length(uint32_t value, ReleaseStoreTag tag) {
 
 inline SafeHeapObjectSize TrustedFixedArrayBase::length() const {
   return SafeHeapObjectSize(length_);
-}
-
-inline SafeHeapObjectSize TrustedFixedArrayBase::ulength() const {
-  return length();
 }
 
 inline SafeHeapObjectSize TrustedFixedArrayBase::length(

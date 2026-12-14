@@ -281,3 +281,135 @@
   assertEquals(undefined, resultKeyed.value);
   assertEquals(true, resultKeyed.done);
 })();
+
+// > 2730 keys exercises NameDictionary growth past kMaxRegularCapacity (4096)
+// in IteratorZipKeyedHelperNext.
+(function TestLargeDictionaryGrowth() {
+  const iterables = {};
+  const count = 3000;
+  for (let i = 0; i < count; i++) {
+    iterables['k' + i] = [i, i + count];
+  }
+  const expectedKeys = Object.keys(iterables);
+
+  const results = Array.from(Iterator.zipKeyed(iterables));
+  assertEquals(2, results.length);
+  for (let step = 0; step < 2; step++) {
+    const res = results[step];
+    assertEquals(null, Object.getPrototypeOf(res));
+    assertArrayEquals(expectedKeys, Object.keys(res));
+    assertEquals(step * count, res.k0);
+    assertEquals(1500 + step * count, res.k1500);
+    assertEquals(count - 1 + step * count, res['k' + (count - 1)]);
+  }
+})();
+
+(function TestKeyCompactionZeroKeysKept() {
+  const paddingReads = [];
+  const padding = new Proxy(
+      {},
+      {
+        get(target, prop) {
+          paddingReads.push(prop);
+          return 'pad';
+        },
+      },
+  );
+
+  const allUndefined = {a: undefined, b: undefined, [Symbol('u')]: undefined};
+  assertArrayEquals(
+      [],
+      Array.from(Iterator.zipKeyed(allUndefined, {mode: 'longest', padding})));
+
+  const allNonEnumerable = {};
+  Object.defineProperty(allNonEnumerable, 'a', {value: [1], enumerable: false});
+  Object.defineProperty(
+      allNonEnumerable, Symbol('n'), {value: [2], enumerable: false});
+  assertArrayEquals(
+      [],
+      Array.from(
+          Iterator.zipKeyed(allNonEnumerable, {mode: 'longest', padding})));
+  assertArrayEquals([], paddingReads);
+})();
+
+(function TestKeyCompactionPartialWithMidLoopMutations() {
+  const symKept = Symbol('kept');
+  const symUndef = Symbol('undef');
+  const iterables = {};
+  Object.defineProperty(
+      iterables, 'nonEnum',
+      {value: [0], enumerable: false, configurable: true});
+  iterables.undefFirst = undefined;
+  Object.defineProperty(iterables, 'trigger', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      delete iterables.deletedMidLoop;
+      Object.defineProperty(iterables, 'hiddenMidLoop', {enumerable: false});
+      return [10];
+    },
+  });
+  iterables.deletedMidLoop = [20];
+  Object.defineProperty(iterables, 'hiddenMidLoop', {
+    value: [30],
+    enumerable: true,
+    configurable: true,
+  });
+  iterables.keptSecond = [40, 41];
+  iterables[symUndef] = undefined;
+  iterables[symKept] = [50];
+
+  const paddingReads = [];
+  const padding = new Proxy(
+      {
+        nonEnum: 'p0',
+        undefFirst: 'p1',
+        trigger: 'pTrigger',
+        deletedMidLoop: 'pDel',
+        hiddenMidLoop: 'pHid',
+        keptSecond: 'pSecond',
+        [symUndef]: 'pSymU',
+        [symKept]: 'pSymK',
+      },
+      {
+        get(target, prop, receiver) {
+          paddingReads.push(prop);
+          return Reflect.get(target, prop, receiver);
+        },
+      },
+  );
+
+  const results =
+      Array.from(Iterator.zipKeyed(iterables, {mode: 'longest', padding}));
+  assertArrayEquals(['trigger', 'keptSecond', symKept], paddingReads);
+  assertEquals(2, results.length);
+  for (const res of results) {
+    assertEquals(null, Object.getPrototypeOf(res));
+    assertArrayEquals(['trigger', 'keptSecond', symKept], Reflect.ownKeys(res));
+  }
+  assertEquals(10, results[0].trigger);
+  assertEquals(40, results[0].keptSecond);
+  assertEquals(50, results[0][symKept]);
+  assertEquals('pTrigger', results[1].trigger);
+  assertEquals(41, results[1].keptSecond);
+  assertEquals('pSymK', results[1][symKept]);
+})();
+
+(function TestKeyCompactionThrowsClosesOpenedIterators() {
+  let closed = false;
+  const iter = {
+    next() {
+      return {value: 1, done: false};
+    },
+    return () {
+      closed = true;
+      return {value: undefined, done: true};
+    },
+  };
+  Object.setPrototypeOf(iter, Iterator.prototype);
+
+  assertThrows(
+      () => Iterator.zipKeyed({skip: undefined, kept: iter, bad: 123}),
+      TypeError);
+  assertTrue(closed);
+})();

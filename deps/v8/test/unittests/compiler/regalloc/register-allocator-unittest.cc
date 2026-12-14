@@ -2,8 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include <algorithm>
-
 #include "src/codegen/assembler-inl.h"
 #include "src/compiler/pipeline.h"
 #include "src/compiler/turboshaft/pipelines.h"
@@ -101,7 +99,7 @@ class RegisterAllocatorTest : public InstructionSequenceTest {
     }
 
     turboshaft::Pipeline pipeline(&data, turboshaft::kNoLinkage);
-    CHECK(pipeline.AllocateRegisters(config(), nullptr, true));
+    CHECK(pipeline.AllocateRegisters(config(), true));
   }
 };
 
@@ -140,6 +138,37 @@ TEST_F(RegisterAllocatorTest, CombineFPAliasingSimd128InactiveDouble) {
   AllocatedOperand d2(LocationOperand::REGISTER, kFloat64, 2);
   EXPECT_TRUE(use->InputAt(0)->IsAnyLocationOperand());
   EXPECT_FALSE(use->InputAt(0)->InterferesWith(d2));
+}
+
+TEST_F(RegisterAllocatorTest, CombineFPAliasingActiveSpillableUsesMinPos) {
+  if (kFPAliasing != AliasingKind::kCombine) return;
+  // Two double registers give four float32 registers (s0..s3) under combine
+  // aliasing: d0 aliases s0 and s1, and d1 aliases s2 and s3.
+  SetNumRegs(2, 2);
+
+  StartBlock();
+  // Active spillable float32 ranges aliasing d0: s0 (visited first in
+  // active_live_ranges()) is used soon, and s1 (visited second) much later.
+  auto s0 = EmitOI(FPReg(0, kFloat32));
+  auto s1 = EmitOI(FPReg(1, kFloat32));
+  // Active spillable double value in d1, used after s0 but before s1.
+  auto d1 = EmitOI(FPReg(1, kFloat64));
+
+  // All FP registers are occupied when allocating `val` (kFloat64).
+  // AllocateBlockedReg evicts the register whose next beneficial use is
+  // furthest away. Because d0's earliest use (s0) is before d1's, it should
+  // evict d1 rather than letting s1's later use overwrite s0's.
+  auto val = EmitOI(FPReg(kNoValue, kFloat64));
+  Instruction* use_val = EmitI(Reg(val));
+  EmitI(Reg(s0));
+  EmitI(Reg(d1));
+  EmitI(Reg(s1));
+  EndBlock(Last());
+
+  Allocate();
+
+  AllocatedOperand expected_d1(LocationOperand::REGISTER, kFloat64, 1);
+  EXPECT_EQ(expected_d1, *use_val->InputAt(0));
 }
 
 TEST_F(RegisterAllocatorTest, CanAllocateFPRegisters) {
@@ -857,83 +886,127 @@ TEST_F(RegisterAllocatorTest, AllocateBlockedRegDeferredClampBelowStart) {
   Allocate();
 }
 
-TEST_F(RegisterAllocatorTest, TaggedConstantSlotReferenceMap) {
+#if V8_LOGGING_LEVEL == 0
+constexpr const char* kOversubscribedDeathRegex = ".*";
+#else
+constexpr const char* kOversubscribedDeathRegex =
+    "Register oversubscription: instruction requires more registers than "
+    "available";
+#endif
+
+TEST_F(RegisterAllocatorTest, OversubscribedRegistersAtGapEnd) {
+  SetNumRegs(2, 1);
+
   StartBlock();
-  VReg tagged_const = DefineConstant();
-  sequence()->MarkAsRepresentation(MachineRepresentation::kTagged,
-                                   tagged_const.value_);
-  VReg compressed_const = DefineConstant();
-  sequence()->MarkAsRepresentation(MachineRepresentation::kCompressed,
-                                   compressed_const.value_);
-  VReg untagged_const = DefineConstant();
+  VReg c0 = DefineConstant();
+  VReg c1 = DefineConstant();
+  VReg c2 = DefineConstant();
+  EmitCall(Slot(-1));
+  EmitI(DeoptArg(c0), DeoptArg(c1), DeoptArg(c2));
+  Return(Reg(c0));
+  EndBlock(Last());
 
-  // First call uses reference constants in registers before any slot
-  // constraint; their constant spill slots are not yet initialized here.
-  EmitCall(Slot(-1), Reg(tagged_const), Reg(compressed_const));
-  const int call1_index = sequence()->LastInstructionIndex();
+  ASSERT_DEATH_IF_SUPPORTED(Allocate(), kOversubscribedDeathRegex);
+}
 
-  // Second call requires stack slots for all three constants, including
-  // duplicate slot inputs for `tagged_const`.
-  TestOperand call2_inputs[] = {Slot(tagged_const), Slot(tagged_const),
-                                Slot(compressed_const), Slot(untagged_const)};
-  EmitCall(Slot(-2), arraysize(call2_inputs), call2_inputs);
-  const int call2_index = sequence()->LastInstructionIndex();
+TEST_F(RegisterAllocatorTest, OversubscribedRegistersAtInstructionStart) {
+  SetNumRegs(2, 1);
 
-  // Third call uses reference constants in registers rather than slots.
-  EmitCall(Slot(-3), Reg(tagged_const), Reg(compressed_const));
-  const int call3_index = sequence()->LastInstructionIndex();
+  StartBlock();
+  VReg v0 = Define(Reg());
+  VReg v1 = Define(Reg());
+  VReg out = EmitOI(Reg(), UniqueReg(v0), UniqueReg(v1));
+  Return(Reg(out));
+  EndBlock(Last());
 
-  // Fourth call again requires stack slots for both reference constants.
-  EmitCall(Slot(-4), Slot(tagged_const), Slot(compressed_const));
-  const int call4_index = sequence()->LastInstructionIndex();
+  ASSERT_DEATH_IF_SUPPORTED(Allocate(), kOversubscribedDeathRegex);
+}
 
-  // Non-call instruction requiring stack slots (e.g. eager deoptimize) has no
-  // ReferenceMap; verify slots are assigned without null-dereferencing it.
-  const Instruction* non_call =
-      EmitI(Slot(tagged_const), Slot(compressed_const));
+TEST_F(RegisterAllocatorTest, SpillTailWhenBlockedAtInstructionStart) {
+  SetNumRegs(3, 3);
 
-  Return(Reg(tagged_const));
+  StartBlock();  // B0
+  auto v_range = EmitOI(Reg(0));
+  auto v_act = EmitOI(Reg(1));
+  auto v_curr = EmitOI(Reg(2));
+  EndBlock(Branch(Imm(), 1, 2));
+
+  StartBlock();  // B1
+  EmitOOI(Reg(1), Reg(2), Reg(v_range), Reg(v_act), DeoptArg(v_act),
+          Reg(v_curr));
+  EmitI(Reg(v_curr), DeoptArg(v_act));
+  EndBlock(Last());
+
+  StartBlock();  // B2
+  EmitI(Reg(v_range), Reg(v_curr));
   EndBlock(Last());
 
   Allocate();
+}
 
-  const Instruction* call1 = sequence()->InstructionAt(call1_index);
-  const Instruction* call2 = sequence()->InstructionAt(call2_index);
-  const Instruction* call3 = sequence()->InstructionAt(call3_index);
-  const Instruction* call4 = sequence()->InstructionAt(call4_index);
-  ASSERT_TRUE(call1->HasReferenceMap());
-  ASSERT_TRUE(call2->HasReferenceMap());
-  ASSERT_TRUE(call3->HasReferenceMap());
-  ASSERT_TRUE(call4->HasReferenceMap());
-  ASSERT_FALSE(non_call->HasReferenceMap());
+TEST_F(RegisterAllocatorTest, DeferredFixedConflictSplitsAtPrevGap) {
+  SetNumRegs(2, 1);
 
-  const InstructionOperand tagged_slot = *call2->InputAt(0);
-  const InstructionOperand compressed_slot = *call2->InputAt(2);
-  const InstructionOperand untagged_slot = *call2->InputAt(3);
-  ASSERT_TRUE(tagged_slot.IsStackSlot());
-  ASSERT_TRUE(compressed_slot.IsStackSlot());
-  ASSERT_TRUE(untagged_slot.IsStackSlot());
-  EXPECT_TRUE(tagged_slot.Equals(*call2->InputAt(1)));
-  EXPECT_TRUE(tagged_slot.Equals(*call4->InputAt(0)));
-  EXPECT_TRUE(compressed_slot.Equals(*call4->InputAt(1)));
-  EXPECT_TRUE(tagged_slot.Equals(*non_call->InputAt(0)));
-  EXPECT_TRUE(compressed_slot.Equals(*non_call->InputAt(1)));
+  StartBlock();  // B0
+  auto v0 = EmitOI(Reg(0));
+  auto v1 = EmitOI(Reg(1));
+  EndBlock(Branch(Imm(), 1, 2));
 
-  auto count_in_ref_map = [](const Instruction* call,
-                             const InstructionOperand& op) {
-    const auto& refs = call->reference_map()->reference_operands();
-    return std::count(refs.begin(), refs.end(), op);
-  };
+  StartBlock(true);  // B1 (deferred)
+  EmitNop();
+  EmitOI(Reg(1), Reg(v0), Reg(v1));
+  EmitI(Reg(v1));
+  EndBlock(Last());
 
-  EXPECT_EQ(0, count_in_ref_map(call1, tagged_slot));
-  EXPECT_EQ(0, count_in_ref_map(call1, compressed_slot));
-  EXPECT_EQ(1, count_in_ref_map(call2, tagged_slot));
-  EXPECT_EQ(1, count_in_ref_map(call2, compressed_slot));
-  EXPECT_EQ(0, count_in_ref_map(call2, untagged_slot));
-  EXPECT_EQ(0, count_in_ref_map(call3, tagged_slot));
-  EXPECT_EQ(0, count_in_ref_map(call3, compressed_slot));
-  EXPECT_EQ(1, count_in_ref_map(call4, tagged_slot));
-  EXPECT_EQ(1, count_in_ref_map(call4, compressed_slot));
+  StartBlock();  // B2 (non-deferred)
+  EmitI(Reg(v0, 0), Reg(v1, 1));
+  Return(Imm());
+  EndBlock(Last());
+
+  Allocate();
+}
+
+TEST_F(RegisterAllocatorTest,
+       OversubscribedUsedAtEndBlockedAtInstructionStart) {
+  SetNumRegs(2, 1);
+
+  StartBlock();
+  auto v0 = EmitOI(Reg(0));
+  auto v1 = EmitOI(Reg(1));
+  EmitOOI(Reg(0), Reg(1), Reg(v0), Reg(v1), UniqueReg(v1));
+  EmitI(Reg(v1));
+  EndBlock(Last());
+
+  ASSERT_DEATH_IF_SUPPORTED(Allocate(), kOversubscribedDeathRegex);
+}
+
+TEST_F(RegisterAllocatorTest,
+       PickRegisterTieBreakAvoidsImmediatelyBlockedHint) {
+  SetNumRegs(2, 1);
+
+  StartBlock();  // B0
+  EndBlock(Branch(Imm(), 1, 2));
+
+  StartBlock();  // B1
+  auto v_a = EmitOI(Reg(1));
+  EndBlock(Jump(2));  // succ: B3
+
+  StartBlock();  // B2
+  auto v_b = EmitOI(Reg(1));
+  EndBlock(Jump(1));  // succ: B3
+
+  StartBlock();  // B3
+  auto v_curr = Phi(v_a, v_b);
+  auto v_spill = EmitOI(Reg(0));
+  // Fixed output Reg(1) splits v_curr at Gap::END with bundle hint r1,
+  // while r1 is blocked at Instruction::START (4*k + 2) and r0 holds spillable
+  // v_spill ending at 4*k + 3 (same instruction index). Tie-breaking must
+  // override the r1 hint and spill v_spill in r0 instead of oversubscribing.
+  EmitOI(Reg(1), UniqueReg(v_curr), DeoptArg(v_spill));
+  Return(Imm());
+  EndBlock(Last());
+
+  Allocate();
 }
 
 }  // namespace

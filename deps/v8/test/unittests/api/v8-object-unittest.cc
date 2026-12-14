@@ -63,7 +63,7 @@ TEST_F(LapContextTest, CurrentContextInLazyAccessorOnPrototype) {
       [](const FunctionCallbackInfo<Value>& info) {
         ++call_count;
         Local<Context> prototype_context = *reinterpret_cast<Local<Context>*>(
-            info.DataV2().As<External>()->Value(kContextTag));
+            info.Data().As<External>()->Value(kContextTag));
         EXPECT_EQ(prototype_context, info.GetIsolate()->GetCurrentContext());
       },
       External::New(isolate(), &prototype_context, kContextTag), signature);
@@ -106,7 +106,7 @@ TEST_F(LapContextTest, CurrentContextInLazyAccessorOnPrototype) {
       "%OptimizeFunctionOnNextCall(f); "
       "f();";
   Context::Scope scope(caller_context);
-  internal::v8_flags.allow_natives_syntax = true;
+  internal::v8_flags.allow_natives_syntax.Set(true);
   Script::Compile(caller_context, String::NewFromUtf8Literal(isolate(), script))
       .ToLocalChecked()
       ->Run(caller_context)
@@ -130,7 +130,7 @@ TEST_F(LapContextTest, CurrentContextInLazyAccessorOnPlatformObject) {
       [](const FunctionCallbackInfo<Value>& info) {
         ++call_count;
         Local<Context> receiver_context = *reinterpret_cast<Local<Context>*>(
-            info.DataV2().As<External>()->Value(kContextTag));
+            info.Data().As<External>()->Value(kContextTag));
         EXPECT_EQ(receiver_context, info.GetIsolate()->GetCurrentContext());
       },
       External::New(isolate(), &receiver_context, kContextTag), signature);
@@ -158,7 +158,7 @@ TEST_F(LapContextTest, CurrentContextInLazyAccessorOnPlatformObject) {
       "%OptimizeFunctionOnNextCall(f); "
       "f();";
   Context::Scope scope(caller_context);
-  internal::v8_flags.allow_natives_syntax = true;
+  internal::v8_flags.allow_natives_syntax.Set(true);
   Script::Compile(caller_context, String::NewFromUtf8Literal(isolate(), script))
       .ToLocalChecked()
       ->Run(caller_context)
@@ -181,7 +181,7 @@ TEST_F(LapContextTest, CurrentContextInLazyAccessorOnInterface) {
       [](const FunctionCallbackInfo<Value>& info) {
         ++call_count;
         Local<Context> interface_context = *reinterpret_cast<Local<Context>*>(
-            info.DataV2().As<External>()->Value(kContextTag));
+            info.Data().As<External>()->Value(kContextTag));
         EXPECT_EQ(interface_context, info.GetIsolate()->GetCurrentContext());
       },
       External::New(isolate(), &interface_context, kContextTag),
@@ -210,7 +210,7 @@ TEST_F(LapContextTest, CurrentContextInLazyAccessorOnInterface) {
       "%OptimizeFunctionOnNextCall(f); "
       "f();";
   Context::Scope scope(caller_context);
-  internal::v8_flags.allow_natives_syntax = true;
+  internal::v8_flags.allow_natives_syntax.Set(true);
   Script::Compile(caller_context, String::NewFromUtf8Literal(isolate(), script))
       .ToLocalChecked()
       ->Run(caller_context)
@@ -612,6 +612,94 @@ TEST_F(TryGetWithNoSideEffectsTest, CrossContextAccess) {
   Local<Value> value;
   ASSERT_TRUE(TryGet(global, key, other_context).ToLocal(&value));
   EXPECT_TRUE(value->StrictEquals(NewString("data")));
+}
+
+TEST_F(TryGetWithNoSideEffectsTest, PreservesPendingExceptionAndMessage) {
+  AccessorNameGetterCallback ok_getter =
+      [](Local<Name>, const PropertyCallbackInfo<Value>& info) {
+        info.GetReturnValue().Set(42);
+      };
+  AccessorNameGetterCallback throwing_getter =
+      [](Local<Name>, const PropertyCallbackInfo<Value>& info) {
+        info.GetIsolate()->ThrowError("inner getter error");
+      };
+
+  Local<Object> object = Object::New(isolate());
+  ASSERT_TRUE(object
+                  ->SetNativeDataProperty(context(), NewString("ok"), ok_getter,
+                                          nullptr, Local<Value>(), None,
+                                          SideEffectType::kHasNoSideEffect)
+                  .FromJust());
+  ASSERT_TRUE(object
+                  ->SetNativeDataProperty(
+                      context(), NewString("throws"), throwing_getter, nullptr,
+                      Local<Value>(), None, SideEffectType::kHasNoSideEffect)
+                  .FromJust());
+
+  Local<Function> callback =
+      Function::New(context(), [](const FunctionCallbackInfo<Value>& info) {
+        Isolate* isolate = info.GetIsolate();
+        Local<Context> context = isolate->GetCurrentContext();
+        Local<Object> target = info[0].As<Object>();
+        i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate);
+
+        isolate->ThrowError("outer scheduled error");
+        ASSERT_TRUE(i_isolate->has_exception());
+        ASSERT_TRUE(i_isolate->has_pending_message());
+        i::DirectHandle<i::Object> saved_exception(i_isolate->exception(),
+                                                   i_isolate);
+        i::DirectHandle<i::Object> saved_message(i_isolate->pending_message(),
+                                                 i_isolate);
+
+        // 1. TryGetWithNoSideEffects on a succeeding getter preserves both
+        // exception and pending_message and still returns the value.
+        Local<Value> val;
+        ASSERT_TRUE(target
+                        ->TryGetWithNoSideEffects(
+                            context, String::NewFromUtf8Literal(isolate, "ok"))
+                        .ToLocal(&val));
+        EXPECT_EQ(42, val->Int32Value(context).FromJust());
+        EXPECT_EQ(*saved_exception, i_isolate->exception());
+        EXPECT_EQ(*saved_message, i_isolate->pending_message());
+
+        // 2. TryGetWithNoSideEffects on a throwing getter swallows the
+        // inner exception without clobbering the outer exception or
+        // pending_message.
+        EXPECT_TRUE(
+            target
+                ->TryGetWithNoSideEffects(
+                    context, String::NewFromUtf8Literal(isolate, "throws"))
+                .IsEmpty());
+        EXPECT_EQ(*saved_exception, i_isolate->exception());
+        EXPECT_EQ(*saved_message, i_isolate->pending_message());
+
+        // 3. JSReceiver::GetDataProperty on a throwing getter also
+        // preserves both exception and pending_message.
+        i::DirectHandle<i::JSReceiver> i_obj = Utils::OpenDirectHandle(*target);
+        i::DirectHandle<i::Object> prop_val = i::JSReceiver::GetDataProperty(
+            i_isolate, i_obj,
+            i_isolate->factory()->InternalizeUtf8String("throws"));
+        EXPECT_TRUE(i::IsUndefined(*prop_val));
+        EXPECT_EQ(*saved_exception, i_isolate->exception());
+        EXPECT_EQ(*saved_message, i_isolate->pending_message());
+      }).ToLocalChecked();
+
+  ASSERT_TRUE(context()
+                  ->Global()
+                  ->Set(context(), NewString("run"), callback)
+                  .FromJust());
+  ASSERT_TRUE(context()
+                  ->Global()
+                  ->Set(context(), NewString("target"), object)
+                  .FromJust());
+
+  TryCatch try_catch(isolate());
+  try_catch.SetCaptureMessage(true);
+  EXPECT_TRUE(TryRunJS("run(target)").IsEmpty());
+  ASSERT_TRUE(try_catch.HasCaught());
+  ASSERT_FALSE(try_catch.Message().IsEmpty());
+  String::Utf8Value msg(isolate(), try_catch.Message()->Get());
+  EXPECT_NE(nullptr, strstr(*msg, "outer scheduled error"));
 }
 
 }  // namespace

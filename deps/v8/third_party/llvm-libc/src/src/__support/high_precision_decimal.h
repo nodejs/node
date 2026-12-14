@@ -1,9 +1,14 @@
-//===-- High Precision Decimal ----------------------------------*- C++ -*-===//
+//===----------------------------------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
+//===----------------------------------------------------------------------===//
+///
+/// \file
+/// High-precision decimal representation for string-to-float conversion.
+///
 //===----------------------------------------------------------------------===//
 
 // -----------------------------------------------------------------------------
@@ -376,7 +381,8 @@ public:
     if (num_cur < num_len && tolower(num_string[num_cur]) ==
                                  constants<CharType>::DECIMAL_EXPONENT_MARKER) {
       ++num_cur;
-      if (isdigit(num_string[num_cur]) || get_sign(num_string + num_cur) != 0) {
+      if (num_cur < num_len && (isdigit(num_string[num_cur]) ||
+                                get_sign(num_string + num_cur) != 0)) {
         auto result =
             strtointeger<int32_t>(num_string + num_cur, 10, num_len - num_cur);
         if (result.has_error()) {

@@ -1,9 +1,14 @@
-//===-- Decimal Float Converter for printf ----------------------*- C++ -*-===//
+//===----------------------------------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
+//===----------------------------------------------------------------------===//
+///
+/// \file
+/// Decimal floating-point converter for printf.
+///
 //===----------------------------------------------------------------------===//
 
 #ifndef LLVM_LIBC_SRC___SUPPORT_PRINTF_CORE_FLOAT_DEC_CONVERTER_H
@@ -1150,7 +1155,7 @@ LIBC_INLINE int convert_float_decimal(Writer<mode, CharT> *writer,
                                                           float_bits);
     }
     inf_nan_properties = {.is_negative = float_bits.is_neg(),
-                          .mantissa_is_zero = float_bits.get_mantissa() == 0};
+                          .is_inf = float_bits.is_inf()};
   } else
 #endif // LIBC_INTERNAL_PRINTF_CONVERT_FLOAT128
 #ifndef LIBC_TYPES_LONG_DOUBLE_IS_DOUBLE_DOUBLE
@@ -1164,7 +1169,7 @@ LIBC_INLINE int convert_float_decimal(Writer<mode, CharT> *writer,
                                                              float_bits);
     }
     inf_nan_properties = {.is_negative = float_bits.is_neg(),
-                          .mantissa_is_zero = float_bits.get_mantissa() == 0};
+                          .is_inf = float_bits.is_inf()};
   } else
 #endif // !LIBC_TYPES_LONG_DOUBLE_IS_DOUBLE_DOUBLE
   {
@@ -1176,7 +1181,7 @@ LIBC_INLINE int convert_float_decimal(Writer<mode, CharT> *writer,
                                                         float_bits);
     }
     inf_nan_properties = {.is_negative = float_bits.is_neg(),
-                          .mantissa_is_zero = float_bits.get_mantissa() == 0};
+                          .is_inf = float_bits.is_inf()};
   }
 
   return convert_inf_nan(writer, inf_nan_properties, to_conv);
@@ -1195,7 +1200,7 @@ LIBC_INLINE int convert_float_dec_exp(Writer<mode, CharT> *writer,
                                                           float_bits);
     }
     inf_nan_properties = {.is_negative = float_bits.is_neg(),
-                          .mantissa_is_zero = float_bits.get_mantissa() == 0};
+                          .is_inf = float_bits.is_inf()};
   } else
 #endif // LIBC_INTERNAL_PRINTF_CONVERT_FLOAT128
 #ifndef LIBC_TYPES_LONG_DOUBLE_IS_DOUBLE_DOUBLE
@@ -1209,7 +1214,7 @@ LIBC_INLINE int convert_float_dec_exp(Writer<mode, CharT> *writer,
                                                              float_bits);
     }
     inf_nan_properties = {.is_negative = float_bits.is_neg(),
-                          .mantissa_is_zero = float_bits.get_mantissa() == 0};
+                          .is_inf = float_bits.is_inf()};
   } else
 #endif // !LIBC_TYPES_LONG_DOUBLE_IS_DOUBLE_DOUBLE
   {
@@ -1221,7 +1226,7 @@ LIBC_INLINE int convert_float_dec_exp(Writer<mode, CharT> *writer,
                                                         float_bits);
     }
     inf_nan_properties = {.is_negative = float_bits.is_neg(),
-                          .mantissa_is_zero = float_bits.get_mantissa() == 0};
+                          .is_inf = float_bits.is_inf()};
   }
 
   return convert_inf_nan(writer, inf_nan_properties, to_conv);
@@ -1240,7 +1245,7 @@ LIBC_INLINE int convert_float_dec_auto(Writer<mode, CharT> *writer,
                                                            float_bits);
     }
     inf_nan_properties = {.is_negative = float_bits.is_neg(),
-                          .mantissa_is_zero = float_bits.get_mantissa() == 0};
+                          .is_inf = float_bits.is_inf()};
   } else
 #endif // LIBC_INTERNAL_PRINTF_CONVERT_FLOAT128
 #ifndef LIBC_TYPES_LONG_DOUBLE_IS_DOUBLE_DOUBLE
@@ -1254,7 +1259,7 @@ LIBC_INLINE int convert_float_dec_auto(Writer<mode, CharT> *writer,
                                                               float_bits);
     }
     inf_nan_properties = {.is_negative = float_bits.is_neg(),
-                          .mantissa_is_zero = float_bits.get_mantissa() == 0};
+                          .is_inf = float_bits.is_inf()};
   } else
 #endif // !LIBC_TYPES_LONG_DOUBLE_IS_DOUBLE_DOUBLE
   {
@@ -1266,7 +1271,7 @@ LIBC_INLINE int convert_float_dec_auto(Writer<mode, CharT> *writer,
                                                          float_bits);
     }
     inf_nan_properties = {.is_negative = float_bits.is_neg(),
-                          .mantissa_is_zero = float_bits.get_mantissa() == 0};
+                          .is_inf = float_bits.is_inf()};
   }
 
   return convert_inf_nan(writer, inf_nan_properties, to_conv);

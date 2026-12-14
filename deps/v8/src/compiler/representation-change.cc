@@ -1083,7 +1083,7 @@ Node* RepresentationChanger::GetWord32RepresentationFor(
   } else if (IsAnyTagged(output_rep)) {
     if (output_rep == MachineRepresentation::kTaggedSigned &&
         output_type.Is(Type::SignedSmall())) {
-      op = simplified()->ChangeTaggedSignedToInt32();
+      return InsertChangeTaggedSignedToInt32(node);
     } else if (output_type.Is(Type::Signed32())) {
       op = simplified()->ChangeTaggedToInt32();
     } else if (use_info.type_check() == TypeCheckKind::kSignedSmall) {
@@ -1109,19 +1109,19 @@ Node* RepresentationChanger::GetWord32RepresentationFor(
           op = simplified()->CheckedTruncateTaggedToWord32(
               CheckTaggedInputMode::kAdditiveSafeInteger, use_info.feedback());
         }
-      } else if (output_type.Is(Type::Union(Type::SignedSmall(), Type::Hole(),
-                                            jsgraph()->zone()))) {
-        op = simplified()->TruncateSmiOrHoleToWord32();
       } else if (output_type.Is(Type::NumberOrOddball())) {
         op = simplified()->TruncateNumberOrOddballToWord32();
-      } else if (output_type.Is(Type::NumberOrOddballOrHole())) {
-        op = simplified()->TruncateNumberOrOddballOrHoleToWord32();
       } else if (use_info.type_check() == TypeCheckKind::kNumber) {
         op = simplified()->CheckedTruncateTaggedToWord32(
             CheckTaggedInputMode::kNumber, use_info.feedback());
       } else if (use_info.type_check() == TypeCheckKind::kNumberOrOddball) {
         op = simplified()->CheckedTruncateTaggedToWord32(
             CheckTaggedInputMode::kNumberOrOddball, use_info.feedback());
+      } else if (output_type.Is(Type::Union(Type::SignedSmall(), Type::Hole(),
+                                            jsgraph()->zone()))) {
+        op = simplified()->TruncateSmiOrHoleToWord32();
+      } else if (output_type.Is(Type::NumberOrOddballOrHole())) {
+        op = simplified()->TruncateNumberOrOddballOrHoleToWord32();
       } else {
         return TypeError(node, output_rep, output_type,
                          MachineRepresentation::kWord32);
@@ -1325,6 +1325,11 @@ Node* RepresentationChanger::GetWord64RepresentationFor(
                         MachineRepresentation::kWord64),
                     unreachable);
               }
+            }
+            if (iv == 0 && std::signbit(fv) &&
+                use_info.minus_zero_check() ==
+                    CheckForMinusZeroMode::kCheckForMinusZero) {
+              break;
             }
             return InsertTypeOverrideForVerifier(NodeProperties::GetType(node),
                                                  jsgraph()->Int64Constant(iv));
@@ -1979,8 +1984,10 @@ Node* RepresentationChanger::InsertChangeInt32ToFloat64(Node* node) {
 }
 
 Node* RepresentationChanger::InsertChangeTaggedSignedToInt32(Node* node) {
+  // Callers only emit this for statically known Smis, so there is no guarding
+  // branch to pin to.
   return jsgraph()->graph()->NewNode(simplified()->ChangeTaggedSignedToInt32(),
-                                     node);
+                                     node, jsgraph()->graph()->start());
 }
 
 Node* RepresentationChanger::InsertChangeTaggedToFloat64(Node* node) {

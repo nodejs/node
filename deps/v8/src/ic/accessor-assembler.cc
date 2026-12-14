@@ -26,12 +26,9 @@
 #include "src/objects/foreign.h"
 #include "src/objects/heap-number.h"
 #include "src/objects/heap-object-inl.h"
-#include "src/objects/megadom-handler.h"
 #include "src/objects/module.h"
 #include "src/objects/objects-inl.h"
 #include "src/objects/property-details.h"
-#include "src/objects/shared-function-info-inl.h"
-#include "src/objects/shared-function-info.h"
 #include "src/objects/smi.h"
 
 namespace v8 {
@@ -304,56 +301,6 @@ void AccessorAssembler::TryHomomorphicCase(TNode<Object> lookup_start_object,
     GotoIfNot(IsJSArrayMap(lookup_start_object_map), miss);
     exit_point->Return(LoadJSArrayLength(CAST(lookup_start_object)));
   }
-}
-
-void AccessorAssembler::TryMegaDOMCase(TNode<Context> caller_context,
-                                       TNode<Object> lookup_start_object,
-                                       TNode<Map> lookup_start_object_map,
-                                       TVariable<MaybeObject>* var_handler,
-                                       TNode<Object> vector,
-                                       TNode<TaggedIndex> slot, Label* miss,
-                                       ExitPoint* exit_point) {
-  // Check if the receiver is a JS_API_OBJECT
-  GotoIfNot(IsJSApiObjectMap(lookup_start_object_map), miss);
-
-  // Check if receiver requires access check
-  GotoIf(IsSetWord32<Map::Bits1::IsAccessCheckNeededBit>(
-             LoadMapBitField(lookup_start_object_map)),
-         miss);
-
-  CSA_DCHECK(this, TaggedEqual(LoadFeedbackVectorSlot(CAST(vector), slot),
-                               MegaDOMSymbolConstant()));
-
-  // In some cases, we load the
-  TNode<MegaDomHandler> handler;
-  if (var_handler->IsBound()) {
-    handler = CAST(var_handler->value());
-  } else {
-    TNode<MaybeObject> maybe_handler =
-        LoadFeedbackVectorSlot(CAST(vector), slot, kTaggedSize);
-    CSA_DCHECK(this, IsStrong(maybe_handler));
-    handler = CAST(maybe_handler);
-  }
-
-  // Check if dom protector cell is still valid
-  GotoIf(IsMegaDOMProtectorCellInvalid(), miss);
-
-  // Load the getter
-  TNode<MaybeObject> maybe_getter = LoadMegaDomHandlerAccessor(handler);
-  CSA_DCHECK(this, IsWeakOrCleared(maybe_getter));
-  TNode<FunctionTemplateInfo> getter =
-      CAST(GetHeapObjectAssumeWeak(maybe_getter, miss));
-
-  // Load the accessor context
-  TNode<MaybeObject> maybe_context = LoadMegaDomHandlerContext(handler);
-  CSA_DCHECK(this, IsWeakOrCleared(maybe_context));
-  TNode<Context> context = CAST(GetHeapObjectAssumeWeak(maybe_context, miss));
-
-  // TODO(gsathya): This builtin throws an exception on interface check fail but
-  // we should miss to the runtime.
-  exit_point->Return(CallBuiltin(Builtin::kCallFunctionTemplate_Generic,
-                                 context, getter, Int32Constant(1),
-                                 caller_context, lookup_start_object));
 }
 
 void AccessorAssembler::TryEnumeratedKeyedLoad(
@@ -656,9 +603,10 @@ void AccessorAssembler::HandleLoadICSmiHandlerCase(
       DecodeWord32<LoadHandler::KindBits>(handler_word);
 
   if (support_elements == kSupportElements) {
-    Label if_element(this), if_transition(this), if_indexed_string(this),
-        if_property(this), if_hole(this), unimplemented_elements_kind(this),
-        if_oob(this, Label::kDeferred), try_string_to_array_index(this),
+    Label if_element(this), if_transition(this, Label::kDeferred),
+        if_indexed_string(this), if_property(this), if_hole(this),
+        unimplemented_elements_kind(this), if_oob(this, Label::kDeferred),
+        try_string_to_array_index(this, Label::kDeferred),
         emit_element_load(this);
     TVARIABLE(IntPtrT, var_intptr_index);
     GotoIf(Word32Equal(handler_kind, LOAD_KIND(kElement)), &if_element);
@@ -910,44 +858,34 @@ void AccessorAssembler::HandleLoadICSmiHandlerLoadNamedCase(
 
     {
       TNode<IntPtrT> index_ptr = Signed(ChangeUint32ToWord(index));
-      if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-        TNode<Uint32T> capacity =
-            LoadSwissNameDictionaryCapacity(CAST(properties));
-        GotoIf(Uint32GreaterThanOrEqual(index, capacity), &lookup);
-        TNode<Object> key =
-            LoadSwissNameDictionaryKey(CAST(properties), index_ptr);
-        GotoIf(TaggedNotEqual(key, p->name()), &lookup);
-        var_name_index = index_ptr;
-      } else {
-        TNode<IntPtrT> element_index = EntryToIndex<NameDictionary>(index_ptr);
-        TNode<IntPtrT> properties_length =
-            LoadFixedArrayBaseLength(CAST(properties));
-        GotoIf(UintPtrGreaterThanOrEqual(element_index, properties_length),
-               &lookup);
-        static_assert(NameDictionary::kEntryKeyIndex == 0);
-        TNode<Object> key =
-            LoadFixedArrayElement(CAST(properties), element_index);
-        GotoIf(TaggedNotEqual(key, p->name()), &lookup);
-        var_name_index = element_index;
-      }
+      TNode<IntPtrT> element_index = EntryToIndex<NameDictionary>(index_ptr);
+      TNode<IntPtrT> properties_length =
+          LoadFixedArrayBaseLength(CAST(properties));
+      GotoIf(UintPtrGreaterThanOrEqual(element_index, properties_length),
+             &lookup);
+      static_assert(NameDictionary::kEntryKeyIndex == 0);
+      TNode<Object> key =
+          LoadFixedArrayElement(CAST(properties), element_index);
+      GotoIf(TaggedNotEqual(key, p->name()), &lookup);
+      var_name_index = element_index;
       Goto(&found);
     }
 
     BIND(&lookup);
-    NameDictionaryLookup<PropertyDictionary>(CAST(properties), CAST(p->name()),
-                                             &found, &var_name_index, miss);
+    NameDictionaryLookup<NameDictionary>(CAST(properties), CAST(p->name()),
+                                         &found, &var_name_index, miss);
 
     BIND(&found);
     {
       TVARIABLE(Uint32T, var_details);
       TVARIABLE(Object, var_value);
-      LoadPropertyFromDictionary<PropertyDictionary>(
+      LoadPropertyFromDictionary<NameDictionary>(
           CAST(properties), var_name_index.value(), &var_details, &var_value);
 
       ExpectedReceiverMode expected_receiver_mode =
           p->IsLoadSuperIC() ? kExpectingAnyReceiver : kExpectingJSReceiver;
 
-      TNode<Object> value = CallGetterIfAccessorAndBailoutOnLazyClosures(
+      TNode<Object> value = CallGetterIfAccessor(
           var_value.value(), CAST(holder), var_details.value(), p->context(),
           p->receiver(), expected_receiver_mode, p->name(), miss);
       exit_point->Return(value);
@@ -1030,9 +968,7 @@ void AccessorAssembler::HandleLoadICSmiHandlerLoadNamedCase(
       Goto(&to_name_failed);
 
       BIND(&to_name_failed);
-      // TODO(duongn): use GetPropertyWithReceiver builtin once
-      // |lookup_element_in_holder| supports elements.
-      exit_point->ReturnCallRuntime(Runtime::kGetPropertyWithReceiver,
+      exit_point->ReturnCallBuiltin(Builtin::kGetPropertyWithReceiver,
                                     p->context(), holder, p->name(),
                                     p->receiver(), SmiConstant(on_nonexistent));
     } else {
@@ -1053,7 +989,7 @@ void AccessorAssembler::HandleLoadICSmiHandlerLoadNamedCase(
     ExpectedReceiverMode expected_receiver_mode =
         p->IsLoadSuperIC() ? kExpectingAnyReceiver : kExpectingJSReceiver;
 
-    exit_point->Return(CallGetterIfAccessorAndBailoutOnLazyClosures(
+    exit_point->Return(CallGetterIfAccessor(
         value, std::nullopt, details, p->context(), p->receiver(),
         expected_receiver_mode, p->name(), miss));
   }
@@ -1219,12 +1155,11 @@ void AccessorAssembler::HandleLoadICSmiHandlerHasNamedCase(
   BIND(&normal);
   {
     Comment("has_normal");
-    TNode<PropertyDictionary> properties =
-        CAST(LoadSlowProperties(CAST(holder)));
+    TNode<NameDictionary> properties = CAST(LoadSlowProperties(CAST(holder)));
     TVARIABLE(IntPtrT, var_name_index);
     Label found(this);
-    NameDictionaryLookup<PropertyDictionary>(properties, CAST(p->name()),
-                                             &found, &var_name_index, miss);
+    NameDictionaryLookup<NameDictionary>(properties, CAST(p->name()), &found,
+                                         &var_name_index, miss);
 
     BIND(&found);
     exit_point->Return(TrueConstant());
@@ -1353,12 +1288,12 @@ TNode<Object> AccessorAssembler::HandleProtoHandler(
                    Word32BinaryNot(HasInstanceType(
                        CAST(p->lookup_start_object()), JS_GLOBAL_OBJECT_TYPE)));
 
-        TNode<PropertyDictionary> properties =
+        TNode<NameDictionary> properties =
             CAST(LoadSlowProperties(CAST(p->lookup_start_object())));
         TVARIABLE(IntPtrT, var_name_index);
         Label found(this, &var_name_index);
-        NameDictionaryLookup<PropertyDictionary>(
-            properties, CAST(p->name()), &found, &var_name_index, &done);
+        NameDictionaryLookup<NameDictionary>(properties, CAST(p->name()),
+                                             &found, &var_name_index, &done);
         BIND(&found);
         {
           if (on_found_on_lookup_start_object) {
@@ -1385,20 +1320,19 @@ void AccessorAssembler::HandleLoadICProtoHandler(
       // Code sub-handlers are not expected in LoadICs, so no |on_code_handler|.
       nullptr,
       // on_found_on_lookup_start_object
-      [=, this](TNode<PropertyDictionary> properties,
-                TNode<IntPtrT> name_index) {
+      [=, this](TNode<NameDictionary> properties, TNode<IntPtrT> name_index) {
         if (access_mode == LoadAccessMode::kHas) {
           exit_point->Return(TrueConstant());
         } else {
           TVARIABLE(Uint32T, var_details);
           TVARIABLE(Object, var_value);
-          LoadPropertyFromDictionary<PropertyDictionary>(
-              properties, name_index, &var_details, &var_value);
+          LoadPropertyFromDictionary<NameDictionary>(properties, name_index,
+                                                     &var_details, &var_value);
 
           ExpectedReceiverMode expected_receiver_mode =
               p->IsLoadSuperIC() ? kExpectingAnyReceiver : kExpectingJSReceiver;
 
-          TNode<Object> value = CallGetterIfAccessorAndBailoutOnLazyClosures(
+          TNode<Object> value = CallGetterIfAccessor(
               var_value.value(), CAST(var_holder->value()), var_details.value(),
               p->context(), p->receiver(), expected_receiver_mode, p->name(),
               miss);
@@ -1520,37 +1454,6 @@ void AccessorAssembler::HandleStoreICNativeDataProperty(
                   holder, accessor_info, p->name(), p->value());
 }
 
-void AccessorAssembler::HandleStoreICSmiHandlerJSSharedStructFieldCase(
-    TNode<Context> context, TNode<Word32T> handler_word, TNode<JSObject> holder,
-    TNode<Object> value) {
-  CSA_DCHECK(this,
-             Word32Equal(DecodeWord32<StoreHandler::KindBits>(handler_word),
-                         STORE_KIND(kSharedStructField)));
-  CSA_DCHECK(
-      this,
-      Word32Equal(DecodeWord32<StoreHandler::RepresentationBits>(handler_word),
-                  Int32Constant(Representation::kTagged)));
-
-  TVARIABLE(Object, shared_value, value);
-  SharedValueBarrier(context, &shared_value);
-
-  TNode<BoolT> is_inobject =
-      IsSetWord32<StoreHandler::IsInobjectBits>(handler_word);
-  TNode<HeapObject> property_storage = Select<HeapObject>(
-      is_inobject, [&]() { return holder; },
-      [&]() { return LoadFastProperties(holder, true); });
-
-  TNode<UintPtrT> offset_in_words =
-      DecodeWordFromWord32<StoreHandler::StorageOffsetInWordsBits>(
-          handler_word);
-  TNode<IntPtrT> offset = Signed(TimesTaggedSize(offset_in_words));
-
-  StoreSharedObjectField(property_storage, offset, shared_value.value());
-
-  // Return the original value.
-  Return(value);
-}
-
 void AccessorAssembler::HandleStoreICHandlerCase(
     const StoreICParameters* p, TNode<MaybeObject> handler, Label* miss,
     ICMode ic_mode, ElementSupport support_elements) {
@@ -1589,58 +1492,79 @@ void AccessorAssembler::HandleStoreICHandlerCase(
     GotoIf(Word32Equal(handler_kind, STORE_KIND(kSlow)), &if_slow);
     GotoIf(Word32Equal(handler_kind, STORE_KIND(kGeneric)), &if_generic);
     CSA_DCHECK(this, Word32Equal(handler_kind, STORE_KIND(kNormal)));
-    TNode<PropertyDictionary> properties =
-        CAST(LoadSlowProperties(CAST(holder)));
+    TNode<NameDictionary> properties = CAST(LoadSlowProperties(CAST(holder)));
 
     TVARIABLE(IntPtrT, var_name_index);
     Label dictionary_found(this, &var_name_index);
-    if (p->IsAnyDefineOwn()) {
-      NameDictionaryLookup<PropertyDictionary>(properties, CAST(p->name()),
-                                               &if_slow, nullptr, miss);
+    if (p->IsAnyDefineOwn() && !p->IsDefineNamedOwnInLiteral()) {
+      // When dealing with class fields defined with DefineKeyedOwnIC or
+      // DefineNamedOwnIC, use the slow path to check the existing property.
+      NameDictionaryLookup<NameDictionary>(properties, CAST(p->name()),
+                                           &if_slow, nullptr, miss);
     } else {
-      NameDictionaryLookup<PropertyDictionary>(properties, CAST(p->name()),
-                                               &dictionary_found,
-                                               &var_name_index, miss);
-    }
-
-    // When dealing with class fields defined with DefineKeyedOwnIC or
-    // DefineNamedOwnIC, use the slow path to check the existing property.
-    if (!p->IsAnyDefineOwn()) {
+      NameDictionaryLookup<NameDictionary>(properties, CAST(p->name()),
+                                           &dictionary_found, &var_name_index,
+                                           miss);
       BIND(&dictionary_found);
       {
-        Label if_constant(this), done(this);
+        Label done(this);
         TNode<Uint32T> details =
             LoadDetailsByKeyIndex(properties, var_name_index.value());
-        // Check that the property is a writable data property (no accessor).
-        const int kTypeAndReadOnlyMask =
-            PropertyDetails::KindField::kMask |
-            PropertyDetails::kAttributesReadOnlyMask;
-        static_assert(static_cast<int>(PropertyKind::kData) == 0);
-        GotoIf(IsSetWord32(details, kTypeAndReadOnlyMask), miss);
+        if (p->IsDefineNamedOwnInLiteral()) {
+          // The receiver is a fresh, unescaped object literal, so
+          // PropertyConstness::kConst is preserved. Its entries are expected
+          // to be NONE data properties; anything else takes the slow path.
+          const int kTypeAndAttributesMask =
+              PropertyDetails::KindField::kMask |
+              PropertyDetails::AttributesField::kMask;
+          static_assert(static_cast<int>(PropertyKind::kData) == 0);
+          static_assert(PropertyAttributes::NONE == 0);
+          GotoIf(IsSetWord32(details, kTypeAndAttributesMask), &if_slow);
+        } else {
+          DCHECK_EQ(p->mode(), StoreICMode::kDefault);
+          // Check that the property is a writable data property (no accessor).
+          const int kTypeAndReadOnlyMask =
+              PropertyDetails::KindField::kMask |
+              PropertyDetails::kAttributesReadOnlyMask;
+          static_assert(static_cast<int>(PropertyKind::kData) == 0);
+          GotoIf(IsSetWord32(details, kTypeAndReadOnlyMask), miss);
 
-        if (V8_DICT_PROPERTY_CONST_TRACKING_BOOL) {
-          GotoIf(IsPropertyDetailsConst(details), miss);
+          if constexpr (V8_DICT_PROPERTY_CONST_TRACKING_BOOL) {
+            Label overwrite(this);
+            GotoIfNot(IsPropertyDetailsConst(details), &overwrite);
+            TNode<Object> prev_value =
+                LoadValueByKeyIndex(properties, var_name_index.value());
+            GotoIf(TaggedEqual(prev_value, p->value()), &done);
+            if constexpr (V8_DICT_PROTOTYPES_BOOL) {
+              Goto(miss);
+            } else {
+              TNode<Smi> new_details = SmiFromInt32(
+                  Signed(UpdateWord32<PropertyDetails::ConstnessField>(
+                      details, Uint32Constant(static_cast<uint32_t>(
+                                   PropertyConstness::kMutable)))));
+              StoreDetailsByKeyIndex<NameDictionary>(
+                  properties, var_name_index.value(), new_details);
+              Goto(&overwrite);
+            }
+            BIND(&overwrite);
+          }
         }
+        StoreValueByKeyIndex<NameDictionary>(properties, var_name_index.value(),
+                                             p->value());
+        Goto(&done);
 
-        StoreValueByKeyIndex<PropertyDictionary>(
-            properties, var_name_index.value(), p->value());
+        BIND(&done);
         Return(p->value());
       }
     }
     BIND(&if_fast_smi);
     {
-      Label data(this), shared_struct_field(this), native_data_property(this);
-      GotoIf(Word32Equal(handler_kind, STORE_KIND(kNativeDataProperty)),
-             &native_data_property);
-      Branch(Word32Equal(handler_kind, STORE_KIND(kSharedStructField)),
-             &shared_struct_field, &data);
+      Label data(this), native_data_property(this);
+      Branch(Word32Equal(handler_kind, STORE_KIND(kNativeDataProperty)),
+             &native_data_property, &data);
 
       BIND(&native_data_property);
       HandleStoreICNativeDataProperty(p, CAST(holder), handler_word);
-
-      BIND(&shared_struct_field);
-      HandleStoreICSmiHandlerJSSharedStructFieldCase(p->context(), handler_word,
-                                                     CAST(holder), p->value());
 
       BIND(&data);
       // Handle non-transitioning field stores.
@@ -1807,23 +1731,18 @@ void AccessorAssembler::HandleStoreICTransitionMapHandlerCase(
 }
 
 void AccessorAssembler::UpdateMayHaveInterestingProperty(
-    TNode<PropertyDictionary> dict, TNode<Name> name) {
+    TNode<NameDictionary> dict, TNode<Name> name) {
   Comment("UpdateMayHaveInterestingProperty");
   Label done(this);
 
-  if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-    // TODO(pthier): Add flags to swiss dictionaries.
-    Goto(&done);
-  } else {
-    GotoIfNot(IsInterestingProperty(name), &done);
-    TNode<Smi> flags = GetNameDictionaryFlags(dict);
-    flags = SmiOr(
-        flags,
-        SmiConstant(
-            NameDictionary::MayHaveInterestingPropertiesBit::encode(true)));
-    SetNameDictionaryFlags(dict, flags);
-    Goto(&done);
-  }
+  GotoIfNot(IsInterestingProperty(name), &done);
+  TNode<Smi> flags = GetNameDictionaryFlags(dict);
+  flags = SmiOr(
+      flags, SmiConstant(
+                 NameDictionary::Flags::MayHaveInterestingPropertiesBit::encode(
+                     true)));
+  SetNameDictionaryFlags(dict, flags);
+  Goto(&done);
   BIND(&done);
 }
 
@@ -1874,7 +1793,7 @@ void AccessorAssembler::CheckFieldType(TNode<DescriptorArray> descriptors,
       GotoIf(TaggedEqual(field_type, BitcastWordToTagged(IntPtrConstant(
                                          FieldType::None().ptr()))),
              &check_done);
-      CSA_DCHECK(this, IsMap(GetHeapObjectAssumeWeak(field_type)));
+      CSA_DCHECK(this, IsMapOrCustomMap(GetHeapObjectAssumeWeak(field_type)));
       Goto(&check_done);
       BIND(&check_done);
     }
@@ -2039,56 +1958,6 @@ void AccessorAssembler::OverwriteExistingFastDataProperty(
   BIND(&done);
 }
 
-void AccessorAssembler::StoreJSSharedStructField(
-    TNode<Context> context, TNode<HeapObject> shared_struct,
-    TNode<Map> shared_struct_map, TNode<DescriptorArray> descriptors,
-    TNode<IntPtrT> descriptor_name_index, TNode<Uint32T> details,
-    TNode<Object> maybe_local_value) {
-  CSA_DCHECK(this, IsJSSharedStruct(shared_struct));
-
-  Label done(this);
-
-  TNode<UintPtrT> field_word_offset =
-      DecodeWordFromWord32<PropertyDetails::OffsetInWordsField>(details);
-  TNode<BoolT> is_in_object =
-      IsSetWord32<PropertyDetails::InObjectField>(details);
-
-  TVARIABLE(Object, shared_value, maybe_local_value);
-  SharedValueBarrier(context, &shared_value);
-
-  Label inobject(this), backing_store(this);
-  Branch(is_in_object, &inobject, &backing_store);
-
-  BIND(&inobject);
-  {
-    TNode<IntPtrT> field_offset = Signed(TimesTaggedSize(field_word_offset));
-    StoreSharedObjectField(shared_struct, field_offset, shared_value.value());
-    Goto(&done);
-  }
-
-  BIND(&backing_store);
-  {
-    // TODO(leszeks): The field_word_offset already represents the offset
-    // inside the property array, we could do a direct (scaled) access to the
-    // property array.
-    TNode<IntPtrT> backing_store_index = Signed(IntPtrSub(
-        field_word_offset,
-        IntPtrConstant(OFFSET_OF_DATA_START(PropertyArray) / kTaggedSize)));
-
-    CSA_DCHECK(
-        this,
-        Word32Equal(DecodeWord32<PropertyDetails::RepresentationField>(details),
-                    Int32Constant(Representation::kTagged)));
-    TNode<PropertyArray> properties =
-        CAST(LoadFastProperties(CAST(shared_struct), true));
-    StoreJSSharedStructPropertyArrayElement(properties, backing_store_index,
-                                            shared_value.value());
-    Goto(&done);
-  }
-
-  BIND(&done);
-}
-
 TNode<MaybeObject> AccessorAssembler::CheckPrototypeValidityCell(
     TNode<Object> maybe_validity_cell, Label* miss) {
   TVARIABLE(MaybeObject, var_cell_value,
@@ -2147,8 +2016,8 @@ void AccessorAssembler::HandleStoreICProtoHandler(
   TNode<Object> smi_handler = HandleProtoHandler<StoreHandler>(
       p, handler, on_code_handler,
       // on_found_on_lookup_start_object
-      [=, this](TNode<PropertyDictionary> properties,
-                TNode<IntPtrT> name_index) {
+      [=, this](TNode<NameDictionary> properties, TNode<IntPtrT> name_index) {
+        Label done(this);
         TNode<Uint32T> details = LoadDetailsByKeyIndex(properties, name_index);
         // Check that the property is a writable data property (no accessor).
         const int kTypeAndReadOnlyMask =
@@ -2157,8 +2026,30 @@ void AccessorAssembler::HandleStoreICProtoHandler(
         static_assert(static_cast<int>(PropertyKind::kData) == 0);
         GotoIf(IsSetWord32(details, kTypeAndReadOnlyMask), miss);
 
-        StoreValueByKeyIndex<PropertyDictionary>(properties, name_index,
-                                                 p->value());
+        if constexpr (V8_DICT_PROPERTY_CONST_TRACKING_BOOL) {
+          Label overwrite(this);
+          GotoIfNot(IsPropertyDetailsConst(details), &overwrite);
+          TNode<Object> prev_value =
+              LoadValueByKeyIndex(properties, name_index);
+          GotoIf(TaggedEqual(prev_value, p->value()), &done);
+          if constexpr (V8_DICT_PROTOTYPES_BOOL) {
+            Goto(miss);
+          } else {
+            TNode<Smi> new_details = SmiFromInt32(
+                Signed(UpdateWord32<PropertyDetails::ConstnessField>(
+                    details, Uint32Constant(static_cast<uint32_t>(
+                                 PropertyConstness::kMutable)))));
+            StoreDetailsByKeyIndex<NameDictionary>(properties, name_index,
+                                                   new_details);
+            Goto(&overwrite);
+          }
+          BIND(&overwrite);
+        }
+        StoreValueByKeyIndex<NameDictionary>(properties, name_index,
+                                             p->value());
+        Goto(&done);
+
+        BIND(&done);
         Return(p->value());
       },
       miss, ic_mode);
@@ -2240,11 +2131,11 @@ void AccessorAssembler::HandleStoreICProtoHandler(
       TNode<Map> receiver_map = LoadMap(CAST(p->receiver()));
       InvalidateValidityCellIfPrototype(receiver_map);
 
-      TNode<PropertyDictionary> properties =
+      TNode<NameDictionary> properties =
           CAST(LoadSlowProperties(CAST(p->receiver())));
       TNode<Name> name = CAST(p->name());
-      AddToDictionary<PropertyDictionary>(properties, name, p->value(),
-                                          &slow_runtime_call);
+      AddToDictionary<NameDictionary>(properties, name, p->value(),
+                                      &slow_runtime_call);
       UpdateMayHaveInterestingProperty(properties, name);
       Return(p->value());
 
@@ -2414,14 +2305,18 @@ void AccessorAssembler::CheckHeapObjectTypeMatchesDescriptor(
   GotoIf(TaggedIsSmi(value), bailout);
 
   Label done(this);
-  // Skip field type check in favor of constant value check when storing
-  // to constant field.
-  if (mode != StoreICMode::kDefineNamedOwnInLiteral) {
-    // DefineNamedOwnInLiteral skips the constant value check
-    // when storing, so we need to do this field type check here.
-    GotoIf(Word32Equal(DecodeWord32<StoreHandler::KindBits>(handler_word),
-                       STORE_KIND(kConstField)),
-           &done);
+  switch (mode) {
+    case StoreICMode::kDefault:
+      // Skip field type check in favor of constant value check when storing
+      // to constant field.
+      GotoIf(Word32Equal(DecodeWord32<StoreHandler::KindBits>(handler_word),
+                         STORE_KIND(kConstField)),
+             &done);
+      break;
+    case StoreICMode::kDefineNamedOwn:
+    case StoreICMode::kDefineNamedOwnInLiteral:
+    case StoreICMode::kDefineKeyedOwn:
+      break;
   }
   TNode<IntPtrT> descriptor =
       Signed(DecodeWordFromWord32<StoreHandler::DescriptorBits>(handler_word));
@@ -2442,7 +2337,7 @@ void AccessorAssembler::CheckHeapObjectTypeMatchesDescriptor(
       GotoIf(TaggedEqual(field_type, BitcastWordToTagged(IntPtrConstant(
                                          FieldType::None().ptr()))),
              &check_done);
-      CSA_DCHECK(this, IsMap(GetHeapObjectAssumeWeak(field_type)));
+      CSA_DCHECK(this, IsMapOrCustomMap(GetHeapObjectAssumeWeak(field_type)));
       Goto(&check_done);
       BIND(&check_done);
     }
@@ -2554,24 +2449,31 @@ void AccessorAssembler::HandleStoreFieldAndReturn(
 
   // Do constant value check if necessary. In
   // StoreICMode::kDefineNamedOwnInLiteral, we can store to const fields without
-  // invalidating the constness.
+  // invalidating the constness because the freshly created literal object is
+  // not yet observable.
   Label do_store(this);
-  if (mode == StoreICMode::kDefineNamedOwnInLiteral) {
-    Goto(&do_store);
-  } else {
-    GotoIfNot(Word32Equal(DecodeWord32<StoreHandler::KindBits>(handler_word),
-                          STORE_KIND(kConstField)),
-              &do_store);
-    if (store_value_as_double) {
-      CSA_DCHECK(this, IsHeapNumber(property_storage));
-      TNode<Float64T> current_value =
-          LoadObjectField<Float64T>(property_storage, offset);
-      GotoIfNotSameNumberBitPattern(current_value, *double_value, miss);
-      Return(value);
-    } else {
-      TNode<Object> current_value = LoadObjectField(property_storage, offset);
-      GotoIfNot(TaggedEqual(current_value, value), miss);
-      Return(value);
+  switch (mode) {
+    case StoreICMode::kDefineNamedOwnInLiteral:
+      Goto(&do_store);
+      break;
+    case StoreICMode::kDefault:
+    case StoreICMode::kDefineNamedOwn:
+    case StoreICMode::kDefineKeyedOwn: {
+      GotoIfNot(Word32Equal(DecodeWord32<StoreHandler::KindBits>(handler_word),
+                            STORE_KIND(kConstField)),
+                &do_store);
+      if (store_value_as_double) {
+        CSA_DCHECK(this, IsHeapNumber(property_storage));
+        TNode<Float64T> current_value =
+            LoadObjectField<Float64T>(property_storage, offset);
+        GotoIfNotSameNumberBitPattern(current_value, *double_value, miss);
+        Return(value);
+      } else {
+        TNode<Object> current_value = LoadObjectField(property_storage, offset);
+        GotoIfNot(TaggedEqual(current_value, value), miss);
+        Return(value);
+      }
+      break;
     }
   }
 
@@ -2708,7 +2610,8 @@ void AccessorAssembler::EmitElementLoad(
     ExitPoint* exit_point, LoadAccessMode access_mode) {
   Label if_rab_gsab_typed_array(this), if_typed_array(this), if_fast(this),
       if_fast_packed(this), if_fast_holey(this), if_fast_double(this),
-      if_fast_holey_double(this), if_nonfast(this), if_dictionary(this);
+      if_fast_holey_double(this), if_nonfast(this),
+      if_dictionary(this, Label::kDeferred);
   Branch(Int32GreaterThan(elements_kind,
                           Int32Constant(LAST_ANY_NONEXTENSIBLE_ELEMENTS_KIND)),
          &if_nonfast, &if_fast);
@@ -2721,7 +2624,7 @@ void AccessorAssembler::EmitElementLoad(
     int32_t kinds[] = {
         // Handled by if_fast_packed.
         PACKED_SMI_ELEMENTS, PACKED_ELEMENTS, PACKED_NONEXTENSIBLE_ELEMENTS,
-        PACKED_SEALED_ELEMENTS, PACKED_FROZEN_ELEMENTS, SHARED_ARRAY_ELEMENTS,
+        PACKED_SEALED_ELEMENTS, PACKED_FROZEN_ELEMENTS,
         // Handled by if_fast_holey.
         HOLEY_SMI_ELEMENTS, HOLEY_ELEMENTS, HOLEY_NONEXTENSIBLE_ELEMENTS,
         HOLEY_FROZEN_ELEMENTS, HOLEY_SEALED_ELEMENTS,
@@ -2731,7 +2634,7 @@ void AccessorAssembler::EmitElementLoad(
         HOLEY_DOUBLE_ELEMENTS};
     Label* labels[] = {// FAST_{SMI,}_ELEMENTS
                        &if_fast_packed, &if_fast_packed, &if_fast_packed,
-                       &if_fast_packed, &if_fast_packed, &if_fast_packed,
+                       &if_fast_packed, &if_fast_packed,
                        // FAST_HOLEY_{SMI,}_ELEMENTS
                        &if_fast_holey, &if_fast_holey, &if_fast_holey,
                        &if_fast_holey, &if_fast_holey,
@@ -3175,14 +3078,14 @@ void AccessorAssembler::GenericPropertyLoad(
 
     TVARIABLE(IntPtrT, var_name_index);
     Label dictionary_found(this, &var_name_index);
-    TNode<PropertyDictionary> properties =
+    TNode<NameDictionary> properties =
         CAST(LoadSlowProperties(CAST(lookup_start_object)));
-    NameDictionaryLookup<PropertyDictionary>(properties, name,
-                                             &dictionary_found, &var_name_index,
-                                             &lookup_prototype_chain);
+    NameDictionaryLookup<NameDictionary>(properties, name, &dictionary_found,
+                                         &var_name_index,
+                                         &lookup_prototype_chain);
     BIND(&dictionary_found);
     {
-      LoadPropertyFromDictionary<PropertyDictionary>(
+      LoadPropertyFromDictionary<NameDictionary>(
           properties, var_name_index.value(), &var_details, &var_value);
       Goto(&if_found_on_lookup_start_object);
     }
@@ -3193,13 +3096,9 @@ void AccessorAssembler::GenericPropertyLoad(
     ExpectedReceiverMode expected_receiver_mode =
         p->IsLoadSuperIC() ? kExpectingAnyReceiver : kExpectingJSReceiver;
 
-    TNode<JSAnyOrSharedFunctionInfo> value =
-        CAST(CallGetterIfAccessorAndBailoutOnLazyClosures(
-            var_value.value(), CAST(lookup_start_object), var_details.value(),
-            p->context(), p->receiver(), expected_receiver_mode, p->name(),
-            slow));
-
-    GotoIfLazyClosure(value, slow);
+    TNode<Object> value = CallGetterIfAccessor(
+        var_value.value(), CAST(lookup_start_object), var_details.value(),
+        p->context(), p->receiver(), expected_receiver_mode, p->name(), slow);
 
     Return(value);
   }
@@ -3227,7 +3126,8 @@ void AccessorAssembler::GenericPropertyLoad(
       TNode<Uint16T> proto_instance_type = LoadMapInstanceType(proto_map);
       var_holder_map = proto_map;
       var_holder_instance_type = proto_instance_type;
-      Label next_proto(this), return_value(this, &var_value), goto_slow(this);
+      Label next_proto(this), return_value(this, &var_value),
+          goto_slow(this, Label::kDeferred);
       TryGetOwnProperty(p->context(), p->receiver(), CAST(proto), proto_map,
                         proto_instance_type, name, &return_value, &var_value,
                         &next_proto, &goto_slow);
@@ -3241,8 +3141,6 @@ void AccessorAssembler::GenericPropertyLoad(
       Goto(slow);
 
       BIND(&return_value);
-
-      GotoIfLazyClosure(CAST(var_value.value()), slow);
       Return(var_value.value());
     }
 
@@ -3284,10 +3182,16 @@ enum AccessorAssembler::StubCacheTable : int {
   kSecondary = static_cast<int>(StubCache::kSecondary)
 };
 
+TNode<IntPtrT> AccessorAssembler::StubCachePrimaryOffset(
+    TNode<Name> name, TNode<HeapObject> map) {
+  return StubCachePrimaryOffset(name, map, StubCache::kPrimaryTableBits);
+}
+
 TNode<IntPtrT> AccessorAssembler::StubCachePrimaryOffset(TNode<Name> name,
-                                                         TNode<Map> map) {
+                                                         TNode<HeapObject> map,
+                                                         int table_bits) {
   // Compute the hash of the name (use entire hash field).
-  TNode<Uint32T> raw_hash_field = LoadNameRawHash(name);
+  TNode<Uint32T> raw_hash_field = LoadNameRawHashField(name);
   CSA_DCHECK(this,
              Word32Equal(Word32And(raw_hash_field,
                                    Int32Constant(Name::kHashNotComputedMask)),
@@ -3298,12 +3202,11 @@ TNode<IntPtrT> AccessorAssembler::StubCachePrimaryOffset(TNode<Name> name,
   // 4Gb (and not at all if it isn't).
   TNode<IntPtrT> map_word = BitcastTaggedToWord(map);
 
-  TNode<Int32T> map32 = TruncateIntPtrToInt32(UncheckedCast<IntPtrT>(
-      WordXor(map_word, WordShr(map_word, StubCache::kPrimaryTableBits))));
+  TNode<Int32T> map32 = TruncateIntPtrToInt32(
+      UncheckedCast<IntPtrT>(WordXor(map_word, WordShr(map_word, table_bits))));
   // Base the offset on a simple combination of name and map.
   TNode<Word32T> hash = Int32Add(raw_hash_field, map32);
-  uint32_t mask = (StubCache::kPrimaryTableSize - 1)
-                  << StubCache::kCacheIndexShift;
+  uint32_t mask = ((1u << table_bits) - 1) << StubCache::kCacheIndexShift;
   TNode<UintPtrT> result =
       ChangeUint32ToWord(Word32And(hash, Int32Constant(mask)));
   return Signed(result);
@@ -3341,10 +3244,10 @@ void AccessorAssembler::TryProbeStubCacheTable(
   TNode<ExternalReference> key_base = ExternalConstant(
       ExternalReference::Create(stub_cache->key_reference(table)));
 
-  // Check that the key in the entry matches the name.
-  DCHECK_EQ(0, offsetof(StubCache::Entry, key));
-  TNode<HeapObject> cached_key =
-      CAST(Load(MachineType::TaggedPointer(), key_base, entry_offset));
+  // Check that the key in the entry matches the name. The key of an empty
+  // entry is Smi zero, which never equals a name.
+  static_assert(0 == offsetof(StubCache::Entry, key));
+  TNode<Object> cached_key = Load<Object>(key_base, entry_offset);
   GotoIf(TaggedNotEqual(name, cached_key), if_miss);
 
   // Check that the map in the entry matches.
@@ -3715,11 +3618,10 @@ void AccessorAssembler::LoadIC_Noninlined(const LoadICParameters* p,
   DCHECK_EQ(MachineRepresentation::kTagged, var_handler->rep());
 
   {
-    Label try_megamorphic(this), try_homomorphic(this), try_megadom(this);
+    Label try_megamorphic(this), try_homomorphic(this);
     GotoIf(TaggedEqual(feedback, MegamorphicSymbolConstant()),
            &try_megamorphic);
     GotoIf(IsWeakHomomorphicFixedArrayMap(LoadMap(feedback)), &try_homomorphic);
-    GotoIf(TaggedEqual(feedback, MegaDOMSymbolConstant()), &try_megadom);
     Goto(miss);
 
     BIND(&try_megamorphic);
@@ -3735,13 +3637,6 @@ void AccessorAssembler::LoadIC_Noninlined(const LoadICParameters* p,
                          CAST(p->name()), p->vector(), p->slot(), miss,
                          exit_point);
     }
-
-    BIND(&try_megadom);
-    {
-      TryMegaDOMCase(p->context(), p->lookup_start_object(),
-                     lookup_start_object_map, var_handler, p->vector(),
-                     p->slot(), miss, exit_point);
-    }
   }
 }
 
@@ -3756,7 +3651,10 @@ void AccessorAssembler::LoadIC_NoFeedback(const LoadICParameters* p,
   {
     // Special case for Function.prototype load, because it's very common
     // for ICs that are only executed once (MyFunc.prototype.foo = ...).
-    Label not_function_prototype(this, Label::kDeferred);
+    // Do not mark |not_function_prototype| deferred, otherwise FrameElider
+    // cannot prevent deferred calls inside GenericPropertyLoad from bleeding
+    // frame construction into the common own-property load path.
+    Label not_function_prototype(this);
     GotoIfNot(IsPrototypeString(p->name()), &not_function_prototype);
 
     GotoIfPrototypeRequiresRuntimeLookup(CAST(lookup_start_object),
@@ -4027,10 +3925,13 @@ void AccessorAssembler::KeyedLoadIC(const LoadICParameters* p,
   BIND(&generic);
   {
     // TODO(jkummerow): Inline this? Or some of it?
-    TailCallBuiltin(
-        access_mode == LoadAccessMode::kLoad ? Builtin::kKeyedLoadIC_Megamorphic
-                                             : Builtin::kKeyedHasIC_Megamorphic,
-        p->context(), p->receiver(), p->name(), p->slot(), p->vector());
+    if (access_mode == LoadAccessMode::kLoad) {
+      TailCallBuiltin(Builtin::kKeyedLoadIC_Megamorphic, p->context(),
+                      p->receiver(), p->name(), p->slot(), p->vector());
+    } else {
+      TailCallBuiltin(Builtin::kKeyedHasIC_Megamorphic, p->context(),
+                      p->receiver(), p->name());
+    }
   }
 
   BIND(&try_uninitialized);
@@ -4113,8 +4014,8 @@ void AccessorAssembler::KeyedLoadICGeneric(const LoadICParameters* p) {
   {
     TVARIABLE(IntPtrT, var_index);
     TVARIABLE(Name, var_unique);
-    Label if_index(this), if_unique_name(this, &var_name), if_notunique(this),
-        if_other(this, Label::kDeferred);
+    Label if_index(this), if_unique_name(this, &var_name),
+        if_notunique(this, Label::kDeferred), if_other(this, Label::kDeferred);
 
     TryToName(var_name.value(), &if_index, &var_index, &if_unique_name,
               &var_unique, &if_other, &if_notunique);
@@ -4840,22 +4741,33 @@ void AccessorAssembler::GenerateLoadIC_Megamorphic() {
   TVARIABLE(MaybeObject, var_handler);
   Label if_handler(this, &var_handler), miss(this, Label::kDeferred);
 
-  CSA_DCHECK(
-      this,
-      Word32Any(
-          // Either the IC is in regular megamorphic state...
-          TaggedEqual(LoadFeedbackVectorSlot(CAST(vector), slot),
-                      MegamorphicSymbolConstant()),
-          // ... or it's homomorphic ...
-          IsWeakHomomorphicFixedArrayMap(
-              LoadMap(CAST(LoadFeedbackVectorSlot(CAST(vector), slot)))),
-          // ...or it's monomorphic but using a slow handler. Compilers
-          // are free to approximate this by using the generic stub for
-          // everything.
-          TaggedEqual(LoadFeedbackVectorSlot(CAST(vector), slot, kTaggedSize),
-                      SmiConstant(*LoadHandler::LoadSlow(isolate()))),
-          TaggedEqual(LoadFeedbackVectorSlot(CAST(vector), slot, kTaggedSize),
-                      SmiConstant(LoadHandler::LoadGeneric()))));
+  CSA_DCHECK(this,
+             LogicalAny(
+                 // Either the IC is in regular megamorphic state...
+                 TaggedEqual(LoadFeedbackVectorSlot(CAST(vector), slot),
+                             MegamorphicSymbolConstant()),
+                 // ... or it's homomorphic ...
+                 [&] {
+                   TNode<MaybeObject> maybe_homomorphic =
+                       LoadFeedbackVectorSlot(CAST(vector), slot);
+                   return LogicalAnd(IsStrong(maybe_homomorphic), [&] {
+                     return IsWeakHomomorphicFixedArrayMap(
+                         LoadMap(CAST(maybe_homomorphic)));
+                   });
+                 },
+                 // ...or it's monomorphic but using a slow handler. Compilers
+                 // are free to approximate this by using the generic stub for
+                 // everything.
+                 [&] {
+                   return TaggedEqual(
+                       LoadFeedbackVectorSlot(CAST(vector), slot, kTaggedSize),
+                       SmiConstant(*LoadHandler::LoadSlow(isolate())));
+                 },
+                 [&] {
+                   return TaggedEqual(
+                       LoadFeedbackVectorSlot(CAST(vector), slot, kTaggedSize),
+                       SmiConstant(LoadHandler::LoadGeneric()));
+                 }));
 
   LoadICParameters p =
       MakeLoadICParameters(context, receiver, name, slot, vector);
@@ -5997,14 +5909,145 @@ void AccessorAssembler::GenerateKeyedHasICBaseline() {
 }
 
 void AccessorAssembler::GenerateKeyedHasIC_Megamorphic() {
-  using Descriptor = KeyedHasICWithVectorDescriptor;
+  using Descriptor = HasPropertyDescriptor;
 
-  auto receiver = Parameter<JSAny>(Descriptor::kReceiver);
-  auto name = Parameter<Object>(Descriptor::kName);
+  auto receiver = Parameter<JSAny>(Descriptor::kObject);
+  auto key = Parameter<Object>(Descriptor::kKey);
   auto context = Parameter<Context>(Descriptor::kContext);
-  // TODO(magardn): implement HasProperty handling in KeyedLoadICGeneric
-  Return(HasProperty(context, receiver, name,
-                     HasPropertyLookupMode::kHasProperty));
+
+  // Own properties are looked up inline, while prototype chain results are
+  // memoized in PrototypeHasCache by the receiver prototype's validity cell.
+  // This path avoids runtime calls and never creates handlers or validity
+  // cells, so it leaves inspected objects untouched.
+  Label generic(this, Label::kDeferred), return_true(this), return_false(this);
+
+  GotoIf(TaggedIsSmi(receiver), &generic);
+  GotoIf(TaggedIsSmi(key), &generic);
+  TNode<Map> receiver_map = LoadMap(CAST(receiver));
+  TNode<Uint16T> receiver_instance_type = LoadMapInstanceType(receiver_map);
+  GotoIf(IsSpecialReceiverInstanceType(receiver_instance_type), &generic);
+  GotoIfNot(IsUniqueNameNoIndex(CAST(key)), &generic);
+  TNode<Name> name = CAST(key);
+
+  Label lookup_in_prototype_chain(this);
+  TryHasOwnProperty(CAST(receiver), receiver_map, receiver_instance_type, name,
+                    &return_true, &lookup_in_prototype_chain, &generic);
+
+  BIND(&lookup_in_prototype_chain);
+  // Private names are never looked up on the prototype chain.
+  GotoIf(IsPrivateSymbol(name), &return_false);
+  // Typed arrays treat canonical numeric strings as absent elements rather
+  // than looking them up on the prototype chain.
+  GotoIf(IsJSTypedArrayInstanceType(receiver_instance_type), &generic);
+
+  TNode<JSPrototype> prototype = LoadMapPrototype(receiver_map);
+  GotoIf(IsNull(prototype), &return_false);
+  TNode<Map> prototype_map = LoadMap(prototype);
+
+  TNode<ExternalReference> cache = ExternalConstant(ExternalReference::Create(
+      isolate()->prototype_has_cache()->table_reference()));
+  using Entry = PrototypeHasCache::Entry;
+  constexpr int kMultiplier = sizeof(Entry) >> StubCache::kCacheIndexShift;
+  auto entry_offset = [&](TNode<Cell> cell) {
+    return IntPtrMul(
+        StubCachePrimaryOffset(name, cell, PrototypeHasCache::kTableBits),
+        IntPtrConstant(kMultiplier));
+  };
+  auto field = [&](TNode<IntPtrT> entry, size_t field_offset) {
+    return IntPtrAdd(entry, IntPtrConstant(field_offset));
+  };
+
+  // Holds the validity cell guarding the prototype chain, or Smi zero when no
+  // valid cell exists and the walk below must skip memoization.
+  TVARIABLE(Object, var_validity_cell, SmiConstant(0));
+  Label walk(this, &var_validity_cell);
+  {
+    TNode<Object> maybe_cell =
+        LoadObjectField(prototype_map, offsetof(Map, prototype_validity_cell_));
+    GotoIf(TaggedIsSmi(maybe_cell), &walk);
+    TNode<Cell> cell = CAST(maybe_cell);
+    GotoIf(
+        TaggedEqual(LoadCellMaybeValue(cell), PrototypeChainInvalidConstant()),
+        &walk);
+    var_validity_cell = cell;
+    TNode<IntPtrT> entry = entry_offset(cell);
+    // Empty entries hold Smi zero as their name, so they never match.
+    GotoIf(TaggedNotEqual(
+               name, Load<Object>(cache, field(entry, offsetof(Entry, name)))),
+           &walk);
+    GotoIf(TaggedNotEqual(
+               cell, Load<Object>(
+                         cache, field(entry, offsetof(Entry, validity_cell)))),
+           &walk);
+    Return(Load<Boolean>(cache, field(entry, offsetof(Entry, result))));
+  }
+
+  BIND(&walk);
+  {
+    TVARIABLE(HeapObject, var_holder, prototype);
+    TVARIABLE(Map, var_holder_map, prototype_map);
+    TVARIABLE(Boolean, var_result, FalseConstant());
+    Label loop(this, {&var_holder, &var_holder_map}), found(this),
+        done(this, &var_result);
+    Goto(&loop);
+    BIND(&loop);
+    {
+      TNode<Map> holder_map = var_holder_map.value();
+      TNode<Uint16T> holder_instance_type = LoadMapInstanceType(holder_map);
+      // The validity cell does not speak for holders that can answer a
+      // lookup without consulting their properties.
+      GotoIf(IsSpecialReceiverInstanceType(holder_instance_type), &generic);
+      GotoIf(IsJSTypedArrayInstanceType(holder_instance_type), &generic);
+      Label next(this);
+      TryHasOwnProperty(var_holder.value(), holder_map, holder_instance_type,
+                        name, &found, &next, &generic);
+      BIND(&next);
+      TNode<JSPrototype> next_holder = LoadMapPrototype(holder_map);
+      GotoIf(IsNull(next_holder), &done);
+      var_holder = next_holder;
+      var_holder_map = LoadMap(next_holder);
+      Goto(&loop);
+    }
+
+    BIND(&found);
+    var_result = TrueConstant();
+    Goto(&done);
+
+    BIND(&done);
+    Label return_result(this);
+    GotoIf(TaggedIsSmi(var_validity_cell.value()), &return_result);
+    {
+      // The table is off-heap and not a GC root, so write barriers are not
+      // needed. Stored names, cells, and booleans never live in the young
+      // generation, and full GCs clear the table before addresses are reused.
+      TNode<Cell> cell = CAST(var_validity_cell.value());
+      CSA_DCHECK(this, IsPageFlagReset(BitcastTaggedToWord(name),
+                                       MemoryChunk::kIsInYoungGenerationMask));
+      CSA_DCHECK(this, IsPageFlagReset(BitcastTaggedToWord(cell),
+                                       MemoryChunk::kIsInYoungGenerationMask));
+      TNode<IntPtrT> entry = entry_offset(cell);
+      UnsafeStoreNoWriteBarrier(MachineRepresentation::kTagged, cache,
+                                field(entry, offsetof(Entry, name)), name);
+      UnsafeStoreNoWriteBarrier(MachineRepresentation::kTagged, cache,
+                                field(entry, offsetof(Entry, validity_cell)),
+                                cell);
+      UnsafeStoreNoWriteBarrier(MachineRepresentation::kTagged, cache,
+                                field(entry, offsetof(Entry, result)),
+                                var_result.value());
+      Goto(&return_result);
+    }
+    BIND(&return_result);
+    Return(var_result.value());
+  }
+
+  BIND(&return_true);
+  Return(TrueConstant());
+
+  BIND(&return_false);
+  Return(FalseConstant());
+
+  BIND(&generic);
+  TailCallBuiltin(Builtin::kHasProperty, context, receiver, key);
 }
 
 void AccessorAssembler::GenerateKeyedHasIC_PolymorphicName() {

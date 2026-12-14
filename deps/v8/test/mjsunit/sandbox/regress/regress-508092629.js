@@ -19,12 +19,14 @@ function typeOf(addr) {
 
 const jsFuncTypeId = Sandbox.getInstanceTypeIdFor('JS_FUNCTION_TYPE');
 const jsFuncContextOffset = Sandbox.getFieldOffset(jsFuncTypeId, 'context');
+const contextPreviousOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('FUNCTION_CONTEXT_TYPE'), 'previous');
 
 function nativeContextOf(fn) {
   const functionAddr = Sandbox.getAddressOf(fn);
   const context = ptr(r32(functionAddr + jsFuncContextOffset));
   if (typeOf(context) === 'NATIVE_CONTEXT_TYPE') return context;
-  const candidate = ptr(r32(context + 0x0c));
+  const candidate = ptr(r32(context + contextPreviousOffset));
   if (typeOf(candidate) === 'NATIVE_CONTEXT_TYPE') return candidate;
   for (let offset = 0; offset < 0x40; offset += 4) {
     const value = r32(context + offset);

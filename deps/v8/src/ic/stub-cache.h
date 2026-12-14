@@ -5,6 +5,9 @@
 #ifndef V8_IC_STUB_CACHE_H_
 #define V8_IC_STUB_CACHE_H_
 
+#include <algorithm>
+#include <type_traits>
+
 #include "include/v8-callbacks.h"
 #include "src/objects/name.h"
 #include "src/objects/tagged-value.h"
@@ -26,23 +29,26 @@ class SCTableReference {
 
   Address address_;
 
+  friend class PrototypeHasCache;
   friend class StubCache;
 };
 
 class V8_EXPORT_PRIVATE StubCache {
  public:
+  // An entry is either empty (all fields zero, i.e. Smi::zero()) or holds a
+  // valid name, handler and map. Generated code and Get() only read {value}
+  // after both {key} and {map} matched, which never happens for an empty
+  // entry.
   struct Entry {
-    // {key} is a tagged Name pointer, may be cleared by setting to empty
-    // string.
+    // {key} is a tagged Name pointer.
     StrongTaggedValue key;
     // {value} is a tagged heap object reference (weak or strong), equivalent
     // to a Tagged<MaybeObject>'s payload.
     TaggedValue value;
-    // {map} is a tagged Map pointer, may be cleared by setting to Smi::zero().
+    // {map} is a tagged Map pointer.
     StrongTaggedValue map;
   };
 
-  void Initialize();
   // Access cache for entry hash(name, map).
   void Set(Tagged<Name> name, Tagged<Map> map, Tagged<MaybeObject> handler);
   Tagged<MaybeObject> Get(Tagged<Name> name, Tagged<Map> map);
@@ -78,17 +84,20 @@ class V8_EXPORT_PRIVATE StubCache {
 
   Isolate* isolate() { return isolate_; }
 
-  // Setting kCacheIndexShift to Name::HashBits::kShift is convenient because it
-  // causes the bit field inside the hash field to get shifted out implicitly.
-  // Note that kCacheIndexShift must not get too large, because
+  // Setting kCacheIndexShift to Name::Hash::HashBits::kShift is convenient
+  // because it causes the bit field inside the hash field to get shifted out
+  // implicitly. Note that kCacheIndexShift must not get too large, because
   // sizeof(Entry) needs to be a multiple of 1 << kCacheIndexShift (see
   // the static_assert below, in {entry(...)}).
-  static const int kCacheIndexShift = Name::HashBits::kShift;
+  static const int kCacheIndexShift = Name::Hash::HashBits::kShift;
 
   static const int kPrimaryTableBits = 12;
   static const int kPrimaryTableSize = (1 << kPrimaryTableBits);
   static const int kSecondaryTableBits = 10;
   static const int kSecondaryTableSize = (1 << kSecondaryTableBits);
+
+  static_assert(base::bits::IsPowerOfTwo(kPrimaryTableSize));
+  static_assert(base::bits::IsPowerOfTwo(kSecondaryTableSize));
 
   static int PrimaryOffsetForTesting(Tagged<Name> name, Tagged<Map> map);
   static int SecondaryOffsetForTesting(Tagged<Name> name, Tagged<Map> map);
@@ -118,8 +127,8 @@ class V8_EXPORT_PRIVATE StubCache {
 
   // Compute the entry for a given offset in exactly the same way as
   // we do in generated code.  We generate an hash code that already
-  // ends in Name::HashBits::kShift 0s.  Then we multiply it so it is a multiple
-  // of sizeof(Entry).  This makes it easier to avoid making mistakes
+  // ends in Name::Hash::HashBits::kShift 0s.  Then we multiply it so it is a
+  // multiple of sizeof(Entry).  This makes it easier to avoid making mistakes
   // in the hashed offset computations.
   static Entry* entry(Entry* table, int offset) {
     // The size of {Entry} must be a multiple of 1 << kCacheIndexShift.
@@ -138,6 +147,48 @@ class V8_EXPORT_PRIVATE StubCache {
   friend class Isolate;
   friend class SCTableReference;
 };
+
+// Memoizes prototype chain lookup results for megamorphic `in` checks, keyed
+// by a prototype validity cell and a unique name. Because a validity cell is
+// invalidated whenever its prototype chain or any object on it changes,
+// entries need no explicit invalidation and are shared across receiver maps
+// with the same prototype. Like StubCache, the table holds weak references to
+// old or read-only space objects and is cleared on every full GC.
+class V8_EXPORT_PRIVATE PrototypeHasCache {
+ public:
+  // An empty entry stores Smi zero in every field, while a populated entry
+  // holds a unique name, a validity cell, and a boolean result.
+  struct Entry {
+    StrongTaggedValue name;
+    StrongTaggedValue validity_cell;
+    StrongTaggedValue result;
+  };
+
+  // Generated code reuses the primary StubCache hash and scales the index to
+  // the Entry stride, so Entry alignment must match StubCache.
+  static constexpr int kTableBits = 9;
+  static constexpr int kTableSize = 1 << kTableBits;
+  static_assert(sizeof(Entry) == 3 * kTaggedSize);
+  static_assert(sizeof(Entry) % (1 << StubCache::kCacheIndexShift) == 0);
+
+  PrototypeHasCache() = default;
+  PrototypeHasCache(const PrototypeHasCache&) = delete;
+  PrototypeHasCache& operator=(const PrototypeHasCache&) = delete;
+
+  static PrototypeHasCache* New();
+  static void Delete(PrototypeHasCache* cache);
+
+  void Clear() { std::ranges::fill(entries_, Entry{}); }
+
+  SCTableReference table_reference() {
+    return SCTableReference(reinterpret_cast<Address>(entries_));
+  }
+
+ private:
+  Entry entries_[kTableSize] = {};
+};
+static_assert(std::is_trivially_destructible_v<PrototypeHasCache>);
+
 }  // namespace internal
 }  // namespace v8
 

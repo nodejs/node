@@ -329,10 +329,9 @@ class V8_EXPORT_PRIVATE StatsCollector final {
   void NotifyAllocatedMemory(int64_t);
   void NotifyFreedMemory(int64_t);
 
-  void IncrementDiscardedMemory(size_t);
-  void DecrementDiscardedMemory(size_t);
-  void ResetDiscardedMemory();
-  size_t discarded_memory_size() const;
+  void IncrementPurgedMemory(size_t);
+  void DecrementPurgedMemory(size_t);
+  size_t purged_memory_size() const;
   size_t resident_memory_size() const;
 
   void SetMetricRecorder(std::unique_ptr<MetricRecorder> histogram_recorder) {
@@ -381,7 +380,7 @@ class V8_EXPORT_PRIVATE StatsCollector final {
 
   int64_t memory_allocated_bytes_ = 0;
   int64_t memory_freed_bytes_since_end_of_marking_ = 0;
-  std::atomic<size_t> discarded_bytes_{0};
+  std::atomic<size_t> purged_bytes_{0};
 
   // vector to allow fast iteration of observers. Register/Unregisters only
   // happens on startup/teardown.
@@ -389,6 +388,10 @@ class V8_EXPORT_PRIVATE StatsCollector final {
   bool allocation_observer_deleted_ = false;
 
   GarbageCollectionState gc_state_ = GarbageCollectionState::kNotRunning;
+
+  // Incremented each time `NotifyMarkingCompleted()` completes a marking cycle
+  // and resets allocation observers.
+  size_t marking_completed_count_ = 0;
 
   // The event being filled by the current GC cycle between NotifyMarkingStarted
   // and NotifySweepingFinished.

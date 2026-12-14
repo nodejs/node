@@ -53,8 +53,14 @@ void ForEachChildSlot(Node* node, F&& f) {
   using detail::VisitList;
   using detail::VisitSlot;
   switch (node->kind) {
-    case NodeKind::kProgram:
-      VisitList(node->Cast<Program>()->body, f);
+    case NodeKind::kProgram: {
+      auto* n = node->Cast<Program>();
+      VisitList(n->body, f);
+      VisitList(n->modules, f);
+      return;
+    }
+    case NodeKind::kBundleModule:
+      VisitList(node->Cast<BundleModule>()->body, f);
       return;
     case NodeKind::kExpressionStatement:
       VisitSlot(node->Cast<ExpressionStatement>()->expression, f);
@@ -170,6 +176,49 @@ void ForEachChildSlot(Node* node, F&& f) {
     case NodeKind::kClassDeclaration:
       detail::VisitClass(node->Cast<ClassDeclaration>(), f);
       return;
+    case NodeKind::kImportDeclaration: {
+      auto* n = node->Cast<ImportDeclaration>();
+      VisitList(n->specifiers, f);
+      VisitSlot(n->source, f);
+      VisitList(n->attributes, f);
+      return;
+    }
+    case NodeKind::kImportSpecifier: {
+      auto* n = node->Cast<ImportSpecifier>();
+      VisitSlot(n->local, f);
+      VisitSlot(n->imported, f);
+      return;
+    }
+    case NodeKind::kImportAttribute: {
+      auto* n = node->Cast<ImportAttribute>();
+      VisitSlot(n->key, f);
+      VisitSlot(n->value, f);
+      return;
+    }
+    case NodeKind::kExportNamedDeclaration: {
+      auto* n = node->Cast<ExportNamedDeclaration>();
+      VisitSlot(n->declaration, f);
+      VisitList(n->specifiers, f);
+      VisitSlot(n->source, f);
+      VisitList(n->attributes, f);
+      return;
+    }
+    case NodeKind::kExportDefaultDeclaration:
+      VisitSlot(node->Cast<ExportDefaultDeclaration>()->declaration, f);
+      return;
+    case NodeKind::kExportAllDeclaration: {
+      auto* n = node->Cast<ExportAllDeclaration>();
+      VisitSlot(n->exported, f);
+      VisitSlot(n->source, f);
+      VisitList(n->attributes, f);
+      return;
+    }
+    case NodeKind::kExportSpecifier: {
+      auto* n = node->Cast<ExportSpecifier>();
+      VisitSlot(n->local, f);
+      VisitSlot(n->exported, f);
+      return;
+    }
     case NodeKind::kIdentifier:
     case NodeKind::kPrivateIdentifier:
     case NodeKind::kNullLiteral:
@@ -178,6 +227,7 @@ void ForEachChildSlot(Node* node, F&& f) {
     case NodeKind::kBigIntLiteral:
     case NodeKind::kStringLiteral:
     case NodeKind::kRegExpLiteral:
+    case NodeKind::kWasmBytesLiteral:
     case NodeKind::kThisExpression:
     case NodeKind::kSuper:
     case NodeKind::kMetaProperty:
@@ -328,6 +378,33 @@ void ForEachChildSlot(Node* node, F&& f) {
       VisitList(node->Cast<StaticBlock>()->body, f);
       return;
   }
+}
+
+namespace detail {
+
+inline void CollectWasmBytesLiteralsImpl(Node* node,
+                                         std::vector<WasmBytesLiteral*>* out) {
+  if (node == nullptr) {
+    return;
+  }
+  if (node->kind == NodeKind::kWasmBytesLiteral) {
+    out->push_back(node->Cast<WasmBytesLiteral>());
+    return;
+  }
+  ForEachChildSlot(node, [out](Node** slot) {
+    if (*slot != nullptr) {
+      CollectWasmBytesLiteralsImpl(*slot, out);
+    }
+  });
+}
+
+}  // namespace detail
+
+// Collects all `WasmBytesLiteral` nodes in preorder under `root`.
+inline std::vector<WasmBytesLiteral*> CollectWasmBytesLiterals(Node* root) {
+  std::vector<WasmBytesLiteral*> out;
+  detail::CollectWasmBytesLiteralsImpl(root, &out);
+  return out;
 }
 
 }  // namespace fast

@@ -78,30 +78,58 @@ class V8_EXPORT_PRIVATE IsolateGroup final {
     // (in essence, for the read-only or shared pages).
     static constexpr uintptr_t kReadOnlyOrSharedEntryIsolateSentinel = -1;
 
-    void CheckIfMetadataAccessibleFromIsolate(const Isolate* isolate) const {
-      if (isolate_ ==
+    struct Value final {
+      const Isolate* isolate;
+      BasePage* metadata;
+    };
+
+    // Always acquire-loads `isolate_` before loading `metadata_` so callers
+    // that validate `isolate` are guaranteed to observe the matching `metadata`
+    // and its initialized fields.
+    Value Load() const {
+      const Isolate* entry_isolate = isolate_.load(std::memory_order_acquire);
+      BasePage* entry_metadata = metadata_.load(std::memory_order_relaxed);
+      return {entry_isolate, entry_metadata};
+    }
+
+    BasePage* GetMetadata(const Isolate* isolate) const {
+      const auto [entry_isolate, entry_metadata] = Load();
+      if (entry_isolate !=
           reinterpret_cast<Isolate*>(kReadOnlyOrSharedEntryIsolateSentinel)) {
-        return;
+        // Reject nullptr explicitly so a cleared entry (`isolate_ == nullptr`)
+        // can never match a null `isolate` in release builds.
+        CHECK_NOT_NULL(isolate);
+        // This should be a `SBXCHECK_EQ()` which doesn't currently work as we
+        // don't allow nesting of DisallowSandboxAccess in AllowSandboxAccess
+        // scopes. There's no sandbox access in the condition so this
+        // replacement is fine.
+        CHECK_EQ(entry_isolate, isolate);
       }
-      // This should be a `SBXCHECK_EQ()` which doesn't currently work as we
-      // don't allow nesting of DisallowSandboxAccess in AllowSandboxAccess
-      // scopes. There's no sandbox access in the condition so this replacement
-      // is fine.
-      CHECK_EQ(isolate_, isolate);
+      return entry_metadata;
     }
 
     void SetMetadata(BasePage* metadata, Isolate* isolate);
 
-    const Isolate* isolate() const { return isolate_; }
-    BasePage* metadata() const { return metadata_; }
+    static constexpr size_t MetadataOffset() {
+      return offsetof(BasePageTableEntry, metadata_);
+    }
 
-    BasePage** metadata_slot() { return &metadata_; }
+#ifdef THREAD_SANITIZER
+    Value LoadAcquire() const {
+      const Isolate* entry_isolate = isolate_.load(std::memory_order_acquire);
+      BasePage* entry_metadata = metadata_.load(std::memory_order_acquire);
+      return {entry_isolate, entry_metadata};
+    }
+    void metadata_release_store(BasePage* metadata) {
+      metadata_.store(metadata, std::memory_order_release);
+    }
+#endif
 
    private:
     friend class CodeStubAssembler;
 
-    BasePage* metadata_ = nullptr;
-    Isolate* isolate_ = nullptr;
+    std::atomic<BasePage*> metadata_{nullptr};
+    std::atomic<Isolate*> isolate_{nullptr};
   };
   static_assert(sizeof(BasePageTableEntry) == 2 * kSystemPointerSize);
 #endif  // V8_ENABLE_SANDBOX
@@ -232,7 +260,9 @@ class V8_EXPORT_PRIVATE IsolateGroup final {
 
   size_t GetIsolateCount();
 
-  Isolate* main_isolate() { return main_isolate_; }
+  Isolate* main_isolate() const {
+    return main_isolate_.load(std::memory_order_relaxed);
+  }
 
   MemoryPool* memory_pool() const { return memory_pool_.get(); }
 
@@ -244,12 +274,13 @@ class V8_EXPORT_PRIVATE IsolateGroup final {
     Isolate* target_isolate = nullptr;
     // main_isolate_ can be set nullptr when the IsolateGroup is being
     // destructed.
-    if (!main_isolate_) {
+    Isolate* main = main_isolate_.load(std::memory_order_relaxed);
+    if (!main) {
       return false;
     }
 
-    if (main_isolate_ != isolate) {
-      target_isolate = main_isolate_;
+    if (main != isolate) {
+      target_isolate = main;
     } else {
       for (Isolate* entry : isolates_) {
         if (entry != isolate) {
@@ -337,8 +368,10 @@ class V8_EXPORT_PRIVATE IsolateGroup final {
 
   // The first isolate to join the group. However, it will be replaced by
   // another isolate if that isolate tears down before all other isolates have
-  // left.
-  Isolate* main_isolate_ = nullptr;
+  // left (which can happen when --shared-heap is disabled). Atomic because
+  // main_isolate() is read without holding mutex_ while RemoveIsolate() may
+  // reassign it under mutex_.
+  std::atomic<Isolate*> main_isolate_{nullptr};
 
 #ifdef V8_ENABLE_SANDBOX
   Sandbox* sandbox_ = nullptr;

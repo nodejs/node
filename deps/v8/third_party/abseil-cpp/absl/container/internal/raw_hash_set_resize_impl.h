@@ -32,15 +32,15 @@ namespace container_internal {
 // Storage format for 4 bytes:
 // - 7 bits for h2
 // - 12 bits for source_offset
-// - 13 bits for h1
+// - 13 bits for new_offset (initial probe offset in the new table)
 // Storage format for 8 bytes:
 // - 7 bits for h2
 // - 28 bits for source_offset
-// - 29 bits for h1
+// - 29 bits for new_offset
 // Storage format for 16 bytes:
 // - 7 bits for h2
 // - 57 bits for source_offset
-// - 58 bits for h1
+// - 58 bits for new_offset
 template <typename IntType, size_t kTotalBits>
 struct ProbedItemImpl {
   static constexpr IntType kH2Bits = 7;
@@ -48,21 +48,22 @@ struct ProbedItemImpl {
   static constexpr IntType kMaxOldBits = (kTotalBits - kH2Bits) / 2;
   static constexpr IntType kMaxOldCapacity = (IntType{1} << kMaxOldBits) - 1;
 
-  // We always have one bit more for h1.
+  // We always have one bit more for new_offset (< new_capacity + 1).
   static constexpr IntType kMaxNewBits = kMaxOldBits + 1;
   static constexpr IntType kMaxNewCapacity = (IntType{1} << kMaxNewBits) - 1;
 
   static_assert(kMaxNewBits + kMaxOldBits + kH2Bits == kTotalBits);
 
   ProbedItemImpl() = default;
-  ProbedItemImpl(uint8_t h2_arg, size_t source_offset_arg, size_t h1_arg)
+  ProbedItemImpl(uint8_t h2_arg, size_t source_offset_arg,
+                 size_t new_offset_arg)
       : h2(h2_arg),
         source_offset(static_cast<IntType>(source_offset_arg)),
-        h1(static_cast<IntType>(h1_arg)) {}
+        new_offset(static_cast<IntType>(new_offset_arg)) {}
 
   IntType h2 : kH2Bits;
   IntType source_offset : kMaxOldBits;
-  IntType h1 : kMaxNewBits;
+  IntType new_offset : kMaxNewBits;
 };
 
 using ProbedItem4Bytes = ProbedItemImpl<uint32_t, 32>;

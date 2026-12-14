@@ -294,6 +294,7 @@ class StandardTestRunner(base_runner.BaseTestRunner):
     execproc = ExecutionProc(ctx, jobs, outproc_factory)
     sigproc = self._create_signal_proc()
     progress = ProgressProc(ctx, self.options, tests.test_count_estimate)
+    rerun = RerunProc.create(self.options)
     procs = [
         loader,
         NameFilterProc(args) if args else None,
@@ -309,7 +310,7 @@ class StandardTestRunner(base_runner.BaseTestRunner):
         progress,
         results,
         TimeoutProc.create(self.options),
-        RerunProc.create(self.options),
+        rerun,
         execproc,
     ]
     procs = [p for p in procs if p]
@@ -321,6 +322,10 @@ class StandardTestRunner(base_runner.BaseTestRunner):
     # processed.
     requirement = max(p._requirement for p in procs)
     execproc.run(requirement)
+
+    # If the run stopped early, report the tests whose rerun didn't finish.
+    if rerun:
+      rerun.flush()
 
     progress.finished()
 

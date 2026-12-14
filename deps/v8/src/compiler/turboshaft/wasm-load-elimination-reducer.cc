@@ -4,7 +4,6 @@
 
 #include "src/compiler/turboshaft/wasm-load-elimination-reducer.h"
 
-#include "src/compiler/js-heap-broker.h"
 #include "src/compiler/turboshaft/analyzer-iterator.h"
 #include "src/compiler/turboshaft/loop-finder.h"
 #include "src/compiler/turboshaft/operations.h"
@@ -31,26 +30,6 @@ void WasmLoadEliminationAnalyzer::Run() {
         // initial snapshots, and if they differ from its original snapshot,
         // then we revisit the loop.
         if (BeginBlock<true>(loop_header)) {
-          // We set the snapshot of the loop's 1st predecessor to the newly
-          // computed snapshot. It's not quite correct, but this predecessor
-          // is guaranteed to end with a Goto, and we are now visiting the
-          // loop, which means that we don't really care about this
-          // predecessor anymore.
-          // The reason for saving this snapshot is to prevent infinite
-          // looping, since the next time we reach this point, the backedge
-          // snapshot could still invalidate things from the forward edge
-          // snapshot. By restricting the forward edge snapshot, we prevent
-          // this.
-          const Block* loop_1st_pred =
-              loop_header->LastPredecessor()->NeighboringPredecessor();
-          FinishBlock(loop_1st_pred);
-          // And we start a new fresh snapshot from this predecessor.
-          auto pred_snapshots =
-              block_to_snapshot_mapping_[loop_1st_pred->index()];
-          non_aliasing_objects_.StartNewSnapshot(
-              pred_snapshots->alias_snapshot);
-          memory_.StartNewSnapshot(pred_snapshots->memory_snapshot);
-
           iterator.MarkLoopForRevisit();
           compute_start_snapshot = false;
         } else {
@@ -68,11 +47,13 @@ void WasmLoadEliminationAnalyzer::ProcessBlock(const Block& block,
   }
   if (block.IsLoop() && BackedgeHasSnapshot(block)) {
     // Update the associated snapshot for the forward edge with the merged
-    // snapshot information from the forward- and backward edge.
-    // This will make sure that when evaluating whether a loop needs to be
-    // revisited, the inner loop compares the merged state with the backedge
-    // preventing us from exponential revisits for loops where the backedge
-    // invalidates loads which are eliminatable on the forward edge.
+    // snapshot information from the forward and backward edges.
+    // This is not quite accurate for the forward predecessor itself, but it is
+    // guaranteed to end with a Goto into this loop and we are now visiting the
+    // loop, so we no longer care about that predecessor.
+    // Saving the merged snapshot here prevents infinite looping on direct
+    // revisits (where the backedge could otherwise keep invalidating things
+    // from the forward edge) and exponential revisits for inner loops.
     StoreLoopSnapshotInForwardPredecessor(block);
   }
 
@@ -88,10 +69,10 @@ void WasmLoadEliminationAnalyzer::ProcessBlock(const Block& block,
         ProcessStructSet(op_idx, op.Cast<StructSetOp>());
         break;
       case Opcode::kStructAtomicRMW:
-        ProcessStructAtomicRMW(op_idx, op.Cast<StructAtomicRMWOp>());
+        ProcessStructAtomicRMW(op.Cast<StructAtomicRMWOp>());
         break;
       case Opcode::kArrayAtomicRMW:
-        ProcessArrayAtomicRMW(op_idx, op.Cast<ArrayAtomicRMWOp>());
+        ProcessArrayAtomicRMW(op.Cast<ArrayAtomicRMWOp>());
         break;
       case Opcode::kArrayLength:
         ProcessArrayLength(op_idx, op.Cast<ArrayLengthOp>());
@@ -99,55 +80,46 @@ void WasmLoadEliminationAnalyzer::ProcessBlock(const Block& block,
       case Opcode::kWasmAllocateArray:
         ProcessWasmAllocateArray(op_idx, op.Cast<WasmAllocateArrayOp>());
         break;
+      case Opcode::kWasmAllocateStruct:
+        ProcessWasmAllocateStruct(op_idx);
+        break;
       case Opcode::kStringAsWtf16:
-        ProcessStringAsWtf16(op_idx, op.Cast<StringAsWtf16Op>());
+        ProcessLoadLike(op_idx, op.Cast<StringAsWtf16Op>().string(),
+                        wle::kStringAsWtf16Index);
         break;
       case Opcode::kStringPrepareForGetCodeUnit:
-        ProcessStringPrepareForGetCodeUnit(
-            op_idx, op.Cast<StringPrepareForGetCodeUnitOp>());
+        ProcessLoadLike(op_idx,
+                        op.Cast<StringPrepareForGetCodeUnitOp>().string(),
+                        wle::kStringPrepareForGetCodeunitIndex);
         break;
       case Opcode::kAnyConvertExtern:
-        ProcessAnyConvertExtern(op_idx, op.Cast<AnyConvertExternOp>());
-        break;
-      case Opcode::kAssertNotNull:
-        // TODO(14108): We'll probably want to handle WasmTypeCast as
-        // a "load-like" instruction too, to eliminate repeated casts.
-        ProcessAssertNotNull(op_idx, op.Cast<AssertNotNullOp>());
-        break;
-      case Opcode::kAllocate:
-        // Create new non-alias.
-        ProcessAllocate(op_idx, op.Cast<AllocateOp>());
+        ProcessLoadLike(op_idx, op.Cast<AnyConvertExternOp>().object(),
+                        wle::kAnyConvertExternIndex);
         break;
       case Opcode::kCall:
         // Invalidate state (+ maybe invalidate aliases).
-        ProcessCall(op_idx, op.Cast<CallOp>());
+        ProcessCall(op.Cast<CallOp>());
         break;
       case Opcode::kPhi:
         // Invalidate aliases.
         ProcessPhi(op_idx, op.Cast<PhiOp>());
         break;
       case Opcode::kLoad:
-        ProcessLoad(op_idx, op.Cast<LoadOp>());
+        ProcessLoad(op.Cast<LoadOp>());
         break;
       case Opcode::kStore:
-        ProcessStore(op_idx, op.Cast<StoreOp>());
+        ProcessStore(op.Cast<StoreOp>());
         break;
       case Opcode::kAtomicRMW:
       case Opcode::kAtomicWord32Pair:
+      case Opcode::kMemoryBarrier:
         // Despite this being unrelated to struct operations, we have to
-        // invalidate the state because linear-memory atomic operations could be
-        // used to sync among threads.
+        // invalidate the state because linear-memory atomic operations and
+        // memory barriers could be used to sync among threads.
         if (v8_flags.wasm_shared) {
           memory_.InvalidateMutableSharedBase();
         }
         break;
-      case Opcode::kCatchBlockBegin:
-        // Throwing an exception can have arbitrary side effects (e.g., via
-        // debugger pause-on-exception), even when the throwing operation itself
-        // does not have `can_write` effects on its non-throwing path.
-        memory_.InvalidateMaybeAliasing();
-        break;
-
       case Opcode::kGlobalSet:
         InvalidateIfAlias(op.Cast<GlobalSetOp>().value());
         break;
@@ -156,17 +128,20 @@ void WasmLoadEliminationAnalyzer::ProcessBlock(const Block& block,
       case Opcode::kMemoryFill:
         // These should never operate on GC objects.
       case Opcode::kAssumeMap:
+      case Opcode::kCatchBlockBegin:
+        // Throwing ops handle their own side effects, and Debug::OnException
+        // skips pausing on optimized Wasm frames (and lazy-deoptimizes
+        // optimized JS frames).
       case Opcode::kRetain:
       case Opcode::kDidntThrow:
       case Opcode::kCheckException:
-      case Opcode::kMemoryBarrier:
       case Opcode::kJSStackCheck:
       case Opcode::kWasmStackCheck:
       case Opcode::kSimd128LaneMemory:
       case Opcode::kWasmIncCoverageCounter:
       case Opcode::kParameter:
       case Opcode::kSetStackPointer:
-      case Opcode::kWasmFXArgBuffer:
+      case Opcode::kWasmRefFunc:
         // We explicitly break for those operations that have can_write effects
         // but don't actually write, or cannot interfere with load elimination.
         break;
@@ -174,7 +149,7 @@ void WasmLoadEliminationAnalyzer::ProcessBlock(const Block& block,
       case Opcode::kWordBinop:
         // A WordBinop should never invalidate aliases (since the only time when
         // it should take a non-aliasing object as input is for Smi checks).
-        DcheckWordBinop(op_idx, op.Cast<WordBinopOp>());
+        DcheckWordBinop(op.Cast<WordBinopOp>());
         break;
 
       case Opcode::kFrameState:
@@ -182,6 +157,14 @@ void WasmLoadEliminationAnalyzer::ProcessBlock(const Block& block,
       case Opcode::kComparison:
       case Opcode::kTrapIf:
       case Opcode::kWasmTrap:
+      case Opcode::kIsNull:
+      case Opcode::kIsRootConstant:
+      case Opcode::kAssertNotNull:
+      case Opcode::kWasmTypeCheck:
+      case Opcode::kWasmTypeAnnotation:
+      case Opcode::kWasmTypeCast:
+      case Opcode::kWasmRefI31:
+      case Opcode::kWasmI31Get:
         // We explicitly break for these opcodes so that we don't call
         // InvalidateAllNonAliasingInputs on their inputs, since they don't
         // really create aliases. (and also, they don't write so it's
@@ -191,6 +174,8 @@ void WasmLoadEliminationAnalyzer::ProcessBlock(const Block& block,
 
       case Opcode::kDeoptimize:
       case Opcode::kReturn:
+      case Opcode::kTailCall:
+      case Opcode::kUnreachable:
         // We explicitly break for these opcodes so that we don't call
         // InvalidateAllNonAliasingInputs on their inputs, since they are block
         // terminators without successors, meaning that it's not useful for the
@@ -199,10 +184,10 @@ void WasmLoadEliminationAnalyzer::ProcessBlock(const Block& block,
         break;
 
       case Opcode::kArrayGet:
-        ProcessArrayGet(op_idx, op.Cast<ArrayGetOp>());
+        ProcessArrayGet(op.Cast<ArrayGetOp>());
         break;
       case Opcode::kArraySet:
-        ProcessArraySet(op_idx, op.Cast<ArraySetOp>());
+        ProcessArraySet(op.Cast<ArraySetOp>());
         break;
 
       default:
@@ -213,25 +198,22 @@ void WasmLoadEliminationAnalyzer::ProcessBlock(const Block& block,
         // and before `MachineLoweringReducer`. Thus, there are several more JS
         // and Simplified operations that we didn't handle above and that shall
         // invalidate the state.
-        if (memory_.data_->pipeline_kind() == TurboshaftPipelineKind::kWasm) {
+        if (pipeline_kind_ == TurboshaftPipelineKind::kWasm) {
           CHECK(!op.Effects().can_write());
         } else {
-          DCHECK_EQ(memory_.data_->pipeline_kind(),
-                    TurboshaftPipelineKind::kJS);
+          DCHECK_EQ(pipeline_kind_, TurboshaftPipelineKind::kJS);
           if (op.Effects().can_write()) {
             memory_.InvalidateMaybeAliasing();
           }
         }
 
         // Even if the operation doesn't write, it could create an alias to its
-        // input by returning it. This happens for instance in Phis and in
-        // Change (although ChangeOp is already handled earlier by calling
-        // ProcessChange). We are conservative here by calling
-        // InvalidateAllNonAliasingInputs for all operations even though only
-        // few can actually create aliases to fresh allocations, the reason
-        // being that missing such a case would be a security issue, and it
-        // should be rare for fresh allocations to be used outside of
-        // Call/Store/Load/Change anyways.
+        // input by returning it (for instance, Select or TaggedBitcast). We are
+        // conservative here by calling InvalidateAllNonAliasingInputs for all
+        // operations even though only few can actually create aliases to fresh
+        // allocations, the reason being that missing such a case would be a
+        // security issue, and it should be rare for fresh allocations to be
+        // used outside of Call/Store/Load anyways.
         InvalidateAllNonAliasingInputs(op);
 
         break;
@@ -328,14 +310,11 @@ void WasmLoadEliminationAnalyzer::ProcessStructSet(OpIndex op_idx,
   }
 
   // Updating aliases if the value stored was known as non-aliasing.
-  OpIndex value = set.value();
-  if (non_aliasing_objects_.HasKeyFor(value)) {
-    non_aliasing_objects_.Set(value, false);
-  }
+  InvalidateIfAlias(set.value());
 }
 
 void WasmLoadEliminationAnalyzer::ProcessStructAtomicRMW(
-    OpIndex op_idx, const StructAtomicRMWOp& op) {
+    const StructAtomicRMWOp& op) {
   // We always have to invalidate this StructAtomicRMWOp in case it is applied
   // on a non-shared struct.
   memory_.Invalidate(op);
@@ -347,7 +326,7 @@ void WasmLoadEliminationAnalyzer::ProcessStructAtomicRMW(
 }
 
 void WasmLoadEliminationAnalyzer::ProcessArrayAtomicRMW(
-    OpIndex op_idx, const ArrayAtomicRMWOp& op) {
+    const ArrayAtomicRMWOp& op) {
   // Despite this being unrelated to struct operations, we have to invalidate
   // the state because array atomic operations could be used to sync among
   // threads.
@@ -357,9 +336,8 @@ void WasmLoadEliminationAnalyzer::ProcessArrayAtomicRMW(
   InvalidateIfAlias(op.value());
 }
 
-void WasmLoadEliminationAnalyzer::ProcessLoad(OpIndex op_idx,
-                                              const LoadOp& op) {
-  if (op.kind.is_atomic && v8_flags.wasm_shared) {
+void WasmLoadEliminationAnalyzer::ProcessLoad(const LoadOp& op) {
+  if (op.kind.is_atomic() && v8_flags.wasm_shared) {
     // Despite this being unrelated to struct operations, we have to invalidate
     // the state because linear-memory atomic operations could be used to sync
     // among threads.
@@ -367,9 +345,8 @@ void WasmLoadEliminationAnalyzer::ProcessLoad(OpIndex op_idx,
   }
 }
 
-void WasmLoadEliminationAnalyzer::ProcessStore(OpIndex op_idx,
-                                               const StoreOp& op) {
-  if (op.kind.is_atomic && v8_flags.wasm_shared) {
+void WasmLoadEliminationAnalyzer::ProcessStore(const StoreOp& op) {
+  if (op.kind.is_atomic() && v8_flags.wasm_shared) {
     // Despite this being unrelated to struct operations, we have to invalidate
     // the state because linear-memory atomic operations could be used to sync
     // among threads.
@@ -381,8 +358,7 @@ void WasmLoadEliminationAnalyzer::ProcessStore(OpIndex op_idx,
   InvalidateIfAlias(op.value());
 }
 
-void WasmLoadEliminationAnalyzer::ProcessArrayGet(OpIndex op_idx,
-                                                  const ArrayGetOp& op) {
+void WasmLoadEliminationAnalyzer::ProcessArrayGet(const ArrayGetOp& op) {
   if (op.memory_order.has_value()) {
     // Despite this being unrelated to struct operations, we have to invalidate
     // the state because array atomic operations could be used to sync
@@ -391,8 +367,7 @@ void WasmLoadEliminationAnalyzer::ProcessArrayGet(OpIndex op_idx,
   }
 }
 
-void WasmLoadEliminationAnalyzer::ProcessArraySet(OpIndex op_idx,
-                                                  const ArraySetOp& op) {
+void WasmLoadEliminationAnalyzer::ProcessArraySet(const ArraySetOp& op) {
   if (op.memory_order.has_value()) {
     // Despite this being unrelated to struct operations, we have to invalidate
     // the state because array atomic operations could be used to sync
@@ -429,85 +404,32 @@ void WasmLoadEliminationAnalyzer::ProcessWasmAllocateArray(
   memory_.InsertLoadLike(op_idx, offset, alloc.length());
 }
 
-void WasmLoadEliminationAnalyzer::ProcessStringAsWtf16(
-    OpIndex op_idx, const StringAsWtf16Op& op) {
-  static constexpr int offset = wle::kStringAsWtf16Index;
-  OpIndex existing = memory_.FindLoadLike(op.string(), offset);
-  if (existing.valid()) {
-    DCHECK_EQ(Opcode::kStringAsWtf16, graph_.Get(existing).opcode);
-    replacements_[op_idx] = existing;
-    return;
-  }
-  replacements_[op_idx] = OpIndex::Invalid();
-  memory_.InsertLoadLike(op.string(), offset, op_idx);
+void WasmLoadEliminationAnalyzer::ProcessWasmAllocateStruct(OpIndex op_idx) {
+  non_aliasing_objects_.Set(op_idx, true);
 }
 
-void WasmLoadEliminationAnalyzer::ProcessStringPrepareForGetCodeUnit(
-    OpIndex op_idx, const StringPrepareForGetCodeUnitOp& prep) {
-  static constexpr int offset = wle::kStringPrepareForGetCodeunitIndex;
-  OpIndex existing = memory_.FindLoadLike(prep.string(), offset);
+void WasmLoadEliminationAnalyzer::ProcessLoadLike(OpIndex op_idx,
+                                                  OpIndex object,
+                                                  int offset_sentinel) {
+  OpIndex existing = memory_.FindLoadLike(object, offset_sentinel);
   if (existing.valid()) {
-    DCHECK_EQ(Opcode::kStringPrepareForGetCodeUnit,
-              graph_.Get(existing).opcode);
+    DCHECK_EQ(graph_.Get(op_idx).opcode, graph_.Get(existing).opcode);
     replacements_[op_idx] = existing;
     return;
   }
   replacements_[op_idx] = OpIndex::Invalid();
-  memory_.InsertLoadLike(prep.string(), offset, op_idx);
-}
-
-void WasmLoadEliminationAnalyzer::ProcessAnyConvertExtern(
-    OpIndex op_idx, const AnyConvertExternOp& convert) {
-  static constexpr int offset = wle::kAnyConvertExternIndex;
-  OpIndex existing = memory_.FindLoadLike(convert.object(), offset);
-  if (existing.valid()) {
-    DCHECK_EQ(Opcode::kAnyConvertExtern, graph_.Get(existing).opcode);
-    replacements_[op_idx] = existing;
-    return;
-  }
-  replacements_[op_idx] = OpIndex::Invalid();
-  memory_.InsertLoadLike(convert.object(), offset, op_idx);
-}
-
-void WasmLoadEliminationAnalyzer::ProcessAssertNotNull(
-    OpIndex op_idx, const AssertNotNullOp& assert) {
-  static constexpr int offset = wle::kAssertNotNullIndex;
-  OpIndex existing = memory_.FindLoadLike(assert.object(), offset);
-  if (existing.valid()) {
-    DCHECK_EQ(Opcode::kAssertNotNull, graph_.Get(existing).opcode);
-    replacements_[op_idx] = existing;
-    return;
-  }
-  replacements_[op_idx] = OpIndex::Invalid();
-  memory_.InsertLoadLike(assert.object(), offset, op_idx);
+  memory_.InsertLoadLike(object, offset_sentinel, op_idx);
 }
 
 // Since we only loosely keep track of what can or can't alias, we assume that
 // anything that was guaranteed to not alias with anything (because it's in
 // {non_aliasing_objects_}) can alias with anything when coming back from the
 // call if it was an argument of the call.
-void WasmLoadEliminationAnalyzer::ProcessCall(OpIndex op_idx,
-                                              const CallOp& op) {
-  // Some builtins do not create aliases and do not invalidate existing
-  // memory, and some even return fresh objects. For such cases, we don't
-  // invalidate the state, and record the non-alias if any.
-  // TODO(jkummerow): Add special handling to builtins that are known not to
-  // have relevant side effects. Alternatively, specify their effects to not
-  // include `CanWriteMemory()`.
-#if 0
-  if (auto builtin_id = TryGetBuiltinId(
-          graph_.Get(op.callee()).TryCast<ConstantOp>(), broker_)) {
-    switch (*builtin_id) {
-      case Builtin::kExample:
-        // This builtin touches no Wasm objects, and calls no other functions.
-        return;
-      default:
-        break;
-    }
-  }
-#endif
-  // Not a builtin call, or not a builtin that we know doesn't invalidate
-  // memory.
+void WasmLoadEliminationAnalyzer::ProcessCall(const CallOp& op) {
+  // TODO(jkummerow): Some builtins do not create aliases and do not invalidate
+  // existing memory, and some even return fresh objects. Add special handling
+  // to builtins that are known not to have relevant side effects, or specify
+  // their effects to not include `CanWriteMemory()`.
   InvalidateAllNonAliasingInputs(op);
 
   if (!op.Effects().can_write()) {
@@ -527,11 +449,12 @@ void WasmLoadEliminationAnalyzer::InvalidateAllNonAliasingInputs(
 }
 
 void WasmLoadEliminationAnalyzer::InvalidateIfAlias(OpIndex op_idx) {
+  op_idx = memory_.ResolveBase(op_idx);
   if (auto key = non_aliasing_objects_.TryGetKeyFor(op_idx);
       key.has_value() && non_aliasing_objects_.Get(*key)) {
-    // An known non-aliasing object was passed as input to the Call; the Call
-    // could create aliases, so we have to consider going forward that this
-    // object could actually have aliases.
+    // A known non-aliasing object was passed as input to an operation that
+    // could create aliases (such as a Call or Store), so we have to consider
+    // going forward that this object could actually have aliases.
     non_aliasing_objects_.Set(*key, false);
   }
 }
@@ -542,10 +465,10 @@ void WasmLoadEliminationAnalyzer::InvalidateIfAlias(OpIndex op_idx) {
 // before load elimination). So, there is no need to invalidate non-aliases, and
 // we just DCHECK in this function that indeed, nothing else than a Smi check
 // happens on non-aliasing objects.
-void WasmLoadEliminationAnalyzer::DcheckWordBinop(OpIndex op_idx,
-                                                  const WordBinopOp& binop) {
+void WasmLoadEliminationAnalyzer::DcheckWordBinop(const WordBinopOp& binop) {
 #ifdef DEBUG
   auto check = [&](V<Word> left, V<Word> right) {
+    left = memory_.ResolveBase(left);
     if (auto key = non_aliasing_objects_.TryGetKeyFor(left);
         key.has_value() && non_aliasing_objects_.Get(*key)) {
       int64_t cst;
@@ -557,12 +480,6 @@ void WasmLoadEliminationAnalyzer::DcheckWordBinop(OpIndex op_idx,
   check(binop.left(), binop.right());
   check(binop.right(), binop.left());
 #endif
-}
-
-void WasmLoadEliminationAnalyzer::ProcessAllocate(OpIndex op_idx,
-                                                  const AllocateOp&) {
-  // In particular, this handles {struct.new}.
-  non_aliasing_objects_.Set(op_idx, true);
 }
 
 OpIndex WasmLoadEliminationAnalyzer::MaybeReplacePhi(const PhiOp& phi) {
@@ -663,21 +580,11 @@ bool WasmLoadEliminationAnalyzer::BeginBlock(const Block* block) {
   constexpr int kForwardEdgeOffset = 1;
 
   bool loop_needs_revisit = false;
-  // Start a new snapshot for this block by merging information from
-  // predecessors.
-  auto merge_aliases = [&](AliasKey key,
-                           base::Vector<const bool> predecessors) -> bool {
-    if (for_loop_revisit && predecessors[kForwardEdgeOffset] &&
-        !predecessors[kBackedgeOffset]) {
-      // The backedge doesn't think that {key} is no-alias, but the loop
-      // header previously thought it was --> need to revisit.
-      loop_needs_revisit = true;
-    }
-    return base::all_of(predecessors);
-  };
-  non_aliasing_objects_.StartNewSnapshot(
-      base::VectorOf(predecessor_alias_snapshots_), merge_aliases);
-
+  // Switch {memory_} before {non_aliasing_objects_} so rolling back
+  // branch-/loop-local allocations clears their keys before their aliasing
+  // bit reverts to false (avoiding transient `offset_keys_` insertions in
+  // `OnAliasingChange`).
+  //
   // Merging for {memory_} means setting values to Invalid unless all
   // predecessors have the same value.
   // TODO(dmercadier): we could insert of Phis during the pass to merge existing
@@ -697,6 +604,19 @@ bool WasmLoadEliminationAnalyzer::BeginBlock(const Block* block) {
   };
   memory_.StartNewSnapshot(base::VectorOf(predecessor_memory_snapshots_),
                            merge_memory);
+
+  auto merge_aliases = [&](AliasKey key,
+                           base::Vector<const bool> predecessors) -> bool {
+    if (for_loop_revisit && predecessors[kForwardEdgeOffset] &&
+        !predecessors[kBackedgeOffset]) {
+      // The backedge doesn't think that {key} is no-alias, but the loop
+      // header previously thought it was --> need to revisit.
+      loop_needs_revisit = true;
+    }
+    return base::all_of(predecessors);
+  };
+  non_aliasing_objects_.StartNewSnapshot(
+      base::VectorOf(predecessor_alias_snapshots_), merge_aliases);
 
   if constexpr (for_loop_revisit) {
     phi_replacements_backups_.clear();
@@ -776,9 +696,29 @@ bool WasmLoadEliminationAnalyzer::BeginBlock(const Block* block) {
   return false;
 }
 
-// Explicit template instantiations for BeginBlock
-template bool WasmLoadEliminationAnalyzer::BeginBlock<true>(const Block* block);
-template bool WasmLoadEliminationAnalyzer::BeginBlock<false>(
-    const Block* block);
+namespace wle {
+
+OpIndex WasmMemoryContentTable::FindAllocatedImmutableField(
+    OpIndex object, int field_index, wasm::ModuleTypeIndex type_index) const {
+  const WasmAllocateStructOp* allocation =
+      graph_.Get(object).TryCast<WasmAllocateStructOp>();
+  if (allocation == nullptr) return OpIndex::Invalid();
+  // A subtype keeps the fields of its supertype at the same indices and with
+  // the same storage size ({ProcessStructGet} still checks {RepIsCompatible}
+  // for packed i8/i16 fields), so we can also forward a field of a subtype
+  // allocation that is read through a supertype. A read through any other type
+  // is dead code behind a cast that always fails; we don't forward there, as
+  // the value would not have the type of the field that is read.
+  if (allocation->type_index != type_index &&
+      !wasm::IsHeapSubtypeOf(module_->heap_type(allocation->type_index),
+                             module_->heap_type(type_index), module_)) {
+    return OpIndex::Invalid();
+  }
+  auto it = allocated_immutable_fields_.find({object, field_index});
+  if (it == allocated_immutable_fields_.end()) return OpIndex::Invalid();
+  return it->second;
+}
+
+}  // namespace wle
 
 }  // namespace v8::internal::compiler::turboshaft

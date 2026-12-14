@@ -14,6 +14,7 @@
 #include "src/__support/CPP/limits.h"
 #include "src/__support/CPP/optional.h"
 #include "src/__support/CPP/type_traits.h"
+#include "src/__support/macros/attributes.h"
 #include "src/__support/macros/config.h"
 #include "src/__support/macros/properties/types.h"
 #include "src/__support/printf_core/core_structs.h"
@@ -105,10 +106,12 @@ template <typename ArgProvider, typename CharT> class Parser {
 
 public:
 #ifndef LIBC_COPT_PRINTF_DISABLE_INDEX_MODE
-  LIBC_INLINE Parser(const CharT *__restrict new_str, ArgProvider &args)
+  LIBC_INLINE Parser(const CharT *__restrict new_str LIBC_LIFETIMEBOUND,
+                     ArgProvider &args)
       : str(new_str), args_cur(args), args_start(args) {}
 #else
-  LIBC_INLINE Parser(const CharT *__restrict new_str, ArgProvider &args)
+  LIBC_INLINE Parser(const CharT *__restrict new_str LIBC_LIFETIMEBOUND,
+                     ArgProvider &args)
       : str(new_str), args_cur(args) {}
 #endif // LIBC_COPT_PRINTF_DISABLE_INDEX_MODE
 
@@ -309,7 +312,7 @@ public:
 #endif // LIBC_COPT_PRINTF_DISABLE_STRERROR
 #ifndef LIBC_COPT_PRINTF_DISABLE_WRITE_INT
       case (CharT{'n'}): // Intentional fallthrough
-#endif            // LIBC_COPT_PRINTF_DISABLE_WRITE_INT
+#endif                   // LIBC_COPT_PRINTF_DISABLE_WRITE_INT
       case (CharT{'p'}):
         WRITE_ARG_VAL_SIMPLEST(section.conv_val_ptr, void *, conv_index);
         break;
@@ -360,6 +363,9 @@ private:
         break;
       case CharT{'0'}:
         flags = static_cast<FormatFlags>(flags | FormatFlags::LEADING_ZEROES);
+        break;
+      case CharT{'\''}:
+        flags = static_cast<FormatFlags>(flags | FormatFlags::GROUP_DECIMALS);
         break;
       default:
         found_flag = false;

@@ -89,6 +89,13 @@ class RiscvOperandGenerator final : public OperandGenerator {
     return UseRegister(node);
   }
 
+  InstructionOperand UseUniqueOperand(OpIndex node, InstructionCode opcode) {
+    if (CanBeImmediate(node, opcode)) {
+      return UseImmediate(node);
+    }
+    return UseUniqueRegister(node);
+  }
+
   // Use the zero register if the node has the immediate value zero, otherwise
   // assign a register.
   InstructionOperand UseRegisterOrImmediateZero(OpIndex node) {
@@ -98,6 +105,8 @@ class RiscvOperandGenerator final : public OperandGenerator {
         return UseRegister(node);
       }
       if ((constant->IsIntegral() && constant->integral() == 0) ||
+          (constant->kind == ConstantOp::Kind::kSmi &&
+           constant->smi().value() == 0) ||
           (constant->kind == ConstantOp::Kind::kFloat32 &&
            constant->float32().get_bits() == 0) ||
           (constant->kind == ConstantOp::Kind::kFloat64 &&
@@ -506,7 +515,10 @@ void VisitFloat64Compare(InstructionSelector* selector, OpIndex node,
     VisitCompare(selector, kRiscvCmpD, g.UseRegister(lhs), g.UseImmediate(rhs),
                  cont);
   } else if (selector->MatchZero(lhs)) {
-    VisitCompare(selector, kRiscvCmpD, g.UseImmediate(lhs), g.UseRegister(rhs),
+    // Keep the immediate on the right-hand side so that input 0 of the
+    // emitted compare is always a register, like VisitFloat32Compare.
+    cont->Commute();
+    VisitCompare(selector, kRiscvCmpD, g.UseRegister(rhs), g.UseImmediate(lhs),
                  cont);
   } else {
     VisitCompare(selector, kRiscvCmpD, g.UseRegister(lhs), g.UseRegister(rhs),
@@ -686,9 +698,9 @@ void InstructionSelector::VisitBitcastWord32PairToFloat64(OpIndex node) {
   // TODO(nicohartmann@): We could try to emit a better sequence here.
   InstructionOperand zero = sequence()->AddImmediate(Constant(0.0));
   InstructionOperand temp = g.TempDoubleRegister();
-  Emit(kRiscvFloat64InsertHighWord32, temp, zero, g.Use(hi));
+  Emit(kRiscvFloat64InsertHighWord32, temp, zero, g.UseRegister(hi));
   Emit(kRiscvFloat64InsertLowWord32, g.DefineSameAsFirst(node), temp,
-       g.Use(lo));
+       g.UseRegister(lo));
 }
 
 void InstructionSelector::VisitFloat64InsertLowWord32(OpIndex node) {
@@ -737,6 +749,17 @@ void InstructionSelector::EmitPrepareResults(
       }
       int offset = call_descriptor->GetOffsetToReturns();
       int reverse_slot = -output.location.GetLocation() - offset;
+#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+      if (call_descriptor->IsAnyWasmFunctionCall() &&
+          output.location.GetType() == MachineType::AnyTagged() &&
+          IsReallyUsed(output.node)) {
+        InstructionOperand temp = g.TempRegister();
+        MarkAsRepresentation(MachineRepresentation::kTagged, temp);
+        Emit(kRiscvPeek, temp, g.UseImmediate(reverse_slot));
+        EmitDecompressTaggedValue(output.node, temp);
+        continue;
+      }
+#endif  // V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
       Emit(kRiscvPeek, g.DefineAsRegister(output.node),
            g.UseImmediate(reverse_slot));
     }
@@ -1834,9 +1857,26 @@ void InstructionSelector::AddOutputToSelectContinuation(OperandGenerator* g,
   continuation_outputs_.push_back(g->DefineAsRegister(node));
 }
 
-void InstructionSelector::EmitDecompressTaggedParam(
-    OpIndex node, InstructionOperand temp_op) {
+void InstructionSelector::EmitDecompressTaggedValue(OpIndex node,
+                                                    InstructionOperand src_op) {
+#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+  RiscvOperandGenerator g(this);
+  InstructionOperand result_op = g.DefineAsRegister(node);
+  MachineRepresentation rep =
+      sequence()->GetRepresentation(GetVirtualRegister(node));
+  DCHECK(IsAnyTagged(rep) || IsAnyCompressed(rep));
+  InstructionCode opcode = kRiscvLoadDecompressTagged;
+  if (IsAnyCompressed(rep)) {
+    // Compressed values in a stack slot can be loaded with a zero-extending
+    // 32-bit load; in a register they must be zero-extended explicitly.
+    opcode = UnallocatedOperand::cast(src_op).HasFixedSlotPolicy()
+                 ? kRiscvLwu
+                 : kRiscvZeroExtendWord;
+  }
+  Emit(opcode, 1, &result_op, 1, &src_op);
+#else
   UNREACHABLE();
+#endif  // V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
 }
 
 #if V8_ENABLE_WEBASSEMBLY

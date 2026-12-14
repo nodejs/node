@@ -14,7 +14,7 @@
 #include "test/unittests/heap/heap-utils.h"  // For ManualGCScope
 #include "test/unittests/test-utils.h"
 
-#ifdef V8_ENABLE_SANDBOX
+#ifdef V8_COMPRESS_POINTERS
 
 namespace v8::internal {
 
@@ -31,9 +31,34 @@ struct PointerTableTraits<ExternalPointerTable> {
   using Handle = ExternalPointerHandle;
 };
 
+class DummyCppHeapObject final
+    : public cppgc::GarbageCollected<DummyCppHeapObject> {
+ public:
+  void Trace(cppgc::Visitor*) const {}
+};
+
 class PointerTableTest : public TestWithContext {
  public:
-  PointerTableTest() { v8_flags.stress_compaction = true; }
+  struct NoopDeleter {
+    void operator()(void*) const {}
+  };
+  template <typename Handle>
+  using StoredHandlePtr = std::unique_ptr<Handle, NoopDeleter>;
+
+  PointerTableTest()
+      : handle_storage_(i_isolate()->factory()->NewByteArray(
+            kHandleStorageSize, AllocationType::kOld)) {
+    v8_flags.stress_compaction.Set(true);
+  }
+
+  Address NewCppHeapObjectAddress() {
+    auto& handle = reinterpret_cast<v8::Isolate*>(i_isolate())
+                       ->GetCppHeap()
+                       ->GetAllocationHandle();
+    auto* object = cppgc::MakeGarbageCollected<DummyCppHeapObject>(handle);
+    cpp_heap_objects_.emplace_back(object);
+    return reinterpret_cast<Address>(object);
+  }
 
   template <typename Table>
   class SpaceScope {
@@ -56,7 +81,7 @@ class PointerTableTest : public TestWithContext {
   template <typename Table, typename Tag>
   typename PointerTableTraits<Table>::Handle* AllocateEntry(
       Table& table, typename Table::Space* space, Address val, Tag tag,
-      std::vector<std::unique_ptr<typename PointerTableTraits<Table>::Handle>>&
+      std::vector<StoredHandlePtr<typename PointerTableTraits<Table>::Handle>>&
           handles) {
     auto handle = AllocateEntry(table, space, val, tag);
     handles.push_back(std::move(handle));
@@ -64,20 +89,23 @@ class PointerTableTest : public TestWithContext {
   }
 
   template <typename Table, typename Tag>
-  std::unique_ptr<typename PointerTableTraits<Table>::Handle> AllocateEntry(
+  StoredHandlePtr<typename PointerTableTraits<Table>::Handle> AllocateEntry(
       Table& table, typename Table::Space* space, Address val, Tag tag) {
     using Handle = typename PointerTableTraits<Table>::Handle;
-    auto handle = std::make_unique<Handle>();
+    CHECK_LE(handle_storage_used_ + sizeof(Handle), kHandleStorageSize);
+    StoredHandlePtr<Handle> handle(reinterpret_cast<Handle*>(
+        handle_storage_->begin() + handle_storage_used_));
+    handle_storage_used_ += sizeof(Handle);
     *handle = table.AllocateAndInitializeEntry(space, val, tag);
     return handle;
   }
 
   template <typename Table, typename Tag>
-  std::vector<std::unique_ptr<typename PointerTableTraits<Table>::Handle>>
+  std::vector<StoredHandlePtr<typename PointerTableTraits<Table>::Handle>>
   FillFirstSegment(Table& table, typename Table::Space* space, Address val,
                    Tag tag) {
     using Handle = typename PointerTableTraits<Table>::Handle;
-    std::vector<std::unique_ptr<Handle>> handles;
+    std::vector<StoredHandlePtr<Handle>> handles;
     do {
       AllocateEntry(table, space, val, tag, handles);
     } while (space->freelist_length() > 0);
@@ -87,7 +115,7 @@ class PointerTableTest : public TestWithContext {
 
   void MarkAll(
       ExternalPointerTable& table, ExternalPointerTable::Space* space,
-      const std::vector<std::unique_ptr<ExternalPointerHandle>>& handles,
+      const std::vector<StoredHandlePtr<ExternalPointerHandle>>& handles,
       ExternalPointerTagRange tag_range) {
     for (const auto& handle : handles) {
       table.Mark(space, *handle, reinterpret_cast<Address>(handle.get()),
@@ -97,11 +125,22 @@ class PointerTableTest : public TestWithContext {
 
   void MarkAll(
       CppHeapPointerTable& table, CppHeapPointerTable::Space* space,
-      const std::vector<std::unique_ptr<CppHeapPointerHandle>>& handles) {
+      const std::vector<StoredHandlePtr<CppHeapPointerHandle>>& handles) {
     for (const auto& handle : handles) {
       table.Mark(space, *handle, reinterpret_cast<Address>(handle.get()));
     }
   }
+
+ private:
+  // Handles are stored in a byte array on the V8 heap. This is only required
+  // when V8_COMPRESS_CPPHEAP_POINTERS is enabled, where evacuation entries
+  // store the handle location as a cage offset, but done unconditionally to
+  // avoid splitting the tests.
+  static constexpr int kHandleStorageSize = kMaxRegularHeapObjectSize;
+
+  IndirectHandle<ByteArray> handle_storage_;
+  size_t handle_storage_used_ = 0;
+  std::vector<cppgc::Persistent<DummyCppHeapObject>> cpp_heap_objects_;
 };
 
 struct DummyAddress {
@@ -159,8 +198,8 @@ TEST_F(PointerTableTest, CppHeapPointerTableCompaction) {
   CppHeapPointerTable& table = i_isolate()->cpp_heap_pointer_table();
   SpaceScope<CppHeapPointerTable> space(&table);
 
-  DummyAddress val1;
-  DummyAddress val2;
+  const Address val1 = NewCppHeapObjectAddress();
+  const Address val2 = NewCppHeapObjectAddress();
 
   // Allocate one entry that will be dead (unmarked) to leave a free slot in the
   // first segment.
@@ -205,7 +244,7 @@ TEST_F(PointerTableTest, CppHeapPointerTableFieldInvalidation) {
   auto& table = i_isolate()->cpp_heap_pointer_table();
   SpaceScope<CppHeapPointerTable> space(&table);
 
-  DummyAddress val;
+  const Address val = NewCppHeapObjectAddress();
 
   // Allocate one entry that will be dead (unmarked) to leave a free slot in the
   // first segment.
@@ -255,8 +294,8 @@ TEST_F(PointerTableTest, CppHeapPointerTableHandleOverwriteBailouts) {
   auto& table = i_isolate()->cpp_heap_pointer_table();
   SpaceScope<CppHeapPointerTable> space(&table);
 
-  DummyAddress val1;
-  DummyAddress val2;
+  const Address val1 = NewCppHeapObjectAddress();
+  const Address val2 = NewCppHeapObjectAddress();
 
   // Allocate two entries that will be dead (unmarked) to leave free slots in
   // the first segment.
@@ -430,4 +469,4 @@ TEST_F(PointerTableTest, ExternalPointerTableHandleOverwriteBailouts) {
 
 }  // namespace v8::internal
 
-#endif  // V8_ENABLE_SANDBOX
+#endif  // V8_COMPRESS_POINTERS

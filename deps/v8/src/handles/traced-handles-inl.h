@@ -8,6 +8,7 @@
 #include "src/handles/traced-handles.h"
 // Include the non-inl header before the rest of the headers.
 
+#include "src/heap/cppgc-js/cpp-heap.h"
 #include "src/heap/heap-layout-inl.h"
 #include "src/heap/heap-write-barrier-inl.h"
 #include "src/objects/slots-inl.h"
@@ -37,7 +38,7 @@ TracedHandles::AllocateNodeUnchecked() {
   auto* node = block->AllocateNode();
   DCHECK(node->IsMetadataCleared());
   if (V8_UNLIKELY(block->IsFull())) {
-    usable_blocks_.Remove(block);
+    TracedNodeBlock::UsableList::Remove(block);
   }
   used_nodes_++;
   return std::make_pair(block, node);
@@ -53,7 +54,7 @@ CppHeap* TracedHandles::GetCppHeapIfUnifiedYoungGC(Isolate* isolate) const {
   // TODO(v8:13475) Consider removing this check when unified-young-gen becomes
   // default.
   if (!v8_flags.cppgc_young_generation) return nullptr;
-  auto* cpp_heap = CppHeap::From(isolate->heap()->cpp_heap());
+  auto* cpp_heap = isolate->heap()->cpp_heap();
   if (cpp_heap->generational_gc_supported()) return cpp_heap;
   return nullptr;
 }
@@ -114,6 +115,7 @@ FullObjectSlot TracedHandles::Create(
     Address value, Address* slot, TracedReferenceStoreMode store_mode,
     TracedReferenceHandling reference_handling) {
   DCHECK_NOT_NULL(slot);
+  DCHECK(!is_processing_weakness_);
   Tagged<Object> object(value);
   auto [block, node] = AllocateNode();
   const bool needs_young_bit_update = NeedsTrackingInYoungNodes(object, node);
@@ -133,7 +135,7 @@ FullObjectSlot TracedHandles::Create(
     num_young_blocks_++;
   }
   if (needs_black_allocation) {
-    WriteBarrier::MarkingFromTracedHandle(object);
+    WriteBarrier::MarkingFromTracedHandle(isolate_, object);
   }
 #ifdef VERIFY_HEAP
   if (i::v8_flags.verify_heap) {

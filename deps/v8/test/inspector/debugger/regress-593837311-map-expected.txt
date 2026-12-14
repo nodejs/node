@@ -1,0 +1,3 @@
+Tests that Map constructor defers OOM breaks until completion on fast array inputs.
+reason: OOM
+oom pause count: 1, last size: 20000, exception: false

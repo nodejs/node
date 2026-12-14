@@ -32,7 +32,7 @@ namespace v8::internal {
 
 template <class D, class ElementT_, class P>
 bool PrimitiveArrayBase<D, ElementT_, P>::IsInBounds(int index) const {
-  return static_cast<unsigned>(index) < this->ulength().value();
+  return static_cast<unsigned>(index) < this->length().value();
 }
 
 template <class D, class ElementT_, class P>
@@ -69,19 +69,20 @@ auto PrimitiveArrayBase<D, ElementT_, P>::begin() const
 
 template <class D, class ElementT_, class P>
 auto PrimitiveArrayBase<D, ElementT_, P>::end() -> ElementMemberT* {
-  return &derived()->values()[this->ulength().value()];
+  return &derived()->values()[this->length().value()];
 }
 
 template <class D, class ElementT_, class P>
 auto PrimitiveArrayBase<D, ElementT_, P>::end() const -> const ElementMemberT* {
-  return &derived()->values()[this->ulength().value()];
+  return &derived()->values()[this->length().value()];
 }
 
 template <class D, class ElementT_, class P>
 int PrimitiveArrayBase<D, ElementT_, P>::DataSize() const {
-  int data_size = SizeFor(this->ulength().value()) - OFFSET_OF_DATA_START(D);
+  const int data_size =
+      SizeFor(this->length().value()) - OFFSET_OF_DATA_START(D);
   DCHECK_EQ(data_size,
-            OBJECT_POINTER_ALIGN(this->ulength().value() * kElementSize));
+            OBJECT_POINTER_ALIGN(this->length().value() * kElementSize));
   return data_size;
 }
 
@@ -264,16 +265,14 @@ Handle<ByteArray> ByteArray::New(IsolateT* isolate, uint32_t length,
 
 uint32_t ByteArray::get_int(int offset) const {
   DCHECK(IsInBounds(offset));
-  DCHECK_LE(static_cast<uint32_t>(offset) + sizeof(uint32_t),
-            ulength().value());
+  DCHECK_LE(static_cast<uint32_t>(offset) + sizeof(uint32_t), length().value());
   return base::ReadUnalignedValue<uint32_t>(
       reinterpret_cast<Address>(&values()[offset]));
 }
 
 void ByteArray::set_int(int offset, uint32_t value) {
   DCHECK(IsInBounds(offset));
-  DCHECK_LE(static_cast<uint32_t>(offset) + sizeof(uint32_t),
-            ulength().value());
+  DCHECK_LE(static_cast<uint32_t>(offset) + sizeof(uint32_t), length().value());
   base::WriteUnalignedValue<uint32_t>(
       reinterpret_cast<Address>(&values()[offset]), value);
 }
@@ -302,16 +301,14 @@ Handle<TrustedByteArray> TrustedByteArray::New(IsolateT* isolate,
 
 uint32_t TrustedByteArray::get_int(int offset) const {
   DCHECK(IsInBounds(offset));
-  DCHECK_LE(static_cast<uint32_t>(offset) + sizeof(uint32_t),
-            ulength().value());
+  DCHECK_LE(static_cast<uint32_t>(offset) + sizeof(uint32_t), length().value());
   return base::ReadUnalignedValue<uint32_t>(
       reinterpret_cast<Address>(&values()[offset]));
 }
 
 void TrustedByteArray::set_int(int offset, uint32_t value) {
   DCHECK(IsInBounds(offset));
-  DCHECK_LE(static_cast<uint32_t>(offset) + sizeof(uint32_t),
-            ulength().value());
+  DCHECK_LE(static_cast<uint32_t>(offset) + sizeof(uint32_t), length().value());
   base::WriteUnalignedValue<uint32_t>(
       reinterpret_cast<Address>(&values()[offset]), value);
 }
@@ -325,10 +322,10 @@ DirectHandle<TrustedFixedAddressArray> TrustedFixedAddressArray::New(
 }
 
 template <typename T, typename Base>
-template <typename... MoreArgs>
+template <typename IsolateT, typename... MoreArgs>
 // static
 Handle<FixedIntegerArrayBase<T, Base>> FixedIntegerArrayBase<T, Base>::New(
-    Isolate* isolate, uint32_t length, MoreArgs&&... more_args) {
+    IsolateT* isolate, uint32_t length, MoreArgs&&... more_args) {
   uint32_t byte_length;
   base::internal::CheckedNumeric<uint32_t> checked_byte_length = length;
   checked_byte_length *= sizeof(T);

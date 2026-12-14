@@ -18,7 +18,9 @@ class RuntimeCallStats;
 
 class V8_EXPORT_PRIVATE ScannerStream {
  public:
-  static Utf16CharacterStream* For(Isolate* isolate, Handle<String> data);
+  static Utf16CharacterStream* For(
+      Isolate* isolate, Handle<String> data,
+      AllowAllocation allow_allocation = AllowAllocation{true});
   static Utf16CharacterStream* For(Isolate* isolate, Handle<String> data,
                                    int start_pos, int end_pos);
   static Utf16CharacterStream* For(

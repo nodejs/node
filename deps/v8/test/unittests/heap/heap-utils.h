@@ -16,11 +16,11 @@ namespace internal {
 
 class NormalPage;
 void ForceEvacuationCandidate(NormalPage* page);
-class SemiSpaceNewSpace;
 
 class HeapInternalsBase {
  protected:
   static size_t OldGenerationSpaceAvailable(Heap* heap);
+  static bool InvokeNearHeapLimitCallback(Heap* heap);
   void SimulateIncrementalMarking(Heap* heap, bool force_completion = true);
   void SimulateFullSpace(
       NewSpace* space, std::vector<Handle<FixedArray>>* out_handles = nullptr);
@@ -28,7 +28,7 @@ class HeapInternalsBase {
   void FillCurrentPage(NewSpace* space,
                        std::vector<Handle<FixedArray>>* out_handles = nullptr);
   void FillCurrentPageButNBytes(
-      SemiSpaceNewSpace* space, int extra_bytes,
+      NewSpace* space, int extra_bytes,
       std::vector<Handle<FixedArray>>* out_handles = nullptr);
   static AllocationResult AllocateRawForTest(
       Heap* heap, int size_in_bytes, AllocationType type,
@@ -39,8 +39,10 @@ class HeapInternalsBase {
                                              AllocationType allocation);
   AllocationResult AllocateMapForTest(Isolate* isolate);
   void SetForceOOM(Heap* heap, bool value);
+  void SetForceGCOnNextAllocation(Heap* heap, bool value);
   void SetDelaySweeperTasksForTesting(Heap* heap, bool value);
   int MemoryReducerStateId(Heap* heap);
+  MinorGCJob* minor_gc_job(Heap* heap);
   std::vector<Handle<FixedArray>> CreatePadding(
       Heap* heap, int padding_size, AllocationType allocation,
       int object_size = kMaxRegularHeapObjectSize);
@@ -63,11 +65,7 @@ inline void InvokeAtomicMajorGC(Isolate* isolate) {
   Heap* heap = isolate->heap();
   heap->PreciseCollectAllGarbage(GCFlag::kNoFlags,
                                  GarbageCollectionReason::kTesting);
-  if (heap->sweeping_in_progress()) {
-    heap->EnsureSweepingCompleted(
-        Heap::SweepingForcedFinalizationMode::kUnifiedHeap,
-        CompleteSweepingReason::kTesting);
-  }
+  heap->CompleteSweepingFull(CompleteSweepingReason::kTesting);
 }
 
 inline void InvokeAtomicMinorGC(Isolate* isolate) {
@@ -144,7 +142,7 @@ class WithHeapInternals : public TMixin, HeapInternalsBase {
   }
 
   void FillCurrentPageButNBytes(
-      SemiSpaceNewSpace* space, int extra_bytes,
+      NewSpace* space, int extra_bytes,
       std::vector<Handle<FixedArray>>* out_handles = nullptr) {
     return HeapInternalsBase::FillCurrentPageButNBytes(space, extra_bytes,
                                                        out_handles);
@@ -173,12 +171,16 @@ class WithHeapInternals : public TMixin, HeapInternalsBase {
   void SetForceOOM(bool value) {
     HeapInternalsBase::SetForceOOM(heap(), value);
   }
+  void SetForceGCOnNextAllocation(bool value) {
+    HeapInternalsBase::SetForceGCOnNextAllocation(heap(), value);
+  }
   void SetDelaySweeperTasksForTesting(bool value) {
     HeapInternalsBase::SetDelaySweeperTasksForTesting(heap(), value);
   }
   int MemoryReducerStateId() {
     return HeapInternalsBase::MemoryReducerStateId(heap());
   }
+  MinorGCJob* minor_gc_job() { return HeapInternalsBase::minor_gc_job(heap()); }
 
   void GrowNewSpaceToMaximumCapacity() {
     IsolateSafepointScope scope(heap());
@@ -188,8 +190,8 @@ class WithHeapInternals : public TMixin, HeapInternalsBase {
 
   void SealCurrentObjects() {
     // If you see this check failing, disable the flag at the start of your
-    // test: v8_flags.stress_concurrent_allocation = false; Background thread
-    // allocating concurrently interferes with this function.
+    // test: v8_flags.stress_concurrent_allocation.Set(false); Background
+    // thread allocating concurrently interferes with this function.
     CHECK(!v8_flags.stress_concurrent_allocation);
     InvokeMajorGC();
     InvokeMajorGC();
@@ -282,7 +284,6 @@ class V8_NODISCARD ManualGCScope final {
   Isolate* const isolate_;
   const bool flag_concurrent_marking_;
   const bool flag_concurrent_sweeping_;
-  const bool flag_concurrent_minor_ms_marking_;
   const bool flag_stress_concurrent_allocation_;
   const bool flag_stress_incremental_marking_;
   const bool flag_parallel_marking_;
@@ -294,11 +295,11 @@ class V8_NODISCARD ManualEvacuationCandidatesSelectionScope final {
  public:
   explicit ManualEvacuationCandidatesSelectionScope(ManualGCScope&) {
     DCHECK(!v8_flags.manual_evacuation_candidates_selection);
-    v8_flags.manual_evacuation_candidates_selection = true;
+    v8_flags.manual_evacuation_candidates_selection.Set(true);
   }
   ~ManualEvacuationCandidatesSelectionScope() {
     DCHECK(v8_flags.manual_evacuation_candidates_selection);
-    v8_flags.manual_evacuation_candidates_selection = false;
+    v8_flags.manual_evacuation_candidates_selection.Set(false);
   }
 };
 

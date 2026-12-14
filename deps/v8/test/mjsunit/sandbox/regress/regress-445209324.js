@@ -11,7 +11,7 @@ const victim = (() => {}).__proto__;
 // change victim's SFI now so maglev doesn't recognize the builtin and inline the call to it
 const dummy = () => {};
 const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
-const kSharedFunctionInfoOffset = Sandbox.getFieldOffset(Sandbox.getInstanceTypeIdFor("JS_FUNCTION"), "shared_function_info");
+const kSharedFunctionInfoOffset = Sandbox.getFieldOffset(Sandbox.getInstanceTypeIdFor("JS_FUNCTION_TYPE"), "shared_function_info");
 memory.setUint32(
     Sandbox.getAddressOf(victim) + kSharedFunctionInfoOffset,
     memory.getUint32(Sandbox.getAddressOf(dummy) + kSharedFunctionInfoOffset)

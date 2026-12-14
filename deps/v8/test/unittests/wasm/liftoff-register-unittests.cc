@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <limits>
+
 #include "src/wasm/baseline/liftoff-assembler-defs.h"
 #if V8_TARGET_ARCH_X64
 #include "src/codegen/safepoint-table.h"
@@ -29,6 +31,7 @@
 #endif
 
 #include "src/wasm/baseline/liftoff-register.h"
+#include "src/wasm/baseline/liftoff-varstate.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace v8 {
@@ -78,6 +81,155 @@ TEST_F(WasmRegisterTest, SpreadSetBitsToAdjacentFpRegs) {
   EXPECT_EQ(expected, actual);
 }
 
+TEST_F(WasmRegisterTest, LiftoffVarStatePacking) {
+  constexpr int kMax = LiftoffVarState::kMaxSpillOffset;
+  LiftoffRegister gp_reg = kGpCacheRegList.GetLastRegSet();
+  LiftoffRegister fp_reg = kFpCacheRegList.GetLastRegSet();
+
+  // Verify stack slots across all ValueKinds (kVoid..kBottom) and boundary
+  // 4-byte offsets.
+  for (int raw_kind = static_cast<int>(kVoid);
+       raw_kind <= static_cast<int>(kBottom); ++raw_kind) {
+    ValueKind kind = static_cast<ValueKind>(raw_kind);
+    for (int offset : {0, 4, 128, kMax - 4, kMax}) {
+      LiftoffVarState state(kind, offset);
+      EXPECT_TRUE(state.is_stack());
+      EXPECT_FALSE(state.is_reg());
+      EXPECT_FALSE(state.is_const());
+      EXPECT_EQ(kind, state.kind());
+      EXPECT_EQ(offset, state.offset());
+    }
+  }
+
+  // Verify register slots (GP and FP) and offset updates.
+  LiftoffVarState gp_state(kI32, gp_reg, 16);
+  EXPECT_TRUE(gp_state.is_reg());
+  EXPECT_EQ(kI32, gp_state.kind());
+  EXPECT_EQ(gp_reg, gp_state.reg());
+  EXPECT_EQ(16, gp_state.offset());
+
+  LiftoffVarState moved = gp_state.WithOffset(kMax);
+  EXPECT_TRUE(moved.is_reg());
+  EXPECT_EQ(gp_reg, moved.reg());
+  EXPECT_EQ(kMax, moved.offset());
+
+  LiftoffVarState fp_state(kF64, fp_reg, 32);
+  EXPECT_TRUE(fp_state.is_reg());
+  EXPECT_EQ(kF64, fp_state.kind());
+  EXPECT_EQ(fp_reg, fp_state.reg());
+  EXPECT_EQ(32, fp_state.offset());
+
+  if constexpr (kNeedI64RegPair) {
+    LiftoffRegister low_reg = kGpCacheRegList.GetFirstRegSet();
+    LiftoffRegister pair_reg =
+        LiftoffRegister::ForPair(low_reg.gp(), gp_reg.gp());
+    LiftoffVarState pair_state(kI64, pair_reg, 48);
+    EXPECT_TRUE(pair_state.is_reg());
+    EXPECT_EQ(kI64, pair_state.kind());
+    EXPECT_EQ(pair_reg, pair_state.reg());
+    EXPECT_EQ(48, pair_state.offset());
+  }
+
+  if constexpr (kNeedS128RegPair) {
+    DoubleRegister low_fp =
+        kFpCacheRegList.GetAdjacentFpRegsSet().GetLastRegSet().fp();
+    LiftoffRegister fp_pair_reg = LiftoffRegister::ForFpPair(low_fp);
+    LiftoffVarState fp_pair_state(kS128, fp_pair_reg, 48);
+    EXPECT_TRUE(fp_pair_state.is_reg());
+    EXPECT_TRUE(fp_pair_state.is_fp_reg_pair());
+    EXPECT_EQ(kS128, fp_pair_state.kind());
+    EXPECT_EQ(fp_pair_reg, fp_pair_state.reg());
+    EXPECT_EQ(48, fp_pair_state.offset());
+  }
+
+  // Verify signed constant round-trips and WithOffset on constants.
+  for (int32_t c : {std::numeric_limits<int32_t>::min(), -1, 0, 1,
+                    std::numeric_limits<int32_t>::max()}) {
+    LiftoffVarState const_state(kI64, c, kMax);
+    EXPECT_TRUE(const_state.is_const());
+    EXPECT_EQ(kI64, const_state.kind());
+    EXPECT_EQ(c, const_state.i32_const());
+    EXPECT_EQ(kMax, const_state.offset());
+
+    LiftoffVarState moved_const = const_state.WithOffset(12);
+    EXPECT_TRUE(moved_const.is_const());
+    EXPECT_EQ(kI64, moved_const.kind());
+    EXPECT_EQ(c, moved_const.i32_const());
+    EXPECT_EQ(12, moved_const.offset());
+  }
+
+  // Verify MakeRegister / MakeStack / Copy preserve offset and cleanly
+  // overwrite non-zero payloads.
+  LiftoffVarState dst(kI32, -42, 64);
+  EXPECT_TRUE(dst.is_const());
+  EXPECT_EQ(-42, dst.i32_const());
+  EXPECT_EQ(64, dst.offset());
+
+  dst.MakeRegister(gp_reg);
+  EXPECT_TRUE(dst.is_reg());
+  EXPECT_EQ(gp_reg, dst.reg());
+  EXPECT_EQ(64, dst.offset());
+
+  dst.MakeStack();
+  EXPECT_TRUE(dst.is_stack());
+  EXPECT_EQ(64, dst.offset());
+  // MakeStack must clear payload_ so IsIdenticalTo matches a fresh stack slot.
+  EXPECT_TRUE(dst.IsIdenticalTo(LiftoffVarState(kI32, 64)));
+  EXPECT_FALSE(dst.IsIdenticalTo(LiftoffVarState(kI32, 68)));
+
+  dst.Copy(fp_state);
+  EXPECT_TRUE(dst.is_reg());
+  EXPECT_EQ(kF64, dst.kind());
+  EXPECT_EQ(fp_reg, dst.reg());
+  EXPECT_EQ(64, dst.offset());
+}
+
+TEST_F(WasmRegisterTest, LiftoffVarStateInvalidSpillOffset) {
+  constexpr int kMax = LiftoffVarState::kMaxSpillOffset;
+  // Exceeding 256 MiB (4-byte aligned) aborts via FatalProcessOutOfMemory.
+  EXPECT_DEATH_IF_SUPPORTED((void)LiftoffVarState(kI32, kMax + 4),
+                            "Liftoff frame too large");
+  EXPECT_DEATH_IF_SUPPORTED(
+      {
+        LiftoffVarState state(kI32, 0);
+        state.set_offset(kMax + 4);
+      },
+      "Liftoff frame too large");
+
+#if V8_LOGGING_LEVEL == 0
+  constexpr const char* kNegativeMsg = "";
+  constexpr const char* kMisalignedMsg = "";
+#else
+  constexpr const char* kNegativeMsg = "Check failed: 0 <= offset";
+  constexpr const char* kMisalignedMsg = "Check failed: 0 == offset & 3";
+#endif
+  // Negative offsets hit CHECK_LE(0, offset).
+  EXPECT_DEATH_IF_SUPPORTED((void)LiftoffVarState(kI32, -4), kNegativeMsg);
+  EXPECT_DEATH_IF_SUPPORTED(
+      (void)LiftoffVarState(kI32, std::numeric_limits<int>::min()),
+      kNegativeMsg);
+  EXPECT_DEATH_IF_SUPPORTED(
+      {
+        LiftoffVarState state(kI32, 0);
+        state.set_offset(-4);
+      },
+      kNegativeMsg);
+
+  // Misaligned offsets hit CHECK_EQ(0, offset & 3).
+  EXPECT_DEATH_IF_SUPPORTED((void)LiftoffVarState(kI32, 1), kMisalignedMsg);
+  EXPECT_DEATH_IF_SUPPORTED((void)LiftoffVarState(kI32, kMax + 1),
+                            kMisalignedMsg);
+  EXPECT_DEATH_IF_SUPPORTED(
+      (void)LiftoffVarState(kI32, std::numeric_limits<int>::max()),
+      kMisalignedMsg);
+  EXPECT_DEATH_IF_SUPPORTED(
+      {
+        LiftoffVarState state(kI32, 0);
+        state.set_offset(2);
+      },
+      kMisalignedMsg);
+}
+
 #if V8_TARGET_ARCH_X64
 using LiftoffFrameAlignmentTest = TestWithIsolateAndZone;
 
@@ -87,7 +239,8 @@ TEST_F(LiftoffFrameAlignmentTest, AlignFrameSizeAndPatchPrepareStackFrame) {
     auto buffer = AllocateAssemblerBuffer();
     LiftoffAssembler assm(zone(), buffer->CreateView());
     assm.set_root_array_available(false);
-    SafepointTableBuilder safepoint_table_builder(zone());
+    SafepointTableBuilder safepoint_table_builder(
+        zone(), SafepointTableBuilder::LazyDeoptSupport::kNo);
 
     // Set up the fixed header slots below rbp the same way Liftoff does:
     // - Without feedback_vector_slot: EnterFrame(StackFrame::WASM) pushes 2
@@ -156,7 +309,8 @@ TEST_F(LiftoffFrameAlignmentTest, PushAndPopRegistersAlignment) {
     auto buffer = AllocateAssemblerBuffer();
     LiftoffAssembler assm(zone(), buffer->CreateView());
     assm.set_root_array_available(false);
-    SafepointTableBuilder safepoint_table_builder(zone());
+    SafepointTableBuilder safepoint_table_builder(
+        zone(), SafepointTableBuilder::LazyDeoptSupport::kNo);
 
     assm.EnterFrame(StackFrame::WASM);
     assm.movq(r8, rsp);

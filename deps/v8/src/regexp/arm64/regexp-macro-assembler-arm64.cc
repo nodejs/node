@@ -112,7 +112,7 @@ RegExpMacroAssemblerARM64::RegExpMacroAssemblerARM64(Isolate* isolate,
                                                      int registers_to_save)
     : NativeRegExpMacroAssembler(isolate, zone, mode),
       masm_(std::make_unique<MacroAssembler>(
-          isolate, zone, CodeObjectRequired{true},
+          isolate, zone, CodeObjectRequired{false},
           NewAssemblerBuffer(kInitialBufferSize))),
       no_root_array_scope_(masm_.get()),
       num_registers_(registers_to_save),
@@ -121,7 +121,8 @@ RegExpMacroAssemblerARM64::RegExpMacroAssemblerARM64(Isolate* isolate,
       start_label_(),
       success_label_(),
       backtrack_label_(),
-      exit_label_() {
+      exit_label_(),
+      backtrack_fixups_(zone) {
   DCHECK_EQ(0, registers_to_save % 2);
   // We can cache at most 16 W registers in x0-x7.
   static_assert(kNumCachedRegisters <= 16);
@@ -219,10 +220,43 @@ void RegExpMacroAssemblerARM64::EmitBacktrack() {
   __ Br(x10);
 }
 
-void RegExpMacroAssemblerARM64::Bind(Label* label) { __ Bind(label); }
+void RegExpMacroAssemblerARM64::Bind(Label* label) {
+  // Backtrack targets are bound with BindJumpTarget.
+  DCHECK(!backtrack_fixups_.contains(label));
+  __ Bind(label);
+}
 
 void RegExpMacroAssemblerARM64::BindJumpTarget(Label* label) {
   __ BindJumpTarget(label);
+  PatchBacktrackFixups(label);
+}
+
+void RegExpMacroAssemblerARM64::PatchBacktrackFixups(Label* label) {
+  auto range = backtrack_fixups_.equal_range(label);
+  if (range.first == range.second) return;
+  DCHECK(label->is_bound());
+  uint32_t target = static_cast<uint32_t>(
+      label->pos() + InstructionStream::kHeaderSize - kHeapObjectTag);
+  for (auto it = range.first; it != range.second; ++it) {
+#ifdef DEBUG
+    Instruction* movz = masm_->InstructionAt(it->second);
+    Instruction* movk = movz->following();
+    DCHECK(movz->IsMovz());
+    DCHECK_EQ(movz->ShiftMoveWide(), 0);
+    DCHECK_EQ(movz->ImmMoveWide(), 0);
+    DCHECK_EQ(movz->Rd(), w10.code());
+    DCHECK(movk->IsMovk());
+    DCHECK_EQ(movk->ShiftMoveWide(), 1);
+    DCHECK_EQ(movk->ImmMoveWide(), 0);
+    DCHECK_EQ(movk->Rd(), w10.code());
+#endif
+    PatchingAssembler patcher(zone(), masm_->options(),
+                              masm_->buffer_start() + it->second,
+                              kBacktrackFixupInstructions);
+    patcher.movz(w10, target & 0xFFFF);
+    patcher.movk(w10, target >> 16, 16);
+  }
+  backtrack_fixups_.erase(range.first, range.second);
 }
 
 void RegExpMacroAssemblerARM64::CheckCharacter(uint32_t c, Label* on_equal) {
@@ -258,7 +292,7 @@ void RegExpMacroAssemblerARM64::CheckCharacterLT(base::uc16 limit,
 void RegExpMacroAssemblerARM64::CheckCharacters(
     base::Vector<const base::uc16> str, int cp_offset, Label* on_failure,
     bool check_end_of_string) {
-  // This method is only ever called from the cctests.
+  // This method is only ever called from the unittests.
 
   if (check_end_of_string) {
     // Is last character of required match inside string.
@@ -386,7 +420,7 @@ void RegExpMacroAssemblerARM64::CheckNotBackReferenceIgnoreCase(
 
     __ Bind(&loop_check);
     __ Cmp(capture_start_address, capture_end_address);
-    __ B(lt, &loop);
+    __ B(lo, &loop);
     __ B(&success);
 
     __ Bind(&fail);
@@ -521,7 +555,7 @@ void RegExpMacroAssemblerARM64::CheckNotBackReference(int start_reg,
   __ Cmp(w10, w11);
   BranchOrBacktrack(ne, on_no_match);
   __ Cmp(capture_start_address, capture_end_address);
-  __ B(lt, &loop);
+  __ B(lo, &loop);
 
   // Move current character position to position after match.
   __ Sub(current_input_offset().X(), current_position_address, input_end());
@@ -608,8 +642,6 @@ void RegExpMacroAssemblerARM64::CallIsCharacterInRangeArray(
     CallCFunctionFromIrregexpCode(
         ExternalReference::re_is_character_in_range_array(), kNumArguments);
   }
-
-  __ Mov(code_pointer(), Operand(masm_->CodeObject()));
 }
 
 bool RegExpMacroAssemblerARM64::CheckCharacterInRangeArray(
@@ -1610,8 +1642,10 @@ DirectHandle<HeapObject> RegExpMacroAssemblerARM64::GetCode(
   __ Orr(twice_non_position_value(), string_start_minus_one().X(),
          Operand(string_start_minus_one().X(), LSL, kWRegSizeInBits));
 
-  // Initialize code pointer register.
-  __ Mov(code_pointer(), Operand(masm_->CodeObject()));
+  // Initialize code pointer register. Only backtracking reads it.
+  if (backtrack_stack_used()) {
+    LoadCodeObject(code_pointer());
+  }
 
   Label load_char_start_regexp;
   {
@@ -1853,6 +1887,8 @@ DirectHandle<HeapObject> RegExpMacroAssemblerARM64::GetCode(
     // Returning from the regexp code restores the stack (sp <- fp)
     // so we don't need to drop the link register from it before exiting.
     __ Cbnz(w0, &return_w0);
+    // The code may have moved.
+    LoadCodeObject(code_pointer());
     // Reset the cached registers.
     PopCachedRegisters();
 
@@ -1898,11 +1934,12 @@ DirectHandle<HeapObject> RegExpMacroAssemblerARM64::GetCode(
     __ B(&return_w0);
   }
 
+  DCHECK(backtrack_fixups_.empty());
+
   CodeDesc code_desc;
   masm_->GetCode(isolate(), &code_desc);
   Handle<Code> code =
       Factory::CodeBuilder(isolate(), code_desc, CodeKind::REGEXP)
-          .set_self_reference(masm_->CodeObject())
           .set_empty_source_position_table()
           .Build();
   LogCode(masm_->isolate(), code, re_data, flags);
@@ -1948,13 +1985,12 @@ void RegExpMacroAssemblerARM64::PushBacktrack(Label* label) {
     int target = label->pos();
     __ Mov(w10, target + InstructionStream::kHeaderSize - kHeapObjectTag);
   } else {
-    __ Adr(x10, label, MacroAssembler::kAdrFar);
-    __ Sub(x10, x10, code_pointer());
-    if (v8_flags.debug_code) {
-      __ Cmp(x10, kWRegMask);
-      // The code offset has to fit in a W register.
-      __ Check(ls, AbortReason::kOffsetOutOfRange);
-    }
+    // Reserve a movz/movk pair for the label's offset; BindJumpTarget
+    // patches it in.
+    InstructionAccurateScope scope(masm_.get(), kBacktrackFixupInstructions);
+    backtrack_fixups_.emplace(label, masm_->pc_offset());
+    __ movz(w10, 0);
+    __ movk(w10, 0, 16);
   }
   Push(w10);
   CheckStackLimit();
@@ -2199,7 +2235,7 @@ void RegExpMacroAssemblerARM64::CallCheckStackGuardState(Register scratch,
   // RegExp code frame pointer.
   __ Mov(x2, frame_pointer());
   // InstructionStream of self.
-  __ Mov(x1, Operand(masm_->CodeObject()));
+  LoadCodeObject(x1);
 
   // We need to pass a pointer to the return address as first argument.
   // DirectCEntry will place the return address on the stack before calling so
@@ -2218,9 +2254,6 @@ void RegExpMacroAssemblerARM64::CallCheckStackGuardState(Register scratch,
   __ Peek(input_end(), 2 * kSystemPointerSize);
 
   __ Drop(xreg_to_claim);
-
-  // Reload the InstructionStream pointer.
-  __ Mov(code_pointer(), Operand(masm_->CodeObject()));
 }
 
 void RegExpMacroAssemblerARM64::BranchOrBacktrack(Condition condition,
@@ -2412,13 +2445,28 @@ void RegExpMacroAssemblerARM64::CallIf(Label* to, Condition condition) {
 void RegExpMacroAssemblerARM64::RestoreLinkRegister() {
   // TODO(v8:10026): Remove when we stop compacting for code objects that are
   // active on the call stack.
+  DCHECK(backtrack_stack_used());
   __ Pop<MacroAssembler::kAuthLR>(padreg, lr);
-  __ Add(lr, lr, Operand(masm_->CodeObject()));
+  __ Add(lr, lr, code_pointer());
 }
 
 void RegExpMacroAssemblerARM64::SaveLinkRegister() {
-  __ Sub(lr, lr, Operand(masm_->CodeObject()));
+  DCHECK(backtrack_stack_used());
+  __ Sub(lr, lr, code_pointer());
   __ Push<MacroAssembler::kSignLR>(lr, padreg);
+}
+
+void RegExpMacroAssemblerARM64::LoadCodeObject(Register dst) {
+  // The InstructionStream header directly precedes the instructions.
+  int offset =
+      -(masm_->pc_offset() + InstructionStream::kHeaderSize - kHeapObjectTag);
+  if (Instruction::IsValidPCRelOffset(offset)) {
+    __ adr(dst, offset);
+  } else {
+    int min_adr_offset = -(1 << (Instruction::ImmPCRelRangeBitwidth - 1));
+    __ adr(dst, min_adr_offset);
+    __ Add(dst, dst, offset - min_adr_offset);
+  }
 }
 
 MemOperand RegExpMacroAssemblerARM64::register_location(int register_index) {

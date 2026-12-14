@@ -52,8 +52,35 @@ extern const float16 kFP16DefaultNaN;
 }  // end of extern "C"
 #endif
 
-unsigned CalcLSDataSizeLog2(LoadStoreOp op);
-unsigned CalcLSPairDataSize(LoadStorePairOp op);
+inline unsigned CalcLSDataSizeLog2(LoadStoreOp op) {
+  DCHECK_EQ(LSSize_offset + LSSize_width, kInstrSize * 8);
+  unsigned size_log2 = static_cast<Instr>(op) >> LSSize_offset;
+  if ((op & LSVector_mask) != 0) {
+    // Vector register memory operations encode the access size in the "size"
+    // and "opc" fields.
+    if (size_log2 == 0 && ((op & LSOpc_mask) >> LSOpc_offset) >= 2) {
+      size_log2 = kQRegSizeLog2;
+    }
+  }
+  return size_log2;
+}
+
+inline unsigned CalcLSPairDataSize(LoadStorePairOp op) {
+  static_assert(kXRegSize == kDRegSize, "X and D registers must be same size.");
+  static_assert(kWRegSize == kSRegSize, "W and S registers must be same size.");
+  switch (op) {
+    case STP_q:
+    case LDP_q:
+      return kQRegSizeLog2;
+    case STP_x:
+    case LDP_x:
+    case STP_d:
+    case LDP_d:
+      return kXRegSizeLog2;
+    default:
+      return kWRegSizeLog2;
+  }
+}
 
 enum ImmBranchType {
   UnknownBranchType = 0,
@@ -219,6 +246,8 @@ class Instruction {
 
   bool IsBrk() const { return Mask(ExceptionMask) == BRK; }
 
+  bool IsUdf() const { return Mask(ReservedMask) == UDF; }
+
   bool IsUnresolvedInternalReference() const {
     // Unresolved internal references are encoded as two consecutive brk
     // instructions.
@@ -247,9 +276,63 @@ class Instruction {
   }
 
   // Match any loads, including pairs.
-  bool IsLoad() const;
+  bool IsLoad() const {
+    if (Mask(LoadStoreAnyFMask) != LoadStoreAnyFixed) {
+      return false;
+    }
+
+    if (Mask(LoadStorePairAnyFMask) == LoadStorePairAnyFixed) {
+      return Mask(LoadStorePairLBit) != 0;
+    } else {
+      LoadStoreOp op = static_cast<LoadStoreOp>(Mask(LoadStoreMask));
+      switch (op) {
+        case LDRB_w:
+        case LDRH_w:
+        case LDR_w:
+        case LDR_x:
+        case LDRSB_w:
+        case LDRSB_x:
+        case LDRSH_w:
+        case LDRSH_x:
+        case LDRSW_x:
+        case LDR_b:
+        case LDR_h:
+        case LDR_s:
+        case LDR_d:
+        case LDR_q:
+          return true;
+        default:
+          return false;
+      }
+    }
+  }
+
   // Match any stores, including pairs.
-  bool IsStore() const;
+  bool IsStore() const {
+    if (Mask(LoadStoreAnyFMask) != LoadStoreAnyFixed) {
+      return false;
+    }
+
+    if (Mask(LoadStorePairAnyFMask) == LoadStorePairAnyFixed) {
+      return Mask(LoadStorePairLBit) == 0;
+    } else {
+      LoadStoreOp op = static_cast<LoadStoreOp>(Mask(LoadStoreMask));
+      switch (op) {
+        case STRB_w:
+        case STRH_w:
+        case STR_w:
+        case STR_x:
+        case STR_b:
+        case STR_h:
+        case STR_s:
+        case STR_d:
+        case STR_q:
+          return true;
+        default:
+          return false;
+      }
+    }
+  }
 
   // Indicate whether Rd can be the stack pointer or the zero register. This
   // does not check that the instruction actually has an Rd field.
@@ -512,6 +595,11 @@ class Instruction {
   template <typename T>
   V8_INLINE static Instruction* Cast(T src) {
     return reinterpret_cast<Instruction*>(src);
+  }
+
+  template <typename T>
+  V8_INLINE static const Instruction* Cast(const T* src) {
+    return reinterpret_cast<const Instruction*>(src);
   }
 
   V8_INLINE ptrdiff_t DistanceTo(Instruction* target) {

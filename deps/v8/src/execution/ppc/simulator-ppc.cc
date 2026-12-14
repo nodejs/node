@@ -184,9 +184,6 @@ void PPCDebugger::Debug() {
   // Unset breakpoint while running in the debugger shell, making it invisible
   // to all commands.
   UndoBreakpoint();
-  // Disable tracing while simulating
-  bool trace = v8_flags.trace_sim;
-  v8_flags.trace_sim = false;
 
   while (!done && !sim_->has_bad_pc()) {
     if (last_pc != sim_->get_pc()) {
@@ -506,7 +503,7 @@ void PPCDebugger::Debug() {
           if (strcmp(arg1, "info") == 0) {
             if (strcmp(arg2, "all") == 0) {
               PrintF("Stop information:\n");
-              for (uint32_t i = 0; i < sim_->kNumOfWatchedStops; i++) {
+              for (uint32_t i = 0; i < Simulator::kNumOfWatchedStops; i++) {
                 sim_->PrintStopInfo(i);
               }
             } else if (GetValue(arg2, &value)) {
@@ -517,7 +514,7 @@ void PPCDebugger::Debug() {
           } else if (strcmp(arg1, "enable") == 0) {
             // Enable all/the specified breakpoint(s).
             if (strcmp(arg2, "all") == 0) {
-              for (uint32_t i = 0; i < sim_->kNumOfWatchedStops; i++) {
+              for (uint32_t i = 0; i < Simulator::kNumOfWatchedStops; i++) {
                 sim_->EnableStop(i);
               }
             } else if (GetValue(arg2, &value)) {
@@ -528,7 +525,7 @@ void PPCDebugger::Debug() {
           } else if (strcmp(arg1, "disable") == 0) {
             // Disable all/the specified breakpoint(s).
             if (strcmp(arg2, "all") == 0) {
-              for (uint32_t i = 0; i < sim_->kNumOfWatchedStops; i++) {
+              for (uint32_t i = 0; i < Simulator::kNumOfWatchedStops; i++) {
                 sim_->DisableStop(i);
               }
             } else if (GetValue(arg2, &value)) {
@@ -623,8 +620,6 @@ void PPCDebugger::Debug() {
   // Reinstall breakpoint to stop execution and enter the debugger shell when
   // hit.
   RedoBreakpoint();
-  // Restore tracing
-  v8_flags.trace_sim = trace;
 
 #undef COMMAND_SIZE
 #undef ARG_SIZE
@@ -761,6 +756,7 @@ Simulator::Simulator(Isolate* isolate) : isolate_(isolate) {
   special_reg_pc_ = 0;
   special_reg_lr_ = 0;
   special_reg_ctr_ = 0;
+  special_reg_xer_.value = 0;
 
   // Initializing FP registers.
   for (int i = 0; i < kNumFPRs; i++) {
@@ -1413,7 +1409,7 @@ void Simulator::PrintStopInfo(uint32_t code) {
   }
 }
 
-void Simulator::SetCR0(intptr_t result, bool setSO) {
+void Simulator::SetCR0(intptr_t result) {
   int bf = 0;
   if (result < 0) {
     bf |= 0x80000000;
@@ -1424,7 +1420,7 @@ void Simulator::SetCR0(intptr_t result, bool setSO) {
   if (result == 0) {
     bf |= 0x20000000;
   }
-  if (setSO) {
+  if (special_reg_xer_.fields.SO) {
     bf |= 0x10000000;
   }
   condition_reg_ = (condition_reg_ & ~0xF0000000) | bf;
@@ -1848,6 +1844,9 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
           bf |= 0x20000000;
         }
       }
+      if (special_reg_xer_.fields.SO) {
+        bf |= 0x10000000;
+      }
       uint32_t condition_mask = 0xF0000000U >> (cr * 4);
       uint32_t condition = bf >> (cr * 4);
       condition_reg_ = (condition_reg_ & ~condition_mask) | condition;
@@ -1883,6 +1882,9 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
           bf |= 0x20000000;
         }
       }
+      if (special_reg_xer_.fields.SO) {
+        bf |= 0x10000000;
+      }
       uint32_t condition_mask = 0xF0000000U >> (cr * 4);
       uint32_t condition = bf >> (cr * 4);
       condition_reg_ = (condition_reg_ & ~condition_mask) | condition;
@@ -1894,14 +1896,11 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
 
       intptr_t ra_val = get_register(ra);
       intptr_t im_val = SIGN_EXT_IMM16(instr->Bits(15, 0));
-      intptr_t alu_out;
-      int32_t alu32_out;
-      bool is_overflow = __builtin_add_overflow(ra_val, im_val, &alu_out);
-
-      special_reg_xer_.fields.CA = is_overflow;
-      special_reg_xer_.fields.CA32 =
-          __builtin_add_overflow(static_cast<int32_t>(ra_val),
-                                 static_cast<int32_t>(im_val), &alu32_out);
+      intptr_t alu_out = ra_val + im_val;
+      SetCA(CarryFromAdd(ra_val, im_val, static_cast<intptr_t>(0)));
+      SetCA32(CarryFromAdd(static_cast<int32_t>(ra_val),
+                           static_cast<int32_t>(im_val),
+                           static_cast<int32_t>(0)));
       set_register(rt, alu_out);
       break;
     }
@@ -2533,6 +2532,9 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
           bf |= 0x20000000;
         }
       }
+      if (special_reg_xer_.fields.SO) {
+        bf |= 0x10000000;
+      }
       uint32_t condition_mask = 0xF0000000U >> (cr * 4);
       uint32_t condition = bf >> (cr * 4);
       condition_reg_ = (condition_reg_ & ~condition_mask) | condition;
@@ -2562,7 +2564,7 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
         SetOV32(is_overflow32);
       }
       if (instr->Bit(0)) {  // RC bit set
-        SetCR0(alu_out, special_reg_xer_.fields.SO);
+        SetCR0(alu_out);
       }
       break;
     }
@@ -2593,7 +2595,7 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
         SetOV32(is_overflow32);
       }
       if (instr->Bit(0)) {  // RC bit set
-        SetCR0(alu_out, special_reg_xer_.fields.SO);
+        SetCR0(alu_out);
       }
       break;
     }
@@ -2606,12 +2608,8 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
       uintptr_t rb_val = get_register(rb);
       uintptr_t alu_out = ra_val + rb_val;
       // Set carry
-      if (~ra_val < rb_val) {
-        special_reg_xer_.value =
-            (special_reg_xer_.value & ~0xF0000000) | 0x20000000;
-      } else {
-        special_reg_xer_.value &= ~0xF0000000;
-      }
+      SetCA(~ra_val < rb_val);
+      SetCA32(~static_cast<uint32_t>(ra_val) < static_cast<uint32_t>(rb_val));
       set_register(rt, alu_out);
       if (instr->Bit(0)) {  // RC bit set
         SetCR0(static_cast<intptr_t>(alu_out));
@@ -2712,7 +2710,7 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
         SetOV32(is_overflow32);
       }
       if (instr->Bit(0)) {  // RC bit set
-        SetCR0(alu_out, special_reg_xer_.fields.SO);
+        SetCR0(alu_out);
       }
       break;
     }
@@ -2824,14 +2822,7 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
       }
       set_register(ra, count);
       if (instr->Bit(0)) {  // RC Bit set
-        int bf = 0;
-        if (count > 0) {
-          bf |= 0x40000000;
-        }
-        if (count == 0) {
-          bf |= 0x20000000;
-        }
-        condition_reg_ = (condition_reg_ & ~0xF0000000) | bf;
+        SetCR0(static_cast<intptr_t>(count));
       }
       break;
     }
@@ -2849,14 +2840,7 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
       }
       set_register(ra, count);
       if (instr->Bit(0)) {  // RC Bit set
-        int bf = 0;
-        if (count > 0) {
-          bf |= 0x40000000;
-        }
-        if (count == 0) {
-          bf |= 0x20000000;
-        }
-        condition_reg_ = (condition_reg_ & ~0xF0000000) | bf;
+        SetCR0(static_cast<intptr_t>(count));
       }
       break;
     }
@@ -2867,14 +2851,7 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
       uintptr_t count = rs_val == 0 ? 32 : __builtin_ctz(rs_val);
       set_register(ra, count);
       if (instr->Bit(0)) {  // RC Bit set
-        int bf = 0;
-        if (count > 0) {
-          bf |= 0x40000000;
-        }
-        if (count == 0) {
-          bf |= 0x20000000;
-        }
-        condition_reg_ = (condition_reg_ & ~0xF0000000) | bf;
+        SetCR0(static_cast<intptr_t>(count));
       }
       break;
     }
@@ -2885,14 +2862,7 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
       uintptr_t count = rs_val == 0 ? 64 : __builtin_ctzl(rs_val);
       set_register(ra, count);
       if (instr->Bit(0)) {  // RC Bit set
-        int bf = 0;
-        if (count > 0) {
-          bf |= 0x40000000;
-        }
-        if (count == 0) {
-          bf |= 0x20000000;
-        }
-        condition_reg_ = (condition_reg_ & ~0xF0000000) | bf;
+        SetCR0(static_cast<intptr_t>(count));
       }
       break;
     }
@@ -2953,6 +2923,9 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
           bf |= 0x20000000;
         }
       }
+      if (special_reg_xer_.fields.SO) {
+        bf |= 0x10000000;
+      }
       uint32_t condition_mask = 0xF0000000U >> (cr * 4);
       uint32_t condition = bf >> (cr * 4);
       condition_reg_ = (condition_reg_ & ~condition_mask) | condition;
@@ -2979,7 +2952,7 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
       }
       set_register(rt, alu_out);
       if (instr->Bit(0)) {  // RC Bit set
-        SetCR0(alu_out, special_reg_xer_.fields.SO);
+        SetCR0(alu_out);
       }
       break;
     }
@@ -2987,17 +2960,22 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
       int rt = instr->RTValue();
       int ra = instr->RAValue();
       intptr_t ra_val = get_register(ra);
+      intptr_t ca = special_reg_xer_.fields.CA;
       intptr_t alu_out;
-      bool is_overflow =
-          __builtin_add_overflow(ra_val, special_reg_xer_.fields.CA, &alu_out);
+      int32_t alu32_out;
+      bool is_overflow = __builtin_add_overflow(ra_val, ca, &alu_out);
+      bool is_overflow32 = __builtin_add_overflow(
+          static_cast<int32_t>(ra_val), static_cast<int32_t>(ca), &alu32_out);
 
-      SetCA(CarryFromAdd<intptr_t>(ra_val, special_reg_xer_.fields.CA, 1L));
+      SetCA(CarryFromAdd<intptr_t>(ra_val, ca, 0));
+      SetCA32(CarryFromAdd<uint32_t>(static_cast<uint32_t>(ra_val), ca, 0u));
       set_register(rt, alu_out);
       if (instr->Bit(10)) {
         SetOV(is_overflow);
+        SetOV32(is_overflow32);
       }
       if (instr->Bit(0)) {  // RC bit set
-        SetCR0(ra_val, special_reg_xer_.fields.SO);
+        SetCR0(alu_out);
       }
       // todo - handle OE bit
       break;
@@ -3031,7 +3009,7 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
       }
 
       if (instr->Bit(0)) {  // RC bit set
-        SetCR0(alu_out, special_reg_xer_.fields.SO);
+        SetCR0(alu_out);
       }
       break;
     }
@@ -3049,7 +3027,7 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
         SetOV32(is_overflow);
       }
       if (instr->Bit(0)) {  // RC bit set
-        SetCR0(alu_out, special_reg_xer_.fields.SO);
+        SetCR0(alu_out);
       }
       break;
     }
@@ -3069,7 +3047,7 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
         SetOV32(overflow);
       }
       if (instr->Bit(0)) {  // RC bit set
-        SetCR0(alu_out, special_reg_xer_.fields.SO);
+        SetCR0(alu_out);
       }
       break;
     }
@@ -3088,7 +3066,7 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
         SetOV32(overflow);
       }
       if (instr->Bit(0)) {  // RC bit set
-        SetCR0(alu_out, special_reg_xer_.fields.SO);
+        SetCR0(alu_out);
       }
       break;
     }
@@ -3148,7 +3126,7 @@ void Simulator::ExecuteGeneric(Instruction* instr) {
         SetOV32(is_overflow32);
       }
       if (instr->Bit(0)) {  // RC bit set
-        SetCR0(alu_out, special_reg_xer_.fields.SO);
+        SetCR0(alu_out);
       }
 
       break;
@@ -5638,7 +5616,8 @@ void Simulator::Execute() {
 
 void Simulator::CallInternal(Address entry) {
   // Adjust JS-based stack limit to C-based stack limit.
-  isolate_->stack_guard()->AdjustStackLimitForSimulator();
+  StackGuard::AdjustStackLimitForSimulatorScope adjust_stack_limit(
+      isolate_->stack_guard());
 
   // Prepare to execute the code at entry
   if (ABI_USES_FUNCTION_DESCRIPTORS) {
@@ -5831,12 +5810,12 @@ void Simulator::GlobalMonitor::Clear() {
   access_state_ = MonitorAccess::Open;
   tagged_addr_ = 0;
   size_ = TransactionSize::None;
-  thread_id_ = ThreadId::Invalid();
+  thread_id_ = base::ThreadId::Invalid();
 }
 
 void Simulator::GlobalMonitor::NotifyLoadExcl(uintptr_t addr,
                                               TransactionSize size,
-                                              ThreadId thread_id) {
+                                              base::ThreadId thread_id) {
   // TODO(s390): By using Global Monitors, we are effectively limiting one
   // active reservation across all processors. This would potentially serialize
   // parallel threads executing load&reserve + store conditional on unrelated
@@ -5849,7 +5828,7 @@ void Simulator::GlobalMonitor::NotifyLoadExcl(uintptr_t addr,
 }
 
 void Simulator::GlobalMonitor::NotifyStore(uintptr_t addr, TransactionSize size,
-                                           ThreadId thread_id) {
+                                           base::ThreadId thread_id) {
   if (access_state_ == MonitorAccess::Exclusive) {
     // Calculate if the transaction has been overlapped
     uintptr_t transaction_start = addr;
@@ -5867,7 +5846,7 @@ void Simulator::GlobalMonitor::NotifyStore(uintptr_t addr, TransactionSize size,
 
 bool Simulator::GlobalMonitor::NotifyStoreExcl(uintptr_t addr,
                                                TransactionSize size,
-                                               ThreadId thread_id) {
+                                               base::ThreadId thread_id) {
   bool permission = access_state_ == MonitorAccess::Exclusive &&
                     addr == tagged_addr_ && size_ == size &&
                     thread_id_ == thread_id;

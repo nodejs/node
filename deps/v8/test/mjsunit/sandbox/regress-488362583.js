@@ -11,6 +11,8 @@ const kJSFunctionType = Sandbox.getInstanceTypeIdFor("JS_FUNCTION_TYPE");
 const kJSFunctionFeedbackCellOffset = Sandbox.getFieldOffset(kJSFunctionType, "feedback_cell");
 const kFeedbackCellType = Sandbox.getInstanceTypeIdFor("FEEDBACK_CELL_TYPE");
 const kFeedbackCellValueOffset = Sandbox.getFieldOffset(kFeedbackCellType, "value");
+const kFeedbackVectorSlotsOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor("FEEDBACK_VECTOR_TYPE"), "raw_feedback_slots");
 
 const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 const getPtr = (obj) => Sandbox.getAddressOf(obj) + kHeapObjectTag;
@@ -42,7 +44,7 @@ let builtins = Sandbox.getBuiltinNames();
   let fv = getField(fc, kFeedbackCellValueOffset);
 
   // Read handler from slot #0.
-  let fv_handler_offset = 4 * (7 + 1);
+  let fv_handler_offset = kFeedbackVectorSlotsOffset + 4;
   let store_handler = getField(fv, fv_handler_offset);
   assertEquals(getInstanceType(store_handler), "CODE_TYPE")
 

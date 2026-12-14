@@ -44,14 +44,18 @@
 
 namespace v8::internal::compiler {
 
-inline Maybe<OuterContext> GetModuleOrScriptContext(
-    OptimizedCompilationInfo* info, Isolate* isolate) {
+// Only ScriptContexts are unique per (SharedFunctionInfo, NativeContext):
+// identical module scripts share a SharedFunctionInfo via the compilation cache
+// while creating distinct ModuleContexts, which lets cached direct eval reuse
+// a JSFunction and FeedbackCell across module instances.
+inline Maybe<OuterContext> GetScriptContext(OptimizedCompilationInfo* info,
+                                            Isolate* isolate) {
   DCHECK(v8_flags.always_specialize_for_script_context);
   if (info->closure().is_null()) return Nothing<OuterContext>();
   Tagged<Context> current = info->closure()->context();
   size_t distance = 0;
   while (!IsNativeContext(current)) {
-    if (current->IsModuleContext() || current->IsScriptContext()) {
+    if (current->IsScriptContext()) {
       return Just(
           OuterContext(info->CanonicalHandle(current, isolate), distance));
     }
@@ -356,7 +360,7 @@ class TFPipelineData {
       specialization_context_ = Just(OuterContext(
           info()->CanonicalHandle(info()->context(), isolate()), 0));
     } else if (v8_flags.always_specialize_for_script_context) {
-      specialization_context_ = GetModuleOrScriptContext(info(), isolate());
+      specialization_context_ = GetScriptContext(info(), isolate());
     }
   }
 

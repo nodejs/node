@@ -69,13 +69,7 @@ void JSGeneratorObject::set_receiver(Tagged<JSAny> value,
   receiver_.store(this, value, mode);
 }
 
-Tagged<Object> JSGeneratorObject::input_or_debug_pos() const {
-  return input_or_debug_pos_.load();
-}
-void JSGeneratorObject::set_input_or_debug_pos(Tagged<Object> value,
-                                               WriteBarrierMode mode) {
-  input_or_debug_pos_.store(this, value, mode);
-}
+Tagged<JSAny> JSGeneratorObject::input() const { return input_.load(); }
 
 int JSGeneratorObject::resume_mode() const {
   return resume_mode_.load().value();
@@ -97,14 +91,6 @@ Tagged<FixedArray> JSGeneratorObject::parameters_and_registers() const {
 void JSGeneratorObject::set_parameters_and_registers(Tagged<FixedArray> value,
                                                      WriteBarrierMode mode) {
   parameters_and_registers_.store(this, value, mode);
-}
-
-Tagged<JSAny> JSGeneratorObject::yielded_value() const {
-  return yielded_value_.load();
-}
-void JSGeneratorObject::set_yielded_value(Tagged<JSAny> value,
-                                          WriteBarrierMode mode) {
-  yielded_value_.store(this, value, mode);
 }
 
 Tagged<JSPromise> JSAsyncFunctionObject::promise() const {

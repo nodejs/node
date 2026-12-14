@@ -99,11 +99,9 @@ bool LiveObjectRange<kConcurrencyMode>::iterator::AdvanceToNextMarkedObject() {
       Address object_address = current_cell_base + trailing_zeros * kTaggedSize;
       // The object may be a filler which we want to skip.
       current_object_ = HeapObject::FromAddress(object_address);
-      const std::pair<Tagged<Map>, SafeHeapObjectSize> map_and_size =
-          ReadMapAndSize(current_object_);
-      current_map_ = map_and_size.first;
-      current_size_ =
-          ALIGN_TO_ALLOCATION_ALIGNMENT(map_and_size.second.value());
+      const auto [map, size] = ReadMapAndSize(current_object_);
+      current_map_ = map;
+      current_size_ = ALIGN_TO_ALLOCATION_ALIGNMENT(size.value());
       CHECK(page_->ContainsLimit(object_address + current_size_));
       return true;
     }

@@ -140,6 +140,10 @@ namespace internal {
 #define V8_CAN_CREATE_SHARED_HEAP_BOOL false
 #endif
 
+#ifndef V8_USE_OPENSSL
+#define V8_USE_OPENSSL 0
+#endif
+
 #ifdef V8_LOWER_LIMITS_MODE
 #define V8_LOWER_LIMITS_MODE_BOOL true
 #else
@@ -181,7 +185,15 @@ namespace internal {
 #if V8_TARGET_ARCH_ARM
 // Set stack limit lower for ARM than for other architectures because stack
 // allocating MacroAssembler takes 120K bytes.  See issue crbug.com/405338
+#if V8_OS_ANDROID
+// On 32-bit Android, Bionic's default pthread stack size
+// (PTHREAD_STACK_SIZE_DEFAULT) is 1008 KB (1 MB minus 16 KB for
+// SIGNAL_STACK_SIZE_WITHOUT_GUARD). Leave the same 160 KB margin as on
+// 1 MB stack systems.
+#define V8_DEFAULT_STACK_SIZE_KB 848
+#else
 #define V8_DEFAULT_STACK_SIZE_KB 864
+#endif
 #define V8_STACK_LIMIT_MARGIN_KB 160
 #elif V8_TARGET_ARCH_IA32
 // As of crrev.com/c/2461589, Chrome creates some threads (at least worker
@@ -263,12 +275,20 @@ static_assert(V8_DEFAULT_STACK_SIZE_KB * KB +
 // physical memory by checking the max old space size.
 const size_t kShortBuiltinCallsOldSpaceSizeThreshold = size_t{2} * GB;
 
-// Determine whether dict mode prototypes feature is enabled.
-#ifdef V8_ENABLE_SWISS_NAME_DICTIONARY
-#define V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL true
+#ifdef V8_ADD_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+#define V8_ADD_DESCRIPTOR_ARRAY_LOOKUP_TABLE_BOOL true
 #else
-#define V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL false
-#endif
+#define V8_ADD_DESCRIPTOR_ARRAY_LOOKUP_TABLE_BOOL false
+#endif  // V8_ADD_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+
+#ifdef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+#define V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE_BOOL true
+#else
+#define V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE_BOOL false
+#endif  // V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+
+static_assert(!V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE_BOOL ||
+              V8_ADD_DESCRIPTOR_ARRAY_LOOKUP_TABLE_BOOL);
 
 // Determine whether dict property constness tracking feature is enabled.
 #ifdef V8_DICT_PROPERTY_CONST_TRACKING
@@ -276,6 +296,16 @@ const size_t kShortBuiltinCallsOldSpaceSizeThreshold = size_t{2} * GB;
 #else
 #define V8_DICT_PROPERTY_CONST_TRACKING_BOOL false
 #endif
+
+// Determine whether dictionary mode prototypes feature (keeping prototypes in
+// dictionary mode and tracking validity cell dependencies) is enabled.
+#ifdef V8_DICT_PROTOTYPES
+#define V8_DICT_PROTOTYPES_BOOL true
+#else
+#define V8_DICT_PROTOTYPES_BOOL false
+#endif
+
+static_assert(!V8_DICT_PROTOTYPES_BOOL || V8_DICT_PROPERTY_CONST_TRACKING_BOOL);
 
 #ifdef V8_EXTERNAL_CODE_SPACE
 #define V8_EXTERNAL_CODE_SPACE_BOOL true
@@ -394,6 +424,13 @@ const size_t kShortBuiltinCallsOldSpaceSizeThreshold = size_t{2} * GB;
 #define V8_X64_16BYTE_STACK_ALIGNMENT_BOOL true
 #else
 #define V8_X64_16BYTE_STACK_ALIGNMENT_BOOL false
+#endif
+
+// JavaScript Promise hooks require C++ Promise hooks support.
+#if defined(V8_ENABLE_JAVASCRIPT_PROMISE_HOOKS) && \
+    !defined(V8_ENABLE_PROMISE_HOOKS)
+#error Inconsistent build configuration: To build V8 with JavaScript Promise \
+hooks, set V8_ENABLE_PROMISE_HOOKS as well.
 #endif
 
 #ifdef V8_ENABLE_EXPERIMENTAL_TQ_TO_TSA
@@ -697,7 +734,7 @@ static_assert(kPointerSize == (1 << kPointerSizeLog2));
 // This type defines the raw storage type for external (or off-V8 heap) pointers
 // stored on V8 heap.
 constexpr int kExternalPointerSlotSize = sizeof(ExternalPointer_t);
-#ifdef V8_ENABLE_SANDBOX
+#ifdef V8_COMPRESS_POINTERS
 static_assert(kExternalPointerSlotSize == kTaggedSize);
 #else
 static_assert(kExternalPointerSlotSize == kSystemPointerSize);
@@ -1385,9 +1422,6 @@ using JSAnyNotNumber =
     Union<BigInt, String, Symbol, Boolean, Null, Undefined, JSReceiver>;
 using JSCallable =
     Union<JSBoundFunction, JSFunction, JSObject, JSProxy, JSWrappedFunction>;
-using JSAnyOrSharedFunctionInfo =
-    Union<Smi, HeapNumber, BigInt, String, Symbol, Boolean, Null, Undefined,
-          JSReceiver, SharedFunctionInfo>;
 
 // Object prototypes are either JSReceivers or null -- they are not allowed to
 // be any other primitive value.
@@ -1497,7 +1531,7 @@ static constexpr bool SlotHoldsTrustedPointerV =
 enum AllocationSpace {
   RO_SPACE,       // Immortal, immovable and immutable objects,
   NEW_SPACE,      // Young generation space for regular objects collected
-                  // with Scavenger/MinorMS.
+                  // with Scavenger.
   OLD_SPACE,      // Old generation regular object space.
   CODE_SPACE,     // Old generation code object space, marked executable.
   SHARED_SPACE,   // Space shared between multiple isolates. Optional.
@@ -1518,7 +1552,7 @@ enum AllocationSpace {
   LAST_MUTABLE_SPACE = TRUSTED_LO_SPACE,
   FIRST_GROWABLE_PAGED_SPACE = OLD_SPACE,
   LAST_GROWABLE_PAGED_SPACE = SHARED_TRUSTED_SPACE,
-  FIRST_SWEEPABLE_SPACE = NEW_SPACE,
+  FIRST_SWEEPABLE_SPACE = OLD_SPACE,
   LAST_SWEEPABLE_SPACE = SHARED_TRUSTED_SPACE
 };
 constexpr int kSpaceTagSize = 4;
@@ -1540,7 +1574,8 @@ constexpr bool IsAnyNewSpace(AllocationSpace space) {
 }
 constexpr bool IsAnyLargeSpace(AllocationSpace space) {
   return space == NEW_LO_SPACE || space == LO_SPACE || space == CODE_LO_SPACE ||
-         space == SHARED_LO_SPACE || space == TRUSTED_LO_SPACE;
+         space == SHARED_LO_SPACE || space == TRUSTED_LO_SPACE ||
+         space == SHARED_TRUSTED_LO_SPACE;
 }
 
 constexpr const char* ToString(AllocationSpace space) {
@@ -1676,13 +1711,13 @@ enum class GarbageCollectionReason : int {
   kGlobalAllocationLimit = 23,
   kMeasureMemory = 24,
   kBackgroundAllocationFailure = 25,
-  kFinalizeConcurrentMinorMS = 26,
+  // 26 was kFinalizeConcurrentMinorMS (deprecated, do not reuse).
   kCppHeapAllocationFailure = 27,
   kFrozen = 28,
   kIdleContextDisposal = 29,
-  kFinalizeMinorMSForMajorGC = 30,
+  // 30 was kFinalizeMinorMSForMajorGC (deprecated, do not reuse).
 
-  NUM_REASONS,
+  NUM_REASONS = 31,
 };
 
 static_assert(kGarbageCollectionReasonMaxValue ==
@@ -1743,10 +1778,6 @@ constexpr const char* ToString(GarbageCollectionReason reason) {
       return "unknown";
     case GarbageCollectionReason::kBackgroundAllocationFailure:
       return "background allocation failure";
-    case GarbageCollectionReason::kFinalizeConcurrentMinorMS:
-      return "finalize concurrent MinorMS";
-    case GarbageCollectionReason::kFinalizeMinorMSForMajorGC:
-      return "finalize MinorMS for major GC";
     case GarbageCollectionReason::kCppHeapAllocationFailure:
       return "CppHeap allocation failure";
     case GarbageCollectionReason::kFrozen:
@@ -1819,7 +1850,7 @@ enum MinimumCapacity {
   USE_CUSTOM_MINIMUM_CAPACITY
 };
 
-enum class GarbageCollector { SCAVENGER, MARK_COMPACTOR, MINOR_MARK_SWEEPER };
+enum class GarbageCollector { SCAVENGER, MARK_COMPACTOR };
 
 constexpr const char* ToString(GarbageCollector collector) {
   switch (collector) {
@@ -1827,8 +1858,6 @@ constexpr const char* ToString(GarbageCollector collector) {
       return "Scavenger";
     case GarbageCollector::MARK_COMPACTOR:
       return "Mark-Sweep-Compact";
-    case GarbageCollector::MINOR_MARK_SWEEPER:
-      return "Minor Mark-Sweep";
   }
   UNREACHABLE();
 }
@@ -1841,10 +1870,19 @@ enum class CompactionSpaceKind {
   kNone,
   kCompactionSpaceForScavenge,
   kCompactionSpaceForMarkCompact,
-  kCompactionSpaceForMinorMarkSweep,
 };
 
 enum Executability { NOT_EXECUTABLE, EXECUTABLE };
+
+constexpr Executability GetExecutability(AllocationSpace space) {
+  return IsAnyCodeSpace(space) ? Executability::EXECUTABLE
+                               : Executability::NOT_EXECUTABLE;
+}
+
+constexpr Executability GetExecutability(AllocationType type) {
+  return type == AllocationType::kCode ? Executability::EXECUTABLE
+                                       : Executability::NOT_EXECUTABLE;
+}
 
 enum class PageSize { kRegular, kLarge };
 
@@ -1928,8 +1966,6 @@ enum class InlineCacheState {
   RECOMPUTE_HANDLER,
   // Multiple receiver types have been seen.
   POLYMORPHIC,
-  // Many DOM receiver types have been seen for the same accessor.
-  MEGADOM,
   // Many receiver types have been seen with the same handler.
   HOMOMORPHIC,
   // Many receiver types have been seen.
@@ -1959,8 +1995,6 @@ inline const char* InlineCacheState2String(InlineCacheState state) {
       return "HOMOMORPHIC";
     case InlineCacheState::MEGAMORPHIC:
       return "MEGAMORPHIC";
-    case InlineCacheState::MEGADOM:
-      return "MEGADOM";
     case InlineCacheState::GENERIC:
       return "GENERIC";
   }
@@ -2795,7 +2829,6 @@ class CompareOperationFeedback : public AllStatic {
 };
 
 class TypeOfFeedback {
-
  public:
   enum Result {
     kNone = 0,
@@ -2899,6 +2932,14 @@ enum class IsolateExecutionModeFlag : uint8_t {
   // See Debug::StartSideEffectCheckMode().
   kCheckSideEffects = 1 << 1,
 };
+
+enum class IsolateMarkingFlag : uint8_t {
+  kNoMarking = 0,
+  kLocalMarking = 1 << 0,
+  kSharedMarking = 1 << 1,
+};
+using IsolateMarkingFlags = base::Flags<IsolateMarkingFlag>;
+DEFINE_OPERATORS_FOR_FLAGS(IsolateMarkingFlags)
 
 // Flags for the runtime function kDefineKeyedOwnPropertyInLiteral.
 // - Whether the function name should be set or not.
@@ -3228,8 +3269,6 @@ using NeedsContext = base::StrongAlias<struct NeedsContextTag, bool>;
 constexpr int kInvalidInfoId = -1;
 constexpr int kFunctionLiteralIdTopLevel = 0;
 
-constexpr uint32_t kSwissNameDictionaryInitialCapacity = 4;
-
 constexpr int kSmallOrderedHashSetMinCapacity = 4;
 constexpr int kSmallOrderedHashMapMinCapacity = 4;
 
@@ -3406,12 +3445,10 @@ struct AcquireLoadTag {};
 struct RelaxedLoadTag {};
 struct ReleaseStoreTag {};
 struct RelaxedStoreTag {};
-struct SeqCstAccessTag {};
 static constexpr AcquireLoadTag kAcquireLoad;
 static constexpr RelaxedLoadTag kRelaxedLoad;
 static constexpr ReleaseStoreTag kReleaseStore;
 static constexpr RelaxedStoreTag kRelaxedStore;
-static constexpr SeqCstAccessTag kSeqCstAccess;
 
 static constexpr int kAdd_StringConstant_Internalize_CacheSlotOffset = 1;
 

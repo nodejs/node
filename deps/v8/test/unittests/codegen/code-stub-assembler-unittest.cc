@@ -64,9 +64,9 @@ namespace {
 
 void ExpectArrayListsEqual(DirectHandle<ArrayList> array1,
                            DirectHandle<ArrayList> array2) {
-  const uint32_t array1_len = array1->ulength().value();
+  const uint32_t array1_len = array1->length().value();
   EXPECT_EQ(array1->capacity(), array2->capacity());
-  EXPECT_EQ(array1_len, array2->ulength().value());
+  EXPECT_EQ(array1_len, array2->length().value());
   for (uint32_t i = 0; i < array1_len; i++) {
     EXPECT_EQ(array1->get(i), array2->get(i));
   }
@@ -157,6 +157,44 @@ TARGET_TEST_F(CodeStubAssemblerTest, ArrayListElementsEquivalent) {
     EXPECT_EQ(elements1->get(i), elements2->get(i));
   }
 }
+
+TARGET_TEST_F(CodeStubAssemblerTest, ShortCircuitLogicalOps) {
+  DirectHandle<Code> code;
+  {
+    compiler::CodeAssemblerTester tester(i_isolate(), JSParameterCount(0));
+    CodeStubAssembler assembler(tester.state());
+    TNode<MaybeObject> weak_undef = __ MakeWeak(__ UndefinedConstant());
+
+    // Without short-circuiting, CAST(weak_undef) in the un-taken branches would
+    // fail the CSA_DCHECK in CAST(MaybeObject).
+    TNode<BoolT> and_false = __ LogicalAnd(__ IsStrong(weak_undef), [&] {
+      return __ IsUndefined(__ CAST(weak_undef));
+    });
+    TNode<BoolT> or_true = __ LogicalOr(__ IsWeakOrCleared(weak_undef), [&] {
+      return __ IsUndefined(__ CAST(weak_undef));
+    });
+    TNode<BoolT> any_true = __ LogicalAny(
+        __ IsStrong(weak_undef),
+        [&] {
+          return __ LogicalAnd(__ IsStrong(weak_undef), [&] {
+            return __ IsUndefined(__ CAST(weak_undef));
+          });
+        },
+        [&] { return __ IsWeakOrCleared(weak_undef); },
+        [&] { return __ IsUndefined(__ CAST(weak_undef)); });
+
+    TNode<BoolT> ok = __ LogicalAnd(__ Word32BinaryNot(and_false),
+                                    __ LogicalAnd(or_true, any_true));
+    __ Return(__ SelectBooleanConstant(ok));
+    code = tester.GenerateCodeCloseAndEscape();
+  }
+
+  compiler::FunctionTester ft(i_isolate(), code, 0);
+  DirectHandle<Oddball> result = ft.CallChecked<Oddball>();
+  EXPECT_TRUE(IsTrue(*result));
+}
+
+#undef __
 
 }  // namespace internal
 }  // namespace v8

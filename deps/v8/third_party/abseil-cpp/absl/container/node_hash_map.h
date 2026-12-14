@@ -600,38 +600,6 @@ void swap(node_hash_map<K, V, H, E, A>& x,
 
 namespace container_internal {
 
-// c_for_each_fast(node_hash_map<>, Function)
-//
-// Container-based version of the <algorithm> `std::for_each()` function to
-// apply a function to a container's elements.
-// There is no guarantees on the order of the function calls.
-// Erasure and/or insertion of elements in the function is not allowed.
-template <typename K, typename V, typename H, typename E, typename A,
-          typename Function>
-std::decay_t<Function> c_for_each_fast(const node_hash_map<K, V, H, E, A>& c,
-                                       Function&& f) {
-  container_internal::ForEach(f, &c);
-  return f;
-}
-template <typename K, typename V, typename H, typename E, typename A,
-          typename Function>
-std::decay_t<Function> c_for_each_fast(node_hash_map<K, V, H, E, A>& c,
-                                       Function&& f) {
-  container_internal::ForEach(f, &c);
-  return f;
-}
-template <typename K, typename V, typename H, typename E, typename A,
-          typename Function>
-std::decay_t<Function> c_for_each_fast(node_hash_map<K, V, H, E, A>&& c,
-                                       Function&& f) {
-  container_internal::ForEach(f, &c);
-  return f;
-}
-
-}  // namespace container_internal
-
-namespace container_internal {
-
 template <class Key, class Value>
 class NodeHashMapPolicy
     : public absl::container_internal::node_slot_policy<
@@ -646,26 +614,7 @@ class NodeHashMapPolicy
   using DefaultHash = DefaultHashContainerHash<Key>;
   using DefaultEq = DefaultHashContainerEq<Key>;
   using DefaultAlloc = std::allocator<std::pair<const Key, Value>>;
-
-  template <class Allocator, class... Args>
-  static value_type* new_element(Allocator* alloc, Args&&... args) {
-    using PairAlloc = typename std::allocator_traits<
-        Allocator>::template rebind_alloc<value_type>;
-    PairAlloc pair_alloc(*alloc);
-    value_type* res = std::allocator_traits<PairAlloc>::allocate(pair_alloc, 1);
-    std::allocator_traits<PairAlloc>::construct(pair_alloc, res,
-                                                std::forward<Args>(args)...);
-    return res;
-  }
-
-  template <class Allocator>
-  static void delete_element(Allocator* alloc, value_type* pair) {
-    using PairAlloc = typename std::allocator_traits<
-        Allocator>::template rebind_alloc<value_type>;
-    PairAlloc pair_alloc(*alloc);
-    std::allocator_traits<PairAlloc>::destroy(pair_alloc, pair);
-    std::allocator_traits<PairAlloc>::deallocate(pair_alloc, pair, 1);
-  }
+  using SlotEq = SlotEqFn<Key, /*kDerefSlot=*/true>;
 
   template <class F, class... Args>
   static decltype(absl::container_internal::DecomposePair(
@@ -675,19 +624,14 @@ class NodeHashMapPolicy
                                                    std::forward<Args>(args)...);
   }
 
-  static size_t element_space_used(const value_type*) {
-    return sizeof(value_type);
-  }
-
   static Value& value(value_type* elem) { return elem->second; }
   static const Value& value(const value_type* elem) { return elem->second; }
 
   template <class Hash, bool kIsAbsl, size_t kSeedShift>
   static constexpr HashSlotFn get_hash_slot_fn() {
-    return memory_internal::IsLayoutCompatible<Key, Value>::value
-               ? &TypeErasedDerefAndApplyToSlotFirstFn<Hash, value_type,
-                                                       kIsAbsl, kSeedShift>
-               : nullptr;
+    static_assert(memory_internal::OffsetOf<value_type>::kFirst == 0);
+    return GetTypeErasedApplyToSlotFn<Hash, Key, kIsAbsl, kSeedShift,
+                                      /*kDerefSlot=*/true>();
   }
 };
 }  // namespace container_internal

@@ -21,10 +21,16 @@ const kOutOfSmiRangeRadix = 4294983680;
 const kPositiveRadixHighWord = 0x41f00004;
 const kNegativeRadixHighWord = 0xc1efffe0;
 
+const kHeapNumberValueOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('HEAP_NUMBER_TYPE'), 'value');
+const kHeapNumberHighWordOffset = kHeapNumberValueOffset + 4;
+const kJSObjectElementsOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('JS_OBJECT_TYPE'), 'elements');
+
 const sharedBuffer = new SharedArrayBuffer(16);
 const syncState = new Int32Array(sharedBuffer);
 const warmupTarget = {};
-syncState[0] = (getAddress(warmupTarget) + 8) >>> 2;
+syncState[0] = (getAddress(warmupTarget) + kJSObjectElementsOffset) >>> 2;
 
 const racerWorker = new Worker(`
   const sandboxHeap = new Uint32Array(new Sandbox.MemoryView(0, 0x100000000));
@@ -55,9 +61,10 @@ try {
   for (let attempt = 0; attempt < 200; ++attempt) {
     // Allocate a young-generation marker object so the HeapNumber allocated by
     // ToInteger_Inline(kOutOfSmiRangeRadix) is placed immediately after it,
-    // with its float64 high word at offset +8.
+    // with its float64 high word at kHeapNumberHighWordOffset.
     const marker = {};
-    const radixHighWordIndex = (getAddress(marker) + getSize(marker) + 8) >>> 2;
+    const radixHighWordIndex =
+        (getAddress(marker) + getSize(marker) + kHeapNumberHighWordOffset) >>> 2;
     Atomics.store(syncState, 0, radixHighWordIndex);
     try {
       numberToString.call(15, kOutOfSmiRangeRadix);

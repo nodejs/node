@@ -18,8 +18,8 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 
+#include "absl/algorithm/container.h"
 #include "absl/base/config.h"
 #include "absl/base/const_init.h"
 #include "absl/base/macros.h"
@@ -302,15 +302,16 @@ CordzInfo::MethodIdentifier CordzInfo::GetParentMethod(const CordzInfo* src) {
                                                            : src->method_;
 }
 
-size_t CordzInfo::FillParentStack(const CordzInfo* src, void** stack) {
-  assert(stack);
+size_t CordzInfo::FillParentStack(const CordzInfo* src,
+                                  absl::Span<void*> stack) {
   if (src == nullptr) return 0;
-  if (src->parent_stack_depth_) {
-    memcpy(stack, src->parent_stack_, src->parent_stack_depth_ * sizeof(void*));
-    return src->parent_stack_depth_;
-  }
-  memcpy(stack, src->stack_, src->stack_depth_ * sizeof(void*));
-  return src->stack_depth_;
+  const absl::Span<void* const> src_stack =
+      src->parent_stack_depth_
+          ? absl::MakeConstSpan(src->parent_stack_)
+                .first(src->parent_stack_depth_)
+          : absl::MakeConstSpan(src->stack_).first(src->stack_depth_);
+  absl::c_copy(src_stack, stack);
+  return src_stack.size();
 }
 
 CordzInfo::CordzInfo(CordRep* rep, const CordzInfo* src,
@@ -320,7 +321,7 @@ CordzInfo::CordzInfo(CordRep* rep, const CordzInfo* src,
           static_cast<size_t>(absl::GetStackTrace(stack_,
                                                   /*max_depth=*/kMaxStackDepth,
                                                   /*skip_count=*/1))),
-      parent_stack_depth_(FillParentStack(src, parent_stack_)),
+      parent_stack_depth_(FillParentStack(src, absl::MakeSpan(parent_stack_))),
       method_(method),
       parent_method_(GetParentMethod(src)),
       create_time_(absl::Now()),

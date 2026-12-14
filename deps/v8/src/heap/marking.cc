@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "src/heap/marking.h"
+
 #include <limits>
 
 #include "src/heap/marking-inl.h"
@@ -148,6 +150,39 @@ MarkBit MarkBit::FromForTesting(Tagged<HeapObject> heap_object) {
   return MarkingBitmap::MarkBitFromAddress(Isolate::Current(),
                                            heap_object.ptr());
 }
+
+void MemoryChunkLiveBytesMap::IncrementSlow(const Isolate* isolate,
+                                            Entry& entry, MemoryChunk* chunk,
+                                            intptr_t bytes) {
+  if (entry.chunk != nullptr) {
+    // Write back the existing entry.
+    SbxCast<MutablePage>(entry.chunk->Metadata(isolate))
+        ->IncrementLiveBytesAtomically(entry.live_bytes);
+  }
+  // Now just replace it with the new entry.
+  entry.chunk = chunk;
+  entry.live_bytes = bytes;
+}
+
+void MemoryChunkLiveBytesMap::FlushAndClear(const Isolate* isolate) {
+  for (auto& entry : map_) {
+    if (entry.chunk) {
+      SbxCast<MutablePage>(entry.chunk->Metadata(isolate))
+          ->IncrementLiveBytesAtomically(entry.live_bytes);
+      entry.chunk = nullptr;
+      entry.live_bytes = 0;
+    }
+  }
+}
+
+#ifdef DEBUG
+void MemoryChunkLiveBytesMap::AssertEmpty() const {
+  for (const auto& entry : map_) {
+    DCHECK_NULL(entry.chunk);
+    DCHECK_EQ(entry.live_bytes, 0);
+  }
+}
+#endif  // DEBUG
 
 }  // namespace internal
 }  // namespace v8

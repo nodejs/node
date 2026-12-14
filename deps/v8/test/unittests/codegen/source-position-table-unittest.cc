@@ -4,6 +4,8 @@
 
 #include "src/codegen/source-position-table.h"
 
+#include <vector>
+
 #include "test/unittests/test-utils.h"
 
 namespace v8 {
@@ -19,6 +21,7 @@ class SourcePositionTableTest : public TestWithIsolate {
     return SourcePosition(offset, offset % 10 - 1);
   }
 
+  Zone* zone() { return &zone_; }
   SourcePositionTableBuilder* builder() { return &builder_; }
 
  private:
@@ -90,6 +93,57 @@ TEST_F(SourcePositionTableTest, EncodeAscendingNegative) {
   }
 
   CHECK(!builder()->ToSourcePositionTable(isolate()).is_null());
+}
+
+namespace {
+
+struct ExpectedEntry {
+  int code_offset;
+  SourcePosition pos;
+  bool is_statement;
+  bool is_breakable;
+};
+
+void ExpectRoundTrip(Zone* zone, const std::vector<ExpectedEntry>& entries) {
+  SourcePositionTableBuilder builder(zone);
+  for (const ExpectedEntry& e : entries) {
+    builder.AddPosition(static_cast<size_t>(e.code_offset), e.pos,
+                        e.is_statement, e.is_breakable);
+  }
+  base::UniqueArray<uint8_t> table = builder.ToSourcePositionTableVector();
+  SourcePositionTableIterator it(
+      table.as_span(), SourcePositionTableIterator::kAll,
+      SourcePositionTableIterator::kDontSkipFunctionEntry);
+  for (const ExpectedEntry& e : entries) {
+    CHECK(!it.done());
+    CHECK_EQ(e.code_offset, it.code_offset());
+    CHECK_EQ(e.pos.raw(), it.source_position().raw());
+    CHECK_EQ(e.is_statement, it.is_statement());
+    CHECK_EQ(e.is_breakable, it.is_breakable());
+    it.Advance();
+  }
+  CHECK(it.done());
+}
+
+}  // namespace
+
+// Before the fix, code offset deltas of 2^28 and more overflowed int32 when
+// shifted left by 3, and decoded as negative code offsets (b/560078013).
+TEST_F(SourcePositionTableTest, EncodeLargeCodeOffsetDeltas) {
+  ExpectRoundTrip(
+      zone(),
+      {
+          // Delta 2^28 - 1 from kFunctionEntryBytecodeOffset.
+          {(1 << 28) - 2, SourcePosition(10, 0), true, false},
+          // Delta 2^28.
+          {(1 << 29) - 2, SourcePosition(5, 1), false, true},
+          // Delta 0 with an absolute (external) source position.
+          {(1 << 29) - 2, SourcePosition::External(7, 2), true, true},
+          // Large delta with a relative source position after an absolute one.
+          {kMaxInt, SourcePosition(20, -1), false, false},
+      });
+  // Largest delta: kMaxInt - kFunctionEntryBytecodeOffset = 2^31.
+  ExpectRoundTrip(zone(), {{kMaxInt, SourcePosition(1, -1), true, true}});
 }
 
 }  // namespace interpreter

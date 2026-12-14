@@ -79,11 +79,13 @@ class V8_EXPORT_PRIVATE JSGraph : public MachineGraph {
   // Use this if you really need to emit Hole values.
   Node* ConstantMaybeHole(ObjectRef ref, JSHeapBroker* broker);
 
+  // Contexts are never serialized; use HeapConstantNoHole(ref.object()) so a
+  // concurrent in-sandbox map mutation to HeapNumber cannot unbox a ContextRef
+  // into a NumberConstant.
+  Node* ConstantNoHole(ContextRef ref, JSHeapBroker* broker) = delete;
+  Node* ConstantMaybeHole(ContextRef ref, JSHeapBroker* broker) = delete;
+
   // Creates a NumberConstant node, usually canonicalized.
-  Node* ConstantMaybeHole(double value);
-  Node* ConstantMaybeHole(Float64 value);
-  // Same, but checks that we are not emitting a kHoleNanInt64, please use
-  // whenever you can.
   Node* ConstantNoHole(double value);
   Node* ConstantNoHole(Float64 value);
 
@@ -100,7 +102,7 @@ class V8_EXPORT_PRIVATE JSGraph : public MachineGraph {
 
   Node* SmiConstant(int32_t immediate) {
     DCHECK(Smi::IsValid(immediate));
-    return ConstantMaybeHole(immediate);
+    return ConstantNoHole(immediate);
   }
 
   JSOperatorBuilder* javascript() const { return javascript_; }

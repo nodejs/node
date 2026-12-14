@@ -43,6 +43,18 @@ struct V8_EXPORT CppHeapCreateParams {
 
   std::vector<std::unique_ptr<cppgc::CustomSpaceBase>> custom_spaces;
   /**
+   * Specifies whether conservative stack scan is supported. When conservative
+   * stack scan is not supported, `marking_support` must be set to
+   * `cppgc::Heap::MarkingType::kAtomic`. V8 major GCs with a non-empty stack
+   * will not collect the CppHeap (treating C++ references as strong roots) and
+   * instead schedule a non-nestable task to collect the CppHeap without stack
+   * through the provided Platform. If such tasks are not supported by the
+   * Platform, the embedder must take care of invoking the GC explicitly with
+   * `EmbedderStackState::kNoHeapPointers`.
+   */
+  cppgc::Heap::StackSupport stack_support =
+      cppgc::Heap::StackSupport::kSupportsConservativeStackScan;
+  /**
    * Specifies which kind of marking are supported by the heap. The type may be
    * further reduced via runtime flags when attaching the heap to an Isolate.
    */

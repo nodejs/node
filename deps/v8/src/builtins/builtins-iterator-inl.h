@@ -258,11 +258,8 @@ MaybeDirectHandle<Object> IterableForEach(
   }
 
   // Slow path: Iterator protocol.
-  DirectHandle<JSReceiver> receiver;
-  ASSIGN_RETURN_ON_EXCEPTION(isolate, receiver,
-                             Object::ToObject(isolate, items));
-
   // https://tc39.es/ecma262/#sec-getiterator
+  DirectHandle<JSAny> receiver = Cast<JSAny>(items);
   DirectHandle<Object> iterator_fn;
   ASSIGN_RETURN_ON_EXCEPTION(
       isolate, iterator_fn,

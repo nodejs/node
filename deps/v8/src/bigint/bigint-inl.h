@@ -10,6 +10,7 @@
 
 #include <iostream>
 #include <type_traits>
+#include <utility>
 
 namespace v8::bigint {
 
@@ -769,6 +770,43 @@ inline digit_t MultiplySingle(RWDigits Z, Digits X, digit_t y) {
   return top;
 }
 
+// Z := X * Y for operands of {n} digits each, computed row by row. {Z} must
+// have 2 * n digits and must not overlap {X} or {Y}. Returns the top digit.
+// {n} is a parameter so that callers can pass a constant.
+ALWAYS_INLINE digit_t MultiplySchoolbookRows(RWDigits Z, Digits X, Digits Y,
+                                             uint32_t n) {
+  DCHECK(n >= 1);
+  DCHECK(X.len() == n);
+  DCHECK(Y.len() == n);
+  DCHECK(Z.len() == 2 * n);
+
+  digit_t carry = 0;
+  for (uint32_t i = 0; i < n; i++) {
+    digit_t high;
+    digit_t low = digit_mul(X[i], Y[0], &high);
+    digit_t carrybit;
+    Z[i] = digit_add2(low, carry, &carrybit);
+    carry = high + carrybit;
+  }
+  Z[n] = carry;
+  for (uint32_t j = 1; j < n; j++) {
+    digit_t y = Y[j];
+    carry = 0;
+    for (uint32_t i = 0; i < n; i++) {
+      // For digit base D, the sum is at most (D - 1)^2 + 2 * (D - 1), which
+      // is D^2 - 1, so the new {carry} fits in one digit.
+      digit_t high;
+      digit_t low = digit_mul(X[i], y, &high);
+      digit_t carrybit1, carrybit2;
+      low = digit_add2(low, Z[i + j], &carrybit1);
+      Z[i + j] = digit_add2(low, carry, &carrybit2);
+      carry = high + carrybit1 + carrybit2;
+    }
+    Z[n + j] = carry;
+  }
+  return carry;
+}
+
 #define BODY(min, max)                              \
   for (uint32_t j = min; j <= max; j++) {           \
     digit_t high;                                   \
@@ -789,6 +827,16 @@ inline digit_t MultiplySchoolbook(RWDigits Z, Digits X, Digits Y) {
   if (X.len() == 0 || Y.len() == 0) {
     Z.Clear();
     return 0;
+  }
+  // With a constant length, the compiler unrolls all loops.
+  constexpr uint32_t kCommonLength = 256 / kDigitBits;
+  if (X.len() == kCommonLength && Y.len() == kCommonLength) {
+    digit_t top = MultiplySchoolbookRows(RWDigits(Z, 0, 2 * kCommonLength), X,
+                                         Y, kCommonLength);
+    for (uint32_t i = 2 * kCommonLength; i < Z.len(); i++) [[unlikely]] {
+      Z[i] = top = 0;
+    }
+    return top;
   }
   digit_t next, next_carry = 0, carry = 0;
   // Unrolled first iteration: it's trivial.
@@ -931,27 +979,18 @@ inline digit_t DivideSingle(RWDigits Q, digit_t* remainder, Digits A,
   digit_t rem = 0;
   digit_t top;
   uint32_t length = A.len();
-  if (A[length - 1] >= b) {
-    DCHECK(Q.len() >= A.len());
-    uint32_t i = length - 1;
-    Q[i] = top = digit_div(rem, A[i], b, &rem);
-    while (i-- > 0) {
-      Q[i] = digit_div(rem, A[i], b, &rem);
-    }
-    for (uint32_t j = length; j < Q.len(); j++) Q[j] = top = 0;
-  } else {
-    DCHECK(Q.len() >= A.len() - 1);
+  if (A[length - 1] < b) {
+    DCHECK(length >= 2);
     rem = A[length - 1];
-    top = 0;
-    uint32_t i = length - 2;
-    if (i >= 0) [[likely]] {
-      Q[i] = top = digit_div(rem, A[i], b, &rem);
-      while (i-- > 0) {
-        Q[i] = digit_div(rem, A[i], b, &rem);
-      }
-    }
-    for (uint32_t j = length - 1; j < Q.len(); j++) Q[j] = top = 0;
+    length--;
   }
+  DCHECK(Q.len() >= length);
+  uint32_t i = length - 1;
+  Q[i] = top = digit_div(rem, A[i], b, &rem);
+  while (i-- > 0) {
+    Q[i] = digit_div(rem, A[i], b, &rem);
+  }
+  for (uint32_t j = length; j < Q.len(); j++) Q[j] = top = 0;
   *remainder = rem;
   return top;
 }
@@ -1023,46 +1062,111 @@ inline std::pair<bool, digit_t> ModuloSmall(RWDigits& R, Digits& A, Digits& B) {
   return {false, 0};
 }
 
+// The folding steps of {Processor::CachedModFold}: reduces {A} modulo the
+// cached divisor, up to a small multiple of the divisor. The result is {R}
+// plus the returned carry digit.
+// {T} is scratch space of the same length as {R}; neither may overlap any
+// other argument.
+// {n} is the divisor's length and {high_len} is A.len() - n. They are
+// parameters so that callers can pass constants.
+ALWAYS_INLINE digit_t CachedModFoldImpl(RWDigits R, RWDigits T, Digits A,
+                                        digit_t c, uint32_t n,
+                                        uint32_t high_len) {
+  DCHECK(n >= 2);
+  DCHECK(R.len() == n);
+  DCHECK(T.len() == n);
+  DCHECK(A.len() == n + high_len && high_len <= n);
+
+  // R = A_low + A_high * c. Adding the low and high halves of the products
+  // in separate passes keeps the two carry chains independent. The sum is
+  // at most (D^n - 1) * D for digit base D, so its carry fits in one digit
+  // for any {c}, including ~digit_t{0}.
+  digit_t carry = 0;
+  uint32_t i = 0;
+  for (; i < high_len; i++) {
+    digit_t high;
+    digit_t low = digit_mul(A[n + i], c, &high);
+    T[i] = high;
+    R[i] = digit_add3(A[i], low, carry, &carry);
+  }
+  for (; i < n; i++) {
+    T[i] = 0;
+    R[i] = digit_add2(A[i], carry, &carry);
+  }
+  // Add the top product's high half first, so that {carry} isn't live across
+  // the second chain.
+  carry += T[n - 1];
+  digit_t high_carry = 0;
+  for (i = 1; i < n; i++) {
+    R[i] = digit_add3(R[i], T[i - 1], high_carry, &high_carry);
+  }
+  DCHECK(carry <= ~digit_t{0} - high_carry);
+  carry += high_carry;
+
+  // Fold the carry digit the same way. This is a no-op for carry == 0, which
+  // isn't worth a branch.
+  digit_t high;
+  digit_t low = digit_mul(carry, c, &high);
+  R[0] = digit_add2(R[0], low, &carry);
+  R[1] = digit_add3(R[1], high, carry, &carry);
+  for (i = 2; i < n; i++) R[i] = digit_add2(R[i], carry, &carry);
+  return carry;
+}
+
+// Since D^n == c (mod B) for digit base D, A_low + A_high * D^n is congruent
+// to A_low + A_high * c.
 ALWAYS_INLINE digit_t Processor::CachedModFold(RWDigits& R, Digits& A,
                                                digit_t c) {
   Digits& B = GetCachedDivisor();
   uint32_t n = B.len();
   DCHECK(n >= 2);
+  // A is always at least n digits: the only caller is {BigIntModulusImpl},
+  // which returns early when |x| < |y|.
   DCHECK(n <= A.len() && A.len() <= 2 * n);
   DCHECK(R.len() == n);
+  uint32_t high_len = A.len() - n;
 
-  // Each column sums A[i] + A[n+i]*c + carry, which for digit base D is at
-  // most (D-1) + (D-1)^2 + (D-1) == D^2 - 1. It therefore fits in two digits
-  // and {carry} stays single-digit for any {c}, including ~digit_t{0}.
-  digit_t carry = 0;
-  for (uint32_t i = 0; i < n; ++i) {
-    digit_t high = 0;
-    // A is always at least n digits: the only caller is {BigIntModulusImpl},
-    // which returns early when |x| < |y|.
-    digit_t low = A[i];
-    if (n + i < A.len()) {
-      digit_t product_low = digit_mul(A[n + i], c, &high);
-      digit_t add_carry;
-      low = digit_add2(low, product_low, &add_carry);
-      high += add_carry;
+  digit_t carry;
+  // 256-bit moduli with full-length dividends are the case that JetStream3
+  // puts heavy load on. Re-evaluate the [[likely]] annotation once we care
+  // about other use cases. With constant lengths and local buffers, the
+  // compiler unrolls all loops and keeps the digits in registers.
+  constexpr uint32_t kCommonLength = 256 / kDigitBits;
+  if (n == kCommonLength && high_len == kCommonLength) [[likely]] {
+    digit_t F[kCommonLength];
+    digit_t T[kCommonLength];
+    carry = CachedModFoldImpl(RWDigits(F, kCommonLength),
+                              RWDigits(T, kCommonLength), A, c, kCommonLength,
+                              kCommonLength);
+    if (B[kCommonLength - 1] >> (kDigitBits - 1)) {
+      // The result is rarely >= B.
+      for (uint32_t i = 0; i < kCommonLength; i++) R[i] = F[i];
+    } else {
+      // Whether the result is >= B is unpredictable, so subtract B once
+      // without branching on it.
+      digit_t borrow = 0;
+      for (uint32_t i = 0; i < kCommonLength; i++) {
+        T[i] = digit_sub2(F[i], B[i], borrow, &borrow);
+      }
+      digit_t new_carry = digit_sub2(carry, 0, borrow, &borrow);
+      // Written as a fold rather than a loop. On x64, the compiler would turn
+      // a loop into a select between the addresses of {F} and {T} followed by
+      // a copy, which forces both through memory.
+      [&]<size_t... I>(std::index_sequence<I...>) {
+        ((R[I] = borrow ? F[I] : T[I]), ...);
+      }(std::make_index_sequence<kCommonLength>{});
+      carry = borrow ? carry : new_carry;
     }
-    digit_t sum_carry;
-    R[i] = digit_add2(low, carry, &sum_carry);
-    DCHECK(high <= ~digit_t{0} - sum_carry);
-    carry = high + sum_carry;
+  } else {
+    // {CachedMod_MakeInverse} has allocated the scratch space.
+    RWDigits scratch = GetSmallScratch_NoCheck();
+    scratch.set_len(n);
+    carry = CachedModFoldImpl(R, scratch, A, c, n, high_len);
   }
 
-  if (carry) {
-    digit_t product_high;
-    digit_t product_low = digit_mul(carry, c, &product_high);
-    R[0] = digit_add2(R[0], product_low, &carry);
-    carry += product_high;
-    for (uint32_t i = 1; i < n && carry; ++i) {
-      R[i] = digit_add2(R[i], carry, &carry);
-    }
-  }
-
-  while (carry || GreaterThanOrEqual(R, B)) {
+  // The top digit comparison is a cheap filter for the common case.
+  while (carry || (R[n - 1] >= B[n - 1] && GreaterThanOrEqual(R, B)))
+      [[unlikely]] {
     carry -= InplaceSubAndReturnBorrow(R, B);
   }
 

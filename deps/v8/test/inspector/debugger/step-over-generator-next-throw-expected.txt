@@ -1,0 +1,18 @@
+Tests stepping over a throw through an optimized Generator.prototype.next.
+Paused in gen
+  if (shouldBreak) {
+    #debugger;
+    throw new Error('boom');
+
+Paused in gen
+    debugger;
+    #throw new Error('boom');
+  }
+
+After stepOver throw: paused
+Paused in outer
+  } catch (e) {
+    #return 42;
+  }
+
+Result: 42

@@ -33,6 +33,9 @@ class FieldIndex final {
   static inline FieldIndex ForDescriptor(Tagged<Map> map,
                                          InternalIndex descriptor_index);
   static inline FieldIndex ForDetails(Tagged<Map> map, PropertyDetails details);
+  static inline FieldIndex ForDetails(PropertyDetails details,
+                                      int inobject_property_count,
+                                      int first_inobject_offset);
 
   inline int GetLoadByFieldIndex() const;
 

@@ -1,0 +1,3 @@
+Tests that Array.prototype.flat called from Wasm defers OOM breaks.
+reason: OOM
+oom pause count: 1, paused in: $doFlat, wasm: true, last length: 40000, exception: false

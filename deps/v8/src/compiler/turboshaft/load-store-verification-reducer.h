@@ -5,6 +5,8 @@
 #ifndef V8_COMPILER_TURBOSHAFT_LOAD_STORE_VERIFICATION_REDUCER_H_
 #define V8_COMPILER_TURBOSHAFT_LOAD_STORE_VERIFICATION_REDUCER_H_
 
+#include <string>
+
 #include "src/codegen/bailout-reason.h"
 #include "src/compiler/turboshaft/assembler.h"
 #include "src/compiler/turboshaft/graph.h"
@@ -41,24 +43,23 @@ class StoreLoadVerificationReducer : public Next {
 
   V<None> REDUCE(Store)(OpIndex base, OptionalOpIndex index, OpIndex value,
                         StoreOp::Kind kind, MemoryRepresentation stored_rep,
-                        WriteBarrierKind write_barrier,
-                        std::optional<AtomicMemoryOrder> memory_order,
-                        int32_t offset, uint8_t element_size_log2,
+                        WriteBarrierKind write_barrier, int32_t offset,
+                        uint8_t element_size_log2,
                         bool maybe_initializing_or_transitioning,
                         TrustedPointerTag maybe_trusted_pointer_tag) {
     if (v8_flags.turboshaft_verify_load_store_taggedness) {
       AbortIfWrongRepresentation(value, stored_rep, "store");
     }
-    return Next::ReduceStore(
-        base, index, value, kind, stored_rep, write_barrier, memory_order,
-        offset, element_size_log2, maybe_initializing_or_transitioning,
-        maybe_trusted_pointer_tag);
+    return Next::ReduceStore(base, index, value, kind, stored_rep,
+                             write_barrier, offset, element_size_log2,
+                             maybe_initializing_or_transitioning,
+                             maybe_trusted_pointer_tag);
   }
 
  private:
   void AbortIfWrongRepresentation(V<Any> value,
                                   MemoryRepresentation expected_repr,
-                                  std::string load_or_store) {
+                                  const char* load_or_store) {
     if (expected_repr != any_of(MemoryRepresentation::TaggedSigned(),
                                 MemoryRepresentation::TaggedPointer())) {
       return;
@@ -92,9 +93,9 @@ class StoreLoadVerificationReducer : public Next {
         // are any restrictions on allowed registers.
 
         if (v8_flags.turboshaft_enable_debug_features) {
-          __ DebugPrint(std::format("{}{}{}{}", "Wrong representation in ",
-                                    load_or_store,
-                                    " for value with id=", value.id()));
+          __ DebugPrint(std::string("Wrong representation in ") +
+                        load_or_store +
+                        " for value with id=" + std::to_string(value.id()));
         }
         // This phase runs after MachineLoweringReducer, so we can't use
         // `__ RunitmeAbort`, but instead we do a manual runtime call to Abort.

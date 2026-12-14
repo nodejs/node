@@ -38,6 +38,7 @@ public:
     // we will consider |mode| as incorrect and set the file's mode to zero
     // meaning the file's mode is in an invalid state.;
     int main_mode_count = 0;
+    bool unknown_character = false;
 
     for (; *mode != '\0'; ++mode) {
       switch (*mode) {
@@ -65,12 +66,20 @@ public:
       case 'e':
         file_mode_ |= static_cast<Mode>(Extension::CLOSE_ON_EXEC);
         break;
+      case 't':
+        // Text mode is the default on Linux. On Windows it asks for newline
+        // translation, so programs written for it pass "rt".
+        file_mode_ |= static_cast<Mode>(Extension::TEXT);
+        break;
       default:
-        file_mode_ = 0;
+        unknown_character = true;
+        break;
       }
     }
 
-    if (main_mode_count != 1)
+    // An unknown character makes the mode invalid wherever it is, and must not
+    // be undone by the characters that follow it.
+    if (unknown_character || main_mode_count != 1)
       file_mode_ = 0;
   }
 
@@ -115,6 +124,10 @@ public:
     return (file_mode_ & static_cast<Mode>(CreateType::EXCLUSIVE)) != 0;
   }
 
+  constexpr bool is_text_format() const {
+    return (file_mode_ & static_cast<Mode>(Extension::TEXT)) != 0;
+  }
+
   constexpr bool is_close_on_exec() const {
     return (file_mode_ & static_cast<Mode>(Extension::CLOSE_ON_EXEC)) != 0;
   }
@@ -122,12 +135,12 @@ public:
 private:
   // Mode is a generic or abstract mode bit for all kinds of modes
   // (open-mode, 'content-mode', 'create-modes')
-  using Mode = uint32_t;
+  using Mode = uint8_t;
 
   // Denotes the mode of the file.
   //
   // The different types of flags below are to be used with '|' operator.
-  // Their values correspond to mutually exclusive bits in a 32-bit unsigned
+  // Their values correspond to mutually exclusive bits in an 8-bit unsigned
   // integer value. A flag set can include both READ and WRITE if the file
   // is opened in update mode (ie. if the file was opened with a '+' the mode
   // string.)
@@ -146,12 +159,14 @@ private:
 
   // Denotes a file to be created for writing.
   enum class CreateType : Mode {
-    EXCLUSIVE = 0x100,
+    EXCLUSIVE = 0x20,
   };
 
-  // POSIX extensions to the ISO C file modes.
+  // POSIX extensions to the ISO C file modes, and the 't' of the Windows
+  // runtime, which asks for text mode explicitly.
   enum class Extension : Mode {
-    CLOSE_ON_EXEC = 0x1000,
+    CLOSE_ON_EXEC = 0x40,
+    TEXT = 0x80,
   };
 
   // This property tracks the mode for the particular file instance (i.e

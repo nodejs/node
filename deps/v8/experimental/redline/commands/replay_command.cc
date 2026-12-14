@@ -3,9 +3,10 @@
 // found in the LICENSE file.
 
 // "redline replay": executes a directory of JavaScript files through the
-// target exactly like the fuzzer would import a corpus, and reports the
-// coverage reached. This is the Phase 0 acceptance tool: for the same
-// corpus and the same d8 the edge counts must match Fuzzilli's.
+// target like a corpus import, and reports the coverage reached. This is the
+// Phase 0 acceptance tool: for the same corpus and the same d8 the edge
+// counts must match Fuzzilli's. With `--prelude=default` and the session
+// tunables, each file runs behind the prelude as in a session.
 
 #include <algorithm>
 #include <cstdio>
@@ -18,6 +19,8 @@
 #include "experimental/redline/base/log.h"
 #include "experimental/redline/base/time_util.h"
 #include "experimental/redline/commands/command.h"
+#include "experimental/redline/core/tunable.h"
+#include "experimental/redline/engine/prelude.h"
 #include "experimental/redline/exec/runner.h"
 
 namespace redline {
@@ -98,6 +101,24 @@ int RunReplay(const Flags& flags) {
   std::string events_path = flags.GetString("events");
   std::string dump_edges_path = flags.GetString("dump-edges");
   int64_t progress_every = flags.GetInt("progress-every", 500);
+  std::string prelude;
+  const std::string prelude_flag = flags.GetString("prelude", "none");
+  if (prelude_flag == "default") {
+    prelude = std::string(DefaultPrelude());
+  } else if (prelude_flag != "none" &&
+             !ReadFileToString(prelude_flag, &prelude, &error)) {
+    REDLINE_ERROR(kLog, "%s", error.c_str());
+    return kExitFailure;
+  }
+  if (flags.Has("tunable") && !TunableRegistry::Instance().SetFromList(
+                                  flags.GetString("tunable"), &error)) {
+    REDLINE_ERROR(kLog, "%s", error.c_str());
+    return kExitUsage;
+  }
+  // `prelude.on_demand` selects the same prelude statements as `exec` and
+  // `fuzz` for the same program text.
+  const std::unique_ptr<OnDemandPrelude> on_demand =
+      MakeOnDemandPrelude(prelude);
 
   std::vector<std::string> files;
   for (const std::string& input : inputs) {
@@ -154,12 +175,15 @@ int RunReplay(const Flags& flags) {
   for (size_t i = 0; i < files.size(); i++) {
     const std::string& path = files[i];
     totals.files++;
-    std::string script;
-    if (!ReadFileToString(path, &script, &error)) {
+    std::string program;
+    if (!ReadFileToString(path, &program, &error)) {
       REDLINE_WARN(kLog, "%s", error.c_str());
       totals.unreadable++;
       continue;
     }
+    OnDemandPrelude::Selection selection;
+    const std::string script =
+        ScriptWithPrelude(prelude, on_demand.get(), program, &selection);
     ScriptRunner::Result result;
     if (!runner->Run(script, &result, &error)) {
       REDLINE_ERROR(kLog, "%s: %s", path.c_str(), error.c_str());
@@ -210,6 +234,10 @@ int RunReplay(const Flags& flags) {
           .Add("new_edges", static_cast<uint64_t>(result.new_edges.size()))
           .Add("flaky_edges", flaky)
           .Add("found_edges", runner->coverage().found_edges());
+      if (on_demand != nullptr) {
+        event.Add("prelude_statements", static_cast<uint64_t>(selection.count))
+            .Add("prelude_whole", PreludeFallbackName(selection.fallback));
+      }
       events.Write(event);
     }
     if (progress_every > 0 &&
@@ -300,10 +328,14 @@ const Command kReplayCommand = {
     "usage: redline replay --d8=PATH --corpus=DIR[,DIR...] [options]\n"
     "\n"
     "Runs every *.js file below the given directories (sorted by path)\n"
-    "through one target process, tracking new edges exactly like the\n"
-    "fuzzer does when importing a corpus, and prints a summary.\n"
+    "through one target process, tracking new edges like a corpus import\n"
+    "(pass --prelude=default and the session tunables to match a session),\n"
+    "and prints a summary.\n"
     "\n"
     "options:\n"
+    "  --prelude=default|FILE|none  JS in front of each file (default: none,\n"
+    "                       `default` is the prelude of a session)\n"
+    "  --tunable=NAME=V,... set tunables, for example prelude.on_demand=1\n"
     "  --suffix=.js         file name suffix to replay\n"
     "  --max-files=N        stop after N files\n"
     "  --shuffle --seed=N   randomize the file order\n"

@@ -16,6 +16,7 @@
 
 #include <stdio.h>
 
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -27,6 +28,7 @@
 #include <scoped_allocator>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -414,6 +416,13 @@ TEST(IteratorConstructorTest, FromBidirectionalIteratorRange) {
   EXPECT_THAT(fixed, testing::ElementsAreArray(kInput));
 }
 
+TEST(IteratorConstructorTest, FromForwardIteratorRange) {
+  int const kInput[] = {2, 3, 5, 7, 11, 13, 17};
+  std::forward_list<int> const items(std::begin(kInput), std::end(kInput));
+  absl::FixedArray<int> const fixed(items.begin(), items.end());
+  EXPECT_THAT(fixed, testing::ElementsAreArray(kInput));
+}
+
 TEST(IteratorConstructorTest, FromCpp20ForwardIteratorRange) {
   std::forward_list<int> const kUnzippedInput = {2, 3, 5, 7, 11, 13, 17};
   absl::base_internal::Cpp20ForwardZipIterator<
@@ -426,6 +435,12 @@ TEST(IteratorConstructorTest, FromCpp20ForwardIteratorRange) {
   std::forward_list<std::pair<int, int>> const items(begin, end);
   absl::FixedArray<std::pair<int, int>> const fixed(begin, end);
   EXPECT_THAT(fixed, testing::ElementsAreArray(items));
+}
+
+TEST(IteratorConstructorTest, RejectsInputIterators) {
+  EXPECT_FALSE((std::is_constructible_v<absl::FixedArray<int>,
+                                      std::istream_iterator<int>,
+                                      std::istream_iterator<int>>));
 }
 
 TEST(InitListConstructorTest, InitListConstruction) {
@@ -522,6 +537,28 @@ TEST(FixedArrayTest, TooBigInlinedSpace) {
       alignof(absl::FixedArray<TooBig>) == alignof(Data),
       "default-sized absl::FixedArray should have same alignment as Data.");
 }
+
+#ifndef ABSL_HAVE_ADDRESS_SANITIZER
+TEST(FixedArrayTest, DefaultInlinedSpaceFitsInCacheLine) {
+  struct alignas(32) Aligned32 {
+    char c[32];
+  };
+  struct alignas(64) Aligned64 {
+    char c[64];
+  };
+
+  constexpr size_t kHeaderSize = sizeof(void*) + sizeof(size_t);
+  EXPECT_EQ(sizeof(absl::FixedArray<char>), 48 + kHeaderSize);
+  EXPECT_EQ(sizeof(absl::FixedArray<int>), 48 + kHeaderSize);
+  EXPECT_EQ(sizeof(absl::FixedArray<void*>), 48 + kHeaderSize);
+  EXPECT_EQ(sizeof(absl::FixedArray<ThreeInts>), 48 + kHeaderSize);
+  EXPECT_EQ(sizeof(absl::FixedArray<std::array<char, 24>>), 48 + kHeaderSize);
+  EXPECT_EQ(sizeof(absl::FixedArray<std::array<char, 40>>), 40 + kHeaderSize);
+  EXPECT_EQ(sizeof(absl::FixedArray<std::array<char, 48>>), 48 + kHeaderSize);
+  EXPECT_EQ(sizeof(absl::FixedArray<Aligned32>), size_t{64});
+  EXPECT_EQ(sizeof(absl::FixedArray<Aligned64>), kHeaderSize);
+}
+#endif  // ABSL_HAVE_ADDRESS_SANITIZER
 
 // PickyDelete EXPECTs its class-scope deallocation funcs are unused.
 struct PickyDelete {
@@ -840,19 +877,19 @@ TEST(FixedArrayTest, AddressSanitizerAnnotations3) {
 }
 
 TEST(FixedArrayTest, AddressSanitizerAnnotations4) {
-  absl::FixedArray<ThreeInts> a(10);
+  absl::FixedArray<ThreeInts> a(2);
   ThreeInts* raw = a.data();
   raw[0] = ThreeInts();
-  raw[9] = ThreeInts();
+  raw[1] = ThreeInts();
   // Note: raw[-1] is pointing to 12 bytes before the container range. However,
   // there is only a 8-byte red zone before the container range, so we only
   // access the last 4 bytes of the struct to make sure it stays within the red
   // zone.
   EXPECT_DEATH_IF_SUPPORTED(raw[-1].z_ = 0, "container-overflow");
-  EXPECT_DEATH_IF_SUPPORTED(raw[10] = ThreeInts(), "container-overflow");
-  // The actual size of storage is kDefaultBytes=256, 21*12 = 252,
-  // so reading raw[21] should still trigger the correct warning.
-  EXPECT_DEATH_IF_SUPPORTED(raw[21] = ThreeInts(), "container-overflow");
+  EXPECT_DEATH_IF_SUPPORTED(raw[2] = ThreeInts(), "container-overflow");
+  // The actual size of storage is kInlineBytesDefault=48, 4*12 = 48,
+  // so reading raw[4] should still trigger the correct warning.
+  EXPECT_DEATH_IF_SUPPORTED(raw[4] = ThreeInts(), "container-overflow");
 }
 #endif  // ABSL_HAVE_ADDRESS_SANITIZER
 

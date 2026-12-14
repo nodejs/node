@@ -11,6 +11,7 @@
 #include "src/parsing/parse-info.h"
 #include "src/parsing/parser-base.h"
 #include "src/parsing/pending-compilation-error-handler.h"
+#include "src/parsing/preparse-data.h"
 #include "src/parsing/preparser-logger.h"
 
 namespace v8 {
@@ -23,8 +24,6 @@ namespace internal {
 // responsible for creating these dummy objects. It provides a similar kind of
 // interface as AstNodeFactory, so ParserBase doesn't need to care which one is
 // used.
-
-class PreparseDataBuilder;
 
 class PreParserIdentifier {
  public:
@@ -345,7 +344,7 @@ class PreParserStatementList {
 
 class PreParserScopedStatementList {
  public:
-  explicit PreParserScopedStatementList(std::vector<void*>* buffer) {}
+  explicit PreParserScopedStatementList(ScopedListBuffer<void*>* buffer) {}
   void Rewind() {}
   void MergeInto(const PreParserScopedStatementList* other) {}
   void Add(const PreParserStatement& element) {}
@@ -357,7 +356,8 @@ class PreParserScopedStatementList {
 // build lists of variables though.
 class PreParserExpressionList {
  public:
-  explicit PreParserExpressionList(std::vector<void*>* buffer) : length_(0) {}
+  explicit PreParserExpressionList(ScopedListBuffer<void*>* buffer)
+      : length_(0) {}
 
   int length() const { return length_; }
 
@@ -893,9 +893,7 @@ class PreParser : public ParserBase<PreParser> {
             /*compile_hints_per_function_magic_enabled=*/false),
         use_counts_(nullptr),
         preparse_data_builder_(nullptr),
-        preparse_data_builder_buffer_() {
-    preparse_data_builder_buffer_.reserve(16);
-  }
+        preparse_data_builder_buffer_() {}
 
   static bool IsPreParser() { return true; }
 
@@ -929,7 +927,7 @@ class PreParser : public ParserBase<PreParser> {
     preparse_data_builder_ = preparse_data_builder;
   }
 
-  std::vector<void*>* preparse_data_builder_buffer() {
+  ScopedListBuffer<void*>* preparse_data_builder_buffer() {
     return &preparse_data_builder_buffer_;
   }
 
@@ -953,6 +951,47 @@ class PreParser : public ParserBase<PreParser> {
   // just stay where we are.
   bool AllowsLazyParsingWithoutUnresolvedVariables() const { return false; }
   bool parse_lazily() const { return false; }
+
+  // No-op in PreParser (parse_lazily() is always false).
+  class V8_NODISCARD LazyParsingScope {
+   public:
+    explicit LazyParsingScope(PreParser*) {}
+  };
+
+  // Records simple-parameter block-body arrow functions as skippable in
+  // PreparseData when preparsing an enclosing function.
+  class V8_NODISCARD SkippableArrowFunctionScope {
+   public:
+    SkippableArrowFunctionScope(PreParser* preparser,
+                                DeclarationScope* function_scope,
+                                bool is_skippable)
+        : preparser_(preparser),
+          function_scope_(function_scope),
+          data_gathering_scope_(preparser),
+          is_skippable_(is_skippable &&
+                        preparser->preparse_data_builder_ != nullptr) {
+      if (is_skippable_) {
+        data_gathering_scope_.Start(function_scope);
+      }
+    }
+
+    void Finish(int function_literal_id) {
+      if (is_skippable_) {
+        // PreParser does not call RecordParameter for arrow heads, and Parser
+        // ignores num_parameters/function_length when skipping arrow bodies.
+        DCHECK_EQ(0, function_scope_->num_parameters());
+        data_gathering_scope_.SetSkippableFunction(
+            function_scope_, /*function_length=*/0,
+            preparser_->GetLastInfoId() - function_literal_id);
+      }
+    }
+
+   private:
+    PreParser* preparser_;
+    DeclarationScope* function_scope_;
+    PreparseDataBuilder::DataGatheringScope data_gathering_scope_;
+    bool is_skippable_;
+  };
 
   PendingCompilationErrorHandler* pending_error_handler() {
     return pending_error_handler_;
@@ -1455,6 +1494,52 @@ class PreParser : public ParserBase<PreParser> {
 
   PreParserIdentifier GetIdentifier() const;
 
+  // Returns the current non-private class property name without internalizing
+  // it. Only the names that CheckClassMethodName and CheckClassFieldName
+  // compare against are identified; all others are returned as the default
+  // identifier.
+  // LINT.IfChange(ClassPropertyNameChecks)
+  V8_INLINE PreParserIdentifier GetClassPropertyName() const {
+    Token::Value token = scanner()->current_token();
+    // Keywords and numbers cannot spell any of the names below.
+    if (V8_LIKELY(token == Token::kIdentifier || token == Token::kString)) {
+      if (V8_UNLIKELY(scanner()->CurrentLiteralEquals("constructor"))) {
+        PreParserIdentifier result = PreParserIdentifier::Constructor();
+        result.string_ = ast_value_factory()->constructor_string();
+        return result;
+      }
+      if (V8_UNLIKELY(scanner()->CurrentLiteralEquals("prototype"))) {
+        PreParserIdentifier result = PreParserIdentifier::Default();
+        result.string_ = ast_value_factory()->prototype_string();
+        return result;
+      }
+      // The checks do not distinguish the string literal "#constructor" from
+      // the private name #constructor.
+      // TODO(jgruber): Spec bug: the string literal '#constructor' is valid.
+      if (V8_UNLIKELY(token == Token::kString &&
+                      scanner()->CurrentLiteralEquals("#constructor"))) {
+        PreParserIdentifier result = PreParserIdentifier::Default();
+        result.string_ = ast_value_factory()->private_constructor_string();
+        return result;
+      }
+    }
+    return PreParserIdentifier::Default();
+  }
+  // LINT.ThenChange(/src/parsing/parser-base.h:ClassPropertyNameChecks)
+
+  // Returns the current property name, internalized only if it may be an
+  // identifier reference.
+  V8_INLINE PreParserIdentifier
+  GetPropertyName(const ParsePropertyInfo* prop_info) const {
+    if (prop_info->position == PropertyPosition::kClassLiteral) {
+      return GetClassPropertyName();
+    }
+    if (prop_info->NeedsIdentifier()) {
+      return GetIdentifier();
+    }
+    return GetSymbol();
+  }
+
   V8_INLINE PreParserIdentifier GetNextSymbol() const {
     return PreParserIdentifier::Default();
   }
@@ -1492,6 +1577,9 @@ class PreParser : public ParserBase<PreParser> {
   }
 
   V8_INLINE PreParserExpression NewTargetExpression(int pos) {
+    scope()->NewUnresolved(factory()->ast_node_factory(),
+                           ast_value_factory()->dot_new_target_string(), pos,
+                           NORMAL_VARIABLE);
     return PreParserExpression::Default();
   }
 
@@ -1522,9 +1610,9 @@ class PreParser : public ParserBase<PreParser> {
     return PreParserExpression::FromIdentifier(name);
   }
 
-  V8_INLINE void DeclareIdentifier(const PreParserIdentifier& name,
-                                   int start_position) {
-    expression_scope()->Declare(name.string_, start_position);
+  V8_INLINE Variable* DeclareIdentifier(const PreParserIdentifier& name,
+                                        int start_position) {
+    return expression_scope()->Declare(name.string_, start_position);
   }
 
   V8_INLINE Variable* DeclareCatchVariableName(
@@ -1639,7 +1727,7 @@ class PreParser : public ParserBase<PreParser> {
   PreParserLogger log_;
 
   PreparseDataBuilder* preparse_data_builder_;
-  std::vector<void*> preparse_data_builder_buffer_;
+  ScopedListBuffer<void*> preparse_data_builder_buffer_;
 };
 
 }  // namespace internal

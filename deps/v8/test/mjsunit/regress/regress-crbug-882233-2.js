@@ -18,6 +18,12 @@ assertThrows(shift_array);
 assertThrows(shift_array);
 %OptimizeFunctionOnNextCall(shift_array);
 assertThrows(shift_array);
+// Maglev speculates on the map of the array literal, which is stale after
+// defineProperty. This deopts once and disables speculation for the call.
+%PrepareFunctionForOptimization(shift_array);
+assertThrows(shift_array);
+%OptimizeFunctionOnNextCall(shift_array);
+assertThrows(shift_array);
 assertOptimized(shift_array);
 
 

@@ -7,11 +7,13 @@
 #include <optional>
 #include <sstream>
 
+#include "src/base/bits.h"
 #include "src/base/platform/memory.h"
 #include "src/codegen/assembler-inl.h"
 #include "src/codegen/macro-assembler-inl.h"
 #include "src/compiler/linkage.h"
 #include "src/compiler/wasm-compiler.h"
+#include "src/init/v8.h"
 #include "src/utils/ostreams.h"
 #include "src/wasm/baseline/liftoff-assembler-inl.h"
 #include "src/wasm/baseline/liftoff-register.h"
@@ -285,6 +287,8 @@ int GetSafepointIndexForStackSlot(const VarState& slot) {
   // kFixedFrameSizeAboveFp - kSystemPointerSize) - (fp - slot.offset())' =
   // 'slot.offset() + kFixedFrameSizeAboveFp - kSystemPointerSize'.
   // Concretely, the index of the first stack slot is '4'.
+  DCHECK(is_reference(slot.kind()));
+  DCHECK_EQ(0, slot.offset() % kSystemPointerSize);
   return (slot.offset() + StandardFrameConstants::kFixedFrameSizeAboveFp -
           kSystemPointerSize) /
          kSystemPointerSize;
@@ -314,19 +318,51 @@ void LiftoffAssembler::CacheState::GetTaggedSlotsForOOLCode(
   }
 }
 
-void LiftoffAssembler::CacheState::DefineSafepoint(
-    SafepointTableBuilder::Safepoint& safepoint) {
+void LiftoffAssembler::RecordTaggedLocalSlots() {
+  DCHECK_EQ(num_locals_, cache_state_.stack_height());
+  DCHECK(tagged_locals_slots_.IsEmpty());
+  if (!has_ref_values()) return;
   // Go in reversed order to set the higher bits first; this avoids cost for
   // growing the underlying bitvector.
-  for (const auto& slot : base::Reversed(stack_state)) {
+  for (const VarState& slot : base::Reversed(cache_state_.stack_state)) {
     if (is_reference(slot.kind())) {
-      // TODO(v8:14422): References that are not on the stack now will get lost
-      // at the moment. Once v8:14422 is resolved, this `continue` should be
-      // revisited and potentially updated to a DCHECK.
-      if (!slot.is_stack()) continue;
+      tagged_locals_slots_.Add(GetSafepointIndexForStackSlot(slot), zone());
+    }
+  }
+}
+
+void LiftoffAssembler::DropLocals() {
+  if (num_locals_ > kInlineLocalKinds) {
+    base::Free(more_local_kinds_);
+  }
+  num_locals_ = 0;
+  tagged_locals_slots_.Clear();
+}
+
+void LiftoffAssembler::DefineSafepoint(
+    SafepointTableBuilder::Safepoint& safepoint) {
+  DCHECK_LE(num_locals_, cache_state_.stack_state.size());
+#ifdef ENABLE_SLOW_DCHECKS
+  for (uint32_t i = 0; i < num_locals_; ++i) {
+    const VarState& slot = cache_state_.stack_state[i];
+    if (is_reference(slot.kind())) {
+      DCHECK(slot.is_stack());
+      DCHECK(
+          tagged_locals_slots_.Contains(GetSafepointIndexForStackSlot(slot)));
+    }
+  }
+#endif
+  // Go in reversed order to set the higher bits first; this avoids cost for
+  // growing the underlying bitvector.
+  base::Vector<const VarState> operand_slots =
+      base::VectorOf(cache_state_.stack_state).SubVectorFrom(num_locals_);
+  for (const VarState& slot : base::Reversed(operand_slots)) {
+    if (is_reference(slot.kind())) {
+      DCHECK(slot.is_stack());
       safepoint.DefineTaggedStackSlot(GetSafepointIndexForStackSlot(slot));
     }
   }
+  safepoint.DefineTaggedStackSlots(tagged_locals_slots_);
 }
 
 void LiftoffAssembler::CacheState::DefineSafepointWithCalleeSavedRegisters(
@@ -642,14 +678,109 @@ void LiftoffAssembler::SpillLocals() {
   }
 }
 
-void LiftoffAssembler::SpillAllRegisters() {
-  for (VarState& slot : cache_state_.stack_state) {
-    if (!slot.is_reg()) continue;
-    Spill(slot.offset(), slot.reg(), slot.kind());
-    slot.MakeStack();
+void LiftoffAssembler::SpillLocalsForLoop(uint32_t keep_locals_mask,
+                                          int min_free_gp, int min_free_fp,
+                                          int min_free_simd) {
+  VarState* locals = cache_state_.stack_state.data();
+  uint32_t candidate_mask = 0;
+  for (uint32_t local_index = 0; local_index < num_locals_; ++local_index) {
+    VarState& slot = locals[local_index];
+    if (slot.is_stack()) continue;
+    bool can_keep =
+        local_index < 32 && ((keep_locals_mask >> local_index) & 1u) != 0;
+    if (!can_keep || !slot.is_reg()) {
+      Spill(&slot);
+      continue;
+    }
+    candidate_mask |= uint32_t{1} << local_index;
   }
+
+  if (candidate_mask == 0) return;
+
+  // Pass 1 (high-to-low): Spill any candidate local whose register is aliased
+  // (`get_use_count > 1`) with another local or an operand stack slot.
+  // Iterating high-to-low keeps lower-indexed locals (parameters first) when
+  // two candidate locals share a register.
+  uint32_t remaining = candidate_mask;
+  while (remaining != 0) {
+    uint32_t local_index = 31u - base::bits::CountLeadingZeros32(remaining);
+    uint32_t bit = uint32_t{1} << local_index;
+    remaining &= ~bit;
+    VarState& slot = locals[local_index];
+    DCHECK(slot.is_reg());
+    if (cache_state_.get_use_count(slot.reg()) > 1) {
+      Spill(&slot);
+      candidate_mask &= ~bit;
+    }
+  }
+
+  if (candidate_mask == 0) return;
+
+  // Pass 2 (high-to-low): Leave enough free registers per class for the loop
+  // body so keeping loop-read register locals does not cause extra spilling
+  // inside the loop.
+  int free_gp = static_cast<int>(
+      kGpCacheRegList.MaskOut(cache_state_.used_registers).GetNumRegsSet());
+  int free_fp = static_cast<int>(
+      kFpCacheRegList.MaskOut(cache_state_.used_registers).GetNumRegsSet());
+  int free_simd =
+      kHasIndependentSimd128Regs
+          ? static_cast<int>(
+                kSimd128CacheRegList.MaskOut(cache_state_.used_registers)
+                    .GetNumRegsSet())
+          : 0;
+
+  auto budgets_met = [&]() {
+    return free_gp >= min_free_gp && free_fp >= min_free_fp &&
+           (!kHasIndependentSimd128Regs || free_simd >= min_free_simd);
+  };
+  if (budgets_met()) return;
+
+  remaining = candidate_mask;
+  while (remaining != 0) {
+    uint32_t local_index = 31u - base::bits::CountLeadingZeros32(remaining);
+    remaining &= ~(uint32_t{1} << local_index);
+    VarState& slot = locals[local_index];
+    DCHECK(slot.is_reg());
+    LiftoffRegister reg = slot.reg();
+    DCHECK_EQ(1u, cache_state_.get_use_count(reg));
+    if (reg.is_gp() || (kNeedI64RegPair && reg.is_gp_pair())) {
+      if (free_gp < min_free_gp) {
+        Spill(&slot);
+        free_gp += 1 + static_cast<int>(kNeedI64RegPair && reg.is_gp_pair());
+        if (budgets_met()) break;
+      }
+    } else if (kHasIndependentSimd128Regs && reg.is_simd128()) {
+      if (free_simd < min_free_simd) {
+        Spill(&slot);
+        ++free_simd;
+        if (budgets_met()) break;
+      }
+    } else {
+      if (free_fp < min_free_fp) {
+        Spill(&slot);
+        free_fp += 1 + static_cast<int>(kNeedS128RegPair && reg.is_fp_pair());
+        if (budgets_met()) break;
+      }
+    }
+  }
+}
+
+void LiftoffAssembler::SpillAllRegisters() {
+#ifdef DEBUG
+  DCHECK(!disallow_spill_all_registers_);
+#endif
   cache_state_.ClearAllCacheRegisters();
-  cache_state_.reset_used_registers();
+  if (cache_state_.used_registers.is_empty()) return;
+  // Iterate backwards, spilling register slots until all registers are free.
+  for (VarState* slot = cache_state_.stack_state.end() - 1;; --slot) {
+    DCHECK_LE(cache_state_.stack_state.begin(), slot);
+    if (!slot->is_reg()) continue;
+    Spill(slot->offset(), slot->reg(), slot->kind());
+    cache_state_.dec_used(slot->reg());
+    slot->MakeStack();
+    if (cache_state_.used_registers.is_empty()) break;
+  }
 }
 
 void LiftoffAssembler::ClearRegister(
@@ -747,14 +878,11 @@ void LiftoffAssembler::PrepareBuiltinCall(
   SpillAllRegisters();
   int param_slots = static_cast<int>(call_descriptor->ParameterSlotCount());
   if (param_slots > 0) {
-    RecordPushedCallArgs(param_slots);
+    RecordPushedCallArgs(AddArgumentPaddingSlots(param_slots));
     stack_slots.Construct(param_slots);
   }
   // Execute the stack transfers before filling the instance register.
   parallel_move.Execute();
-
-  // Reset register use counters.
-  cache_state_.reset_used_registers();
 }
 
 void LiftoffAssembler::PrepareCall(const ValueKindSig* sig,
@@ -813,25 +941,14 @@ void LiftoffAssembler::PrepareCall(const ValueKindSig* sig,
   DropValues(num_params);
 
   // Spill all remaining cache slots.
-  cache_state_.ClearAllCacheRegisters();
-  // Iterate backwards, spilling register slots until all registers are free.
-  if (!cache_state_.used_registers.is_empty()) {
-    for (auto* slot = cache_state_.stack_state.end() - 1;; --slot) {
-      DCHECK_LE(cache_state_.stack_state.begin(), slot);
-      if (!slot->is_reg()) continue;
-      Spill(slot->offset(), slot->reg(), slot->kind());
-      cache_state_.dec_used(slot->reg());
-      slot->MakeStack();
-      if (cache_state_.used_registers.is_empty()) break;
-    }
-  }
+  SpillAllRegisters();
   // All slots are either spilled on the stack, or hold constants now.
   DCHECK(std::all_of(
       cache_state_.stack_state.begin(), cache_state_.stack_state.end(),
       [](const VarState& slot) { return slot.is_stack() || slot.is_const(); }));
 
   if (param_slots > 0) {
-    RecordPushedCallArgs(param_slots);
+    RecordPushedCallArgs(AddArgumentPaddingSlots(param_slots));
     stack_slots.Construct(param_slots);
   }
   // Execute the stack transfers before filling the instance register.
@@ -1197,6 +1314,20 @@ void LiftoffAssembler::set_num_locals(uint32_t num_locals) {
         base::Malloc(num_locals * sizeof(ValueKind)));
     DCHECK_NOT_NULL(more_local_kinds_);
   }
+}
+
+// static
+void LiftoffVarState::HandleInvalidSpillOffset(int offset) {
+  // Negative or misaligned offsets indicate an internal Liftoff bug.
+  CHECK_LE(0, offset);
+  CHECK_EQ(0, offset & 3);
+  // Spill offsets are packed into 26 bits (4-byte aligned, [0, 256 MiB)).
+  // Exceeding 256 MiB requires ~16.8M simultaneously live v128 values (~16,800
+  // unconsumed 1,000-return calls; locals cap at 0.8 MiB and single-value
+  // opcodes at ~58 MiB), which is near-impossible in production and would
+  // immediately stack-overflow at runtime. Treat it as OOM, consistent with
+  // Assembler::GrowBuffer.
+  V8::FatalProcessOutOfMemory(nullptr, "Liftoff frame too large");
 }
 
 std::ostream& operator<<(std::ostream& os, LiftoffVarState slot) {

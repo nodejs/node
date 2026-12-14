@@ -1,0 +1,48 @@
+Inspect Liftoff frames created by a Turboshaft deopt with dead locals.
+
+Running test: testEnterDebuggingInCallee
+setup() = 48 optimized: true
+- JS frame pause
+- wasm frame $mul_pause
+  scope (module):
+  $var3: not available
+  $var4: not available
+  $var5: not available
+  $var6: not available
+  $var7: not available
+- wasm frame $main
+  scope (module):
+  $var3: not available
+  $var4: not available
+  $var5: not available
+  $var6: not available
+  $var7: not available
+- JS frame run
+- JS frame <anonymous>
+run('in_callee') = 41 optimized: false
+
+Running test: testEnterDebuggingBeforeDeopt
+setup() = 48 optimized: true
+- JS frame pause
+- wasm frame $mul_pause
+  scope (wasm-expression-stack):
+   stack: 
+  scope (local):
+   $var0: 10 (i32)
+   $var1: 3 (i32)
+  scope (module):
+  $var3: not available
+  $var4: not available
+  $var5: not available
+  $var6: not available
+  $var7: not available
+- wasm frame $main
+  scope (module):
+  $var3: not available
+  $var4: not available
+  $var5: not available
+  $var6: not available
+  $var7: not available
+- JS frame run
+- JS frame <anonymous>
+run('before_deopt') = 41 optimized: false

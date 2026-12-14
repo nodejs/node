@@ -4,6 +4,16 @@
 
 import("//build/dotfile_settings.gni")
 
+# TODO(crbug.com/555455099): Re-enable strict include checking once V8 and its
+# standalone third_party dependencies (e.g. //third_party/partition_alloc) are
+# migrated. //build/strict_deps_failures.gni uses Chromium-rooted paths
+# (//v8/*, //base/*) that do not match standalone V8's directory layout.
+check_includes_strict_exceptions = [
+  {
+    includer = "//*"
+  },
+]
+
 # The location of the build configuration file.
 buildconfig = "//build/config/BUILDCONFIG.gn"
 
@@ -23,7 +33,6 @@ no_check_targets = [
   "//:cppgc_base",
   "//:v8_internal_headers",
   "//src/inspector:inspector",
-  "//test/cctest:cctest_sources",  # 15 errors
   "//test/unittests:inspector_unittests_sources",  # 2 errors
   "//third_party/icu:*",
 ]

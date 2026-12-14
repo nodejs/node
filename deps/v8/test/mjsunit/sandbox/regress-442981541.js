@@ -16,6 +16,9 @@ function getTypeNameAtTagged(tagged_val) {
   return name;
 }
 
+const kForeignAddressOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('FOREIGN_TYPE'), 'foreign_address');
+
 function findCallbackTasks(start_addr, max_objects = 15) {
   const tasks = [];
   let addr = start_addr >>> 0;
@@ -26,12 +29,12 @@ function findCallbackTasks(start_addr, max_objects = 15) {
     if(objtype == "FOREIGN_TYPE") {
       foreign_count++;
       if(foreign_count == 2){
-        print("first data found at 0x"+ (addr-1+4+Sandbox.base).toString(16));
-        tasks.push(addr-1+4);
+        print("first data found at 0x"+ (addr-1+kForeignAddressOffset+Sandbox.base).toString(16));
+        tasks.push(addr-1+kForeignAddressOffset);
       }
       if(foreign_count == 4){
-        print("second data found at 0x"+ (addr-1+4+Sandbox.base).toString(16));
-        tasks.push(addr-1+4);
+        print("second data found at 0x"+ (addr-1+kForeignAddressOffset+Sandbox.base).toString(16));
+        tasks.push(addr-1+kForeignAddressOffset);
         break;
       }
     }

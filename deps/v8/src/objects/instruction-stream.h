@@ -77,10 +77,18 @@ V8_OBJECT class InstructionStream : public TrustedObject {
   // Set to Smi::zero() during initialization. Heap iterators may see
   // InstructionStream objects in this state.
   inline Tagged<Code> code(AcquireLoadTag tag) const;
+  inline Tagged<Code> code(const Isolate* isolate, AcquireLoadTag tag) const;
   inline Tagged<Union<Smi, Code>> raw_code(AcquireLoadTag tag) const;
+  inline Tagged<Union<Smi, Code>> raw_code(const Isolate* isolate,
+                                           AcquireLoadTag tag) const;
   // Use when the InstructionStream may be uninitialized:
   inline bool TryGetCode(Tagged<Code>* code_out, AcquireLoadTag tag) const;
+  inline bool TryGetCode(const Isolate* isolate, Tagged<Code>* code_out,
+                         AcquireLoadTag tag) const;
   inline bool TryGetCodeUnchecked(Tagged<Code>* code_out,
+                                  AcquireLoadTag tag) const;
+  inline bool TryGetCodeUnchecked(const Isolate* isolate,
+                                  Tagged<Code>* code_out,
                                   AcquireLoadTag tag) const;
 
   inline Address constant_pool() const;

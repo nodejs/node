@@ -1,0 +1,4 @@
+Tests that serializing deeply nested objects returns an error instead of crashing.
+deep 200: error -32000: Failed to convert response to JSON: CBOR: stack limit exceeded at position <pos>
+returnByValue 350: error -32000: Failed to convert response to JSON: CBOR: stack limit exceeded at position <pos>
+deep 90: ok

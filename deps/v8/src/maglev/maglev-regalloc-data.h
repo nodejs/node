@@ -7,8 +7,8 @@
 
 #include "src/base/pointer-with-payload.h"
 #include "src/codegen/register.h"
+#include "src/codegen/reglist.h"
 #include "src/compiler/backend/instruction.h"
-#include "src/maglev/maglev-assembler.h"
 
 namespace v8 {
 namespace internal {
@@ -16,25 +16,35 @@ namespace maglev {
 
 class ValueNode;
 
-static constexpr int kAllocatableGeneralRegisterCount =
-    MaglevAssembler::GetAllocatableRegisters().Count();
-static constexpr int kAllocatableDoubleRegisterCount =
-    MaglevAssembler::GetAllocatableDoubleRegisters().Count();
-
 template <typename T>
 struct AllocatableRegisters;
 
 template <>
 struct AllocatableRegisters<Register> {
+#if defined(V8_TARGET_ARCH_ARM)
   static constexpr RegList kRegisters =
-      MaglevAssembler::GetAllocatableRegisters();
+      kAllocatableGeneralRegisters - kMaglevExtraScratchRegister;
+#elif defined(V8_TARGET_ARCH_RISCV64)
+  static constexpr RegList kRegisters = kAllocatableGeneralRegisters -
+                                        kMaglevExtraScratchRegister -
+                                        kMaglevFlagsRegister;
+#elif defined(V8_TARGET_ARCH_LOONG64)
+  static constexpr RegList kRegisters =
+      kAllocatableGeneralRegisters - kMaglevFlagsRegister;
+#else
+  static constexpr RegList kRegisters = kAllocatableGeneralRegisters;
+#endif
 };
 
 template <>
 struct AllocatableRegisters<DoubleRegister> {
-  static constexpr DoubleRegList kRegisters =
-      MaglevAssembler::GetAllocatableDoubleRegisters();
+  static constexpr DoubleRegList kRegisters = kAllocatableDoubleRegisters;
 };
+
+static constexpr int kAllocatableGeneralRegisterCount =
+    AllocatableRegisters<Register>::kRegisters.Count();
+static constexpr int kAllocatableDoubleRegisterCount =
+    AllocatableRegisters<DoubleRegister>::kRegisters.Count();
 
 struct RegisterStateFlags {
   // TODO(v8:7700): Use the good old Flags mechanism.

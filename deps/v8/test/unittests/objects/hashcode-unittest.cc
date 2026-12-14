@@ -43,29 +43,15 @@ class HashcodeTest : public TestWithContext {
   }
 
   int GetPropertyDictionaryHash(DirectHandle<JSObject> obj) {
-    if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      return obj->property_dictionary_swiss()->Hash();
-    } else {
-      return obj->property_dictionary()->Hash();
-    }
+    return obj->property_dictionary()->Hash();
   }
 
   uint32_t GetPropertyDictionaryLength(DirectHandle<JSObject> obj) {
-    if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      int capacity = obj->property_dictionary_swiss()->Capacity();
-      CHECK_GE(capacity, 0);
-      return static_cast<uint32_t>(capacity);
-    } else {
-      return obj->property_dictionary()->length().value();
-    }
+    return obj->property_dictionary()->length().value();
   }
 
   void CheckIsDictionaryModeObject(DirectHandle<JSObject> obj) {
-    if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      CHECK(IsSwissNameDictionary(obj->raw_properties_or_hash()));
-    } else {
-      CHECK(IsNameDictionary(obj->raw_properties_or_hash()));
-    }
+    CHECK(IsNameDictionary(obj->raw_properties_or_hash()));
   }
 
   void CheckFastObject(DirectHandle<JSObject> obj, int hash) {
@@ -122,7 +108,7 @@ TEST_F(HashcodeTest, AddHashCodeToSlowObject) {
       i_isolate()->factory()->NewJSObject(i_isolate()->object_function());
   CHECK(obj->HasFastProperties());
   JSObject::NormalizeProperties(i_isolate(), obj, CLEAR_INOBJECT_PROPERTIES, 0,
-                                "cctest/test-hashcode");
+                                "unittests/hashcode-unittest");
 
   CheckIsDictionaryModeObject(obj);
 
@@ -180,7 +166,7 @@ TEST_F(HashcodeTest, TransitionFastWithPropertyArrayToSlow) {
   CHECK_EQ(hash, obj->property_array()->Hash());
 
   JSObject::NormalizeProperties(i_isolate(), obj, KEEP_INOBJECT_PROPERTIES, 0,
-                                "cctest/test-hashcode");
+                                "unittests/hashcode-unittest");
   CheckDictionaryObject(obj, hash);
 }
 
@@ -190,7 +176,7 @@ TEST_F(HashcodeTest, TransitionSlowToSlow) {
 
   DirectHandle<JSObject> obj = GetGlobal<JSObject>("x");
   JSObject::NormalizeProperties(i_isolate(), obj, CLEAR_INOBJECT_PROPERTIES, 0,
-                                "cctest/test-hashcode");
+                                "unittests/hashcode-unittest");
   CheckIsDictionaryModeObject(obj);
 
   int hash = AddToSetAndGetHash(obj, false);
@@ -206,13 +192,13 @@ TEST_F(HashcodeTest, TransitionSlowToFastWithoutProperties) {
   DirectHandle<JSObject> obj =
       i_isolate()->factory()->NewJSObject(i_isolate()->object_function());
   JSObject::NormalizeProperties(i_isolate(), obj, CLEAR_INOBJECT_PROPERTIES, 0,
-                                "cctest/test-hashcode");
+                                "unittests/hashcode-unittest");
   CheckIsDictionaryModeObject(obj);
 
   int hash = AddToSetAndGetHash(obj, false);
   CHECK_EQ(hash, GetPropertyDictionaryHash(obj));
 
-  JSObject::MigrateSlowToFast(obj, 0, "cctest/test-hashcode");
+  JSObject::MigrateSlowToFast(obj, 0, "unittests/hashcode-unittest");
   CHECK_EQ(Smi::FromInt(hash), Object::GetHash(*obj));
 }
 
@@ -228,7 +214,7 @@ TEST_F(HashcodeTest, TransitionSlowToFastWithPropertyArray) {
   int hash = AddToSetAndGetHash(obj, false);
   CHECK_EQ(hash, GetPropertyDictionaryHash(obj));
 
-  JSObject::MigrateSlowToFast(obj, 0, "cctest/test-hashcode");
+  JSObject::MigrateSlowToFast(obj, 0, "unittests/hashcode-unittest");
   CheckFastObject(obj, hash);
 }
 

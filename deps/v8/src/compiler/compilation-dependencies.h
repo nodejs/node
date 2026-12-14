@@ -7,6 +7,7 @@
 
 #include <optional>
 
+#include "src/base/functional/function-ref.h"
 #include "src/compiler/js-heap-broker.h"
 #include "src/objects/contexts.h"
 #include "src/objects/property-cell.h"
@@ -68,10 +69,6 @@ class V8_EXPORT CompilationDependencies : public ZoneObject {
                                                   ObjectRef constant,
                                                   PropertyKind kind);
 
-  // Return the pretenure mode of {site} and record the assumption that it does
-  // not change.
-  AllocationType DependOnPretenureMode(AllocationSiteRef site);
-
   // Return a field's constness and, if kConst, record the assumption that it
   // remains kConst. The field is identified by the arguments.
   //
@@ -112,7 +109,7 @@ class V8_EXPORT CompilationDependencies : public ZoneObject {
   bool DependOnPromiseHookProtector();
   bool DependOnPromiseSpeciesProtector();
   bool DependOnPromiseThenProtector();
-  bool DependOnMegaDOMProtector();
+  bool DependOnRegExpSpeciesProtector();
   bool DependOnNoProfilingProtector();
   bool DependOnNoUndetectableObjectsProtector();
   bool DependOnStringWrapperToPrimitiveProtector();
@@ -164,6 +161,13 @@ class V8_EXPORT CompilationDependencies : public ZoneObject {
   // the corresponding in-object property count for convenience).
   SlackTrackingPrediction DependOnInitialMapInstanceSizePrediction(
       JSFunctionRef function);
+
+  // Walks the first {out_of_object_length} out-of-object fields of
+  // fast-properties {map}, records a field-representation dependency on each,
+  // and invokes {callback(property_index, repr)}.
+  void DependOnOutOfObjectFieldRepresentations(
+      MapRef map, int out_of_object_length,
+      base::FunctionRef<void(int, Representation)> callback);
 
   // Records {dependency} if not null.
   void RecordDependency(CompilationDependency const* dependency);

@@ -52,4 +52,3 @@ assertMatches(/eval at inlinedEvalB/, outerWrapper(false));
 %OptimizeFunctionOnNextCall(outerWrapper);
 assertMatches(/eval at inlinedEvalA/, outerWrapper(true));
 assertMatches(/eval at inlinedEvalB/, outerWrapper(false));
-

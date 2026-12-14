@@ -216,15 +216,33 @@ uint64_t Simulator::CalculatePACMask(uint64_t ptr, PointerType type, int ttbr) {
          << bottom_pac_bit;
 }
 
+uint64_t Simulator::PACCache::ComputePAC(uint64_t data, uint64_t context,
+                                         PACKey key) {
+  uint64_t hash = (data ^ context) * UINT64_C(0x9e3779b97f4a7c15);
+  Entry& entry = entries_[hash >> (64 - kSizeLog2)];
+  if (entry.valid && entry.data == data && entry.context == context &&
+      entry.key_high == key.high && entry.key_low == key.low) {
+    return entry.pac;
+  }
+  entry.data = data;
+  entry.context = context;
+  entry.key_high = key.high;
+  entry.key_low = key.low;
+  entry.pac = Simulator::ComputePAC(data, context, key);
+  entry.valid = true;
+  return entry.pac;
+}
+
 uint64_t Simulator::AuthPAC(uint64_t ptr, uint64_t context, PACKey key,
-                            PointerType type) {
+                            PointerType type, PACCache* cache) {
   DCHECK((key.number == 0) || (key.number == 1));
 
   uint64_t pac_mask = CalculatePACMask(ptr, type, (ptr >> 55) & 1);
   uint64_t original_ptr =
       ((ptr & kTTBRMask) == 0) ? (ptr & ~pac_mask) : (ptr | pac_mask);
 
-  uint64_t pac = ComputePAC(original_ptr, context, key);
+  uint64_t pac = cache ? cache->ComputePAC(original_ptr, context, key)
+                       : ComputePAC(original_ptr, context, key);
 
   uint64_t error_code = UINT64_C(1) << key.number;
   if ((pac & pac_mask) == (ptr & pac_mask)) {
@@ -240,7 +258,7 @@ uint64_t Simulator::AuthPAC(uint64_t ptr, uint64_t context, PACKey key,
 }
 
 uint64_t Simulator::AddPAC(uint64_t ptr, uint64_t context, PACKey key,
-                           PointerType type) {
+                           PointerType type, PACCache* cache) {
   int top_pac_bit = GetTopPACBit(ptr, type);
 
   DCHECK(HasTBI(ptr, type));
@@ -248,7 +266,8 @@ uint64_t Simulator::AddPAC(uint64_t ptr, uint64_t context, PACKey key,
   uint64_t pac_mask = CalculatePACMask(ptr, type, ttbr);
   uint64_t ext_ptr = (ttbr == 0) ? (ptr & ~pac_mask) : (ptr | pac_mask);
 
-  uint64_t pac = ComputePAC(ext_ptr, context, key);
+  uint64_t pac = cache ? cache->ComputePAC(ext_ptr, context, key)
+                       : ComputePAC(ext_ptr, context, key);
 
   // If the pointer isn't all zeroes or all ones in the PAC bitfield, corrupt
   // the resulting code.

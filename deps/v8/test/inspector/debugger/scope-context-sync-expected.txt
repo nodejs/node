@@ -1,0 +1,233 @@
+Tests scope and context synchronization for class literals, return positions after breakpoint removal, popped with scopes, recursive direct eval, and debug-evaluate contexts.
+
+Running test: setUp
+
+Running test: testClassStaticBlockContextReceiver
+Caller frame: classStaticBlockReceiver
+  [0] block
+      scoped : Object
+  [1] local
+      localVal : 42
+      arguments : Arguments(0)
+  [2] script
+  [3] global
+  this.tag = "static_ok"
+  scoped.tag = "static_ok"
+  localVal = 42
+Caller frame: classStaticBlockWithInnerExtends
+  this.tag = "inner_ok"
+  scoped.tag = "inner_ok"
+Caller frame: classStaticBlockWithComputedClassKey
+  this.tag = "inner_ok"
+  scoped.tag = "inner_ok"
+
+Running test: testClassStaticBlockInWith
+Caller frame: classStaticBlockInWith
+  [0] with
+      withProp : "static_inner_with"
+  [1] local (no-variables)
+  [2] script
+  [3] global
+  withProp = "static_inner_with"
+Caller frame: classStaticBlockNestedInWith
+  [0] local (no-variables)
+  [1] block (all-unavailable)
+      classStaticBlockNestedInWith : <value_unavailable>
+      classExtendsThisNestedInWith : <value_unavailable>
+      returnInForNestedInWith : <value_unavailable>
+      returnInBracelessWith : <value_unavailable>
+  [2] with
+      withProp : "outer_with"
+  [3] script
+  [4] global
+  withProp = "outer_with"
+
+Running test: testClassExtendsThisInWithAndReceiver
+Caller frame: classExtendsThisReceiver
+  [0] local
+      localVal : 42
+      arguments : Arguments(0)
+  [1] script
+  [2] global
+  this.tag = "proxy_receiver_ok"
+  localVal = 42
+Caller frame: classExtendsThisInWith
+  [0] with
+      withProp : "extends_inner_with"
+  [1] local (no-variables)
+  [2] script
+  [3] global
+  withProp = "extends_inner_with"
+Caller frame: classExtendsThisNestedInWith
+  [0] local (no-variables)
+  [1] block (all-unavailable)
+      classStaticBlockNestedInWith : <value_unavailable>
+      classExtendsThisNestedInWith : <value_unavailable>
+      returnInForNestedInWith : <value_unavailable>
+      returnInBracelessWith : <value_unavailable>
+  [2] with
+      withProp : "outer_with"
+  [3] script
+  [4] global
+  withProp = "outer_with"
+
+Running test: testClassDirectEvalOffsetCollisionAndDefineClassThrow
+Case: runDirectEvalStaticBlockOffsetCollision()
+  [0] closure
+      callerVar : 777
+      arguments : Arguments(0)
+  [1] closure
+      arguments : Arguments(0)
+      outerFn : function outerFn() { let callerVar = 777; (() => callerVar)(); eval("                                new class { get #p() { return 1; } set #p(v) {} static { debugger; } }()"); }
+  [2] script
+  [3] global
+  callerVar = 777
+Case: runDirectEvalExtendsThisOffsetCollision()
+  [0] closure
+      callerVar : 888
+      arguments : Arguments(0)
+  [1] closure
+      arguments : Arguments(0)
+      outerFn : function outerFn() { let callerVar = 888; (() => callerVar)(); eval("                                new class extends this { get #p() { return 1; } set #p(v) {} }()"); }
+  [2] script
+  [3] global
+  callerVar = 888
+DefineClass throw in with:
+  [0] with
+      withProp : 7
+  [1] local (no-variables)
+  [2] script
+  [3] global
+  withProp = 7
+DefineClass throw in direct eval:
+  [0] block
+      a : 11
+      b : 22
+  [1] closure
+      arguments : Arguments(0)
+  [2] script
+  [3] global
+  a + b = 33
+
+Running test: testClassStaticBlockInModuleAndTopLevelScript
+Module caller frame:
+  [0] module
+      exported : 123
+  [1] script
+  [2] global
+  exported = 123
+Top-level script caller frame:
+  [0] script
+  [1] global
+  topVal = 55
+
+Running test: testReturnPositionAfterRemoveBreakpoint
+Paused in returnInForAfterRemoveBp, returnValue = 99
+  this.tag = "for_ret_ok"
+  outerVal = 100 = 100
+  outerVal = 100
+  typeof x = "undefined"
+  setReturnValue = ok
+Result: 999
+Paused in returnInBlockAfterRemoveBp, returnValue = 123
+  this.tag = "blk_ret_ok"
+  outerVal = 99
+  typeof inner = "undefined"
+Result: 123
+Paused in returnInForNestedInWith, returnValue = 10
+  [0] local (no-variables)
+  [1] block (all-unavailable)
+      classStaticBlockNestedInWith : <value_unavailable>
+      classExtendsThisNestedInWith : <value_unavailable>
+      returnInForNestedInWith : <value_unavailable>
+      returnInBracelessWith : <value_unavailable>
+  [2] with
+      withProp : "outer_with"
+  [3] script
+  [4] global
+  withProp = "outer_with"
+  typeof x = "undefined"
+Result: 10
+Paused in returnInBracelessWith, returnValue = 88
+  withProp = "outer_with"
+  typeof inner = "undefined"
+Result: 88
+Paused in returnInTryFinallyWithAfterRemoveBp, returnValue = 66
+  typeof innerProp = "undefined"
+  setReturnValue = ok
+Result: 77
+Paused in direct-eval return at 0:65, returnValue = 99
+  a + b = 73
+  typeof x = "undefined"
+Result: 99
+
+Running test: testPoppedWithScopeInAsyncReturnAndUsingDispose
+Caller frame: asyncReturnPoppedWith
+  [0] with (all-unavailable)
+  [1] local (no-variables)
+  [2] script
+  [3] global
+  typeof withProp = "undefined"
+Caller frame: usingDisposePoppedWith
+  [0] with (all-unavailable)
+  [1] block
+      d : Object
+  [2] local (no-variables)
+  [3] script
+  [4] global
+  typeof d = "object"
+
+Running test: testDebugEvaluateContextCrossScriptBlockCollision
+Scopes inside closure created in debug-evaluate:
+  [0] local (no-variables)
+  [1] block (all-unavailable)
+      loopVar : <value_unavailable>
+  [2] block
+      blockVal : "orig_block"
+  [3] closure
+      arguments : Arguments(0)
+  [4] script
+  [5] global
+  blockVal = "orig_block"
+Caller scopes inside class-block closure created in debug-evaluate:
+  [0] local (no-variables)
+  [1] block (all-unavailable)
+      loopVar : <value_unavailable>
+  [2] block
+      blockVal : "orig_block"
+  [3] closure
+      arguments : Arguments(0)
+  [4] script
+  [5] global
+  blockVal = "orig_block"
+
+Running test: testNamedFunctionExprClosure
+Caller frame: inner
+  [0] local
+      ref : function NamedExpr() {
+    return (function inner() {
+      const ref = NamedExpr;
+      new class {
+        static {
+          debugger;
+        }
+      }();
+      return typeof ref;
+    })();
+  }
+  [1] closure
+      NamedExpr : function NamedExpr() {
+    return (function inner() {
+      const ref = NamedExpr;
+      new class {
+        static {
+          debugger;
+        }
+      }();
+      return typeof ref;
+    })();
+  }
+  [2] closure (no-variables)
+  [3] script
+  [4] global
+  typeof NamedExpr = "function"

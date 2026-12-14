@@ -41,13 +41,13 @@
 #include "src/heap/marking-state.h"
 #include "src/heap/memory-reducer.h"
 #include "src/heap/minor-gc-job.h"
-#include "src/heap/pretenuring-handler.h"
 #include "src/heap/sweeper.h"
 #include "src/init/heap-symbols.h"
 #include "src/objects/allocation-site.h"
 #include "src/objects/fixed-array-base.h"
 #include "src/objects/fixed-array.h"
 #include "src/objects/fixed-primitive-array.h"
+#include "src/objects/free-space.h"
 #include "src/objects/hash-table.h"
 #include "src/objects/heap-object.h"
 #include "src/objects/js-array-buffer.h"
@@ -58,6 +58,7 @@
 #include "src/sandbox/external-pointer-table.h"
 #include "src/sandbox/js-dispatch-table.h"
 #include "src/sandbox/trusted-pointer-table.h"
+#include "src/tasks/cancelable-task.h"
 #include "src/utils/allocation.h"
 #include "testing/gtest/include/gtest/gtest_prod.h"  // nogncheck
 
@@ -71,6 +72,16 @@ class Stack;
 class StackVisitor;
 }  // namespace heap::base
 
+namespace perfetto {
+#if defined(V8_USE_PERFETTO)
+class NamedTrack;
+#else
+inline namespace v8_stub {
+struct NamedTrack;
+}  // namespace v8_stub
+#endif
+}  // namespace perfetto
+
 namespace v8 {
 
 namespace debug {
@@ -80,7 +91,6 @@ using OutOfMemoryCallback = void (*)(void* data);
 namespace internal {
 
 namespace heap {
-class HeapTester;
 class TestMemoryAllocatorScope;
 }  // namespace heap
 
@@ -113,32 +123,27 @@ class LocalHeap;
 class YoungPendingAllocations;
 class SpaceWithLinearArea;
 class MemoryAllocator;
-class MemoryBalancer;
 class MutablePage;
 class MemoryMeasurement;
 class MemoryReducer;
-class MinorMarkSweepCollector;
 class NativeContext;
 class NopRwxMemoryWriteScope;
 class NormalPage;
 class ObjectIterator;
 class ObjectStats;
 class PagedSpace;
-class PagedNewSpace;
 class ReadOnlyHeap;
 class RootVisitor;
 class RwxMemoryWriteScope;
 class SafepointScope;
 class Scavenger;
 class ScavengerCollector;
-class SemiSpaceNewSpace;
 class SharedLargeObjectSpace;
 class SharedReadOnlySpace;
 class SharedSpace;
 class SharedTrustedLargeObjectSpace;
 class SharedTrustedSpace;
 class Space;
-class StickySpace;
 class StressScavengeObserver;
 class TimedHistogram;
 class TrustedLargeObjectSpace;
@@ -156,9 +161,6 @@ using InvalidateRecordedSlots =
 
 using InvalidateExternalPointerSlots =
     base::StrongAlias<struct InvalidateExternalPointerSlotsTag, bool>;
-
-using ClearFreedMemoryMode =
-    base::StrongAlias<struct ClearFreedMemoryModeTag, bool>;
 
 enum class SkipRoot {
   kExternalStringTable,
@@ -183,6 +185,9 @@ class StrongRootsEntry final {
 
   // Label that identifies the roots in tooling.
   const char* label;
+#ifdef DEBUG
+  LocalHeap* local_heap;
+#endif
   FullObjectSlot start;
   FullObjectSlot end;
   StrongRootsEntry* prev;
@@ -234,8 +239,7 @@ DEFINE_OPERATORS_FOR_FLAGS(GCFlags)
 enum class CompleteSweepingReason {
   kCollectCodeStatistics,
   kHeapObjectIterator,
-  kStartMinorMarking,
-  kStartMajorMarking,
+  kStartMarking,
   kMinorGC,
   kMajorGC,
   kHeapSnapshot,
@@ -251,10 +255,8 @@ constexpr const char* ToString(CompleteSweepingReason reason) {
       return "collect code statistics";
     case CompleteSweepingReason::kHeapObjectIterator:
       return "heap object iterator";
-    case CompleteSweepingReason::kStartMajorMarking:
-      return "start major marking";
-    case CompleteSweepingReason::kStartMinorMarking:
-      return "start minor marking";
+    case CompleteSweepingReason::kStartMarking:
+      return "start marking";
     case CompleteSweepingReason::kMinorGC:
       return "minor gc";
     case CompleteSweepingReason::kMajorGC:
@@ -278,15 +280,9 @@ static constexpr v8::base::TimeDelta kMaxSynchronuousGCOperation =
 
 class Heap final {
  public:
-  using HeapGrowingMode = HeapGrowingMode;
+  using HeapGrowingMode = ::v8::internal::HeapGrowingMode;
 
-  enum HeapState {
-    NOT_IN_GC,
-    SCAVENGE,
-    MARK_COMPACT,
-    MINOR_MARK_SWEEP,
-    TEAR_DOWN
-  };
+  enum HeapState { NOT_IN_GC, SCAVENGE, MARK_COMPACT, TEAR_DOWN };
 
 #ifdef V8_ENABLE_ALLOCATION_TIMEOUT
   int increment_dispatch_table_allocations() {
@@ -296,6 +292,8 @@ class Heap final {
   void set_dispatch_table_gc_interval(int interval) {
     dispatch_table_gc_interval_ = interval;
   }
+
+  V8_EXPORT_PRIVATE void ResetAllocationTimeouts();
 #endif
 
   // Emits GC events for DevTools timeline.
@@ -344,9 +342,6 @@ class Heap final {
   // The minimum size of a HeapObject on the heap.
   static const int kMinObjectSizeInTaggedWords = 2;
 
-  V8_EXPORT_PRIVATE static size_t DefaultInitialOldGenerationSize(
-      uint64_t physical_memory);
-
 #if V8_OS_ANDROID
   V8_EXPORT_PRIVATE static bool IsHighEndAndroid(uint64_t physical_memory);
 #endif
@@ -374,24 +369,14 @@ class Heap final {
     return {static_cast<AllocationSpace>(index)};
   }
 
-  static inline bool IsYoungGenerationCollector(GarbageCollector collector) {
-    return collector == GarbageCollector::SCAVENGER ||
-           collector == GarbageCollector::MINOR_MARK_SWEEPER;
-  }
-
   V8_EXPORT_PRIVATE bool IsFreeSpaceValid(const FreeSpace* object) const;
-
-  static inline GarbageCollector YoungGenerationCollector() {
-    return (v8_flags.minor_ms) ? GarbageCollector::MINOR_MARK_SWEEPER
-                               : GarbageCollector::SCAVENGER;
-  }
 
   // Copy block of memory from src to dst. Size of block should be aligned
   // by tagged size.
   static inline void CopyBlock(Address dst, Address src,
                                SafeHeapObjectSize byte_size);
 
-  perfetto::NamedTrack tracing_track() const { return tracing_track_; }
+  const perfetto::NamedTrack& tracing_track() const { return *tracing_track_; }
 
   bool is_gc_tracing_category_enabled() const {
     return *gc_tracing_category_enabled_;
@@ -474,16 +459,15 @@ class Heap final {
 
   // Initialize a filler object to keep the ability to iterate over the heap
   // when introducing gaps within pages. This method will verify that no slots
-  // are recorded in this free memory.
+  // are recorded in this free memory, which makes it unsafe to call from
+  // background threads on spaces with remembered sets (background callers
+  // should use `FreeSpace::InitializeFiller` instead). If `executability` is
+  // not provided, it is inferred from the page metadata for `addr`, which
+  // requires a metadata pointer table lookup and sandbox checks. Hot paths
+  // should pass `executability` explicitly when known.
   V8_EXPORT_PRIVATE void CreateFillerObjectAt(
-      Address addr, int size,
-      ClearFreedMemoryMode clear_memory_mode = ClearFreedMemoryMode{false},
-      std::optional<AllocationType> allocation_type = {});
-
-  // Initialize a filler object at a specific address. Unlike
-  // `CreateFillerObjectAt` this method will not perform slot verification since
-  // this would race on background threads.
-  void CreateFillerObjectAtBackground(const WritableFreeSpace& free_space);
+      Address addr, int size, std::optional<Executability> executability = {},
+      ClearFreedMemoryMode clear_memory_mode = ClearFreedMemoryMode{false});
 
   bool CanMoveObjectStart(Tagged<HeapObject> object);
 
@@ -525,15 +509,6 @@ class Heap final {
 
   V8_EXPORT_PRIVATE void AddToWeakNativeContextList(Tagged<Context> context);
 
-  void set_allocation_sites_list(
-      Tagged<UnionOf<Smi, Undefined, AllocationSiteWithWeakNext>> object) {
-    allocation_sites_list_ = object;
-  }
-  Tagged<UnionOf<Smi, Undefined, AllocationSiteWithWeakNext>>
-  allocation_sites_list() {
-    return allocation_sites_list_;
-  }
-
   void set_dirty_js_finalization_registries_list(Tagged<Object> object) {
     dirty_js_finalization_registries_list_ = object;
   }
@@ -546,17 +521,6 @@ class Heap final {
   Tagged<Object> dirty_js_finalization_registries_list_tail() {
     return dirty_js_finalization_registries_list_tail_;
   }
-
-  // Used in CreateAllocationSiteStub and the (de)serializer.
-  Address allocation_sites_list_address() {
-    return reinterpret_cast<Address>(&allocation_sites_list_);
-  }
-
-  // Traverse all the allocation_sites [nested_site and weak_next] in the list
-  // and foreach call the visitor
-  void ForeachAllocationSite(
-      Tagged<Object> list,
-      const std::function<void(Tagged<AllocationSite>)>& visitor);
 
   // Number of mark-sweeps.
   int ms_count() const { return ms_count_; }
@@ -602,6 +566,7 @@ class Heap final {
   }
 
   bool IsGCWithMainThreadStack() const;
+  V8_EXPORT_PRIVATE bool CanCollectCppHeapWithStack() const;
 
   // This method is only safe to use in a safepoint.
   V8_EXPORT_PRIVATE bool IsGCWithStack() const;
@@ -634,6 +599,7 @@ class Heap final {
   V8_EXPORT_PRIVATE void ResizeArrayBufferExtension(
       ArrayBufferExtension* extension, int64_t delta);
   void DetachArrayBufferExtension(ArrayBufferExtension* extension);
+  void AccountMarkedArrayBufferExtension(size_t bytes);
 
   V8_EXPORT_PRIVATE void ExpandNewSpaceSizeForTesting();
   V8_EXPORT_PRIVATE void ReduceNewSpaceSizeForTesting();
@@ -647,7 +613,8 @@ class Heap final {
 #endif  // DEBUG
 
   void RecordStats(HeapStats* stats);
-  V8_EXPORT_PRIVATE void ReportStatsAsCrashKeys(const HeapStats& heap_stats);
+  V8_EXPORT_PRIVATE static void ReportStatsAsCrashKeys(
+      const HeapStats& heap_stats);
 
   bool MeasureMemory(std::unique_ptr<v8::MeasureMemoryDelegate> delegate,
                      v8::MeasureMemoryExecution execution);
@@ -671,6 +638,11 @@ class Heap final {
 
   // For post mortem debugging.
   void RememberUnmappedPage(Address page, bool compacted);
+
+  // Tracks pages that may contain old-to-new slots.
+  V8_EXPORT_PRIVATE void RegisterPageWithOldToNewSlots(MutablePage* page);
+  void ClearPagesWithOldToNewSlots();
+  const std::vector<MutablePage*>& CollectPagesWithOldToNewSlots();
 
   V8_EXPORT_PRIVATE uint64_t external_memory_hard_limit();
 
@@ -722,8 +694,9 @@ class Heap final {
   // Initialization. ===========================================================
   // ===========================================================================
 
+  // Configures the heap, creating a default CppHeap if `cpp_heap` is null.
   void ConfigureHeap(const v8::ResourceConstraints& constraints,
-                     v8::CppHeap& cpp_heap);
+                     std::unique_ptr<v8::CppHeap> cpp_heap);
   void ConfigureHeapDefault();
 
   // Prepares the heap, setting up for deserialization.
@@ -771,10 +744,7 @@ class Heap final {
   V8_INLINE Address NewSpaceLimit();
 
   NewSpace* new_space() const { return new_space_; }
-  inline PagedNewSpace* paged_new_space() const;
-  inline SemiSpaceNewSpace* semi_space_new_space() const;
   OldSpace* old_space() const { return old_space_; }
-  inline StickySpace* sticky_space() const;
   CodeSpace* code_space() const { return code_space_; }
   SharedSpace* shared_space() const { return shared_space_; }
   OldLargeObjectSpace* lo_space() const { return lo_space_; }
@@ -865,10 +835,6 @@ class Heap final {
     return mark_compact_collector_.get();
   }
 
-  MinorMarkSweepCollector* minor_mark_sweep_collector() {
-    return minor_mark_sweep_collector_.get();
-  }
-
   Sweeper* sweeper() { return sweeper_.get(); }
 
   ArrayBufferSweeper* array_buffer_sweeper() const {
@@ -891,6 +857,18 @@ class Heap final {
   inline Address code_range_base();
 
   LocalHeap* main_thread_local_heap() { return main_thread_local_heap_; }
+
+  // Must be called inside a safepoint (or global safepoint for the shared space
+  // isolate). Returns true if the heap may currently contain partially
+  // initialized objects (from deserialization or pending object initialization
+  // scopes on any LocalHeap). Heap walkers that rely on full object invariants
+  // (such as post-GC heap snapshots or ObjectStatsCollector) must not run while
+  // this is true.
+  V8_EXPORT_PRIVATE bool HasPartiallyInitializedObjects();
+
+  // Writes a heap snapshot to disk after GC unless partially initialized
+  // objects exist on the heap.
+  void WriteSnapshotToDiskAfterGC();
 
   Heap* AsHeap() { return this; }
 
@@ -928,7 +906,7 @@ class Heap final {
   V8_INLINE void SetWasmCanonicalRtts(Tagged<WeakFixedArray> rtts);
   V8_INLINE void SetWasmSharedCanonicalRtts(Tagged<WeakFixedArray> rtts);
   V8_INLINE void SetJSToWasmWrappers(
-      Tagged<WeakFixedArray> js_to_wasm_wrappers);
+      Tagged<ProtectedWeakFixedArray> js_to_wasm_wrappers);
 #endif
 
   StrongRootsEntry* RegisterStrongRoots(const char* label, FullObjectSlot start,
@@ -936,6 +914,9 @@ class Heap final {
   void UnregisterStrongRoots(StrongRootsEntry* entry);
   void UpdateStrongRoots(StrongRootsEntry* entry, FullObjectSlot start,
                          FullObjectSlot end);
+#ifdef DEBUG
+  bool ContainsStrongRoot(LocalHeap* local_heap, FullObjectSlot slot);
+#endif
 
   void SetBuiltinsConstantsTable(Tagged<FixedArray> cache);
   void SetDetachedContexts(Tagged<WeakArrayList> detached_contexts);
@@ -1027,7 +1008,8 @@ class Heap final {
   // until eventually CollectAllAvailableGarbage() is invoked as last resort GC.
   V8_EXPORT_PRIVATE void CollectGarbageWithRetry(
       LocalHeap* local_heap, AllocationSpace space,
-      GarbageCollectionReason gc_reason);
+      GarbageCollectionReason gc_reason,
+      const GCCallbackFlags gc_callback_flags = kNoGCCallbackFlags);
 
   using GetExternallyAllocatedMemoryInBytesCallback =
       v8::Isolate::GetExternallyAllocatedMemoryInBytesCallback;
@@ -1083,7 +1065,6 @@ class Heap final {
 
   // Used for query incremental marking status in generated code.
   uint8_t* IsMarkingFlagAddress();
-  uint8_t* IsMinorMarkingFlagAddress();
 
   void ClearRecordedSlotRange(
       Address start, Address end,
@@ -1112,15 +1093,13 @@ class Heap final {
   V8_EXPORT_PRIVATE void StartIncrementalMarking(
       GCFlags gc_flags, GarbageCollectionReason gc_reason,
       GCCallbackFlags gc_callback_flags = GCCallbackFlags::kNoGCCallbackFlags,
-      GarbageCollector collector = GarbageCollector::MARK_COMPACTOR,
       const char* reason = "missing reason");
 
   V8_EXPORT_PRIVATE void StartIncrementalMarkingOnInterrupt();
 
   V8_EXPORT_PRIVATE void StartIncrementalMarkingIfAllocationLimitIsReached(
       LocalHeap* local_heap, GCFlags gc_flags,
-      GCCallbackFlags gc_callback_flags = GCCallbackFlags::kNoGCCallbackFlags,
-      std::optional<GarbageCollectionReason> gc_reason = std::nullopt);
+      GCCallbackFlags gc_callback_flags = GCCallbackFlags::kNoGCCallbackFlags);
 
   // Synchronously finalizes incremental marking.
   V8_EXPORT_PRIVATE void FinalizeIncrementalMarkingAtomically(
@@ -1134,7 +1113,8 @@ class Heap final {
   void CompleteSweepingYoung(CompleteSweepingReason reason);
 
   // Ensures that sweeping is finished for that object's page.
-  void EnsureSweepingCompletedForObject(Tagged<HeapObject> object);
+  V8_EXPORT_PRIVATE void EnsureSweepingCompletedForObject(
+      Tagged<HeapObject> object);
 
   HeapGrowingMode CurrentHeapGrowingMode();
 
@@ -1186,13 +1166,17 @@ class Heap final {
   void SetDeoptPCOffsetAfterAdaptShadowStack(int pc_offset);
   void SetInterpreterEntryReturnPCOffset(int pc_offset);
 
-  void DeoptMarkedAllocationSites();
-
   // ===========================================================================
   // Unified heap (C++) support. ===============================================
   // ===========================================================================
 
-  v8::CppHeap* cpp_heap() const { return cpp_heap_; }
+  CppHeap* cpp_heap() const { return cpp_heap_.get(); }
+  v8::CppHeap* v8_cpp_heap() const;
+
+  // Returns the isolate that the CppHeap which allocated the cppgc object
+  // `object` is attached to, or null once it's detached (e.g. in its final GC
+  // during the isolate's teardown).
+  static Isolate* IsolateForCppHeapFinalizers(const void* object);
 
   std::optional<StackState> overridden_stack_state() const;
 
@@ -1221,9 +1205,16 @@ class Heap final {
   // Registers an external string.
   inline void RegisterExternalString(Tagged<String> string);
 
-  // Finalizes an external string by deleting the associated external
-  // data and clearing the resource pointer.
-  inline void FinalizeExternalString(Tagged<String> string);
+  // Accounts the payload of an external string's resource.
+  void IncrementExternalStringBytes(size_t bytes) {
+    external_string_bytes_ += bytes;
+  }
+
+  // Unaccounts the payload of an external string's resource.
+  void DecrementExternalStringBytes(size_t bytes) {
+    DCHECK_GE(external_string_bytes_, bytes);
+    external_string_bytes_ -= bytes;
+  }
 
   // ===========================================================================
   // Methods checking/returning the space of a given object/address. ===========
@@ -1308,8 +1299,6 @@ class Heap final {
   // GC statistics. ============================================================
   // ===========================================================================
 
-  // Returns the maximum amount of memory reserved for the heap.
-  V8_EXPORT_PRIVATE size_t MaxReserved() const;
   size_t MaxSemiSpaceSize() { return max_semi_space_size_; }
   size_t InitialSemiSpaceSize() { return initial_semispace_size_; }
   V8_EXPORT_PRIVATE size_t MaxOldGenerationSize();
@@ -1401,6 +1390,19 @@ class Heap final {
     survived_since_last_expansion_ += survived;
   }
 
+  // Records whether the scavenge that just finished had a high survival rate
+  // based on the bytes that survived in regular (non-large) young pages. Needs
+  // to be invoked after the scavenge but before the young generation is
+  // resized.
+  void UpdateHighYoungGenerationSurvivalRate(size_t survived_bytes);
+
+  // Returns true if the last scavenge had a high survival rate, i.e., at least
+  // --scavenger-high-survival-threshold percent of the young generation
+  // capacity survived.
+  bool HasHighYoungGenerationSurvivalRate() const {
+    return high_young_generation_survival_rate_;
+  }
+
   V8_EXPORT_PRIVATE uint64_t NewSpaceAllocationCounter() const;
 
   void SetNewSpaceAllocationCounterForTesting(size_t new_value) {
@@ -1426,6 +1428,8 @@ class Heap final {
   }
 
   GCEpoch gc_count() const { return gc_count_; }
+
+  void reset_stress_compaction_gc_count() { stress_compaction_gc_count_ = 0; }
 
   bool is_current_gc_forced() const { return is_current_gc_forced_; }
 
@@ -1454,9 +1458,6 @@ class Heap final {
   // Excludes external memory held by those objects.
   V8_EXPORT_PRIVATE size_t YoungGenerationSizeOfObjects() const;
 
-  // Returns the amount of wasted bytes in new spaces.
-  V8_EXPORT_PRIVATE size_t YoungGenerationWastedBytes() const;
-
   // Returns the amount of bytes in new space not available for allocation,
   // including bytes allocated and wasted.
   V8_EXPORT_PRIVATE size_t YoungGenerationConsumedBytes() const;
@@ -1477,7 +1478,7 @@ class Heap final {
   V8_EXPORT_PRIVATE size_t OldGenerationAllocationLimitForTesting() const;
   V8_EXPORT_PRIVATE size_t GlobalAllocationLimitForTesting() const;
 
-  V8_EXPORT_PRIVATE size_t GetExternalStrinBytesForTesting() const;
+  V8_EXPORT_PRIVATE uint64_t GetExternalStringBytesForTesting() const;
 
   // We allow incremental marking to overshoot the V8 and global allocation
   // limit for performance reasons. If the overshoot is too large then we are
@@ -1522,20 +1523,7 @@ class Heap final {
 
   // Creates a filler object and returns a heap object immediately after it.
   V8_EXPORT_PRIVATE Tagged<HeapObject> PrecedeWithFiller(
-      Tagged<HeapObject> object, int filler_size);
-
-  // Creates a filler object and returns a heap object immediately after it.
-  // Unlike `PrecedeWithFiller` this method will not perform slot verification
-  // since this would race on background threads.
-  V8_EXPORT_PRIVATE Tagged<HeapObject> PrecedeWithFillerBackground(
-      Tagged<HeapObject> object, int filler_size);
-
-  // Creates a filler object if needed for alignment and returns a heap object
-  // immediately after it. If any space is left after the returned object,
-  // another filler object is created so the over allocated memory is iterable.
-  V8_WARN_UNUSED_RESULT Tagged<HeapObject> AlignWithFillerBackground(
-      Tagged<HeapObject> object, int object_size, int allocation_size,
-      AllocationAlignment alignment);
+      Tagged<HeapObject> object, int filler_size, Executability executability);
 
   // Allocate an external backing store with the given allocation callback.
   // If the callback fails (indicated by a nullptr result) then this function
@@ -1610,15 +1598,6 @@ class Heap final {
   // ===========================================================================
 
   bool sweeping_in_progress() const { return sweeper_->sweeping_in_progress(); }
-  bool sweeping_in_progress_for_space(AllocationSpace space) const {
-    return sweeper_->sweeping_in_progress_for_space(space);
-  }
-  bool minor_sweeping_in_progress() const {
-    return sweeper_->minor_sweeping_in_progress();
-  }
-  bool major_sweeping_in_progress() const {
-    return sweeper_->major_sweeping_in_progress();
-  }
 
   // Used on Minor GCs to finish sweeping for Major GCs if the sweeper tasks
   // have run out of work. Finishes sweeping using EnsureSweepingCompleted() -
@@ -1633,7 +1612,6 @@ class Heap final {
   // Note: Can only be called safely from main thread.
   V8_EXPORT_PRIVATE void EnsureSweepingCompleted(
       SweepingForcedFinalizationMode mode, CompleteSweepingReason reason);
-  void EnsureYoungSweepingCompleted();
   void EnsureQuarantinedPagesSweepingCompleted();
 
   // =============================================================================
@@ -1644,7 +1622,7 @@ class Heap final {
 
 #ifdef DEBUG
   void VerifyCountersAfterSweeping();
-  void VerifyCountersBeforeConcurrentSweeping(GarbageCollector collector);
+  void VerifyCountersBeforeConcurrentSweeping();
   void VerifyCommittedPhysicalMemory();
 
   void Print();
@@ -1675,9 +1653,6 @@ class Heap final {
   // over all objects.
   V8_EXPORT_PRIVATE void MakeHeapIterable(CompleteSweepingReason reason);
 
-  V8_EXPORT_PRIVATE void Unmark();
-  V8_EXPORT_PRIVATE void DeactivateMajorGCInProgressFlag();
-
   // Free all LABs in the heap.
   V8_EXPORT_PRIVATE void FreeLinearAllocationAreas();
 
@@ -1705,8 +1680,6 @@ class Heap final {
     return &non_atomic_marking_state_;
   }
 
-  PretenuringHandler* pretenuring_handler() { return &pretenuring_handler_; }
-
   bool IsInlineAllocationEnabled() const { return inline_allocation_enabled_; }
 
   // Returns the amount of external memory registered since last global gc.
@@ -1728,24 +1701,18 @@ class Heap final {
   HeapAllocator* allocator() { return heap_allocator_; }
   const HeapAllocator* allocator() const { return heap_allocator_; }
 
-  bool use_new_space() const {
-    DCHECK_IMPLIES(new_space(), !v8_flags.sticky_mark_bits);
-    return new_space() || v8_flags.sticky_mark_bits;
-  }
-
   bool IsNewSpaceAllowedToGrowAboveTargetCapacity() const;
 
  private:
   class AllocationTrackerForDebugging;
 
-  void AttachCppHeap(v8::CppHeap* cpp_heap);
+  void AttachCppHeap(std::unique_ptr<CppHeap> cpp_heap);
 
   using ExternalStringTableUpdaterCallback =
       Tagged<String> (*)(Heap* heap, FullObjectSlot pointer);
 
   // External strings table is a place where all external strings are
-  // registered.  We need to keep track of such strings to properly
-  // finalize them.
+  // registered.
   class ExternalStringTable {
    public:
     explicit ExternalStringTable(Heap* heap) : heap_(heap) {}
@@ -1763,20 +1730,14 @@ class Heap final {
     // called after each Iterate*() that modified the strings.
     void CleanUp();
 
-    // Finalize all registered external strings and clear tables.
-    void TearDown();
-
     void UpdateReferences(
         Heap::ExternalStringTableUpdaterCallback updater_func);
-
-    size_t GetBytes() const { return bytes_; }
 
    private:
     void Verify();
 
     Heap* const heap_;
 
-    size_t bytes_{0};
     std::vector<TaggedBase> old_strings_;
     // Used to protect access with --shared-string-table.
     base::Mutex mutex_;
@@ -1788,7 +1749,6 @@ class Heap final {
 
   static const int kYoungSurvivalRateHighThreshold = 90;
   static const int kYoungSurvivalRateAllowedDeviation = 15;
-  static const int kOldSurvivalRateLowThreshold = 10;
 
   static const int kMaxMarkCompactsInIdleRound = 7;
 
@@ -1834,10 +1794,10 @@ class Heap final {
                                 GarbageCollectionReason gc_reason,
                                 const char* collector_reason);
 
-  void PerformHeapVerification();
+  void PerformHeapVerification(
+      std::optional<GarbageCollector> after_gc = std::nullopt);
   void VerifyEmptySharedHeap();
-  std::vector<Isolate*> PauseConcurrentThreadsInClients(
-      GarbageCollector collector);
+  std::vector<Isolate*> PauseConcurrentThreadsInClients();
   void ResumeConcurrentThreadsInClients(std::vector<Isolate*> paused_clients);
 
   // For static-roots builds, pads the object to the required size.
@@ -1856,20 +1816,11 @@ class Heap final {
       base::StrongAlias<struct VerifyNoSlotsRecordedTag, bool>;
 
   // Creates a filler object in the specified memory area. This method is the
-  // internal method used by all CreateFillerObjectAtXXX-methods.
+  // internal method used by CreateFillerObjectAt.
   void CreateFillerObjectAtRaw(const WritableFreeSpace& free_space,
                                ClearFreedMemoryMode clear_memory_mode,
                                ClearRecordedSlots clear_slots_mode,
                                VerifyNoSlotsRecorded verify_no_slots_recorded);
-
-  // Deopts all code that contains allocation instruction which are tenured or
-  // not tenured. Moreover it clears the pretenuring allocation site statistics.
-  void ResetAllAllocationSitesDependentCode(AllocationType allocation);
-
-  // Evaluates local pretenuring for the old space and calls
-  // ResetAllTenuredAllocationSitesDependentCode if too many objects died in
-  // the old space.
-  void EvaluateOldSpaceLocalPretenuring(uint64_t size_of_objects_before_gc);
 
   // Record statistics after garbage collection.
   void ReportStatisticsAfterGC();
@@ -1888,8 +1839,10 @@ class Heap final {
 
   enum class ResizeNewSpaceMode { kShrink, kGrow, kNone };
   ResizeNewSpaceMode ShouldResizeNewSpace();
+  // Returns true if the young generation should grow earlier and faster than
+  // usual because of a high survival rate (see --scavenger-fast-growth).
+  bool ShouldGrowYoungGenerationFast();
 
-  void StartResizeNewSpace();
   void ResizeNewSpace();
   void ExpandNewSpaceSize();
   void ReduceNewSpaceSize();
@@ -1910,7 +1863,7 @@ class Heap final {
 
   void CompleteArrayBufferSweeping();
 
-  bool InvokeNearHeapLimitCallback();
+  V8_EXPORT_PRIVATE bool InvokeNearHeapLimitCallback();
 
   void InvokeIncrementalMarkingPrologueCallbacks();
   void InvokeIncrementalMarkingEpilogueCallbacks();
@@ -1938,9 +1891,6 @@ class Heap final {
   // Performs a major collection in the whole heap.
   void MarkCompact();
 
-  // Performs a minor collection of just the young generation.
-  void MinorMarkSweep();
-
   // Code to be run before and after mark-compact.
   void MarkCompactPrologue();
   void MarkCompactEpilogue();
@@ -1950,7 +1900,6 @@ class Heap final {
 
   void ProcessAllWeakReferences(WeakObjectRetainer* retainer);
   void ProcessNativeContexts(WeakObjectRetainer* retainer);
-  void ProcessAllocationSites(WeakObjectRetainer* retainer);
   void ProcessDirtyJSFinalizationRegistries(WeakObjectRetainer* retainer);
   void ProcessWeakListRoots(WeakObjectRetainer* retainer);
 
@@ -1963,10 +1912,9 @@ class Heap final {
 
   void UpdateTotalGCTime(base::TimeDelta duration);
 
-  bool IsIneffectiveMarkCompact(size_t old_generation_size, size_t global_size,
+  bool IsIneffectiveMarkCompact(size_t old_generation_size,
                                 double mutator_utilization);
   void CheckIneffectiveMarkCompact(size_t old_generation_size,
-                                   size_t global_size,
                                    double mutator_utilization);
 
   // ===========================================================================
@@ -2019,21 +1967,18 @@ class Heap final {
   std::pair<IncrementalMarkingLimit, const char*>
   IncrementalMarkingLimitReached();
 
+  // Checks whether an atomic major GC should be triggered because the old
+  // generation or global allocation limit was reached (used when incremental
+  // marking is disabled).
+  bool ShouldTriggerAtomicMajorGCOnAllocationLimit();
+
   bool ShouldStressCompaction() const;
 
   void RecomputeLimits(GarbageCollector collector);
 
-  struct LimitsComputationResult {
-    size_t old_generation_allocation_limit;
-    size_t global_allocation_limit;
-  };
-
   // ===========================================================================
   // GC Tasks. =================================================================
   // ===========================================================================
-
-  V8_EXPORT_PRIVATE void StartMinorMSConcurrentMarkingIfNeeded();
-  bool MinorMSSizeTaskTriggerReached() const;
 
   MinorGCJob* minor_gc_job() { return minor_gc_job_.get(); }
 
@@ -2106,8 +2051,9 @@ class Heap final {
 
   bool IsStressingScavenge();
 
+  void SetMarkingFlag(IsolateMarkingFlag flag, bool value);
   void SetIsMarkingFlag(bool value);
-  V8_EXPORT_PRIVATE void SetIsMinorMarkingFlag(bool value);
+  void SetIsSharedMarkingFlag(bool value);
 
   V8_EXPORT_PRIVATE size_t PromotedSinceLastGC();
 
@@ -2129,13 +2075,8 @@ class Heap final {
 
   size_t initial_max_old_generation_size_threshold_ = 0;
 
-  // True if initial heap size was provided by the embedder.
-  bool initial_size_overwritten_ = false;
-
-  // True if the old space size was preconfigured. This is different from
-  // initial_size_overwritten_ because it is not also minimum and because of
-  // different behavior in NotifyContextDisposed().
-  bool preconfigured_old_generation_size_ = false;
+  // See HasHighYoungGenerationSurvivalRate().
+  bool high_young_generation_survival_rate_ = false;
 
   size_t old_generation_capacity_after_bootstrap_ = 0;
 
@@ -2221,11 +2162,24 @@ class Heap final {
   // This is tracked when specifying --fuzzer-gc-analysis.
   std::atomic<double> max_marking_limit_reached_ = 0.0;
 
+  class StacklessMajorGCTask;
+
+  void ScheduleStacklessMajorGCTaskIfNeeded(GCFlags gc_flags);
+  void CancelStacklessMajorGCTaskIfScheduled();
+
   // How many mark-sweep collections happened.
   uint32_t ms_count_ = 0;
 
+  CancelableTaskManager::Id stackless_major_gc_task_id_ =
+      CancelableTaskManager::kInvalidTaskId;
+  GCFlags deferred_stackless_gc_flags_ = GCFlag::kNoFlags;
+
   // How many gc happened.
   GCEpoch gc_count_ = kInitialGCEpoch;
+
+  // How many GCs happened since the last reset, used for --stress-compaction
+  // cadence.
+  uint32_t stress_compaction_gc_count_ = 0;
 
   // The number of Mark-Compact garbage collections that are considered as
   // ineffective. See IsIneffectiveMarkCompact() predicate.
@@ -2243,8 +2197,6 @@ class Heap final {
   // {native_contexts_list_} is an Address instead of an Object to allow the use
   // of atomic accessors.
   std::atomic<Address> native_contexts_list_;
-  Tagged<UnionOf<Smi, Undefined, AllocationSiteWithWeakNext>>
-      allocation_sites_list_ = Smi::zero();
   Tagged<Object> dirty_js_finalization_registries_list_ = Smi::zero();
   // Weak list tails.
   Tagged<Object> dirty_js_finalization_registries_list_tail_ = Smi::zero();
@@ -2280,7 +2232,6 @@ class Heap final {
   std::unique_ptr<GCTracer> tracer_;
   std::unique_ptr<Sweeper> sweeper_;
   std::unique_ptr<MarkCompactCollector> mark_compact_collector_;
-  std::unique_ptr<MinorMarkSweepCollector> minor_mark_sweep_collector_;
   std::unique_ptr<ScavengerCollector> scavenger_collector_;
   std::unique_ptr<ArrayBufferSweeper> array_buffer_sweeper_;
 
@@ -2314,14 +2265,9 @@ class Heap final {
   std::unique_ptr<CodeRange> code_range_;
 #endif
 
-  // V8 configuration where V8 owns the heap which is either created or passed
-  // in during Isolate initialization.
-  std::unique_ptr<CppHeap> owning_cpp_heap_;
-  // Deprecated API where the heap is owned by the embedder. This field is
-  // always set, independent of which CppHeap configuration (owned, unowned) is
-  // used. As soon as Isolate::AttachCppHeap() is removed, this field should
-  // also be removed and we should exclusively rely on the owning version.
-  v8::CppHeap* cpp_heap_ = nullptr;
+  // The CppHeap owned by V8, which is either created or passed in during
+  // Isolate initialization.
+  std::unique_ptr<CppHeap> cpp_heap_;
   EmbedderRootsHandler* embedder_roots_handler_ =
       nullptr;  // Owned by the embedder.
 
@@ -2334,6 +2280,9 @@ class Heap final {
   base::Mutex strong_roots_mutex_;
 
   base::Mutex heap_expansion_mutex_;
+
+  base::Mutex old_to_new_pages_mutex_;
+  std::vector<MutablePage*> old_to_new_pages_;
 
   bool need_to_remove_stress_concurrent_allocation_observer_ = false;
 
@@ -2379,6 +2328,8 @@ class Heap final {
       GarbageCollector::SCAVENGER;
 
   ExternalStringTable external_string_table_;
+  // Total payload size of all external string resources.
+  uint64_t external_string_bytes_ = 0;
 
   const AllocationType allocation_type_for_in_place_internalizable_strings_;
 
@@ -2411,18 +2362,12 @@ class Heap final {
   MarkingState marking_state_;
   NonAtomicMarkingState non_atomic_marking_state_;
 
-  PretenuringHandler pretenuring_handler_;
-
-  // This field is used only when not running with MinorMS.
-  ResizeNewSpaceMode resize_new_space_mode_ = ResizeNewSpaceMode::kNone;
-
-  std::unique_ptr<MemoryBalancer> mb_;
-
   class GCHintState {
    public:
-    explicit GCHintState(const double max_time_ms, perfetto::NamedTrack track,
-                         perfetto::StaticString track_tag)
-        : max_time_ms_(max_time_ms), track_(track), tag_(track_tag) {}
+    GCHintState(const double max_time_ms, const char* track_name,
+                const char* track_tag,
+                const perfetto::NamedTrack& parent_track);
+    ~GCHintState();
     bool IsActive(const Heap* heap) const;
     bool IsInitialized() const;
     void NotifyStarted(Heap* heap);
@@ -2439,20 +2384,17 @@ class Heap final {
     // Maximum time spent in high responsiveness mode.
     const double max_time_ms_;
     // Track used to record whether or not high responsiveness mode is active.
-    perfetto::NamedTrack track_;
+    std::unique_ptr<perfetto::NamedTrack> track_;
     // What to tag |track_| with when high responsiveness mode is active.
-    perfetto::StaticString tag_;
+    const char* const tag_;
   };
 
-  perfetto::NamedTrack tracing_track_;
+  std::unique_ptr<perfetto::NamedTrack> tracing_track_;
 
-  GCHintState loading_state_{kMaxLoadTimeMs,
-                             perfetto::NamedTrack{"Loading", 0, tracing_track_},
-                             "IsLoading"};
-  GCHintState input_handling_state_{
-      kMaxInputHandlingTimeMs,
-      perfetto::NamedTrack{"InputHandling", 0, tracing_track_},
-      "IsInputHandling"};
+  GCHintState loading_state_{kMaxLoadTimeMs, "Loading", "IsLoading",
+                             *tracing_track_};
+  GCHintState input_handling_state_{kMaxInputHandlingTimeMs, "InputHandling",
+                                    "IsInputHandling", *tracing_track_};
 
   // On-stack address used for selective consevative stack scanning. No value
   // means that selective conservative stack scanning is not enabled.
@@ -2485,40 +2427,34 @@ class Heap final {
   friend class HeapLimits;
   friend struct HeapLimitBounds;
   friend class HeapObjectIterator;
+  friend class HeapVerification;
   friend class HeapVerifier;
   friend class IgnoreLocalGCRequests;
   friend class IncrementalMarking;
   friend class IncrementalMarkingJob;
   friend class LargeObjectSpace;
+  friend class LimitBasedMemoryReducer;
   friend class LocalHeap;
   friend class MarkingBarrier;
   friend class OldLargeObjectSpace;
   template <typename ConcreteVisitor>
   friend class MarkingVisitorBase;
   friend class MarkCompactCollector;
-  friend class MemoryBalancer;
   friend class MinorGCJob;
-  friend class MinorGCTaskObserver;
-  friend class MinorMarkSweepCollector;
-  friend class MinorMSIncrementalMarkingTaskObserver;
   friend class NewLargeObjectSpace;
   friend class NewSpace;
+  friend class NewSpaceAllocatorPolicy;
   friend class NormalPage;
   friend class ObjectStatsCollector;
-  friend class PagedNewSpaceAllocatorPolicy;
   friend class PagedSpaceAllocatorPolicy;
-  friend class PagedSpaceBase;
-  friend class PagedSpaceForNewSpace;
+  friend class PagedSpace;
   friend class PauseAllocationObserversScope;
-  friend class PretenuringHandler;
   friend class ReadOnlyRoots;
   friend class DisableConservativeStackScanningScopeForTesting;
   friend class Scavenger;
   friend class ScavengerCollector;
   friend class ScavengerWeakObjectsProcessor;
   friend class ScheduleMinorGCTaskObserver;
-  friend class SemiSpaceNewSpace;
-  friend class SemiSpaceNewSpaceAllocatorPolicy;
   friend class StressConcurrentAllocationObserver;
   friend class Space;
   friend class SpaceWithLinearArea;
@@ -2535,8 +2471,6 @@ class Heap final {
   // The Isolate constructs us.
   friend class Isolate;
 
-  // Used in cctest and unittests.
-  friend class heap::HeapTester;
   FRIEND_TEST(SpacesTest, InlineAllocationObserverCadence);
   FRIEND_TEST(SpacesTest, AllocationObserver);
   FRIEND_TEST(MinimalStackTest, MinimalStackInTurbofanAllocate);
@@ -2618,6 +2552,7 @@ using TraceRingBuffer = char[Heap::kTraceRingBufferSize + 1];
   V(ByteSize, memory_allocator_capacity)    \
   V(ByteSize, malloced_memory)              \
   V(ByteSize, malloced_peak_memory)         \
+  V(ByteSize, max_old_generation_size)      \
   V(size_t, isolate_count)                  \
   V(size_t, native_context_count)           \
   V(size_t, last_os_error)                  \
@@ -2839,7 +2774,7 @@ class V8_NODISCARD DisableConservativeStackScanningScopeForTesting {
 
 class V8_NODISCARD CppClassNamesAsHeapObjectNameScope final {
  public:
-  explicit CppClassNamesAsHeapObjectNameScope(v8::CppHeap* heap);
+  explicit CppClassNamesAsHeapObjectNameScope(CppHeap* heap);
   ~CppClassNamesAsHeapObjectNameScope();
 
  private:

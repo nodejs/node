@@ -9,6 +9,8 @@
 #ifndef LLVM_LIBC_SRC___SUPPORT_PRINTF_CORE_PRINTF_CONFIG_H
 #define LLVM_LIBC_SRC___SUPPORT_PRINTF_CORE_PRINTF_CONFIG_H
 
+#include "src/__support/macros/properties/types.h"
+
 // The index array buffer is always initialized when printf is called. In cases
 // where index mode is necessary but memory is limited, or when index mode
 // performance is important and memory is available, this compile option
@@ -46,7 +48,6 @@
 // LIBC_COPT_FLOAT_TO_STR_USE_DYADIC_FLOAT
 // LIBC_COPT_FLOAT_TO_STR_USE_DYADIC_FLOAT_LD
 // LIBC_COPT_FLOAT_TO_STR_USE_INT_CALC
-// LIBC_COPT_FLOAT_TO_STR_NO_TABLE
 // LIBC_COPT_PRINTF_HEX_LONG_DOUBLE
 
 // TODO(michaelrj): Move the other printf configuration options into this file.

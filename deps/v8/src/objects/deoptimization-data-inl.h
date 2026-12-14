@@ -25,7 +25,7 @@ DEFINE_DEOPT_ELEMENT_ACCESSORS(InlinedFunctionCount, Smi)
 DEFINE_DEOPT_ELEMENT_ACCESSORS(ProtectedLiteralArray,
                                ProtectedDeoptimizationLiteralArray)
 DEFINE_DEOPT_ELEMENT_ACCESSORS(LiteralArray, DeoptimizationLiteralArray)
-DEFINE_DEOPT_ELEMENT_ACCESSORS(OsrBytecodeOffset, Smi)
+DEFINE_DEOPT_ELEMENT_ACCESSORS(OsrBytecodeArray, BytecodeArrayOrSmi)
 DEFINE_DEOPT_ELEMENT_ACCESSORS(OsrPcOffset, Smi)
 DEFINE_DEOPT_ELEMENT_ACCESSORS(OptimizationId, Smi)
 DEFINE_DEOPT_ELEMENT_ACCESSORS(WrappedSharedFunctionInfo,
@@ -58,7 +58,7 @@ void DeoptimizationData::SetBytecodeOffset(int i, BytecodeOffset value) {
 }
 
 uint32_t DeoptimizationData::DeoptCount() const {
-  uint32_t len = ulength().value();
+  const uint32_t len = length().value();
   DCHECK_GE(len, kFirstDeoptEntryIndex);
   return (len - kFirstDeoptEntryIndex) / kDeoptEntrySize;
 }

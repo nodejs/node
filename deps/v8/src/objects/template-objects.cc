@@ -75,7 +75,7 @@ DirectHandle<JSArray> TemplateObjectDescription::GetTemplateObject(
       // object matching the given function_literal_id + slot_id.
       // TODO(leszeks): Consider keeping this list sorted for faster lookup.
       const uint32_t cached_templates_length =
-          cached_templates->ulength().value();
+          cached_templates->length().value();
       for (uint32_t i = 0; i < cached_templates_length; i++) {
         Tagged<JSArray> template_object =
             Cast<JSArray>(cached_templates->get(i));
@@ -126,7 +126,7 @@ DirectHandle<JSArray> TemplateObjectDescription::GetTemplateObject(
   DCHECK_EQ(Cast<EphemeronHashTable>(native_context->template_weakmap())
                 ->Lookup(script, hash),
             *cached_templates);
-  DCHECK_EQ(cached_templates->get(cached_templates->ulength().value() - 1),
+  DCHECK_EQ(cached_templates->get(cached_templates->length().value() - 1),
             *template_object);
 
   return template_object;

@@ -5,6 +5,9 @@
 #ifndef V8_EXECUTION_ISOLATE_DATA_H_
 #define V8_EXECUTION_ISOLATE_DATA_H_
 
+#include <type_traits>
+
+#include "include/cppgc/internal/caged-heap.h"
 #include "include/cppgc/macros.h"
 #include "src/builtins/builtins.h"
 #include "src/codegen/constants-arch.h"
@@ -25,6 +28,7 @@
 namespace v8 {
 namespace internal {
 
+class AllocationSiteCache;
 class Isolate;
 class MicrotaskQueue;
 class TrustedPointerPublishingScope;
@@ -97,11 +101,25 @@ class IsolateData final {
 #endif
         stack_guard_(isolate),
         handle_scope_implementer_()
+#ifdef V8_COMPRESS_POINTERS
+        ,
+#ifdef CPPGC_CAGED_HEAP
+        cpp_heap_cage_base_(cppgc::internal::CagedHeapBase::GetBase())
+#else
+        cpp_heap_cage_base_(kNullAddress)
+#endif
+#endif  // V8_COMPRESS_POINTERS
 #ifdef V8_ENABLE_SANDBOX
         ,
         trusted_cage_base_(group->GetTrustedPtrComprCageBase())
-#endif
+#endif  // V8_ENABLE_SANDBOX
   {
+#ifdef V8_COMPRESS_CPPHEAP_POINTERS
+#if !defined(CPPGC_CAGED_HEAP)
+#error "V8_COMPRESS_CPPHEAP_POINTERS requires CPPGC_CAGED_HEAP"
+#endif
+    CHECK_NE(cpp_heap_cage_base_, kNullAddress);
+#endif  // V8_COMPRESS_CPPHEAP_POINTERS
   }
 
   IsolateData(const IsolateData&) = delete;
@@ -163,13 +181,25 @@ class IsolateData final {
   LinearAllocationArea& new_allocation_info() { return new_allocation_info_; }
   LinearAllocationArea& old_allocation_info() { return old_allocation_info_; }
 
-  Address fast_c_call_caller_fp() const { return fast_c_call_caller_fp_; }
-  Address fast_c_call_caller_pc() const { return fast_c_call_caller_pc_; }
-  Address fast_api_call_target() const { return fast_api_call_target_; }
+  Address fast_c_call_caller_fp() const {
+    return thread_local_top_.fast_c_call_caller_fp_;
+  }
+  Address fast_c_call_caller_pc() const {
+    return thread_local_top_.fast_c_call_caller_pc_;
+  }
+  Address fast_api_call_target() const {
+    return thread_local_top_.fast_api_call_target_;
+  }
 
   // The value of kPointerCageBaseRegister.
   Address cage_base() const { return cage_base_; }
   StackGuard* stack_guard() { return &stack_guard_; }
+  bool has_debug_resume_generator_check() const {
+    return has_debug_resume_generator_check_ != 0;
+  }
+  void set_has_debug_resume_generator_check(bool value) {
+    has_debug_resume_generator_check_ = value ? 1 : 0;
+  }
   int32_t* regexp_static_result_offsets_vector() const {
     return regexp_static_result_offsets_vector_;
   }
@@ -198,8 +228,9 @@ class IsolateData final {
   MicrotaskQueue* current_microtask_queue() const {
     return current_microtask_queue_;
   }
-  void set_current_microtask_queue(MicrotaskQueue* queue) {
-    current_microtask_queue_ = queue;
+  void ClearCurrentMicrotaskQueueCache() {
+    current_microtask_native_context_ = Smi::zero();
+    current_microtask_queue_ = nullptr;
   }
   const RootsTable& roots() const { return roots_table_; }
   ExternalReferenceTable* external_reference_table() {
@@ -218,6 +249,8 @@ class IsolateData final {
 #if V8_ENABLE_WEBASSEMBLY
   wasm::StackMemory* active_stack() { return active_stack_; }
   void set_active_stack(wasm::StackMemory* stack) { active_stack_ = stack; }
+  Address wasmfx_arg_buffer() const { return wasmfx_arg_buffer_; }
+  void set_wasmfx_arg_buffer(Address addr) { wasmfx_arg_buffer_ = addr; }
   Tagged<WasmSuspenderObject> active_suspender() { return active_suspender_; }
   void set_active_suspender(Tagged<WasmSuspenderObject> v) {
     active_suspender_ = v;
@@ -239,14 +272,30 @@ class IsolateData final {
     return *reinterpret_cast<const T*>(&raw_arguments_[index].storage_);
   }
   static constexpr uint32_t GetRawArgumentCount() {
-    return arraysize(raw_arguments_);
+    return std::extent_v<decltype(raw_arguments_)>;
+  }
+
+  AllocationSiteCache* allocation_site_cache() const {
+    return allocation_site_cache_;
+  }
+  void set_allocation_site_cache(AllocationSiteCache* cache) {
+    allocation_site_cache_ = cache;
   }
 
   bool stack_is_iterable() const {
     DCHECK(stack_is_iterable_ == 0 || stack_is_iterable_ == 1);
     return stack_is_iterable_ != 0;
   }
-  bool is_marking() const { return is_marking_flag_; }
+  bool is_marking() const {
+    return is_marking_flag_ != IsolateMarkingFlag::kNoMarking;
+  }
+  bool is_shared_marking() const {
+    return is_marking_flag_.contains(IsolateMarkingFlag::kSharedMarking);
+  }
+  IsolateMarkingFlags is_marking_flag() const { return is_marking_flag_; }
+  void set_marking_flag(IsolateMarkingFlag flag, bool value) {
+    is_marking_flag_.set(flag, value);
+  }
 
   // Returns true if this address points to data stored in this instance. If
   // it's the case then the value can be accessed indirectly through the root
@@ -320,9 +369,10 @@ class IsolateData final {
   //
 
   // These flags are regularly checked by write barriers.
-  // Only valid values are 0 or 1.
-  uint8_t is_marking_flag_ = false;
-  uint8_t is_minor_marking_flag_ = false;
+  IsolateMarkingFlags is_marking_flag_ = IsolateMarkingFlag::kNoMarking;
+  // Set when ResumeGeneratorTrampoline must check debug stepping hooks
+  // (Debug::hook_on_function_call() || Debug::has_suspended_generator()).
+  uint8_t has_debug_resume_generator_check_ = 0;
   uint8_t is_shared_space_isolate_flag_ = false;
   uint8_t uses_shared_heap_flag_ = false;
 
@@ -346,9 +396,6 @@ class IsolateData final {
   // case of an error.
   uint8_t error_message_param_;
 
-  // Whether we are using SetPrototypeProperties together with LazyClosures.
-  uint8_t has_lazy_closures_ = 0;
-
   // Ensure the following tables are kSystemPointerSize-byte aligned.
   V8_NO_UNIQUE_ADDRESS uint8_t
       tables_alignment_padding_[kTablesAlignmentPaddingSize];
@@ -365,26 +412,7 @@ class IsolateData final {
   LinearAllocationArea new_allocation_info_;
   LinearAllocationArea old_allocation_info_;
 
-  Address last_young_allocation_;
-
-  // Aligns fast_c_call_XXX fields so that they stay in the same CPU cache line.
-  Address fast_c_call_alignment_padding_[kFastCCallAlignmentPaddingCount];
-
-  // Stores the state of the caller for MacroAssembler::CallCFunction so that
-  // the sampling CPU profiler can iterate the stack during such calls. These
-  // are stored on IsolateData so that they can be stored to with only one move
-  // instruction in compiled code.
-  // Note that the PC field is right before FP. This is necessary for simulator
-  // builds for ARM64. This ensures that the PC is written before the FP with
-  // the stp instruction.
-  struct {
-    // The FP and PC that are saved right before MacroAssembler::CallCFunction.
-    Address fast_c_call_caller_pc_ = kNullAddress;
-    Address fast_c_call_caller_fp_ = kNullAddress;
-  };
-  // The address of the fast API callback right before it's executed from
-  // generated code.
-  Address fast_api_call_target_ = kNullAddress;
+  Address last_young_allocation_ = kNullAddress;
 
   // Used for implementation of LongTaskStats. Counts the number of potential
   // long tasks.
@@ -403,8 +431,9 @@ class IsolateData final {
   // Tables containing pointers to objects outside of the V8 sandbox.
 #ifdef V8_COMPRESS_POINTERS
   ExternalPointerTable external_pointer_table_;
-  ExternalPointerTable* shared_external_pointer_table_ = nullptr;
+  const Address cpp_heap_cage_base_;
   CppHeapPointerTable cpp_heap_pointer_table_;
+  ExternalPointerTable* shared_external_pointer_table_ = nullptr;
 #endif  // V8_COMPRESS_POINTERS
 
 #ifdef V8_ENABLE_SANDBOX
@@ -429,12 +458,21 @@ class IsolateData final {
   // This is data that should be preserved on newly created continuations.
   Tagged<Object> continuation_preserved_embedder_data_ = Smi::zero();
 
-  // Cache for EnqueueMicrotask: avoids the NativeContext → EPT →
-  // MicrotaskQueue chain when the same NativeContext is seen repeatedly.
-  // Set lazily by EnqueueMicrotask, cleared at the end of RunMicrotasks.
-  CPPGC_PLUGIN_IGNORE("Cache field, cleared manually")
+  // Cache shared by EnqueueMicrotask and RunMicrotasks::PrepareForContext:
+  // avoids the NativeContext -> CppHeapPointerTable -> MicrotaskQueue lookup
+  // when the same NativeContext is seen repeatedly. Either empty (Smi::zero(),
+  // nullptr) or a NativeContext and a non-null MicrotaskQueue.
+  //
+  // Neither field is visited by the GC. The cache is instead cleared on every
+  // GC, so the queue (which is only freed by CppHeap sweeping) cannot be
+  // freed while cached, even if the context no longer references it.
+  CPPGC_PLUGIN_IGNORE("Cache field, cleared on every GC")
   MicrotaskQueue* current_microtask_queue_ = nullptr;
   Tagged<Object> current_microtask_native_context_ = Smi::zero();
+
+  // Pointer to the direct-mapped AllocationSiteCache owned by Isolate (cleared
+  // on every GC prologue) for JSArray elements transition tracking.
+  AllocationSiteCache* allocation_site_cache_ = nullptr;
 
   RootsTable roots_table_;
   ExternalReferenceTable external_reference_table_;
@@ -450,6 +488,9 @@ class IsolateData final {
 
 #if V8_ENABLE_WEBASSEMBLY
   wasm::StackMemory* active_stack_ = nullptr;
+  // Temporarily passes the suspend argument buffer from suspend_wasmfx_stack to
+  // the matching effect handler block before any Wasm user code runs.
+  Address wasmfx_arg_buffer_ = kNullAddress;
   Tagged<WasmSuspenderObject> active_suspender_;
 #endif
 

@@ -27,13 +27,11 @@ NormalPage::NormalPage(Heap* heap, BaseSpace* space, size_t size,
 
 void NormalPage::AllocateFreeListCategories() {
   DCHECK_NULL(categories_);
-  categories_ =
-      new FreeListCategory[owner()->free_list()->number_of_categories()];
+  categories_ = new FreeListCategory[FreeList::kNumberOfCategories];
 }
 
 void NormalPage::InitializeFreeListCategories() {
-  for (int i = kFirstCategory; i <= owner()->free_list()->last_category();
-       i++) {
+  for (int i = kFirstCategory; i <= FreeList::kLastCategory; i++) {
     categories_[i].Initialize(static_cast<FreeListCategoryType>(i));
   }
 }
@@ -46,14 +44,15 @@ void NormalPage::ReleaseFreeListCategories() {
 NormalPage* NormalPage::ConvertNewToOld(NormalPage* old_page,
                                         FreeMode free_mode) {
   DCHECK(old_page);
-  DCHECK(old_page->Chunk()->InNewSpace());
-  old_page->ResetAgeInNewSpace();
+  DCHECK_EQ(old_page->owner_identity(), NEW_SPACE);
+  DCHECK(!old_page->is_large());
+  DCHECK(old_page->Chunk()->InYoungGeneration());
   OldSpace* old_space = old_page->heap()->old_space();
   old_page->set_owner(old_space);
   old_page->ClearFlagsNonExecutable(MemoryChunk::kAllFlagsMask);
   DCHECK_NE(old_space->identity(), SHARED_SPACE);
   old_page->SetOldGenerationPageFlags(
-      old_page->heap()->incremental_marking()->marking_mode());
+      old_page->heap()->incremental_marking()->IsMarking());
   NormalPage* new_page = old_space->InitializePage(old_page);
   old_space->AddPromotedPage(new_page, free_mode);
   return new_page;
@@ -77,8 +76,7 @@ void NormalPage::MarkNeverAllocateForTesting() {
 void NormalPage::CreateBlackArea(Address start, Address end) {
   DCHECK(!v8_flags.black_allocated_pages);
   DCHECK_NE(NEW_SPACE, owner_identity());
-  DCHECK(v8_flags.sticky_mark_bits ||
-         heap()->incremental_marking()->black_allocation());
+  DCHECK(heap()->incremental_marking()->black_allocation());
   DCHECK_EQ(NormalPage::FromAddress(start), this);
   DCHECK_LT(start, end);
   DCHECK_EQ(NormalPage::FromAddress(end - 1), this);
@@ -86,14 +84,12 @@ void NormalPage::CreateBlackArea(Address start, Address end) {
       MarkingBitmap::AddressToIndex(start),
       MarkingBitmap::LimitAddressToIndex(end));
   IncrementLiveBytesAtomically(static_cast<intptr_t>(end - start));
-  owner()->NotifyBlackAreaCreated(end - start);
 }
 
 void NormalPage::DestroyBlackArea(Address start, Address end) {
   DCHECK(!v8_flags.black_allocated_pages);
   DCHECK_NE(NEW_SPACE, owner_identity());
-  DCHECK(v8_flags.sticky_mark_bits ||
-         heap()->incremental_marking()->black_allocation());
+  DCHECK(heap()->incremental_marking()->black_allocation());
   DCHECK_EQ(NormalPage::FromAddress(start), this);
   DCHECK_LT(start, end);
   DCHECK_EQ(NormalPage::FromAddress(end - 1), this);
@@ -101,7 +97,6 @@ void NormalPage::DestroyBlackArea(Address start, Address end) {
       MarkingBitmap::AddressToIndex(start),
       MarkingBitmap::LimitAddressToIndex(end));
   IncrementLiveBytesAtomically(-static_cast<intptr_t>(end - start));
-  owner()->NotifyBlackAreaDestroyed(end - start);
 }
 
 void NormalPage::ClearBlackAllocation() {

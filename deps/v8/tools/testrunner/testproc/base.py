@@ -95,7 +95,14 @@ class TestProc(object):
     pass
 
   def _send_test(self, test):
-    """Helper method for sending test to the next processor."""
+    """Helper method for sending test to the next processor.
+
+    Returns False without sending the test if the pipeline was stopped. No
+    test gets executed after a stop, but results that still arrive make
+    processors produce more tests.
+    """
+    if self._stopped:
+      return False
     return self._next_proc.next_test(test)
 
   def _send_result(self, test, result):

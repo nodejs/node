@@ -7,11 +7,9 @@
 
 #include <optional>
 
-#include "src/base/strong-alias.h"
 #include "src/common/globals.h"
 #include "src/heap/allocation-observer.h"
 #include "src/heap/allocation-result.h"
-#include "src/heap/gc-tracer.h"
 #include "src/heap/linear-allocation-area.h"
 #include "src/tasks/cancelable-task.h"
 
@@ -21,9 +19,8 @@ namespace internal {
 class Heap;
 class LocalHeap;
 class MainAllocator;
-class PagedNewSpace;
-class PagedSpaceBase;
-class SemiSpaceNewSpace;
+class NewSpace;
+class PagedSpace;
 class SpaceWithLinearArea;
 class YoungPendingAllocations;
 
@@ -42,8 +39,6 @@ class AllocatorPolicy {
                                 AllocationOrigin origin) = 0;
   virtual void FreeLinearAllocationArea() = 0;
 
-  virtual bool SupportsExtendingLAB() const { return false; }
-
  protected:
   Heap* space_heap() const;
   Heap* isolate_heap() const;
@@ -51,10 +46,9 @@ class AllocatorPolicy {
   MainAllocator* const allocator_;
 };
 
-class SemiSpaceNewSpaceAllocatorPolicy final : public AllocatorPolicy {
+class NewSpaceAllocatorPolicy final : public AllocatorPolicy {
  public:
-  explicit SemiSpaceNewSpaceAllocatorPolicy(SemiSpaceNewSpace* space,
-                                            MainAllocator* allocator)
+  explicit NewSpaceAllocatorPolicy(NewSpace* space, MainAllocator* allocator)
       : AllocatorPolicy(allocator), space_(space) {}
 
   bool EnsureAllocation(int size_in_bytes, AllocationAlignment alignment,
@@ -66,12 +60,12 @@ class SemiSpaceNewSpaceAllocatorPolicy final : public AllocatorPolicy {
 
   void FreeLinearAllocationAreaUnsynchronized();
 
-  SemiSpaceNewSpace* const space_;
+  NewSpace* const space_;
 };
 
 class PagedSpaceAllocatorPolicy final : public AllocatorPolicy {
  public:
-  PagedSpaceAllocatorPolicy(PagedSpaceBase* space, MainAllocator* allocator)
+  PagedSpaceAllocatorPolicy(PagedSpace* space, MainAllocator* allocator)
       : AllocatorPolicy(allocator), space_(space) {}
 
   bool EnsureAllocation(int size_in_bytes, AllocationAlignment alignment,
@@ -89,33 +83,11 @@ class PagedSpaceAllocatorPolicy final : public AllocatorPolicy {
 
   bool TryExpandAndAllocate(size_t size_in_bytes, AllocationOrigin origin);
 
-  V8_WARN_UNUSED_RESULT bool TryExtendLAB(int size_in_bytes);
-
-  void SetLinearAllocationArea(Address top, Address limit, Address end);
+  void SetLinearAllocationArea(Address top, Address limit);
 
   void FreeLinearAllocationAreaUnsynchronized();
 
-  PagedSpaceBase* const space_;
-
-  friend class PagedNewSpaceAllocatorPolicy;
-};
-
-class PagedNewSpaceAllocatorPolicy final : public AllocatorPolicy {
- public:
-  PagedNewSpaceAllocatorPolicy(PagedNewSpace* space, MainAllocator* allocator);
-
-  bool EnsureAllocation(int size_in_bytes, AllocationAlignment alignment,
-                        AllocationOrigin origin) final;
-  void FreeLinearAllocationArea() final;
-
-  bool SupportsExtendingLAB() const final { return true; }
-
- private:
-  bool TryAllocatePage(int size_in_bytes, AllocationOrigin origin);
-  bool WaitForSweepingForAllocation(int size_in_bytes, AllocationOrigin origin);
-
-  PagedNewSpace* const space_;
-  std::unique_ptr<PagedSpaceAllocatorPolicy> paged_space_allocator_policy_;
+  PagedSpace* const space_;
 };
 
 class LinearAreaOriginalData {
@@ -139,16 +111,11 @@ class MainAllocator {
   struct InGCTag {};
   static constexpr InGCTag kInGC{};
 
-  using IsNewGeneration = base::StrongAlias<struct IsNewGenerationTag, bool>;
-  static constexpr IsNewGeneration kNewGeneration{true};
-  static constexpr IsNewGeneration kOldGeneration{false};
-
   // Use this constructor on main/background threads. `allocation_info` can be
   // used for allocation support in generated code (currently new and old
   // space).
   V8_EXPORT_PRIVATE MainAllocator(
       LocalHeap* heap, SpaceWithLinearArea* space,
-      IsNewGeneration is_new_generation,
       LinearAllocationArea* allocation_info = nullptr);
 
   // Use this constructor for GC LABs/allocations.
@@ -171,8 +138,7 @@ class MainAllocator {
   }
 
   void MoveOriginalTopForward();
-  V8_EXPORT_PRIVATE void ResetLab(Address start, Address end,
-                                  Address extended_end);
+  V8_EXPORT_PRIVATE void ResetLab(Address start, Address end);
   V8_EXPORT_PRIVATE bool IsPendingAllocation(Address object_address);
 
   LinearAllocationArea& allocation_info() { return *allocation_info_; }
@@ -238,8 +204,6 @@ class MainAllocator {
 
   V8_EXPORT_PRIVATE void FreeLinearAllocationArea();
 
-  void ExtendLAB(Address limit);
-
   V8_EXPORT_PRIVATE bool EnsureAllocationForTesting(
       int size_in_bytes, AllocationAlignment alignment,
       AllocationOrigin origin);
@@ -255,14 +219,6 @@ class MainAllocator {
                                       AllocationAlignment alignment);
 
  private:
-  enum class BlackAllocation {
-    kAlwaysEnabled,
-    kAlwaysDisabled,
-    kEnabledOnMarking
-  };
-
-  static constexpr BlackAllocation ComputeBlackAllocation(IsNewGeneration);
-
   // Allocates an object from the linear allocation area. Assumes that the
   // linear allocation area is large enough to fit the object.
   V8_WARN_UNUSED_RESULT V8_INLINE AllocationResult AllocateFastUnaligned(
@@ -300,7 +256,7 @@ class MainAllocator {
 
   int ObjectAlignment() const;
 
-  AllocationSpace identity() const;
+  inline AllocationSpace identity() const;
 
   bool SupportsAllocationObserver() const {
     return allocation_counter_.has_value();
@@ -318,10 +274,6 @@ class MainAllocator {
   // promote new space objects into shared space (which might not be currently
   // collected in worker isolates).
   bool in_gc_for_space() const;
-
-  Address extended_limit() const { return extended_limit_; }
-
-  bool supports_extending_lab() const { return supports_extending_lab_; }
 
   V8_EXPORT_PRIVATE bool is_main_thread() const;
 
@@ -344,21 +296,15 @@ class MainAllocator {
   LinearAllocationArea* const allocation_info_;
   // This memory is used if no LinearAllocationArea& is passed in as argument.
   LinearAllocationArea owned_allocation_info_;
-  // Some spaces support "extending" of LABs (see supports_extending_lab()).
-  // This helps to avoid fragmentation on pages due to LAB allocation. It is
-  // also a fast path for allocation that avoids free list allocation.
-  Address extended_limit_ = kNullAddress;
 
   std::optional<LinearAreaOriginalData> linear_area_original_data_;
   std::unique_ptr<AllocatorPolicy> allocator_policy_;
 
-  const bool supports_extending_lab_;
-  const BlackAllocation black_allocation_;
   YoungPendingAllocations* const young_pending_allocations_;
 
   friend class AllocatorPolicy;
   friend class PagedSpaceAllocatorPolicy;
-  friend class SemiSpaceNewSpaceAllocatorPolicy;
+  friend class NewSpaceAllocatorPolicy;
 };
 
 }  // namespace internal

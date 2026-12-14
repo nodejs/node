@@ -48,17 +48,14 @@ Reduction EscapeAnalysisReducer::ReplaceNode(Node* original,
   DCHECK_EQ(1, original->op()->ControlInputCount());
   Node* effect = NodeProperties::GetEffectInput(original);
   Node* control = NodeProperties::GetControlInput(original);
-  original->TrimInputCount(0);
-  original->AppendInput(jsgraph()->zone(), replacement);
-  original->AppendInput(jsgraph()->zone(), effect);
-  original->AppendInput(jsgraph()->zone(), control);
+  Node* type_guard =
+      jsgraph()->graph()->NewNode(jsgraph()->common()->TypeGuard(original_type),
+                                  replacement, effect, control);
   NodeProperties::SetType(
-      original,
+      type_guard,
       Type::Intersect(original_type, replacement_type, jsgraph()->zone()));
-  NodeProperties::ChangeOp(original,
-                           jsgraph()->common()->TypeGuard(original_type));
-  ReplaceWithValue(original, original, original, control);
-  return NoChange();
+  ReplaceWithValue(original, type_guard, type_guard, control);
+  return Replace(type_guard);
 }
 
 Node* EscapeAnalysisReducer::ObjectIdNode(const VirtualObject* vobject) {
@@ -81,12 +78,16 @@ Reduction EscapeAnalysisReducer::Reduce(Node* node) {
   }
 
   switch (node->opcode()) {
-    case IrOpcode::kAllocate:
-    case IrOpcode::kTypeGuard: {
+    case IrOpcode::kAllocate: {
       const VirtualObject* vobject = analysis_result().GetVirtualObject(node);
       if (vobject && !vobject->HasEscaped()) {
         RelaxEffectsAndControls(node);
       }
+      return NoChange();
+    }
+    case IrOpcode::kTypeGuard: {
+      // TypeGuards wrapping unescaped virtual objects are replaced above.
+      DCHECK_NULL(analysis_result().GetVirtualObject(node));
       return NoChange();
     }
     case IrOpcode::kFinishRegion: {

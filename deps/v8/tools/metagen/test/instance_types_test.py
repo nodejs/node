@@ -2,13 +2,11 @@
 # Copyright 2026 the V8 project authors. All rights reserved.
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
-"""Tests for the instance-type solver and macro emission.
+"""Tests for the instance type solver and the emitted macros.
 
-The expectations are Torque's: the numbering rules from
-src/torque/instance-type-generator.cc, the capification cases from
-CapifyStringWithUnderscores (src/torque/utils.cc). A divergence in the
-port shows up here, not as a --check diff against an emission that goes
-away with the Torque path.
+The expected values follow Torque: the numbering rules of
+src/torque/instance-type-generator.cc and the cases of
+CapifyStringWithUnderscores (src/torque/utils.cc).
 """
 
 import contextlib
@@ -38,8 +36,7 @@ def cls(name, base, **kwargs):
       constraints=it.InstanceTypeConstraints(
           value=kwargs.pop("value", -1),
           num_flags_bits=kwargs.pop("flags_bits", -1)))
-  # What is left names a ClassInfo field directly. An unknown one is a
-  # typo, not a silent no-op.
+  # The remaining arguments are ClassInfo fields. An unknown name raises.
   for field, value in kwargs.items():
     if not hasattr(info, field):
       raise TypeError(f"ClassInfo has no field {field}")
@@ -75,10 +72,10 @@ def ranges(root):
 
 
 class MacroText:
-  """The emitted macros, split into entries per macro name.
+  """The emitted macros, as a list of entries per macro name.
 
-  A macro that was not emitted raises on lookup instead of reporting no
-  entries, which would let an assertNotIn pass for the wrong reason.
+  Looking up a macro that was not emitted raises, so that an assertNotIn
+  cannot pass because the macro is missing.
   """
 
   def __init__(self, text):
@@ -117,7 +114,7 @@ class SolverTest(unittest.TestCase):
         cls("Beta", "HeapObject"),
         cls("Alpha", "HeapObject"),
     ])
-    # Equal-sized siblings fall to the name tie-break.
+    # Siblings of equal size are ordered by name.
     self.assertEqual(own_values(root), {"Alpha": 0, "Beta": 1})
     self.assertEqual((root.start, root.end), (0, 1))
 
@@ -129,7 +126,7 @@ class SolverTest(unittest.TestCase):
         cls("ZooB", "Zoo"),
         cls("Ant", "HeapObject"),
     ])
-    # Zoo spans two values, so it sorts ahead of Ant despite the name.
+    # Zoo has two values and so comes before Ant.
     self.assertEqual(own_values(root), {"ZooA": 0, "ZooB": 1, "Ant": 2})
 
   def test_lowest_and_highest_bracket_their_siblings(self):
@@ -139,7 +136,7 @@ class SolverTest(unittest.TestCase):
         cls("Zebra", "HeapObject", lowest=True),
         cls("Aardvark", "HeapObject", highest=True),
     ])
-    # Both markers win over the name tie-break.
+    # V8_IT_ORDER takes precedence over the name.
     self.assertEqual(own_values(root), {"Zebra": 0, "Middle": 1, "Aardvark": 2})
 
   def test_two_lowest_children_are_fatal(self):
@@ -168,9 +165,8 @@ class SolverTest(unittest.TestCase):
             "GroupB": 1,
             "Trailing": 2
         })
-    # An abstract class holds no value of its own, and its range covers
-    # its children exactly. The emitted FIRST_/LAST_ check reads that
-    # range.
+    # An abstract class has no value of its own. Its range is exactly that
+    # of its children.
     self.assertNotIn("Group", own_values(root))
     self.assertEqual(solved["Group"], (0, 1))
     self.assertEqual(solved["HeapObject"], (0, 2))
@@ -184,8 +180,8 @@ class SolverTest(unittest.TestCase):
     self.assertEqual(own_values(root)["Pinned"], 17)
 
   def test_explicit_value_survives_unconstrained_siblings(self):
-    # Constrained children go first, so the fillers flow around the
-    # pinned value instead of squatting on it.
+    # Constrained children are placed first and the other children around
+    # the fixed value.
     root = it.assign_instance_types([
         cls("HeapObject", None, abstract=True),
         cls("AFiller", "HeapObject"),
@@ -234,7 +230,7 @@ class SolverTest(unittest.TestCase):
     ])
     solved = ranges(root)
     self.assertEqual(solved["Flagged"], (0, 3))
-    # Subclasses share the flag bits, so they leave the tree.
+    # Subclasses share the flag bits and are not in the tree.
     self.assertNotIn("Shadowed", solved)
     self.assertEqual(own_values(root)["After"], 4)
 
@@ -243,10 +239,10 @@ class SolverTest(unittest.TestCase):
     with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as e:
       it.assign_instance_types([
           cls("HeapObject", None, abstract=True),
-          cls("Stray", "NotInTheHarvest"),
+          cls("Stray", "Missing"),
       ])
     self.assertEqual(e.exception.code, 1)
-    self.assertIn("multiple roots", stderr.getvalue())
+    self.assertIn("two root classes", stderr.getvalue())
 
   def test_no_classes_yields_no_tree(self):
     self.assertIsNone(it.assign_instance_types([]))
@@ -264,7 +260,7 @@ class EmissionTest(unittest.TestCase):
         cls("Child", "Family"),
         cls("Loner", "HeapObject", has_printer=True, has_verifier=True),
     ])
-    # Pin the layout the expectations below are written against.
+    # The expectations below assume these values.
     self.assertEqual(
         own_values(self.tree), {
             "AbstractA": 0,
@@ -279,12 +275,12 @@ class EmissionTest(unittest.TestCase):
     entries = macros["TORQUE_ASSIGNED_INSTANCE_TYPES"]
     self.assertIn("V(FIRST_ABSTRACT_TYPE, 0)", entries)
     self.assertIn("V(LAST_ABSTRACT_TYPE, 1)", entries)
-    # The markers alias the value for a single-value class, and
-    # generated CSA reads them either way.
+    # A class with a single value also gets FIRST_ and LAST_, since
+    # generated CSA code uses them for every class.
     self.assertIn("V(FIRST_LONER_TYPE, 4)", entries)
     self.assertIn("V(LONER_TYPE, 4)", entries)
     self.assertIn("V(LAST_LONER_TYPE, 4)", entries)
-    # The flat list carries the concrete types only.
+    # The list only has the concrete types.
     values_list = macros["TORQUE_ASSIGNED_INSTANCE_TYPE_LIST"]
     self.assertIn("V(LONER_TYPE)", values_list)
     self.assertNotIn("V(ABSTRACT_TYPE)", values_list)
@@ -299,27 +295,27 @@ class EmissionTest(unittest.TestCase):
     self.assertIn("V(FIRST_FLAGGED_TYPE, 0)", entries)
     self.assertNotIn("V(LAST_FLAGGED_TYPE, 3)", entries)
 
-  def test_buckets_split_single_multiple_and_range(self):
-    macros = MacroText(it.emit_bucket_macros(self.tree))
-    # SINGLE: an own value, and nothing else in the range.
+  def test_checker_lists_split_single_multiple_and_range(self):
+    macros = MacroText(it.emit_checker_lists(self.tree))
+    # SINGLE: an own value and no other value in the range.
     self.assertEqual(macros["INSTANCE_TYPE_LIST_SINGLE"], [
         "V(AbstractA, ABSTRACT_A_TYPE)", "V(AbstractB, ABSTRACT_B_TYPE)",
         "V(Child, CHILD_TYPE)", "V(Loner, LONER_TYPE)"
     ])
-    # MULTIPLE: an own value, and a subtree that spans more.
+    # MULTIPLE: an own value and subclasses with more values.
     self.assertEqual(macros["INSTANCE_TYPE_LIST_MULTIPLE"],
                      ["V(Family, FAMILY_TYPE)"])
-    # RANGE: no own value, and a span of several.
+    # RANGE: no own value and several values in the range.
     self.assertEqual(macros["INSTANCE_TYPE_LIST_RANGE"], [
         "V(Abstract, FIRST_ABSTRACT_TYPE, LAST_ABSTRACT_TYPE)",
         "V(Family, FIRST_FAMILY_TYPE, LAST_FAMILY_TYPE)"
     ])
 
   def test_root_gets_no_range_entry(self):
-    # The root's check would be a tautology; Torque skips it.
+    # The root's range check would always be true. Torque skips it.
     self.assertNotIn(
         "V(HeapObject, FIRST_HEAP_OBJECT_TYPE, LAST_HEAP_OBJECT_TYPE)",
-        MacroText(it.emit_bucket_macros(self.tree))["INSTANCE_TYPE_LIST_RANGE"])
+        MacroText(it.emit_checker_lists(self.tree))["INSTANCE_TYPE_LIST_RANGE"])
 
   def test_no_auto_checker_keeps_the_type_but_drops_the_check(self):
     tree = it.assign_instance_types([
@@ -331,7 +327,7 @@ class EmissionTest(unittest.TestCase):
         "V(HIDDEN_TYPE, 0)",
         MacroText(it.emit_enum_macros(tree))["TORQUE_ASSIGNED_INSTANCE_TYPES"])
     self.assertEqual(
-        MacroText(it.emit_bucket_macros(tree))["INSTANCE_TYPE_LIST_SINGLE"],
+        MacroText(it.emit_checker_lists(tree))["INSTANCE_TYPE_LIST_SINGLE"],
         ["V(Visible, VISIBLE_TYPE)"])
 
   def test_dispatch_needs_a_printer_and_a_verifier(self):
@@ -353,7 +349,7 @@ class EmissionTest(unittest.TestCase):
   def test_empty_tree_still_defines_every_macro(self):
     for emit, macros in ((it.emit_enum_macros, [
         "TORQUE_ASSIGNED_INSTANCE_TYPES", "TORQUE_ASSIGNED_INSTANCE_TYPE_LIST"
-    ]), (it.emit_bucket_macros, [
+    ]), (it.emit_checker_lists, [
         "INSTANCE_TYPE_LIST_SINGLE", "INSTANCE_TYPE_LIST_MULTIPLE",
         "INSTANCE_TYPE_LIST_RANGE"
     ]), (it.emit_dispatch_macro, ["HEAP_OBJECT_DIAGNOSTIC_DISPATCH_LIST"])):
@@ -364,22 +360,22 @@ class EmissionTest(unittest.TestCase):
 
 class CapifyTest(unittest.TestCase):
 
-  # Ground truth: CapifyStringWithUnderscores (src/torque/utils.cc).
+  # See CapifyStringWithUnderscores (src/torque/utils.cc).
   CASES = {
       "Code": "CODE",
       "ArrayList": "ARRAY_LIST",
       "AsyncGeneratorRequest": "ASYNC_GENERATOR_REQUEST",
       "SmallOrderedHashMap": "SMALL_ORDERED_HASH_MAP",
-      # A digit closes a word.
+      # A digit ends a word.
       "Uint8TypedArrayConstructor": "UINT8_TYPED_ARRAY_CONSTRUCTOR",
       "Tuple2": "TUPLE2",
-      # JSAbc yields JS_ABC for any Abc, wherever the JS sits.
+      # JSAbc becomes JS_ABC, wherever the JS is.
       "JSObject": "JS_OBJECT",
       "JSWeakRef": "JS_WEAK_REF",
       "WasmJSFunction": "WASM_JS_FUNCTION",
-      # A longer capital run after the JS stays one word.
+      # More capitals after the JS stay one word.
       "JSAPIObjectWithEmbedderSlots": "JS_APIOBJECT_WITH_EMBEDDER_SLOTS",
-      # Dots and dashes separate words: file names reach this too.
+      # Dots and dashes separate words. File names are converted too.
       "instance-types.h": "INSTANCE_TYPES_H",
   }
 

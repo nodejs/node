@@ -7,6 +7,7 @@
 #include <algorithm>
 
 #include "src/base/platform/mutex.h"
+#include "src/common/code-memory-access-inl.h"
 #include "src/common/ptr-compr-inl.h"
 #include "src/execution/isolate.h"
 #include "src/heap/large-page.h"
@@ -34,6 +35,7 @@ PooledPage PooledPage::Create(NormalPage* metadata, Epoch epoch) {
   DCHECK(!metadata->is_executable());
   // Ensure that ReleaseAllAllocatedMemory() was called on the page.
   DCHECK(!metadata->ContainsAnySlots());
+  DCHECK(!metadata->is_in_old_to_new_pages());
   DCHECK(metadata->reserved_memory()->IsReserved());
   DCHECK_EQ(metadata->reserved_memory()->size(), metadata->size());
 
@@ -58,6 +60,7 @@ PooledPage PooledPage::Create(LargePage* metadata, Epoch epoch) {
   DCHECK(metadata->is_large());
   // Ensure that ReleaseAllAllocatedMemory() was called on the page.
   DCHECK(!metadata->ContainsAnySlots());
+  DCHECK(!metadata->is_in_old_to_new_pages());
 
   VirtualMemory chunk_reservation(std::move(*metadata->reserved_memory()));
   DCHECK_EQ(chunk_reservation.size(), metadata->size());

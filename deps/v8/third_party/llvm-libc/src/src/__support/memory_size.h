@@ -60,7 +60,7 @@ public:
     type result;
     if (LIBC_UNLIKELY((value | other.value) < 0))
       result = -1;
-    if (LIBC_UNLIKELY(mul_overflow(value, other.value, result)))
+    else if (LIBC_UNLIKELY(mul_overflow(value, other.value, result)))
       result = -1;
     return SafeMemSize{result};
   }

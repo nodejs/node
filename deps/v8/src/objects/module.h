@@ -140,6 +140,23 @@ V8_OBJECT class Module : public HeapObject {
   // i.e. has a top-level await.
   V8_WARN_UNUSED_RESULT bool IsGraphAsync(Isolate* isolate) const;
 
+  // Returns true if this module and its whole strongly connected component
+  // finished evaluating without an error, i.e. the spec's
+  // IsModuleSCCEvaluated(module) is true and module.[[CycleRoot]] has no
+  // [[EvaluationError]]. The module's own status is not enough for that: with
+  // top-level await in a cycle, a module is already kEvaluated while its cycle
+  // root is still kEvaluatingAsync, and it stays kEvaluated if the root fails
+  // afterwards.
+  //
+  // Safe to call from background compiler threads, where a stale read only
+  // yields false.
+  V8_WARN_UNUSED_RESULT bool IsSCCEvaluatedSuccessfully() const;
+
+  // Returns the status of this module's [[CycleRoot]], or the module's own
+  // status if it has none: a module only gets a cycle root once its strongly
+  // connected component leaves the DFS stack of its evaluation.
+  Status GetCycleRootStatus() const;
+
   struct UserResolveCallbacks {
     v8::Module::ResolveModuleCallback module_callback = nullptr;
     v8::Module::ResolveSourceCallback source_callback = nullptr;
@@ -158,9 +175,13 @@ V8_OBJECT class Module : public HeapObject {
   // Implementation of spec operation ModuleEvaluation. Returns the module's
   // top-level capability promise, or an empty handle with the exception
   // pending if evaluation was aborted by a termination exception or a
-  // synthetic module's evaluation steps threw.
+  // synthetic module's evaluation steps threw. If |debug_event| is false,
+  // rejecting the capability is not reported to the debugger. If |body_threw|
+  // is given, it is set to true when a module body threw during this
+  // evaluation.
   static V8_WARN_UNUSED_RESULT MaybeDirectHandle<JSPromise> Evaluate(
-      Isolate* isolate, Handle<Module> module);
+      Isolate* isolate, Handle<Module> module, bool debug_event = true,
+      bool* body_threw = nullptr);
 
   // Implementation of spec abstract operation EvaluateModuleSync. Throws and
   // returns false if the module is not ready for synchronous execution or if
@@ -173,7 +194,7 @@ V8_OBJECT class Module : public HeapObject {
   static Handle<Cell> GetModuleNamespaceCell(
       Isolate* isolate, Handle<Module> module,
       ModuleImportPhase phase = ModuleImportPhase::kEvaluation);
-  static DirectHandle<JSModuleNamespace> GetModuleNamespace(
+  V8_EXPORT_PRIVATE static DirectHandle<JSModuleNamespace> GetModuleNamespace(
       Isolate* isolate, Handle<Module> module,
       ModuleImportPhase phase = ModuleImportPhase::kEvaluation);
 
@@ -183,16 +204,38 @@ V8_OBJECT class Module : public HeapObject {
   inline void set_hash(int value);
 
   inline Status status() const;
+  // Background compiler threads read the status with relaxed loads, which pair
+  // with the relaxed stores in set_status. They give no ordering: a reader
+  // must only use the status as a monotonic flag, and must check any other
+  // state it depends on (e.g. export cells) itself.
+  inline Status status(RelaxedLoadTag) const;
 
   inline Tagged<UnionOf<Cell, Undefined>> module_namespace() const;
+  inline Tagged<UnionOf<Cell, Undefined>> module_namespace(
+      AcquireLoadTag) const;
   inline void set_module_namespace(
       Tagged<UnionOf<Cell, Undefined>> value,
       WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
+  inline void set_module_namespace(
+      Tagged<UnionOf<Cell, Undefined>> value, ReleaseStoreTag,
+      WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
   inline Tagged<UnionOf<Cell, Undefined>> deferred_module_namespace() const;
+  inline Tagged<UnionOf<Cell, Undefined>> deferred_module_namespace(
+      AcquireLoadTag) const;
   inline void set_deferred_module_namespace(
       Tagged<UnionOf<Cell, Undefined>> value,
       WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
+  inline void set_deferred_module_namespace(
+      Tagged<UnionOf<Cell, Undefined>> value, ReleaseStoreTag,
+      WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
+
+  // Variant of ExportsFinalized() for background compiler threads. Once it
+  // returns true, {exports} is final and can be read without synchronizing
+  // with the main thread: GetModuleNamespace fetches the star exports before
+  // it publishes the namespace in the module's namespace cell, with release
+  // stores that the acquire loads here pair with.
+  inline bool ExportsFinalized(AcquireLoadTag) const;
 
   inline Tagged<UnionOf<JSPromise, Undefined>> top_level_capability() const;
 

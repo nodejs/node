@@ -21,7 +21,7 @@
 #include "src/__support/macros/config.h"
 #include "src/__support/sign.h"
 
-// This file has 5 compile-time flags to allow the user to configure the float
+// This file has 4 compile-time flags to allow the user to configure the float
 // to string behavior. These were used to explore tradeoffs during the design
 // phase, and can still be used to gain specific properties. Unless you
 // specifically know what you're doing, you should leave all these flags off.
@@ -60,23 +60,22 @@
 //  values at the end of the range. If no flag is set, this is used for long
 //  doubles, the flag only changes the double behavior.
 
-// LIBC_COPT_FLOAT_TO_STR_NO_TABLE
-//  This flag doesn't change the actual calculation method, instead it is used
-//  to disable the normal Ryu Printf table for configurations that don't use any
-//  table at all.
-
 // Default Config:
 //  If no flags are set, doubles use the normal (and much more reasonably sized)
 //  Ryu Printf table and long doubles use their specialized implementation. This
 //  provides good performance and binary size.
 
+// The non specialized long double implementation uses the Ryu Printf table,
+// which only covers the long double range in its mega table form.
+#if defined(LIBC_COPT_FLOAT_TO_STR_NO_SPECIALIZE_LD) &&                        \
+    !defined(LIBC_COPT_FLOAT_TO_STR_USE_MEGA_LONG_DOUBLE_TABLE)
+#define LIBC_COPT_FLOAT_TO_STR_USE_MEGA_LONG_DOUBLE_TABLE
+#endif
+
 #ifdef LIBC_COPT_FLOAT_TO_STR_USE_MEGA_LONG_DOUBLE_TABLE
 #include "src/__support/ryu_long_double_constants.h"
-#elif !defined(LIBC_COPT_FLOAT_TO_STR_NO_TABLE)
-#include "src/__support/ryu_constants.h"
 #else
-constexpr size_t IDX_SIZE = 1;
-constexpr size_t MID_INT_SIZE = 192;
+#include "src/__support/ryu_constants.h"
 #endif
 
 // This implementation is based on the Ryu Printf algorithm by Ulf Adams:
@@ -583,38 +582,15 @@ public:
   // This takes the index of a block after the decimal point (a negative block)
   // and return if it's sure that all of the digits after it are zero.
   LIBC_INLINE constexpr bool is_lowest_block(size_t negative_block_index) {
-#ifdef LIBC_COPT_FLOAT_TO_STR_NO_TABLE
-    // The decimal representation of 2**(-i) will have exactly i digits after
-    // the decimal point.
-    int num_requested_digits =
-        static_cast<int>((negative_block_index + 1) * BLOCK_SIZE);
-
-    return num_requested_digits > -exponent;
-#else
     const int32_t idx = -exponent / static_cast<int32_t>(IDX_SIZE);
     const size_t p =
         POW10_OFFSET_2[idx] + negative_block_index - MIN_BLOCK_2[idx];
     // If the remaining digits are all 0, then this is the lowest block.
     return p >= POW10_OFFSET_2[idx + 1];
-#endif
   }
 
   LIBC_INLINE constexpr size_t zero_blocks_after_point() {
-#ifdef LIBC_COPT_FLOAT_TO_STR_NO_TABLE
-    if (exponent < -FRACTION_LEN) {
-      const int pos_exp = -exponent - 1;
-      const uint32_t pos_idx =
-          static_cast<uint32_t>(pos_exp + (IDX_SIZE - 1)) / IDX_SIZE;
-      const int32_t pos_len = ((internal::ceil_log10_pow2(pos_idx * IDX_SIZE) -
-                                internal::ceil_log10_pow2(FRACTION_LEN + 1)) /
-                               BLOCK_SIZE) -
-                              1;
-      return static_cast<uint32_t>(pos_len > 0 ? pos_len : 0);
-    }
-    return 0;
-#else
     return MIN_BLOCK_2[-exponent / static_cast<int32_t>(IDX_SIZE)];
-#endif
   }
 };
 
@@ -785,10 +761,11 @@ public:
     const int pos_exp = -exponent - 1;
     const uint32_t pos_idx =
         static_cast<uint32_t>(pos_exp + (IDX_SIZE - 1)) / IDX_SIZE;
-    const int32_t pos_len = ((internal::ceil_log10_pow2(pos_idx * IDX_SIZE) -
-                              internal::ceil_log10_pow2(FRACTION_LEN + 1)) /
-                             BLOCK_SIZE) -
-                            1;
+    const int32_t pos_len =
+        ((static_cast<int32_t>(internal::ceil_log10_pow2(pos_idx * IDX_SIZE)) -
+          static_cast<int32_t>(internal::ceil_log10_pow2(FRACTION_LEN + 1))) /
+         static_cast<int32_t>(BLOCK_SIZE)) -
+        1;
     return static_cast<uint32_t>(pos_len > 0 ? pos_len : 0);
 #endif
   }

@@ -20,7 +20,7 @@ const exportsList = Array.from(
 
 const mem = new Uint32Array(new Sandbox.MemoryView(0, 0x100000000));
 const kDispatchOffset = Sandbox.getFieldOffset(
-    Sandbox.getInstanceTypeIdFor('JS_FUNCTION'), 'dispatch_handle');
+    Sandbox.getInstanceTypeIdFor('JS_FUNCTION_TYPE'), 'dispatch_handle');
 const handleB = mem[(Sandbox.getAddressOf(fnB) + kDispatchOffset) >>> 2];
 
 const shared = new SharedArrayBuffer(32);

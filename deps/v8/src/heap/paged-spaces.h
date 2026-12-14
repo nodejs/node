@@ -19,6 +19,7 @@
 #include "src/flags/flags.h"
 #include "src/heap/allocation-observer.h"
 #include "src/heap/allocation-stats.h"
+#include "src/heap/free-list.h"
 #include "src/heap/heap-verifier.h"
 #include "src/heap/heap.h"
 #include "src/heap/memory-chunk-layout.h"
@@ -33,7 +34,7 @@ class Heap;
 class HeapObject;
 class Isolate;
 class ObjectVisitor;
-class PagedSpaceBase;
+class PagedSpace;
 class Sweeper;
 
 class HeapObjectRange final {
@@ -89,7 +90,7 @@ class HeapObjectRange final {
 class V8_EXPORT_PRIVATE PagedSpaceObjectIterator : public ObjectIterator {
  public:
   // Creates a new object iterator in a given space.
-  PagedSpaceObjectIterator(Heap* heap, const PagedSpaceBase* space);
+  PagedSpaceObjectIterator(Heap* heap, const PagedSpace* space);
 
   // Advance to the next object, skipping free spaces and other fillers and
   // skipping the special garbage section of which there is one per space.
@@ -103,12 +104,12 @@ class V8_EXPORT_PRIVATE PagedSpaceObjectIterator : public ObjectIterator {
 
   HeapObjectRange::iterator cur_;
   HeapObjectRange::iterator end_;
-  const PagedSpaceBase* const space_;
+  const PagedSpace* const space_;
   ConstPageRange page_range_;
   ConstPageRange::iterator current_page_;
 };
 
-class V8_EXPORT_PRIVATE PagedSpaceBase
+class V8_EXPORT_PRIVATE PagedSpace
     : NON_EXPORTED_BASE(public SpaceWithLinearArea) {
  public:
   using iterator = PageIterator;
@@ -116,11 +117,14 @@ class V8_EXPORT_PRIVATE PagedSpaceBase
 
   static const size_t kCompactionMemoryWanted = 500 * KB;
 
-  PagedSpaceBase(Heap* heap, AllocationSpace id, Executability executable,
-                 std::unique_ptr<FreeList> free_list,
-                 CompactionSpaceKind compaction_space_kind);
+  PagedSpace(Heap* heap, AllocationSpace id, Executability executable,
+             CompactionSpaceKind compaction_space_kind);
 
-  ~PagedSpaceBase() override { TearDown(); }
+  ~PagedSpace() override { TearDown(); }
+
+  AllocatorPolicy* CreateAllocatorPolicy(MainAllocator* allocator) final;
+
+  FreeList* free_list() { return &free_list_; }
 
   // Checks whether an object/address is in this space.
   inline bool Contains(Address a) const;
@@ -148,14 +152,7 @@ class V8_EXPORT_PRIVATE PagedSpaceBase
   // capacity and the size when it is encountered.  As free spaces are
   // discovered during the sweeping they are subtracted from the size and added
   // to the available and wasted totals. The free list is cleared as well.
-  void ClearAllocatorState() {
-    accounting_stats_.ClearSize();
-    if (v8_flags.black_allocated_pages) {
-      free_list_->ResetForNonBlackAllocatedPages();
-    } else {
-      free_list_->Reset();
-    }
-  }
+  inline void ClearAllocatorState();
 
   // Available bytes without growing.  These are the bytes on the free list.
   // The bytes in the linear allocation area are not included in this total
@@ -201,12 +198,12 @@ class V8_EXPORT_PRIVATE PagedSpaceBase
 
   NormalPage* InitializePage(MutablePage* chunk) override;
 
-  virtual void RemovePageFromSpace(NormalPage* page);
+  void RemovePageFromSpace(NormalPage* page);
 
   // Adds the page to this space and returns the number of bytes added to the
   // free list of the space.
-  virtual size_t AddPage(NormalPage* page);
-  virtual void RemovePage(NormalPage* page);
+  size_t AddPage(NormalPage* page);
+  void RemovePage(NormalPage* page);
   // Remove a page if it has at least |size_in_bytes| bytes available that can
   // be used for allocation.
   NormalPage* RemovePageSafe(int size_in_bytes);
@@ -290,7 +287,6 @@ class V8_EXPORT_PRIVATE PagedSpaceBase
   bool TryExpand(LocalHeap* local_heap, AllocationOrigin origin);
 
   void RefineAllocatedBytesAfterSweeping(NormalPage* page);
-  virtual void AdjustDifferenceInAllocatedBytes(size_t diff) {}
 
  protected:
   // PagedSpaces that should be included in snapshots have different, i.e.,
@@ -310,8 +306,6 @@ class V8_EXPORT_PRIVATE PagedSpaceBase
     return committed_physical_memory_.load(std::memory_order_relaxed);
   }
 
-  void RemovePageFromSpaceImpl(NormalPage* page);
-
   void AddPageImpl(NormalPage* page);
 
   Executability executable_;
@@ -328,8 +322,7 @@ class V8_EXPORT_PRIVATE PagedSpaceBase
 
   std::atomic<size_t> committed_physical_memory_{0};
 
-  // Used for tracking bytes allocated since last gc in new space.
-  size_t size_at_last_gc_ = 0;
+  FreeList free_list_;
 
  private:
   template <bool during_sweep>
@@ -337,7 +330,7 @@ class V8_EXPORT_PRIVATE PagedSpaceBase
 
   class ConcurrentAllocationMutex {
    public:
-    explicit ConcurrentAllocationMutex(const PagedSpaceBase* space) {
+    explicit ConcurrentAllocationMutex(const PagedSpace* space) {
       if (space->SupportsConcurrentAllocation()) {
         guard_.emplace(&space->space_mutex_);
       }
@@ -346,27 +339,11 @@ class V8_EXPORT_PRIVATE PagedSpaceBase
     std::optional<base::MutexGuard> guard_;
   };
 
-  bool SupportsConcurrentAllocation() const {
-    return !is_compaction_space() && (identity() != NEW_SPACE);
-  }
+  bool SupportsConcurrentAllocation() const { return !is_compaction_space(); }
 
   friend class IncrementalMarking;
   friend class MarkCompactCollector;
   friend class PagedSpaceAllocatorPolicy;
-
-  // Used in cctest.
-  friend class heap::HeapTester;
-};
-
-class V8_EXPORT_PRIVATE PagedSpace : public PagedSpaceBase {
- public:
-  PagedSpace(Heap* heap, AllocationSpace id, Executability executable,
-             std::unique_ptr<FreeList> free_list,
-             CompactionSpaceKind compaction_space_kind)
-      : PagedSpaceBase(heap, id, executable, std::move(free_list),
-                       compaction_space_kind) {}
-
-  AllocatorPolicy* CreateAllocatorPolicy(MainAllocator* allocator) final;
 };
 
 // -----------------------------------------------------------------------------
@@ -385,8 +362,7 @@ class V8_EXPORT_PRIVATE CompactionSpace final : public PagedSpace {
   CompactionSpace(Heap* heap, AllocationSpace id, Executability executable,
                   CompactionSpaceKind compaction_space_kind,
                   DestinationHeap destination_heap)
-      : PagedSpace(heap, id, executable, FreeList::CreateFreeList(),
-                   compaction_space_kind),
+      : PagedSpace(heap, id, executable, compaction_space_kind),
         destination_heap_(destination_heap) {
     DCHECK(is_compaction_space());
   }
@@ -441,62 +417,18 @@ class CompactionSpaceCollection : public Malloced {
 // -----------------------------------------------------------------------------
 // Old generation regular object space.
 
-class V8_EXPORT_PRIVATE OldSpace : public PagedSpace {
+class V8_EXPORT_PRIVATE OldSpace final : public PagedSpace {
  public:
   // Creates an old space object. The constructor does not allocate pages
   // from OS.
   explicit OldSpace(Heap* heap)
-      : PagedSpace(heap, OLD_SPACE, NOT_EXECUTABLE, FreeList::CreateFreeList(),
+      : PagedSpace(heap, OLD_SPACE, NOT_EXECUTABLE,
                    CompactionSpaceKind::kNone) {}
 
   void AddPromotedPage(NormalPage* page, FreeMode free_mode);
 
   void RelinkQuarantinedPageFreeList(NormalPage* page,
                                      size_t filler_size_on_page);
-};
-
-// -----------------------------------------------------------------------------
-// StickySpace is a paged space that contain mixed young and old objects. Note
-// that its identity type is OLD_SPACE.
-
-class V8_EXPORT_PRIVATE StickySpace final : public OldSpace {
- public:
-  using OldSpace::OldSpace;
-
-  static StickySpace* From(OldSpace* space) {
-    DCHECK(v8_flags.sticky_mark_bits);
-    return static_cast<StickySpace*>(space);
-  }
-
-  size_t young_objects_size() const {
-    DCHECK_GE(Size(), allocated_old_size_);
-    return Size() - allocated_old_size_;
-  }
-
-  size_t old_objects_size() const {
-    DCHECK_GE(Size(), allocated_old_size_);
-    return allocated_old_size_;
-  }
-
-  void set_old_objects_size(size_t allocated_old_size) {
-    allocated_old_size_ = allocated_old_size;
-  }
-
-  void NotifyBlackAreaCreated(size_t size) override {
-    DCHECK_LE(size, Capacity());
-    allocated_old_size_ += size;
-  }
-
-  void NotifyBlackAreaDestroyed(size_t size) override {
-    DCHECK_LE(size, Capacity());
-    allocated_old_size_ -= size;
-  }
-
- private:
-  void AdjustDifferenceInAllocatedBytes(size_t) override;
-
-  // TODO(333906585): Consider tracking the young bytes instead.
-  size_t allocated_old_size_ = 0;
 };
 
 // -----------------------------------------------------------------------------
@@ -507,8 +439,7 @@ class CodeSpace final : public PagedSpace {
   // Creates a code space object. The constructor does not allocate pages from
   // OS.
   explicit CodeSpace(Heap* heap)
-      : PagedSpace(heap, CODE_SPACE, EXECUTABLE, FreeList::CreateFreeList(),
-                   CompactionSpaceKind::kNone) {}
+      : PagedSpace(heap, CODE_SPACE, EXECUTABLE, CompactionSpaceKind::kNone) {}
 };
 
 // -----------------------------------------------------------------------------
@@ -520,7 +451,7 @@ class SharedSpace final : public PagedSpace {
   // OS.
   explicit SharedSpace(Heap* heap)
       : PagedSpace(heap, SHARED_SPACE, NOT_EXECUTABLE,
-                   FreeList::CreateFreeList(), CompactionSpaceKind::kNone) {}
+                   CompactionSpaceKind::kNone) {}
 };
 
 // -----------------------------------------------------------------------------
@@ -535,7 +466,7 @@ class TrustedSpace final : public PagedSpace {
   // from OS.
   explicit TrustedSpace(Heap* heap)
       : PagedSpace(heap, TRUSTED_SPACE, NOT_EXECUTABLE,
-                   FreeList::CreateFreeList(), CompactionSpaceKind::kNone) {}
+                   CompactionSpaceKind::kNone) {}
 };
 
 class SharedTrustedSpace final : public PagedSpace {
@@ -544,7 +475,7 @@ class SharedTrustedSpace final : public PagedSpace {
   // from OS.
   explicit SharedTrustedSpace(Heap* heap)
       : PagedSpace(heap, SHARED_TRUSTED_SPACE, NOT_EXECUTABLE,
-                   FreeList::CreateFreeList(), CompactionSpaceKind::kNone) {}
+                   CompactionSpaceKind::kNone) {}
 };
 
 // Iterates over the chunks (pages and large object pages) that can contain

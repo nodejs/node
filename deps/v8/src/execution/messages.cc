@@ -26,6 +26,7 @@
 #include "src/roots/roots.h"
 #include "src/sandbox/trusted-pointer-inl.h"
 #include "src/strings/string-builder-inl.h"
+#include "src/tracing/trace-event.h"
 
 namespace v8 {
 namespace internal {
@@ -115,8 +116,8 @@ void MessageHandler::ReportMessage(Isolate* isolate, const MessageLocation* loc,
     exception = direct_handle(isolate->exception(), isolate);
   }
 
-  Isolate::ExceptionScope exception_scope(isolate);
   isolate->clear_pending_message();
+  Isolate::ExceptionScope exception_scope(isolate);
 
   // Turn the exception on the message into a string if it is an object.
   if (IsJSObject(message->argument())) {
@@ -155,7 +156,7 @@ void MessageHandler::ReportMessageNoExceptions(
 
   DirectHandle<ArrayList> global_listeners =
       isolate->factory()->message_listeners();
-  const uint32_t global_length = global_listeners->ulength().value();
+  const uint32_t global_length = global_listeners->length().value();
   if (global_length == 0) {
     DefaultMessageReport(isolate, loc, message);
   } else {
@@ -207,8 +208,8 @@ namespace {
 // a JSArray of JSCallSite objects.
 MaybeDirectHandle<JSArray> GetStackFrames(
     Isolate* isolate, DirectHandle<FixedArray> raw_data_for_call_site_infos) {
-  uint32_t frame_count = raw_data_for_call_site_infos->ulength().value() /
-                         CallSiteInfo::Fields::kCount;
+  const uint32_t frame_count = raw_data_for_call_site_infos->length().value() /
+                               CallSiteInfo::Fields::kCount;
   DirectHandle<JSFunction> constructor = isolate->callsite_function();
   DirectHandle<FixedArray> sites =
       isolate->factory()->NewFixedArray(frame_count);
@@ -365,8 +366,8 @@ MaybeDirectHandle<JSAny> ErrorUtils::FormatStackTrace(
 
   RETURN_ON_EXCEPTION(isolate, AppendErrorString(isolate, error, &builder));
 
-  uint32_t elems_len = raw_data_for_call_site_infos->ulength().value() /
-                       CallSiteInfo::Fields::kCount;
+  const uint32_t elems_len = raw_data_for_call_site_infos->length().value() /
+                             CallSiteInfo::Fields::kCount;
   for (uint32_t i = 0; i < elems_len; ++i) {
     builder.AppendCStringLiteral("\n    at ");
 
@@ -382,6 +383,9 @@ MaybeDirectHandle<JSAny> ErrorUtils::FormatStackTrace(
       // CallSite.toString threw. Parts of the current frame might have been
       // stringified already regardless. Still, try to append a string
       // representation of the thrown exception.
+      if (isolate->is_execution_terminating()) {
+        return {};
+      }
 
       DirectHandle<Object> exception(isolate->exception(), isolate);
       try_catch.Reset();
@@ -390,6 +394,9 @@ MaybeDirectHandle<JSAny> ErrorUtils::FormatStackTrace(
           ErrorUtils::ToString(isolate, exception);
       if (exception_string.is_null()) {
         // Formatting the thrown exception threw again, give up.
+        if (isolate->is_execution_terminating()) {
+          return {};
+        }
 
         builder.AppendCStringLiteral("<error>");
       } else {
@@ -414,14 +421,10 @@ DirectHandle<String> MessageFormatter::Format(
     DCHECK(!args[i].is_null());
     arg_strings[i] = Object::NoSideEffectsToString(isolate, args[i]);
   }
-  v8::TryCatch try_catch(reinterpret_cast<v8::Isolate*>(isolate));
-  try_catch.SetVerbose(false);
-  try_catch.SetCaptureMessage(false);
   MaybeHandle<String> maybe_result_string = MessageFormatter::TryFormat(
       isolate, index, base::VectorOf(arg_strings, args.size()));
   Handle<String> result_string;
   if (!maybe_result_string.ToHandle(&result_string)) {
-    DCHECK(isolate->has_exception());
     return isolate->factory()->InternalizeString("<error>");
   }
   // A string that has been obtained from JS code in this way is
@@ -476,7 +479,7 @@ MaybeHandle<String> MessageFormatter::TryFormat(
           args.size() - remaining_args.size(), args.size(), template_string);
   }
 
-  return indirect_handle(builder.Finish(), isolate);
+  return indirect_handle(builder.Finish(kDontThrow), isolate);
 }
 
 MaybeDirectHandle<JSObject> ErrorUtils::Construct(
@@ -685,6 +688,9 @@ Handle<JSObject> ErrorUtils::MakeGenericError(
     Isolate* isolate, DirectHandle<JSFunction> constructor,
     MessageTemplate index, base::Vector<const DirectHandle<Object>> args,
     FrameSkipMode mode) {
+  // No JS execution may happen here as the message is already a string, and
+  // callers rely on this for sandbox guarantees.
+  DisallowJavascriptExecution no_js(isolate);
   if (v8_flags.clear_exceptions_on_js_entry) {
     // This function used to be implemented in JavaScript, and JSEntry
     // clears any exceptions - so whenever we'd call this from C++,
@@ -706,9 +712,8 @@ Handle<JSObject> ErrorUtils::MakeGenericError(
 }
 
 // static
-DirectHandle<JSObject> ErrorUtils::ShadowRealmConstructTypeErrorCopy(
-    Isolate* isolate, DirectHandle<Object> original, MessageTemplate index,
-    base::Vector<const DirectHandle<Object>> args) {
+Tagged<Object> ErrorUtils::ThrowShadowRealmTypeErrorCopy(
+    Isolate* isolate, DirectHandle<Object> original, MessageTemplate index) {
   if (v8_flags.clear_exceptions_on_js_entry) {
     // This function used to be implemented in JavaScript, and JSEntry
     // clears any exceptions - so whenever we'd call this from C++,
@@ -716,7 +721,8 @@ DirectHandle<JSObject> ErrorUtils::ShadowRealmConstructTypeErrorCopy(
     isolate->clear_exception();
     isolate->clear_pending_message();
   }
-  DirectHandle<String> msg = MessageFormatter::Format(isolate, index, args);
+  DirectHandle<String> msg =
+      MessageFormatter::Format(isolate, index, base::VectorOf({original}));
   DirectHandle<Object> options = isolate->factory()->undefined_value();
 
   DirectHandle<JSObject> maybe_error_object;
@@ -724,17 +730,22 @@ DirectHandle<JSObject> ErrorUtils::ShadowRealmConstructTypeErrorCopy(
   StackTraceCollection collection = StackTraceCollection::kEnabled;
   if (IsJSObject(*original)) {
     maybe_error_object = Cast<JSObject>(original);
+    // This can call Error.prepareStackTrace, which can terminate execution.
     if (!ErrorUtils::GetFormattedStack(isolate, maybe_error_object)
              .ToHandle(&error_stack)) {
       DCHECK(isolate->has_exception());
+      // Don't swallow the termination exception.
+      if (isolate->is_execution_terminating()) {
+        return ReadOnlyRoots(isolate).exception();
+      }
       DirectHandle<Object> exception =
           direct_handle(isolate->exception(), isolate);
       isolate->clear_exception();
-      // Return a new side-effect-free TypeError to be loud about inner error.
-      DirectHandle<String> string =
-          Object::NoSideEffectsToString(isolate, exception);
-      return isolate->factory()->NewTypeError(
-          MessageTemplate::kShadowRealmErrorStackThrows, string);
+      isolate->clear_pending_message();
+      // Throw a new side-effect-free TypeError to be loud about inner error.
+      THROW_NEW_ERROR_RETURN_FAILURE(
+          isolate, NewTypeError(MessageTemplate::kShadowRealmErrorStackThrows,
+                                exception));
     } else if (IsNullOrUndefined(*error_stack)) {
       // If the error stack property is null or undefined, create a new error.
       collection = StackTraceCollection::kEnabled;
@@ -745,34 +756,36 @@ DirectHandle<JSObject> ErrorUtils::ShadowRealmConstructTypeErrorCopy(
       // use it as the stack as well.
       collection = StackTraceCollection::kDisabled;
     } else {
-      // The error stack property is an arbitrary value. Return a new TypeError
+      // The error stack property is an arbitrary value. Throw a new TypeError
       // about the non-string value.
-      DirectHandle<String> string =
-          Object::NoSideEffectsToString(isolate, error_stack);
-      return isolate->factory()->NewTypeError(
-          MessageTemplate::kShadowRealmErrorStackNonString, string);
+      THROW_NEW_ERROR_RETURN_FAILURE(
+          isolate,
+          NewTypeError(MessageTemplate::kShadowRealmErrorStackNonString,
+                       error_stack));
     }
   }
 
   DirectHandle<Object> no_caller;
   DirectHandle<JSFunction> constructor = isolate->type_error_function();
-  DirectHandle<JSObject> new_error =
+  DirectHandle<JSObject> new_error;
+  ASSIGN_RETURN_FAILURE_ON_EXCEPTION(
+      isolate, new_error,
       ErrorUtils::Construct(isolate, constructor, constructor, msg, options,
-                            FrameSkipMode::SKIP_NONE, no_caller, collection)
-          .ToHandleChecked();
+                            FrameSkipMode::SKIP_NONE, no_caller, collection));
 
   // If collection is disabled, reuse the existing stack string from the
   // original error object.
   if (collection == StackTraceCollection::kDisabled) {
     // Error stack symbol is a private symbol and set it on an error object
     // created from built-in error constructor should not throw.
-    Object::SetProperty(
-        isolate, new_error, isolate->factory()->error_stack_symbol(),
-        error_stack, StoreOrigin::kMaybeKeyed, Just(ShouldThrow::kThrowOnError))
-        .Check();
+    RETURN_FAILURE_ON_EXCEPTION(
+        isolate, Object::SetProperty(isolate, new_error,
+                                     isolate->factory()->error_stack_symbol(),
+                                     error_stack, StoreOrigin::kMaybeKeyed,
+                                     Just(ShouldThrow::kThrowOnError)));
   }
 
-  return new_error;
+  return isolate->Throw(*new_error);
 }
 
 namespace {
@@ -791,7 +804,14 @@ bool ComputeLocation(Isolate* isolate, MessageLocation* target) {
       return false;
     }
 #endif
-    auto& summary = summaries.frames.back().AsJavaScript();
+    const FrameSummary& top_summary = summaries.frames.back();
+    if (!top_summary.IsJavaScript()) return false;
+    auto& summary = top_summary.AsJavaScript();
+    if (isolate->context().is_null() ||
+        !summary.native_context()->HasSameSecurityTokenAs(
+            isolate->raw_native_context())) {
+      return false;
+    }
     Handle<SharedFunctionInfo> shared(summary.function()->shared(), isolate);
     Handle<Object> script(shared->script(), isolate);
     SharedFunctionInfo::EnsureSourcePositionsAvailable(isolate, shared);
@@ -929,6 +949,19 @@ Tagged<Object> ErrorUtils::ThrowSpreadArgError(Isolate* isolate,
     } else {
       callsite = BuildDefaultCallSite(isolate, object);
     }
+  } else {
+    // When no caller frame in the current security context is found, |location|
+    // has a null script handle, so we cannot use Isolate::ThrowAt(&location).
+    // Fall back to the default call-site rendering and a locationless Throw,
+    // matching ThrowLoadFromNullOrUndefined.
+    DirectHandle<JSObject> error;
+    if (id == MessageTemplate::kSpreadIteratorSymbolNonCallable) {
+      error = isolate->factory()->NewTypeError(id);
+    } else {
+      callsite = BuildDefaultCallSite(isolate, object);
+      error = isolate->factory()->NewTypeError(id, callsite, object);
+    }
+    return isolate->Throw(*error);
   }
 
   if (id == MessageTemplate::kSpreadIteratorSymbolNonCallable) {
@@ -1078,12 +1111,17 @@ bool ErrorUtils::HasErrorStackSymbolOwnProperty(Isolate* isolate,
   // TODO(v8:5962): consider adding object->IsWasmExceptionPackage() here
   // once it's guaranteed that WasmExceptionPackage has |error_stack_symbol|
   // property.
-  DirectHandle<Name> name = isolate->factory()->error_stack_symbol();
+
+  // We are not using JSReceiver::HasOwnProperty() here because we don't want
+  // IsErrorObject() predicate to throw exception upon failed access check
+  // when querying the error_stack_symbol.
   if (IsJSError(*object)) {
-    DCHECK(JSReceiver::HasOwnProperty(isolate, object, name).FromMaybe(false));
+    DCHECK(!ErrorUtils::GetErrorStackProperty(isolate, object)
+                .error_stack_symbol_holder.is_null());
     return true;
   }
-  return JSReceiver::HasOwnProperty(isolate, object, name).FromMaybe(false);
+  return !ErrorUtils::GetErrorStackProperty(isolate, object)
+              .error_stack_symbol_holder.is_null();
 }
 
 // static

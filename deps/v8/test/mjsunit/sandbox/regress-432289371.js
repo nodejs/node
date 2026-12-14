@@ -48,8 +48,10 @@ write(createStruct(), 0x1n);
 
 
 var suspending = new WebAssembly.Suspending(foo)
-// // change callable of WasmSuspendingObject
-write4(addOf(suspending) + 0xc, addOf(write) + 1);
+// change callable of WasmSuspendingObject
+const kWasmSuspendingObjectCallableOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('WASM_SUSPENDING_OBJECT_TYPE'), 'callable');
+write4(addOf(suspending) + kWasmSuspendingObjectCallableOffset, addOf(write) + 1);
 
 
 var builder2 = new WasmModuleBuilder();

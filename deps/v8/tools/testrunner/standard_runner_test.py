@@ -18,9 +18,11 @@ with different test suite extensions and build configurations.
 # TODO(majeski): Add some tests for the fuzzers.
 
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 
 import re
+import signal
 import sys
 import unittest
 from mock import patch
@@ -28,11 +30,13 @@ from mock import patch
 TOOLS_ROOT = Path(__file__).resolve().parent.parent
 sys.path.append(str(TOOLS_ROOT))
 
+from testrunner import base_runner
 from testrunner import standard_runner
 from testrunner import num_fuzzer
 from testrunner.testproc import base
 from testrunner.testproc import fuzzer
 from testrunner.testproc import resultdb
+from testrunner.testproc.rerun import RerunProc
 from testrunner.testproc.resultdb_server_mock import RDBMockServer
 from testrunner.utils.test_utils import (
     temp_base,
@@ -40,6 +44,62 @@ from testrunner.utils.test_utils import (
     with_json_output,
     FakeOSContext,
 )
+
+
+@contextmanager
+def stop_during_rerun(stop):
+  """Makes test runs call `stop` right after the first rerun of a failing test
+  was scheduled, i.e. while this rerun is ongoing.
+
+  Args:
+    stop: Function called with the rerun processor and the signal processor
+        of the pipeline.
+  """
+  signal_procs = []
+  create_signal_proc = base_runner.BaseTestRunner._create_signal_proc
+
+  def capture_signal_proc(runner):
+    signal_procs.append(create_signal_proc(runner))
+    return signal_procs[-1]
+
+  class StoppingRerunProc(RerunProc):
+
+    def _result_for(self, test, subtest, result):
+      super()._result_for(test, subtest, result)
+      # This is called for each result. But as stopping drops the ongoing
+      # rerun, the result of the first attempt is the only one arriving.
+      stop(self, signal_procs[-1])
+
+  def create_rerun_proc(options):
+    return StoppingRerunProc(options.rerun_failures_count,
+                             options.rerun_failures_max)
+
+  with patch('testrunner.base_runner.BaseTestRunner._create_signal_proc',
+             capture_signal_proc), \
+       patch('testrunner.testproc.rerun.RerunProc.create', create_rerun_proc):
+    yield
+
+
+def stop_pipeline(rerun_proc, signal_proc):
+  """Stops the run regularly, e.g. like on reaching the total timeout."""
+  rerun_proc.stop()
+
+
+def _call_signal_handler(handler, signum):
+  # Signal handlers are disabled in tests, hence we call them directly. Dumping
+  # the traceback doesn't work with the captured stderr.
+  with patch('testrunner.testproc.sigproc.faulthandler.dump_traceback'):
+    handler(signum, None)
+
+
+def send_sigterm(rerun_proc, signal_proc):
+  """Aborts the run like on SIGTERM."""
+  _call_signal_handler(signal_proc._on_sigterm, signal.SIGTERM)
+
+
+def send_sigint(rerun_proc, signal_proc):
+  """Aborts the run like on SIGINT (Ctrl-C)."""
+  _call_signal_handler(signal_proc._on_ctrlc, signal.SIGINT)
 
 
 class StandardRunnerTest(TestRunnerTest):
@@ -315,17 +375,19 @@ class StandardRunnerTest(TestRunnerTest):
     result.stdout_includes(
         "DEBUG_defined=False, all_arm64_features=False, "
         "arch=ia32, asan=True, byteorder=little, "
+        "cet_shadow_stack=False, cet_shadow_stack_enabled=False, "
         "cfi=True, code_comments=False, component_build=False, "
         "dcheck_always_on=True, debug_code=False, debugging_features=False, "
         "deopt_fuzzer=False, device_type=None, "
-        "dict_property_const_tracking=False, disassembler=False, dumpling=False, "
+        "dict_prototypes=False, disassembler=False, dumpling=False, "
         "endurance_fuzzer=False, full_debug=False, gc_fuzzer=False, "
         "gc_stress=False, gdbjit=False, has_jitless=False, has_maglev=False, "
         "has_turbofan=False, has_webassembly=True, i18n=True, "
         "interrupt_fuzzer=False, is_android=False, is_ios=False, "
         "isolates=False, lite_mode=False, memory_corruption_api=False, "
         "mode=debug, msan=True, no_harness=False, no_simd_hardware=False, "
-        "novfp3=False, num_fuzzer=False, optimize_for_size=False, sandbox_hardware_support=True, "
+        "novfp3=False, num_fuzzer=False, optimize_for_size=False, "
+        "promise_hooks=True, sandbox_hardware_support=True, "
         "simulator_run=False, single_generation=False, slow_dchecks=False, "
         "system=linux, target_cpu=x86, tsan=True, ubsan=True, "
         "use_sanitizer=True, v8_target_cpu=x86, "
@@ -334,6 +396,46 @@ class StandardRunnerTest(TestRunnerTest):
     result.has_returncode(0)
     # TODO(machenbach): Test some more implications of the auto-detected
     # options, e.g. that the right env variables are set.
+
+  def testCetShadowStackEnabledFromExtraFlags(self):
+    """--force-cet-shadow-stack in extra flags sets cet_shadow_stack_enabled."""
+    result = self.run_tests(
+        '--extra-flags=--force-cet-shadow-stack',
+        '--progress=verbose',
+        '--variants=default',
+        'sweet/bananas',
+    )
+    result.stdout_includes('cet_shadow_stack_enabled=True')
+    result.stdout_includes('sweet/bananas default: PASS')
+    result.has_returncode(0)
+
+  def testCetShadowStackEnabledRequiresHostSupport(self):
+    """cet_shadow_stack_enabled stays False without host CET support."""
+    with patch(
+        'testrunner.local.utils.IsCetShadowStackSupported', return_value=False):
+      result = self.run_tests(
+          '--progress=verbose',
+          '--variants=default',
+          'sweet/bananas',
+          config_overrides=dict(cet_shadow_stack=True),
+      )
+    result.stdout_includes('cet_shadow_stack=True')
+    result.stdout_includes('cet_shadow_stack_enabled=False')
+    result.has_returncode(0)
+
+  def testCetShadowStackEnabledFromBuildAndHost(self):
+    """cet_shadow_stack_enabled is True when both build and host support CET."""
+    with patch(
+        'testrunner.local.utils.IsCetShadowStackSupported', return_value=True):
+      result = self.run_tests(
+          '--progress=verbose',
+          '--variants=default',
+          'sweet/bananas',
+          config_overrides=dict(cet_shadow_stack=True),
+      )
+    result.stdout_includes('cet_shadow_stack=True')
+    result.stdout_includes('cet_shadow_stack_enabled=True')
+    result.has_returncode(0)
 
   def testLimitedPreloading(self):
     result = self.run_tests('--progress=verbose', '--variants=default', '-j1',
@@ -598,6 +700,98 @@ class StandardRunnerTest(TestRunnerTest):
     result.stdout_includes('3 tests ran')
     result.has_returncode(1)
 
+  def _run_failing_test_with_reruns(self, *args):
+    """Runs a failing test with two reruns, sending results to a fake
+    ResultDB.
+
+    Returns: Tuple (test result, records sent to ResultDB).
+    """
+    with self.with_fake_rdb() as records:
+      result = self.run_tests(
+          '--progress=verbose',
+          '--variants=default',
+          '--rerun-failures-count=2',
+          '--json-test-results',
+          with_json_output,
+          '-j1',
+          'sweet/strawberries',
+          *args,
+          infra_staging=False,
+      )
+    return result, records
+
+  def _check_first_attempt_reported(self, result, records, variant='default'):
+    """Checks that only the first of three attempts was reported."""
+    result.stdout_includes(f'sweet/strawberries {variant}: FAIL\n')
+    result.stdout_includes('=== sweet/strawberries ===')
+    result.stdout_includes('1 tests failed')
+    result.stdout_includes('1 tests ran')
+    self.assertEqual(
+        [('sweet/strawberries', 1, 'FAIL')],
+        [(r['name'], r['run'], r['result']) for r in result.json['results']])
+    self.assertEqual([(f'sweet/strawberries//{variant}', False)],
+                     [(r['testId'], r['expected']) for r in records])
+
+  def testAbortDuringRerun(self):
+    """Test that a failing test is reported if the run gets aborted before the
+    rerun of the test finished, e.g. on SIGTERM due to an outer timeout.
+    """
+    for stop, exit_code in ((send_sigterm, 4), (send_sigint, 3)):
+      with self.subTest(stop.__name__), stop_during_rerun(stop):
+        result, records = self._run_failing_test_with_reruns()
+        self._check_first_attempt_reported(result, records)
+        result.has_returncode(exit_code)
+
+  def testStopDuringRerun(self):
+    """Test that a failing test is also reported if the run stops regularly
+    before the rerun of the test finished, e.g. on reaching the total timeout.
+    """
+    with stop_during_rerun(stop_pipeline):
+      result, records = self._run_failing_test_with_reruns()
+    self._check_first_attempt_reported(result, records)
+    result.has_returncode(1)
+
+  def testNoTestsCountedAfterStop(self):
+    """Test that tests produced after the run stopped are not counted. Here
+    the result reported after the stop makes the variant processor produce
+    the second variant of the test, which doesn't run anymore.
+    """
+    with stop_during_rerun(stop_pipeline):
+      result, records = self._run_failing_test_with_reruns(
+          '--variants=default,stress')
+    self._check_first_attempt_reported(result, records, variant='stress')
+    result.stdout_includes('7 base tests produced 1 (14%) non-filtered tests')
+    result.has_returncode(1)
+
+  def testStopWhileSendingFirstTest(self):
+    """Test that a test is not counted if the run stops while the test is
+    sent, e.g. on reaching the total timeout. Here this is the first test,
+    hence no test ran.
+    """
+    with patch('testrunner.testproc.timeout.TimeoutProc.create',
+               lambda x: FakeTimeoutProc(0)):
+      result = self.run_tests(
+          '--progress=verbose',
+          '--variants=default',
+          'sweet/bananas',
+          infra_staging=False,
+      )
+    result.stdout_excludes('sweet/bananas')
+    result.stdout_includes('7 base tests produced 0 (0%) non-filtered tests')
+    result.stdout_includes('>>> 0 tests ran')
+    result.has_returncode(2)
+
+  def testNoTooManyFailuresAfterStop(self):
+    """Test that results reported after the run stopped don't claim to stop
+    the run because of too many failures.
+    """
+    with stop_during_rerun(send_sigterm):
+      result, records = self._run_failing_test_with_reruns(
+          '--exit-after-n-failures=1')
+    self._check_first_attempt_reported(result, records)
+    result.stdout_excludes('Too many failures')
+    result.has_returncode(4)
+
   def testHeavySequence(self):
     """Test a configuration with 2 heavy tests.
     One heavy test will get buffered before being run.
@@ -688,9 +882,10 @@ class NumFuzzerTest(TestRunnerTest):
     ]
     self.assertEqual(len(fuzz_flags), len(fuzzer.FUZZERS))
     for fuzz_flag in fuzz_flags:
-      # The fake timeout observer above will stop after proessing the 10th
-      # test. This still executes an 11th. Each test causes a test- and a
-      # result event internally. We test both paths here.
+      # The fake timeout observer above will stop after processing the 10th
+      # test. Each test causes a test- and a result event internally. We test
+      # both paths here: stopping on the result of the 10th test and on the
+      # attempt to send the 11th test, which doesn't run in both cases.
       for event_count in (19, 20):
         with self.subTest(f'fuzz_flag={fuzz_flag} event_count={event_count}'):
           with patch(
@@ -708,7 +903,55 @@ class NumFuzzerTest(TestRunnerTest):
             )
             result.has_returncode(0)
             result.stdout_includes('>>> Statusfile variables:')
-            result.stdout_includes('11 tests ran')
+            result.stdout_includes('>>> 10 tests ran')
+
+  def _run_failing_test_with_reruns(self):
+    """Runs a test, which fails with the default flags of the fuzzer, with two
+    reruns.
+    """
+    return self.run_tests(
+        '--outdir',
+        'out/build',
+        '--variants=default',
+        '--fuzzer-random-seed=12345',
+        '--total-timeout-sec=60',
+        '--allocation-offset=1',
+        '--progress=verbose',
+        '--rerun-failures-count=2',
+        '-j1',
+        'sweet/apples',
+        baseroot='testroot7')
+
+  def testSigtermDuringRerun(self):
+    """Test that a failing test is reported if the run gets aborted before the
+    rerun of the test finished, e.g. on SIGTERM due to an outer timeout.
+    """
+    with stop_during_rerun(send_sigterm):
+      result = self._run_failing_test_with_reruns()
+    result.stdout_includes('sweet/apples default: FAIL\n')
+    result.stdout_includes('=== sweet/apples ===')
+    result.stdout_includes('1 tests failed')
+    # The test the fuzzer produces for the result reported after the abort
+    # doesn't run and is not counted.
+    result.stdout_includes('>>> 1 tests ran')
+    # The fuzzer lets failures take precedence over the exit code for SIGTERM.
+    result.has_returncode(1)
+
+  def testTotalTimeoutDuringRerun(self):
+    """Test that a failing test is not reported if the run reaches the total
+    timeout before the rerun of the test finished.
+
+    This is the regular end of each fuzzer run, which samples tests endlessly
+    until then. Dropping the unfinished reruns loses little, while reporting
+    them would regularly turn flaky tests into failures.
+    """
+    with stop_during_rerun(stop_pipeline):
+      result = self._run_failing_test_with_reruns()
+    result.stdout_excludes('sweet/apples')
+    result.stdout_includes('All tests succeeded')
+    # The test has no result and is not counted.
+    result.stdout_includes('>>> 0 tests ran')
+    result.has_returncode(0)
 
   def _run_test_with_random_skip(self, prob):
     """Run a test root that marks sweet/apples as RARE and pass a probability
@@ -738,7 +981,7 @@ class NumFuzzerTest(TestRunnerTest):
     result.has_returncode(0)
     result.stdout_includes('sweet/apples default: PASS')
     result.stdout_includes('sweet/bananas default: PASS')
-    result.stdout_includes('7 tests ran')
+    result.stdout_includes('>>> 5 tests ran')
 
   def testRandomSkip_Excludes(self):
     """Ensure that a test case marked as FUZZ_RARE (here apples) is always
@@ -748,7 +991,7 @@ class NumFuzzerTest(TestRunnerTest):
     result.has_returncode(0)
     result.stdout_excludes('sweet/apples')
     result.stdout_includes('sweet/bananas default: PASS')
-    result.stdout_includes('6 tests ran')
+    result.stdout_includes('>>> 5 tests ran')
 
 class OtherTest(TestRunnerTest):
   def testStatusFilePresubmit(self):

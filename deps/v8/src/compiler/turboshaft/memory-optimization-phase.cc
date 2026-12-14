@@ -6,12 +6,12 @@
 
 #include "src/compiler/js-heap-broker.h"
 #include "src/compiler/turboshaft/copying-phase.h"
+#include "src/compiler/turboshaft/float64-mod-lowering-reducer.h"
 #include "src/compiler/turboshaft/if-else-cascade-to-switch-reducer.h"
 #include "src/compiler/turboshaft/late-escape-analysis-reducer.h"
 #include "src/compiler/turboshaft/machine-optimization-reducer.h"
 #include "src/compiler/turboshaft/memory-optimization-reducer.h"
 #include "src/compiler/turboshaft/phase.h"
-#include "src/compiler/turboshaft/pretenuring-propagation-reducer.h"
 #include "src/compiler/turboshaft/required-optimization-reducer.h"
 #include "src/compiler/turboshaft/value-numbering-reducer.h"
 #include "src/compiler/turboshaft/variable-reducer.h"
@@ -25,9 +25,9 @@ void MemoryOptimizationPhase::Run(PipelineData* data, Zone* temp_zone) {
                               v8_flags.turboshaft_trace_reduction);
   turboshaft::CopyingPhase<turboshaft::IfElseCascadeToSwitchReducer,
                            turboshaft::LateEscapeAnalysisReducer,
-                           turboshaft::PretenuringPropagationReducer,
                            turboshaft::MemoryOptimizationReducer,
                            turboshaft::MachineOptimizationReducer,
+                           turboshaft::Float64ModLoweringReducer,
                            turboshaft::ValueNumberingReducer>::Run(data,
                                                                    temp_zone);
 }

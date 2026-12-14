@@ -26,9 +26,14 @@ void NamesProvider::DecodeNamesIfNotYetDone() {
   base::MutexGuard lock(&mutex_);
   if (has_decoded_) return;
   has_decoded_ = true;
-  name_section_names_.reset(
-      new DecodedNameSection(wire_bytes_, module_->name_section));
-  ComputeNamesFromImportsExports();
+  // When tracing streaming compilations, we might not yet have wire bytes.
+  // Avoid reading {module_->name_section} in that case, as it may still be
+  // written concurrently by the streaming decoder.
+  WireBytesRef name_section =
+      wire_bytes_.empty() ? WireBytesRef{} : module_->name_section;
+  name_section_names_ =
+      std::make_unique<DecodedNameSection>(wire_bytes_, name_section);
+  if (!wire_bytes_.empty()) ComputeNamesFromImportsExports();
 }
 
 // Function names are generally handled separately from other names; in
@@ -38,8 +43,7 @@ void NamesProvider::DecodeNamesIfNotYetDone() {
 void NamesProvider::ComputeFunctionNamesFromImportsExports() {
   DCHECK(!has_computed_function_import_names_);
   has_computed_function_import_names_ = true;
-  // When tracing streaming compilations, we might not yet have wire bytes.
-  if (wire_bytes_.empty()) return;
+  DCHECK(!wire_bytes_.empty());
   for (const WasmImport& import : module_->import_table) {
     if (import.kind != kExternalFunction &&
         import.kind != kExternalExactFunction) {
@@ -58,8 +62,7 @@ void NamesProvider::ComputeFunctionNamesFromImportsExports() {
 void NamesProvider::ComputeNamesFromImportsExports() {
   DCHECK(!has_computed_import_names_);
   has_computed_import_names_ = true;
-  // When tracing streaming compilations, we might not yet have wire bytes.
-  if (wire_bytes_.empty()) return;
+  DCHECK(!wire_bytes_.empty());
   DCHECK(has_decoded_);
   for (const WasmImport import : module_->import_table) {
     switch (import.kind) {
@@ -183,6 +186,7 @@ V8_INLINE void MaybeAddComment(StringBuilder& out, uint32_t index,
 }  // namespace
 
 void NamesProvider::WriteRef(StringBuilder& out, WireBytesRef ref) {
+  DCHECK(ModuleWireBytes(wire_bytes_).BoundsCheck(ref));
   out.write(wire_bytes_.begin() + ref.offset(), ref.length());
 }
 
@@ -190,6 +194,11 @@ void NamesProvider::PrintFunctionName(StringBuilder& out,
                                       uint32_t function_index,
                                       FunctionNamesBehavior behavior,
                                       IndexAsComment index_as_comment) {
+  // When tracing streaming compilations, we might not yet have wire bytes.
+  if (wire_bytes_.empty()) {
+    if (behavior == kDevTools) out << "$func" << function_index;
+    return;
+  }
   // Function names are stored elsewhere, because we need to access them
   // during (streaming) compilation when the NamesProvider isn't ready yet.
   WireBytesRef ref = module_->lazily_generated_names.LookupFunctionName(
@@ -456,7 +465,7 @@ size_t NamesProvider::EstimateCurrentMemoryConsumption() const {
 
 size_t CanonicalTypeNamesProvider::EstimateCurrentMemoryConsumption() const {
   base::MutexGuard lock(&mutex_);
-  size_t result = sizeof(this) + payload_size_estimate_;
+  size_t result = sizeof(CanonicalTypeNamesProvider) + payload_size_estimate_;
   result += type_names_.capacity() * sizeof(StringT);
   result += ContentSize(field_names_);
   for (const auto& entry : field_names_) {
@@ -516,24 +525,13 @@ void CanonicalTypeNamesProvider::PrintTypeName(
 
 void CanonicalTypeNamesProvider::PrintValueType(StringBuilder& out,
                                                 CanonicalValueType type) {
-  switch (type.kind()) {
-    case kRef:
-    case kRefNull:
-      if (type.encoding_needs_heap_type()) {
-        out << (type.kind() == kRef ? "(ref " : "(ref null ");
-        if (type.is_exact()) out << "exact ";
-        if (type.has_index()) {
-          PrintTypeName(out, type.ref_index());
-        } else {
-          out << type.name();
-        }
-        out << ')';
-      } else {
-        out << type.name();
-      }
-      break;
-    default:
-      out << wasm::name(type.kind());
+  if (type.has_index()) {
+    out << (type.is_nullable() ? "(ref null " : "(ref ");
+    if (type.is_exact()) out << "exact ";
+    PrintTypeName(out, type.ref_index());
+    out << ')';
+  } else {
+    out << type.name();
   }
 }
 

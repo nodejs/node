@@ -35,24 +35,24 @@ class WasmInterpreterEntryFrame;
 class WasmModuleObject;
 class WasmTableObject;
 
-V8_OBJECT class WasmValueObject : public JSObject {
+V8_OBJECT class V8_EXPORT_PRIVATE WasmValueObject : public JSObject {
   V8_IT_NO_AUTO_DISPATCH;
 
  public:
-  DECL_ACCESSORS(type, Tagged<String>)
-  DECL_ACCESSORS(value, Tagged<Object>)
-
   // Dispatched behavior.
   DECL_PRINTER(WasmValueObject)
   DECL_VERIFIER(WasmValueObject)
 
-// Layout description.
-#define WASM_VALUE_FIELDS(V)   \
-  V(kTypeOffset, kTaggedSize)  \
-  V(kValueOffset, kTaggedSize) \
-  V(kSize, 0)
-  DEFINE_FIELD_OFFSET_CONSTANTS(JSObject::kHeaderSize, WASM_VALUE_FIELDS)
-#undef WASM_VALUE_FIELDS
+  // In-object properties ("type" and "value").
+  enum { kTypeIndex, kValueIndex, kInObjectFieldCount };
+  static constexpr int kTypeOffset = kHeaderSize + kTypeIndex * kTaggedSize;
+  static constexpr int kValueOffset = kHeaderSize + kValueIndex * kTaggedSize;
+  static constexpr int kSize =
+      kHeaderSize + (kTaggedSize * kInObjectFieldCount);
+
+  bool HasInitialLayout() const;
+  static DirectHandle<String> GetType(Isolate* isolate,
+                                      DirectHandle<WasmValueObject> object);
 
   static DirectHandle<WasmValueObject> New(Isolate* isolate,
                                            DirectHandle<String> type,

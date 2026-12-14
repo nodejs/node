@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// Flags: --expose-gc --trace-evacuation --minor-ms --stress-compaction
+// Flags: --expose-gc --trace-evacuation --stress-compaction
 
 let a = [];
 for (let i = 0; i < 10000; i++) {

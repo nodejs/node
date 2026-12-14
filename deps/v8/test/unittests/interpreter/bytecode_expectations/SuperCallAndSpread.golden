@@ -19,10 +19,12 @@ snippet: "
 "
 frame size: 7
 parameter count: 1
-bytecode array length: 31
+bytecode array length: 35
 bytecodes: [
                 B(Mov), R(closure), R(1),
-  /*   93 S> */ B(FindNonDefaultConstructorOrConstruct), R(1), R(0), R(5),
+  /*   93 S> */ B(Ldar), R(1),
+  /*   93 E> */ B(GetSuperConstructor), R(4),
+                B(FindNonDefaultConstructorOrConstruct), R(4), R(0), R(5),
                 B(Ldar), R(5),
                 B(Mov), R(1), R(2),
                 B(Mov), R(0), R(3),
@@ -55,15 +57,17 @@ snippet: "
 "
 frame size: 12
 parameter count: 1
-bytecode array length: 51
+bytecode array length: 55
 bytecodes: [
   /*  128 E> */ B(CreateRestParameter),
                 B(Star3),
                 B(Mov), R(closure), R(1),
                 B(Mov), R(3), R(2),
-  /*  140 S> */ B(LdaSmi), I8(1),
+  /*  140 S> */ B(Ldar), R(closure),
+                B(GetSuperConstructor), R(6),
+                B(LdaSmi), I8(1),
                 B(Star7),
-  /*  140 E> */ B(FindNonDefaultConstructorOrConstruct), R(closure), R(0), R(10),
+  /*  140 E> */ B(FindNonDefaultConstructorOrConstruct), R(6), R(0), R(10),
                 B(Mov), R(3), R(8),
                 B(Ldar), R(10),
                 B(Mov), R(1), R(5),
@@ -101,13 +105,15 @@ snippet: "
 "
 frame size: 12
 parameter count: 1
-bytecode array length: 101
+bytecode array length: 105
 bytecodes: [
   /*  128 E> */ B(CreateRestParameter),
                 B(Star3),
                 B(Mov), R(closure), R(1),
                 B(Mov), R(3), R(2),
-  /*  140 S> */ B(CreateArrayLiteral), U8(0:ARRAY_BOILERPLATE_DESCRIPTION_TYPE), FBV(0), Flag8(0x25),
+  /*  140 S> */ B(Ldar), R(closure),
+                B(GetSuperConstructor), R(6),
+                B(CreateArrayLiteral), U8(0:ARRAY_BOILERPLATE_DESCRIPTION_TYPE), FBV(0), Flag8(0x25),
                 B(Star7),
                 B(LdaSmi), I8(1),
                 B(Star8),
@@ -130,7 +136,7 @@ bytecodes: [
                 B(JumpLoop), U8(31), I8(0), FBV(17),
                 B(LdaSmi), I8(1),
                 B(StaInArrayLiteral), R(7), R(8), FBV(11),
-  /*  140 E> */ B(FindNonDefaultConstructorOrConstruct), R(5), R(0), R(9),
+  /*  140 E> */ B(FindNonDefaultConstructorOrConstruct), R(6), R(0), R(9),
                 B(Ldar), R(9),
                 B(Mov), R(0), R(8),
                 B(Mov), R(10), R(6),

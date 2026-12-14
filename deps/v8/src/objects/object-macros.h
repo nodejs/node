@@ -75,14 +75,11 @@
   ;                               \
   V8_OBJECT_PUSH static_assert(true)
 
-// Instance-type markers for V8_OBJECT classes. They exist solely for the
-// libclang-driven instance-type generator, which harvests them to drive
-// `instance-type.h` emission, and they reach no other build: outside the
-// harvest's parse they expand to a static_assert. Mirror the meanings of
-// the Torque annotations they replace (see `src/torque/...` and the IT
-// solver).
+// Instance type markers for V8_OBJECT classes. metagen (tools/metagen) reads
+// them to generate the instance types. They have the same meaning as the
+// Torque annotations they replace.
 //
-// Usage -- one per line in the class body, in any order:
+// Usage, one per line in the class body, in any order:
 //
 //   V8_OBJECT class JSReceiver : public HeapObject {
 //    public:
@@ -90,12 +87,10 @@
 //     ...
 //   } V8_OBJECT_END;
 //
-// Only the harvest's parse declares anything here, and it has to: an
-// attribute must appertain to a declaration, and a bare `[[...]];` in a
-// class body declares nothing, so the attribute rides an alias -- the
-// carrier that adds no value, enumerator or function to the class.
-// Everywhere else the marker's own `;` terminates a static_assert and
-// the class is left untouched.
+// An attribute has to be attached to a declaration, so when metagen parses
+// the class, a marker declares a member alias with a [[clang::annotate]]
+// attribute. In a normal build it is a static_assert(true), which declares
+// nothing and takes the marker's `;`.
 #ifdef V8_METAGEN_GENERATION_PASS
 #define V8_IT_MARK(NAME, PAYLOAD) \
   using V8IT_##NAME [[clang::annotate(PAYLOAD)]] = void
@@ -107,41 +102,36 @@
 #define V8_IT_FIXED_VALUE(N) V8_IT_MARK(FixedValue, "V8_IT_FIXED_VALUE(" #N ")")
 #define V8_IT_FLAG_BITS(N) V8_IT_MARK(FlagBits, "V8_IT_FLAG_BITS(" #N ")")
 #define V8_IT_ORDER(POS) V8_IT_MARK(Order, "V8_IT_ORDER(" #POS ")")
-// Explicit participation marker for concrete classes that also have
-// concrete subclasses among the IT participants (concrete
-// non-leaves). The default discovery rule -- "leaf in the candidate
-// set OR carries any V8_IT_* annotation" -- treats unannotated
-// intermediates as inheritance bookkeeping, not IT participants. A
-// concrete intermediate that wants its own _TYPE value emitted has
-// to opt in via this annotation.
+// Gives a concrete class that has subclasses its own instance type. By
+// default only leaf classes and classes with another V8_IT_* marker get an
+// instance type entry; a class with subclasses and no marker is treated as
+// a helper base class.
 //
-// Examples: Map (has Map sub-types as children), JSArray (parent of
-// TemplateLiteralObject), FixedArray (parent of FixedArrayExact),
-// HashTable (parent of EphemeronHashTable / NameToIndexHashTable /
-// RegisteredSymbolTable), etc.
+// Examples: Map, JSArray (base of TemplateLiteralObject), FixedArray (base
+// of FixedArrayExact), HashTable (base of EphemeronHashTable,
+// NameToIndexHashTable and RegisteredSymbolTable).
 //
-// Pure-leaf classes don't need this -- they auto-participate.
-// Abstract non-leaves use V8_IT_ABSTRACT (no own value, range
-// markers only). V8_IT_REUSE_PARENT classes share the parent's IT.
+// Abstract classes with subclasses use V8_IT_ABSTRACT instead and only get
+// the FIRST_ and LAST_ range constants. V8_IT_REUSE_PARENT classes share
+// their parent's instance type.
 #define V8_IT_OWN_TYPE V8_IT_MARK(OwnType, "V8_IT_OWN_TYPE")
-// Excludes the class from metagen's generated checker bucket lists. By
-// default it also excludes the class from the instance-type harvest entirely,
-// so it gets no instance-type value of its own. Combine it with
-// V8_IT_OWN_TYPE to retain the class and its own instance-type value while
-// suppressing only its generated checker entries.
+// Leaves the class out of the generated checker lists. Without
+// V8_IT_OWN_TYPE it also leaves the class without an instance type. Combine
+// it with V8_IT_OWN_TYPE to keep the instance type and only drop the checker
+// entries.
 //
-// Used for classes with a hand-written `IsX(...)` predicate (in
-// instance-type-checker.h's INSTANCE_TYPE_CHECKERS_CUSTOM list, in the
-// SINGLE/RANGE manual extras, or via DEF_HEAP_OBJECT_PREDICATE across src/)
-// whose auto-emitted definition would collide with it.
+// Used for classes with a hand-written `IsX(...)` predicate, which a
+// generated one would conflict with. Such predicates are in
+// instance-type-checker.h's INSTANCE_TYPE_CHECKERS_CUSTOM list, in its
+// manual SINGLE and RANGE entries, or defined with
+// DEF_HEAP_OBJECT_PREDICATE.
 #define V8_IT_NO_AUTO_CHECKER V8_IT_MARK(NoAutoChecker, "V8_IT_NO_AUTO_CHECKER")
-// Excludes the class from the generated
-// HEAP_OBJECT_DIAGNOSTIC_DISPATCH_LIST even though it declares both
-// Name##Print and Name##Verify. Carriers are dispatched by hand-written
-// cases in HeapObject::HeapObjectPrint (objects-printer.cc) and
-// HeapObject::HeapObjectVerify (objects-debug.cc); without this marker
-// the generated entry would produce a duplicate case label there
-// (which is also the loud failure mode if the marker is forgotten).
+// Leaves the class out of the generated HEAP_OBJECT_DIAGNOSTIC_DISPATCH_LIST
+// although it declares both Name##Print and Name##Verify. Classes with this
+// marker have hand-written cases in HeapObject::HeapObjectPrint
+// (objects-printer.cc) and HeapObject::HeapObjectVerify (objects-debug.cc).
+// Without the marker the generated entry is a duplicate case label there,
+// which fails to compile.
 #define V8_IT_NO_AUTO_DISPATCH \
   V8_IT_MARK(NoAutoDispatch, "V8_IT_NO_AUTO_DISPATCH")
 
@@ -476,28 +466,6 @@
   }                                                                     \
   void holder::set_##name(int value, RelaxedStoreTag) {                 \
     TaggedField<Smi, offset>::Relaxed_Store(this, Smi::FromInt(value)); \
-  }
-
-#define BOOL_GETTER(holder, field, name, offset) \
-  bool holder::name() const { return BooleanBit::get(field(), offset); }
-
-#define BOOL_ACCESSORS(holder, field, name, offset)                      \
-  bool holder::name() const { return BooleanBit::get(field(), offset); } \
-  void holder::set_##name(bool value) {                                  \
-    set_##field(BooleanBit::set(field(), offset, value));                \
-  }
-
-#define DECL_RELAXED_BOOL_ACCESSORS(name) \
-  inline bool name(RelaxedLoadTag) const; \
-  inline void set_##name(bool value, RelaxedStoreTag);
-
-#define RELAXED_BOOL_ACCESSORS(holder, field, name, offset)          \
-  bool holder::name(RelaxedLoadTag) const {                          \
-    return BooleanBit::get(field(kRelaxedLoad), offset);             \
-  }                                                                  \
-  void holder::set_##name(bool value, RelaxedStoreTag) {             \
-    set_##field(BooleanBit::set(field(kRelaxedLoad), offset, value), \
-                kRelaxedStore);                                      \
   }
 
 // Host objects in ReadOnlySpace can't define the isolate-less accessor.
@@ -869,18 +837,24 @@
 
 // Defines accessors for one bit field of a BitFieldGroup.
 #define BIT_FIELD_GROUP_ACCESSORS(name, Bit)                                  \
-  constexpr typename Bit::FieldType name() const { return get<Bit>(); }       \
+  constexpr typename Bit::FieldType name() const {                            \
+    return this->template get<Bit>();                                         \
+  }                                                                           \
   V8_NODISCARD constexpr GroupType with_##name(typename Bit::FieldType value) \
       const {                                                                 \
-    return with<Bit>(value);                                                  \
+    return this->template with<Bit>(value);                                   \
+  }                                                                           \
+  V8_NODISCARD constexpr GroupType with_##name##_unchecked(                   \
+      typename Bit::FieldType value) const {                                  \
+    return this->template with_unchecked<Bit>(value);                         \
   }
 
 #define BIT_FIELD_ACCESSORS2(holder, get_field, set_field, name, BitField) \
   typename BitField::FieldType holder::name() const {                      \
-    return BitField::decode(get_field());                                  \
+    return get_field().template get<BitField>();                           \
   }                                                                        \
   void holder::set_##name(typename BitField::FieldType value) {            \
-    set_##set_field(BitField::update(set_field(), value));                 \
+    set_##set_field(set_field().template with<BitField>(value));           \
   }
 
 #define BIT_FIELD_ACCESSORS(holder, field, name, BitField) \
@@ -896,9 +870,6 @@
 
 #define FIELD_ADDR(p, offset) ((p)->ptr() + offset - kHeapObjectTag)
 
-#define SEQ_CST_READ_FIELD(p, offset) \
-  TaggedField<Object>::SeqCst_Load(p, offset)
-
 #define ACQUIRE_READ_FIELD(p, offset) \
   TaggedField<Object>::Acquire_Load(p, offset)
 
@@ -911,9 +882,6 @@
 #define WRITE_FIELD(p, offset, value) \
   TaggedField<Object>::store(p, offset, value)
 
-#define SEQ_CST_WRITE_FIELD(p, offset, value) \
-  TaggedField<Object>::SeqCst_Store(p, offset, value)
-
 #define RELEASE_WRITE_FIELD(p, offset, value) \
   TaggedField<Object>::Release_Store(p, offset, value)
 
@@ -922,12 +890,6 @@
 
 #define RELAXED_WRITE_WEAK_FIELD(p, offset, value) \
   TaggedField<MaybeObject>::Relaxed_Store(p, offset, value)
-
-#define SEQ_CST_SWAP_FIELD(p, offset, value) \
-  TaggedField<Object>::SeqCst_Swap(p, offset, value)
-
-#define SEQ_CST_COMPARE_AND_SWAP_FIELD(p, offset, expected, value) \
-  TaggedField<Object>::SeqCst_CompareAndSwap(p, offset, expected, value)
 
 #ifdef V8_DISABLE_WRITE_BARRIERS
 #define WRITE_BARRIER(object, offset, value)
@@ -943,15 +905,15 @@
   } while (false)
 #endif
 
-#ifdef V8_DISABLE_WRITE_BARRIERS
-#define EXTERNAL_POINTER_WRITE_BARRIER(object, offset, tag, handle)
+#if defined(V8_DISABLE_WRITE_BARRIERS) || !defined(V8_COMPRESS_POINTERS)
+#define EXTERNAL_POINTER_WRITE_BARRIER(isolate, object, offset, tag, handle)
 #else
-#define EXTERNAL_POINTER_WRITE_BARRIER(object, offset, tag, handle)           \
-  do {                                                                        \
-    DCHECK(TrustedHeapLayout::IsOwnedByAnyHeap(object));                      \
-    WriteBarrier::ForExternalPointer(                                         \
-        object, Tagged(object)->RawExternalPointerField(offset, tag), handle, \
-        UPDATE_WRITE_BARRIER);                                                \
+#define EXTERNAL_POINTER_WRITE_BARRIER(isolate, object, offset, tag, handle)   \
+  do {                                                                         \
+    DCHECK(TrustedHeapLayout::IsOwnedByAnyHeap(object));                       \
+    WriteBarrier::ForExternalPointer(                                          \
+        isolate, object, Tagged(object)->RawExternalPointerField(offset, tag), \
+        handle, UPDATE_WRITE_BARRIER);                                         \
   } while (false)
 #endif
 
@@ -993,17 +955,17 @@
   } while (false)
 #endif
 
-#ifdef V8_DISABLE_WRITE_BARRIERS
-#define CONDITIONAL_EXTERNAL_POINTER_WRITE_BARRIER(object, offset, tag, \
-                                                   handle, mode)
+#if defined(V8_DISABLE_WRITE_BARRIERS) || !defined(V8_COMPRESS_POINTERS)
+#define CONDITIONAL_EXTERNAL_POINTER_WRITE_BARRIER(isolate, object, offset, \
+                                                   tag, handle, mode)
 #else
-#define CONDITIONAL_EXTERNAL_POINTER_WRITE_BARRIER(object, offset, tag,       \
-                                                   handle, mode)              \
-  do {                                                                        \
-    DCHECK(TrustedHeapLayout::IsOwnedByAnyHeap(object));                      \
-    WriteBarrier::ForExternalPointer(                                         \
-        object, Tagged(object)->RawExternalPointerField(offset, tag), handle, \
-        mode);                                                                \
+#define CONDITIONAL_EXTERNAL_POINTER_WRITE_BARRIER(isolate, object, offset,    \
+                                                   tag, handle, mode)          \
+  do {                                                                         \
+    DCHECK(TrustedHeapLayout::IsOwnedByAnyHeap(object));                       \
+    WriteBarrier::ForExternalPointer(                                          \
+        isolate, object, Tagged(object)->RawExternalPointerField(offset, tag), \
+        handle, mode);                                                         \
   } while (false)
 #endif
 

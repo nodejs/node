@@ -23,13 +23,10 @@ namespace wasm {
 class WasmLoopAssignmentAnalyzerTest : public TestWithZone {
  public:
   WasmLoopAssignmentAnalyzerTest() : num_locals(0) {}
-  TestSignatures sigs;
   uint32_t num_locals;
 
-  BitVector* Analyze(const uint8_t* start, const uint8_t* end,
-                     bool* loop_is_innermost = nullptr) {
-    return AnalyzeLoopAssignmentForTesting(zone(), num_locals, start, end,
-                                           loop_is_innermost);
+  BitVector* Analyze(const uint8_t* start, const uint8_t* end) {
+    return AnalyzeLoopAssignmentForTesting(zone(), num_locals, start, end);
   }
 };
 
@@ -43,6 +40,7 @@ TEST_F(WasmLoopAssignmentAnalyzerTest, Empty1) {
   uint8_t code[] = {kExprLoop, kVoidCode, 0};
   for (int i = 0; i < 5; i++) {
     BitVector* assigned = Analyze(code, code + arraysize(code));
+    EXPECT_EQ(assigned->length(), static_cast<int>(num_locals));
     for (int j = 0; j < assigned->length(); j++) {
       EXPECT_FALSE(assigned->Contains(j));
     }
@@ -181,23 +179,17 @@ TEST_F(WasmLoopAssignmentAnalyzerTest, NestedLoop) {
   num_locals = 5;
   uint8_t code[] = {WASM_LOOP(WASM_LOOP(WASM_LOCAL_SET(0, 1)))};
 
-  bool outer_is_innermost = false;
-  BitVector* outer_assigned =
-      Analyze(code, code + arraysize(code), &outer_is_innermost);
+  BitVector* outer_assigned = Analyze(code, code + arraysize(code));
   for (int j = 0; j < outer_assigned->length(); j++) {
     bool expected = j == 0;
     EXPECT_EQ(expected, outer_assigned->Contains(j));
   }
-  EXPECT_FALSE(outer_is_innermost);
 
-  bool inner_is_innermost = false;
-  BitVector* inner_assigned =
-      Analyze(code + 2, code + arraysize(code), &inner_is_innermost);
+  BitVector* inner_assigned = Analyze(code + 2, code + arraysize(code));
   for (int j = 0; j < inner_assigned->length(); j++) {
     bool expected = j == 0;
     EXPECT_EQ(expected, inner_assigned->Contains(j));
   }
-  EXPECT_TRUE(inner_is_innermost);
 }
 
 TEST_F(WasmLoopAssignmentAnalyzerTest, Malformed) {

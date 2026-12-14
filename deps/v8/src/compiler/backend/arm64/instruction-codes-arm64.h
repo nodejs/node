@@ -16,17 +16,18 @@ namespace compiler {
 #define TARGET_ARCH_OPCODE_WITH_MEMORY_ACCESS_MODE_LIST(V) \
   V(Arm64Ldr)                                              \
   V(Arm64Ldrb)                                             \
-  V(Arm64LdrD)                                             \
   V(Arm64Ldrh)                                             \
-  V(Arm64LdrQ)                                             \
-  V(Arm64LdrS)                                             \
-  V(Arm64LdrH)                                             \
   V(Arm64Ldrsb)                                            \
   V(Arm64LdrsbW)                                           \
   V(Arm64Ldrsh)                                            \
   V(Arm64LdrshW)                                           \
   V(Arm64Ldrsw)                                            \
   V(Arm64LdrW)                                             \
+  V(Arm64LdrVb)                                            \
+  V(Arm64LdrVh)                                            \
+  V(Arm64LdrVs)                                            \
+  V(Arm64LdrVd)                                            \
+  V(Arm64LdrVq)                                            \
   IF_SIMD128(V, Arm64LoadLane)                             \
   IF_SIMD128(V, Arm64LoadSplat)                            \
   IF_SIMD128(V, Arm64StoreLane)                            \
@@ -34,12 +35,13 @@ namespace compiler {
   V(Arm64Str)                                              \
   V(Arm64StrPair)                                          \
   V(Arm64Strb)                                             \
-  V(Arm64StrD)                                             \
   V(Arm64Strh)                                             \
-  V(Arm64StrQ)                                             \
-  V(Arm64StrS)                                             \
-  V(Arm64StrH)                                             \
   V(Arm64StrW)                                             \
+  V(Arm64StrVb)                                            \
+  V(Arm64StrVh)                                            \
+  V(Arm64StrVs)                                            \
+  V(Arm64StrVd)                                            \
+  V(Arm64StrVq)                                            \
   V(Arm64StrWPair)                                         \
   V(Arm64LdrDecompressTaggedSigned)                        \
   V(Arm64LdrDecompressTagged)                              \
@@ -140,6 +142,7 @@ namespace compiler {
   V(Arm64I32x4UConvertF32x4)            \
   V(Arm64I32x4BitMask)                  \
   V(Arm64I32x4DotI8x16AddS)             \
+  V(Arm64I32x4DotI8x16AddU)             \
   V(Arm64IAddv)                         \
   V(Arm64IAddp)                         \
   V(Arm64IAddpScalar)                   \
@@ -310,6 +313,8 @@ namespace compiler {
   V(Arm64CompareAndBranch32)                         \
   V(Arm64CompareAndBranch)                           \
   V(Arm64Claim)                                      \
+  V(Arm64ClaimPoke)                                  \
+  V(Arm64ClaimPokePair)                              \
   V(Arm64Poke)                                       \
   V(Arm64PokePair)                                   \
   V(Arm64Peek)                                       \
@@ -354,6 +359,8 @@ namespace compiler {
   V(Arm64Float32RoundTiesEven)                       \
   V(Arm64Float64RoundTiesEven)                       \
   V(Arm64Float64SilenceNaN)                          \
+  V(Arm64Float16ToFloat32)                           \
+  V(Arm64Float32ToFloat16)                           \
   V(Arm64Float32ToFloat64)                           \
   V(Arm64Float64ToFloat32)                           \
   V(Arm64Float64ToFloat16RawBits)                    \
@@ -413,19 +420,21 @@ namespace compiler {
 // I = immediate (handle, external, int32)
 // MRI = [register + immediate]
 // MRR = [register + register]
-#define TARGET_ADDRESSING_MODE_LIST(V)                          \
-  V(MRI)              /* [%r0 + K] */                           \
-  V(MRR)              /* [%r0 + %r1] */                         \
-  V(Operand2_R_LSL_I) /* %r0 LSL K */                           \
-  V(Operand2_R_LSR_I) /* %r0 LSR K */                           \
-  V(Operand2_R_ASR_I) /* %r0 ASR K */                           \
-  V(Operand2_R_ROR_I) /* %r0 ROR K */                           \
-  V(Operand2_R_UXTB)  /* %r0 UXTB (unsigned extend byte) */     \
-  V(Operand2_R_UXTH)  /* %r0 UXTH (unsigned extend halfword) */ \
-  V(Operand2_R_SXTB)  /* %r0 SXTB (signed extend byte) */       \
-  V(Operand2_R_SXTH)  /* %r0 SXTH (signed extend halfword) */   \
-  V(Operand2_R_SXTW)  /* %r0 SXTW (signed extend word) */       \
-  V(Root)             /* [%rr + K] */
+#define TARGET_ADDRESSING_MODE_LIST(V)                           \
+  V(MRI)               /* [%r0 + K] */                           \
+  V(MRR)               /* [%r0 + %r1] */                         \
+  V(Operand2_R_LSL_I)  /* %r0 LSL K */                           \
+  V(Operand2_R_LSR_I)  /* %r0 LSR K */                           \
+  V(Operand2_R_ASR_I)  /* %r0 ASR K */                           \
+  V(Operand2_R_ROR_I)  /* %r0 ROR K */                           \
+  V(Operand2_R_UXTB)   /* %r0 UXTB (unsigned extend byte) */     \
+  V(Operand2_R_UXTH)   /* %r0 UXTH (unsigned extend halfword) */ \
+  V(Operand2_R_SXTB)   /* %r0 SXTB (signed extend byte) */       \
+  V(Operand2_R_SXTH)   /* %r0 SXTH (signed extend halfword) */   \
+  V(Operand2_R_SXTW)   /* %r0 SXTW (signed extend word) */       \
+  V(Operand2_R_UXTW)   /* %r0 UXTW (unsigned extend word) */     \
+  V(Operand2_R_UXTW_I) /* %r0 UXTW K (memory operands only) */   \
+  V(Root)              /* [%rr + K] */
 
 }  // namespace compiler
 }  // namespace internal

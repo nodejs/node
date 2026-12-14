@@ -8,6 +8,8 @@
 // babel, esprima, ...) so that dumps are comparable with those tools and so
 // that the literature on AST mutation applies directly. Differences:
 //   * literals are split into one node kind per literal type,
+//   * a byte array with the WebAssembly magic header parses as one
+//     `WasmBytesLiteral` leaf node,
 //   * `%RuntimeFunction(...)` calls (--allow-natives-syntax) are their own
 //     kind,
 //   * parentheses are not represented; the printer re-derives them from
@@ -55,7 +57,11 @@ namespace fast {
   V(ForOfStatement)                 \
   V(FunctionDeclaration)            \
   V(VariableDeclaration)            \
-  V(ClassDeclaration)
+  V(ClassDeclaration)               \
+  V(ImportDeclaration)              \
+  V(ExportNamedDeclaration)         \
+  V(ExportDefaultDeclaration)       \
+  V(ExportAllDeclaration)
 
 #define FAST_EXPRESSION_KIND_LIST(V) \
   V(Identifier)                      \
@@ -66,6 +72,7 @@ namespace fast {
   V(BigIntLiteral)                   \
   V(StringLiteral)                   \
   V(RegExpLiteral)                   \
+  V(WasmBytesLiteral)                \
   V(ThisExpression)                  \
   V(Super)                           \
   V(ArrayExpression)                 \
@@ -99,6 +106,7 @@ namespace fast {
 
 #define FAST_OTHER_KIND_LIST(V) \
   V(Program)                    \
+  V(BundleModule)               \
   V(VariableDeclarator)         \
   V(SwitchCase)                 \
   V(CatchClause)                \
@@ -107,7 +115,10 @@ namespace fast {
   V(MethodDefinition)           \
   V(PropertyDefinition)         \
   V(StaticBlock)                \
-  V(TemplateElement)
+  V(TemplateElement)            \
+  V(ImportAttribute)            \
+  V(ImportSpecifier)            \
+  V(ExportSpecifier)
 
 #define FAST_NODE_KIND_LIST(V) \
   FAST_STATEMENT_KIND_LIST(V)  \
@@ -224,6 +235,14 @@ const char* VariableKindText(VariableKind kind);
 enum class PropertyKind : uint8_t { kInit, kGet, kSet };
 enum class MethodKind : uint8_t { kConstructor, kMethod, kGet, kSet };
 enum class MetaPropertyKind : uint8_t { kNewTarget, kImportMeta };
+enum class BundlePartKind : uint8_t {
+  kModule,
+  kEntrypoint,
+  kScript,
+  kRawModule
+};
+enum class ImportPhase : uint8_t { kEvaluation, kDefer, kSource };
+enum class ImportSpecifierKind : uint8_t { kDefault, kNamespace, kNamed };
 
 // ---------------------------------------------------------------------------
 // Nodes.
@@ -281,10 +300,21 @@ struct Expression : Node {
 
 // --- Program ---------------------------------------------------------------
 
+struct BundleModule : Node {
+  NODE_BOILERPLATE(BundleModule, Node)
+  BundlePartKind part_kind = BundlePartKind::kModule;
+  std::string_view name;
+  std::string_view raw_text;  // non-empty for kRawModule
+  std::vector<Statement*> body;
+  bool strict = false;
+};
+
 struct Program : Node {
   NODE_BOILERPLATE(Program, Node)
   std::vector<Statement*> body;
+  std::vector<BundleModule*> modules;
   bool strict = false;  // has a "use strict" directive
+  bool is_bundle() const { return !modules.empty(); }
 };
 
 // --- Statements ------------------------------------------------------------
@@ -449,6 +479,56 @@ struct ClassDeclaration : Statement, ClassData {
   NODE_BOILERPLATE(ClassDeclaration, Statement)
 };
 
+// --- Modules ---------------------------------------------------------------
+
+struct ImportAttribute : Node {
+  NODE_BOILERPLATE(ImportAttribute, Node)
+  Expression* key = nullptr;  // Identifier or StringLiteral
+  StringLiteral* value = nullptr;
+};
+
+struct ImportSpecifier : Node {
+  NODE_BOILERPLATE(ImportSpecifier, Node)
+  ImportSpecifierKind spec_kind = ImportSpecifierKind::kNamed;
+  Identifier* local = nullptr;
+  Expression* imported = nullptr;  // Identifier or StringLiteral for kNamed
+};
+
+struct ExportSpecifier : Node {
+  NODE_BOILERPLATE(ExportSpecifier, Node)
+  Expression* local = nullptr;     // Identifier or StringLiteral
+  Expression* exported = nullptr;  // Identifier or StringLiteral
+};
+
+struct ImportDeclaration : Statement {
+  NODE_BOILERPLATE(ImportDeclaration, Statement)
+  ImportPhase phase = ImportPhase::kEvaluation;
+  std::vector<ImportSpecifier*> specifiers;
+  StringLiteral* source = nullptr;
+  std::vector<ImportAttribute*> attributes;
+};
+
+struct ExportNamedDeclaration : Statement {
+  NODE_BOILERPLATE(ExportNamedDeclaration, Statement)
+  Statement* declaration = nullptr;  // nullable
+  std::vector<ExportSpecifier*> specifiers;
+  StringLiteral* source = nullptr;  // nullable
+  std::vector<ImportAttribute*> attributes;
+};
+
+struct ExportDefaultDeclaration : Statement {
+  NODE_BOILERPLATE(ExportDefaultDeclaration, Statement)
+  Node* declaration =
+      nullptr;  // FunctionDeclaration, ClassDeclaration, or Expression
+};
+
+struct ExportAllDeclaration : Statement {
+  NODE_BOILERPLATE(ExportAllDeclaration, Statement)
+  Expression* exported = nullptr;  // nullable, Identifier or StringLiteral
+  StringLiteral* source = nullptr;
+  std::vector<ImportAttribute*> attributes;
+};
+
 // --- Expressions -----------------------------------------------------------
 
 struct Identifier : Expression {
@@ -491,6 +571,12 @@ struct RegExpLiteral : Expression {
   NODE_BOILERPLATE(RegExpLiteral, Expression)
   std::string_view pattern;
   std::string_view regexp_flags;
+};
+
+// Holds the bytes of a WebAssembly module as one leaf node.
+struct WasmBytesLiteral : Expression {
+  NODE_BOILERPLATE(WasmBytesLiteral, Expression)
+  std::vector<uint8_t> bytes;
 };
 
 struct ThisExpression : Expression {
@@ -644,6 +730,8 @@ struct ImportExpression : Expression {
   Expression* options = nullptr;  // nullable
   // `import.defer(...)` (deferred import evaluation proposal).
   bool is_defer = false;
+  // `import.source(...)` (source phase imports proposal).
+  bool is_source = false;
 };
 
 // Wraps an optional chain (`a?.b.c`) so that short-circuiting extent and
@@ -760,6 +848,11 @@ void Walk(Node* node, F&& f) {
 }
 
 size_t CountNodes(const Node* node);
+// Counts the AST nodes of `node` and stops after `limit + 1` nodes.
+size_t CountNodesUpTo(const Node* node, size_t limit);
+// Counts AST nodes and detects any `WasmBytesLiteral` in one preorder walk.
+void CollectNodeStats(const Node* node, size_t* node_count,
+                      bool* has_wasm_bytes);
 
 }  // namespace fast
 }  // namespace redline

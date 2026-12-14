@@ -78,9 +78,7 @@ load(":bazel/v8-generators.bzl", "v8_torque_files")
 # cppgc_enable_verify_heap
 # cppgc_enable_young_generation
 # v8_enable_precise_zone_stats
-# v8_enable_swiss_name_dictionary
 # v8_generate_external_defines_header
-# v8_dict_property_const_tracking
 # v8_enable_map_packing
 # v8_enable_javascript_promise_hooks
 # v8_enable_allocation_folding
@@ -135,6 +133,11 @@ v8_flag(
 
 v8_flag(name = "v8_enable_object_print")
 
+v8_flag(
+    name = "v8_enable_promise_hooks",
+    default = True,
+)
+
 v8_flag(name = "v8_enable_slow_dchecks")
 
 v8_flag(name = "v8_enable_snapshot_code_comments")
@@ -171,14 +174,19 @@ v8_flag(
 )
 
 v8_flag(
+    name = "v8_enable_maglev_kna_btree",
+    default = True,
+)
+
+v8_flag(
     name = "v8_enable_undefined_double",
     default = True,
 )
 
 v8_flag(name = "v8_enable_experimental_tq_to_tsa")
 
-# Mirrors the GN arg of the same name: selects metagen's instance types and
-# object layouts. When off, the metagen action is not part of the build graph.
+# Same as the GN arg: use metagen's instance types and object layouts. When
+# off, the metagen action is not part of the build.
 v8_flag(
     name = "v8_use_metagen",
     default = True,
@@ -273,14 +281,59 @@ v8_flag(
     default = False,
 )
 
+# Requires cppgc_enable_caged_heap, which is not supported in Bazel yet.
 v8_flag(
     name = "v8_support_la57",
-    default = True,
+    default = False,
 )
 
 v8_flag(
     name = "v8_enable_ecma402_icu4x",
     default = False,
+)
+
+v8_flag(
+    name = "v8_add_descriptor_array_lookup_table",
+    default = True,
+)
+
+v8_flag(
+    name = "v8_enable_descriptor_array_lookup_table",
+    default = True,
+)
+
+v8_flag(
+    name = "v8_dict_property_const_tracking",
+    default = False,
+)
+
+v8_flag(
+    name = "v8_dict_prototypes",
+    default = False,
+)
+
+v8_flag(
+    name = "v8_use_openssl",
+    default = True,
+)
+
+selects.config_setting_group(
+    name = "boringssl_supported_cpu",
+    match_any = [
+        "@v8//bazel/config:is_x64",
+        "@v8//bazel/config:is_ia32",
+        "@v8//bazel/config:is_arm64",
+        "@v8//bazel/config:is_arm",
+        "@v8//bazel/config:is_riscv64",
+    ],
+)
+
+selects.config_setting_group(
+    name = "enable_openssl",
+    match_all = [
+        ":is_v8_use_openssl",
+        ":boringssl_supported_cpu",
+    ],
 )
 
 selects.config_setting_group(
@@ -343,6 +396,24 @@ selects.config_setting_group(
 v8_flag(
     name = "v8_jitless",
     default = False,
+)
+
+# Mirrors GN: v8_enable_sparkplug = !v8_jitless, and
+# v8_enable_sparkplug_plus = v8_enable_sparkplug && (x64 || arm64).
+selects.config_setting_group(
+    name = "enable_sparkplug_plus_x64",
+    match_all = [
+        ":is_not_v8_jitless",
+        "@v8//bazel/config:v8_target_x64",
+    ],
+)
+
+selects.config_setting_group(
+    name = "enable_sparkplug_plus_arm64",
+    match_all = [
+        ":is_not_v8_jitless",
+        "@v8//bazel/config:v8_target_arm64",
+    ],
 )
 
 v8_int(
@@ -514,7 +585,7 @@ selects.config_setting_group(
     match_all = [
         ":v8_enable_short_builtin_calls_is_none",
         "@v8//bazel/config:v8_target_arm64",
-        "@v8//bazel/config:is_not_android",
+        "@v8//bazel/config:v8_target_is_not_android",
     ],
 )
 
@@ -558,6 +629,7 @@ v8_config(
         "v8_enable_future": "V8_ENABLE_FUTURE",
         "v8_enable_lazy_source_positions": "V8_ENABLE_LAZY_SOURCE_POSITIONS",
         "v8_enable_object_print": "OBJECT_PRINT",
+        "v8_enable_promise_hooks": "V8_ENABLE_PROMISE_HOOKS",
         "v8_enable_slow_dchecks": "ENABLE_SLOW_DCHECKS",
         "v8_enable_runtime_call_stats": "V8_RUNTIME_CALL_STATS",
         "v8_enable_snapshot_native_code_counters": "V8_SNAPSHOT_NATIVE_CODE_COUNTERS",
@@ -574,23 +646,39 @@ v8_config(
         "v8_jitless": "V8_JITLESS",
         "v8_enable_vtunejit": "ENABLE_VTUNE_JIT_INTERFACE",
         "v8_enable_undefined_double": "V8_ENABLE_UNDEFINED_DOUBLE",
+        "v8_enable_maglev_kna_btree": "V8_ENABLE_MAGLEV_KNA_BTREE",
         "v8_use_host_cpu_arm_features": "V8_USE_HOST_CPU_ARM_FEATURES",
         "v8_x64_16byte_stack_alignment": "V8_X64_16BYTE_STACK_ALIGNMENT",
         "v8_support_la57": "V8_SUPPORT_LA57",
         "v8_enable_ecma402_icu4x": "V8_ENABLE_ECMA402_ICU4X",
+        "v8_add_descriptor_array_lookup_table": "V8_ADD_DESCRIPTOR_ARRAY_LOOKUP_TABLE",
+        "v8_enable_descriptor_array_lookup_table": "V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE",
+        "v8_dict_property_const_tracking": "V8_DICT_PROPERTY_CONST_TRACKING",
+        "v8_dict_prototypes": "V8_DICT_PROTOTYPES",
     },
     defines = [
         "GOOGLE3",
         "V8_ADVANCED_BIGINT_ALGORITHMS",
         "V8_ALLOCATION_SITE_TRACKING",
         "V8_CONCURRENT_MARKING",
-        "V8_ENABLE_SPARKPLUG",
         "V8_ENABLE_EXTENSIBLE_RO_SNAPSHOT",
         "V8_ENABLE_CONTINUATION_PRESERVED_EMBEDDER_DATA",
         "V8_TLS_USED_IN_LIBRARY",
     ] + select({
+        ":is_v8_jitless": [],
+        "//conditions:default": ["V8_ENABLE_SPARKPLUG"],
+    }) + select({
+        ":enable_sparkplug_plus_x64": ["V8_ENABLE_SPARKPLUG_PLUS"],
+        ":enable_sparkplug_plus_arm64": ["V8_ENABLE_SPARKPLUG_PLUS"],
+        "//conditions:default": [],
+    }) + select({
         ":is_not_v8_use_metagen": [
             "V8_USE_METAGEN=0",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        ":enable_openssl": [
+            "V8_USE_OPENSSL",
         ],
         "//conditions:default": [],
     }) + select({
@@ -614,19 +702,13 @@ v8_config(
     }) + select(
         {
             "@v8//bazel/config:v8_target_ia32": ["V8_TARGET_ARCH_IA32"],
-            "@v8//bazel/config:v8_target_x64": [
-                "V8_TARGET_ARCH_X64",
-                "V8_ENABLE_SPARKPLUG_PLUS",
-            ],
+            "@v8//bazel/config:v8_target_x64": ["V8_TARGET_ARCH_X64"],
             "@v8//bazel/config:v8_target_arm": [
                 "V8_TARGET_ARCH_ARM",
                 "CAN_USE_ARMV7_INSTRUCTIONS",
                 "CAN_USE_VFP3_INSTRUCTIONS",
             ],
-            "@v8//bazel/config:v8_target_arm64": [
-                "V8_TARGET_ARCH_ARM64",
-                "V8_ENABLE_SPARKPLUG_PLUS",
-            ],
+            "@v8//bazel/config:v8_target_arm64": ["V8_TARGET_ARCH_ARM64"],
             "@v8//bazel/config:v8_target_s390x": [
                 "V8_TARGET_ARCH_S390X",
             ],
@@ -641,27 +723,34 @@ v8_config(
             ],
         },
         no_match_error = "Please specify a target cpu supported by v8",
+    ) + select(
+        {
+            "@v8//bazel/config:v8_target_android": [
+                "V8_HAVE_TARGET_OS",
+                "V8_TARGET_OS_ANDROID",
+            ],
+            "@v8//bazel/config:v8_target_linux": [
+                "V8_HAVE_TARGET_OS",
+                "V8_TARGET_OS_LINUX",
+            ],
+            "@v8//bazel/config:v8_target_macos": [
+                "V8_HAVE_TARGET_OS",
+                "V8_TARGET_OS_MACOS",
+            ],
+            "@v8//bazel/config:v8_target_windows": [
+                "V8_HAVE_TARGET_OS",
+                "V8_TARGET_OS_WIN",
+            ],
+        },
+        no_match_error = "Please specify a target os supported by v8",
     ) + select({
-        "@v8//bazel/config:is_android": [
-            "V8_HAVE_TARGET_OS",
-            "V8_TARGET_OS_ANDROID",
-        ],
-        "@v8//bazel/config:is_linux": [
-            "V8_HAVE_TARGET_OS",
-            "V8_TARGET_OS_LINUX",
-        ],
-        "@v8//bazel/config:is_macos": [
-            "V8_HAVE_TARGET_OS",
-            "V8_TARGET_OS_MACOS",
-        ],
         "@v8//bazel/config:is_windows": [
-            "V8_HAVE_TARGET_OS",
-            "V8_TARGET_OS_WIN",
             "UNICODE",
             "_UNICODE",
             "_CRT_RAND_S",
             "_WIN32_WINNT=0x0A00",
         ],
+        "//conditions:default": [],
     }) + select({
         ":is_v8_enable_pointer_compression": [
             "V8_COMPRESS_POINTERS",
@@ -956,8 +1045,6 @@ filegroup(
         "src/base/numbers/fast-dtoa.h",
         "src/base/numbers/fixed-dtoa.cc",
         "src/base/numbers/fixed-dtoa.h",
-        "src/base/numbers/strtod.cc",
-        "src/base/numbers/strtod.h",
         "src/base/numerics/angle_conversions.h",
         "src/base/numerics/basic_ops_impl.h",
         "src/base/numerics/byte_conversions.h",
@@ -1009,6 +1096,8 @@ filegroup(
         "src/base/strings.cc",
         "src/base/strings.h",
         "src/base/strong-alias.h",
+        "src/base/synchronization-point-support.cc",
+        "src/base/synchronization-point-support.h",
         "src/base/sys-info.cc",
         "src/base/sys-info.h",
         "src/base/template-meta-programming/common.h",
@@ -1016,6 +1105,8 @@ filegroup(
         "src/base/template-meta-programming/list.h",
         "src/base/template-meta-programming/string-literal.h",
         "src/base/template-utils.h",
+        "src/base/thread-id.cc",
+        "src/base/thread-id.h",
         "src/base/threaded-list.h",
         "src/base/timezone-cache.h",
         "src/base/types/is-instantiation.h",
@@ -1300,7 +1391,6 @@ filegroup(
         "src/objects/data-handler.tq",
         "src/objects/debug-objects.tq",
         "src/objects/descriptor-array.tq",
-        "src/objects/embedder-data-array.tq",
         "src/objects/feedback-cell.tq",
         "src/objects/feedback-vector.tq",
         "src/objects/fixed-array-base.tq",
@@ -1326,15 +1416,12 @@ filegroup(
         "src/objects/js-regexp.tq",
         "src/objects/js-regexp-string-iterator.tq",
         "src/objects/js-shadow-realm.tq",
-        "src/objects/js-shared-array.tq",
-        "src/objects/js-struct.tq",
         # Temporal is currently gn-only
         # "src/objects/js-temporal-objects.tq",
         "src/objects/js-weak-refs.tq",
         "src/objects/literal-objects.tq",
         "src/objects/managed.tq",
         "src/objects/map.tq",
-        "src/objects/megadom-handler.tq",
         "src/objects/microtask.tq",
         "src/objects/module.tq",
         "src/objects/name.tq",
@@ -1355,8 +1442,6 @@ filegroup(
         "src/objects/source-text-module.tq",
         "src/objects/string.tq",
         "src/objects/struct.tq",
-        "src/objects/swiss-hash-table-helpers.tq",
-        "src/objects/swiss-name-dictionary.tq",
         "src/objects/synthetic-module.tq",
         "src/objects/template-objects.tq",
         "src/objects/templates.tq",
@@ -1519,9 +1604,7 @@ filegroup(
         "src/baseline/baseline.h",
         "src/baseline/baseline-assembler.h",
         "src/baseline/baseline-assembler-inl.h",
-        "src/baseline/baseline-batch-compiler.cc",
         "src/baseline/baseline-batch-compiler.h",
-        "src/baseline/baseline-compiler.cc",
         "src/baseline/baseline-compiler.h",
         "src/baseline/bytecode-offset-iterator.cc",
         "src/baseline/bytecode-offset-iterator.h",
@@ -1565,10 +1648,8 @@ filegroup(
         "src/builtins/builtins-reflect.cc",
         "src/builtins/builtins-regexp.cc",
         "src/builtins/builtins-shadow-realm.cc",
-        "src/builtins/builtins-shared-array.cc",
         "src/builtins/builtins-sharedarraybuffer.cc",
         "src/builtins/builtins-string.cc",
-        "src/builtins/builtins-struct.cc",
         "src/builtins/builtins-symbol.cc",
         # Temporal is currently gn-only
         # "src/builtins/builtins-temporal.cc",
@@ -1679,13 +1760,15 @@ filegroup(
         "src/common/thread-local-storage.h",
         "src/common/scoped-modification.h",
         "src/common/simd128.h",
-        "src/common/synchronization-point-support.cc",
-        "src/common/synchronization-point-support.h",
         "src/compiler-dispatcher/lazy-compile-dispatcher.cc",
         "src/compiler-dispatcher/lazy-compile-dispatcher.h",
         "src/compiler-dispatcher/optimizing-compile-dispatcher.cc",
         "src/compiler-dispatcher/optimizing-compile-dispatcher.h",
+        "src/compiler/pipeline-statistics.cc",
+        "src/compiler/pipeline-statistics.h",
         "src/compiler/turbofan.h",
+        "src/compiler/zone-stats.cc",
+        "src/compiler/zone-stats.h",
         "src/date/date.cc",
         "src/date/date.h",
         "src/date/dateparser.cc",
@@ -1763,6 +1846,8 @@ filegroup(
         "src/execution/frames-inl.h",
         "src/execution/futex-emulation.cc",
         "src/execution/futex-emulation.h",
+        "src/execution/hole-fuzzing.cc",
+        "src/execution/hole-fuzzing.h",
         "src/execution/interrupts-scope.cc",
         "src/execution/interrupts-scope.h",
         "src/execution/isolate.cc",
@@ -1790,8 +1875,6 @@ filegroup(
         "src/execution/simulator-base.h",
         "src/execution/stack-guard.cc",
         "src/execution/stack-guard.h",
-        "src/execution/thread-id.cc",
-        "src/execution/thread-id.h",
         "src/execution/thread-local-top.cc",
         "src/execution/thread-local-top.h",
         "src/execution/tiering-manager.cc",
@@ -1947,11 +2030,6 @@ filegroup(
         "src/heap/mark-compact.cc",
         "src/heap/mark-compact.h",
         "src/heap/mark-compact-inl.h",
-        "src/heap/mark-sweep-utilities.cc",
-        "src/heap/mark-sweep-utilities.h",
-        "src/heap/minor-mark-sweep.cc",
-        "src/heap/minor-mark-sweep.h",
-        "src/heap/minor-mark-sweep-inl.h",
         "src/heap/marking.cc",
         "src/heap/marking.h",
         "src/heap/marking-inl.h",
@@ -1968,8 +2046,6 @@ filegroup(
         "src/heap/marking-worklist-inl.h",
         "src/heap/memory-allocator.cc",
         "src/heap/memory-allocator.h",
-        "src/heap/memory-balancer.cc",
-        "src/heap/memory-balancer.h",
         "src/heap/mutable-page.cc",
         "src/heap/mutable-page.h",
         "src/heap/mutable-page-inl.h",
@@ -2008,9 +2084,6 @@ filegroup(
         "src/heap/parked-scope.h",
         "src/heap/pending-allocations.cc",
         "src/heap/pending-allocations.h",
-        "src/heap/pretenuring-handler.cc",
-        "src/heap/pretenuring-handler.h",
-        "src/heap/pretenuring-handler-inl.h",
         "src/heap/read-only-heap.cc",
         "src/heap/read-only-heap.h",
         "src/heap/read-only-heap-inl.h",
@@ -2039,8 +2112,6 @@ filegroup(
         "src/heap/visit-object.h",
         "src/heap/weak-object-worklists.cc",
         "src/heap/weak-object-worklists.h",
-        "src/heap/young-generation-marking-visitor.h",
-        "src/heap/young-generation-marking-visitor-inl.h",
         "src/heap/zapping.cc",
         "src/heap/zapping.h",
         "src/ic/call-optimization.cc",
@@ -2112,6 +2183,7 @@ filegroup(
         "src/interpreter/interpreter-intrinsics.h",
         "src/interpreter/prototype-assignment-sequence-builder.cc",
         "src/interpreter/prototype-assignment-sequence-builder.h",
+        "src/json/json-common-inl.h",
         "src/json/json-parser.cc",
         "src/json/json-parser.h",
         "src/json/json-stringifier.cc",
@@ -2153,8 +2225,6 @@ filegroup(
         "src/objects/all-objects.h",
         "src/objects/allocation-site.h",
         "src/objects/allocation-site-inl.h",
-        "src/objects/allocation-site-scopes.h",
-        "src/objects/allocation-site-scopes-inl.h",
         "src/objects/api-callbacks.h",
         "src/objects/api-callbacks-inl.h",
         "src/objects/arguments.h",
@@ -2210,9 +2280,6 @@ filegroup(
         "src/objects/elements-inl.h",
         "src/objects/elements-kind.cc",
         "src/objects/elements-kind.h",
-        "src/objects/embedder-data-array.cc",
-        "src/objects/embedder-data-array.h",
-        "src/objects/embedder-data-array-inl.h",
         "src/objects/embedder-data-slot.h",
         "src/objects/embedder-data-slot-inl.h",
         "src/objects/feedback-cell.h",
@@ -2297,9 +2364,6 @@ filegroup(
         "src/objects/js-regexp-string-iterator-inl.h",
         "src/objects/js-shadow-realm.h",
         "src/objects/js-shadow-realm-inl.h",
-        "src/objects/js-shared-array.h",
-        "src/objects/js-struct.cc",
-        "src/objects/js-struct.h",
         # Temporal is currently gn-only
         # "src/objects/js-temporal-objects.cc",
         # "src/objects/js-temporal-objects.h",
@@ -2320,6 +2384,8 @@ filegroup(
         "src/objects/lookup-cache.h",
         "src/objects/lookup-cache-inl.h",
         "src/objects/lookup-inl.h",
+        "src/objects/lookup-table.h",
+        "src/objects/lookup-table-inl.h",
         "src/objects/managed.cc",
         "src/objects/managed.h",
         "src/objects/managed-inl.h",
@@ -2333,8 +2399,6 @@ filegroup(
         "src/objects/map-updater.h",
         "src/objects/maybe-object.h",
         "src/objects/maybe-object-inl.h",
-        "src/objects/megadom-handler.h",
-        "src/objects/megadom-handler-inl.h",
         "src/objects/microtask.h",
         "src/objects/microtask-inl.h",
         "src/objects/module.cc",
@@ -2406,6 +2470,7 @@ filegroup(
         "src/objects/shared-function-info.cc",
         "src/objects/shared-function-info.h",
         "src/objects/shared-function-info-inl.h",
+        "src/objects/simd-search.cc",
         "src/objects/simd.cc",
         "src/objects/simd.h",
         "src/objects/slots.h",
@@ -2421,9 +2486,6 @@ filegroup(
         "src/objects/string.h",
         "src/objects/string-comparator.cc",
         "src/objects/string-comparator.h",
-        "src/objects/string-forwarding-table.cc",
-        "src/objects/string-forwarding-table.h",
-        "src/objects/string-forwarding-table-inl.h",
         "src/objects/string-inl.h",
         "src/objects/string-set.h",
         "src/objects/string-set-inl.h",
@@ -2432,10 +2494,6 @@ filegroup(
         "src/objects/string-table-inl.h",
         "src/objects/struct.h",
         "src/objects/struct-inl.h",
-        "src/objects/swiss-hash-table-helpers.h",
-        "src/objects/swiss-name-dictionary.cc",
-        "src/objects/swiss-name-dictionary.h",
-        "src/objects/swiss-name-dictionary-inl.h",
         "src/objects/symbol-table.cc",
         "src/objects/synthetic-module.cc",
         "src/objects/synthetic-module.h",
@@ -2832,6 +2890,13 @@ filegroup(
         ":v8_bigint",
         ":v8_heap_base_files",
     ] + select({
+        # Sparkplug is not available in jitless builds (see BUILD.gn).
+        ":is_v8_jitless": [],
+        "//conditions:default": [
+            "src/baseline/baseline-batch-compiler.cc",
+            "src/baseline/baseline-compiler.cc",
+        ],
+    }) + select({
         "@v8//bazel/config:v8_target_ia32": [
             "src/baseline/ia32/baseline-assembler-ia32-inl.h",
             "src/baseline/ia32/baseline-compiler-ia32-inl.h",
@@ -3082,82 +3147,25 @@ filegroup(
         "//conditions:default": [],
     }) + select({
         ":enable_maglev": [
-            "src/maglev/hamt.h",
+            ":v8_maglev_shared_files",
+            # Maglev-only files (not needed by Turbolev when Maglev is disabled).
             "src/maglev/maglev-assembler-inl.h",
-            "src/maglev/maglev-assembler.h",
-            "src/maglev/maglev-basic-block.h",
-            "src/maglev/maglev-code-gen-state.h",
-            "src/maglev/maglev-code-gen-state-inl.h",
-            "src/maglev/maglev-code-generator.h",
-            "src/maglev/maglev-compilation-info.h",
-            "src/maglev/maglev-compilation-unit.h",
-            "src/maglev/maglev-compiler.h",
-            "src/maglev/maglev-concurrent-dispatcher.h",
-            "src/maglev/maglev-deopt-frame-visitor.h",
-            "src/maglev/maglev-graph-builder.h",
-            "src/maglev/maglev-graph-labeller.h",
-            "src/maglev/maglev-graph-optimizer.h",
-            "src/maglev/maglev-graph-printer.h",
-            "src/maglev/maglev-graph-processor.h",
-            "src/maglev/maglev-graph-verifier.h",
-            "src/maglev/maglev-graph-serializer.h",
-            "src/maglev/maglev-graph.h",
-            "src/maglev/maglev-inlining.h",
-            "src/maglev/maglev-loop-peeler.h",
-            "src/maglev/maglev-interpreter-frame-state.h",
-            "src/maglev/maglev-ir-inl.h",
-            "src/maglev/maglev-ir.h",
-            "src/maglev/maglev-kna-map.h",
-            "src/maglev/maglev-kna-processor.h",
-            "src/maglev/maglev-map-inference.h",
-            "src/maglev/maglev-node-type.h",
-            "src/maglev/maglev-phase.h",
-            "src/maglev/maglev-phi-representation-selector.h",
-            "src/maglev/maglev-truncation.h",
-            "src/maglev/maglev-pipeline-statistics.h",
-            "src/maglev/maglev-post-hoc-optimizations-processors.h",
-            "src/maglev/maglev-pre-regalloc-codegen-processors.h",
-            "src/maglev/maglev-range.h",
-            "src/maglev/maglev-range-analysis.h",
-            "src/maglev/maglev-range-verification.h",
-            "src/maglev/maglev-reducer-inl.h",
-            "src/maglev/maglev-reducer.h",
-            "src/maglev/maglev-regalloc-data.h",
-            "src/maglev/maglev-regalloc-node-info.h",
-            "src/maglev/maglev-regalloc.h",
-            "src/maglev/maglev-register-frame-array.h",
-            "src/maglev/maglev.h",
             "src/maglev/maglev-assembler.cc",
-            "src/maglev/maglev-basic-block.cc",
+            "src/maglev/maglev-assembler.h",
             "src/maglev/maglev-code-generator.cc",
-            "src/maglev/maglev-compilation-info.cc",
-            "src/maglev/maglev-compilation-unit.cc",
+            "src/maglev/maglev-code-generator.h",
             "src/maglev/maglev-compiler.cc",
+            "src/maglev/maglev-compiler.h",
             "src/maglev/maglev-concurrent-dispatcher.cc",
-            "src/maglev/maglev-graph-builder.cc",
-            "src/maglev/maglev-kna-processor.cc",
-            "src/maglev/maglev-known-node-aspects.cc",
-            "src/maglev/maglev-known-node-aspects.h",
-            "src/maglev/maglev-cse.h",
-            "src/maglev/maglev-graph-labeller.cc",
-            "src/maglev/maglev-graph-optimizer.cc",
-            "src/maglev/maglev-graph-printer.cc",
-            "src/maglev/maglev-graph-serializer.cc",
-            "src/maglev/maglev-graph.cc",
-            "src/maglev/maglev-inlining.cc",
-            "src/maglev/maglev-loop-peeler.cc",
-            "src/maglev/maglev-interpreter-frame-state.cc",
-            "src/maglev/maglev-ir.cc",
-            "src/maglev/maglev-node-type.cc",
-            "src/maglev/maglev-phi-representation-selector.cc",
-            "src/maglev/maglev-tracer.h",
-            "src/maglev/maglev-truncation.cc",
+            "src/maglev/maglev-concurrent-dispatcher.h",
             "src/maglev/maglev-pipeline-statistics.cc",
-            "src/maglev/maglev-range-verification.cc",
+            "src/maglev/maglev-pipeline-statistics.h",
+            "src/maglev/maglev-pre-regalloc-codegen-processors.h",
+            "src/maglev/maglev-regalloc-data.h",
             "src/maglev/maglev-regalloc.cc",
+            "src/maglev/maglev-regalloc.h",
             "src/maglev/maglev.cc",
-            "src/maglev/turbolev-escape-analysis.cc",
-            "src/maglev/turbolev-escape-analysis.h",
+            "src/maglev/maglev.h",
         ],
         "//conditions:default": [],
     }) + select({
@@ -3243,6 +3251,8 @@ filegroup(
             "src/wasm/leb-helper.h",
             "src/wasm/local-decl-encoder.cc",
             "src/wasm/local-decl-encoder.h",
+            "src/wasm/local-liveness.cc",
+            "src/wasm/local-liveness.h",
             "src/wasm/module-compiler.cc",
             "src/wasm/module-compiler.h",
             "src/wasm/module-decoder.cc",
@@ -3257,6 +3267,7 @@ filegroup(
             "src/wasm/signature-hashing.h",
             "src/wasm/stacks.cc",
             "src/wasm/stacks.h",
+            "src/wasm/stacks-inl.h",
             "src/wasm/std-object-sizes.h",
             "src/wasm/streaming-decoder.cc",
             "src/wasm/streaming-decoder.h",
@@ -3403,6 +3414,76 @@ filegroup(
         "src/objects/js-segments-inl.h",
         "src/runtime/runtime-intl.cc",
         "src/strings/char-predicates.cc",
+    ],
+)
+
+# Maglev files shared with Turboshaft's Turbolev frontend. Included via
+# v8_base_without_compiler_files when Maglev is enabled, and via
+# v8_compiler_files when Maglev is disabled.
+filegroup(
+    name = "v8_maglev_shared_files",
+    srcs = [
+        "src/maglev/hamt.h",
+        "src/maglev/maglev-basic-block.cc",
+        "src/maglev/maglev-basic-block.h",
+        "src/maglev/maglev-code-gen-state-inl.h",
+        "src/maglev/maglev-code-gen-state.h",
+        "src/maglev/maglev-compilation-info.cc",
+        "src/maglev/maglev-compilation-info.h",
+        "src/maglev/maglev-compilation-unit.cc",
+        "src/maglev/maglev-compilation-unit.h",
+        "src/maglev/maglev-cse.h",
+        "src/maglev/maglev-deopt-frame-visitor.h",
+        "src/maglev/maglev-graph-builder.cc",
+        "src/maglev/maglev-graph-builder.h",
+        "src/maglev/maglev-graph-labeller.cc",
+        "src/maglev/maglev-graph-labeller.h",
+        "src/maglev/maglev-graph-optimizer.cc",
+        "src/maglev/maglev-graph-optimizer.h",
+        "src/maglev/maglev-graph-printer.cc",
+        "src/maglev/maglev-graph-printer.h",
+        "src/maglev/maglev-graph-processor.h",
+        "src/maglev/maglev-graph-serializer.cc",
+        "src/maglev/maglev-graph-serializer.h",
+        "src/maglev/maglev-graph-verifier.h",
+        "src/maglev/maglev-graph.cc",
+        "src/maglev/maglev-graph.h",
+        "src/maglev/maglev-inlining.cc",
+        "src/maglev/maglev-inlining.h",
+        "src/maglev/maglev-interpreter-frame-state.cc",
+        "src/maglev/maglev-interpreter-frame-state.h",
+        "src/maglev/maglev-ir-inl.h",
+        "src/maglev/maglev-ir.cc",
+        "src/maglev/maglev-ir.h",
+        "src/maglev/maglev-kna-map.h",
+        "src/maglev/maglev-kna-processor.cc",
+        "src/maglev/maglev-kna-processor.h",
+        "src/maglev/maglev-known-node-aspects.cc",
+        "src/maglev/maglev-known-node-aspects.h",
+        "src/maglev/maglev-loop-peeler.cc",
+        "src/maglev/maglev-loop-peeler.h",
+        "src/maglev/maglev-map-inference.h",
+        "src/maglev/maglev-node-cloning.cc",
+        "src/maglev/maglev-node-cloning.h",
+        "src/maglev/maglev-node-type.cc",
+        "src/maglev/maglev-node-type.h",
+        "src/maglev/maglev-phase.h",
+        "src/maglev/maglev-phi-representation-selector.cc",
+        "src/maglev/maglev-phi-representation-selector.h",
+        "src/maglev/maglev-post-hoc-optimizations-processors.h",
+        "src/maglev/maglev-range-analysis.h",
+        "src/maglev/maglev-range-verification.cc",
+        "src/maglev/maglev-range-verification.h",
+        "src/maglev/maglev-range.h",
+        "src/maglev/maglev-reducer-inl.h",
+        "src/maglev/maglev-reducer.h",
+        "src/maglev/maglev-regalloc-node-info.h",
+        "src/maglev/maglev-register-frame-array.h",
+        "src/maglev/maglev-tracer.h",
+        "src/maglev/maglev-truncation.cc",
+        "src/maglev/maglev-truncation.h",
+        "src/maglev/turbolev-escape-analysis.cc",
+        "src/maglev/turbolev-escape-analysis.h",
     ],
 )
 
@@ -3593,8 +3674,6 @@ filegroup(
         "src/compiler/pipeline.cc",
         "src/compiler/pipeline.h",
         "src/compiler/pipeline-data-inl.h",
-        "src/compiler/pipeline-statistics.cc",
-        "src/compiler/pipeline-statistics.h",
         "src/compiler/processed-feedback.h",
         "src/compiler/property-access-builder.cc",
         "src/compiler/property-access-builder.h",
@@ -3680,6 +3759,7 @@ filegroup(
         "src/compiler/turboshaft/fast-api-call-lowering-reducer.h",
         "src/compiler/turboshaft/fast-hash.h",
         "src/compiler/turboshaft/field-macro.inc",
+        "src/compiler/turboshaft/float64-mod-lowering-reducer.h",
         "src/compiler/turboshaft/graph.cc",
         "src/compiler/turboshaft/graph.h",
         "src/compiler/turboshaft/graph-builder.cc",
@@ -3735,8 +3815,6 @@ filegroup(
         "src/compiler/turboshaft/phase.h",
         "src/compiler/turboshaft/pipelines.cc",
         "src/compiler/turboshaft/pipelines.h",
-        "src/compiler/turboshaft/pretenuring-propagation-reducer.cc",
-        "src/compiler/turboshaft/pretenuring-propagation-reducer.h",
         "src/compiler/turboshaft/reducer-traits.h",
         "src/compiler/turboshaft/register-allocation-phase.h",
         "src/compiler/turboshaft/representations.cc",
@@ -3757,6 +3835,7 @@ filegroup(
         "src/compiler/turboshaft/store-store-elimination-reducer-inl.h",
         "src/compiler/turboshaft/string-escape-analysis-reducer.cc",
         "src/compiler/turboshaft/string-escape-analysis-reducer.h",
+        "src/compiler/turboshaft/string-map-checks-reducer-inl.h",
         "src/compiler/turboshaft/string-view.h",
         "src/compiler/turboshaft/tracing.h",
         "src/compiler/turboshaft/type-assertions-phase.cc",
@@ -3796,8 +3875,6 @@ filegroup(
         "src/compiler/verifier.cc",
         "src/compiler/verifier.h",
         "src/compiler/write-barrier-kind.h",
-        "src/compiler/zone-stats.cc",
-        "src/compiler/zone-stats.h",
     ] + select({
         "@v8//bazel/config:v8_target_ia32": [
             "src/compiler/backend/ia32/code-generator-ia32.cc",
@@ -3908,69 +3985,11 @@ filegroup(
         ],
         "//conditions:default": [],
     }) + select({
-        # Turboshaft's Maglev graph builder needs some Maglev files. We only
-        # include them explicitely when Maglev is disabled.
+        # Turboshaft's Turbolev frontend needs shared Maglev files even when
+        # Maglev is disabled.
         ":enable_maglev": [],
         "//conditions:default": [
-            "src/maglev/hamt.h",
-            "src/maglev/maglev-basic-block.cc",
-            "src/maglev/maglev-basic-block.h",
-            "src/maglev/maglev-code-gen-state.h",
-            "src/maglev/maglev-code-gen-state-inl.h",
-            "src/maglev/maglev-deopt-frame-visitor.h",
-            "src/maglev/maglev-compilation-info.cc",
-            "src/maglev/maglev-compilation-info.h",
-            "src/maglev/maglev-compilation-unit.cc",
-            "src/maglev/maglev-compilation-unit.h",
-            "src/maglev/maglev-known-node-aspects.cc",
-            "src/maglev/maglev-known-node-aspects.h",
-            "src/maglev/maglev-cse.h",
-            "src/maglev/maglev-graph-builder.cc",
-            "src/maglev/maglev-graph-builder.h",
-            "src/maglev/maglev-graph-optimizer.cc",
-            "src/maglev/maglev-graph-optimizer.h",
-            "src/maglev/maglev-graph.cc",
-            "src/maglev/maglev-graph.h",
-            "src/maglev/maglev-graph-labeller.h",
-            "src/maglev/maglev-graph-labeller.cc",
-            "src/maglev/maglev-graph-printer.cc",
-            "src/maglev/maglev-graph-printer.h",
-            "src/maglev/maglev-graph-serializer.cc",
-            "src/maglev/maglev-graph-serializer.h",
-            "src/maglev/maglev-graph-processor.h",
-            "src/maglev/maglev-graph-verifier.h",
-            "src/maglev/maglev-inlining.cc",
-            "src/maglev/maglev-inlining.h",
-            "src/maglev/maglev-interpreter-frame-state.cc",
-            "src/maglev/maglev-interpreter-frame-state.h",
-            "src/maglev/maglev-loop-peeler.cc",
-            "src/maglev/maglev-loop-peeler.h",
-            "src/maglev/maglev-ir.cc",
-            "src/maglev/maglev-ir.h",
-            "src/maglev/maglev-ir-inl.h",
-            "src/maglev/maglev-kna-processor.h",
-            "src/maglev/maglev-kna-processor.cc",
-            "src/maglev/maglev-map-inference.h",
-            "src/maglev/maglev-node-type.cc",
-            "src/maglev/maglev-node-type.h",
-            "src/maglev/maglev-range.h",
-            "src/maglev/maglev-range-analysis.h",
-            "src/maglev/maglev-range-verification.cc",
-            "src/maglev/maglev-range-verification.h",
-            "src/maglev/maglev-reducer-inl.h",
-            "src/maglev/maglev-reducer.h",
-            "src/maglev/maglev-regalloc-node-info.h",
-            "src/maglev/maglev-register-frame-array.h",
-            "src/maglev/maglev-phase.h",
-            "src/maglev/maglev-phi-representation-selector.cc",
-            "src/maglev/maglev-phi-representation-selector.h",
-            "src/maglev/maglev-tracer.h",
-            "src/maglev/maglev-truncation.cc",
-            "src/maglev/maglev-truncation.h",
-            "src/maglev/maglev-post-hoc-optimizations-processors.h",
-            "src/maglev/maglev-pre-regalloc-codegen-processors.h",
-            "src/maglev/turbolev-escape-analysis.cc",
-            "src/maglev/turbolev-escape-analysis.h",
+            ":v8_maglev_shared_files",
         ],
     }),
 )
@@ -4534,38 +4553,36 @@ v8_torque_files(
     }),
 )
 
-# Metagen: libclang-driven metadata generator. Produces
-# gen/metagen/instance-types.h for src/objects/instance-types-gen.h and
-# gen/metagen/layouts.json for Torque.
+# Metagen generates gen/metagen/instance-types.h for
+# src/objects/instance-types-gen.h and gen/metagen/layouts.json for Torque.
 filegroup(
     name = "metagen_python_sources",
     srcs = [
         "tools/metagen/__init__.py",
         "tools/metagen/clang_bootstrap.py",
         "tools/metagen/compile_flags.py",
-        "tools/metagen/cpp_hier.py",
-        "tools/metagen/extract.py",
+        "tools/metagen/parse.py",
+        "tools/metagen/cursors.py",
         "tools/metagen/instance_types.py",
         "tools/metagen/layout_extract.py",
         "tools/metagen/layout_ir.py",
         "tools/metagen/metagen.py",
+        "tools/metagen/sandbox_offsets.py",
     ],
 )
 
-# V8 headers staged into the metagen action's sandbox so libclang can
-# resolve transitive #includes. Globbed wide on purpose: cheaper than
-# enumerating the transitive set, and the extra files only cost sandbox
-# materialization.
+# The V8 headers that the metagen action needs in its sandbox. The glob is
+# wider than the set of included headers, which is not worth listing.
 filegroup(
     name = "metagen_sandbox_headers",
     srcs = glob([
         "include/**/*.h",
         "src/**/*.h",
         "src/**/*.inc",
-        # Vendored third_party headers reached from V8's own (e.g.
-        # src/strings/unicode.h -> utf8-decoder.h). Enumerated rather
-        # than a blanket third_party/**, which would also stage the
-        # large gclient trees.
+        # third_party headers that V8 headers include (e.g.
+        # src/strings/unicode.h includes utf8-decoder.h). They are listed
+        # because a third_party/** glob would add the large gclient
+        # checkouts.
         "third_party/utf8-decoder/**/*.h",
         "third_party/simdutf/**/*.h",
         "third_party/rapidhash-v8/**/*.h",
@@ -4576,10 +4593,9 @@ filegroup(
     ]),
 )
 
-# Libclang runtime files: the Python bindings + host native library, both
-# from the llvm-libclang package (version-locked together). This filegroup
-# is consumed in the exec configuration, so the select follows the host
-# that runs metagen rather than the V8 target platform.
+# The libclang Python bindings and native library from the llvm-libclang
+# package. The select follows the host that runs metagen, not the V8 target
+# platform, because this filegroup is used in the exec configuration.
 filegroup(
     name = "metagen_libclang_files",
     srcs = [
@@ -4598,12 +4614,9 @@ filegroup(
     }),
 )
 
-# Clang's builtin headers (stddef.h, stdarg.h, the arch intrinsics).
-# Kept separate from the libclang files above because they are a
-# different input to the rule: metagen passes their directory as
-# -resource-dir=. The llvm-libclang package ships the library and C API
-# headers but no builtin headers, so these come from the matching clang
-# toolchain.
+# Clang's builtin headers (stddef.h, stdarg.h, the arch intrinsics). The
+# llvm-libclang package has none, so they come from the clang toolchain.
+# metagen gets their directory as -resource-dir=.
 filegroup(
     name = "metagen_clang_builtin_headers",
     srcs = glob([
@@ -4611,18 +4624,16 @@ filegroup(
     ]),
 )
 
-# Metagen's checked-in C++ driver, shared with GN and metagen.py. It
-# includes src/objects/all-objects.h, whose feature-conditional groups
-# are selected by the normal V8 feature defines. Bazel always defines
-# V8_ENABLE_WEBASSEMBLY via :define_flags; V8_INTL_SUPPORT is added only by
-# the icu-prefixed action. Temporal is disabled because temporal_rs is not a
-# Bazel dependency.
+# The C++ file that metagen parses, also used by GN. It includes
+# src/objects/all-objects.h, whose feature-specific groups depend on V8's
+# feature defines. Bazel always defines V8_ENABLE_WEBASSEMBLY via
+# :define_flags; V8_INTL_SUPPORT is added only by the icu-prefixed action.
+# Temporal is disabled because temporal_rs is not a Bazel dependency.
 #
-# The headers themselves reach the action through the
-# `metagen_sandbox_headers` glob below, which already covers src/**.
+# The headers are provided by `metagen_sandbox_headers`.
 filegroup(
     name = "metagen_driver",
-    srcs = ["tools/metagen/harvest-driver.cc"],
+    srcs = ["tools/metagen/parse-driver.cc"],
 )
 
 py_binary(
@@ -4631,19 +4642,18 @@ py_binary(
         "tools/metagen/__init__.py",
         "tools/metagen/clang_bootstrap.py",
         "tools/metagen/compile_flags.py",
-        "tools/metagen/cpp_hier.py",
-        "tools/metagen/extract.py",
+        "tools/metagen/parse.py",
+        "tools/metagen/cursors.py",
         "tools/metagen/instance_types.py",
         "tools/metagen/layout_extract.py",
         "tools/metagen/layout_ir.py",
         "tools/metagen/metagen.py",
+        "tools/metagen/sandbox_offsets.py",
     ],
-    # tools/metagen/ is a Python package, so the scripts import each
-    # other as `from metagen import ...`, which needs the package's
-    # parent -- tools/ -- on sys.path rather than the package dir
-    # itself. metagen.py arranges that itself when run as a script,
-    # rather than through the `imports` attribute, which not every
-    # py_binary rule this file is built with supports.
+    # The scripts import each other as `from metagen import ...`, which
+    # needs tools/ on sys.path. metagen.py adds it itself, because not
+    # every py_binary rule used with this file supports the `imports`
+    # attribute.
     main = "tools/metagen/metagen.py",
 )
 
@@ -4658,23 +4668,21 @@ run_metagen(
     clang_builtin_headers = [":metagen_clang_builtin_headers"],
     libclang_files = [":metagen_libclang_files"],
     python_srcs = [":metagen_python_sources"],
-    # V8 source-tree headers transitively #include'd from the input
-    # headers. The cc_compilation_context_from CcInfo only covers
-    # :v8_libbase and :define_flags, which doesn't reach src/objects,
-    # src/handles, src/wasm, etc. The natural target that would
-    # (:v8_libshared) depends on this rule's output, so we ship the
-    # headers as raw files in the action sandbox instead.
+    # The V8 headers that the parsed headers include. The CcInfo of
+    # cc_compilation_context_from only covers :v8_libbase and
+    # :define_flags, not src/objects, src/handles, src/wasm, etc.
+    # :v8_libshared would cover them but depends on this rule's output,
+    # so the headers are added to the sandbox as plain files.
     extra_sandbox_files = [":metagen_sandbox_headers"],
     tool = ":metagen_tool",
-    # Source of the cflags fed to libclang: `:define_flags` carries V8's
-    # arch/feature defines, `:v8_libbase` the source-root / include/ /
-    # libc++ context, the cc toolchain the rest.
+    # The parse flags come from these targets: `:define_flags` has V8's
+    # arch and feature defines, `:v8_libbase` the include paths for the
+    # source root, include/ and libc++, and the cc toolchain the rest.
     #
-    # The third_party libs need CcInfo rather than the sandbox glob
-    # because their includes resolve through the lib's own -I, which a
-    # glob cannot supply: abseil is included as absl/..., and fp16.h
-    # does #include "fp16/bitcasts.h". The rest are included by full
-    # path, resolve via -I., and the glob suffices.
+    # The third_party libs are listed because their headers are found
+    # through the lib's own -I: abseil is included as absl/..., and
+    # fp16.h includes "fp16/bitcasts.h". Other headers are included by
+    # their full path and found with -I. in the sandbox.
     cc_compilation_context_from = [
         ":define_flags",
         ":v8_libbase",
@@ -4936,7 +4944,7 @@ cc_library(
     strip_include_prefix = "third_party/simdutf",
     copts = select({
         "@v8//bazel/config:is_clang": ["-std=c++20"],
-        "@v8//bazel/config:is_gcc": ["-std=gnu++2a"],
+        "@v8//bazel/config:is_gcc": ["-std=c++20"],
         "@v8//bazel/config:is_windows": ["/std:c++20"],
         "//conditions:default": [],
     }),
@@ -4971,6 +4979,11 @@ v8_library(
         ":is_v8_use_metagen": [":icu/run_metagen"],
         "//conditions:default": [],
     }),
+    local_defines = select({
+        # Match third_party/highway/BUILD.gn: disable SVE targets on arm64.
+        "@v8//bazel/config:is_arm64": ["HWY_BROKEN_TARGETS=HWY_ALL_SVE"],
+        "//conditions:default": [],
+    }),
     noicu_deps = [
         ":noicu/generated_torque_definitions_headers",
     ] + select({
@@ -4996,7 +5009,10 @@ v8_library(
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/functional:overload",
         "@highway//:hwy",
-    ],
+    ] + select({
+        ":enable_openssl": ["@boringssl//:crypto"],
+        "//conditions:default": [],
+    }),
 )
 
 v8_library(

@@ -18,11 +18,10 @@
 #include "src/objects/instance-type.h"
 #include "src/roots/roots.h"
 #ifndef V8_METAGEN_GENERATION_PASS
-// Forward declarations only, and generated after the metagen harvest
-// parses this header. The harvest reads class definitions, so nothing
-// it collects comes from here. The checked-in copy under src/gen/ if
-// v8_use_checked_in_generated_headers, the generated header otherwise.
-// See src/gen/README.md.
+// Generated after metagen parses this header. It only contains forward
+// declarations, which metagen does not need. The checked-in copy under
+// src/gen/ if v8_use_checked_in_generated_headers, the generated header
+// otherwise. See src/gen/README.md.
 #ifdef V8_USE_CHECKED_IN_GENERATED_HEADERS
 #include "src/gen/intl-wasm/class-forward-declarations.h"  // IWYU pragma: export
 #else
@@ -125,7 +124,7 @@ class FactoryBase {
 #endif
 #undef ROOT_ACCESSOR
 
-  // Numbers (e.g. literals) are pretenured by the parser.
+  // Numbers (e.g. literals) are allocated in old space by the parser.
   // The return value may be a smi or a heap number.
   template <AllocationType allocation = AllocationType::kYoung>
   inline Handle<Number> NewNumber(double value);
@@ -148,7 +147,7 @@ class FactoryBase {
   template <AllocationType allocation = AllocationType::kYoung>
   inline Handle<UninitializedHeapNumber> NewUninitializedHeapNumber();
 
-  // Create a pre-tenured empty AccessorPair.
+  // Create an empty AccessorPair in old space.
   Handle<AccessorPair> NewAccessorPair();
 
   // Allocates a fixed array initialized with undefined values.
@@ -167,6 +166,12 @@ class FactoryBase {
   // undefined values.
   Handle<FixedArray> NewFixedArrayWithMap(
       DirectHandle<Map> map, uint32_t length,
+      AllocationType allocation = AllocationType::kYoung);
+
+  // Allocates a fixed array-like object with given map, with all elements
+  // set to {filler}, which must be in read-only space. {length} must be > 0.
+  Handle<FixedArray> NewFixedArrayWithFiller(
+      DirectHandle<Map> map, uint32_t length, DirectHandle<HeapObject> filler,
       AllocationType allocation = AllocationType::kYoung);
 
   // Allocate a new fixed array with non-existing entries (the hole).
@@ -257,9 +262,12 @@ class FactoryBase {
       DirectHandle<UnionOf<String, Undefined>> source, int script_id,
       ScriptEventType event_type = ScriptEventType::kCreate);
 
+  // Allocates SloppyArgumentsElements with all mapped entries set to the hole
+  // (unmapped). If |context| or |arguments| is empty, the corresponding slot is
+  // filled with undefined and must be initialized by the caller before use.
   DirectHandle<SloppyArgumentsElements> NewSloppyArgumentsElements(
-      uint32_t length, DirectHandle<Context> context,
-      DirectHandle<FixedArray> arguments,
+      uint32_t length, MaybeDirectHandle<Context> context,
+      MaybeDirectHandle<FixedArray> arguments,
       AllocationType allocation = AllocationType::kYoung);
   DirectHandle<ArrayList> NewArrayList(
       uint32_t size, AllocationType allocation = AllocationType::kYoung);
@@ -307,16 +315,14 @@ class FactoryBase {
   Handle<CoverageInfo> NewCoverageInfo(const ZoneVector<SourceRange>& slots);
 
   Handle<InternalizedString> InternalizeString(
-      base::Vector<const uint8_t> string, bool convert_encoding = false);
+      base::Vector<const uint8_t> string);
   Handle<InternalizedString> InternalizeString(
-      base::Vector<const uint16_t> string, bool convert_encoding = false);
-  Handle<InternalizedString> InternalizeString(std::string_view str,
-                                               bool convert_encoding = false) {
+      base::Vector<const uint16_t> string);
+  Handle<InternalizedString> InternalizeString(std::string_view str) {
     DCHECK(std::all_of(str.begin(), str.end(), [](char c) {
       return static_cast<unsigned char>(c) <= 0x7f;
     }));
-    return InternalizeString(base::OneByteVector(str.data(), str.size()),
-                             convert_encoding);
+    return InternalizeString(base::OneByteVector(str.data(), str.size()));
   }
 
   template <class StringTableKey>
@@ -358,7 +364,7 @@ class FactoryBase {
 
   // Allocates and partially initializes an one-byte or two-byte String. The
   // characters of the string are uninitialized. Currently used in regexp code
-  // only, where they are pretenured.
+  // only, where they are allocated in old space.
   V8_WARN_UNUSED_RESULT MaybeHandle<SeqOneByteString> NewRawOneByteString(
       uint32_t length, AllocationType allocation = AllocationType::kYoung,
       AllocationHint hint = AllocationHint());
@@ -413,16 +419,14 @@ class FactoryBase {
 
   Handle<DescriptorArray> NewDescriptorArray(
       int number_of_descriptors, int slack = 0,
-      AllocationType allocation = AllocationType::kYoung);
+      AllocationType allocation = AllocationType::kYoung
+#ifdef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+      ,
+      bool allocate_lookup_table = true
+#endif  // V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+  );
 
   Handle<ClassPositions> NewClassPositions(int start, int end);
-
-  Handle<SwissNameDictionary> NewSwissNameDictionary(
-      uint32_t at_least_space_for = kSwissNameDictionaryInitialCapacity,
-      AllocationType allocation = AllocationType::kYoung);
-
-  Handle<SwissNameDictionary> NewSwissNameDictionaryWithCapacity(
-      uint32_t capacity, AllocationType allocation);
 
   DirectHandle<FunctionTemplateRareData> NewFunctionTemplateRareData();
 
@@ -461,11 +465,6 @@ class FactoryBase {
       AllocationHint hint = AllocationHint());
   Tagged<HeapObject> NewWithImmortalMap(Tagged<Map> map,
                                         AllocationType allocation);
-
-  Handle<FixedArray> NewFixedArrayWithFiller(DirectHandle<Map> map,
-                                             uint32_t length,
-                                             DirectHandle<HeapObject> filler,
-                                             AllocationType allocation);
 
   Handle<SharedFunctionInfo> NewSharedFunctionInfo(AllocationType allocation);
   Handle<SharedFunctionInfo> NewSharedFunctionInfo(

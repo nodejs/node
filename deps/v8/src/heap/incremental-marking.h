@@ -59,30 +59,21 @@ class V8_EXPORT_PRIVATE IncrementalMarking final {
   IncrementalMarking(const IncrementalMarking&) = delete;
   IncrementalMarking& operator=(const IncrementalMarking&) = delete;
 
-  MarkingMode marking_mode() const { return marking_mode_; }
-
-  bool IsMinorMarking() const {
-    return marking_mode_ == MarkingMode::kMinorMarking;
-  }
-  bool IsMajorMarking() const {
-    return marking_mode_ == MarkingMode::kMajorMarking;
-  }
-
   bool IsStopped() const { return !IsMarking(); }
-  bool IsMarking() const { return marking_mode_ != MarkingMode::kNoMarking; }
-  bool IsMajorMarkingComplete() const {
-    return IsMajorMarking() && ShouldFinalize();
+  bool IsMarking() const { return is_marking_; }
+  bool IsMarkingComplete() const { return IsMarking() && ShouldFinalize(); }
+
+  bool CollectionRequested() const {
+    return collection_requested_via_stack_guard_;
   }
 
-  bool MajorCollectionRequested() const {
-    return major_collection_requested_via_stack_guard_;
-  }
+  // Checks whether incremental marking is enabled for this heap.
+  bool IsEnabled() const;
 
   // Checks whether incremental marking is safe to be started and whether it
   // should be started.
   bool CanAndShouldBeStarted() const;
-  void Start(GarbageCollector garbage_collector,
-             GarbageCollectionReason gc_reason, const char* reason);
+  void Start(GarbageCollectionReason gc_reason, const char* reason);
   // Returns true if incremental marking was running and false otherwise.
   bool Stop();
 
@@ -98,7 +89,7 @@ class V8_EXPORT_PRIVATE IncrementalMarking final {
   // marking completes.
   void AdvanceOnAllocation();
 
-  bool IsCompacting() { return IsMajorMarking() && is_compacting_; }
+  bool IsCompacting() { return IsMarking() && is_compacting_; }
 
   Heap* heap() const { return heap_; }
   Isolate* isolate() const;
@@ -136,9 +127,6 @@ class V8_EXPORT_PRIVATE IncrementalMarking final {
     IncrementalMarking* const incremental_marking_;
   };
 
-  void StartMarkingMajor();
-  void StartMarkingMinor();
-
   // Checks whether incremental marking is safe to be started.
   bool CanBeStarted() const;
 
@@ -169,16 +157,13 @@ class V8_EXPORT_PRIVATE IncrementalMarking final {
   void Step(v8::base::TimeDelta max_duration, size_t max_bytes_to_process,
             StepOrigin step_origin);
 
-  size_t OldGenerationSizeOfObjects() const;
-
   MarkingState* marking_state() { return marking_state_; }
   MarkingWorklists::Local* local_marking_worklists() const {
     return current_local_marking_worklists_;
   }
 
   Heap* const heap_;
-  MarkCompactCollector* const major_collector_;
-  MinorMarkSweepCollector* const minor_collector_;
+  MarkCompactCollector* const collector_;
   WeakObjects* weak_objects_;
   MarkingWorklists::Local* current_local_marking_worklists_ = nullptr;
   MarkingState* const marking_state_;
@@ -187,13 +172,13 @@ class V8_EXPORT_PRIVATE IncrementalMarking final {
   // A sample of concurrent_marking()->TotalMarkedBytes() at the last
   // incremental marking step.
   size_t bytes_marked_concurrently_ = 0;
-  MarkingMode marking_mode_ = MarkingMode::kNoMarking;
+  bool is_marking_ = false;
 
   bool is_compacting_ = false;
   bool black_allocation_ = false;
   bool completion_task_scheduled_ = false;
   v8::base::TimeTicks completion_task_timeout_;
-  bool major_collection_requested_via_stack_guard_ = false;
+  bool collection_requested_via_stack_guard_ = false;
   std::unique_ptr<IncrementalMarkingJob> incremental_marking_job_;
   Observer new_generation_observer_;
   Observer old_generation_observer_;

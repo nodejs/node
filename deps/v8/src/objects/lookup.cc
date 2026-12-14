@@ -20,13 +20,13 @@
 #include "src/objects/field-type.h"
 #include "src/objects/hash-table-inl.h"
 #include "src/objects/heap-number-inl.h"
-#include "src/objects/js-shared-array.h"
-#include "src/objects/js-struct.h"
+#include "src/objects/js-proxy-inl.h"
 #include "src/objects/map-updater.h"
 #include "src/objects/object-conversions-inl.h"
 #include "src/objects/ordered-hash-table.h"
 #include "src/objects/property-details.h"
 #include "src/objects/struct-inl.h"
+#include "src/sandbox/check.h"
 
 namespace v8::internal {
 
@@ -131,27 +131,32 @@ void LookupIterator::NextInternal(Tagged<Map> orig_map,
     holder = maybe_holder;
     map = holder->map();
     state_ = LookupInHolder<is_element>(map, holder);
-    if (interceptor_state_ == InterceptorState::kSkipNonMaskingOwnProperty &&
-        IsFound()) {
-      // In theory we also need to check JSPROXY but since the iterator doesn't
-      // know which question to ask, we assume the lookup succeeds.
-      switch (state_) {
-        // https://webidl.spec.whatwg.org/#dfn-named-property-visibility says a
-        // second named interceptor on the prototype chain is invisible. This
-        // only applies to named interceptors, not indexed ones.
-        case INTERCEPTOR:
-          if (!is_element) continue;
-          break;
-        case ACCESS_CHECK: {
+    if (interceptor_state_ == InterceptorState::kSkipNonMaskingOwnProperty) {
+      // We're only checking whether |holder| shadows the receiver's
+      // non-masking interceptor. Step past the special states that don't
+      // answer that question and keep looking in the same |holder|.
+      while (true) {
+        if (state_ == INTERCEPTOR) {
+          // https://webidl.spec.whatwg.org/#dfn-named-property-visibility says
+          // a second named interceptor on the prototype chain is invisible.
+          // This only applies to named interceptors, not indexed ones.
+          if (is_element) break;
+        } else if (state_ == ACCESS_CHECK) {
           // If an access check fails, we assume the lookup succeeds.
-          if (HasAccess()) {
-            continue;
+          if (!isolate_->MayAccess(
+                  isolate_->native_context(),
+                  direct_handle(Cast<JSObject>(holder), isolate_))) {
+            break;
           }
+        } else {
           break;
         }
-        default:
-          break;
+        state_ = LookupInSpecialHolder<is_element>(map, holder);
       }
+      // Nothing on |holder|, so move on to the next one.
+      if (!IsFound()) continue;
+      // In theory we also need to check JSPROXY but since the iterator doesn't
+      // know which question to ask, we assume the lookup succeeds.
       // We need fully reset state, since this is not a true hit.
       number_ = InternalIndex::NotFound();
       property_details_ = PropertyDetails::Empty();
@@ -404,19 +409,6 @@ void LookupIterator::InternalUpdateProtector(
         IsJSPromisePrototype(*receiver)) {
       Protectors::InvalidatePromiseThenLookupChain(isolate);
     }
-  } else if (*name == roots.match_all_symbol() ||
-             *name == roots.replace_symbol() || *name == roots.split_symbol()) {
-    if (!Protectors::IsNumberStringNotRegexpLikeIntact(isolate)) return;
-    // We need to protect the prototype chains of `Number.prototype` and
-    // `String.prototype`: that `Symbol.{matchAll|replace|split}` is not added
-    // as a property on any object on these prototype chains. We detect
-    // `Number.prototype` and `String.prototype` by checking for a prototype
-    // that is a JSPrimitiveWrapper. This is a safe approximation. Using
-    // JSPrimitiveWrapper as prototype should be sufficiently rare.
-    if (receiver->map()->is_prototype_map() &&
-        (IsJSPrimitiveWrapper(*receiver) || IsJSObjectPrototype(*receiver))) {
-      Protectors::InvalidateNumberStringNotRegexpLike(isolate);
-    }
   } else if (*name == roots.to_primitive_symbol()) {
     if (!Protectors::IsStringWrapperToPrimitiveIntact(isolate)) return;
     if (isolate->IsInCreationContext(*receiver,
@@ -495,18 +487,14 @@ void LookupIterator::PrepareForDataProperty(DirectHandle<Object> value) {
         // that's only for the case that the existing map is a fast mode map.
         // Therefore, we need to perform the necessary updates to the property
         // details and the prototype validity cell directly.
-        if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-          Tagged<SwissNameDictionary> dict =
-              holder->property_dictionary_swiss();
-          dict->DetailsAtPut(dictionary_entry(), property_details_);
-        } else {
-          Tagged<NameDictionary> dict = holder->property_dictionary();
-          dict->DetailsAtPut(dictionary_entry(), property_details_);
-        }
+        Tagged<NameDictionary> dict = holder->property_dictionary();
+        dict->DetailsAtPut(dictionary_entry(), property_details_);
 
-        Tagged<Map> old_map = holder->map();
-        if (old_map->is_prototype_map()) {
-          JSObject::InvalidatePrototypeChains(old_map);
+        if (V8_DICT_PROTOTYPES_BOOL) {
+          Tagged<Map> old_map = holder->map();
+          if (old_map->is_prototype_map()) {
+            JSObject::InvalidatePrototypeChains(old_map);
+          }
         }
       }
       return;
@@ -548,16 +536,10 @@ void LookupIterator::PrepareForDataProperty(DirectHandle<Object> value) {
     property_details_ =
         property_details_.CopyWithConstness(PropertyConstness::kMutable);
 
-    if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      Tagged<SwissNameDictionary> dict =
-          holder_obj->property_dictionary_swiss();
-      dict->DetailsAtPut(dictionary_entry(), property_details_);
-    } else {
-      Tagged<NameDictionary> dict = holder_obj->property_dictionary();
-      dict->DetailsAtPut(dictionary_entry(), property_details_);
-    }
+    Tagged<NameDictionary> dict = holder_obj->property_dictionary();
+    dict->DetailsAtPut(dictionary_entry(), property_details_);
 
-    DCHECK_IMPLIES(new_map->is_prototype_map(),
+    DCHECK_IMPLIES(V8_DICT_PROTOTYPES_BOOL && new_map->is_prototype_map(),
                    !new_map->IsPrototypeValidityCellValid());
   }
 }
@@ -608,7 +590,9 @@ void LookupIterator::ReconfigureDataProperty(DirectHandle<Object> value,
         (((property_details_.attributes() & READ_ONLY) == 0 &&
           (attributes & READ_ONLY) != 0) ||
          (property_details_.attributes() & DONT_ENUM) !=
-             (attributes & DONT_ENUM))) {
+             (attributes & DONT_ENUM) ||
+         (V8_DICT_PROTOTYPES_BOOL &&
+          property_details_.constness() == PropertyConstness::kConst))) {
       // Invalidate prototype validity cell when a property is reconfigured
       // from writable to read-only as this may invalidate transitioning store
       // IC handlers.
@@ -630,25 +614,15 @@ void LookupIterator::ReconfigureDataProperty(DirectHandle<Object> value,
     } else {
       PropertyDetails details(PropertyKind::kData, attributes,
                               PropertyConstness::kMutable);
-      if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-        DirectHandle<SwissNameDictionary> dictionary(
-            holder_obj->property_dictionary_swiss(), isolate());
-        dictionary->ValueAtPut(dictionary_entry(), *value);
-        dictionary->DetailsAtPut(dictionary_entry(), details);
-        DCHECK_EQ(details.AsSmi(),
-                  dictionary->DetailsAt(dictionary_entry()).AsSmi());
-        property_details_ = details;
-      } else {
-        DirectHandle<NameDictionary> dictionary(
-            holder_obj->property_dictionary(), isolate());
-        PropertyDetails original_details =
-            dictionary->DetailsAt(dictionary_entry());
-        int enumeration_index = original_details.dictionary_index();
-        DCHECK_GT(enumeration_index, 0);
-        details = details.set_index(enumeration_index);
-        dictionary->SetEntry(dictionary_entry(), *name(), *value, details);
-        property_details_ = details;
-      }
+      DirectHandle<NameDictionary> dictionary(holder_obj->property_dictionary(),
+                                              isolate());
+      PropertyDetails original_details =
+          dictionary->DetailsAt(dictionary_entry());
+      int enumeration_index = original_details.dictionary_index();
+      DCHECK_GT(enumeration_index, 0);
+      details = details.set_index(enumeration_index);
+      dictionary->SetEntry(dictionary_entry(), *name(), *value, details);
+      property_details_ = details;
     }
     state_ = DATA;
   }
@@ -671,9 +645,11 @@ void LookupIterator::PrepareTransitionToDataProperty(
   DCHECK_IMPLIES(IsJSProxy(*receiver), name_for_transition()->IsAnyPrivate());
   DCHECK_IMPLIES(!receiver.is_identical_to(GetStoreTarget<JSReceiver>()),
                  name_for_transition()->IsAnyPrivateName());
-  DCHECK(!IsAlwaysSharedSpaceJSObject(*receiver));
 #if V8_ENABLE_WEBASSEMBLY
   DCHECK(!IsWasmObject(*receiver));
+#endif
+#ifdef DEBUG
+  JSReceiver::ValidateExtensibilityInvariant(this, receiver);
 #endif
   if (state_ == TRANSITION) return;
 
@@ -791,33 +767,21 @@ Maybe<bool> LookupIterator::ApplyTransitionToDataProperty(
     if (receiver->map()->is_prototype_map() && IsJSObject(*receiver)) {
       JSObject::InvalidatePrototypeChains(receiver->map());
     }
-    if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      DirectHandle<SwissNameDictionary> dictionary(
-          Cast<JSReceiver>(receiver)->property_dictionary_swiss(), isolate_);
+    DirectHandle<NameDictionary> dictionary(
+        Cast<JSReceiver>(receiver)->property_dictionary(), isolate_);
 
-      dictionary =
-          SwissNameDictionary::Add(isolate(), dictionary, name(),
-                                   isolate_->factory()->uninitialized_value(),
-                                   property_details_, &number_);
-      Cast<JSReceiver>(receiver)->SetProperties(*dictionary);
-    } else {
-      DirectHandle<NameDictionary> dictionary(
-          Cast<JSReceiver>(receiver)->property_dictionary(), isolate_);
-
-      ASSIGN_RETURN_ON_EXCEPTION_VALUE(
-          isolate_, dictionary,
-          NameDictionary::Add(isolate(), dictionary, name(),
-                              isolate_->factory()->uninitialized_value(),
-                              property_details_, &number_),
-          Nothing<bool>());
-      Cast<JSReceiver>(receiver)->SetProperties(*dictionary);
-      // TODO(pthier): Add flags to swiss dictionaries.
-      if (name()->IsInteresting(isolate())) {
-        dictionary->set_may_have_interesting_properties(true);
-      }
-      // Reload details containing proper enumeration index value.
-      property_details_ = dictionary->DetailsAt(number_);
+    ASSIGN_RETURN_ON_EXCEPTION_VALUE(
+        isolate_, dictionary,
+        NameDictionary::Add(isolate(), dictionary, name(),
+                            isolate_->factory()->uninitialized_value(),
+                            property_details_, &number_),
+        Nothing<bool>());
+    Cast<JSReceiver>(receiver)->SetProperties(*dictionary);
+    if (name()->IsInteresting(isolate())) {
+      dictionary->set_may_have_interesting_properties(true);
     }
+    // Reload details containing proper enumeration index value.
+    property_details_ = dictionary->DetailsAt(number_);
     has_property_ = true;
     state_ = DATA;
 
@@ -866,9 +830,7 @@ Maybe<bool> LookupIterator::TransitionToAccessorProperty(
   // handled via a trap. Adding properties to primitive values is not
   // observable.
   DirectHandle<JSObject> receiver = GetStoreTarget<JSObject>();
-  if (!IsElement() && name()->IsAnyPrivate()) {
-    attributes = static_cast<PropertyAttributes>(attributes | DONT_ENUM);
-  }
+  DCHECK(IsElement() || !name()->IsAnyPrivate());
 
   if (!IsElement(*receiver) && !receiver->map()->is_dictionary_map()) {
     DirectHandle<Map> old_map(receiver->map(), isolate_);
@@ -947,7 +909,7 @@ Maybe<bool> LookupIterator::TransitionToAccessorPair(
     if (receiver->HasSlowArgumentsElements()) {
       Tagged<SloppyArgumentsElements> parameter_map =
           Cast<SloppyArgumentsElements>(receiver->elements());
-      const uint32_t length = parameter_map->ulength().value();
+      const uint32_t length = parameter_map->length().value();
       if (number_.is_found() && number_.as_uint32() < length) {
         parameter_map->set_mapped_entries(
             number_.as_int(), ReadOnlyRoots(isolate_).the_hole_value());
@@ -1018,12 +980,7 @@ DirectHandle<Object> LookupIterator::FetchValue(
     result =
         holder->global_dictionary(kAcquireLoad)->ValueAt(dictionary_entry());
   } else if (!holder_->HasFastProperties()) {
-    if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      result =
-          holder_->property_dictionary_swiss()->ValueAt(dictionary_entry());
-    } else {
-      result = holder_->property_dictionary()->ValueAt(dictionary_entry());
-    }
+    result = holder_->property_dictionary()->ValueAt(dictionary_entry());
   } else if (property_details_.location() == PropertyLocation::kField) {
     DCHECK_EQ(PropertyKind::kData, property_details_.kind());
     DirectHandle<JSObject> holder = GetHolder<JSObject>();
@@ -1087,16 +1044,10 @@ bool LookupIterator::DictCanStayConst(Tagged<Object> value) const {
     return true;
   }
   DirectHandle<JSReceiver> holder = GetHolder<JSReceiver>();
-  Tagged<Object> current_value;
-  if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-    Tagged<SwissNameDictionary> dict = holder->property_dictionary_swiss();
-    current_value = dict->ValueAt(dictionary_entry());
-  } else {
-    Tagged<NameDictionary> dict = holder->property_dictionary();
-    current_value = dict->ValueAt(dictionary_entry());
-  }
+  Tagged<NameDictionary> dict = holder->property_dictionary();
+  Tagged<Object> current_value = dict->ValueAt(dictionary_entry());
 
-  return IsUninitializedHole(current_value);
+  return IsUninitializedHole(current_value) || current_value == value;
 }
 
 InternalIndex LookupIterator::GetFieldDescriptorIndex() const {
@@ -1161,31 +1112,12 @@ Handle<Object> LookupIterator::GetDataValue(
   return indirect_handle(FetchValue(allow_allocation), isolate_);
 }
 
-DirectHandle<Object> LookupIterator::GetDataValue(SeqCstAccessTag tag) const {
-  DCHECK_EQ(DATA, state_);
-  // Currently only shared structs and arrays support sequentially consistent
-  // access.
-  DCHECK(IsJSSharedStruct(*holder_) || IsJSSharedArray(*holder_));
-  DirectHandle<JSObject> holder = GetHolder<JSObject>();
-  if (IsElement(*holder)) {
-    ElementsAccessor* accessor = holder->GetElementsAccessor();
-    return accessor->GetAtomic(isolate_, holder, number_, kSeqCstAccess);
-  }
-  DCHECK_EQ(PropertyLocation::kField, property_details_.location());
-  DCHECK_EQ(PropertyKind::kData, property_details_.kind());
-  FieldIndex field_index =
-      FieldIndex::ForDetails(holder->map(), property_details_);
-  return JSObject::FastPropertyAt(
-      isolate_, holder, property_details_.representation(), field_index, tag);
-}
-
 void LookupIterator::WriteDataValue(DirectHandle<Object> value,
                                     bool initializing_store) {
   DCHECK_EQ(DATA, state_);
   // WriteDataValueToWasmObject() must be used instead for writing to
   // WasmObjects.
   DCHECK(!IsWasmObject(*holder_));
-  DCHECK_IMPLIES(IsJSSharedStruct(*holder_), IsShared(*value));
 
   DirectHandle<JSReceiver> holder = GetHolder<JSReceiver>();
   if (IsElement(*holder)) {
@@ -1195,10 +1127,10 @@ void LookupIterator::WriteDataValue(DirectHandle<Object> value,
   } else if (holder->HasFastProperties()) {
     DCHECK(IsJSObject(*holder));
     if (property_details_.location() == PropertyLocation::kField) {
-      // Check that in case of VariableMode::kConst field the existing value is
-      // equal to |value|.
+      // Check that in case of PropertyConstness::kConst field the existing
+      // value is equal to |value| or uninitialized.
       DCHECK_IMPLIES(!initializing_store && property_details_.constness() ==
-                                                 PropertyConstness::kConst,
+                                                PropertyConstness::kConst,
                      CanStayConst(*value));
       Cast<JSObject>(*holder)->WriteToField(descriptor_number(),
                                             property_details_, *value);
@@ -1225,79 +1157,9 @@ void LookupIterator::WriteDataValue(DirectHandle<Object> value,
             property_details_.constness() == PropertyConstness::kConst,
         IsJSProxy(*holder) || DictCanStayConst(*value));
 
-    if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      Tagged<SwissNameDictionary> dictionary =
-          holder->property_dictionary_swiss();
-      dictionary->ValueAtPut(dictionary_entry(), *value);
-    } else {
-      Tagged<NameDictionary> dictionary = holder->property_dictionary();
-      dictionary->ValueAtPut(dictionary_entry(), *value);
-    }
+    Tagged<NameDictionary> dictionary = holder->property_dictionary();
+    dictionary->ValueAtPut(dictionary_entry(), *value);
   }
-}
-
-void LookupIterator::WriteDataValue(DirectHandle<Object> value,
-                                    SeqCstAccessTag tag) {
-  DCHECK_EQ(DATA, state_);
-  // Currently only shared structs and arrays support sequentially consistent
-  // access.
-  DCHECK(IsJSSharedStruct(*holder_) || IsJSSharedArray(*holder_));
-  DirectHandle<JSObject> holder = GetHolder<JSObject>();
-  if (IsElement(*holder)) {
-    ElementsAccessor* accessor = holder->GetElementsAccessor();
-    accessor->SetAtomic(holder, number_, *value, kSeqCstAccess);
-    return;
-  }
-  DCHECK_EQ(PropertyLocation::kField, property_details_.location());
-  DCHECK_EQ(PropertyKind::kData, property_details_.kind());
-  DisallowGarbageCollection no_gc;
-  FieldIndex field_index =
-      FieldIndex::ForDescriptor(holder->map(), descriptor_number());
-  holder->FastPropertyAtPut(field_index, *value, tag);
-}
-
-DirectHandle<Object> LookupIterator::SwapDataValue(DirectHandle<Object> value,
-                                                   SeqCstAccessTag tag) {
-  DCHECK_EQ(DATA, state_);
-  // Currently only shared structs and arrays support sequentially consistent
-  // access.
-  DCHECK(IsJSSharedStruct(*holder_) || IsJSSharedArray(*holder_));
-  DirectHandle<JSObject> holder = GetHolder<JSObject>();
-  if (IsElement(*holder)) {
-    ElementsAccessor* accessor = holder->GetElementsAccessor();
-    return accessor->SwapAtomic(isolate_, holder, number_, *value,
-                                kSeqCstAccess);
-  }
-  DCHECK_EQ(PropertyLocation::kField, property_details_.location());
-  DCHECK_EQ(PropertyKind::kData, property_details_.kind());
-  DisallowGarbageCollection no_gc;
-  FieldIndex field_index =
-      FieldIndex::ForDescriptor(holder->map(), descriptor_number());
-  return direct_handle(holder->RawFastPropertyAtSwap(field_index, *value, tag),
-                       isolate_);
-}
-
-DirectHandle<Object> LookupIterator::CompareAndSwapDataValue(
-    DirectHandle<Object> expected, DirectHandle<Object> value,
-    SeqCstAccessTag tag) {
-  DCHECK_EQ(DATA, state_);
-  // Currently only shared structs and arrays support sequentially consistent
-  // access.
-  DCHECK(IsJSSharedStruct(*holder_) || IsJSSharedArray(*holder_));
-  DisallowGarbageCollection no_gc;
-  DirectHandle<JSObject> holder = GetHolder<JSObject>();
-  if (IsElement(*holder)) {
-    ElementsAccessor* accessor = holder->GetElementsAccessor();
-    return accessor->CompareAndSwapAtomic(isolate_, holder, number_, *expected,
-                                          *value, kSeqCstAccess);
-  }
-  DCHECK_EQ(PropertyLocation::kField, property_details_.location());
-  DCHECK_EQ(PropertyKind::kData, property_details_.kind());
-  FieldIndex field_index =
-      FieldIndex::ForDescriptor(holder->map(), descriptor_number());
-  return direct_handle(holder->RawFastPropertyAtCompareAndSwap(
-                           field_index, *expected, *value, tag),
-                       isolate_);
 }
 
 template <bool is_element>
@@ -1380,7 +1242,7 @@ LookupIterator::State LookupIterator::LookupInSpecialHolder(
       if (IsAnyWasmObjectMap(map)) return WASM_OBJECT;
 #endif  // V8_ENABLE_WEBASSEMBLY
       if (map->is_access_check_needed()) {
-        if (is_element || !name_->IsPrivateInternal()) return ACCESS_CHECK;
+        return ACCESS_CHECK;
       }
       [[fallthrough]];
     case ACCESS_CHECK:
@@ -1404,8 +1266,11 @@ LookupIterator::State LookupIterator::LookupInSpecialHolder(
         switch (property_details_.kind()) {
           case v8::internal::PropertyKind::kData:
             return DATA;
-          case v8::internal::PropertyKind::kAccessor:
+          case v8::internal::PropertyKind::kAccessor: {
+            bool is_private = !is_element && name_->IsAnyPrivate();
+            SBXCHECK(!is_private);
             return ACCESSOR;
+          }
         }
         UNREACHABLE();
       }
@@ -1429,9 +1294,6 @@ template <bool is_element>
 LookupIterator::State LookupIterator::LookupInRegularHolder(
     Tagged<Map> const map, Tagged<JSReceiver> const holder) {
   DisallowGarbageCollection no_gc;
-  if (interceptor_state_ == InterceptorState::kProcessNonMasking) {
-    return NOT_FOUND;
-  }
   DCHECK(!IsWasmObject(holder));
   if (is_element && IsElement(holder)) {
     Tagged<JSObject> js_object = Cast<JSObject>(holder);
@@ -1455,24 +1317,20 @@ LookupIterator::State LookupIterator::LookupInRegularHolder(
     property_details_ = descriptors->GetDetails(number_);
   } else {
     DCHECK_IMPLIES(IsJSProxy(holder), name()->IsAnyPrivate());
-    if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      Tagged<SwissNameDictionary> dict = holder->property_dictionary_swiss();
-      number_ = dict->FindEntry(isolate(), *name_);
-      if (number_.is_not_found()) return NotFound(holder);
-      property_details_ = dict->DetailsAt(number_);
-    } else {
-      Tagged<NameDictionary> dict = holder->property_dictionary();
-      number_ = dict->FindEntry(isolate(), name_);
-      if (number_.is_not_found()) return NotFound(holder);
-      property_details_ = dict->DetailsAt(number_);
-    }
+    Tagged<NameDictionary> dict = holder->property_dictionary();
+    number_ = dict->FindEntry(isolate(), name_);
+    if (number_.is_not_found()) return NotFound(holder);
+    property_details_ = dict->DetailsAt(number_);
   }
   has_property_ = true;
   switch (property_details_.kind()) {
     case v8::internal::PropertyKind::kData:
       return DATA;
-    case v8::internal::PropertyKind::kAccessor:
+    case v8::internal::PropertyKind::kAccessor: {
+      bool is_private = !is_element && name_->IsAnyPrivate();
+      SBXCHECK(!is_private);
       return ACCESSOR;
+    }
   }
 
   UNREACHABLE();
@@ -1483,20 +1341,14 @@ LookupIterator::State LookupIterator::LookupInRegularHolder(
 // property.
 // static
 bool LookupIterator::HasInternalMarkerProperty(
-    Isolate* isolate, Tagged<JSReceiver> const holder,
+    Isolate* isolate, Tagged<JSObject> const holder,
     DirectHandle<Symbol> const marker) {
   DisallowGarbageCollection no_gc;
   Tagged<Map> map = holder->map();
   if (map->is_dictionary_map()) {
-    if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      Tagged<SwissNameDictionary> dict = holder->property_dictionary_swiss();
-      InternalIndex entry = dict->FindEntry(isolate, marker);
-      return entry.is_found();
-    } else {
-      Tagged<NameDictionary> dict = holder->property_dictionary();
-      InternalIndex entry = dict->FindEntry(isolate, marker);
-      return entry.is_found();
-    }
+    Tagged<NameDictionary> dict = holder->property_dictionary();
+    InternalIndex entry = dict->FindEntry(isolate, marker);
+    return entry.is_found();
   } else {
     Tagged<DescriptorArray> descriptors = map->instance_descriptors();
     InternalIndex entry = descriptors->SearchWithCache(isolate, *marker, map);
@@ -1508,7 +1360,7 @@ DirectHandle<InterceptorInfo>
 LookupIterator::GetInterceptorForFailedAccessCheck() const {
   DCHECK_EQ(ACCESS_CHECK, state_);
   // Skip the interceptors for private
-  if (IsAnyPrivateName()) {
+  if (!IsElement() && name_->IsAnyPrivate()) {
     return DirectHandle<InterceptorInfo>();
   }
 
@@ -1559,21 +1411,38 @@ bool LookupIterator::LookupCachedProperty(
       FunctionTemplateInfo::TryGetCachedPropertyName(isolate(), getter);
   if (!maybe_name.has_value()) return false;
 
-  if (IsJSFunction(getter)) {
-    // If the getter was a JSFunction there's no guarantee that the holder
-    // actually has a property with the cached name. In that case look it up to
-    // make sure.
-    LookupIterator it(isolate_, holder_,
-                      direct_handle(maybe_name.value(), isolate_));
+#ifdef DEBUG
+  DirectHandle<JSReceiver> cached_property_holder = holder_;
+#endif
+  // There's no guarantee that the holder actually has a property with the
+  // cached name:
+  //  - in case of JSFunction getter it could be set on an arbitrary object,
+  //  - in case of FunctionTemplateInfo getter the embedder might theoretically
+  //    forget to set the private symbol on the holder.
+  // So, look it up to make sure before modifying this LookupIterator.
+  {
+    LookupIterator it(isolate_, holder_, direct_handle(*maybe_name, isolate_),
+                      LookupIterator::OWN_SKIP_INTERCEPTOR);
+    if (it.state() == ACCESS_CHECK) {
+      // We managed to get to the holder_, so we do have access.
+      DCHECK(it.HasAccess());
+      it.Next();
+    }
     if (it.state() != DATA) return false;
-    name_ = it.name();
-  } else {
-    name_ = direct_handle(maybe_name.value(), isolate_);
+    DCHECK_EQ(*it.GetHolder<JSReceiver>(), *cached_property_holder);
   }
 
   // We have found a cached property! Modify the iterator accordingly.
+  name_ = direct_handle(*maybe_name, isolate_);
   Restart();
+  if (state() == ACCESS_CHECK) {
+    // We are not supposed to get past the cached_property_holder, so we
+    // must still have access.
+    DCHECK(HasAccess());
+    Next();
+  }
   CHECK_EQ(state(), LookupIterator::DATA);
+  DCHECK_EQ(*holder_, *cached_property_holder);
   return true;
 }
 
@@ -1601,7 +1470,7 @@ std::optional<Tagged<Object>> ConcurrentLookupIterator::TryGetOwnCowElement(
   // The former is the source of truth, but due to concurrent reads it may not
   // match the given `array_elements`.
   if (index >= static_cast<size_t>(array_length)) return {};
-  if (index >= static_cast<size_t>(array_elements->ulength().value())) {
+  if (index >= static_cast<size_t>(array_elements->length().value())) {
     return {};
   }
 
@@ -1633,6 +1502,13 @@ ConcurrentLookupIterator::TryGetOwnConstantElement(
 
   DCHECK_LE(index, JSObject::kMaxElementIndex);
 
+  Tagged<Map> holder_map = holder->map(kAcquireLoad);
+  if (holder_map->is_access_check_needed() ||
+      holder_map->has_indexed_interceptor() ||
+      IsJSModuleNamespaceMap(holder_map)) {
+    return kGaveUp;
+  }
+
   // Own 'constant' elements (PropertyAttributes READ_ONLY|DONT_DELETE) occur in
   // three main cases:
   //
@@ -1651,7 +1527,7 @@ ConcurrentLookupIterator::TryGetOwnConstantElement(
   if (IsFrozenElementsKind(elements_kind)) {
     if (!IsFixedArray(elements)) return kGaveUp;
     Tagged<FixedArray> elements_fixed_array = Cast<FixedArray>(elements);
-    if (index >= elements_fixed_array->ulength().value()) {
+    if (index >= elements_fixed_array->length().value()) {
       return kGaveUp;
     }
     Tagged<Object> result =
@@ -1726,7 +1602,8 @@ ConcurrentLookupIterator::Result ConcurrentLookupIterator::TryGetOwnChar(
 std::optional<Tagged<PropertyCell>>
 ConcurrentLookupIterator::TryGetPropertyCell(
     Isolate* isolate, LocalIsolate* local_isolate,
-    DirectHandle<JSGlobalObject> holder, DirectHandle<Name> name) {
+    DirectHandle<JSGlobalObject> holder, DirectHandle<Name> name,
+    SearchCachedProperty search_cached_property) {
   DisallowGarbageCollection no_gc;
 
   Tagged<Map> holder_map = holder->map();
@@ -1741,6 +1618,7 @@ ConcurrentLookupIterator::TryGetPropertyCell(
   Tagged<PropertyCell> cell = maybe_cell.value();
 
   if (cell->property_details(kAcquireLoad).kind() == PropertyKind::kAccessor) {
+    if (search_cached_property == SearchCachedProperty::kNo) return {};
     Tagged<Object> maybe_accessor_pair = cell->value(kAcquireLoad);
     if (!IsAccessorPair(maybe_accessor_pair)) return {};
 

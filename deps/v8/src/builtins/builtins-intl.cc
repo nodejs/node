@@ -763,7 +763,9 @@ BUILTIN(LocaleConstructor) {
   // slot, then
   if (IsJSLocale(*tag)) {
     // a. Let tag be tag.[[Locale]].
-    locale_string = JSLocale::ToString(isolate, Cast<JSLocale>(tag));
+    ASSIGN_RETURN_FAILURE_ON_EXCEPTION(
+        isolate, locale_string,
+        JSLocale::ToString(isolate, Cast<JSLocale>(tag)));
   } else {  // 9. Else,
     // a. Let tag be ? ToString(tag).
     ASSIGN_RETURN_FAILURE_ON_EXCEPTION(isolate, locale_string,
@@ -999,7 +1001,7 @@ BUILTIN(LocalePrototypeToString) {
   HandleScope scope(isolate);
   CHECK_RECEIVER(JSLocale, locale, "Intl.Locale.prototype.toString");
 
-  return *JSLocale::ToString(isolate, locale);
+  RETURN_RESULT_OR_FAILURE(isolate, JSLocale::ToString(isolate, locale));
 }
 
 // https://tc39.es/ecma402/#sec-intl.RelativeTimeFormat.constructor

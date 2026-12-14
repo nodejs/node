@@ -1,5 +1,88 @@
 {
-  "selection": {"seeds": {"strategy": "rarity"}, "partners": {"strategy": "rarity-partner"}, "mutators": {"strategy": "adaptive"},
-    "generators": {"strategy": "adaptive", "params": {"weights": {
-      "WasmModule": 6, "JitOptimize": 6, "OsrLoop": 2, "TypedArrayOps": 3}}}}
+  "randomize_d8_flags": true,
+  "d8_flag_profile": "fuzzilli-wasm",
+  "selection": {
+    "seeds": {"strategy": "rarity"},
+    "partners": {"strategy": "rarity-partner"},
+    "mutators": {
+      "strategy": "adaptive",
+      "params": {
+        "weights": {
+          "WasmInsert": 2,
+          "WasmInvalid": 1,
+          "WasmJsDrive": 3,
+          "WasmModuleEdit": 1
+        }
+      }
+    },
+    "generators": {
+      "strategy": "adaptive",
+      "params": {
+        "weights": {
+          "JitOptimize": 6,
+          "OsrLoop": 2,
+          "TypedArrayOps": 3,
+          "V8WasmModule": 6,
+          "WasmModule": 6
+        }
+      }
+    }
+  },
+  "tunables": {
+    "explore.timeout_factor": 1,
+    "generators.WasmModule.gc_type_probability": 0.55,
+    "generators.WasmModule.imported_memory_probability": 0.5,
+    "generators.WasmModule.js_string_builtins_probability": 0.2,
+    "generators.WasmModule.max_body_size": 38,
+    "generators.WasmModule.max_globals": 4,
+    "generators.WasmModule.max_imports": 3,
+    "generators.WasmModule.max_locals": 16,
+    "generators.WasmModule.memory_probability": 0.65,
+    "generators.WasmModule.seed_imports_from_exports_chance": 0.5,
+    "generators.WasmModule.shared_memory_probability": 0.45,
+    "generators.WasmModule.simd_type_probability": 0.45,
+    "generators.WasmModule.table64_probability": 0.4,
+    "mutators.WasmInsert.loop_edit_chance": 0.65,
+    "mutators.WasmJsDrive.api_probes_chance": 0.4,
+    "mutators.WasmJsDrive.compile_paths_weight": 1.5,
+    "mutators.WasmJsDrive.cross_link_weight": 1.5,
+    "mutators.WasmJsDrive.deserialize_mismatch_chance": 0.2,
+    "mutators.WasmJsDrive.edge_arg_chance": 0.45,
+    "mutators.WasmJsDrive.exception_natives_chance": 0.25,
+    "mutators.WasmJsDrive.exceptions_stacks_weight": 1.0,
+    "mutators.WasmJsDrive.gc_reuse_chance": 0.55,
+    "mutators.WasmJsDrive.js_inline_ext_wki_chance": 0.2,
+    "mutators.WasmJsDrive.js_inline_proto_chance": 0.15,
+    "mutators.WasmJsDrive.js_inline_weight": 2,
+    "mutators.WasmJsDrive.jspi_debug_hook_chance": 0.15,
+    "mutators.WasmJsDrive.jspi_weight": 1.5,
+    "mutators.WasmJsDrive.memory_lifecycle_weight": 1.5,
+    "mutators.WasmJsDrive.multi_instance_weight": 1.5,
+    "mutators.WasmJsDrive.null_ref_chance": 0.2,
+    "mutators.WasmJsDrive.opt_caller_weight": 1.5,
+    "mutators.WasmJsDrive.serialize_evict_cache_chance": 0.2,
+    "mutators.WasmJsDrive.streaming_negative_chance": 0.2,
+    "mutators.WasmJsDrive.tier_drive_weight": 1.5,
+    "mutators.WasmJsDrive.well_known_conflict_chance": 0.25,
+    "mutators.WasmJsDrive.worker_threads_weight": 1.0,
+    "mutators.WasmJsDrive.wrapper_tierup_chance": 0.25,
+    "mutators.WasmModuleEdit.custom_section_weight": 1,
+    "mutators.WasmModuleEdit.stringref_weight": 1,
+    "mutators.WasmModuleEdit.subtype_gap_weight": 2,
+    "prelude.on_demand": 1,
+    "salvage.chance": 0,
+    "wasm.synth.builtin_call_weight": 2,
+    "wasm.synth.inner_legacy_try_weight": 4,
+    "wasm.synth.inner_loop_weight": 4,
+    "wasm.synth.inner_wide_weight": 5,
+    "wasm.synth.leaf_local_weight": 10,
+    "wasm.synth.transform_tee_weight": 5,
+    "wasm.synth.transform_wide_weight": 4,
+    "wasm.synth.void_builtin_call_weight": 2,
+    "wasm.synth.void_legacy_try_weight": 4,
+    "wasm.synth.void_local_set_weight": 8,
+    "wasm.synth.void_loop_weight": 4,
+    "wasm.synth.void_wide_weight": 4,
+    "wasm.synth.wrap_loop_weight": 5
+  }
 }

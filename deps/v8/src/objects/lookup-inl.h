@@ -289,11 +289,6 @@ bool LookupIterator::ExtendingNonExtensible(DirectHandle<JSReceiver> receiver) {
   // They are not supposed to be ever leaked to user JS code.
   CHECK(!IsMaybeReadOnlyJSObjectMap(receiver_map));
 
-  // Shared objects have fixed layout. No properties may be added to them, not
-  // even private symbols.
-  if (IsAlwaysSharedSpaceJSObjectMap(receiver_map)) {
-    return true;
-  }
 #if V8_ENABLE_WEBASSEMBLY
   // Wasm objects have a fixed layout and must never transition their map.
   if (IsAnyWasmObjectMap(receiver_map)) {
@@ -311,6 +306,13 @@ bool LookupIterator::ExtendingNonExtensible(DirectHandle<JSReceiver> receiver) {
     return false;
   }
   DCHECK(name_->IsAnyPrivateName());
+#if V8_ENABLE_WEBASSEMBLY
+  // WasmCustomMapWrapper behaves as if --js-nonextensible-applies-to-private
+  // were already enabled, matching WasmStruct/WasmArray.
+  if (IsWasmCustomMapWrapperMap(receiver_map)) {
+    return true;
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
   isolate()->CountUsage(v8::Isolate::kExtendingNonExtensibleWithPrivate);
   return v8_flags.js_nonextensible_applies_to_private;
 }

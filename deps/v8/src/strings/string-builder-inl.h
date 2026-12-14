@@ -35,9 +35,10 @@ int StringBuilderConcatLength(int special_length,
                               Tagged<FixedArray> fixed_array, int array_length,
                               bool* one_byte);
 
-// static
-inline void ReplacementStringBuilder::AddSubjectSlice(
-    FixedArrayBuilder* builder, int from, int to) {
+// Caution: Callers must ensure the builder has enough capacity (up to two
+// smis).
+inline void StringBuilderAddSubjectSlice(FixedArrayBuilder* builder, int from,
+                                         int to) {
   DCHECK_GE(from, 0);
   int length = to - from;
   DCHECK_GT(length, 0);
@@ -51,12 +52,6 @@ inline void ReplacementStringBuilder::AddSubjectSlice(
     builder->Add(Smi::FromInt(-length));
     builder->Add(Smi::FromInt(from));
   }
-}
-
-inline void ReplacementStringBuilder::AddSubjectSlice(int from, int to) {
-  EnsureCapacity(2);  // Subject slices are encoded with up to two smis.
-  AddSubjectSlice(&array_builder_, from, to);
-  IncrementCharacterCount(to - from);
 }
 
 template <typename SrcChar, typename DestChar>

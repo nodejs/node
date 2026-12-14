@@ -120,3 +120,25 @@ assertArrayEquals([3, 3, 3, 3, 3], new Uint8ClampedArray([0, 0, 0, 0, 0]).fill(2
 // Check infinity clamping.
 assertArrayEquals([0, 0, 0, 0, 0], new Uint8ClampedArray([0, 0, 0, 0, 0]).fill(-Infinity));
 assertArrayEquals([255, 255, 255, 255, 255], new Uint8ClampedArray([0, 0, 0, 0, 0]).fill(Infinity));
+
+(function FillAlignedSharedUint8Array() {
+  const view = new Uint8Array(new SharedArrayBuffer(32));
+  assertSame(view, view.fill(0xAB, 8, 24));
+  assertArrayEquals(Array(32).fill(0).fill(0xAB, 8, 24), view);
+})();
+
+(function FillUnalignedSharedInt8Array() {
+  const buffer = new SharedArrayBuffer(32);
+  const view = new Int8Array(buffer, 1, 30);
+  // The byte offset and start put the unaligned fill at bytes [3, 27).
+  assertSame(view, view.fill(-85, 2, 26));
+  assertArrayEquals(Array(32).fill(0).fill(0xAB, 3, 27),
+                    new Uint8Array(buffer));
+})();
+
+(function FillGrowableSharedUint8ClampedArray() {
+  const buffer = new SharedArrayBuffer(24, {maxByteLength: 32});
+  const view = new Uint8ClampedArray(buffer, 0, 24);
+  assertSame(view, view.fill(256, 1, 23));
+  assertArrayEquals(Array(24).fill(0).fill(255, 1, 23), view);
+})();

@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "src/base/logging.h"
+#include "src/base/platform/mutex.h"
 #include "src/builtins/builtins-utils-inl.h"
 #include "src/builtins/builtins.h"
 #include "src/builtins/superspread.h"
@@ -12,6 +13,7 @@
 #include "src/execution/isolate.h"
 #include "src/execution/protectors-inl.h"
 #include "src/handles/global-handles-inl.h"
+#include "src/init/v8.h"
 #include "src/logging/counters.h"
 #include "src/objects/contexts.h"
 #include "src/objects/elements-inl.h"
@@ -24,7 +26,6 @@
 #include "src/objects/js-array-buffer-inl.h"
 #include "src/objects/js-array-inl.h"
 #include "src/objects/js-collection-inl.h"
-#include "src/objects/js-shared-array.h"
 #include "src/objects/lookup.h"
 #include "src/objects/object-conversions-inl.h"
 #include "src/objects/objects-inl.h"
@@ -306,6 +307,11 @@ V8_WARN_UNUSED_RESULT bool TryFastArrayFill(
   static_assert(FixedArray::kMaxLength == FixedDoubleArray::kMaxLength);
   if (end > FixedArray::kMaxLength) return false;
 
+  // The same side-effects can also have shrunk the length below |end| and made
+  // it read-only. The spec algorithm's Set would then throw at the first index
+  // past the length; leave that to the generic path.
+  if (JSArray::WouldChangeReadOnlyLength(array, end - 1)) return false;
+
   // Need to ensure that the fill value can be contained in the array.
   ElementsKind origin_kind = array->GetElementsKind();
   ElementsKind target_kind = Object::OptimalElementsKind(*value);
@@ -425,9 +431,12 @@ BUILTIN(ArrayPrototypeFill) {
   static constexpr uint64_t kSuspiciousLength = uint64_t{kMaxUInt32};
   if (V8_UNLIKELY(length == kSuspiciousLength) && IsJSArray(*receiver) &&
       start_index == 0 && end_index == length) {
-    if (isolate->HasCrashKeyStringCallbacks()) {
-      isolate->AddCrashKeyString("v8-oom-looks-intentional",
-                                 CrashKeySize::Size32, "true");
+    if (V8::HasCrashKeyCallbacks()) {
+      static base::LazyMutex crash_key_mutex = LAZY_MUTEX_INITIALIZER;
+      base::MutexGuard guard(crash_key_mutex.Pointer());
+      static v8::CrashKey crash_key = V8::AllocateCrashKey(
+          "v8-oom-looks-intentional", CrashKeySize::Size32);
+      V8::SetCrashKey(crash_key, "true");
     }
   }
 
@@ -868,7 +877,7 @@ class ArrayConcatVisitor {
     }
 
     if (fast_elements()) {
-      if (index < storage_fixed_array()->ulength().value()) {
+      if (index < storage_fixed_array()->length().value()) {
         storage_fixed_array()->set(index, *elm);
         return true;
       }
@@ -907,7 +916,7 @@ class ArrayConcatVisitor {
     // but the array blowing the limit didn't contain elements beyond the
     // provided-for index range, go to dictionary mode now.
     if (fast_elements() &&
-        index_offset_ > Cast<FixedArrayBase>(*storage_)->ulength().value()) {
+        index_offset_ > Cast<FixedArrayBase>(*storage_)->length().value()) {
       SetDictionaryMode();
     }
   }
@@ -955,7 +964,7 @@ class ArrayConcatVisitor {
   void SetDictionaryMode() {
     DCHECK(fast_elements() && is_fixed_array());
     DirectHandle<FixedArray> current_storage = storage_fixed_array();
-    uint32_t current_length = current_storage->ulength().value();
+    const uint32_t current_length = current_storage->length().value();
     DirectHandle<NumberDictionary> slow_storage =
         NumberDictionary::New(isolate_, current_length);
     FOR_WITH_HANDLE_SCOPE(isolate_, uint32_t i = 0, i, i < current_length,
@@ -1045,7 +1054,7 @@ uint32_t EstimateElementCount(Isolate* isolate, DirectHandle<JSArray> array) {
       static_assert(static_cast<int32_t>(FixedDoubleArray::kMaxLength) >= 0);
       int fast_length = static_cast<int>(length);
       if (IsFixedArray(array->elements())) {
-        DCHECK_EQ(Cast<FixedArray>(array->elements())->ulength().value(), 0);
+        DCHECK_EQ(Cast<FixedArray>(array->elements())->length().value(), 0);
         break;
       }
       Tagged<FixedDoubleArray> elements =
@@ -1061,7 +1070,7 @@ uint32_t EstimateElementCount(Isolate* isolate, DirectHandle<JSArray> array) {
       ReadOnlyRoots roots(isolate);
       for (InternalIndex i : dictionary->IterateEntries()) {
         Tagged<Object> key = dictionary->KeyAt(i);
-        if (dictionary->IsKey(roots, key)) {
+        if (NumberDictionary::IsKey(roots, key)) {
           element_count++;
         }
       }
@@ -1082,7 +1091,6 @@ uint32_t EstimateElementCount(Isolate* isolate, DirectHandle<JSArray> array) {
     case FAST_STRING_WRAPPER_ELEMENTS:
     case SLOW_STRING_WRAPPER_ELEMENTS:
     case WASM_ARRAY_ELEMENTS:
-    case SHARED_ARRAY_ELEMENTS:
       UNREACHABLE();
   }
   // As an estimate, we assume that the prototype doesn't contain any
@@ -1106,7 +1114,7 @@ void CollectElementIndices(Isolate* isolate, DirectHandle<JSObject> object,
     case HOLEY_ELEMENTS: {
       DisallowGarbageCollection no_gc;
       Tagged<FixedArray> elements = Cast<FixedArray>(object->elements());
-      uint32_t length = elements->ulength().value();
+      uint32_t length = elements->length().value();
       if (range < length) length = range;
       for (uint32_t i = 0; i < length; i++) {
         if (!IsTheHole(elements->get(i))) {
@@ -1118,12 +1126,12 @@ void CollectElementIndices(Isolate* isolate, DirectHandle<JSObject> object,
     case HOLEY_DOUBLE_ELEMENTS:
     case PACKED_DOUBLE_ELEMENTS: {
       if (IsFixedArray(object->elements())) {
-        DCHECK_EQ(object->elements()->ulength().value(), 0);
+        DCHECK_EQ(object->elements()->length().value(), 0);
         break;
       }
       DirectHandle<FixedDoubleArray> elements(
           Cast<FixedDoubleArray>(object->elements()), isolate);
-      uint32_t length = elements->ulength().value();
+      uint32_t length = elements->length().value();
       if (range < length) length = range;
       for (uint32_t i = 0; i < length; i++) {
         if (!elements->is_the_hole(i)) {
@@ -1140,7 +1148,7 @@ void CollectElementIndices(Isolate* isolate, DirectHandle<JSObject> object,
       ReadOnlyRoots roots(isolate);
       FOR_WITH_HANDLE_SCOPE(isolate, uint32_t j = 0, j, j < capacity, j++) {
         Tagged<Object> k = dict->KeyAt(InternalIndex(j));
-        if (!dict->IsKey(roots, k)) continue;
+        if (!NumberDictionary::IsKey(roots, k)) continue;
         DCHECK(IsNumber(k));
         uint32_t index = static_cast<uint32_t>(Object::NumberValue(k));
         if (index < range) {
@@ -1206,22 +1214,6 @@ void CollectElementIndices(Isolate* isolate, DirectHandle<JSObject> object,
     case WASM_ARRAY_ELEMENTS:
       // TODO(ishell): implement
       UNIMPLEMENTED();
-    case SHARED_ARRAY_ELEMENTS: {
-      uint32_t length =
-          Cast<JSSharedArray>(object)->elements()->ulength().value();
-      if (range <= length) {
-        length = range;
-        indices->clear();
-      }
-      for (uint32_t i = 0; i < length; i++) {
-        // JSSharedArrays are created non-resizable and do not have holes.
-        SLOW_DCHECK(object->GetElementsAccessor()->HasElement(
-            isolate, *object, i, object->elements()));
-        indices->push_back(i);
-      }
-      if (length == range) return;
-      break;
-    }
     case NO_ELEMENTS:
       break;
   }
@@ -1311,7 +1303,7 @@ bool IterateElements(Isolate* isolate, DirectHandle<JSReceiver> receiver,
       // to check the prototype for missing elements.
       DirectHandle<FixedArray> elements(Cast<FixedArray>(array->elements()),
                                         isolate);
-      DCHECK_LE(length, elements->ulength().value());
+      DCHECK_LE(length, elements->length().value());
       FOR_WITH_HANDLE_SCOPE(isolate, uint32_t j = 0, j, j < length, j++) {
         DirectHandle<Object> element_value(elements->get(j), isolate);
         if (!IsTheHole(*element_value)) {
@@ -1341,12 +1333,12 @@ bool IterateElements(Isolate* isolate, DirectHandle<JSReceiver> receiver,
       // Run through the elements FixedArray and use HasElement and GetElement
       // to check the prototype for missing elements.
       if (IsFixedArray(array->elements())) {
-        DCHECK_EQ(array->elements()->ulength().value(), 0);
+        DCHECK_EQ(array->elements()->length().value(), 0);
         break;
       }
       DirectHandle<FixedDoubleArray> elements(
           Cast<FixedDoubleArray>(array->elements()), isolate);
-      DCHECK_LE(length, elements->ulength().value());
+      DCHECK_LE(length, elements->length().value());
       FOR_WITH_HANDLE_SCOPE(isolate, uint32_t j = 0, j, j < length, j++) {
         if (elements->is_the_hole(j)) {
           Maybe<bool> maybe = JSReceiver::HasElement(isolate, array, j);
@@ -1427,7 +1419,6 @@ bool IterateElements(Isolate* isolate, DirectHandle<JSReceiver> receiver,
 #undef TYPED_ARRAY_CASE
     case FAST_STRING_WRAPPER_ELEMENTS:
     case SLOW_STRING_WRAPPER_ELEMENTS:
-    case SHARED_ARRAY_ELEMENTS:
       UNREACHABLE();
   }
   visitor->increase_index_offset(length);

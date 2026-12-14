@@ -8,6 +8,7 @@
 #include "include/cppgc/heap.h"
 #include "include/v8-cppgc.h"
 #include "include/v8-local-handle.h"
+#include "src/heap/cppgc-js/cpp-heap.h"
 #include "src/objects/js-objects.h"
 #include "test/unittests/heap/heap-utils.h"
 
@@ -73,9 +74,7 @@ class WithUnifiedHeap : public TMixin {
     }
   }
 
-  CppHeap& cpp_heap() const {
-    return *CppHeap::From(TMixin::isolate()->heap()->cpp_heap());
-  }
+  CppHeap& cpp_heap() const { return *TMixin::isolate()->heap()->cpp_heap(); }
 
   cppgc::AllocationHandle& allocation_handle() {
     return cpp_heap().object_allocator();
@@ -83,6 +82,18 @@ class WithUnifiedHeap : public TMixin {
 };
 
 using UnifiedHeapTest = WithUnifiedHeap<TestWithHeapInternalsAndContext>;
+
+template <typename TMixin>
+class WithCppHeapNoConservativeStackScan : public TMixin {
+ public:
+  WithCppHeapNoConservativeStackScan() {
+    CppHeapCreateParams params{{}};
+    params.stack_support = cppgc::Heap::StackSupport::kNoConservativeStackScan;
+    params.marking_support = cppgc::Heap::MarkingType::kAtomic;
+    auto heap = v8::CppHeap::Create(V8::GetCurrentPlatform(), params);
+    IsolateWrapper::set_cpp_heap_for_next_isolate(std::move(heap));
+  }
+};
 
 // Helpers for managed wrappers using a single header field.
 class WrapperHelper {

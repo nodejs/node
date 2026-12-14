@@ -371,7 +371,12 @@ void VirtualAddressSubspace::FreeSharedPages(Address address, size_t size) {
   // The order here is important: on Windows, the allocation first has to be
   // freed to a placeholder before the placeholder can be merged (during the
   // merge_callback) with any surrounding placeholder mappings.
-  CHECK(reservation_.FreeShared(reinterpret_cast<void*>(address), size));
+  if (!reservation_.FreeShared(reinterpret_cast<void*>(address), size))
+      [[unlikely]] {
+    // This can happen due to an out-of-memory condition, such as running out
+    // of available VMAs for the process.
+    FatalOOM(OOMType::kProcess, "VirtualAddressSubspace::FreeSharedPages");
+  }
   CHECK_EQ(size, region_allocator_.FreeRegion(address));
 
   if (!name_.empty()) {

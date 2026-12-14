@@ -5,12 +5,14 @@
 #ifndef V8_COMPILER_TURBOSHAFT_MACHINE_LOWERING_REDUCER_INL_H_
 #define V8_COMPILER_TURBOSHAFT_MACHINE_LOWERING_REDUCER_INL_H_
 
+#include <bit>
 #include <optional>
 
 #include "src/base/logging.h"
 #include "src/base/strong-alias.h"
 #include "src/codegen/external-reference.h"
 #include "src/codegen/machine-type.h"
+#include "src/codegen/signature.h"
 #include "src/common/globals.h"
 #include "src/compiler/access-builder.h"
 #include "src/compiler/compilation-dependencies.h"
@@ -27,6 +29,7 @@
 #include "src/compiler/turboshaft/phase.h"
 #include "src/compiler/turboshaft/reducer-traits.h"
 #include "src/compiler/turboshaft/representations.h"
+#include "src/compiler/turboshaft/string-map-checks-reducer-inl.h"
 #include "src/compiler/write-barrier-kind.h"
 #include "src/deoptimizer/deoptimize-reason.h"
 #include "src/execution/frame-constants.h"
@@ -56,7 +59,7 @@ namespace v8::internal::compiler::turboshaft {
 // MachineLoweringReducer, formerly known as EffectControlLinearizer, lowers
 // simplified operations to machine operations.
 template <typename Next>
-class MachineLoweringReducer : public Next {
+class MachineLoweringReducer : public StringMapChecksReducer<Next> {
  public:
   TURBOSHAFT_REDUCER_BOILERPLATE(MachineLowering)
 
@@ -163,14 +166,21 @@ class MachineLoweringReducer : public Next {
       }
       case ChangeOrDeoptOp::Kind::kFloat64ToAdditiveSafeInteger: {
         V<Float64> f64_input = V<Float64>::Cast(input);
-        V<Word64> i64 = __ TruncateFloat64ToInt64OverflowToMin(f64_input);
+        V<Word64> i64 = __ TruncateFloat64ToInt64OverflowUndefined(f64_input);
+        // Sign-extend using kAdditiveSafeIntegerFeedbackShift so that
+        // converting back to Float64 and comparing equal to {f64_input} checks
+        // both exact integer truncation and the AdditiveSafeInteger range in a
+        // single branch without materializing a 64-bit constant.
+        V<Word64> sign_extended = __ Word64ShiftRightArithmetic(
+            __ Word64ShiftLeft(i64, kAdditiveSafeIntegerFeedbackShift),
+            kAdditiveSafeIntegerFeedbackShift);
         __ DeoptimizeIfNot(
-            __ Float64Equal(__ ChangeInt64ToFloat64(i64), f64_input),
-            frame_state, DeoptimizeReason::kLostPrecisionOrNaN, feedback);
+            __ Float64Equal(__ ChangeInt64ToFloat64(sign_extended), f64_input),
+            frame_state, DeoptimizeReason::kNotAdditiveSafeInteger, feedback);
 
         if (minus_zero_mode == CheckForMinusZeroMode::kCheckForMinusZero) {
           // Check if {value} is -0.
-          IF (UNLIKELY(__ Word64Equal(i64, 0))) {
+          IF (UNLIKELY(__ Word64Equal(sign_extended, 0))) {
             // In case of 0, we need to check the high bits for the IEEE -0
             // pattern.
             V<Word32> check_negative =
@@ -180,17 +190,7 @@ class MachineLoweringReducer : public Next {
           }
         }
 
-        // Check the value actually fits in AdditiveSafeIntegerFeedback.
-        // (value - kMinAdditiveSafeIntegerFeedback) >> 51 == 0.
-        V<Word32> check_is_zero = __ Word64Equal(
-            __ Word64ShiftRightArithmetic(
-                __ Word64Sub(i64, kMinAdditiveSafeIntegerFeedback),
-                kAdditiveSafeIntegerFeedbackBitLength),
-            0);
-        __ DeoptimizeIfNot(check_is_zero, frame_state,
-                           DeoptimizeReason::kNotAdditiveSafeInteger, feedback);
-
-        return i64;
+        return sign_extended;
       }
       case ChangeOrDeoptOp::Kind::kFloat64ToInt64: {
         V<Float64> f64_input = V<Float64>::Cast(input);
@@ -1643,21 +1643,19 @@ class MachineLoweringReducer : public Next {
             __ DeoptimizeIfNot(is_string_map, frame_state,
                                DeoptimizeReason::kNotAString, feedback);
 
-            // TODO(nicohartmann@): We might introduce a Turboshaft way for
-            // constructing call descriptors.
-            MachineSignature::Builder builder(__ graph_zone(), 1, 1);
-            builder.AddReturn(MachineType::Int32());
-            builder.AddParam(MachineType::TaggedPointer());
-            auto desc = Linkage::GetSimplifiedCDescriptor(__ graph_zone(),
-                                                          builder.Get());
-            auto ts_desc = TSCallDescriptor::Create(desc, CanThrow{false},
-                                                    LazyDeoptOnThrow{false},
-                                                    __ graph_zone());
-            OpIndex callee = __ ExternalConstant(
-                ExternalReference::string_to_array_index_function());
+            auto sig =
+                FixedSizeSignature<MachineType>::Returns(MachineType::Int32())
+                    .Params(MachineType::TaggedPointer());
+            // String::ToArrayIndex disallows GC. It can cache the hash in
+            // the string.
+            constexpr OpEffects effects = OpEffects()
+                                              .CanReadMemory()
+                                              .CanWriteMemory()
+                                              .CanDependOnChecks();
             // NOTE: String::ToArrayIndex() currently returns int32_t.
-            V<WordPtr> index = __ ChangeInt32ToIntPtr(
-                V<Word32>::Cast(__ Call(callee, {object}, ts_desc)));
+            V<WordPtr> index = __ ChangeInt32ToIntPtr(__ template CallC<Word32>(
+                &sig, ExternalReference::string_to_array_index_function(),
+                object, effects));
             __ DeoptimizeIf(__ WordPtrEqual(index, -1), frame_state,
                             DeoptimizeReason::kNotAnArrayIndex, feedback);
             GOTO(done, index);
@@ -1763,10 +1761,13 @@ class MachineLoweringReducer : public Next {
         }
 
 #if V8_STATIC_ROOTS_BOOL
-        // Check if {object} is a falsey root or the true value.
-        // Undefined is the first root, so it's the smallest possible pointer
-        // value, which means we don't have to subtract it for the range check.
-        ReadOnlyRoots roots(isolate_);
+        // Check if {object} is a falsey root. Undefined is the first root, so
+        // it's the smallest possible pointer value, which means we don't have
+        // to subtract it for the range check. All falsey roots precede {true},
+        // so `< kTrueValue` matches exactly {undefined, null, "", false};
+        // {true} falls through to the map checks below (boolean_map is
+        // detectable and neither HeapNumber nor BigInt), avoiding a duplicate
+        // comparison against kTrueValue.
         static_assert(StaticReadOnlyRoot::kFirstAllocatedRoot ==
                       StaticReadOnlyRoot::kUndefinedValue);
         static_assert(StaticReadOnlyRoot::kUndefinedValue + sizeof(Undefined) ==
@@ -1780,19 +1781,15 @@ class MachineLoweringReducer : public Next {
                       StaticReadOnlyRoot::kTrueValue);
         V<Word32> object_as_word32 = __ TruncateWordPtrToWord32(
             __ BitcastHeapObjectToWordPtr(V<HeapObject>::Cast(object)));
-        V<Word32> true_as_word32 =
-            __ Word32Constant(StaticReadOnlyRoot::kTrueValue);
-        GOTO_IF(__ Uint32LessThan(object_as_word32, true_as_word32), done, 0);
-        GOTO_IF(__ Word32Equal(object_as_word32, true_as_word32), done, 1);
+        GOTO_IF(
+            __ Uint32LessThan(object_as_word32, StaticReadOnlyRoot::kTrueValue),
+            done, 0);
 #else
-        // Check if {object} is false.
+        // Check if {object} is false. ({true} falls through to the map checks
+        // below.)
         GOTO_IF(
             __ TaggedEqual(object, __ HeapConstant(factory_->false_value())),
             done, 0);
-
-        // Check if {object} is true.
-        GOTO_IF(__ TaggedEqual(object, __ HeapConstant(factory_->true_value())),
-                done, 1);
 
         // Check if {object} is the empty string.
         GOTO_IF(
@@ -1841,8 +1838,8 @@ class MachineLoweringReducer : public Next {
                 __ TaggedEqual(map, __ HeapConstant(factory_->bigint_map())))) {
           V<Word32> bitfield = __ template LoadField<Word32>(
               object, AccessBuilder::ForBigIntBitfield());
-          GOTO(done, IsNonZero(__ Word32BitwiseAnd(bitfield,
-                                                   BigInt::LengthBits::kMask)));
+          GOTO(done, __ IsNonZero(__ Word32BitwiseAnd(
+                         bitfield, BigInt::LengthBits::kMask)));
         }
 
         // All other values that reach here are true.
@@ -2002,8 +1999,7 @@ class MachineLoweringReducer : public Next {
 
     // Allocate the resulting ConsString.
     auto string = __ template Allocate<ConsString>(
-        __ IntPtrConstant(sizeof(ConsString)), AllocationType::kYoung,
-        kTaggedAligned);
+        sizeof(ConsString), AllocationType::kYoung, kTaggedAligned);
     __ InitializeField(string, AccessBuilder::ForMap(), map);
     __ InitializeField(string, AccessBuilder::ForNameRawHashField(),
                        __ Word32Constant(Name::kEmptyHashField));
@@ -2210,7 +2206,6 @@ class MachineLoweringReducer : public Next {
       V<LazyFrameState> frame_state, size_t raw_index, compiler::NameRef name,
       const FeedbackSource& feedback, bool is_super,
       LazyDeoptOnThrow lazy_deopt_on_throw) {
-    static_assert(!V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL);
     InternalIndex index(raw_index);
     Label<Object> done(this);
 
@@ -2525,6 +2520,36 @@ class MachineLoweringReducer : public Next {
     UNREACHABLE();
   }
 
+  V<Word32> REDUCE(Word32SignedModTruncating)(V<Word32> left, V<Word32> right) {
+    if (int32_t right_cst;
+        __ matcher().MatchIntegralWord32Constant(right, &right_cst)) {
+      if (right_cst == 0 || right_cst == 1 || right_cst == -1) {
+        return __ Word32Constant(0);
+      }
+      return __ Int32Mod(left, right);
+    }
+
+    // Skip eager deopts and guard only rhs equal to 0 or -1 where signed
+    // division traps.
+    Label<> slow(this);
+    Label<Word32> done(this);
+
+    GOTO_IF(UNLIKELY(__ Int32LessThan(left, 0)), slow);
+    GOTO_IF(UNLIKELY(__ Int32LessThanOrEqual(right, 0)), slow);
+    GOTO(done, BuildUint32Mod(left, right));
+
+    if (BIND(slow)) {
+      // Unsigned rhs + 1 <= 1 matches 0 and -1, which always give a zero
+      // truncated remainder and are the divisors where signed division can
+      // trap.
+      GOTO_IF(__ Uint32LessThanOrEqual(__ Word32Add(right, 1), 1), done, 0);
+      GOTO(done, __ Int32Mod(left, right));
+    }
+
+    BIND(done, result);
+    return result;
+  }
+
   V<BigInt> REDUCE(BigIntBinop)(V<BigInt> left, V<BigInt> right,
                                 V<EagerFrameState> frame_state,
                                 BigIntBinopOp::Kind kind) {
@@ -2553,7 +2578,7 @@ class MachineLoweringReducer : public Next {
         // TerminationRequested.
         IF (UNLIKELY(__ TaggedEqual(result, __ TagSmi(1)))) {
           __ template CallRuntime<runtime::TerminateExecution>(
-              __ NoContextConstant(), {});
+              __ HeapConstant(broker_->target_native_context().object()), {});
           __ Unreachable();
         }
 
@@ -2577,14 +2602,19 @@ class MachineLoweringReducer : public Next {
 
   V<Boolean> REDUCE(BigIntComparison)(V<BigInt> left, V<BigInt> right,
                                       BigIntComparisonOp::Kind kind) {
+    // The comparison builtins only read their inputs.
+    constexpr OpEffects effects =
+        OpEffects().CanReadMemory().CanDependOnChecks();
     switch (kind) {
       case BigIntComparisonOp::Kind::kEqual:
-        return CallBuiltinForBigIntOp(Builtin::kBigIntEqual, {left, right});
+        return CallBuiltinForBigIntOp(Builtin::kBigIntEqual, {left, right},
+                                      effects);
       case BigIntComparisonOp::Kind::kLessThan:
-        return CallBuiltinForBigIntOp(Builtin::kBigIntLessThan, {left, right});
+        return CallBuiltinForBigIntOp(Builtin::kBigIntLessThan, {left, right},
+                                      effects);
       case BigIntComparisonOp::Kind::kLessThanOrEqual:
         return CallBuiltinForBigIntOp(Builtin::kBigIntLessThanOrEqual,
-                                      {left, right});
+                                      {left, right}, effects);
     }
     UNREACHABLE();
   }
@@ -2709,23 +2739,14 @@ class MachineLoweringReducer : public Next {
         }
 
         if (BIND(external_string)) {
-          // We need to bailout to the runtime for uncached external
-          // strings.
 #if V8_STATIC_ROOTS_BOOL
-          V<Word32> is_uncached_external_string = __ Uint32LessThanOrEqual(
-              __ Word32Sub(map_bits,
-                           StringTypeRange::kUncachedExternalString.first),
-              StringTypeRange::kUncachedExternalString.second -
-                  StringTypeRange::kUncachedExternalString.first);
+          V<Word32> is_uncached_external_string = __ IsMapInRange(
+              map_bits, StringTypeRange::kUncachedExternalString);
 #else
           V<Word32> is_uncached_external_string = __ Word32Equal(
               __ Word32BitwiseAnd(instance_type, kUncachedExternalStringMask),
               kUncachedExternalStringTag);
 #endif
-          GOTO_IF(UNLIKELY(is_uncached_external_string), runtime);
-
-          OpIndex data = __ LoadField(
-              receiver, AccessBuilder::ForExternalStringResourceData());
 #if V8_STATIC_ROOTS_BOOL
           V<Word32> is_two_byte = __ Word32Equal(
               __ Word32BitwiseAnd(map_bits,
@@ -2736,6 +2757,27 @@ class MachineLoweringReducer : public Next {
               __ Word32BitwiseAnd(instance_type, kStringEncodingMask),
               kTwoByteStringTag);
 #endif
+          ScopedVar<WordPtr> var_data(this);
+          IF (UNLIKELY(is_uncached_external_string)) {
+            // An uncached external string has no data pointer to load, so
+            // ask the resource.
+            auto sig =
+                FixedSizeSignature<MachineType>::Returns(MachineType::Pointer())
+                    .Params(MachineType::TaggedPointer());
+            IF (is_two_byte) {
+              var_data = __ template CallC<WordPtr>(
+                  &sig, ExternalReference::external_two_byte_string_get_chars(),
+                  receiver);
+            } ELSE {
+              var_data = __ template CallC<WordPtr>(
+                  &sig, ExternalReference::external_one_byte_string_get_chars(),
+                  receiver);
+            }
+          } ELSE {
+            var_data = __ template LoadField<WordPtr>(
+                receiver, AccessBuilder::ForExternalStringResourceData());
+          }
+          V<WordPtr> data = var_data;
           IF (is_two_byte) {
             constexpr uint8_t twobyte_size_log2 = 1;
             V<Word32> value =
@@ -2879,19 +2921,17 @@ class MachineLoweringReducer : public Next {
       // Calculate the allocation size: Header + Length * 1 (kOneByteSize),
       // aligned to kObjectAlignment.
       V<WordPtr> size = __ WordPtrAdd(
-          __ IntPtrConstant(ObjectTraits<SeqOneByteString>::kHeaderSize),
-          length_ptr);
+          ObjectTraits<SeqOneByteString>::kHeaderSize, length_ptr);
       // Align: (size + kObjectAlignmentMask) & ~kObjectAlignmentMask
-      size = __ WordPtrBitwiseAnd(
-          __ WordPtrAdd(size, __ IntPtrConstant(kObjectAlignment - 1)),
-          __ IntPtrConstant(~(kObjectAlignment - 1)));
+      size = __ WordPtrBitwiseAnd(__ WordPtrAdd(size, kObjectAlignment - 1),
+                                  ~(kObjectAlignment - 1));
 
       auto new_string = __ template Allocate<SeqOneByteString>(
           size, AllocationType::kYoung, kTaggedAligned);
       __ InitializeField(new_string, AccessBuilderTS::ForMap(),
                          __ SeqOneByteStringMapConstant());
       __ InitializeField(new_string, AccessBuilderTS::ForNameRawHashField(),
-                         __ Word32Constant(Name::kEmptyHashField));
+                         Name::kEmptyHashField);
       __ InitializeField(new_string, AccessBuilderTS::ForStringLength(),
                          length);
 
@@ -2909,8 +2949,7 @@ class MachineLoweringReducer : public Next {
       }
 
       // Padding must be zeroed.
-      V<WordPtr> payload_size =
-          __ WordPtrSub(size, __ IntPtrConstant(access.header_size));
+      V<WordPtr> payload_size = __ WordPtrSub(size, access.header_size);
       WHILE(__ UintPtrLessThan(index, payload_size)) {
         __ InitializeElement(new_string, access, index, __ Word32Constant(0));
         index = __ WordPtrAdd(index, 1);
@@ -3040,6 +3079,122 @@ class MachineLoweringReducer : public Next {
     return result;
   }
 
+  void TryGenerateShortConstantStringEqual(V<String> left, V<String> right,
+                                           Label<Boolean>* done) {
+    uint32_t max_inline_length =
+        v8_flags.turboshaft_max_inline_string_equal_length;
+    if (max_inline_length == 0) return;
+    const ConstantOp* left_cst =
+        __ Get(left).template TryCast<Opmask::kHeapConstant>();
+    const ConstantOp* right_cst =
+        __ Get(right).template TryCast<Opmask::kHeapConstant>();
+    if ((left_cst != nullptr) == (right_cst != nullptr)) return;
+
+    const ConstantOp* cst = left_cst != nullptr ? left_cst : right_cst;
+    V<String> other = left_cst != nullptr ? right : left;
+
+    UnparkedScopeIfNeeded unpark(broker_);
+    HeapObjectRef ref = MakeRef(broker_, cst->handle());
+    // Only InternalizedStrings are safe to read on a background thread:
+    // non-internalized strings can be converted in-place to ThinStrings or
+    // externalized on the main thread without holding
+    // internalized_string_access.
+    if (!ref.IsInternalizedString()) return;
+    StringRef str = ref.AsString();
+    if (!str.IsOneByteRepresentation()) return;
+    uint32_t length = str.length();
+    if (length == 0 || length > max_inline_length) return;
+
+    // If {other} is not a SeqOneByteString, fall through to the StringEqual
+    // builtin call in the caller.
+    IF (LIKELY(__ IsSeqOneByteStringMap(__ LoadMapField(other)))) {
+      uint32_t chunk_size =
+          std::min<uint32_t>(kSystemPointerSize, std::bit_floor(length));
+      MemoryRepresentation mem_rep;
+      switch (chunk_size) {
+        case 1:
+          mem_rep = MemoryRepresentation::Uint8();
+          break;
+        case 2:
+          mem_rep = MemoryRepresentation::Uint16();
+          break;
+        case 4:
+          mem_rep = MemoryRepresentation::Uint32();
+          break;
+        case 8:
+          mem_rep = MemoryRepresentation::Uint64();
+          break;
+        default:
+          UNREACHABLE();
+      }
+      WordRepresentation word_rep(mem_rep.ToRegisterRepresentation());
+      constexpr int32_t kHeaderSize = OFFSET_OF_DATA_START(SeqOneByteString);
+
+      DisallowGarbageCollection no_gc;
+      SharedStringAccessGuardIfNeeded access_guard(*str.object(),
+                                                   broker_->local_isolate());
+      base::Vector<const uint8_t> chars =
+          str.object()->GetFlatContent(no_gc, access_guard).ToOneByteVector();
+
+      auto load_chunk = [&](uint32_t offset) -> V<Word> {
+        LoadOp::Kind load_kind = LoadOp::Kind::TaggedBase();
+        // Load address may be misaligned due to overlapping trailing chunks or
+        // unaligned string header offsets.
+        if (mem_rep != MemoryRepresentation::Uint8() &&
+            !SupportedOperations::IsUnalignedLoadSupported(mem_rep)) {
+          load_kind.maybe_unaligned = true;
+        }
+        return __ Load(other, load_kind, mem_rep,
+                       kHeaderSize + static_cast<int32_t>(offset));
+      };
+      auto expected_chunk = [&](uint32_t offset) -> V<Word> {
+        uint64_t val = 0;
+        switch (chunk_size) {
+          case 1:
+            val = chars[offset];
+            break;
+          case 2:
+            val = base::ReadUnalignedValue<uint16_t>(&chars[offset]);
+            break;
+          case 4:
+            val = base::ReadUnalignedValue<uint32_t>(&chars[offset]);
+            break;
+          case 8:
+            val = base::ReadUnalignedValue<uint64_t>(&chars[offset]);
+            break;
+          default:
+            UNREACHABLE();
+        }
+        return __ WordConstant(val, word_rep);
+      };
+      auto difference = [&](uint32_t offset) -> V<Word> {
+        return __ WordBitwiseXor(load_chunk(offset), expected_chunk(offset),
+                                 word_rep);
+      };
+
+      V<Word32> is_equal;
+      if (length == chunk_size) {
+        is_equal = __ Equal(load_chunk(0), expected_chunk(0), word_rep);
+      } else {
+        // The final load overlaps the previous one when length is not a
+        // multiple of chunk_size.
+        V<Word> diff = difference(0);
+        for (uint32_t offset = chunk_size; offset + chunk_size < length;
+             offset += chunk_size) {
+          diff = __ WordBitwiseOr(diff, difference(offset), word_rep);
+        }
+        diff =
+            __ WordBitwiseOr(diff, difference(length - chunk_size), word_rep);
+        is_equal = __ Equal(diff, __ WordConstant(0, word_rep), word_rep);
+      }
+      IF (is_equal) {
+        GOTO(*done, __ HeapConstant(factory_->true_value()));
+      } ELSE {
+        GOTO(*done, __ HeapConstant(factory_->false_value()));
+      }
+    }
+  }
+
   void GenerateStringEqualBuiltinCall(V<String> left, V<String> right,
                                       Label<Boolean>* done) {
     V<Word32> left_length =
@@ -3047,6 +3202,7 @@ class MachineLoweringReducer : public Next {
     V<Word32> right_length =
         __ template LoadField<Word32>(right, AccessBuilder::ForStringLength());
     IF (__ Word32Equal(left_length, right_length)) {
+      TryGenerateShortConstantStringEqual(left, right, done);
       GOTO(*done, __ template CallBuiltin<builtin::StringEqual>(
                       {.left = left,
                        .right = right,
@@ -3061,8 +3217,8 @@ class MachineLoweringReducer : public Next {
   //   1. Bail unless both inputs are SeqOneByteString.
   //   2. Pointer-eq receiver/arg -> 0 (after the type guards, so
   //      localeCompare.call(null, null) still throws TypeError).
-  //   3. Byte-equality prefix loop, restricted to ASCII (<128); min length
-  //      capped at Intl::kInlineLocaleCompareMaxMinLength.
+  //   3. ASCII (<128) prefix loop (4 bytes at a time, then byte-by-byte);
+  //      min length capped at Intl::kInlineLocaleCompareMaxMinLength.
   //   4. At first differing byte: lookup L1 collation weight; bail if
   //      either weight is 0 or weights tie; else return sign(left - right).
   //   5. Equal prefix with equal lengths -> 0; with unequal lengths -> bail.
@@ -3111,7 +3267,7 @@ class MachineLoweringReducer : public Next {
     // first two shrink the object while String::length keeps its old value.
     auto check_seq_1byte = [&](V<Object> value) {
       GOTO_IF(__ ObjectIsSmi(value), bailout);
-      GOTO_IF_NOT(IsSeqOneByteStringMap(__ LoadMapField(value)), bailout);
+      GOTO_IF_NOT(__ IsSeqOneByteStringMap(__ LoadMapField(value)), bailout);
     };
     check_seq_1byte(receiver);
     check_seq_1byte(compare_str);
@@ -3143,8 +3299,52 @@ class MachineLoweringReducer : public Next {
         bailout);
 
     V<WordPtr> min_length_ptr = __ ChangeInt32ToIntPtr(min_length);
-    {
+    if (!__ generating_unreachable_operations()) {
       ScopedVar<WordPtr> i(this, 0);
+      // Skip the 4-byte loop when either operand has a constant length < 4
+      // (folded by MachineOptimizationReducer).
+      auto is_short_const = [&](V<Word32> len) {
+        uint32_t c;
+        return __ matcher().MatchIntegralWord32Constant(len, &c) && c < 4;
+      };
+      if (!is_short_const(left_length) && !is_short_const(right_length)) {
+        static_assert(
+            OFFSET_OF_DATA_START(SeqOneByteString) % sizeof(uint32_t) == 0);
+        V<WordPtr> chunk_end = __ WordPtrSub(min_length_ptr, 4);
+        WHILE(__ IntPtrLessThanOrEqual(i, chunk_end)) {
+          V<Word32> lw = __ Load(left, i, LoadOp::Kind::TaggedBase(),
+                                 MemoryRepresentation::Uint32(),
+                                 OFFSET_OF_DATA_START(SeqOneByteString));
+          V<Word32> rw = __ Load(right, i, LoadOp::Kind::TaggedBase(),
+                                 MemoryRepresentation::Uint32(),
+                                 OFFSET_OF_DATA_START(SeqOneByteString));
+          GOTO_IF_NOT(
+              __ Word32Equal(
+                  __ Word32BitwiseAnd(__ Word32BitwiseOr(lw, rw), 0x80808080u),
+                  0),
+              bailout);
+          IF_NOT (__ Word32Equal(lw, rw)) {
+            V<Word32> diff = __ Word32BitwiseXor(lw, rw);
+#if V8_TARGET_LITTLE_ENDIAN
+            V<Word32> bit =
+                SupportedOperations::word32_ctz()
+                    ? __ Word32CountTrailingZeros(diff)
+                    : __ Word32CountLeadingZeros(__ Word32ReverseBytes(diff));
+            V<Word32> shift = __ Word32BitwiseAnd(bit, ~7);
+#else
+            V<Word32> leading =
+                __ Word32BitwiseAnd(__ Word32CountLeadingZeros(diff), ~7);
+            V<Word32> shift = __ Word32Sub(24, leading);
+#endif
+            GOTO(weight_compare,
+                 __ Word32BitwiseAnd(__ Word32ShiftRightLogical(lw, shift),
+                                     0xFF),
+                 __ Word32BitwiseAnd(__ Word32ShiftRightLogical(rw, shift),
+                                     0xFF));
+          }
+          i = __ WordPtrAdd(i, 4);
+        }
+      }
       WHILE(__ IntPtrLessThan(i, min_length_ptr)) {
         V<Word32> lc = LoadFromSeqOneByteString(left, i);
         V<Word32> rc = LoadFromSeqOneByteString(right, i);
@@ -3613,8 +3813,7 @@ class MachineLoweringReducer : public Next {
     V<WordPtr> map_word = __ BitcastTaggedToWordPtr(map);
     V<WordPtr> cache_index = __ WordPtrBitwiseAnd(
         __ WordPtrShiftRightLogical(map_word, kTaggedSizeLog2),
-        __ WordPtrConstant(
-            static_cast<uint32_t>(v8_flags.homomorphic_ic_count) - 1));
+        static_cast<uint32_t>(v8_flags.homomorphic_ic_count) - 1);
     V<HeapObject> array =
         __ HeapConstant(homomorphic_array.HeapObjectRef::object());
     V<WordPtr> weak_map = __ WordPtrBitwiseOr(map_word, kWeakHeapObjectMask);
@@ -3983,19 +4182,18 @@ class MachineLoweringReducer : public Next {
           frame_state, DeoptimizeReason::kWrongName, FeedbackSource{});
 
       // Try to find the {value} in the string table.
-      MachineSignature::Builder builder(__ graph_zone(), 1, 2);
-      builder.AddReturn(MachineType::AnyTagged());
-      builder.AddParam(MachineType::Pointer());
-      builder.AddParam(MachineType::AnyTagged());
-      OpIndex try_string_to_index_or_lookup_existing = __ ExternalConstant(
-          ExternalReference::try_string_to_index_or_lookup_existing());
+      auto sig =
+          FixedSizeSignature<MachineType>::Returns(MachineType::AnyTagged())
+              .Params(MachineType::Pointer(), MachineType::AnyTagged());
       OpIndex isolate_ptr =
           __ ExternalConstant(ExternalReference::isolate_address());
-      V<String> value_internalized = V<String>::Cast(__ Call(
-          try_string_to_index_or_lookup_existing, {isolate_ptr, value},
-          TSCallDescriptor::Create(
-              Linkage::GetSimplifiedCDescriptor(__ graph_zone(), builder.Get()),
-              CanThrow{false}, LazyDeoptOnThrow{false}, __ graph_zone())));
+      // StringTable::TryStringToIndexOrLookupExisting disallows GC. It can
+      // turn the string into a ThinString.
+      constexpr OpEffects effects =
+          OpEffects().CanReadMemory().CanWriteMemory().CanDependOnChecks();
+      V<String> value_internalized = __ template CallC<String>(
+          &sig, ExternalReference::try_string_to_index_or_lookup_existing(),
+          {isolate_ptr, value}, effects);
 
       // Now see if the results match.
       __ DeoptimizeIfNot(__ TaggedEqual(expected, value_internalized),
@@ -4086,6 +4284,9 @@ class MachineLoweringReducer : public Next {
     GOTO(done, copy);
 
     BIND(done, result);
+    // The copy is never COW, so {result} has the FixedArray map either way.
+    __ AssumeMap(V<HeapObject>::Cast(result),
+                 ZoneRefSet<Map>(broker_->fixed_array_map()));
     return result;
   }
 
@@ -4132,10 +4333,13 @@ class MachineLoweringReducer : public Next {
     // Check if {map} is the same as {source_map}.
     IF (UNLIKELY(__ TaggedEqual(map, source_map))) {
       switch (transition.mode()) {
-        case ElementsTransition::kFastTransition:
+        case ElementsTransition::kFastTransition: {
           // In-place migration of {object}, just store the {target_map}.
-          __ StoreField(object, AccessBuilder::ForMap(), target_map);
+          FieldAccess access = AccessBuilder::ForMap();
+          access.maybe_initializing_or_transitioning_store = true;
+          __ StoreField(object, access, target_map);
           break;
+        }
         case ElementsTransition::kSlowTransition:
           // Instance migration, call out to the runtime for {object}.
           __ template CallRuntime<runtime::TransitionElementsKind>(
@@ -4168,7 +4372,9 @@ class MachineLoweringReducer : public Next {
       IF (__ TaggedEqual(map, __ HeapConstant(transition_source.object()))) {
         if (is_simple) {
           // In-place migration of {object}, just store the {target_map}.
-          __ StoreField(object, AccessBuilder::ForMap(), target_map);
+          FieldAccess access = AccessBuilder::ForMap();
+          access.maybe_initializing_or_transitioning_store = true;
+          __ StoreField(object, access, target_map);
         } else {
           // Instance migration, call out to the runtime for {object}.
           __ template CallRuntime<runtime::TransitionElementsKind>(
@@ -4374,11 +4580,11 @@ class MachineLoweringReducer : public Next {
         break;
       case UnicodeEncoding::UTF32: {
         // Convert UTF32 to UTF16 code units and store as a 32 bit word.
-        V<Word32> lead_offset = __ Word32Constant(0xD800 - (0x10000 >> 10));
+        constexpr uint32_t kLeadOffset = 0xD800 - (0x10000 >> 10);
 
         // lead = (codepoint >> 10) + LEAD_OFFSET
         V<Word32> lead = __ Word32Add(__ Word32ShiftRightLogical(codepoint, 10),
-                                      lead_offset);
+                                      kLeadOffset);
 
         // trail = (codepoint & 0x3FF) + 0xDC00
         V<Word32> trail =
@@ -4438,15 +4644,14 @@ class MachineLoweringReducer : public Next {
 
 #ifdef V8_ENABLE_CONTINUATION_PRESERVED_EMBEDDER_DATA
   V<Object> REDUCE(GetContinuationPreservedEmbedderData)() {
-    return __ LoadOffHeap(
-        __ IsolateField(IsolateFieldId::kContinuationPreservedEmbedderData),
-        MemoryRepresentation::UncompressedTaggedPointer());
+    return __ template LoadIsolateField<
+        IsolateFieldId::kContinuationPreservedEmbedderData>();
   }
 
   V<None> REDUCE(SetContinuationPreservedEmbedderData)(V<Object> data) {
     __ StoreOffHeap(
         __ IsolateField(IsolateFieldId::kContinuationPreservedEmbedderData),
-        data, MemoryRepresentation::UncompressedTaggedPointer());
+        data, MemoryRepresentation::AnyUncompressedTagged());
     return {};
   }
 #endif  // V8_ENABLE_CONTINUATION_PRESERVED_EMBEDDER_DATA
@@ -4490,8 +4695,8 @@ class MachineLoweringReducer : public Next {
 
     V<Map> map = __ HeapConstant(factory_->bigint_map());
     auto bigint = __ template Allocate<FreshlyAllocatedBigInt>(
-        __ IntPtrConstant(BigInt::SizeFor(digit.valid() ? 1 : 0)),
-        AllocationType::kYoung, kTaggedAligned);
+        BigInt::SizeFor(digit.valid() ? 1 : 0), AllocationType::kYoung,
+        kTaggedAligned);
     __ InitializeField(bigint, AccessBuilder::ForMap(), map);
     __ InitializeField(
         bigint, AccessBuilder::ForBigIntBitfield(),
@@ -4520,11 +4725,6 @@ class MachineLoweringReducer : public Next {
     V<Word32> check = __ template Projection<1>(add);
     GOTO_IF(UNLIKELY(check), *overflow);
     GOTO(*done, __ BitcastWord32ToSmi(__ template Projection<0>(add)));
-  }
-
-  // `IsNonZero` converts any non-0 value into 1.
-  V<Word32> IsNonZero(V<Word32> value) {
-    return __ Word32Equal(__ Word32Equal(value, 0), 0);
   }
 
   V<HeapNumber> AllocateHeapNumber(V<Float64> value) {
@@ -4630,32 +4830,6 @@ class MachineLoweringReducer : public Next {
         heap_object, AccessBuilder::ForHeapNumberOrOddballValue());
   }
 
-  // Accepts the sequential, internalized and shared one-byte string maps
-  // alike, matching InstanceTypeChecker::IsSeqOneByteString(Tagged<Map>).
-  // Guards on a string constant's map need the whole set: the string can be
-  // internalized or shared in place afterwards, which stores one of the other
-  // maps without changing the layout the guarded code reads.
-  V<Word32> IsSeqOneByteStringMap(V<Map> map) {
-#if V8_STATIC_ROOTS_BOOL
-    using StringTypeRange = InstanceTypeChecker::kUniqueMapRangeOfStringType;
-    static_assert(StringTypeRange::kSeqString.first == 0);
-    V<Word32> map_bits =
-        __ TruncateWordPtrToWord32(__ BitcastTaggedToWordPtr(map));
-    return __ Word32BitwiseAnd(
-        __ Uint32LessThanOrEqual(map_bits, StringTypeRange::kSeqString.second),
-        __ Word32Equal(
-            __ Word32BitwiseAnd(map_bits,
-                                InstanceTypeChecker::kStringMapEncodingMask),
-            InstanceTypeChecker::kOneByteStringMapBit));
-#else
-    return __ Word32Equal(
-        __ Word32BitwiseAnd(
-            __ LoadInstanceTypeField(map),
-            kIsNotStringMask | kStringRepresentationAndEncodingMask),
-        kStringTag | kSeqOneByteStringTag);
-#endif  // V8_STATIC_ROOTS_BOOL
-  }
-
   V<Word32> LoadFromSeqOneByteString(V<Object> receiver, V<WordPtr> position) {
     return __ template LoadNonArrayBufferElement<Word32>(
         receiver, AccessBuilder::ForSeqOneByteStringCharacter(), position);
@@ -4712,8 +4886,9 @@ class MachineLoweringReducer : public Next {
   }
 
   // TODO(nicohartmann@): Might use the CallBuiltinDescriptors here.
-  OpIndex CallBuiltinForBigIntOp(Builtin builtin,
-                                 std::initializer_list<OpIndex> arguments) {
+  OpIndex CallBuiltinForBigIntOp(
+      Builtin builtin, std::initializer_list<OpIndex> arguments,
+      OpEffects effects = OpEffects().CanCallAnything()) {
     DCHECK_IMPLIES(builtin == Builtin::kBigIntUnaryMinus,
                    arguments.size() == 1);
     DCHECK_IMPLIES(builtin != Builtin::kBigIntUnaryMinus,
@@ -4730,7 +4905,7 @@ class MachineLoweringReducer : public Next {
         descriptor, CanThrow{false}, LazyDeoptOnThrow{false}, __ graph_zone());
     return __ Call(__ HeapConstant(callable.code()),
                    V<LazyFrameState>::Invalid(), base::VectorOf(args),
-                   ts_descriptor);
+                   ts_descriptor, effects);
   }
 
   Builtin GetBuiltinForBigIntBinop(BigIntBinopOp::Kind kind) {
@@ -4781,10 +4956,8 @@ class MachineLoweringReducer : public Next {
     // integer instruction selection, so we keep Wang's 32-bit mixer.
 #if V8_TARGET_ARCH_64_BIT
     V<Word64> key = __ ChangeUint32ToUint64(value);
-    V<Word64> a =
-        __ Word64BitwiseXor(key, __ Word64Constant(base::kRapidhashSecret1));
-    V<Word64> b =
-        __ Word64BitwiseXor(key, __ Word64Constant(base::kRapidhashSecret2));
+    V<Word64> a = __ Word64BitwiseXor(key, base::kRapidhashSecret1);
+    V<Word64> b = __ Word64BitwiseXor(key, base::kRapidhashSecret2);
     V<Word64> lo = __ Word64Mul(a, b);
     V<Word64> hi = __ Uint64MulOverflownBits(a, b);
     V<Word32> hash = __ TruncateWord64ToWord32(__ Word64BitwiseXor(lo, hi));
@@ -4848,9 +5021,9 @@ class MachineLoweringReducer : public Next {
     return *undetectable_objects_protector_;
   }
 
-  Isolate* isolate_ = __ data() -> isolate();
+  Isolate* isolate_ = __ data()->isolate();
   Factory* factory_ = isolate_ ? isolate_->factory() : nullptr;
-  JSHeapBroker* broker_ = __ data() -> broker();
+  JSHeapBroker* broker_ = __ data()->broker();
   std::optional<bool> undetectable_objects_protector_ = {};
 };
 

@@ -7,7 +7,6 @@
 
 #include "src/base/logging.h"
 #include "src/execution/local-isolate.h"
-#include "src/objects/bytecode-array.h"
 #include "src/objects/contexts.h"
 #include "src/objects/js-weak-refs.h"
 #include "src/objects/map.h"
@@ -63,7 +62,6 @@ class MaybeObjectSize final {
   V(DataHandler)                                                               \
   V(DescriptorArray)                                                           \
   V(DoubleStringCache)                                                         \
-  V(EmbedderDataArray)                                                         \
   V(EphemeronHashTable)                                                        \
   V(ExternalString)                                                            \
   V(FeedbackCell)                                                              \
@@ -77,7 +75,6 @@ class MaybeObjectSize final {
   V(InterceptorInfo)                                                           \
   V(Hole)                                                                      \
   V(Map)                                                                       \
-  V(MegaDomHandler)                                                            \
   V(NativeContext)                                                             \
   V(Oddball)                                                                   \
   V(OnHeapBasicBlockProfilerData)                                              \
@@ -99,7 +96,6 @@ class MaybeObjectSize final {
   V(SmallOrderedNameDictionary)                                                \
   V(SortState)                                                                 \
   V(SourceTextModule)                                                          \
-  V(SwissNameDictionary)                                                       \
   V(Symbol)                                                                    \
   V(SyntheticModule)                                                           \
   V(ThinString)                                                                \
@@ -162,14 +158,23 @@ class MaybeObjectSize final {
   CONCRETE_TRUSTED_OBJECT_TYPE_LIST1(V)                   \
   V(AccessorInfo)                                         \
   V(AllocationSite)                                       \
+  V(ArrayList)                                            \
   V(BigInt)                                               \
-  V(BytecodeWrapper)                                      \
   V(ByteArray)                                            \
+  V(BytecodeWrapper)                                      \
+  V(CallSiteInfo)                                         \
   V(Cell)                                                 \
+  V(ClosureFeedbackCellArray)                             \
   V(CodeWrapper)                                          \
+  V(ConsString)                                           \
+  V(ContextCell)                                          \
+  V(CoverageInfo)                                         \
+  V(CppGCManagedBase)                                     \
+  V(CppHeapExternalObject)                                \
   V(DataHandler)                                          \
   V(DescriptorArray)                                      \
-  V(EmbedderDataArray)                                    \
+  V(DoubleStringCache)                                    \
+  V(EphemeronHashTable)                                   \
   V(ExternalString)                                       \
   V(FeedbackCell)                                         \
   V(FeedbackMetadata)                                     \
@@ -177,10 +182,16 @@ class MaybeObjectSize final {
   V(Filler)                                               \
   V(FixedArray)                                           \
   V(FixedDoubleArray)                                     \
-  V(FunctionTemplateInfo)                                 \
+  V(Foreign)                                              \
   V(FreeSpace)                                            \
+  V(FunctionTemplateInfo)                                 \
+  V(HashSeedWrapper)                                      \
   V(HeapNumber)                                           \
+  V(Hole)                                                 \
   V(InterceptorInfo)                                      \
+  V(ObjectBoilerplateDescription)                         \
+  V(Oddball)                                              \
+  V(OnHeapBasicBlockProfilerData)                         \
   V(PreparseData)                                         \
   V(PropertyArray)                                        \
   V(PropertyCell)                                         \
@@ -188,17 +199,47 @@ class MaybeObjectSize final {
   V(PrototypeSharedClosureInfo)                           \
   V(RegExpBoilerplateDescription)                         \
   V(RegExpDataWrapper)                                    \
+  V(RegExpMatchInfo)                                      \
   V(ScopeInfo)                                            \
+  V(ScriptContextTable)                                   \
   V(SeqOneByteString)                                     \
   V(SeqTwoByteString)                                     \
   V(SharedFunctionInfo)                                   \
   V(ShortcutCandidate)                                    \
   V(SlicedString)                                         \
+  V(SloppyArgumentsElements)                              \
+  V(SmallOrderedHashMap)                                  \
+  V(SmallOrderedHashSet)                                  \
+  V(SmallOrderedNameDictionary)                           \
+  V(SortState)                                            \
+  V(SourceTextModule)                                     \
+  V(Struct)                                               \
   V(Symbol)                                               \
+  V(SyntheticModule)                                      \
   V(ThinString)                                           \
   V(TransitionArray)                                      \
+  V(TurbofanBitsetType)                                   \
+  V(TurbofanHeapConstantType)                             \
+  V(TurbofanOtherNumberConstantType)                      \
+  V(TurbofanRangeType)                                    \
+  V(TurbofanUnionType)                                    \
+  V(TurboshaftFloat64RangeType)                           \
+  V(TurboshaftFloat64SetType)                             \
+  V(TurboshaftWord32RangeType)                            \
+  V(TurboshaftWord32SetType)                              \
+  V(TurboshaftWord64RangeType)                            \
+  V(TurboshaftWord64SetType)                              \
+  V(UninitializedHeapNumber)                              \
+  IF_WASM(V, WasmFastApiCallData)                         \
+  IF_WASM(V, WasmNull)                                    \
+  IF_WASM(V, WasmResumeData)                              \
+  IF_WASM(V, WasmStackObject)                             \
+  IF_WASM(V, WasmStringViewIter)                          \
+  IF_WASM(V, WasmTypeInfo)                                \
   V(WeakArrayList)                                        \
-  V(WeakFixedArray)
+  V(WeakCell)                                             \
+  V(WeakFixedArray)                                       \
+  V(WeakHomomorphicFixedArray)
 
 #define FORWARD_DECLARE(TypeName) class TypeName;
 TYPED_VISITOR_ID_LIST(FORWARD_DECLARE)
@@ -244,16 +285,23 @@ class HeapVisitor : public ObjectVisitorWithCageBases {
   // If this predicate returns false the default implementations of Visit*
   // functions bail out from visiting the map pointer.
   V8_INLINE static constexpr bool ShouldVisitMapPointer() { return true; }
+
   // If this predicate returns false the default implementations of Visit*
   // functions bail out from visiting known read-only maps.
   V8_INLINE static constexpr bool ShouldVisitReadOnlyMapPointer() {
     return true;
   }
+
   // If this predicate returns false the default implementation of
   // `VisitFiller()` and `VisitFreeSpace()` will be unreachable.
   V8_INLINE static constexpr bool CanEncounterFillerOrFreeSpace() {
     return true;
   }
+
+  // If this predicate returns false, trusted visitor IDs are unreachable and
+  // the trusted-object sandbox check is omitted.
+  V8_INLINE static constexpr bool CanEncounterTrustedObjects() { return true; }
+
   // If this predicate returns false the default implementation of
   // `VisitFiller()` and `VisitFreeSpace()` will be unreachable.
   V8_INLINE static constexpr bool ShouldUseUncheckedCast() { return false; }
@@ -267,7 +315,16 @@ class HeapVisitor : public ObjectVisitorWithCageBases {
 
   // Only visits the Map pointer if `ShouldVisitMapPointer()` returns true.
   template <VisitorId visitor_id>
-  V8_INLINE void VisitMapPointerIfNeeded(Tagged<HeapObject> host);
+  V8_INLINE void VisitMapPointerIfNeeded(Tagged<HeapObject> host,
+                                         Tagged<Map> map);
+
+  // CRTP hook invoked by VisitMapPointerIfNeeded. Concrete visitors may
+  // override this to reuse the already-loaded `map` without reloading
+  // `host->map()`.
+  V8_INLINE void VisitMapPointerWithMap(Tagged<HeapObject> host,
+                                        Tagged<Map> map) {
+    concrete_visitor()->VisitMapPointer(host);
+  }
 
   // If this predicate returns true, the visitor will visit the full JSObject
   // (including slack).
@@ -400,13 +457,12 @@ class NewSpaceVisitor : public ConcurrentHeapVisitor<ConcreteVisitor> {
  protected:
   V8_INLINE static constexpr bool ShouldVisitMapPointer() { return false; }
 
+  // Trusted objects live in trusted space, never in the young generation.
+  V8_INLINE static constexpr bool CanEncounterTrustedObjects() { return false; }
+
   // Special cases: Unreachable visitors for objects that are never found in the
   // young generation.
   size_t VisitNativeContext(Tagged<Map>, Tagged<NativeContext>,
-                            MaybeObjectSize) {
-    UNREACHABLE();
-  }
-  size_t VisitBytecodeArray(Tagged<Map>, Tagged<BytecodeArray>,
                             MaybeObjectSize) {
     UNREACHABLE();
   }
@@ -421,6 +477,10 @@ class NewSpaceVisitor : public ConcurrentHeapVisitor<ConcreteVisitor> {
 
   friend class HeapVisitor<ConcreteVisitor>;
 };
+
+// Out-of-line fatal handler for impossible fallthrough past HeapVisitor::Visit.
+[[noreturn]] V8_NOINLINE V8_EXPORT_PRIVATE void FatalVisitorFallthrough(
+    Tagged<HeapObject> object, Tagged<Map> map, VisitorId visitor_id);
 
 class WeakObjectRetainer;
 

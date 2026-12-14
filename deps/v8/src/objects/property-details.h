@@ -377,11 +377,13 @@ class PropertyDetails {
     return value_ != other.value_;
   }
 
+#ifndef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
   int pointer() const { return DescriptorPointer::decode(value_); }
 
   V8_WARN_UNUSED_RESULT PropertyDetails set_pointer(int i) const {
     return PropertyDetails(value_, i);
   }
+#endif  // !V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
 
   V8_WARN_UNUSED_RESULT PropertyDetails
   set_cell_type(PropertyCellType type) const {
@@ -489,11 +491,17 @@ class PropertyDetails {
   // Bit fields for fast objects.
   using LocationField = AttributesField::Next<PropertyLocation, 1>;
   using RepresentationField = LocationField::Next<uint32_t, 3>;
+#ifdef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+  // Add an extra bit to account for the storage header included in the offset.
+  using OffsetInWordsField =
+      RepresentationField::Next<uint16_t, kDescriptorIndexBitCount + 1>;
+#else
   using DescriptorPointer =
       RepresentationField::Next<uint32_t, kDescriptorIndexBitCount>;
   // Add an extra bit to account for the storage header included in the offset.
   using OffsetInWordsField =
       DescriptorPointer::Next<uint16_t, kDescriptorIndexBitCount + 1>;
+#endif  // V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
   using InObjectField = OffsetInWordsField::Next<bool, 1>;
 
   // All bits for both fast and slow objects must fit in a smi.
@@ -503,12 +511,6 @@ class PropertyDetails {
   // DictionaryStorageField must be the last field, so that overflowing it
   // doesn't overwrite other fields.
   static_assert(DictionaryStorageField::kLastUsedBit == 30);
-
-  // All bits for non-global dictionary mode objects except enumeration index
-  // must fit in a byte.
-  static_assert(KindField::kLastUsedBit < 8);
-  static_assert(ConstnessField::kLastUsedBit < 8);
-  static_assert(AttributesField::kLastUsedBit < 8);
 
   static const int kInitialIndex = 1;
 
@@ -525,7 +527,9 @@ class PropertyDetails {
     kPrintAttributes = 1 << 0,
     kPrintOffsetInWords = 1 << 1,
     kPrintRepresentation = 1 << 2,
+#ifndef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
     kPrintPointer = 1 << 3,
+#endif  // !V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
 
     kForProperties = kPrintOffsetInWords | kPrintAttributes,
     kForTransitions = kPrintAttributes,
@@ -534,43 +538,12 @@ class PropertyDetails {
   void PrintAsSlowTo(std::ostream& out, bool print_dict_index);
   void PrintAsFastTo(std::ostream& out, PrintMode mode = kPrintFull);
 
-  // Encodes those property details for non-global dictionary properties
-  // with an enumeration index of 0 as a single byte.
-  uint8_t ToByte() {
-    // We only care about the value of KindField, ConstnessField, and
-    // AttributesField. We've statically asserted earlier that these fields fit
-    // into a byte together.
-
-    DCHECK_EQ(PropertyLocation::kField, location());
-    static_assert(static_cast<int>(PropertyLocation::kField) == 0);
-
-    DCHECK_EQ(PropertyCellType::kNoCell, cell_type());
-    static_assert(static_cast<int>(PropertyCellType::kNoCell) == 0);
-
-    // Only to be used when the enum index isn't actually maintained
-    // by the PropertyDetails:
-    DCHECK_EQ(0, dictionary_index());
-
-    return value_;
-  }
-
-  // Only to be used for bytes obtained by ToByte. In particular, only used for
-  // non-global dictionary properties.
-  static PropertyDetails FromByte(uint8_t encoded_details) {
-    // The 0-extension to 32bit sets PropertyLocation to kField,
-    // PropertyCellType to kNoCell, and enumeration index to 0, as intended.
-    // Everything else is obtained from |encoded_details|.
-    PropertyDetails details(encoded_details);
-    DCHECK_EQ(PropertyLocation::kField, details.location());
-    DCHECK_EQ(PropertyCellType::kNoCell, details.cell_type());
-    DCHECK_EQ(0, details.dictionary_index());
-    return details;
-  }
-
  private:
+#ifndef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
   PropertyDetails(int value, int pointer) {
     value_ = DescriptorPointer::update(value, pointer);
   }
+#endif  // !V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
   PropertyDetails(int value, Representation representation) {
     value_ = RepresentationField::update(value,
                                          EncodeRepresentation(representation));
@@ -581,8 +554,6 @@ class PropertyDetails {
   PropertyDetails(int value, PropertyAttributes attributes) {
     value_ = AttributesField::update(value, attributes);
   }
-
-  explicit PropertyDetails(uint32_t value) : value_{value} {}
 
   uint32_t value_;
 };

@@ -4,6 +4,7 @@
 
 #include "src/compiler/turboshaft/csa-load-elimination-phase.h"
 
+#include "src/compiler/turboshaft/branch-elimination-reducer.h"
 #include "src/compiler/turboshaft/copying-phase.h"
 #include "src/compiler/turboshaft/late-load-elimination-reducer.h"
 #include "src/compiler/turboshaft/machine-optimization-reducer.h"
@@ -14,6 +15,7 @@ namespace v8::internal::compiler::turboshaft {
 
 void CsaLoadEliminationPhase::Run(PipelineData* data, Zone* temp_zone) {
   CopyingPhase<LateLoadEliminationReducer, MachineOptimizationReducer,
+               NonCloningBranchEliminationReducer,
                ValueNumberingReducer>::Run(data, temp_zone);
 }
 

@@ -191,7 +191,7 @@ bool Isolate::is_catchable_by_wasm(Tagged<Object> exception) {
   if (!is_catchable_by_javascript(exception)) return false;
   if (!IsJSObject(exception)) return true;
   return !LookupIterator::HasInternalMarkerProperty(
-      this, Cast<JSReceiver>(exception), factory()->wasm_uncatchable_symbol());
+      this, Cast<JSObject>(exception), factory()->wasm_uncatchable_symbol());
 }
 
 void Isolate::FireBeforeCallEnteredCallback() {
@@ -217,14 +217,18 @@ Handle<JSGlobalProxy> Isolate::global_proxy() {
 }
 
 Isolate::ExceptionScope::ExceptionScope(Isolate* isolate)
-    : isolate_(isolate), exception_(isolate_->exception(), isolate_) {
+    : isolate_(isolate),
+      exception_(isolate_->exception(), isolate_),
+      pending_message_(isolate_->pending_message(), isolate_) {
   isolate_->clear_internal_exception();
+  isolate_->clear_pending_message();
 }
 
 Isolate::ExceptionScope::~ExceptionScope() {
   // Do not interrupt termination.
   if (isolate_->is_execution_terminating()) return;
   isolate_->set_exception(*exception_);
+  isolate_->set_pending_message(*pending_message_);
 }
 
 bool Isolate::IsInitialArrayPrototype(Tagged<JSArray> array) {

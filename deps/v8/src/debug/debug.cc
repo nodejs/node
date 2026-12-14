@@ -10,6 +10,7 @@
 #include "src/api/api-inl.h"
 #include "src/base/platform/mutex.h"
 #include "src/base/strong-alias.h"
+#include "src/builtins/builtins-definitions.h"
 #include "src/builtins/builtins.h"
 #include "src/codegen/compilation-cache.h"
 #include "src/codegen/compiler.h"
@@ -26,6 +27,7 @@
 #include "src/flags/flags.h"
 #include "src/handles/global-handles-inl.h"
 #include "src/heap/heap-inl.h"  // For NextDebuggingId.
+#include "src/heap/safepoint.h"
 #include "src/init/bootstrapper.h"
 #include "src/interpreter/bytecode-array-iterator.h"
 #include "src/logging/counters.h"
@@ -33,11 +35,13 @@
 #include "src/objects/abstract-code-inl.h"
 #include "src/objects/api-callbacks-inl.h"
 #include "src/objects/debug-objects-inl.h"
+#include "src/objects/function-kind.h"
 #include "src/objects/hash-table-inl.h"
 #include "src/objects/js-generator-inl.h"
 #include "src/objects/js-promise-inl.h"
 #include "src/objects/slots.h"
 #include "src/sandbox/check.h"
+#include "src/sandbox/js-dispatch-table-inl.h"
 #include "src/snapshot/embedded/embedded-data.h"
 
 #if V8_ENABLE_WEBASSEMBLY
@@ -225,14 +229,118 @@ void Debug::ClearScriptScopeInfos() {
   }
 }
 
+void Debug::GetContextScripts(
+    std::map<int, std::unordered_set<int>>& context_scripts) {
+  if (script_to_contexts_.is_null()) return;
+  DisallowGarbageCollection no_gc;
+  for (InternalIndex i : script_to_contexts_->IterateEntries()) {
+    Tagged<Object> key;
+    if (!script_to_contexts_->ToKey(i, &key)) continue;
+    Tagged<Script> script = Cast<Script>(key);
+    if (!script->HasValidSource()) continue;
+    Tagged<WeakArrayList> contexts =
+        Cast<WeakArrayList>(script_to_contexts_->ValueAt(i));
+    const uint32_t contexts_len = contexts->length().value();
+    for (uint32_t j = 0; j < contexts_len; ++j) {
+      Tagged<HeapObject> heap_object;
+      if (!contexts->Get(j).GetHeapObjectIfWeak(&heap_object)) continue;
+      Tagged<Object> debug_context_id =
+          Cast<NativeContext>(heap_object)->debug_context_id();
+      if (!IsSmi(debug_context_id)) continue;
+      int context_id = Smi::ToInt(debug_context_id);
+      if (context_id > 0) {
+        context_scripts[context_id].insert(script->id());
+      }
+    }
+  }
+}
+
+void Debug::RecordScriptContext(DirectHandle<Script> script) {
+  DCHECK(!isolate_->serializer_enabled());
+  HandleScope scope(isolate_);
+  DirectHandle<NativeContext> context = isolate_->native_context();
+  Handle<EphemeronHashTable> table;
+  DirectHandle<WeakArrayList> list;
+  if (script_to_contexts_.is_null()) {
+    table = EphemeronHashTable::New(isolate_, 16);
+  } else {
+    table = script_to_contexts_;
+    Tagged<Object> obj = table->Lookup(script);
+    if (!IsTheHole(obj)) {
+      list = direct_handle(Cast<WeakArrayList>(obj), isolate_);
+    }
+  }
+  if (!list.is_null() && list->Contains(MakeWeak(*context))) return;
+  if (list.is_null()) {
+    list = isolate_->factory()->NewWeakArrayList(1, AllocationType::kOld);
+  }
+  list = WeakArrayList::Append(
+      isolate_, list, MaybeObjectDirectHandle::Weak(*context, isolate_),
+      AllocationType::kOld);
+  table = EphemeronHashTable::Put(isolate_, table, script, list);
+  if (script_to_contexts_.is_null()) {
+    script_to_contexts_ = isolate_->global_handles()->Create(*table);
+  } else if (*table != *script_to_contexts_) {
+    GlobalHandles::Destroy(script_to_contexts_.location());
+    script_to_contexts_ = isolate_->global_handles()->Create(*table);
+  }
+}
+
+namespace {
+
+bool SummaryHasExceptionHandler(const FrameSummary& summary) {
+  if (!summary.IsJavaScript()) return false;
+  DirectHandle<AbstractCode> code = summary.AsJavaScript().abstract_code();
+  if (code->kind() == CodeKind::BUILTIN) {
+    Builtin builtin_id = code->GetCode()->builtin_id();
+    switch (builtin_id) {
+#define CASE(Name)       \
+  case Builtin::k##Name: \
+    return true;
+      BUILTIN_PROMISE_REJECTION_PREDICTION_LIST(CASE)
+#undef CASE
+      default:
+        return false;
+    }
+  }
+  CHECK_EQ(CodeKind::INTERPRETED_FUNCTION, code->kind());
+  HandlerTable table(code->GetBytecodeArray());
+  return table.LookupHandlerIndexForRange(summary.code_offset()) !=
+         HandlerTable::kNoHandlerFound;
+}
+
+bool FrameHasExceptionHandler(JavaScriptFrame* frame) {
+  FrameSummaries summaries = frame->Summarize();
+  for (const FrameSummary& summary : summaries.frames) {
+    if (SummaryHasExceptionHandler(summary)) return true;
+  }
+  return false;
+}
+
+std::optional<FrameSummary::JavaScriptFrameSummary>
+FindInnermostJavaScriptSummary(JavaScriptFrame* frame) {
+  FrameSummaries summaries = frame->Summarize();
+  for (size_t i = summaries.size(); i != 0; --i) {
+    const FrameSummary& summary = summaries.frames[i - 1];
+    if (summary.IsJavaScript() &&
+        summary.AsJavaScript().abstract_code()->kind() != CodeKind::BUILTIN) {
+      return summary.AsJavaScript();
+    }
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
 BreakLocation BreakLocation::FromFrame(Handle<DebugInfo> debug_info,
                                        JavaScriptFrame* frame) {
   if (debug_info->CanBreakAtEntry()) {
     return BreakLocation(Debug::kBreakAtEntryPosition, DEBUG_BREAK_AT_ENTRY);
   }
-  auto summary = FrameSummary::GetInnermost(frame).AsJavaScript();
-  int offset = summary.code_offset();
-  DirectHandle<AbstractCode> abstract_code = summary.abstract_code();
+  auto js_summary = FindInnermostJavaScriptSummary(frame);
+  if (!js_summary.has_value()) return BreakLocation::Invalid();
+  int offset = js_summary->code_offset();
+  DirectHandle<AbstractCode> abstract_code = js_summary->abstract_code();
   BreakIterator it(debug_info);
   it.SkipTo(BreakIndexFromCodeOffset(debug_info, abstract_code, offset));
   if (it.Done()) return BreakLocation::Invalid();
@@ -241,7 +349,8 @@ BreakLocation BreakLocation::FromFrame(Handle<DebugInfo> debug_info,
 
 bool BreakLocation::IsPausedInJsFunctionEntry(JavaScriptFrame* frame) {
   auto summary = FrameSummary::GetInnermost(frame);
-  return summary.code_offset() == kFunctionEntryBytecodeOffset;
+  return summary.IsJavaScript() &&
+         summary.code_offset() == kFunctionEntryBytecodeOffset;
 }
 
 MaybeDirectHandle<FixedArray> Debug::CheckBreakPointsForLocations(
@@ -260,7 +369,7 @@ MaybeDirectHandle<FixedArray> Debug::CheckBreakPointsForLocations(
     if (!check_result.is_null()) {
       DirectHandle<FixedArray> break_points_current_hit =
           check_result.ToHandleChecked();
-      uint32_t num_objects = break_points_current_hit->ulength().value();
+      const uint32_t num_objects = break_points_current_hit->length().value();
       for (uint32_t j = 0; j < num_objects; ++j) {
         break_points_hit->set(break_points_hit_count++,
                               break_points_current_hit->get(j));
@@ -278,9 +387,10 @@ void BreakLocation::AllAtCurrentStatement(
     Handle<DebugInfo> debug_info, JavaScriptFrame* frame,
     std::vector<BreakLocation>* result_out) {
   DCHECK(!debug_info->CanBreakAtEntry());
-  auto summary = FrameSummary::GetInnermost(frame).AsJavaScript();
-  int offset = summary.code_offset();
-  DirectHandle<AbstractCode> abstract_code = summary.abstract_code();
+  auto js_summary = FindInnermostJavaScriptSummary(frame);
+  if (!js_summary.has_value()) return;
+  int offset = js_summary->code_offset();
+  DirectHandle<AbstractCode> abstract_code = js_summary->abstract_code();
   if (IsCode(*abstract_code)) offset = offset - 1;
   int statement_position;
   {
@@ -298,13 +408,13 @@ void BreakLocation::AllAtCurrentStatement(
 Tagged<JSGeneratorObject> BreakLocation::GetGeneratorObjectForSuspendedFrame(
     JavaScriptFrame* frame) const {
   DCHECK(IsSuspend());
-  DCHECK_GE(generator_obj_reg_index_, 0);
+  SBXCHECK_GE(generator_obj_reg_index_, 0);
 
   Tagged<Object> generator_obj =
       UnoptimizedJSFrame::cast(frame)->ReadInterpreterRegister(
           generator_obj_reg_index_);
 
-  return Cast<JSGeneratorObject>(generator_obj);
+  return CheckedCast<JSGeneratorObject>(generator_obj);
 }
 
 int BreakLocation::BreakIndexFromCodeOffset(
@@ -370,7 +480,11 @@ BreakIterator::BreakIterator(Handle<DebugInfo> debug_info)
       break_index_(-1),
       source_position_iterator_(
           debug_info->DebugBytecodeArray(Isolate::Current())
-              ->SourcePositionTable()) {
+              ->SourcePositionTable()),
+      bytecode_iterator_(debug_info->OriginalBytecodeArray(Isolate::Current()),
+                         0, no_gc_) {
+  SBXCHECK_EQ(debug_info->DebugBytecodeArray(Isolate::Current())->length(),
+              debug_info->OriginalBytecodeArray(Isolate::Current())->length());
   position_ = debug_info->shared()->StartPosition();
   statement_position_ = position_;
   if (!Done()) Next();
@@ -407,6 +521,13 @@ void BreakIterator::Next() {
     DCHECK_LE(0, position_);
     DCHECK_LE(0, statement_position_);
 
+    while (!bytecode_iterator_.done() &&
+           bytecode_iterator_.current_offset() < code_offset()) {
+      bytecode_iterator_.Advance();
+    }
+    SBXCHECK(!bytecode_iterator_.done());
+    SBXCHECK_EQ(bytecode_iterator_.current_offset(), code_offset());
+
     DebugBreakType type = GetDebugBreakType();
     if (type != NOT_DEBUG_BREAK) break;
   }
@@ -414,16 +535,8 @@ void BreakIterator::Next() {
 }
 
 DebugBreakType BreakIterator::GetDebugBreakType() {
-  Tagged<BytecodeArray> bytecode_array =
-      debug_info_->OriginalBytecodeArray(Isolate::Current());
-  interpreter::Bytecode bytecode =
-      interpreter::Bytecodes::FromByte(bytecode_array->get(code_offset()));
-
-  // Make sure we read the actual bytecode, not a prefix scaling bytecode.
-  if (interpreter::Bytecodes::IsPrefixScalingBytecode(bytecode)) {
-    bytecode = interpreter::Bytecodes::FromByte(
-        bytecode_array->get(code_offset() + 1));
-  }
+  DCHECK_EQ(bytecode_iterator_.current_offset(), code_offset());
+  interpreter::Bytecode bytecode = bytecode_iterator_.current_bytecode();
 
   if (bytecode == interpreter::Bytecode::kDebugger) {
     return DEBUGGER_STATEMENT;
@@ -452,10 +565,8 @@ void BreakIterator::SkipToPosition(int position) {
 void BreakIterator::SetDebugBreak() {
   DCHECK(GetDebugBreakType() >= DEBUGGER_STATEMENT);
   Isolate* isolate = Isolate::Current();
-  HandleScope scope(isolate);
-  Handle<BytecodeArray> bytecode_array(debug_info_->DebugBytecodeArray(isolate),
-                                       isolate);
-  interpreter::BytecodeArrayIterator(bytecode_array, code_offset())
+  interpreter::BytecodeArrayIterator(debug_info_->DebugBytecodeArray(isolate),
+                                     code_offset(), no_gc_)
       .ApplyDebugBreak();
 }
 
@@ -482,19 +593,16 @@ BreakLocation BreakIterator::GetBreakLocation() {
     // index that holds the generator object by reading it directly off the
     // bytecode array, and we'll read the actual generator object off the
     // interpreter stack frame in GetGeneratorObjectForSuspendedFrame.
-    Tagged<BytecodeArray> bytecode_array =
-        debug_info_->OriginalBytecodeArray(isolate);
-    interpreter::BytecodeArrayIterator iterator(handle(bytecode_array, isolate),
-                                                code_offset());
-
-    DCHECK_EQ(iterator.current_bytecode(),
+    DCHECK_EQ(bytecode_iterator_.current_offset(), code_offset());
+    DCHECK_EQ(bytecode_iterator_.current_bytecode(),
               interpreter::Bytecode::kSuspendGenerator);
-    interpreter::Register generator_obj_reg = iterator.GetRegisterOperand(0);
+    interpreter::Register generator_obj_reg =
+        bytecode_iterator_.GetRegisterOperand(0);
     generator_object_reg_index = generator_obj_reg.index();
 
     // Also memorize the suspend ID, to be able to decide whether
     // we are paused on the implicit initial yield later.
-    generator_suspend_id = iterator.GetUnsignedImmediateOperand(3);
+    generator_suspend_id = bytecode_iterator_.GetUnsignedImmediateOperand(3);
   }
   return BreakLocation(code, type, code_offset(), position_,
                        generator_object_reg_index, generator_suspend_id);
@@ -559,6 +667,8 @@ char* Debug::RestoreDebug(char* storage) {
     // Reset the previous step action for this thread.
     PrepareStep(thread_local_.last_step_action_);
   }
+
+  UpdateHookOnFunctionCall();
 
   return storage + ArchiveSpacePerThread();
 }
@@ -660,6 +770,7 @@ void Debug::Unload() {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
   ClearAllBreakPoints();
   ClearStepping();
+  clear_suspended_generator();
   RemoveAllCoverageInfos();
   ClearAllDebuggerHints();
   ClearScriptScopeInfos();
@@ -684,6 +795,7 @@ Debug::OnInstrumentationBreak() {
 void Debug::Break(JavaScriptFrame* frame,
                   DirectHandle<JSFunction> break_target) {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
+  DCHECK(IsResumeGeneratorCheckFlagConsistent());
   // Just continue if breaks are disabled or debugger cannot be loaded.
   if (break_disabled() || IsRestartFrameScheduled()) return;
 
@@ -691,12 +803,36 @@ void Debug::Break(JavaScriptFrame* frame,
   DebugScope debug_scope(this);
   DisableBreak no_recursive_break(this);
 
-  // Return if we fail to retrieve debug info.
   Handle<SharedFunctionInfo> shared(break_target->shared(), isolate_);
-  if (!EnsureBreakInfo(shared)) return;
-  PrepareFunctionForDebugExecution(shared);
+  Handle<DebugInfo> debug_info;
+  if (!EnsureBreakInfo(shared).ToHandle(&debug_info)) return;
 
-  Handle<DebugInfo> debug_info(TryGetDebugInfo(*shared).value(), isolate_);
+  if (!debug_info->CanBreakAtEntry()) {
+    SBXCHECK(frame->is_unoptimized_js());
+    // Ensure DebugScope's DebuggableStackFrameIterator selected the breaking
+    // frame so breakpoint conditions cannot evaluate against a caller frame.
+    SBXCHECK_EQ(break_frame_id(), frame->id());
+    Tagged<BytecodeArray> active_bytecode =
+        debug_info->HasInstrumentedBytecodeArray()
+            ? debug_info->DebugBytecodeArray(isolate_)
+            : shared->GetActiveBytecodeArray(isolate_);
+    Tagged<BytecodeArray> frame_bytecode =
+        UnoptimizedJSFrame::cast(frame)->GetBytecodeArray();
+    SBXCHECK_EQ(active_bytecode, frame_bytecode);
+  }
+
+  PrepareFunctionForDebugExecution(debug_info);
+
+  if (debug_info->CanBreakAtEntry()) {
+    SBXCHECK(debug_info->BreakAtEntry());
+  } else {
+    SBXCHECK(debug_info->HasInstrumentedBytecodeArray());
+    Tagged<BytecodeArray> debug_bytecode =
+        debug_info->DebugBytecodeArray(isolate_);
+    Tagged<BytecodeArray> frame_bytecode =
+        UnoptimizedJSFrame::cast(frame)->GetBytecodeArray();
+    SBXCHECK_EQ(debug_bytecode, frame_bytecode);
+  }
 
   // Find the break location where execution has stopped.
   BreakLocation location = BreakLocation::FromFrame(debug_info, frame);
@@ -706,7 +842,7 @@ void Debug::Break(JavaScriptFrame* frame,
   if (hitInstrumentationBreak) {
     debug::DebugDelegate::ActionAfterInstrumentation action =
         OnInstrumentationBreak();
-    if (IsRestartFrameScheduled()) return;
+    if (has_scheduled_restart_frame()) return;
     switch (action) {
       case debug::DebugDelegate::ActionAfterInstrumentation::kPause:
         shouldPauseAfterInstrumentation = true;
@@ -793,16 +929,13 @@ void Debug::Break(JavaScriptFrame* frame,
       return;
     case StepOut:
       // StepOut should not break in a deeper frame than target frame.
-      if (current_frame_count > target_frame_count) return;
+      if (!IsTargetStepFrame(current_frame_count, shared)) return;
       step_break = true;
       break;
     case StepOver:
       // StepOver should not break in a deeper frame than target frame, unless
       // the function was entered (see PrepareStepIn).
-      if (current_frame_count > target_frame_count &&
-          !(step_over_enters_functions() && ShouldEnterFunction(shared))) {
-        return;
-      }
+      if (!IsTargetStepFrame(current_frame_count, shared)) return;
       [[fallthrough]];
     case StepInto: {
       // StepInto and StepOver should enter "generator stepping" mode, except
@@ -813,8 +946,8 @@ void Debug::Break(JavaScriptFrame* frame,
         ClearStepping();
         if (!IsGeneratorFunction(shared->kind()) ||
             location.generator_suspend_id() > 0) {
-          thread_local_.suspended_generator_ =
-              location.GetGeneratorObjectForSuspendedFrame(frame);
+          set_suspended_generator(
+              location.GetGeneratorObjectForSuspendedFrame(frame));
         } else {
           PrepareStep(StepOut);
         }
@@ -882,7 +1015,7 @@ bool Debug::IsBreakOnInstrumentation(Handle<DebugInfo> debug_info,
   }
 
   DirectHandle<FixedArray> array(Cast<FixedArray>(*break_points), isolate_);
-  uint32_t array_len = array->ulength().value();
+  const uint32_t array_len = array->length().value();
   for (uint32_t i = 0; i < array_len; ++i) {
     const auto break_point =
         Cast<BreakPoint>(direct_handle(array->get(i), isolate_));
@@ -960,6 +1093,13 @@ bool ToHandle(Isolate* isolate, std::optional<Tagged<DebugInfo>> debug_info,
   return true;
 }
 
+bool ToHandle(Isolate* isolate, std::optional<Tagged<DebugInfo>> debug_info,
+              DirectHandle<DebugInfo>* out) {
+  if (!debug_info.has_value()) return false;
+  *out = direct_handle(debug_info.value(), isolate);
+  return true;
+}
+
 }  // namespace
 
 // Check whether a single break point object is triggered.
@@ -1031,10 +1171,9 @@ bool Debug::SetBreakpoint(Handle<SharedFunctionInfo> shared,
   HandleScope scope(isolate_);
 
   // Make sure the function is compiled and has set up the debug info.
-  if (!EnsureBreakInfo(shared)) return false;
-  PrepareFunctionForDebugExecution(shared);
-
-  Handle<DebugInfo> debug_info(TryGetDebugInfo(*shared).value(), isolate_);
+  Handle<DebugInfo> debug_info;
+  if (!EnsureBreakInfo(shared).ToHandle(&debug_info)) return false;
+  PrepareFunctionForDebugExecution(debug_info);
   // Source positions starts with zero.
   DCHECK_LE(0, *source_position);
 
@@ -1071,13 +1210,14 @@ bool Debug::SetBreakPointForScript(Handle<Script> script,
   if (IsUndefined(*result)) return false;
 
   auto shared = Cast<SharedFunctionInfo>(result);
-  if (!EnsureBreakInfo(shared)) return false;
-  PrepareFunctionForDebugExecution(shared);
+  Handle<DebugInfo> debug_info;
+  if (!EnsureBreakInfo(shared).ToHandle(&debug_info)) return false;
+  PrepareFunctionForDebugExecution(debug_info);
 
   // Find the nested shared function info that is closest to the position within
   // the containing function.
   shared = FindClosestSharedFunctionInfoFromPosition(*source_position, script,
-                                                     shared);
+                                                     shared, debug_info);
 
   // Set the breakpoint in the function.
   return SetBreakpoint(shared, break_point, source_position);
@@ -1103,8 +1243,12 @@ void Debug::ApplyBreakPoints(Handle<DebugInfo> debug_info) {
     debug_info->SetBreakAtEntry();
   } else {
     if (!debug_info->HasInstrumentedBytecodeArray()) return;
+    if (isolate_->debug_execution_mode() == DebugInfo::kSideEffects) {
+      DCHECK_EQ(debug_info->DebugExecutionMode(), DebugInfo::kSideEffects);
+      return;
+    }
     Tagged<FixedArray> break_points = debug_info->break_points();
-    uint32_t break_points_len = break_points->ulength().value();
+    const uint32_t break_points_len = break_points->length().value();
     for (uint32_t i = 0; i < break_points_len; i++) {
       if (IsUndefined(break_points->get(i))) continue;
       Tagged<BreakPointInfo> info = Cast<BreakPointInfo>(break_points->get(i));
@@ -1116,7 +1260,9 @@ void Debug::ApplyBreakPoints(Handle<DebugInfo> debug_info) {
       it.SetDebugBreak();
     }
   }
-  debug_info->SetDebugExecutionMode(DebugInfo::kBreakpoints);
+  if (isolate_->debug_execution_mode() != DebugInfo::kSideEffects) {
+    debug_info->SetDebugExecutionMode(DebugInfo::kBreakpoints);
+  }
 }
 
 void Debug::ClearBreakPoints(Handle<DebugInfo> debug_info) {
@@ -1127,7 +1273,8 @@ void Debug::ClearBreakPoints(Handle<DebugInfo> debug_info) {
     // If we attempt to clear breakpoints but none exist, simply return. This
     // can happen e.g. CoverageInfos exist but no breakpoints are set.
     if (!debug_info->HasInstrumentedBytecodeArray() ||
-        !debug_info->HasBreakInfo()) {
+        !debug_info->HasBreakInfo() ||
+        debug_info->DebugExecutionMode() == DebugInfo::kSideEffects) {
       return;
     }
 
@@ -1257,8 +1404,7 @@ void Debug::RecordWasmScriptWithBreakpoints(DirectHandle<Script> script) {
       WeakArrayList::Append(isolate_, wasm_scripts_with_break_points_,
                             MaybeObjectDirectHandle{script});
   if (*new_list != *wasm_scripts_with_break_points_) {
-    isolate_->global_handles()->Destroy(
-        wasm_scripts_with_break_points_.location());
+    GlobalHandles::Destroy(wasm_scripts_with_break_points_.location());
     wasm_scripts_with_break_points_ =
         isolate_->global_handles()->Create(*new_list);
   }
@@ -1304,13 +1450,15 @@ void Debug::FloodWithOneShot(Handle<SharedFunctionInfo> shared,
 void Debug::FloodWithOneShotIncludingBlackboxed(
     Handle<SharedFunctionInfo> shared, bool returns_only) {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
+  if (isolate_->debug_execution_mode() == DebugInfo::kSideEffects) return;
   // Make sure the function is compiled and has set up the debug info.
-  if (!EnsureBreakInfo(shared)) return;
-  PrepareFunctionForDebugExecution(shared);
-
-  Handle<DebugInfo> debug_info(TryGetDebugInfo(*shared).value(), isolate_);
+  Handle<DebugInfo> debug_info;
+  if (!EnsureBreakInfo(shared).ToHandle(&debug_info)) return;
+  if (debug_info->CanBreakAtEntry()) return;
+  PrepareFunctionForDebugExecution(debug_info);
   // Flood the function with break points.
-  DCHECK(debug_info->HasInstrumentedBytecodeArray());
+  const bool has_debug_bytecode = debug_info->HasInstrumentedBytecodeArray();
+  SBXCHECK(has_debug_bytecode);
   for (BreakIterator it(debug_info); !it.Done(); it.Next()) {
     if (returns_only && !it.GetBreakLocation().IsReturnOrSuspend()) continue;
     it.SetDebugBreak();
@@ -1322,14 +1470,6 @@ void Debug::ChangeBreakOnException(ExceptionBreakType type, bool enable) {
     break_on_uncaught_exception_ = enable;
   } else {
     break_on_caught_exception_ = enable;
-  }
-}
-
-bool Debug::IsBreakOnException(ExceptionBreakType type) {
-  if (type == BreakUncaughtException) {
-    return break_on_uncaught_exception_;
-  } else {
-    return break_on_caught_exception_;
   }
 }
 
@@ -1352,7 +1492,7 @@ MaybeHandle<FixedArray> Debug::GetHitBreakPoints(
   }
 
   DirectHandle<FixedArray> array(Cast<FixedArray>(*break_points), isolate_);
-  uint32_t num_objects = array->ulength().value();
+  const uint32_t num_objects = array->length().value();
   Handle<FixedArray> break_points_hit =
       isolate_->factory()->NewFixedArray(num_objects);
   uint32_t break_points_hit_count = 0;
@@ -1405,6 +1545,7 @@ void Debug::PrepareStepIn(DirectHandle<JSFunction> function) {
 
 void Debug::PrepareStepInSuspendedGenerator() {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
+  DCHECK(IsResumeGeneratorCheckFlagConsistent());
   CHECK(has_suspended_generator());
   if (ignore_events()) return;
   if (in_debug_scope()) return;
@@ -1427,63 +1568,63 @@ void Debug::PrepareStepOnThrow() {
 
   ClearOneShot();
 
-  int current_frame_count = CurrentFrameCount();
-
-  // Iterate through the JavaScript stack looking for handlers.
-  JavaScriptStackFrameIterator it(isolate_);
-  while (!it.done()) {
-    JavaScriptFrame* frame = it.frame();
-    if (frame->LookupExceptionHandlerInTable(nullptr, nullptr) > 0) break;
-    std::vector<Tagged<SharedFunctionInfo>> infos;
-    frame->GetFunctions(&infos);
-    current_frame_count -= infos.size();
-    it.Advance();
+  // If StepOut was requested at a non-return position, fast_forward_to_return_
+  // armed return/suspend locations in the current frame with
+  // target_frame_count_ set to the current frame's depth. Since we are about to
+  // flood the catching frame (including non-return locations), reset
+  // fast_forward_to_return_ and target the caller frame depth instead.
+  if (thread_local_.fast_forward_to_return_) {
+    thread_local_.fast_forward_to_return_ = false;
+    thread_local_.target_frame_count_--;
   }
 
-  // No handler found. Nothing to instrument.
-  if (it.done()) return;
-
+  int current_frame_count = CurrentFrameCount();
   bool found_handler = false;
-  // Iterate frames, including inlined frames. First, find the handler frame.
-  // Then skip to the frame we want to break in, then instrument for stepping.
-  for (; !it.done(); it.Advance()) {
-    JavaScriptFrame* frame = JavaScriptFrame::cast(it.frame());
-    if (last_step_action() == StepInto) {
+
+  // Iterate frames, including inlined frames. First, locate a frame with an
+  // exception handler without deoptimizing (to keep current_frame_count in sync
+  // with CurrentFrameCount() and target_frame_count_, decrement by
+  // it.FrameFunctionCount() for every skipped frame). Once a handler is found,
+  // skip to the target frame to break in and instrument it for stepping.
+  for (DebuggableStackFrameIterator it(isolate_); !it.done(); it.Advance()) {
+    if (!it.is_javascript()) {
+      current_frame_count -= it.FrameFunctionCount();
+      continue;
+    }
+    JavaScriptFrame* frame = it.javascript_frame();
+    if (!found_handler && !FrameHasExceptionHandler(frame)) {
+      current_frame_count -= it.FrameFunctionCount();
+      continue;
+    }
+    if (last_step_action() == StepInto || step_over_enters_functions()) {
       // Deoptimize frame to ensure calls are checked for step-in.
       Deoptimizer::DeoptimizeFunction(frame->function(),
                                       LazyDeoptimizeReason::kDebugger,
                                       frame->LookupCode());
     }
     FrameSummaries summaries = frame->Summarize();
-    for (size_t i = summaries.size(); i != 0; i--, current_frame_count--) {
+    for (size_t i = summaries.size(); i != 0; i--) {
       const FrameSummary& summary = summaries.frames[i - 1];
+      if (!summary.IsJavaScript()) continue;
+      const int summary_frame_count = current_frame_count--;
       if (!found_handler) {
-        // We have yet to find the handler. If the frame inlines multiple
-        // functions, we have to check each one for the handler.
-        // If it only contains one function, we already found the handler.
-        if (summaries.size() > 1) {
-          DirectHandle<AbstractCode> code =
-              summary.AsJavaScript().abstract_code();
-          CHECK_EQ(CodeKind::INTERPRETED_FUNCTION, code->kind());
-          HandlerTable table(code->GetBytecodeArray());
-          int code_offset = summary.code_offset();
-          found_handler = table.LookupHandlerIndexForRange(code_offset) !=
-                          HandlerTable::kNoHandlerFound;
-        } else {
-          found_handler = true;
-        }
+        found_handler = SummaryHasExceptionHandler(summary);
       }
-
       if (found_handler) {
-        // We found the handler. If we are stepping next or out, we need to
-        // iterate until we found the suitable target frame to break in.
-        if ((last_step_action() == StepOver || last_step_action() == StepOut) &&
-            current_frame_count > thread_local_.target_frame_count_) {
+        if (summary.AsJavaScript().abstract_code()->kind() ==
+            CodeKind::BUILTIN) {
           continue;
         }
         Handle<SharedFunctionInfo> info(
             summary.AsJavaScript().function()->shared(), isolate_);
+        if (!IsTargetStepFrame(summary_frame_count, info)) continue;
+        if (!info->IsSubjectToDebugging()) continue;
         if (IsBlackboxed(info)) continue;
+        if (frame->is_optimized()) {
+          Deoptimizer::DeoptimizeFunction(frame->function(),
+                                          LazyDeoptimizeReason::kDebugger,
+                                          frame->LookupCode());
+        }
         FloodWithOneShot(info);
         return;
       }
@@ -1496,6 +1637,7 @@ void Debug::PrepareStep(StepAction step_action) {
   HandleScope scope(isolate_);
 
   DCHECK(in_debug_scope());
+  if (isolate_->debug_execution_mode() == DebugInfo::kSideEffects) return;
 
   // Get the frame where the execution has stopped and skip the debug frame if
   // any. The debug frame will only be present if execution was stopped due to
@@ -1514,47 +1656,66 @@ void Debug::PrepareStep(StepAction step_action) {
   Handle<SharedFunctionInfo> shared;
   int current_frame_count = CurrentFrameCount();
 
+  bool in_current_frame = true;
   if (frame->is_javascript()) {
     JavaScriptFrame* js_frame = JavaScriptFrame::cast(frame);
     DCHECK(IsJSFunction(js_frame->function()));
 
-    // Get the debug info (create it if it does not exist).
-    auto summary = FrameSummary::GetInnermost(frame).AsJavaScript();
-    DirectHandle<JSFunction> function(summary.function());
-    shared = Handle<SharedFunctionInfo>(function->shared(), isolate_);
-    if (!EnsureBreakInfo(shared)) return;
-    PrepareFunctionForDebugExecution(shared);
-
-    // PrepareFunctionForDebugExecution can invalidate Baseline frames
-    js_frame = JavaScriptFrame::cast(frames_it.Reframe());
-
-    Handle<DebugInfo> debug_info(TryGetDebugInfo(*shared).value(), isolate_);
-    location = BreakLocation::FromFrame(debug_info, js_frame);
-
-    // Any step at a return is a step-out, and a step-out at a suspend behaves
-    // like a return.
-    if (location.IsReturn() ||
-        (location.IsSuspend() && step_action == StepOut)) {
-      // On StepOut we'll ignore our further calls to current function in
-      // PrepareStepIn callback.
-      if (last_step_action() == StepOut) {
-        thread_local_.ignore_step_into_function_ = *function;
-      }
+    FrameSummary innermost = FrameSummary::GetInnermost(js_frame);
+    if (!innermost.IsJavaScript() ||
+        innermost.AsJavaScript().abstract_code()->kind() == CodeKind::BUILTIN) {
+      UpdateHookOnFunctionCall();
+      clear_suspended_generator();
       step_action = StepOut;
-      thread_local_.last_step_action_ = StepInto;
+      in_current_frame = false;
+      if (js_frame->is_optimized()) {
+        Deoptimizer::DeoptimizeFunction(js_frame->function(),
+                                        LazyDeoptimizeReason::kDebugger,
+                                        js_frame->LookupCode());
+      }
+    } else {
+      auto summary = innermost.AsJavaScript();
+      DirectHandle<JSFunction> function(summary.function());
+      shared = Handle<SharedFunctionInfo>(function->shared(), isolate_);
+      Handle<DebugInfo> debug_info;
+      if (!EnsureBreakInfo(shared).ToHandle(&debug_info)) return;
+      PrepareFunctionForDebugExecution(debug_info);
+
+      // PrepareFunctionForDebugExecution can invalidate Baseline frames
+      js_frame = JavaScriptFrame::cast(frames_it.Reframe());
+
+      location = BreakLocation::FromFrame(debug_info, js_frame);
+
+      // Any step at a return is a step-out, and a step-out at a suspend behaves
+      // like a return.
+      if (location.IsReturn() ||
+          (location.IsSuspend() && step_action == StepOut)) {
+        // On StepOut we'll ignore our further calls to current function in
+        // PrepareStepIn callback.
+        if (last_step_action() == StepOut) {
+          thread_local_.ignore_step_into_function_ = *function;
+        }
+        step_action = StepOut;
+        if (!step_over_enters_functions()) {
+          thread_local_.last_step_action_ = StepInto;
+        }
+      }
+
+      // We need to schedule DebugOnFunction call callback
+      UpdateHookOnFunctionCall();
+
+      // A step-next in blackboxed function is a step-out.
+      if (step_action == StepOver && IsBlackboxed(shared)) {
+        step_action = StepOut;
+      }
+
+      thread_local_.last_statement_position_ =
+          summary.SourceStatementPosition();
+      thread_local_.last_bytecode_offset_ = summary.code_offset();
+      thread_local_.last_frame_count_ = current_frame_count;
+      // No longer perform the current async step.
+      clear_suspended_generator();
     }
-
-    // We need to schedule DebugOnFunction call callback
-    UpdateHookOnFunctionCall();
-
-    // A step-next in blackboxed function is a step-out.
-    if (step_action == StepOver && IsBlackboxed(shared)) step_action = StepOut;
-
-    thread_local_.last_statement_position_ = summary.SourceStatementPosition();
-    thread_local_.last_bytecode_offset_ = summary.code_offset();
-    thread_local_.last_frame_count_ = current_frame_count;
-    // No longer perform the current async step.
-    clear_suspended_generator();
 #if V8_ENABLE_WEBASSEMBLY
   } else if (frame->is_wasm() && step_action != StepOut) {
 #if V8_ENABLE_DRUMBRAKE
@@ -1567,6 +1728,9 @@ void Debug::PrepareStep(StepAction step_action) {
     wasm::NativeModule* native_module = wasm_frame->native_module();
     wasm::DebugInfo* debug_info = native_module->GetDebugInfo();
     if (debug_info->PrepareStep(wasm_frame)) {
+      if (step_action == StepOver) {
+        thread_local_.target_frame_count_ = current_frame_count;
+      }
       UpdateHookOnFunctionCall();
       return;
     }
@@ -1611,14 +1775,14 @@ void Debug::PrepareStep(StepAction step_action) {
                     isolate_->factory()->promise_awaited_by_symbol());
             if (IsWeakFixedArray(*awaited_by_holder)) {
               auto weak_fixed_array = Cast<WeakFixedArray>(awaited_by_holder);
-              if (weak_fixed_array->ulength().value() == 1 &&
+              if (weak_fixed_array->length().value() == 1 &&
                   weak_fixed_array->get(0).IsWeak()) {
                 DirectHandle<HeapObject> awaited_by(
                     weak_fixed_array->get(0).GetHeapObjectAssumeWeak(isolate_),
                     isolate_);
                 if (IsJSGeneratorObject(*awaited_by)) {
                   DCHECK(!has_suspended_generator());
-                  thread_local_.suspended_generator_ = *awaited_by;
+                  set_suspended_generator(Cast<JSGeneratorObject>(*awaited_by));
                   ClearStepping();
                   return;
                 }
@@ -1629,7 +1793,6 @@ void Debug::PrepareStep(StepAction step_action) {
       }
       // Skip the current frame, find the first frame we want to step out to
       // and deoptimize every frame along the way.
-      bool in_current_frame = true;
       for (; !frames_it.done(); frames_it.Advance()) {
 #if V8_ENABLE_WEBASSEMBLY
 #if V8_ENABLE_DRUMBRAKE
@@ -1638,21 +1801,25 @@ void Debug::PrepareStep(StepAction step_action) {
         if (frame->is_wasm_interpreter_entry()) continue;
 #endif  // V8_ENABLE_DRUMBRAKE
         if (frames_it.frame()->is_wasm()) {
+          const int wasm_frame_count = current_frame_count;
+          current_frame_count -= frames_it.FrameFunctionCount();
           if (in_current_frame) {
             in_current_frame = false;
             continue;
           }
           // Handle stepping out into Wasm.
           WasmFrame* wasm_frame = WasmFrame::cast(frames_it.frame());
+          if (!wasm_frame->wasm_code()->is_liftoff()) continue;
           wasm::NativeModule* native_module = wasm_frame->native_module();
           wasm::DebugInfo* debug_info = native_module->GetDebugInfo();
           if (debug_info->IsFrameBlackboxed(wasm_frame)) continue;
           debug_info->PrepareStepOutTo(wasm_frame);
+          thread_local_.target_frame_count_ = wasm_frame_count;
           return;
         }
 #endif  // V8_ENABLE_WEBASSEMBLY
         JavaScriptFrame* js_frame = JavaScriptFrame::cast(frames_it.frame());
-        if (last_step_action() == StepInto) {
+        if (last_step_action() == StepInto || step_over_enters_functions()) {
           // Deoptimize frame to ensure calls are checked for step-in.
           Deoptimizer::DeoptimizeFunction(js_frame->function(),
                                           LazyDeoptimizeReason::kDebugger,
@@ -1669,6 +1836,7 @@ void Debug::PrepareStep(StepAction step_action) {
             in_current_frame = false;
             continue;
           }
+          if (!info->IsSubjectToDebugging()) continue;
           if (IsBlackboxed(info)) continue;
           FloodWithOneShot(info);
           thread_local_.target_frame_count_ = current_frame_count;
@@ -1691,19 +1859,18 @@ void Debug::PrepareStep(StepAction step_action) {
 DirectHandle<Object> Debug::GetSourceBreakLocations(
     Isolate* isolate, DirectHandle<SharedFunctionInfo> shared) {
   RCS_SCOPE(isolate, RuntimeCallCounterId::kDebugger);
-  if (!shared->HasBreakInfo(isolate)) {
-    return isolate->factory()->undefined_value();
-  }
-
-  DirectHandle<DebugInfo> debug_info(
-      isolate->debug()->TryGetDebugInfo(*shared).value(), isolate);
-  if (debug_info->GetBreakPointCount(isolate) == 0) {
+  DirectHandle<DebugInfo> debug_info;
+  if (!ToHandle(isolate, isolate->debug()->TryGetDebugInfo(*shared),
+                &debug_info) ||
+      !debug_info->HasBreakInfo() ||
+      debug_info->GetBreakPointCount(isolate) == 0) {
     return isolate->factory()->undefined_value();
   }
   DirectHandle<FixedArray> locations = isolate->factory()->NewFixedArray(
       debug_info->GetBreakPointCount(isolate));
   uint32_t count = 0;
-  uint32_t break_points_len = debug_info->break_points()->ulength().value();
+  const uint32_t break_points_len =
+      debug_info->break_points()->length().value();
   for (uint32_t i = 0; i < break_points_len; ++i) {
     if (!IsUndefined(debug_info->break_points()->get(i))) {
       Tagged<BreakPointInfo> break_point_info =
@@ -1724,6 +1891,22 @@ void Debug::ClearStepping() {
   // Clear the various stepping setup.
   ClearOneShot();
   ClearMutedLocation();
+
+#if V8_ENABLE_WEBASSEMBLY
+  if (thread_local_.last_step_action_ != StepNone ||
+      thread_local_.break_on_next_function_call_ ||
+      scheduled_break_on_function_call()) {
+    StackFrameIterator it(isolate_);
+    for (; !it.done(); it.Advance()) {
+      if (it.frame()->is_wasm()) {
+        WasmFrame::cast(it.frame())
+            ->native_module()
+            ->GetDebugInfo()
+            ->ClearStepping(isolate_);
+      }
+    }
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
 
   thread_local_.last_step_action_ = StepNone;
   thread_local_.last_statement_position_ = kNoSourcePosition;
@@ -1807,9 +1990,9 @@ class DiscardBaselineCodeVisitor : public ThreadVisitor {
                         ->instruction_start();
         }
         if (v8_flags.cet_compatible) {
-          Deoptimizer::PatchToJump(*pc_addr, advance);
           frame->LookupCode()->SetMarkedForDeoptimization(
               isolate, LazyDeoptimizeReason::kDebugger);
+          Deoptimizer::PatchToJump(*pc_addr, advance);
         } else {
           PointerAuthentication::ReplacePC(pc_addr, advance, kSystemPointerSize,
                                            it.frame()->iteration_depth());
@@ -1823,32 +2006,61 @@ class DiscardBaselineCodeVisitor : public ThreadVisitor {
  private:
   Tagged<SharedFunctionInfo> shared_;
 };
+
+// Resets all JSDispatchTable entries of this isolate whose code satisfies
+// |should_reset| to the InterpreterEntryTrampoline. A FeedbackCell owns the
+// entry that the closures created from it share and keeps it alive while no
+// such closure exists, so a heap walk for JSFunctions would miss those
+// entries. Callers must hold a safepoint.
+template <typename Predicate>
+void ResetDispatchEntriesToInterpreter(Isolate* isolate,
+                                       Predicate should_reset) {
+  isolate->heap()->safepoint()->AssertActive();
+  DisallowGarbageCollection no_gc;
+  Tagged<Code> trampoline =
+      isolate->builtins()->code(Builtin::kInterpreterEntryTrampoline);
+  JSDispatchTable& jdt = isolate->js_dispatch_table();
+  jdt.IterateActiveEntriesIn(
+      isolate->heap()->js_dispatch_table_space(), [&](JSDispatchHandle handle) {
+        if (!should_reset(jdt.GetCode(handle))) return;
+        // No write barrier: the trampoline is an immortal builtin, and no new
+        // reference to the entry is stored in a heap object.
+        jdt.SetCodeNoWriteBarrier(handle, trampoline, isolate);
+        // Keep in sync with JSFunction::UpdateCodeImpl().
+        if (V8_UNLIKELY(v8_flags.log_function_events)) {
+          jdt.SetTieringRequest(
+              handle, TieringBuiltin::kFunctionLogNextExecution, isolate);
+        }
+      });
+}
 }  // namespace
 
-void Debug::DiscardBaselineCode(Tagged<SharedFunctionInfo> shared) {
+void Debug::DiscardBaselineCode(DirectHandle<SharedFunctionInfo> shared) {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
   DCHECK(shared->HasBaselineCode());
   if (v8_flags.trace_baseline) {
     PrintF("[Sparkplug] discarding baseline code for ");
-    ShortPrint(shared);
+    ShortPrint(*shared);
     PrintF("\n");
   }
-  DiscardBaselineCodeVisitor visitor(shared);
+  DiscardBaselineCodeVisitor visitor(*shared);
   visitor.VisitThread(isolate_, isolate_->thread_local_top());
   isolate_->thread_manager()->IterateArchivedThreads(&visitor);
-  // TODO(v8:11429): Avoid this heap walk somehow.
-  HeapObjectIterator iterator(isolate_->heap());
-  auto trampoline = BUILTIN_CODE(isolate_, InterpreterEntryTrampoline);
-  shared->FlushBaselineCode();
-  for (Tagged<HeapObject> obj = iterator.Next(); !obj.is_null();
-       obj = iterator.Next()) {
-    if (IsJSFunction(obj)) {
-      Tagged<JSFunction> fun = Cast<JSFunction>(obj);
-      if (fun->shared() == shared && fun->ActiveTierIsBaseline(isolate_)) {
-        fun->UpdateCode(isolate_, *trampoline);
-      }
-    }
-  }
+  // Like the heap walk that this replaces, stop background threads: they can
+  // allocate dispatch table entries while the table is iterated. This does
+  // not pause concurrent marking.
+  SafepointScope safepoint(isolate_, SafepointKind::kIsolate);
+  DisallowGarbageCollection no_gc;
+  // The SharedFunctionInfo is in sandbox memory, so load its baseline code
+  // only once: the entries that are reset must hold the Code object that is
+  // flushed here.
+  Tagged<Code> baseline_code = shared->FlushBaselineCode();
+  // Entries can hold builtin Code, which is not in trusted space, so compare
+  // full pointers.
+  ResetDispatchEntriesToInterpreter(isolate_,
+                                    [baseline_code](Tagged<Code> code) {
+                                      return code.SafeEquals(baseline_code);
+                                    });
 }
 
 void Debug::DiscardAllBaselineCode() {
@@ -1858,18 +2070,16 @@ void Debug::DiscardAllBaselineCode() {
   }
   DiscardBaselineCodeVisitor visitor;
   visitor.VisitThread(isolate_, isolate_->thread_local_top());
+  // The iterator also holds the safepoint that
+  // ResetDispatchEntriesToInterpreter() needs, so it must stay above that call.
   HeapObjectIterator iterator(isolate_->heap());
-  auto trampoline = BUILTIN_CODE(isolate_, InterpreterEntryTrampoline);
   isolate_->thread_manager()->IterateArchivedThreads(&visitor);
+  ResetDispatchEntriesToInterpreter(isolate_, [](Tagged<Code> code) {
+    return code->kind() == CodeKind::BASELINE;
+  });
   for (Tagged<HeapObject> obj = iterator.Next(); !obj.is_null();
        obj = iterator.Next()) {
-    if (IsJSFunction(obj)) {
-      Tagged<JSFunction> fun = Cast<JSFunction>(obj);
-      if (fun->ActiveTierIsBaseline(isolate_)) {
-        fun->UpdateCode(isolate_, *trampoline);
-      }
-    } else if (IsSharedFunctionInfo(obj)) {
-      Tagged<SharedFunctionInfo> shared = Cast<SharedFunctionInfo>(obj);
+    if (Tagged<SharedFunctionInfo> shared; TryCast(obj, &shared)) {
       if (shared->HasBaselineCode()) {
         shared->FlushBaselineCode();
       }
@@ -1881,52 +2091,73 @@ void Debug::DeoptimizeFunction(DirectHandle<SharedFunctionInfo> shared) {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
 
   if (shared->HasBaselineCode()) {
-    DiscardBaselineCode(*shared);
+    DiscardBaselineCode(shared);
   }
   Deoptimizer::DeoptimizeAllOptimizedCodeWithFunction(isolate_, shared);
 }
 
 void Debug::PrepareFunctionForDebugExecution(
-    DirectHandle<SharedFunctionInfo> shared) {
+    DirectHandle<DebugInfo> debug_info) {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
   // To prepare bytecode for debugging, we already need to have the debug
   // info (containing the debug copy) upfront, but since we do not recompile,
   // preparing for break points cannot fail.
+  DirectHandle<SharedFunctionInfo> shared(debug_info->shared(), isolate_);
   DCHECK(shared->is_compiled());
-  DirectHandle<DebugInfo> debug_info(TryGetDebugInfo(*shared).value(),
-                                     isolate_);
-  if (debug_info->flags(kRelaxedLoad) & DebugInfo::kPreparedForDebugExecution) {
+
+  DebugInfo::Flags flags = debug_info->flags(kRelaxedLoad);
+  const bool needs_deopt_for_break_info =
+      debug_info->HasBreakInfo() && !flags.deoptimized_for_break_info();
+  if (flags.prepared_for_debug_execution() && !needs_deopt_for_break_info) {
     return;
   }
 
-  // Have to discard baseline code before installing debug bytecode, since the
-  // bytecode array field on the baseline code object is immutable.
-  if (debug_info->CanBreakAtEntry()) {
-    // Deopt everything in case the function is inlined anywhere.
-    Deoptimizer::DeoptimizeAll(isolate_);
-    DiscardAllBaselineCode();
-  } else {
-    DeoptimizeFunction(shared);
+  // Ensure all optimized code (and inlined callers) are deoptimized. We only
+  // mark deoptimized_for_break_info when HasBreakInfo() is true so that an
+  // earlier side-effect check does not prevent subsequent deoptimization when
+  // break info is added later.
+  if (!flags.deoptimized_for_break_info()) {
+    if (debug_info->CanBreakAtEntry()) {
+      // Deopt everything in case the function is inlined anywhere.
+      Deoptimizer::DeoptimizeAll(isolate_);
+      DiscardAllBaselineCode();
+    } else {
+      DeoptimizeFunction(shared);
+    }
+    if (debug_info->HasBreakInfo()) {
+      debug_info->set_flags(
+          debug_info->flags(kRelaxedLoad).with_deoptimized_for_break_info(true),
+          kRelaxedStore);
+    }
   }
 
-  if (shared->HasBytecodeArray()) {
-    DCHECK(!shared->HasBaselineCode());
-    SharedFunctionInfo::InstallDebugBytecode(shared, isolate_);
+  if (flags.prepared_for_debug_execution()) {
+    return;
   }
 
-  if (debug_info->CanBreakAtEntry()) {
-    InstallDebugBreakTrampoline();
-  } else {
+  if (!debug_info->CanBreakAtEntry()) {
+    const bool has_bytecode =
+        shared->HasBytecodeArray() && !shared->HasBaselineCode();
+    SBXCHECK(has_bytecode);
+    SharedFunctionInfo::InstallDebugBytecode(debug_info, isolate_);
     // Update PCs on the stack to point to recompiled code.
     RedirectActiveFunctions redirect_visitor(
-        isolate_, *shared, RedirectActiveFunctions::Mode::kUseDebugBytecode);
+        isolate_, *debug_info,
+        RedirectActiveFunctions::Mode::kUseDebugBytecode);
     redirect_visitor.VisitThread(isolate_, isolate_->thread_local_top());
     isolate_->thread_manager()->IterateArchivedThreads(&redirect_visitor);
+  } else {
+    InstallDebugBreakTrampoline();
   }
 
   debug_info->set_flags(
-      debug_info->flags(kRelaxedLoad) | DebugInfo::kPreparedForDebugExecution,
+      debug_info->flags(kRelaxedLoad).with_prepared_for_debug_execution(true),
       kRelaxedStore);
+
+  if (isolate_->debug_execution_mode() == DebugInfo::kSideEffects &&
+      debug_info->HasInstrumentedBytecodeArray()) {
+    ApplySideEffectChecks(debug_info);
+  }
 }
 
 namespace {
@@ -2097,10 +2328,9 @@ bool Debug::GetPossibleBreakpoints(Handle<Script> script, int start_position,
 
     // Make sure the function has set up the debug info.
     Handle<SharedFunctionInfo> shared = Cast<SharedFunctionInfo>(result);
-    if (!EnsureBreakInfo(shared)) return false;
-    PrepareFunctionForDebugExecution(shared);
-
-    Handle<DebugInfo> debug_info(TryGetDebugInfo(*shared).value(), isolate_);
+    Handle<DebugInfo> debug_info;
+    if (!EnsureBreakInfo(shared).ToHandle(&debug_info)) return false;
+    PrepareFunctionForDebugExecution(debug_info);
     FindBreakablePositions(debug_info, start_position, end_position, locations);
     return true;
   }
@@ -2112,8 +2342,11 @@ bool Debug::GetPossibleBreakpoints(Handle<Script> script, int start_position,
     return false;
   }
   for (const auto& candidate : candidates) {
-    CHECK(candidate->HasBreakInfo(isolate_));
-    Handle<DebugInfo> debug_info(TryGetDebugInfo(*candidate).value(), isolate_);
+    Handle<DebugInfo> debug_info;
+    const bool has_debug_info =
+        ToHandle(isolate_, TryGetDebugInfo(*candidate), &debug_info) &&
+        debug_info->HasBreakInfo();
+    SBXCHECK(has_debug_info);
     FindBreakablePositions(debug_info, start_position, end_position, locations);
   }
   return true;
@@ -2192,11 +2425,11 @@ Tagged<SharedFunctionInfo> FindSharedFunctionInfoCandidate(
 
 Handle<SharedFunctionInfo> Debug::FindClosestSharedFunctionInfoFromPosition(
     int position, Handle<Script> script,
-    Handle<SharedFunctionInfo> outer_shared) {
+    Handle<SharedFunctionInfo> outer_shared,
+    Handle<DebugInfo> outer_debug_info) {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
-  Handle<DebugInfo> outer_debug_info(TryGetDebugInfo(*outer_shared).value(),
-                                     isolate_);
-  CHECK(outer_debug_info->HasBreakInfo());
+  const bool has_outer_break_info = outer_debug_info->HasBreakInfo();
+  SBXCHECK(has_outer_break_info);
   int closest_position = FindBreakablePosition(outer_debug_info, position);
   Handle<SharedFunctionInfo> closest_candidate = outer_shared;
   if (closest_position == position) return outer_shared;
@@ -2220,8 +2453,11 @@ Handle<SharedFunctionInfo> Debug::FindClosestSharedFunctionInfoFromPosition(
   }
 
   for (auto candidate : candidates) {
-    Handle<DebugInfo> debug_info(TryGetDebugInfo(*candidate).value(), isolate_);
-    CHECK(debug_info->HasBreakInfo());
+    Handle<DebugInfo> debug_info;
+    const bool has_debug_info =
+        ToHandle(isolate_, TryGetDebugInfo(*candidate), &debug_info) &&
+        debug_info->HasBreakInfo();
+    SBXCHECK(has_debug_info);
     const int candidate_position = FindBreakablePosition(debug_info, position);
     if (candidate_position >= position &&
         candidate_position < closest_position) {
@@ -2260,7 +2496,7 @@ bool Debug::FindSharedFunctionInfosIntersectingRange(
     }
 
     if (!triedTopLevelCompile && !candidateSubsumesRange &&
-        script->infos()->ulength().value() > 0) {
+        script->infos()->length().value() > 0) {
       MaybeDirectHandle<SharedFunctionInfo> shared =
           GetTopLevelWithRecompile(script, &triedTopLevelCompile);
       if (shared.is_null()) return false;
@@ -2283,8 +2519,9 @@ bool Debug::FindSharedFunctionInfosIntersectingRange(
       }
       DCHECK(is_compiled_scope.is_compiled());
       compiled_scopes.push_back(is_compiled_scope);
-      if (!EnsureBreakInfo(candidate)) return false;
-      PrepareFunctionForDebugExecution(candidate);
+      Handle<DebugInfo> debug_info;
+      if (!EnsureBreakInfo(candidate).ToHandle(&debug_info)) return false;
+      PrepareFunctionForDebugExecution(debug_info);
     }
     if (was_compiled) continue;
     *intersecting_shared = std::move(candidates);
@@ -2296,7 +2533,7 @@ bool Debug::FindSharedFunctionInfosIntersectingRange(
 MaybeDirectHandle<SharedFunctionInfo> Debug::GetTopLevelWithRecompile(
     Handle<Script> script, bool* did_compile) {
   DCHECK_LE(static_cast<uint32_t>(kFunctionLiteralIdTopLevel),
-            script->infos()->ulength().value());
+            script->infos()->length().value());
   Tagged<MaybeObject> maybeToplevel =
       script->infos()->get(kFunctionLiteralIdTopLevel);
   Tagged<HeapObject> heap_object;
@@ -2369,36 +2606,54 @@ Handle<Object> Debug::FindInnermostContainingFunctionInfo(Handle<Script> script,
 }
 
 // Ensures the debug information is present for shared.
-bool Debug::EnsureBreakInfo(Handle<SharedFunctionInfo> shared) {
+MaybeHandle<DebugInfo> Debug::EnsureBreakInfo(
+    Handle<SharedFunctionInfo> shared) {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
-  // Return if we already have the break info for shared.
-  if (shared->HasBreakInfo(isolate_)) {
-    DCHECK(shared->is_compiled());
-    return true;
+  // Builtins and API functions can only break at entry and are never subject to
+  // debugging. In-sandbox corruption (e.g. of the function's script) can make a
+  // function claim both; such a function cannot be instrumented.
+  if (shared->IsSubjectToDebugging() &&
+      (shared->native() || shared->IsApiFunction())) {
+    return {};
   }
   if (!shared->IsSubjectToDebugging() && !CanBreakAtEntry(shared)) {
-    return false;
+    return {};
+  }
+  // Return if we already have the break info for shared.
+  Handle<DebugInfo> debug_info_handle;
+  if (std::optional<Tagged<DebugInfo>> maybe_debug_info =
+          TryGetDebugInfo(*shared)) {
+    debug_info_handle = handle(maybe_debug_info.value(), isolate_);
+    if (debug_info_handle->HasBreakInfo()) {
+      DCHECK(shared->is_compiled());
+      return debug_info_handle;
+    }
   }
   IsCompiledScope is_compiled_scope = shared->is_compiled_scope(isolate_);
   if (!is_compiled_scope.is_compiled() &&
       !Compiler::Compile(isolate_, shared, Compiler::CLEAR_EXCEPTION,
                          &is_compiled_scope, CreateSourcePositions{true})) {
-    return false;
+    return {};
   }
-  return CreateBreakInfo(shared);
+  return CreateBreakInfo(shared, debug_info_handle);
 }
 
-bool Debug::CreateBreakInfo(DirectHandle<SharedFunctionInfo> shared) {
+MaybeHandle<DebugInfo> Debug::CreateBreakInfo(
+    DirectHandle<SharedFunctionInfo> shared,
+    MaybeHandle<DebugInfo> maybe_debug_info) {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
   HandleScope scope(isolate_);
 
   SharedFunctionInfo::EnsureSourcePositionsAvailable(isolate_, shared);
   if (shared->HasBytecodeArray() &&
       !shared->GetBytecodeArray(isolate_)->HasSourcePositionTable()) {
-    return false;
+    return {};
   }
 
-  DirectHandle<DebugInfo> debug_info = GetOrCreateDebugInfo(shared);
+  Handle<DebugInfo> debug_info;
+  if (!maybe_debug_info.ToHandle(&debug_info)) {
+    debug_info = GetOrCreateDebugInfo(shared);
+  }
 
   // Initialize with break information.
 
@@ -2408,13 +2663,15 @@ bool Debug::CreateBreakInfo(DirectHandle<SharedFunctionInfo> shared) {
   DirectHandle<FixedArray> break_points(
       factory->NewFixedArray(DebugInfo::kEstimatedNofBreakPointsInFunction));
 
-  DebugInfo::Flags flags = debug_info->flags(kRelaxedLoad);
-  flags |= DebugInfo::kHasBreakInfo;
-  if (CanBreakAtEntry(shared)) flags |= DebugInfo::kCanBreakAtEntry;
+  DebugInfo::Flags flags =
+      debug_info->flags(kRelaxedLoad).with_has_break_info(true);
+  if (CanBreakAtEntry(shared)) {
+    flags = flags.with_can_break_at_entry(true);
+  }
   debug_info->set_flags(flags, kRelaxedStore);
   debug_info->set_break_points(*break_points);
 
-  return true;
+  return scope.CloseAndEscape(debug_info);
 }
 
 Handle<DebugInfo> Debug::GetOrCreateDebugInfo(
@@ -2440,7 +2697,7 @@ void Debug::InstallCoverageInfo(DirectHandle<SharedFunctionInfo> shared,
   DCHECK(!debug_info->HasCoverageInfo());
 
   debug_info->set_flags(
-      debug_info->flags(kRelaxedLoad) | DebugInfo::kHasCoverageInfo,
+      debug_info->flags(kRelaxedLoad).with_has_coverage_info(true),
       kRelaxedStore);
   debug_info->set_coverage_info(*coverage_info);
 }
@@ -2478,22 +2735,26 @@ void Debug::RemoveBreakInfoAndMaybeFree(DirectHandle<DebugInfo> debug_info) {
 
 bool Debug::IsBreakAtReturn(JavaScriptFrame* frame) {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
-  HandleScope scope(isolate_);
+  DisallowGarbageCollection no_gc;
 
-  // Get the executing function in which the debug break occurred.
-  DirectHandle<SharedFunctionInfo> shared(frame->function()->shared(),
-                                          isolate_);
+  if (!frame->is_interpreted()) return false;
 
-  // With no debug info there are no break points, so we can't be at a return.
-  Handle<DebugInfo> debug_info;
-  if (!ToHandle(isolate_, TryGetDebugInfo(*shared), &debug_info) ||
-      !debug_info->HasBreakInfo()) {
+  Tagged<SharedFunctionInfo> shared = frame->function()->shared();
+  std::optional<Tagged<DebugInfo>> debug_info = TryGetDebugInfo(shared);
+
+  InterpretedFrame* interpreted_frame = InterpretedFrame::cast(frame);
+  Tagged<BytecodeArray> bytecode_array = interpreted_frame->GetBytecodeArray();
+  if (debug_info.has_value() &&
+      debug_info.value()->HasInstrumentedBytecodeArray() &&
+      bytecode_array == debug_info.value()->DebugBytecodeArray(isolate_)) {
+    bytecode_array = debug_info.value()->OriginalBytecodeArray(isolate_);
+  }
+  int bytecode_offset = interpreted_frame->GetBytecodeOffset();
+  if (bytecode_offset < 0 || bytecode_offset >= bytecode_array->length()) {
     return false;
   }
-
-  DCHECK(!frame->is_optimized());
-  BreakLocation location = BreakLocation::FromFrame(debug_info, frame);
-  return location.IsReturn();
+  return bytecode_array->get(bytecode_offset) ==
+         interpreter::Bytecodes::ToByte(interpreter::Bytecode::kReturn);
 }
 
 DirectHandle<FixedArray> Debug::GetLoadedScripts() {
@@ -2611,6 +2872,7 @@ void Debug::OnException(DirectHandle<Object> exception,
                         v8::debug::ExceptionType exception_type,
                         bool is_stack_overflow) {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
+  DCHECK(!IsRestartFrameScheduled());
   // Do not trigger exception event on stack overflow. We cannot perform
   // anything useful for debugging in that situation.
   if (is_stack_overflow) return;
@@ -2655,10 +2917,17 @@ void Debug::OnException(DirectHandle<Object> exception,
   }
 
   {
+    std::vector<std::pair<Handle<JSFunction>, Handle<Code>>>
+        frames_to_deoptimize;
     StackFrameIterator it(isolate_);
     for (; !it.done(); it.Advance()) {
       if (it.frame()->is_javascript()) {
         JavaScriptFrame* frame = JavaScriptFrame::cast(it.frame());
+        if (frame->is_optimized()) {
+          frames_to_deoptimize.emplace_back(
+              handle(frame->function(), isolate_),
+              handle(frame->LookupCode(), isolate_));
+        }
         FrameSummaries summaries = frame->Summarize();
 #if V8_ENABLE_WEBASSEMBLY
         if (summaries.size() == 0) {
@@ -2667,30 +2936,63 @@ void Debug::OnException(DirectHandle<Object> exception,
           continue;
         }
 #endif  // V8_ENABLE_WEBASSEMBLY
-        FrameSummary& summary = summaries.frames.back();
-        DirectHandle<SharedFunctionInfo> shared{
-            summary.AsJavaScript().function()->shared(), isolate_};
-        if (shared->IsSubjectToDebugging()) {
-          Handle<DebugInfo> debug_info;
-          std::vector<BreakLocation> break_locations;
-          if (ToHandle(isolate_, TryGetDebugInfo(*shared), &debug_info) &&
-              debug_info->HasBreakInfo()) {
-            // Enter the debugger.
-            DebugScope debug_scope(this);
-            BreakLocation::AllAtCurrentStatement(debug_info, frame,
-                                                 &break_locations);
+        bool found_unsilenced_frame = false;
+        for (size_t i = summaries.size(); i != 0; i--) {
+          const FrameSummary& summary = summaries.frames[i - 1];
+#if V8_ENABLE_WEBASSEMBLY
+          if (summary.IsWasmInlined()) {
+            if (IsMutedAtWasmLocation(*summary.AsWasmInlined().script(),
+                                      summary.SourcePosition())) {
+              return;
+            }
+            found_unsilenced_frame = true;
+            break;
           }
-          if (IsMutedAtAnyBreakLocation(shared, break_locations)) {
-            return;
+#endif  // V8_ENABLE_WEBASSEMBLY
+          if (!summary.IsJavaScript()) continue;
+          if (summary.AsJavaScript().abstract_code()->kind() ==
+              CodeKind::BUILTIN) {
+            continue;
           }
-          break;  // Stop at first debuggable function
+          DirectHandle<SharedFunctionInfo> shared{
+              summary.AsJavaScript().function()->shared(), isolate_};
+          if (shared->IsSubjectToDebugging()) {
+            Handle<DebugInfo> debug_info;
+            std::vector<BreakLocation> break_locations;
+            if (ToHandle(isolate_, TryGetDebugInfo(*shared), &debug_info) &&
+                debug_info->HasBreakInfo()) {
+              // Enter the debugger.
+              DebugScope debug_scope(this);
+              BreakLocation::AllAtCurrentStatement(debug_info, frame,
+                                                   &break_locations);
+            }
+            if (IsMutedAtAnyBreakLocation(shared, break_locations)) {
+              return;
+            }
+            found_unsilenced_frame = true;
+            break;  // Stop at first debuggable function
+          }
         }
+        if (found_unsilenced_frame) break;
 #if V8_ENABLE_WEBASSEMBLY
       } else if (it.frame()->is_wasm()) {
-        const WasmFrame* frame = WasmFrame::cast(it.frame());
-        int top_wasm_position =
-            FrameSummary::GetInnermost(frame).AsWasm().SourcePosition();
-        if (IsMutedAtWasmLocation(frame->script(), top_wasm_position)) return;
+        bool is_interpreter_entry = false;
+#if V8_ENABLE_DRUMBRAKE
+        is_interpreter_entry = it.frame()->is_wasm_interpreter_entry();
+#endif  // V8_ENABLE_DRUMBRAKE
+        if (!is_interpreter_entry) {
+          // Optimized Wasm frames cannot be deoptimized on-stack. Do not pause
+          // on top of a non-Liftoff Wasm frame so that JavaScript executed
+          // during the pause cannot invalidate state in the active frame.
+          wasm::WasmCodeRefScope code_ref_scope;
+          if (!WasmFrame::cast(it.frame())->wasm_code()->is_liftoff()) return;
+        }
+        FrameSummary summary =
+            FrameSummary::GetInnermost(CommonFrame::cast(it.frame()));
+        if (IsMutedAtWasmLocation(Cast<Script>(*summary.script()),
+                                  summary.SourcePosition())) {
+          return;
+        }
         // Wasm is always subject to debugging
         break;
 #endif  // V8_ENABLE_WEBASSEMBLY
@@ -2698,10 +3000,24 @@ void Debug::OnException(DirectHandle<Object> exception,
     }
 
     if (it.done()) return;  // Do not trigger an event with an empty stack.
+
+    // Any traversed optimized JS frame (including non-debuggable frames and
+    // frames with inlined Wasm) can still execute on unwind after resuming from
+    // the exception pause, so lazy-deoptimize them before running the delegate.
+    for (const auto& [function, code] : frames_to_deoptimize) {
+      Deoptimizer::DeoptimizeFunction(*function,
+                                      LazyDeoptimizeReason::kDebugger, *code);
+    }
   }
 
   DebugScope debug_scope(this);
   DisableBreak no_recursive_break(this);
+  // An API call inside a restricted API_INTERRUPT (e.g. v8::Script::Compile
+  // syntax error) can throw with JS frames on the stack and pause here when
+  // pause-on-exceptions is active. All optimized JS frames were already
+  // lazy-deoptimized above, so re-allow side effects for ExceptionThrown /
+  // pause inspection.
+  AllowSideEffectsInInterruptHandler allow_side_effects(isolate_);
 
   {
     DirectHandle<Object> promise_object;
@@ -2709,6 +3025,7 @@ void Debug::OnException(DirectHandle<Object> exception,
       promise_object = isolate_->factory()->undefined_value();
     }
     RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebuggerCallback);
+    thread_local_.step_over_enters_functions_ = false;
     debug_delegate_->ExceptionThrown(
         v8::Utils::ToLocal(isolate_->native_context()),
         v8::Utils::ToLocal(exception), v8::Utils::ToLocal(promise_object),
@@ -2737,7 +3054,7 @@ void Debug::OnDebugBreak(DirectHandle<FixedArray> break_points_hit,
 
   std::vector<int> inspector_break_points_hit;
   // This array contains breakpoints installed using JS debug API.
-  uint32_t break_points_hit_count = break_points_hit->ulength().value();
+  const uint32_t break_points_hit_count = break_points_hit->length().value();
   for (uint32_t i = 0; i < break_points_hit_count; ++i) {
     Tagged<BreakPoint> break_point = Cast<BreakPoint>(break_points_hit->get(i));
     inspector_break_points_hit.push_back(break_point->id());
@@ -2747,6 +3064,7 @@ void Debug::OnDebugBreak(DirectHandle<FixedArray> break_points_hit,
     if (lastStepAction != StepAction::StepNone) {
       break_reasons.Add(debug::BreakReason::kStep);
     }
+    thread_local_.step_over_enters_functions_ = false;
     debug_delegate_->BreakProgramRequested(
         v8::Utils::ToLocal(isolate_->native_context()),
         inspector_break_points_hit, break_reasons);
@@ -2785,6 +3103,7 @@ debug::Location GetDebugLocation(DirectHandle<Script> script,
 
 bool Debug::IsFunctionBlackboxed(DirectHandle<Script> script, const int start,
                                  const int end) {
+  if (!debug_delegate_) return false;
   debug::Location start_location = GetDebugLocation(script, start);
   debug::Location end_location = GetDebugLocation(script, end);
   return debug_delegate_->IsFunctionBlackboxed(
@@ -2807,6 +3126,21 @@ bool Debug::ShouldEnterFunction(DirectHandle<SharedFunctionInfo> shared) {
       ToApiHandle<debug::Script>(script),
       GetDebugLocation(script, shared->StartPosition()),
       GetDebugLocation(script, shared->EndPosition()));
+}
+
+bool Debug::IsTargetStepFrame(int frame_count,
+                              DirectHandle<SharedFunctionInfo> shared) {
+  switch (last_step_action()) {
+    case StepNone:
+      return false;
+    case StepInto:
+      return true;
+    case StepOut:
+      return frame_count <= thread_local_.target_frame_count_;
+    case StepOver:
+      return frame_count <= thread_local_.target_frame_count_ ||
+             (step_over_enters_functions() && ShouldEnterFunction(shared));
+  }
 }
 
 bool Debug::IsBlackboxed(DirectHandle<SharedFunctionInfo> shared) {
@@ -2898,17 +3232,29 @@ void Debug::ProcessCompileEvent(bool has_compile_error,
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
   // Ignore temporary scripts.
   if (script->id() == Script::kTemporaryScriptId) return;
-  // Attach the correct debug id to the script. The debug id is used by the
-  // inspector to filter scripts by native context.
-  script->set_context_data(isolate_->native_context()->debug_context_id());
-  if (ignore_events()) return;
   if (!script->IsSubjectToDebugging()) return;
+  if (!isolate_->context().is_null()) {
+    Tagged<Object> debug_context_id =
+        isolate_->raw_native_context()->debug_context_id();
+    if (IsSmi(debug_context_id) && Smi::ToInt(debug_context_id) > 0) {
+      RecordScriptContext(script);
+    }
+  }
+  if (ignore_events()) return;
   if (!debug_delegate_) return;
   SuppressDebug while_processing(this);
   DebugScope debug_scope(this);
   HandleScope scope(isolate_);
   DisableBreak no_recursive_break(this);
+  // Re-allowing JS for the compile-event callback inside a no-JS scope or an
+  // API interrupt (where DisallowJavascriptExecution may be disabled or already
+  // overridden) can run script that invalidates optimized-code assumptions.
+  if (!AllowJavascriptExecution::IsAllowed(isolate_) ||
+      isolate_->is_executing_api_interrupt()) {
+    Deoptimizer::DeoptimizeTopmostFrame(isolate_);
+  }
   AllowJavascriptExecution allow_script(isolate_);
+  AllowSideEffectsInInterruptHandler allow_side_effects(isolate_);
   {
     RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebuggerCallback);
     debug_delegate_->ScriptCompiled(ToApiHandle<debug::Script>(script),
@@ -2931,6 +3277,7 @@ int Debug::CurrentFrameCount() {
 }
 
 void Debug::SetDebugDelegate(debug::DebugDelegate* delegate) {
+  DCHECK(!isolate_->serializer_enabled() || delegate == nullptr);
   debug_delegate_ = delegate;
   UpdateState();
 }
@@ -2940,6 +3287,7 @@ void Debug::UpdateState() {
   bool is_active = debug_delegate_ != nullptr;
   if (is_active == is_active_) return;
   if (is_active) {
+    DCHECK(!isolate_->serializer_enabled());
     // Note that the debug context could have already been loaded to
     // bootstrap test cases.
     isolate_->compilation_cache()->DisableScriptAndEval();
@@ -2960,25 +3308,183 @@ void Debug::UpdateHookOnFunctionCall() {
       step_over_enters_functions() ||
       isolate_->debug_execution_mode() == DebugInfo::kSideEffects ||
       thread_local_.break_on_next_function_call_;
+  UpdateResumeGeneratorCheckFlag();
 }
 
-void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
+void Debug::UpdateResumeGeneratorCheckFlag() {
+  isolate_->isolate_data()->set_has_debug_resume_generator_check(
+      hook_on_function_call_ || has_suspended_generator());
+}
+
+bool Debug::IsResumeGeneratorCheckFlagConsistent() const {
+  return isolate_->isolate_data()->has_debug_resume_generator_check() ==
+         (hook_on_function_call_ || has_suspended_generator());
+}
+
+void Debug::set_suspended_generator(Tagged<JSGeneratorObject> generator) {
+  thread_local_.suspended_generator_ = generator;
+  UpdateResumeGeneratorCheckFlag();
+}
+
+void Debug::clear_suspended_generator() {
+  thread_local_.suspended_generator_ = Smi::zero();
+  UpdateResumeGeneratorCheckFlag();
+}
+
+namespace {
+
+// Returns true if the topmost non-exit frame on the stack is a
+// non-deoptimizable CodeKind::BUILTIN frame. DebuggableStackFrameIterator is
+// insufficient here because it skips non-debuggable frames (including
+// CodeKind::BUILTIN frames).
+bool HasNonDeoptimizableBuiltinFrame(Isolate* isolate) {
+  for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
+    StackFrame* frame = it.frame();
+    switch (frame->type()) {
+      case StackFrame::ENTRY:
+      case StackFrame::CONSTRUCT_ENTRY:
+      case StackFrame::EXIT:
+      case StackFrame::BUILTIN_EXIT:
+      case StackFrame::API_CALLBACK_EXIT:
+      case StackFrame::API_CONSTRUCT_EXIT:
+      case StackFrame::API_NAMED_ACCESSOR_EXIT:
+      case StackFrame::API_INDEXED_ACCESSOR_EXIT:
+      case StackFrame::INTERNAL:
+      case StackFrame::NATIVE:
+      case StackFrame::NO_FRAME_TYPE:
+#if V8_ENABLE_WEBASSEMBLY
+      case StackFrame::WASM_EXIT:
+#endif  // V8_ENABLE_WEBASSEMBLY
+        continue;
+
+      case StackFrame::INTERPRETED:
+      case StackFrame::BASELINE:
+      case StackFrame::MAGLEV:
+      case StackFrame::IRREGEXP:
+#if V8_ENABLE_WEBASSEMBLY
+      case StackFrame::WASM:
+      case StackFrame::WASM_TO_JS:
+      case StackFrame::WASM_JSPI:
+#if V8_ENABLE_DRUMBRAKE
+      case StackFrame::WASM_INTERPRETER_ENTRY:
+#endif  // V8_ENABLE_DRUMBRAKE
+      case StackFrame::WASM_DEBUG_BREAK:
+      case StackFrame::WASM_STACK_ENTRY:
+      case StackFrame::WASM_STACK_EXIT:
+      case StackFrame::WASM_LIFTOFF_SETUP:
+#endif  // V8_ENABLE_WEBASSEMBLY
+        return false;
+
+      case StackFrame::TURBOFAN_JS:
+      case StackFrame::STUB:
+      case StackFrame::TURBOFAN_STUB_WITH_CONTEXT:
+      case StackFrame::BUILTIN_CONTINUATION:
+      case StackFrame::JAVASCRIPT_BUILTIN_CONTINUATION:
+      case StackFrame::JAVASCRIPT_BUILTIN_CONTINUATION_WITH_CATCH:
+      case StackFrame::CONSTRUCT:
+      case StackFrame::FAST_CONSTRUCT:
+      case StackFrame::BUILTIN:
+#if V8_ENABLE_WEBASSEMBLY
+      case StackFrame::JS_TO_WASM:
+      case StackFrame::C_WASM_ENTRY:
+#endif  // V8_ENABLE_WEBASSEMBLY
+        return frame->LookupCode()->kind() == CodeKind::BUILTIN;
+
+      case StackFrame::NUMBER_OF_TYPES:
+      case StackFrame::MANUAL:
+        UNREACHABLE();
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+bool Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
                              v8::debug::BreakReasons break_reasons) {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
   // Ignore debug break during bootstrapping.
-  if (isolate_->bootstrapper()->IsActive()) return;
+  if (isolate_->bootstrapper()->IsActive()) return false;
   // Just continue if breaks are disabled.
-  if (break_disabled() || IsRestartFrameScheduled()) return;
+  if (break_disabled() || IsRestartFrameScheduled()) return false;
   // Ignore debug break if debugger is not active.
-  if (!is_active()) return;
+  if (!is_active()) return false;
 
   StackLimitCheck check(isolate_);
-  if (check.HasOverflowed()) return;
+  if (check.HasOverflowed()) return false;
+
+  // A debugger pause can execute arbitrary JS and mutate heap state, so
+  // deoptimize the topmost optimized JS frame to discard load-eliminated state.
+  Deoptimizer::DeoptimizeTopmostFrame(isolate_);
 
   HandleScope scope(isolate_);
   MaybeHandle<FixedArray> break_points;
   {
+    const bool has_non_deoptimizable_builtin_frame =
+        isolate_->is_executing_api_interrupt() &&
+        HasNonDeoptimizableBuiltinFrame(isolate_);
+
+    // Defers the break to the first non-blackboxed debuggable frame starting at
+    // |caller_it| (or schedules BreakOnNextFunctionCall if |caller_it| is
+    // done()). Callers must position |caller_it| at the first candidate caller
+    // frame.
+    auto defer_break = [&](DebuggableStackFrameIterator& caller_it) -> bool {
+      if (ignore_events()) return false;
+      const bool is_oom_break =
+          break_reasons.contains(v8::debug::BreakReason::kOOM);
+      thread_local_.scheduled_break_on_next_function_call_.Add(break_reasons);
+      SetBreakOnNextFunctionCall();
+      for (; !caller_it.done(); caller_it.Advance()) {
+#if V8_ENABLE_WEBASSEMBLY
+        if (caller_it.frame()->is_wasm()) {
+          wasm::WasmCodeRefScope code_ref_scope;
+#if V8_ENABLE_DRUMBRAKE
+          if (caller_it.frame()->is_wasm_interpreter_entry()) continue;
+#endif  // V8_ENABLE_DRUMBRAKE
+          WasmFrame* caller_wasm = WasmFrame::cast(caller_it.frame());
+          if (!caller_wasm->wasm_code()->is_inspectable()) continue;
+          wasm::DebugInfo* debug_info =
+              caller_wasm->native_module()->GetDebugInfo();
+          if (!is_oom_break && debug_info->IsFrameBlackboxed(caller_wasm)) {
+            continue;
+          }
+          debug_info->PrepareStepOutTo(caller_wasm);
+          break;
+        }
+#endif  // V8_ENABLE_WEBASSEMBLY
+        JavaScriptFrame* js_frame = JavaScriptFrame::cast(caller_it.frame());
+        Tagged<Code> code = js_frame->LookupCode();
+        if (js_frame->is_optimized() && !code->marked_for_deoptimization()) {
+          Deoptimizer::DeoptimizeFunction(
+              js_frame->function(), LazyDeoptimizeReason::kDebugger, code);
+        }
+        HandleScope inner_scope(isolate_);
+        std::vector<Handle<SharedFunctionInfo>> infos;
+        js_frame->GetFunctions(&infos);
+        bool flooded = false;
+        for (; !infos.empty(); infos.pop_back()) {
+          Handle<SharedFunctionInfo> info = infos.back();
+          if (!info->IsSubjectToDebugging()) continue;
+          if (!is_oom_break && IsBlackboxed(info)) continue;
+          FloodWithOneShotIncludingBlackboxed(info);
+          flooded = true;
+          break;
+        }
+        if (flooded) break;
+      }
+      return true;
+    };
+
     DebuggableStackFrameIterator it(isolate_);
+    // Non-deoptimizable CodeKind::BUILTIN frames above the top debuggable
+    // frame cannot be deoptimized on-stack. Defer the pause until control
+    // returns to a debuggable caller frame (or the next function call if no
+    // debuggable frame is on the stack) so JavaScript executed during the
+    // pause cannot invalidate load-eliminated state in the builtin frame.
+    if (has_non_deoptimizable_builtin_frame) {
+      return defer_break(it);
+    }
+
     // We can get here when the early steps of processing microtasks find
     // a pending interrupt request for an OOM callback; in that case there
     // is no debuggable frame on the stack.
@@ -2988,19 +3494,6 @@ void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
     if (frame && IsJSFunction(frame->function())) {
       DirectHandle<JSFunction> function(frame->function(), isolate_);
       DirectHandle<SharedFunctionInfo> shared(function->shared(), isolate_);
-
-      // If the top frame is optimized, deoptimize it. A debugger pause can
-      // execute arbitrary JS (e.g. via evaluation or inspector listeners),
-      // which can modify heap state (like detaching typed arrays). We must
-      // deoptimize the execution stack to discard any load-eliminated values
-      // (like backing store pointers or array lengths) that could be
-      // invalidated. We only need to deoptimize the topmost frame because any
-      // caller frames are at a call site, which acts as a memory serialization
-      // barrier, forcing them to reload all heap state upon return anyway.
-      if (frame->is_optimized()) {
-        Deoptimizer::DeoptimizeFunction(
-            *function, LazyDeoptimizeReason::kDebugger, frame->LookupCode());
-      }
 
       // Don't stop in builtin and blackboxed functions. The exception are OOM
       // breaks: They are a last resort before the process dies and the
@@ -3012,7 +3505,7 @@ void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
           (ignore_break_mode == kIgnoreIfTopFrameBlackboxed
                ? IsBlackboxed(shared)
                : AllFramesOnStackAreBlackboxed());
-      if (ignore_break) return;
+      if (ignore_break) return false;
 
       // kScheduled and kOOM breaks are triggered by the stack check. While we
       // could pause here, the JSFunction didn't have time yet to create and
@@ -3025,10 +3518,10 @@ void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
       if ((break_reasons.contains(v8::debug::BreakReason::kScheduled) ||
            break_reasons.contains(v8::debug::BreakReason::kOOM)) &&
           BreakLocation::IsPausedInJsFunctionEntry(frame)) {
-        if (ignore_events()) return;
+        if (ignore_events()) return false;
         thread_local_.scheduled_break_on_next_function_call_.Add(break_reasons);
         FloodWithOneShotIncludingBlackboxed(handle(*shared, isolate_));
-        return;
+        return true;
       }
 
       Handle<DebugInfo> debug_info;
@@ -3041,20 +3534,24 @@ void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
         BreakLocation::AllAtCurrentStatement(debug_info, frame,
                                              &break_locations);
 
-        if (IsMutedAtAnyBreakLocation(shared, break_locations)) {
+        if (!break_reasons.contains(v8::debug::BreakReason::kOOM) &&
+            IsMutedAtAnyBreakLocation(shared, break_locations)) {
           // If we get to this point, a break was triggered because e.g. of
           // a debugger statement, an assert, .. . However, we do not stop
           // if this position "is muted", which happens if a conditional
-          // breakpoint at this point evaluated to false.
-          return;
+          // breakpoint at this point evaluated to false. The exception are
+          // OOM breaks: They are a last resort before the process dies and
+          // the inspector relies on them to happen.
+          return false;
         }
       }
 #if V8_ENABLE_WEBASSEMBLY
     } else if (!it.done() && it.frame()->is_wasm()) {
+      bool is_interpreter_entry = false;
 #if V8_ENABLE_DRUMBRAKE
-      if (!it.frame()->is_wasm_interpreter_entry())
+      is_interpreter_entry = it.frame()->is_wasm_interpreter_entry();
 #endif  // V8_ENABLE_DRUMBRAKE
-      {
+      if (!is_interpreter_entry) {
         WasmFrame* wasm_frame = WasmFrame::cast(it.frame());
         wasm::WasmCodeRefScope code_ref_scope;
         // Optimized Wasm frames cannot be deoptimized on-stack at loop stack
@@ -3063,43 +3560,8 @@ void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
         // pause cannot invalidate load-eliminated state in the optimized Wasm
         // frame.
         if (!wasm_frame->wasm_code()->is_liftoff()) {
-          if (ignore_events()) return;
-          thread_local_.scheduled_break_on_next_function_call_.Add(
-              break_reasons);
-          SetBreakOnNextFunctionCall();
-          for (it.Advance(); !it.done(); it.Advance()) {
-            if (it.frame()->is_wasm()) {
-#if V8_ENABLE_DRUMBRAKE
-              if (it.frame()->is_wasm_interpreter_entry()) continue;
-#endif  // V8_ENABLE_DRUMBRAKE
-              WasmFrame* caller_wasm = WasmFrame::cast(it.frame());
-              if (!caller_wasm->wasm_code()->is_inspectable()) continue;
-              wasm::DebugInfo* debug_info =
-                  caller_wasm->native_module()->GetDebugInfo();
-              if (debug_info->IsFrameBlackboxed(caller_wasm)) continue;
-              debug_info->PrepareStepOutTo(caller_wasm);
-              break;
-            }
-            JavaScriptFrame* js_frame = JavaScriptFrame::cast(it.frame());
-            if (js_frame->is_optimized()) {
-              Deoptimizer::DeoptimizeFunction(js_frame->function(),
-                                              LazyDeoptimizeReason::kDebugger,
-                                              js_frame->LookupCode());
-            }
-            HandleScope inner_scope(isolate_);
-            std::vector<Handle<SharedFunctionInfo>> infos;
-            js_frame->GetFunctions(&infos);
-            bool flooded = false;
-            for (; !infos.empty(); infos.pop_back()) {
-              Handle<SharedFunctionInfo> info = infos.back();
-              if (IsBlackboxed(info)) continue;
-              FloodWithOneShot(info);
-              flooded = true;
-              break;
-            }
-            if (flooded) break;
-          }
-          return;
+          it.Advance();
+          return defer_break(it);
         }
       }
 #endif  // V8_ENABLE_WEBASSEMBLY
@@ -3112,9 +3574,15 @@ void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
   ClearStepping();
 
   DebugScope debug_scope(this);
+  // Breaks scheduled through an API interrupt (Debugger.pause, OOM) arrive here
+  // with interrupt-handler side effects disallowed. DeoptimizeTopmostFrame
+  // above has already invalidated the interrupted frame's optimized
+  // assumptions, so re-allow side effects for OnDebugBreak.
+  AllowSideEffectsInInterruptHandler allow_side_effects(isolate_);
   OnDebugBreak(break_points.is_null() ? isolate_->factory()->empty_fixed_array()
                                       : break_points.ToHandleChecked(),
                lastStepAction, break_reasons);
+  return true;
 }
 
 #ifdef DEBUG
@@ -3228,7 +3696,14 @@ void Debug::UpdateDebugInfosForExecutionMode() {
       DCHECK(debug_info->shared()->HasBytecodeArray());
       if (current_debug_execution_mode == DebugInfo::kBreakpoints) {
         ClearSideEffectChecks(debug_info);
-        ApplyBreakPoints(debug_info);
+        if (!debug_info->HasBreakInfo() &&
+            debug_info->side_effect_state() !=
+                DebugInfo::kRequiresRuntimeChecks) {
+          debug_info->ClearBreakInfo(isolate_);
+          if (debug_info->IsEmpty()) it.DeleteNext();
+        } else {
+          ApplyBreakPoints(debug_info);
+        }
       } else {
         ClearBreakPoints(debug_info);
         ApplySideEffectChecks(debug_info);
@@ -3299,6 +3774,7 @@ void Debug::StopSideEffectCheckMode() {
 
   // Update debug infos to have correct execution mode.
   UpdateDebugInfosForExecutionMode();
+  if (!is_active_) Unload();
 }
 
 void Debug::ApplySideEffectChecks(DirectHandle<DebugInfo> debug_info) {
@@ -3313,6 +3789,7 @@ void Debug::ApplySideEffectChecks(DirectHandle<DebugInfo> debug_info) {
 void Debug::ClearSideEffectChecks(DirectHandle<DebugInfo> debug_info) {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
   DCHECK(debug_info->HasInstrumentedBytecodeArray());
+  DCHECK_EQ(debug_info->DebugExecutionMode(), DebugInfo::kSideEffects);
   Handle<BytecodeArray> debug_bytecode(debug_info->DebugBytecodeArray(isolate_),
                                        isolate_);
   DirectHandle<BytecodeArray> original(
@@ -3324,6 +3801,7 @@ void Debug::ClearSideEffectChecks(DirectHandle<DebugInfo> debug_info) {
     debug_bytecode->set(it.current_offset(),
                         original->get(it.current_offset()));
   }
+  debug_info->SetDebugExecutionMode(DebugInfo::kBreakpoints);
 }
 
 bool Debug::PerformSideEffectCheck(DirectHandle<JSFunction> function,
@@ -3363,8 +3841,10 @@ bool Debug::PerformSideEffectCheck(DirectHandle<JSFunction> function,
       // If function has bytecode array then prepare function for debug
       // execution to perform runtime side effect checks.
       DCHECK(shared->is_compiled());
-      PrepareFunctionForDebugExecution(shared);
-      ApplySideEffectChecks(debug_info);
+      PrepareFunctionForDebugExecution(debug_info);
+      if (debug_info->DebugExecutionMode() != DebugInfo::kSideEffects) {
+        ApplySideEffectChecks(debug_info);
+      }
       return true;
     }
     case DebugInfo::kHasNoSideEffect:
@@ -3532,8 +4012,9 @@ bool Debug::PerformSideEffectCheckAtBytecode(InterpretedFrame* frame) {
   std::optional<Tagged<DebugInfo>> debug_info = TryGetDebugInfo(shared);
   SBXCHECK(debug_info.has_value() &&
            debug_info.value()->HasInstrumentedBytecodeArray());
-  SBXCHECK_EQ(debug_info.value()->DebugBytecodeArray(isolate_),
-              frame->GetBytecodeArray());
+  Tagged<BytecodeArray> debug_bytecode =
+      debug_info.value()->DebugBytecodeArray(isolate_);
+  SBXCHECK_EQ(debug_bytecode, frame->GetBytecodeArray());
   Tagged<BytecodeArray> bytecode_array =
       debug_info.value()->OriginalBytecodeArray(isolate_);
   int offset = frame->GetBytecodeOffset();
@@ -3610,6 +4091,21 @@ bool Debug::IsTemporaryObject(DirectHandle<HeapObject> object) const {
 
 void Debug::PrepareRestartFrame(JavaScriptFrame* frame,
                                 int inlined_frame_index) {
+  ClearStepping();
+
+  FrameSummaries summaries = frame->Summarize();
+  CHECK_GE(inlined_frame_index, 0);
+  CHECK_LT(inlined_frame_index, summaries.size());
+  const FrameSummary& summary = summaries.frames[inlined_frame_index];
+  CHECK(summary.IsJavaScript());
+  CHECK(!summary.is_constructor());
+  if (inlined_frame_index == 0) {
+    CHECK(!frame->IsConstructor());
+  }
+  Handle<SharedFunctionInfo> shared(summary.AsJavaScript().function()->shared(),
+                                    isolate_);
+  CHECK(!IsClassConstructor(shared->kind()));
+
   if (frame->is_optimized()) {
     Deoptimizer::DeoptimizeFunction(frame->function(),
                                     LazyDeoptimizeReason::kDebugger,
@@ -3617,12 +4113,18 @@ void Debug::PrepareRestartFrame(JavaScriptFrame* frame,
   }
 
   thread_local_.restart_frame_id_ = frame->id();
-  thread_local_.restart_inline_frame_index_ = inlined_frame_index;
+  thread_local_.restart_inline_frame_index_ =
+      summaries.GetJSFrameIndex(inlined_frame_index);
 
-  // TODO(crbug.com/1303521): A full "StepInto" is probably not needed. Get the
-  // necessary bits out of PrepareSTep into a separate method or fold them
-  // into Debug::PrepareRestartFrame.
-  PrepareStep(StepInto);
+  thread_local_.last_step_action_ = StepInto;
+  thread_local_.last_statement_position_ = kNoSourcePosition;
+  thread_local_.last_bytecode_offset_ = kFunctionEntryBytecodeOffset;
+  thread_local_.last_frame_count_ = -1;
+  thread_local_.target_frame_count_ = -1;
+  clear_suspended_generator();
+
+  FloodWithOneShot(shared);
+  UpdateHookOnFunctionCall();
 }
 
 }  // namespace internal

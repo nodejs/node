@@ -1225,4 +1225,43 @@ TEST_F(HeapSnapshotScopesTest, WithStatement) {
   CheckContextSlots(inner_fn);
 }
 
+TEST_F(HeapSnapshotScopesTest, ConsStringScriptSource) {
+  Factory* factory = i_isolate()->factory();
+  for (bool two_byte : {false, true}) {
+    const char* part1 = "function outer() {\n  let outerCaptured = '";
+    const char* part2 = two_byte
+                            ? "\xe2\x98\x83';\n  return function inner() {\n"
+                              "    return outerCaptured;\n  };\n}\nouter();\n"
+                            : "ok';\n  return function inner() {\n"
+                              "    return outerCaptured;\n  };\n}\nouter();\n";
+    std::string full_source = std::string(part1) + part2;
+    DirectHandle<JSFunction> inner_fn = RunJSForClosure(full_source.c_str());
+
+    DirectHandle<Script> script(Cast<Script>(inner_fn->shared()->script()),
+                                i_isolate());
+    DirectHandle<String> first = factory->NewStringFromAsciiChecked(part1);
+    DirectHandle<String> second =
+        factory->NewStringFromUtf8(part2).ToHandleChecked();
+    DirectHandle<String> cons_source =
+        factory->NewConsString(first, second).ToHandleChecked();
+    ASSERT_FALSE(cons_source->IsFlat());
+    ASSERT_EQ(two_byte, !cons_source->IsOneByteRepresentation());
+    script->set_source(*cons_source);
+
+    TakeHeapSnapshot();
+
+    // Reparsing for snapshot scopes must not flatten the ConsString on-heap.
+    EXPECT_FALSE(cons_source->IsFlat());
+
+    const SnapshotSourceScopeData* inner_scope = GetScopeForClosure(*inner_fn);
+    ASSERT_NE(nullptr, inner_scope);
+    const SnapshotSourceScopeData* outer_scope = inner_scope->parent;
+    ASSERT_NE(nullptr, outer_scope);
+    const VariableDefinition* outer_captured =
+        outer_scope->FindVariable("outerCaptured");
+    ASSERT_NE(nullptr, outer_captured);
+    AssertUses(outer_captured, {inner_scope});
+  }
+}
+
 }  // namespace v8::internal

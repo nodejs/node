@@ -78,8 +78,8 @@ V8_OBJECT class JSLocale : public JSObject {
                                       DirectHandle<JSLocale> locale);
   static DirectHandle<Object> NumberingSystem(Isolate* isolate,
                                               DirectHandle<JSLocale> locale);
-  static DirectHandle<String> ToString(Isolate* isolate,
-                                       DirectHandle<JSLocale> locale);
+  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<String> ToString(
+      Isolate* isolate, DirectHandle<JSLocale> locale);
   static std::string ToString(DirectHandle<JSLocale> locale);
 
   // Help function to validate locale by other Intl objects.

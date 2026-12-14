@@ -19,6 +19,7 @@
 #include "src/__support/CPP/iterator.h"
 #include "src/__support/CPP/type_traits/is_trivially_copyable.h"
 #include "src/__support/libc_assert.h"
+#include "src/__support/macros/attributes.h"
 #include "src/__support/macros/config.h"
 #include "src/string/memory_utils/inline_memset.h"
 
@@ -26,7 +27,7 @@ namespace LIBC_NAMESPACE_DECL {
 
 /// A fixed size data store backed by an underlying cpp::array data structure.
 /// It supports vector-like API but is not resizable like a vector.
-template <typename T, size_t CAPACITY> class FixedVector {
+template <typename T, size_t CAPACITY> class LIBC_GSL_OWNER FixedVector {
   static_assert(cpp::is_trivially_copyable_v<T>,
                 "Non-trivially-copyable types not currently supported!");
   cpp::array<T, CAPACITY> store;
@@ -62,12 +63,12 @@ public:
     return true;
   }
 
-  LIBC_INLINE constexpr const T &back() const {
+  LIBC_INLINE constexpr const T &back() const LIBC_LIFETIMEBOUND {
     LIBC_ASSERT(!empty());
     return store[item_count - 1];
   }
 
-  LIBC_INLINE constexpr T &back() {
+  LIBC_INLINE constexpr T &back() LIBC_LIFETIMEBOUND {
     LIBC_ASSERT(!empty());
     return store[item_count - 1];
   }
@@ -80,12 +81,13 @@ public:
     return true;
   }
 
-  LIBC_INLINE constexpr T &operator[](size_t idx) {
+  LIBC_INLINE constexpr T &operator[](size_t idx) LIBC_LIFETIMEBOUND {
     LIBC_ASSERT(idx < item_count);
     return store[idx];
   }
 
-  LIBC_INLINE constexpr const T &operator[](size_t idx) const {
+  LIBC_INLINE constexpr const T &
+  operator[](size_t idx) const LIBC_LIFETIMEBOUND {
     LIBC_ASSERT(idx < item_count);
     return store[idx];
   }
@@ -112,16 +114,24 @@ public:
     store->reset();
   }
 
-  LIBC_INLINE constexpr reverse_iterator rbegin() {
+  LIBC_INLINE constexpr reverse_iterator rbegin() LIBC_LIFETIMEBOUND {
     return reverse_iterator(begin() + item_count);
   }
-  LIBC_INLINE constexpr reverse_iterator rend() { return store.rend(); }
+  LIBC_INLINE constexpr reverse_iterator rend() LIBC_LIFETIMEBOUND {
+    return store.rend();
+  }
 
-  LIBC_INLINE constexpr iterator begin() { return store.begin(); }
-  LIBC_INLINE constexpr iterator end() { return begin() + item_count; }
+  LIBC_INLINE constexpr iterator begin() LIBC_LIFETIMEBOUND {
+    return store.begin();
+  }
+  LIBC_INLINE constexpr iterator end() LIBC_LIFETIMEBOUND {
+    return begin() + item_count;
+  }
 
-  LIBC_INLINE constexpr const_iterator begin() const { return store.begin(); }
-  LIBC_INLINE constexpr const_iterator end() const {
+  LIBC_INLINE constexpr const_iterator begin() const LIBC_LIFETIMEBOUND {
+    return store.begin();
+  }
+  LIBC_INLINE constexpr const_iterator end() const LIBC_LIFETIMEBOUND {
     return begin() + item_count;
   }
 };

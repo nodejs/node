@@ -4,11 +4,14 @@
 
 #include "include/cppgc/allocation.h"
 #include "include/cppgc/garbage-collected.h"
+#include "include/cppgc/liveness-broker.h"
+#include "include/cppgc/persistent.h"
 #include "include/cppgc/prefinalizer.h"
 #include "include/v8-cppgc.h"
 #include "include/v8-traced-handle.h"
 #include "src/api/api-inl.h"
 #include "src/base/platform/platform.h"
+#include "src/execution/isolate-inl.h"
 #include "src/handles/global-handles.h"
 #include "src/heap/cppgc-internal/marker.h"
 #include "src/heap/cppgc-internal/visitor.h"
@@ -441,20 +444,62 @@ TEST_F(TracedReferencePreFinalizerTest,
   EXPECT_NE(ref1, ref2);
 }
 
+#ifdef DEBUG
+namespace {
+
+class ResettingWeakCallback final
+    : public cppgc::GarbageCollected<ResettingWeakCallback> {
+ public:
+  ResettingWeakCallback(v8::Isolate* isolate, v8::Local<v8::Object> value)
+      : value_(isolate, value) {}
+
+  void Trace(cppgc::Visitor* visitor) const {
+    visitor->Trace(value_);
+    visitor->RegisterWeakCallbackMethod<ResettingWeakCallback,
+                                        &ResettingWeakCallback::WeakCallback>(
+        this);
+  }
+
+  void WeakCallback(const cppgc::LivenessBroker&) { value_.Reset(); }
+
+ private:
+  v8::TracedReference<v8::Object> value_;
+};
+
+}  // namespace
+
+using TracedReferenceWeakCallbackDeathTest = UnifiedHeapTest;
+
+TEST_F(TracedReferenceWeakCallbackDeathTest, WeakCallbackResetFailsWithDcheck) {
+  cppgc::Persistent<ResettingWeakCallback> holder;
+  {
+    v8::HandleScope handles(v8_isolate());
+    holder = cppgc::MakeGarbageCollected<ResettingWeakCallback>(
+        allocation_handle(), v8_isolate(), v8::Object::New(v8_isolate()));
+  }
+
+  EXPECT_DEATH_IF_SUPPORTED(
+      CollectGarbageWithoutEmbedderStack(cppgc::Heap::SweepingType::kAtomic),
+      "");
+}
+#endif  // DEBUG
+
 namespace {
 
 class ConcurrentMarkerThread final : public v8::base::Thread {
  public:
   ConcurrentMarkerThread(
-      cppgc::Visitor& visitor,
+      Isolate* isolate, cppgc::Visitor& visitor,
       const std::vector<v8::TracedReference<v8::Object>>& refs,
       std::atomic<bool>& stop)
       : v8::base::Thread(Options("ConcurrentMarkerThread")),
+        isolate_(isolate),
         visitor_(visitor),
         refs_(refs),
         stop_(stop) {}
 
   void Run() override {
+    SetCurrentIsolateScope isolate_scope(isolate_);
     while (!stop_.load(std::memory_order_relaxed)) {
       for (const auto& ref : refs_) {
         visitor_.Trace(ref);
@@ -463,6 +508,7 @@ class ConcurrentMarkerThread final : public v8::base::Thread {
   }
 
  private:
+  Isolate* isolate_;
   cppgc::Visitor& visitor_;
   const std::vector<v8::TracedReference<v8::Object>>& refs_;
   std::atomic<bool>& stop_;
@@ -492,8 +538,8 @@ TEST_F(TracedReferenceUnifiedHeapTest, Regress40059554) {
   SimulateIncrementalMarking(false);
 
   std::atomic<bool> stop{false};
-  ConcurrentMarkerThread marker_thread(cpp_heap().AsBase().marker()->Visitor(),
-                                       refs, stop);
+  ConcurrentMarkerThread marker_thread(
+      i_isolate(), cpp_heap().AsBase().marker()->Visitor(), refs, stop);
   CHECK(marker_thread.Start());
 
   // Create new references while the concurrent marker is already active. This

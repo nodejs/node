@@ -93,8 +93,9 @@ void SamplingHeapProfiler::SampleObject(Address soon_object, size_t size) {
   DCHECK(obj.is_null() ||
          (IsSmi(*obj) ||
           (V8_EXTERNAL_CODE_SPACE_BOOL &&
-           TrustedHeapLayout::InCodeSpace(heap_object)) ||
-          TrustedHeapLayout::InTrustedSpace(heap_object) || !IsTheHole(*obj)));
+           TrustedHeapLayout::InCodeSpace(isolate_, heap_object)) ||
+          TrustedHeapLayout::InTrustedSpace(isolate_, heap_object) ||
+          !IsTheHole(*obj)));
   auto loc = Local<v8::Value>::FromSlot(obj.location());
 
   // Record the current sampling interval so that this sample is scaled
@@ -120,8 +121,8 @@ void SamplingHeapProfiler::OnWeakCallback(
     const WeakCallbackInfo<Sample>& data) {
   Sample* sample = data.GetParameter();
   Heap* heap = reinterpret_cast<Isolate*>(data.GetIsolate())->heap();
-  bool is_minor_gc = Heap::IsYoungGenerationCollector(
-      heap->current_or_last_garbage_collector());
+  bool is_minor_gc =
+      heap->current_or_last_garbage_collector() == GarbageCollector::SCAVENGER;
   bool should_keep_sample =
       is_minor_gc
           ? (sample->profiler->flags_ &

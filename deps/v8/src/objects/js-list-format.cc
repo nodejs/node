@@ -87,7 +87,7 @@ MaybeDirectHandle<JSListFormat> JSListFormat::New(
   // 10. Let r be ResolveLocale(%ListFormat%.[[AvailableLocales]],
   // requestedLocales, opt, undefined, localeData).
   Intl::ResolvedLocale r;
-  if (!Intl::ResolveLocale(isolate, JSListFormat::GetAvailableLocales(),
+  if (!Intl::ResolveLocale(isolate, JSListFormat::GetAvailableLocales,
                            requested_locales, matcher, {})
            .To(&r)) {
     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
@@ -201,7 +201,7 @@ namespace {
 // Extract String from FixedArray into array of UnicodeString
 Maybe<std::vector<icu::UnicodeString>> ToUnicodeStringArray(
     Isolate* isolate, DirectHandle<FixedArray> array) {
-  const uint32_t length = array->ulength().value();
+  const uint32_t length = array->length().value();
   std::vector<icu::UnicodeString> result;
   for (uint32_t i = 0; i < length; i++) {
     Handle<Object> item(array->get(i), isolate);

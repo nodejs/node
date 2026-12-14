@@ -4,7 +4,9 @@
 
 #include "test/unittests/compiler/graph-unittest.h"
 
+#include "src/compiler/machine-operator.h"
 #include "src/compiler/node-properties.h"
+#include "src/compiler/pipeline.h"
 #include "src/heap/factory.h"
 #include "src/objects/objects-inl.h"  // TODO(everyone): Make typer.h IWYU compliant.
 #include "test/unittests/compiler/node-test-utils.h"
@@ -163,6 +165,29 @@ TEST_F(GraphTest, NewNode) {
   EXPECT_NE(n0->id(), n1->id());
   EXPECT_EQ(&kDummyOperator, n0->op());
   EXPECT_EQ(&kDummyOperator, n1->op());
+}
+
+// Hashes the graph of p + a + b, where equal constants share a node.
+int HashSumForPGO(Zone* zone, int64_t a, int64_t b) {
+  CommonOperatorBuilder common(zone);
+  MachineOperatorBuilder machine(zone);
+  TFGraph graph(zone);
+  Node* start = graph.NewNode(common.Start(1));
+  Node* p = graph.NewNode(common.Parameter(0), start);
+  Node* const_a = graph.NewNode(common.Int64Constant(a));
+  Node* const_b = a == b ? const_a : graph.NewNode(common.Int64Constant(b));
+  Node* sum =
+      graph.NewNode(machine.Int64Add(),
+                    graph.NewNode(machine.Int64Add(), p, const_a), const_b);
+  Node* ret =
+      graph.NewNode(common.Return(), graph.NewNode(common.Int32Constant(0)),
+                    sum, start, start);
+  graph.SetEnd(graph.NewNode(common.End(1), ret));
+  return Pipeline::HashGraphForPGOForTesting(&graph);
+}
+
+TEST_F(GraphTest, HashForPGOIgnoresConstantSharing) {
+  EXPECT_EQ(HashSumForPGO(zone(), 8, 16), HashSumForPGO(zone(), 8, 8));
 }
 
 }  // namespace graph_unittest

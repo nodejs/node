@@ -72,8 +72,15 @@ builder2.addFunction('returnStructFuncRef', makeSig([], [wasmRefType(structFuncR
     kGCPrefix, kExprStructNew, structFuncRef,
 ]).exportFunc()
 
+const kJSArrayElementsOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('JS_ARRAY_TYPE'), 'elements');
+const kFixedArrayType = Sandbox.getInstanceTypeIdFor('FIXED_ARRAY_TYPE');
+const kFixedArrayLengthOffset = Sandbox.getFieldOffset(kFixedArrayType, 'length');
+const kFixedArrayObjectsOffset =
+    Sandbox.getFieldOffset(kFixedArrayType, 'objects');
+
 var arr = []
-var FIXED_ARRAY_MAP = read4(read4(addrOf(arr) + 0x8) - 1);
+var FIXED_ARRAY_MAP = read4(read4(addrOf(arr) + kJSArrayElementsOffset) - 1);
 
 var instance2 = builder2.instantiate({test: {write: write}});
 var exports2 = instance2.exports;
@@ -87,10 +94,10 @@ var startAddr = addrOf(exports2) - 0x5000
 var endAddr = startAddr + 0x5000;
 for(let i = startAddr; i < endAddr; i += 4) {
     if(read4(i) != FIXED_ARRAY_MAP) continue;
-    if(read4(i + 4) != (5 << 1)) continue;
-    if(read4(i + 8 + importIdx*4) == func_ref) {
+    if(read4(i + kFixedArrayLengthOffset) != (5 << 1)) continue;
+    if(read4(i + kFixedArrayObjectsOffset + importIdx*4) == func_ref) {
         // print('Found the function at: ' + i.toString(16));
-        write4(i + 8 + importIdx*4, 0);
+        write4(i + kFixedArrayObjectsOffset + importIdx*4, 0);
         break;
     }
 }

@@ -16,9 +16,9 @@ namespace generator {
 // when a throw arrives at the inlined call PC after the optimized code is
 // invalidated.
 transitioning javascript builtin GeneratorPrototypeNextLazyDeoptContinuation(
-    js-implicit context: NativeContext, receiver: JSAny)(generator: JSAny,
+    js-implicit context: NativeContext, receiver: JSAny)(
     exception: JSAny|TheHole, result: JSAny): JSAny {
-  const gen = UnsafeCast<JSGeneratorObject>(generator);
+  const gen = UnsafeCast<JSGeneratorObject>(receiver);
 
   // Exception path: close the generator and rethrow.
   typeswitch (exception) {
@@ -44,6 +44,90 @@ transitioning javascript builtin GeneratorPrototypeNextLazyDeoptContinuation(
   }
 
   return result;
+}
+
+extern builtin ResumeGeneratorTrampoline(Context, Object, JSGeneratorObject):
+    JSAny;
+extern builtin AsyncGeneratorReject(Context, JSAsyncGeneratorObject, JSAny):
+    JSAny;
+extern builtin AsyncFunctionReject(Context, JSAsyncFunctionObject, JSAny):
+    JSAny;
+@if(DEBUG)
+extern transitioning macro CodeStubAssembler::AssertIsStackOverflowError(
+    Context, Object): void;
+
+transitioning macro RejectAsyncResumeException<T: type>(
+    context: Context, generator: T, exception: JSAny): void;
+
+transitioning RejectAsyncResumeException<JSAsyncFunctionObject>(
+    context: Context, generator: JSAsyncFunctionObject,
+    exception: JSAny): void {
+  AsyncFunctionReject(context, generator, exception);
+}
+
+transitioning RejectAsyncResumeException<JSAsyncGeneratorObject>(
+    context: Context, generator: JSAsyncGeneratorObject,
+    exception: JSAny): void {
+  AsyncGeneratorReject(context, generator, exception);
+}
+
+transitioning RejectAsyncResumeException<JSGeneratorObject>(
+    context: Context, generator: JSGeneratorObject, exception: JSAny): void {
+  typeswitch (generator) {
+    case (asyncGen: JSAsyncGeneratorObject): {
+      AsyncGeneratorReject(context, asyncGen, exception);
+    }
+    case (asyncFun: JSAsyncFunctionObject): {
+      AsyncFunctionReject(context, asyncFun, exception);
+    }
+    case (JSGeneratorObject): {
+      unreachable;
+    }
+  }
+}
+
+// Resumes an async function or async generator via ResumeGeneratorTrampoline
+// and converts any pre-body StackOverflow into a rejection on its promise.
+transitioning macro
+CallResumeGeneratorTrampolineAndCatchImpl<T : type extends JSGeneratorObject>(
+    context: Context, generator: T, value: Object): void {
+  try {
+    ResumeGeneratorTrampoline(context, value, generator);
+  } catch (e, _message) deferred {
+    // Both async function and async generator bodies are wrapped in a
+    // try-catch/try-finally, so only a StackOverflow thrown in
+    // ResumeGeneratorTrampoline, the callee entry prologue, or an OSR entry
+    // prologue (which precedes exception handler setup) can reach this handler.
+    dcheck(generator.continuation != SmiConstant(kGeneratorClosed));
+    @if(DEBUG) {
+      AssertIsStackOverflowError(context, e);
+    }
+    // Close the generator before rejecting so that it is not left appearing
+    // suspended, and so subsequent requests in an async generator queue see a
+    // closed generator.
+    generator.continuation = SmiConstant(kGeneratorClosed);
+    RejectAsyncResumeException<T>(context, generator, e);
+  }
+}
+
+@export
+transitioning macro CallResumeGeneratorTrampolineAndCatch(
+    context: Context, generator: JSAsyncFunctionObject, value: Object): void {
+  CallResumeGeneratorTrampolineAndCatchImpl<JSAsyncFunctionObject>(
+      context, generator, value);
+}
+
+@export
+transitioning macro CallResumeGeneratorTrampolineAndCatch(
+    context: Context, generator: JSAsyncGeneratorObject, value: Object): void {
+  CallResumeGeneratorTrampolineAndCatchImpl<JSAsyncGeneratorObject>(
+      context, generator, value);
+}
+
+transitioning macro CallResumeGeneratorTrampolineAndCatch(
+    context: Context, generator: JSGeneratorObject, value: Object): void {
+  CallResumeGeneratorTrampolineAndCatchImpl<JSGeneratorObject>(
+      context, generator, value);
 }
 
 }  // namespace generator

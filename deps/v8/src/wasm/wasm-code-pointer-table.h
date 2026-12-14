@@ -116,9 +116,6 @@ class V8_EXPORT_PRIVATE WasmCodePointerTable
   // early if there's less than `threshold` many elements in the freelist.
   void SweepSegments(size_t threshold = 2 * kEntriesPerSegment);
 
-  // Add an entry for a native function address, used by the C API.
-  WasmCodePointer GetOrCreateHandleForNativeFunction(Address addr);
-
   // Compare the address of the entry.
   bool EntrypointEqualTo(WasmCodePointer index, Address address);
 
@@ -158,16 +155,10 @@ class V8_EXPORT_PRIVATE WasmCodePointerTable
   V8_INLINE uint32_t
   AllocateEntryFromFreelistNonAtomic(FreelistHead* freelist_head);
 
-  // Free all handles in the `native_function_map_`.
-  void FreeNativeFunctionHandles();
-
   std::atomic<FreelistHead> freelist_head_ = FreelistHead();
   // The mutex is used to avoid two threads from concurrently allocating
   // segments and using more memory than needed.
   base::Mutex segment_allocation_mutex_;
-
-  base::Mutex native_function_map_mutex_;
-  std::map<Address, WasmCodePointer> native_function_map_;
 
   friend class WasmCodePointerTableTest;
 };

@@ -8,9 +8,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <map>
+#include <type_traits>
+
 #include "src/base/macros.h"
-#include "src/compiler/node-observer.h"
-#include "src/compiler/opcodes.h"
+#include "src/common/globals.h"
 #include "src/wasm/compilation-environment.h"
 #include "src/wasm/wasm-opcodes.h"
 #include "test/common/wasm/wasm-macro-gen.h"
@@ -97,42 +102,6 @@ class TSSimd256VerifyScope {
   Isolate* isolate_ = nullptr;
   std::unique_ptr<compiler::turboshaft::WasmRevecVerifier> verifier_;
 };
-
-class SIMD256NodeObserver : public compiler::NodeObserver {
- public:
-  explicit SIMD256NodeObserver(
-      std::function<void(const compiler::Node*)> handler)
-      : handler_(handler) {
-    DCHECK(handler_);
-  }
-
-  Observation OnNodeCreated(const compiler::Node* node) override {
-    handler_(node);
-    return Observation::kContinue;
-  }
-
- private:
-  std::function<void(const compiler::Node*)> handler_;
-};
-
-class ObserveSIMD256Scope {
- public:
-  explicit ObserveSIMD256Scope(Isolate* isolate,
-                               compiler::NodeObserver* node_observer)
-      : isolate_(isolate), node_observer_(node_observer) {
-    DCHECK_NOT_NULL(isolate_);
-    DCHECK_NULL(isolate_->node_observer());
-    isolate_->set_node_observer(node_observer_);
-  }
-
-  ~ObserveSIMD256Scope() {
-    DCHECK_NOT_NULL(isolate_->node_observer());
-    isolate_->set_node_observer(nullptr);
-  }
-
-  Isolate* isolate_;
-  compiler::NodeObserver* node_observer_;
-};
 #endif  // V8_ENABLE_WASM_SIMD256_REVEC
 
 namespace wasm {
@@ -216,6 +185,251 @@ T Minimum(T a, T b) {
 template <typename T>
 T Maximum(T a, T b) {
   return std::max(a, b);
+}
+
+using Shuffle = std::array<int8_t, kSimd128Size>;
+
+#define SHUFFLE_LIST(V)  \
+  V(S128Identity)        \
+  V(S64x2UnzipLeft)      \
+  V(S64x2UnzipRight)     \
+  V(S32x4Dup)            \
+  V(S32x4ZipLeft)        \
+  V(S32x4ZipRight)       \
+  V(S32x4UnzipLeft)      \
+  V(S32x4UnzipRight)     \
+  V(S32x4TransposeLeft)  \
+  V(S32x4TransposeRight) \
+  V(S32x4OneLaneSwizzle) \
+  V(S32x4Reverse)        \
+  V(S32x2Reverse)        \
+  V(S32x4Irregular)      \
+  V(S32x4DupAndCopyOne)  \
+  V(S32x4DupAndCopyTwo)  \
+  V(S32x4Rotate)         \
+  V(S16x8Dup)            \
+  V(S16x8ZipLeft)        \
+  V(S16x8ZipRight)       \
+  V(S16x8UnzipLeft)      \
+  V(S16x8UnzipRight)     \
+  V(S16x8TransposeLeft)  \
+  V(S16x8TransposeRight) \
+  V(S16x4Reverse)        \
+  V(S16x2Reverse)        \
+  V(S16x8Irregular)      \
+  V(S8x16Dup)            \
+  V(S8x16ZipLeft)        \
+  V(S8x16ZipRight)       \
+  V(S8x16UnzipLeft)      \
+  V(S8x16UnzipRight)     \
+  V(S8x16TransposeLeft)  \
+  V(S8x16TransposeRight) \
+  V(S8x8Reverse)         \
+  V(S8x4Reverse)         \
+  V(S8x2Reverse)         \
+  V(S8x16Irregular)
+
+enum ShuffleKey {
+#define SHUFFLE_ENUM_VALUE(Name) k##Name,
+  SHUFFLE_LIST(SHUFFLE_ENUM_VALUE)
+#undef SHUFFLE_ENUM_VALUE
+      kNumShuffleKeys
+};
+
+using ShuffleMap = std::map<ShuffleKey, const Shuffle>;
+
+extern ShuffleMap test_shuffles;
+
+int32_t ConvertToInt(double val, bool unsigned_integer);
+
+// For signed integral types, use base::AddWithWraparound.
+inline float Add(float a, float b) { return a + b; }
+inline double Add(double a, double b) { return a + b; }
+
+// For signed integral types, use base::SubWithWraparound.
+inline float Sub(float a, float b) { return a - b; }
+inline double Sub(double a, double b) { return a - b; }
+
+// For signed integral types, use base::MulWithWraparound.
+inline float Mul(float a, float b) { return a * b; }
+inline double Mul(double a, double b) { return a * b; }
+
+template <typename T>
+T UnsignedMinimum(T a, T b) {
+  using UnsignedT = std::make_unsigned_t<T>;
+  return static_cast<UnsignedT>(a) <= static_cast<UnsignedT>(b) ? a : b;
+}
+
+template <typename T>
+T UnsignedMaximum(T a, T b) {
+  using UnsignedT = std::make_unsigned_t<T>;
+  return static_cast<UnsignedT>(a) >= static_cast<UnsignedT>(b) ? a : b;
+}
+
+template <typename T, typename U = T>
+U Equal(T a, T b) {
+  return a == b ? -1 : 0;
+}
+
+template <>
+inline int32_t Equal(float a, float b) {
+  return a == b ? -1 : 0;
+}
+
+template <>
+inline int64_t Equal(double a, double b) {
+  return a == b ? -1 : 0;
+}
+
+template <typename T, typename U = T>
+U NotEqual(T a, T b) {
+  return a != b ? -1 : 0;
+}
+
+template <>
+inline int32_t NotEqual(float a, float b) {
+  return a != b ? -1 : 0;
+}
+
+template <>
+inline int64_t NotEqual(double a, double b) {
+  return a != b ? -1 : 0;
+}
+
+template <typename T, typename U = T>
+U Less(T a, T b) {
+  return a < b ? -1 : 0;
+}
+
+template <>
+inline int32_t Less(float a, float b) {
+  return a < b ? -1 : 0;
+}
+
+template <>
+inline int64_t Less(double a, double b) {
+  return a < b ? -1 : 0;
+}
+
+template <typename T, typename U = T>
+U LessEqual(T a, T b) {
+  return a <= b ? -1 : 0;
+}
+
+template <>
+inline int32_t LessEqual(float a, float b) {
+  return a <= b ? -1 : 0;
+}
+
+template <>
+inline int64_t LessEqual(double a, double b) {
+  return a <= b ? -1 : 0;
+}
+
+template <typename T, typename U = T>
+U Greater(T a, T b) {
+  return a > b ? -1 : 0;
+}
+
+template <>
+inline int32_t Greater(float a, float b) {
+  return a > b ? -1 : 0;
+}
+
+template <>
+inline int64_t Greater(double a, double b) {
+  return a > b ? -1 : 0;
+}
+
+template <typename T, typename U = T>
+U GreaterEqual(T a, T b) {
+  return a >= b ? -1 : 0;
+}
+
+template <>
+inline int32_t GreaterEqual(float a, float b) {
+  return a >= b ? -1 : 0;
+}
+
+template <>
+inline int64_t GreaterEqual(double a, double b) {
+  return a >= b ? -1 : 0;
+}
+
+template <typename T>
+T UnsignedLess(T a, T b) {
+  using UnsignedT = std::make_unsigned_t<T>;
+  return static_cast<UnsignedT>(a) < static_cast<UnsignedT>(b) ? -1 : 0;
+}
+
+template <typename T>
+T UnsignedLessEqual(T a, T b) {
+  using UnsignedT = std::make_unsigned_t<T>;
+  return static_cast<UnsignedT>(a) <= static_cast<UnsignedT>(b) ? -1 : 0;
+}
+
+template <typename T>
+T UnsignedGreater(T a, T b) {
+  using UnsignedT = std::make_unsigned_t<T>;
+  return static_cast<UnsignedT>(a) > static_cast<UnsignedT>(b) ? -1 : 0;
+}
+
+template <typename T>
+T UnsignedGreaterEqual(T a, T b) {
+  using UnsignedT = std::make_unsigned_t<T>;
+  return static_cast<UnsignedT>(a) >= static_cast<UnsignedT>(b) ? -1 : 0;
+}
+
+template <typename T>
+T LogicalShiftLeft(T a, int shift) {
+  using UnsignedT = std::make_unsigned_t<T>;
+  return static_cast<UnsignedT>(a) << (shift % (sizeof(T) * 8));
+}
+
+template <typename T>
+T LogicalShiftRight(T a, int shift) {
+  using UnsignedT = std::make_unsigned_t<T>;
+  return static_cast<UnsignedT>(a) >> (shift % (sizeof(T) * 8));
+}
+
+// Define our own ArithmeticShiftRight instead of using the one from utils.h
+// because the shift amount needs to be taken modulo lane width.
+template <typename T>
+T ArithmeticShiftRight(T a, int shift) {
+  return a >> (shift % (sizeof(T) * 8));
+}
+
+template <typename T>
+T Abs(T a) {
+  return std::abs(a);
+}
+
+template <typename T>
+T BitwiseNot(T a) {
+  return ~a;
+}
+
+template <typename T>
+T BitwiseAnd(T a, T b) {
+  return a & b;
+}
+
+template <typename T>
+T BitwiseOr(T a, T b) {
+  return a | b;
+}
+template <typename T>
+T BitwiseXor(T a, T b) {
+  return a ^ b;
+}
+template <typename T>
+T BitwiseAndNot(T a, T b) {
+  return a & (~b);
+}
+
+template <typename T>
+T BitwiseSelect(T a, T b, T c) {
+  return (a & c) | (b & ~c);
 }
 
 #if V8_OS_AIX
@@ -351,6 +565,11 @@ void RunIntExtensionRevecTest(WasmOpcode opcode_low, WasmOpcode opcode_high,
 template <typename S, typename T>
 void RunIntToIntNarrowingRevecTest(WasmOpcode opcode);
 #endif  // V8_ENABLE_WASM_SIMD256_REVEC
+
+#ifdef V8_TARGET_ARCH_X64
+class WasmCode;
+int CountVZeroUpper(const WasmCode* code);
+#endif  // V8_TARGET_ARCH_X64
 
 }  // namespace wasm
 }  // namespace internal

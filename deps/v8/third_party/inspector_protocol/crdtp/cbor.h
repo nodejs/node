@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -46,14 +47,17 @@ namespace cbor {
 // Checks whether |msg| is a cbor message.
 bool IsCBORMessage(span<uint8_t> msg);
 
-// Performs a leightweight check of |msg|.
+// Performs a lightweight check of |msg|. If the check succeeds, evenlope outer
+// size is returned, otherwise an error status.
 // Disallows:
 // - Empty message
 // - Not starting with the two bytes 0xd8, 0x5a
 // - Empty envelope (all length bytes are 0)
 // - Not starting with a map after the envelope stanza
+// - Envelope outer size exceeding input span (`msg`) size
 // DevTools messages should pass this check.
-Status CheckCBORMessage(span<uint8_t> msg);
+
+StatusOr<size_t> CheckCBORMessage(span<uint8_t> msg);
 
 // =============================================================================
 // Encoding individual CBOR items
@@ -251,10 +255,12 @@ class CBORTokenizer {
   // To be called only if ::TokenTag() == CBORTokenTag::STRING8.
   span<uint8_t> GetString8() const;
 
-  // Wire representation for STRING16 is low byte first (little endian).
-  // To be called only if ::TokenTag() == CBORTokenTag::STRING16. The result is
-  // guaranteed to have even length.
-  span<uint8_t> GetString16WireRep() const;
+  // Returns the STRING16 token contents in host byte order, guaranteed to be
+  // aligned to a 2-byte boundary (alignof(uint16_t)).
+  // To be called only if ::TokenTag() == CBORTokenTag::STRING16.
+  // The returned span<> is only valid for the current token (i.e. until
+  // ::Next(), ::EnterEnvelope(), or the tokenizer is destroyed).
+  span<uint16_t> GetString16View() const;
 
   // To be called only if ::TokenTag() == CBORTokenTag::BINARY.
   span<uint8_t> GetBinary() const;
@@ -289,6 +295,9 @@ class CBORTokenizer {
   MajorType token_start_type_;
   uint64_t token_start_internal_value_;
   EnvelopeHeader envelope_header_;
+  // Scratch buffer used by GetString16View() when the wire bytes are not
+  // aligned to alignof(uint16_t) or when byte-order conversion is needed.
+  mutable std::vector<uint16_t> string16_buffer_;
 };
 
 // =============================================================================
@@ -317,12 +326,58 @@ Status AppendString8EntryToCBORMap(span<uint8_t> string8_key,
 // complex values. If the key is not found, or if it is found more than once,
 // or if it contains nested maps/arrays, returns an empty span.
 // Explicitly rejects duplicate keys and non-STRING8 values.
+// |string8_key| must be 7 bit ASCII. If it is not, the result is an empty
+// span for each message, because this function cannot compare a STRING16 key
+// with such a |string8_key|.
+// Decoders do not agree on the keys and values below, so each of them makes
+// the result an empty span:
+// - a STRING16 key with the same characters as |string8_key|;
+// - a top-level STRING8 key that is not well-formed UTF8;
+// - a value for |string8_key| that is not well-formed UTF8.
+// The full parser (ParseCBOR) rejects the messages below, so each of them also
+// makes the result an empty span:
+// - a top-level key that is not a STRING8 or a STRING16;
+// - a map in which the last key has no value;
+// - a map that does not end at the end of its envelope;
+// - bytes after the envelope.
+// This function does not examine the contents of nested envelopes.
 span<uint8_t> GetString8ValueFromMap(span<uint8_t> message,
                                      span<uint8_t> string8_key);
-// Safely checks if |key| exists in the top-level of a CBOR encoded map wrapped
-// in an envelope. Shallow parser that skips nested structures.
-// Returns true as soon as the key is found at the top level.
-bool HasKeyInMap(span<uint8_t> message, span<uint8_t> key);
+// Safely extracts the INT32 value for |string8_key| from a CBOR encoded map
+// wrapped in an envelope. This is a shallow parser that applies the same rules
+// as GetString8ValueFromMap to the message, to the map, and to its keys.
+// Returns std::nullopt if GetString8ValueFromMap rejects the message for one
+// of these rules, or if the key is not found, or if the value is not an INT32.
+// Also returns std::nullopt for each message if |string8_key| is not 7 bit
+// ASCII.
+// The result does not show which of these cases occurred.
+// An INT32 is a CBOR integer in the int32_t range, for all encoded widths. A
+// DOUBLE with an integral value is not an INT32.
+std::optional<int32_t> GetInt32ValueFromMap(span<uint8_t> message,
+                                            span<uint8_t> string8_key);
+// Safely checks if a decoder can read |key| in the top-level of a CBOR encoded
+// map wrapped in an envelope. This is a shallow parser that applies the same
+// rules as GetString8ValueFromMap to the message, to the map, and to its keys.
+// Supports STRING8 and STRING16 keys.
+// Returns false only if |key| is 7 bit ASCII, the message is a well-formed map
+// in an envelope, and no top-level key is |key|. Returns true for each of
+// these cases:
+// - |key| is not 7 bit ASCII, because this function cannot compare a STRING16
+//   key with such a |key|;
+// - a top-level STRING8 or STRING16 key is |key|, one or more times;
+// - a top-level STRING8 key is not well-formed UTF8, because a decoder that
+//   drops the ill-formed bytes can read it as |key|;
+// - the message is not a map in an envelope. This includes an empty message,
+//   a message that is not CBOR, and an array in an envelope;
+// - the message is one of the messages that GetString8ValueFromMap rejects
+//   because the full parser (ParseCBOR) rejects them;
+// - the map contains nested maps/arrays that are not wrapped in envelopes.
+// In the last three cases this function did not examine all the top-level
+// keys, so the result is true for each |key|.
+// Use this function to reject a message that must not have |key|. Do not use
+// a true result as evidence that the message has |key|.
+// This function does not examine the contents of nested envelopes.
+bool MayHaveKeyInMap(span<uint8_t> message, span<uint8_t> key);
 
 namespace internals {  // Exposed only for writing tests.
 size_t ReadTokenStart(span<uint8_t> bytes,

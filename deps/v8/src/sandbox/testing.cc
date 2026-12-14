@@ -4,8 +4,10 @@
 
 #include "src/sandbox/testing.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <sstream>
 #include <vector>
 
 #include "src/api/api-inl.h"
@@ -18,28 +20,20 @@
 #include "src/execution/isolate-inl.h"
 #include "src/heap/factory.h"
 #include "src/heap/heap.h"
+#include "src/heap/memory-chunk.h"
 #include "src/heap/read-only-spaces.h"
 #include "src/objects/backing-store.h"
 #include "src/objects/contexts.h"
-#include "src/objects/feedback-vector.h"
-#include "src/objects/fixed-array.h"
-#include "src/objects/fixed-primitive-array-inl.h"
-#include "src/objects/foreign.h"
-#include "src/objects/heap-number.h"
+#include "src/objects/instance-type-checker.h"
+#include "src/objects/instance-type-inl.h"
 #include "src/objects/instance-type.h"
 #include "src/objects/js-array-buffer.h"
 #include "src/objects/js-objects.h"
-#include "src/objects/literal-objects.h"
-#include "src/objects/scope-info.h"
 #include "src/objects/tagged-field-inl.h"
 #include "src/objects/templates.h"
 #include "src/sandbox/sandbox-zero-segment.h"
 #include "src/sandbox/sandbox.h"
 #include "src/sandbox/trusted-pointer-table-inl.h"
-
-#ifdef V8_INTL_SUPPORT
-#include "src/objects/js-segments.h"
-#endif  // V8_INTL_SUPPORT
 
 #ifdef V8_OS_LINUX
 #include <signal.h>
@@ -73,18 +67,24 @@ namespace internal {
 
 SandboxTesting::Mode SandboxTesting::mode_ = SandboxTesting::Mode::kDisabled;
 
+#ifdef V8_ENABLE_MEMORY_CORRUPTION_API
+
 namespace {
 void ThrowTypeError(v8::Isolate* isolate, std::string_view message) {
+  // Error messages may echo arbitrary JS-supplied strings (e.g. unknown type or
+  // field names). Cap the length so NewFromUtf8 cannot fail on oversized inputs
+  // or overflow the int length parameter.
+  constexpr size_t kMaxErrorMessageLength = 1024;
+  static_assert(kMaxErrorMessageLength <= v8::String::kMaxLength);
+  if (message.size() > kMaxErrorMessageLength) {
+    message = message.substr(0, kMaxErrorMessageLength);
+  }
   isolate->ThrowException(v8::Exception::TypeError(
       v8::String::NewFromUtf8(isolate, message.data(), NewStringType::kNormal,
                               static_cast<int>(message.size()))
           .ToLocalChecked()));
 }
-}  // namespace
 
-#ifdef V8_ENABLE_MEMORY_CORRUPTION_API
-
-namespace {
 bool IsLocatedInMappedMemory(Address address, Heap* heap) {
 #if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
   // Under contiguous compressed read-only space, any address inside the
@@ -435,16 +435,17 @@ void SandboxGetInstanceTypeIdFor(
     return;
   }
 
-  auto& all_types = SandboxTesting::GetInstanceTypeMap();
-  if (all_types.find(*type_name) == all_types.end()) {
-    isolate->ThrowError(
-        "Unknown type name. If needed, add it in "
-        "SandboxTesting::GetInstanceTypeMap");
+  std::optional<InstanceType> type_id =
+      SandboxTesting::GetInstanceTypeId(type_name.as_view());
+  if (!type_id.has_value()) {
+    std::ostringstream error;
+    error << "Unknown or non-sandbox instance type name \""
+          << type_name.as_view() << "\"";
+    ThrowTypeError(isolate, error.view());
     return;
   }
 
-  InstanceType type_id = all_types[*type_name];
-  info.GetReturnValue().Set(type_id);
+  info.GetReturnValue().Set(*type_id);
 }
 
 // Obtain the offset of a field in an object.
@@ -486,8 +487,8 @@ void SandboxGetFieldOffset(const v8::FunctionCallbackInfo<v8::Value>& info) {
     return;
   }
 
-  if (std::optional<int> offset =
-          SandboxTesting::GetFieldOffset(isolate, instance_type, *field_name)) {
+  if (std::optional<int> offset = SandboxTesting::GetFieldOffset(
+          isolate, instance_type, field_name.as_view())) {
     info.GetReturnValue().Set(offset.value());
   } else {
     DCHECK(isolate->HasPendingException());
@@ -635,7 +636,7 @@ bool ResolveObjectField(const v8::FunctionCallbackInfo<v8::Value>& info,
 
     InstanceType instance_type = obj->map()->instance_type();
     if (std::optional<int> offset_from_name = SandboxTesting::GetFieldOffset(
-            isolate, instance_type, *field_name)) {
+            isolate, instance_type, field_name.as_view())) {
       offset = offset_from_name.value();
     } else {
       DCHECK(isolate->HasPendingException());
@@ -897,6 +898,24 @@ void SandboxGetMetadata(const v8::FunctionCallbackInfo<v8::Value>& info) {
       factory->NewStringFromAsciiChecked("trustedPointerHandleShift"),
       factory->NewNumberFromUint(kTrustedPointerHandleShift), NONE);
 
+  Handle<JSObject> memory_chunk_flags =
+      factory->NewJSObject(i_isolate->object_function());
+  auto add_memory_chunk_flag = [&](const char* name, MemoryChunk::Flag flag) {
+    uint32_t value = static_cast<uint32_t>(flag);
+    DCHECK_EQ(value, flag);
+    JSObject::AddProperty(i_isolate, memory_chunk_flags,
+                          factory->NewStringFromAsciiChecked(name),
+                          factory->NewNumberFromUint(value), NONE);
+  };
+  add_memory_chunk_flag("FROM_PAGE", MemoryChunk::FROM_PAGE);
+  add_memory_chunk_flag("TO_PAGE", MemoryChunk::TO_PAGE);
+  add_memory_chunk_flag("BLACK_ALLOCATED", MemoryChunk::BLACK_ALLOCATED);
+  add_memory_chunk_flag("EVACUATION_CANDIDATE",
+                        MemoryChunk::EVACUATION_CANDIDATE);
+  JSObject::AddProperty(i_isolate, metadata,
+                        factory->NewStringFromAsciiChecked("memoryChunkFlags"),
+                        memory_chunk_flags, NONE);
+
   info.GetReturnValue().Set(Utils::ToLocal(metadata));
 }
 
@@ -995,6 +1014,16 @@ void SandboxTesting::UnregisterSafeMemoryRegion(Address start) {
       [start](const auto& entry) { return entry.region.begin() == start; });
   CHECK_EQ(num_removed, 1);
 }
+
+#ifdef V8_ENABLE_HARDWARE_WATCHPOINT_SUPPORT
+SandboxTesting::IsWatchedObjectCallback
+    SandboxTesting::is_watched_object_callback_ = nullptr;
+
+void SandboxTesting::SetIsWatchedObjectCallback(
+    IsWatchedObjectCallback callback) {
+  is_watched_object_callback_ = callback;
+}
+#endif  // V8_ENABLE_HARDWARE_WATCHPOINT_SUPPORT
 
 #endif  // V8_ENABLE_MEMORY_CORRUPTION_API
 
@@ -1106,10 +1135,6 @@ void ReportSandboxViolation() {
   if (g_is_sandbox_violation.exchange(true)) return;
   PrintToStderr("\n## V8 sandbox violation detected!\n\n");
 }
-
-#ifdef V8_USE_ADDRESS_SANITIZER
-bool g_is_asan_fault_harmless = false;
-#endif
 
 void UninstallCrashFilter() {
   // NOTE: This code MUST be async-signal safe.
@@ -1401,33 +1426,29 @@ bool IsHarmlessMemcpyParamOverlap() {
          sandbox->ReservationContains(dest_last);
 }
 
-bool IsHarmlessASanFault(const char* description, Address faultaddr,
-                         MemoryAccessType access_type) {
+void FilterHarmlessASanFault(const char* description, Address faultaddr,
+                             MemoryAccessType access_type) {
   if (description && strcmp(description, "memcpy-param-overlap") == 0) {
     if (IsHarmlessMemcpyParamOverlap()) {
-      PrintToStderr(
+      FilterCrash(
           "Caught harmless ASan fault (overlapping memcpy safely contained "
-          "in the sandbox).\n");
-      return true;
+          "in the sandbox).");
     }
     // Otherwise, treat it as a sandbox violation.
-    return false;
+    return;
   }
 
   if (faultaddr == kNullAddress) {
-    PrintToStderr(
+    FilterCrash(
         "Caught ASan fault without a fault address. Ignoring it as we cannot "
-        "check if it is a sandbox violation.\n");
-    return true;
+        "check if it is a sandbox violation.");
   }
 
   if (IsCrashInSafeMemoryRegion(faultaddr, access_type)) {
-    PrintToStderr("Caught harmless ASan fault (inside safe region).\n");
-    return true;
+    FilterCrash("Caught harmless ASan fault (inside safe region).");
   }
-
-  return false;
 }
+
 }  // namespace
 
 extern "C" V8_EXPORT_PRIVATE void __asan_on_error() {
@@ -1450,28 +1471,20 @@ extern "C" V8_EXPORT_PRIVATE void __asan_on_error() {
   const MemoryAccessType access_type = __asan_get_report_access_type() == 0
                                            ? MemoryAccessType::kRead
                                            : MemoryAccessType::kWrite;
-  if (IsHarmlessASanFault(description, faultaddr, access_type)) {
-    g_is_asan_fault_harmless = true;
-  } else {
-    ReportSandboxViolation();
-  }
+  FilterHarmlessASanFault(description, faultaddr, access_type);
+
+  // If we get here, we've detected a sandbox violation.
+  ReportSandboxViolation();
 }
 #endif  // V8_USE_ADDRESS_SANITIZER
 
 #ifdef V8_USE_ANY_SANITIZER
 void SanitizerFaultHandler() {
 #ifdef V8_USE_ADDRESS_SANITIZER
-  if (!g_is_sandbox_violation && !g_is_asan_fault_harmless) {
+  if (!g_is_sandbox_violation) {
     PrintToStderr(
         "Warning: ASan death callback triggered before the fault could be "
         "classified. Falling back to treating it as a sandbox violation.\n");
-  }
-
-  if (g_is_asan_fault_harmless && !g_is_sandbox_violation) {
-    PrintToStderr("Exiting process after harmless fault...\n");
-    int status =
-        SandboxTesting::mode() == SandboxTesting::Mode::kForFuzzing ? -1 : 0;
-    _exit(status);
   }
 #endif  // V8_USE_ADDRESS_SANITIZER
 
@@ -1507,11 +1520,10 @@ void InstallCrashFilter() {
   CHECK(success);
 
 #ifdef V8_USE_ANY_SANITIZER
-  // We install a sanitizer death callback. For ASan, this will check the flag
-  // set by __asan_on_error to determine if the fault was harmless.
-  //
-  // The crash handler also resets the signal handler as sanitizer may use
-  // `abort()` via `abort_on_error=1` option to signal problems.
+  // We install a sanitizer death callback to report sandbox violations for
+  // sanitizers that don't go through __asan_on_error(), and to reset the signal
+  // handlers as sanitizers may use `abort()` via `abort_on_error=1` option to
+  // signal problems.
   __sanitizer_set_death_callback(&SanitizerFaultHandler);
 #endif  // V8_USE_ANY_SANITIZER
 }
@@ -1551,237 +1563,65 @@ void SandboxTesting::Disable() {
 #endif  // V8_OS_LINUX
 }
 
-SandboxTesting::InstanceTypeMap& SandboxTesting::GetInstanceTypeMap() {
-  // This mechanism is currently very crude and needs to be manually maintained
-  // and extended (e.g. when adding a js test for the sandbox). In the future,
-  // it would be nice to somehow automatically generate this map from the
-  // object definitions and also support the class inheritance hierarchy.
-  static base::LeakyObject<InstanceTypeMap> g_known_instance_types;
-  auto& types = *g_known_instance_types.get();
-  bool is_initialized = types.size() != 0;
-  if (!is_initialized) {
-    types["JS_OBJECT_TYPE"] = JS_OBJECT_TYPE;
-    types["JS_FUNCTION_TYPE"] = JS_FUNCTION_TYPE;
-    types["JS_BOUND_FUNCTION_TYPE"] = JS_BOUND_FUNCTION_TYPE;
-    types["JS_ARRAY_TYPE"] = JS_ARRAY_TYPE;
-    types["JS_ARRAY_BUFFER_TYPE"] = JS_ARRAY_BUFFER_TYPE;
-    types["HEAP_NUMBER_TYPE"] = HEAP_NUMBER_TYPE;
-    types["FOREIGN_TYPE"] = FOREIGN_TYPE;
-    types["JS_REG_EXP_TYPE"] = JS_REG_EXP_TYPE;
-    types["JS_TYPED_ARRAY_TYPE"] = JS_TYPED_ARRAY_TYPE;
-    types["SEQ_ONE_BYTE_STRING_TYPE"] = SEQ_ONE_BYTE_STRING_TYPE;
-    types["SEQ_TWO_BYTE_STRING_TYPE"] = SEQ_TWO_BYTE_STRING_TYPE;
-    types["INTERNALIZED_ONE_BYTE_STRING_TYPE"] =
-        INTERNALIZED_ONE_BYTE_STRING_TYPE;
-    types["SLICED_ONE_BYTE_STRING_TYPE"] = SLICED_ONE_BYTE_STRING_TYPE;
-    types["CONS_ONE_BYTE_STRING_TYPE"] = CONS_ONE_BYTE_STRING_TYPE;
-    types["SHARED_FUNCTION_INFO_TYPE"] = SHARED_FUNCTION_INFO_TYPE;
-    types["SCRIPT_TYPE"] = SCRIPT_TYPE;
-    types["JS_PROMISE_TYPE"] = JS_PROMISE_TYPE;
-    types["PROMISE_REACTION"] = PROMISE_REACTION_TYPE;
-    types["JS_FUNCTION"] = JS_FUNCTION_TYPE;
-    types["SHARED_FUNCTION_INFO"] = SHARED_FUNCTION_INFO_TYPE;
-    types["FEEDBACK_CELL_TYPE"] = FEEDBACK_CELL_TYPE;
-    types["FEEDBACK_VECTOR_TYPE"] = FEEDBACK_VECTOR_TYPE;
-    types["FIXED_ARRAY_TYPE"] = FIXED_ARRAY_TYPE;
-    types["FIXED_DOUBLE_ARRAY_TYPE"] = FIXED_DOUBLE_ARRAY_TYPE;
-    types["WEAK_HOMOMORPHIC_FIXED_ARRAY_TYPE"] =
-        WEAK_HOMOMORPHIC_FIXED_ARRAY_TYPE;
-    for (std::underlying_type_t<InstanceType> context_type = FIRST_CONTEXT_TYPE;
-         context_type <= LAST_CONTEXT_TYPE; ++context_type) {
-      InstanceType instance_type = static_cast<InstanceType>(context_type);
-      types[ToString(instance_type)] = instance_type;
-    }
-    types["SCOPE_INFO_TYPE"] = SCOPE_INFO_TYPE;
-    types["MAP_TYPE"] = MAP_TYPE;
-    types["CLASS_BOILERPLATE_TYPE"] = CLASS_BOILERPLATE_TYPE;
-#ifdef V8_ENABLE_WEBASSEMBLY
-    types["WASM_FUNC_REF_TYPE"] = WASM_FUNC_REF_TYPE;
-    types["WASM_GLOBAL_OBJECT_TYPE"] = WASM_GLOBAL_OBJECT_TYPE;
-    types["WASM_INSTANCE_OBJECT_TYPE"] = WASM_INSTANCE_OBJECT_TYPE;
-    types["WASM_MEMORY_OBJECT_TYPE"] = WASM_MEMORY_OBJECT_TYPE;
-    types["WASM_MODULE_OBJECT_TYPE"] = WASM_MODULE_OBJECT_TYPE;
-    types["WASM_RESUME_DATA"] = WASM_RESUME_DATA_TYPE;
-    types["WASM_STACK_OBJECT_TYPE"] = WASM_STACK_OBJECT_TYPE;
-    types["WASM_TABLE_OBJECT_TYPE"] = WASM_TABLE_OBJECT_TYPE;
-    types["WASM_TAG_OBJECT_TYPE"] = WASM_TAG_OBJECT_TYPE;
-#endif  // V8_ENABLE_WEBASSEMBLY
-  }
-  return types;
-}
+#ifdef V8_ENABLE_MEMORY_CORRUPTION_API
 
-SandboxTesting::FieldOffsetMap& SandboxTesting::GetFieldOffsetMap() {
-  // This mechanism is currently very crude and needs to be manually maintained
-  // and extended (e.g. when adding a js test for the sandbox). In the future,
-  // it would be nice to somehow automatically generate this map from the
-  // object definitions and also support the class inheritance hierarchy.
-  static base::LeakyObject<FieldOffsetMap> g_known_fields;
-  auto& fields = *g_known_fields.get();
-  bool is_initialized = fields.size() != 0;
-  if (!is_initialized) {
-    fields[MAP_TYPE]["instance_type"] = offsetof(Map, instance_type_);
-    fields[HEAP_NUMBER_TYPE]["value"] = offsetof(HeapNumber, value_);
-    fields[FIXED_DOUBLE_ARRAY_TYPE]["length"] =
-        offsetof(FixedDoubleArray, length_);
-    fields[FIXED_DOUBLE_ARRAY_TYPE]["data"] =
-        FixedDoubleArray::OffsetOfElementAt(0);
-    fields[JS_FUNCTION_TYPE]["dispatch_handle"] =
-        offsetof(JSFunction, dispatch_handle_);
-    fields[JS_FUNCTION_TYPE]["shared_function_info"] =
-        offsetof(JSFunction, shared_function_info_);
-    fields[JS_FUNCTION_TYPE]["feedback_cell"] =
-        offsetof(JSFunction, feedback_cell_);
-    fields[JS_FUNCTION_TYPE]["context"] = offsetof(JSFunction, context_);
-    fields[JS_BOUND_FUNCTION_TYPE]["bound_arguments"] =
-        offsetof(JSBoundFunction, bound_arguments_);
-    fields[JS_ARRAY_TYPE]["elements"] = offsetof(JSObject, elements_);
-    fields[JS_ARRAY_TYPE]["length"] = offsetof(JSArray, length_);
-    fields[JS_ARRAY_BUFFER_TYPE]["extension"] =
-        offsetof(JSArrayBuffer, extension_);
-    fields[FOREIGN_TYPE]["foreign_address"] =
-        offsetof(Foreign, foreign_address_);
-    fields[JS_REG_EXP_TYPE]["data"] = offsetof(JSRegExp, data_);
-    fields[JS_TYPED_ARRAY_TYPE]["byte_length"] =
-        offsetof(JSArrayBufferView, raw_byte_length_);
-    fields[JS_TYPED_ARRAY_TYPE]["byte_offset"] =
-        offsetof(JSArrayBufferView, raw_byte_offset_);
-    fields[JS_TYPED_ARRAY_TYPE]["external_pointer"] =
-        offsetof(JSTypedArray, external_pointer_);
-    fields[JS_TYPED_ARRAY_TYPE]["base_pointer"] =
-        offsetof(JSTypedArray, base_pointer_);
-    for (std::underlying_type_t<InstanceType> string_type = FIRST_STRING_TYPE;
-         string_type <= LAST_STRING_TYPE; ++string_type) {
-      InstanceType instance_type = static_cast<InstanceType>(string_type);
-      fields[instance_type]["length"] = offsetof(String, length_);
-      fields[instance_type]["hash"] = offsetof(String, raw_hash_field_);
-      if (InstanceTypeChecker::IsExternalString(instance_type)) {
-        fields[instance_type]["resource"] = offsetof(ExternalString, resource_);
-        fields[instance_type]["resource_data"] =
-            offsetof(ExternalString, resource_data_);
-      }
-    }
-    fields[SLICED_ONE_BYTE_STRING_TYPE]["parent"] =
-        offsetof(SlicedString, parent_);
-    fields[SLICED_ONE_BYTE_STRING_TYPE]["offset"] =
-        offsetof(SlicedString, offset_);
-    fields[CONS_ONE_BYTE_STRING_TYPE]["first"] = offsetof(ConsString, first_);
-    fields[CONS_ONE_BYTE_STRING_TYPE]["second"] = offsetof(ConsString, second_);
-    fields[SHARED_FUNCTION_INFO_TYPE]["trusted_function_data"] =
-        offsetof(SharedFunctionInfo, trusted_function_data_);
-    fields[SHARED_FUNCTION_INFO_TYPE]["length"] =
-        offsetof(SharedFunctionInfo, length_);
-    fields[SHARED_FUNCTION_INFO_TYPE]["formal_parameter_count"] =
-        offsetof(SharedFunctionInfo, formal_parameter_count_);
-    fields[SHARED_FUNCTION_INFO_TYPE]["function_data"] =
-        offsetof(SharedFunctionInfo, untrusted_function_data_);
-    fields[SHARED_FUNCTION_INFO_TYPE]["script"] =
-        offsetof(SharedFunctionInfo, script_);
-    fields[SHARED_FUNCTION_INFO_TYPE]["unique_id"] =
-        offsetof(SharedFunctionInfo, unique_id_);
-    fields[SCRIPT_TYPE]["wasm_managed_native_module"] =
-        offsetof(Script, eval_from_position_);
-    fields[JS_PROMISE_TYPE]["reactions_or_result"] =
-        offsetof(JSPromise, reactions_or_result_);
-    fields[PROMISE_REACTION_TYPE]["fulfill_handler"] =
-        offsetof(PromiseReaction, fulfill_handler_);
-    fields[PROMISE_REACTION_TYPE]["reject_handler"] =
-        offsetof(PromiseReaction, reject_handler_);
-    fields[FEEDBACK_CELL_TYPE]["value"] = offsetof(FeedbackCell, value_);
-    fields[FEEDBACK_VECTOR_TYPE]["length"] = offsetof(FeedbackVector, length_);
-    fields[FEEDBACK_VECTOR_TYPE]["data"] =
-        FeedbackVector::kRawFeedbackSlotsOffset;
-    fields[FIXED_ARRAY_TYPE]["length"] = offsetof(FixedArray, length_);
-    fields[FIXED_ARRAY_TYPE]["data"] = FixedArray::kHeaderSize;
-    fields[WEAK_HOMOMORPHIC_FIXED_ARRAY_TYPE]["length"] =
-        offsetof(WeakFixedArray, length_);
-    for (std::underlying_type_t<InstanceType> context_type = FIRST_CONTEXT_TYPE;
-         context_type <= LAST_CONTEXT_TYPE; ++context_type) {
-      InstanceType instance_type = static_cast<InstanceType>(context_type);
-      fields[instance_type]["scope_info"] = Context::kScopeInfoOffset;
-      fields[instance_type]["previous"] = Context::kPreviousOffset;
-    }
-    fields[NATIVE_CONTEXT_TYPE]["microtask_queue"] =
-        NativeContext::kMicrotaskQueueOffset;
-    fields[SCOPE_INFO_TYPE]["flags"] = offsetof(ScopeInfo, flags_);
-    fields[SCOPE_INFO_TYPE]["parameter_count"] =
-        offsetof(ScopeInfo, parameter_count_);
-    fields[SCOPE_INFO_TYPE]["context_local_count"] =
-        offsetof(ScopeInfo, context_local_count_);
-    fields[CLASS_BOILERPLATE_TYPE]["instance_properties_template"] =
-        offsetof(ClassBoilerplate, instance_properties_template_);
-#ifdef V8_INTL_SUPPORT
-    fields[JS_SEGMENTS_TYPE]["icu_iterator_with_text"] =
-        offsetof(JSSegments, icu_iterator_with_text_);
-#endif  // V8_INTL_SUPPORT
-#ifdef V8_ENABLE_WEBASSEMBLY
-    fields[WASM_FUNC_REF_TYPE]["trusted_internal"] =
-        offsetof(WasmFuncRef, trusted_internal_);
-    fields[WASM_GLOBAL_OBJECT_TYPE]["buffer"] =
-        offsetof(WasmGlobalObject, buffer_);
-    fields[WASM_GLOBAL_OBJECT_TYPE]["raw_type"] =
-        offsetof(WasmGlobalObject, raw_type_);
-    fields[WASM_INSTANCE_OBJECT_TYPE]["module_object"] =
-        offsetof(WasmInstanceObject, module_object_);
-    fields[WASM_INSTANCE_OBJECT_TYPE]["trusted_data"] =
-        offsetof(WasmInstanceObject, trusted_data_);
-    fields[WASM_MEMORY_OBJECT_TYPE]["array_buffer"] =
-        offsetof(WasmMemoryObject, array_buffer_);
-    fields[WASM_MEMORY_OBJECT_TYPE]["instances"] =
-        offsetof(WasmMemoryObject, instances_);
-    fields[WASM_MEMORY_OBJECT_TYPE]["managed_backing_store"] =
-        offsetof(WasmMemoryObject, managed_backing_store_);
-    fields[WASM_MODULE_OBJECT_TYPE]["managed_native_module"] =
-        offsetof(WasmModuleObject, managed_native_module_);
-    fields[WASM_MODULE_OBJECT_TYPE]["script"] =
-        offsetof(WasmModuleObject, script_);
-    fields[WASM_RESUME_DATA_TYPE]["trusted_suspender"] =
-        offsetof(WasmResumeData, trusted_suspender_);
-    fields[WASM_STACK_OBJECT_TYPE]["stack"] = offsetof(WasmStackObject, stack_);
-    fields[WASM_TABLE_OBJECT_TYPE]["current_length"] =
-        offsetof(WasmTableObject, current_length_);
-    fields[WASM_TABLE_OBJECT_TYPE]["entries"] =
-        offsetof(WasmTableObject, entries_);
-    fields[WASM_TABLE_OBJECT_TYPE]["maximum_length"] =
-        offsetof(WasmTableObject, maximum_length_);
-    fields[WASM_TABLE_OBJECT_TYPE]["raw_type"] =
-        offsetof(WasmTableObject, raw_type_);
-    fields[WASM_TABLE_OBJECT_TYPE]["trusted_data"] =
-        offsetof(WasmTableObject, trusted_data_);
-    fields[WASM_TABLE_OBJECT_TYPE]["trusted_dispatch_table"] =
-        offsetof(WasmTableObject, trusted_dispatch_table_);
-    fields[WASM_TAG_OBJECT_TYPE]["tag"] = offsetof(WasmTagObject, tag_);
-#endif  // V8_ENABLE_WEBASSEMBLY
+std::optional<InstanceType> SandboxTesting::GetInstanceTypeId(
+    std::string_view type_name) {
+  base::Vector<const InstanceTypeEntry> all_types = GetGeneratedInstanceTypes();
+  const InstanceTypeEntry* it =
+      std::lower_bound(all_types.begin(), all_types.end(), type_name,
+                       [](const InstanceTypeEntry& entry,
+                          std::string_view name) { return entry.name < name; });
+  if (it != all_types.end() && it->name == type_name) {
+    return it->type;
   }
-  return fields;
+  return std::nullopt;
 }
 
 std::optional<int> SandboxTesting::GetFieldOffset(
     v8::Isolate* isolate_for_errors, InstanceType instance_type,
-    const std::string& field_name) {
-  SandboxTesting::FieldOffsetMap& all_fields =
-      SandboxTesting::GetFieldOffsetMap();
-  auto fields_it = all_fields.find(instance_type);
-  if (fields_it == all_fields.end()) {
-    std::ostringstream error;
-    error << "Unknown object type \"" << ToString(instance_type)
-          << "\". If needed, add it in SandboxTesting::GetFieldOffsetMap";
-    ThrowTypeError(isolate_for_errors, error.view());
+    std::string_view field_name) {
+  std::optional<base::Vector<const FieldOffsetEntry>> fields =
+      GetGeneratedFieldOffsets(instance_type);
+  if (!fields.has_value()) {
+    if (isolate_for_errors != nullptr) {
+      std::ostringstream error;
+      error << "Unknown or non-sandbox object type \""
+            << ToString(instance_type) << "\"";
+      ThrowTypeError(isolate_for_errors, error.view());
+    }
     return std::nullopt;
   }
 
-  SandboxTesting::FieldOffsets& obj_fields = fields_it->second;
-  auto offset_it = obj_fields.find(field_name);
-  if (offset_it == obj_fields.end()) {
+  const FieldOffsetEntry* it =
+      std::lower_bound(fields->begin(), fields->end(), field_name,
+                       [](const FieldOffsetEntry& entry,
+                          std::string_view name) { return entry.name < name; });
+  if (it != fields->end() && it->name == field_name) {
+    return it->offset;
+  }
+
+  // Context slots live inside Context::elements_[] rather than as separate C++
+  // members, and NativeContext::microtask_queue is still offset-defined.
+  if (InstanceTypeChecker::IsContext(instance_type)) {
+    if (field_name == "scope_info") return Context::kScopeInfoOffset;
+    if (field_name == "previous") return Context::kPreviousOffset;
+    if (instance_type == NATIVE_CONTEXT_TYPE &&
+        field_name == "microtask_queue") {
+      return NativeContext::kMicrotaskQueueOffset;
+    }
+  }
+
+  if (isolate_for_errors != nullptr) {
     std::ostringstream error;
     error << "Unknown field \"" << field_name << "\" of instance type "
-          << ToString(instance_type)
-          << ". If needed, add it in SandboxTesting::GetFieldOffsetMap";
+          << ToString(instance_type);
     ThrowTypeError(isolate_for_errors, error.view());
-    return std::nullopt;
   }
-
-  return offset_it->second;
+  return std::nullopt;
 }
+
+#endif  // V8_ENABLE_MEMORY_CORRUPTION_API
 
 #endif  // V8_ENABLE_SANDBOX
 

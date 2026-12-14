@@ -4432,6 +4432,12 @@ LogicVRegister Simulator::sdot(VectorFormat vform, LogicVRegister dst,
   return dot(vform, dst, src1, src2, true, true);
 }
 
+LogicVRegister Simulator::udot(VectorFormat vform, LogicVRegister dst,
+                               const LogicVRegister& src1,
+                               const LogicVRegister& src2) {
+  return dot(vform, dst, src1, src2, false, false);
+}
+
 LogicVRegister Simulator::bgrp(VectorFormat vform, LogicVRegister dst,
                                const LogicVRegister& src1,
                                const LogicVRegister& src2, bool do_bext) {

@@ -554,7 +554,7 @@ MaybeDirectHandle<WeakFixedArray> MaybeGrowRtts(
   const uint32_t length = id.index + 1;
 
   // Fast path: length is sufficient.
-  uint32_t old_length = old_rtts_raw->ulength().value();
+  const uint32_t old_length = old_rtts_raw->length().value();
   if (old_length >= length) return {};
 
   // Allocate a bigger WeakFixedArray, growing exponentially.
@@ -613,7 +613,8 @@ void TypeCanonicalizer::PrepareForCanonicalTypeId(Isolate* isolate,
 void TypeCanonicalizer::ClearWasmCanonicalTypesForTesting(Isolate* isolate) {
   ReadOnlyRoots roots(isolate);
   isolate->heap()->SetWasmCanonicalRtts(roots.empty_weak_fixed_array());
-  isolate->heap()->SetJSToWasmWrappers(roots.empty_weak_fixed_array());
+  isolate->heap()->SetJSToWasmWrappers(
+      isolate->heap()->empty_protected_weak_fixed_array());
 }
 
 SharedFlag TypeCanonicalizer::IsShared(CanonicalTypeIndex index) const {

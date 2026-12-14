@@ -4,6 +4,8 @@
 
 #include "src/compiler/turboshaft/types.h"
 
+#include <iomanip>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -692,6 +694,8 @@ void FloatType<Bits>::PrintTo(std::ostream& stream) const {
     }
   };
   stream << (Bits == 32 ? "Float32" : "Float64");
+  const std::streamsize saved_precision = stream.precision();
+  stream << std::setprecision(std::numeric_limits<float_t>::max_digits10);
   switch (sub_kind()) {
     case SubKind::kOnlySpecialValues:
       PrintSpecials(stream);
@@ -717,6 +721,7 @@ void FloatType<Bits>::PrintTo(std::ostream& stream) const {
       }
       break;
   }
+  stream.precision(saved_precision);
 }
 
 template <size_t Bits>

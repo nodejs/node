@@ -30,7 +30,7 @@ namespace internal {
 
 class Heap;
 class MutablePage;
-class SemiSpaceNewSpace;
+class NewSpace;
 
 enum SemiSpaceId { kFromSpace = 0, kToSpace = 1 };
 
@@ -165,7 +165,7 @@ class SemiSpace final : public Space {
   // of memory_chunk_list_.
   size_t quarantined_pages_count_ = 0;
 
-  friend class SemiSpaceNewSpace;
+  friend class NewSpace;
   friend class SemiSpaceObjectIterator;
 };
 
@@ -174,7 +174,7 @@ class SemiSpace final : public Space {
 class SemiSpaceObjectIterator : public ObjectIterator {
  public:
   // Create an iterator over the objects in the given to-space.
-  inline explicit SemiSpaceObjectIterator(const SemiSpaceNewSpace* space);
+  inline explicit SemiSpaceObjectIterator(const NewSpace* space);
 
   inline Tagged<HeapObject> Next() final;
 
@@ -183,86 +183,36 @@ class SemiSpaceObjectIterator : public ObjectIterator {
   Address current_object_;
 };
 
-class NewSpace : NON_EXPORTED_BASE(public SpaceWithLinearArea) {
- public:
-  using iterator = PageIterator;
-  using const_iterator = ConstPageIterator;
-
-  explicit NewSpace(Heap* heap);
-
-  base::Mutex* mutex() { return &mutex_; }
-
-  virtual bool Contains(Tagged<HeapObject> object) const = 0;
-  virtual bool ContainsSlow(Address a) const = 0;
-
-  // Promotes a young generation page to the old generation.
-  //
-  // Does not clear `will_be_promoted()` to allow for different collector
-  // handling.
-  void PromotePageToOldSpace(NormalPage* page, FreeMode free_mode);
-
-  virtual size_t Capacity() const = 0;
-  virtual size_t TotalCapacity() const = 0;
-  virtual size_t MinimumCapacity() const = 0;
-  virtual size_t MaximumCapacity() const = 0;
-  virtual size_t AllocatedSinceLastGC() const = 0;
-
-  // Grow the capacity of the space.
-  virtual void Grow(size_t new_capacity) = 0;
-
-  virtual void MakeIterable() = 0;
-
-  virtual iterator begin() = 0;
-  virtual iterator end() = 0;
-
-  virtual const_iterator begin() const = 0;
-  virtual const_iterator end() const = 0;
-
-  virtual Address first_allocatable_address() const = 0;
-
-  virtual void GarbageCollectionPrologue() {}
-  virtual void GarbageCollectionEpilogue() = 0;
-
-  virtual bool IsPromotionCandidate(const MutablePage* page) const = 0;
-
-  virtual void GrowToMaximumCapacityForTesting() = 0;
-
- protected:
-  static const int kAllocationBufferParkingThreshold = 4 * KB;
-
-  base::Mutex mutex_;
-
-  virtual void RemovePage(NormalPage* page) = 0;
-};
-
 // -----------------------------------------------------------------------------
 // The young generation space.
 //
 // The new space consists of a contiguous pair of semispaces.  It simply
 // forwards most functions to the appropriate semispace.
 
-class V8_EXPORT_PRIVATE SemiSpaceNewSpace final : public NewSpace {
+class V8_EXPORT_PRIVATE NewSpace final : public SpaceWithLinearArea {
   using ParkedAllocationBuffer = std::pair<int, Address>;
   using ParkedAllocationBuffersVector = std::vector<ParkedAllocationBuffer>;
 
  public:
-  static SemiSpaceNewSpace* From(NewSpace* space) {
-    DCHECK(!v8_flags.minor_ms);
-    return static_cast<SemiSpaceNewSpace*>(space);
-  }
+  using iterator = PageIterator;
+  using const_iterator = ConstPageIterator;
 
-  SemiSpaceNewSpace(Heap* heap, size_t initial_semispace_capacity,
-                    size_t min_semispace_capacity_,
-                    size_t max_semispace_capacity);
+  NewSpace(Heap* heap, size_t initial_semispace_capacity,
+           size_t min_semispace_capacity, size_t max_semispace_capacity);
 
-  ~SemiSpaceNewSpace() final = default;
+  ~NewSpace() final = default;
 
-  bool Contains(Tagged<HeapObject> object) const final;
-  bool ContainsSlow(Address a) const final;
+  base::Mutex* mutex() { return &mutex_; }
+
+  bool Contains(Tagged<HeapObject> object) const;
+  bool ContainsSlow(Address a) const;
+
+  // Promotes a young generation page to the old generation.
+  void PromotePageToOldSpace(NormalPage* page, FreeMode free_mode);
 
   // Grow the capacity of the semispaces.  Assumes that they are not at
   // their maximum capacity.
-  void Grow(size_t new_capacity) final;
+  void Grow(size_t new_capacity);
 
   // Shrink the capacity of the semispaces.
   void Shrink(size_t new_capacity);
@@ -273,7 +223,7 @@ class V8_EXPORT_PRIVATE SemiSpaceNewSpace final : public NewSpace {
   size_t SizeOfObjects() const final { return Size(); }
 
   // Return the allocatable capacity of a semispace.
-  size_t Capacity() const final {
+  size_t Capacity() const {
     size_t actual_capacity =
         std::max(to_space_.current_capacity(), target_capacity_);
     return (actual_capacity / NormalPage::kPageSize) *
@@ -289,7 +239,7 @@ class V8_EXPORT_PRIVATE SemiSpaceNewSpace final : public NewSpace {
 
   // Return the current size of a semispace, allocatable and non-allocatable
   // memory.
-  size_t TotalCapacity() const final { return target_capacity_; }
+  size_t TotalCapacity() const { return target_capacity_; }
 
   // Committed memory for NewSpace is the committed memory of both semi-spaces
   // combined.
@@ -307,21 +257,19 @@ class V8_EXPORT_PRIVATE SemiSpaceNewSpace final : public NewSpace {
     return to_space_.current_capacity_ >= target_capacity_;
   }
 
-  size_t AllocatedSinceLastGC() const final;
+  size_t AllocatedSinceLastGC() const;
 
-  void GrowToMaximumCapacityForTesting() final;
+  void GrowToMaximumCapacityForTesting();
 
   // Return the maximum capacity of a semispace.
-  size_t MaximumCapacity() const final { return maximum_capacity_; }
+  size_t MaximumCapacity() const { return maximum_capacity_; }
 
   // Returns the minimum capacity of a semispace.
-  size_t MinimumCapacity() const final { return minimum_capacity_; }
+  size_t MinimumCapacity() const { return minimum_capacity_; }
 
   // Return the address of the first allocatable address in the active
   // semispace. This may be the address where the first object resides.
-  Address first_allocatable_address() const final {
-    return to_space_.space_start();
-  }
+  Address first_allocatable_address() const { return to_space_.space_start(); }
 
   // Get the age mark of the inactive semispace.
   Address age_mark() const { return age_mark_; }
@@ -351,10 +299,10 @@ class V8_EXPORT_PRIVATE SemiSpaceNewSpace final : public NewSpace {
 
 #ifdef DEBUG
   // Print the active semispace.
-  void Print() override { to_space_.Print(); }
+  void Print() final { to_space_.Print(); }
 #endif
 
-  void MakeIterable() override;
+  void MakeIterable();
 
   void MakeAllPagesInFromSpaceIterable();
   void MakeUnusedPagesInToSpaceIterable();
@@ -365,11 +313,11 @@ class V8_EXPORT_PRIVATE SemiSpaceNewSpace final : public NewSpace {
   const NormalPage* first_page() const final { return to_space_.first_page(); }
   const NormalPage* last_page() const final { return to_space_.last_page(); }
 
-  iterator begin() final { return to_space_.begin(); }
-  iterator end() final { return to_space_.end(); }
+  iterator begin() { return to_space_.begin(); }
+  iterator end() { return to_space_.end(); }
 
-  const_iterator begin() const final { return to_space_.begin(); }
-  const_iterator end() const final { return to_space_.end(); }
+  const_iterator begin() const { return to_space_.begin(); }
+  const_iterator end() const { return to_space_.end(); }
 
   std::unique_ptr<ObjectIterator> GetObjectIterator(Heap* heap) final;
 
@@ -387,12 +335,12 @@ class V8_EXPORT_PRIVATE SemiSpaceNewSpace final : public NewSpace {
   // Invoked at the beginning of a GC to swap from- and to-space.
   void SwapSemiSpaces();
 
-  void GarbageCollectionPrologue() final;
-  void GarbageCollectionEpilogue() final;
+  void GarbageCollectionPrologue();
+  void GarbageCollectionEpilogue();
 
   void ZapUnusedMemory();
 
-  bool IsPromotionCandidate(const MutablePage* page) const final;
+  bool IsPromotionCandidate(const MutablePage* page) const;
 
   AllocatorPolicy* CreateAllocatorPolicy(MainAllocator* allocator) final;
 
@@ -411,6 +359,8 @@ class V8_EXPORT_PRIVATE SemiSpaceNewSpace final : public NewSpace {
   V8_INLINE bool IsAddressBelowAgeMark(Address address) const;
 
  private:
+  static const int kAllocationBufferParkingThreshold = 4 * KB;
+
   bool IsFromSpaceCommitted() const { return from_space_.IsCommitted(); }
 
   SemiSpace* active_space() { return &to_space_; }
@@ -423,7 +373,7 @@ class V8_EXPORT_PRIVATE SemiSpaceNewSpace final : public NewSpace {
 
   // Removes a page from the space. Assumes the page is in the `from_space` semi
   // space.
-  void RemovePage(NormalPage* page) final;
+  void RemovePage(NormalPage* page);
 
   // Frees the given memory region. Will be resuable for allocation if this was
   // the last allocation.
@@ -441,6 +391,8 @@ class V8_EXPORT_PRIVATE SemiSpaceNewSpace final : public NewSpace {
   V8_INLINE void DecrementAllocationTop(Address new_top);
 
   Address allocation_top() const { return allocation_top_; }
+
+  base::Mutex mutex_;
 
   // The semispaces.
   SemiSpace to_space_;
@@ -472,229 +424,7 @@ class V8_EXPORT_PRIVATE SemiSpaceNewSpace final : public NewSpace {
   size_t target_capacity_ = 0;
 
   friend class SemiSpaceObjectIterator;
-  friend class SemiSpaceNewSpaceAllocatorPolicy;
-};
-
-// -----------------------------------------------------------------------------
-// PagedNewSpace
-
-class V8_EXPORT_PRIVATE PagedSpaceForNewSpace final : public PagedSpaceBase {
- public:
-  // Creates an old space object. The constructor does not allocate pages
-  // from OS.
-  explicit PagedSpaceForNewSpace(Heap* heap, size_t initial_capacity,
-                                 size_t min_capacity, size_t max_capacity);
-
-  void TearDown() { PagedSpaceBase::TearDown(); }
-
-  // Grow the capacity of the space.
-  void Grow(size_t new_capacity);
-  void GrowToMaximumCapacityForTesting();
-
-  // Shrink the capacity of the space.
-  bool StartShrinking(size_t new_target_capacity);
-  void FinishShrinking();
-
-  size_t AllocatedSinceLastGC() const;
-
-  // Return the minimum capacity of the space.
-  size_t MinimumCapacity() const { return min_capacity_; }
-
-  // Return the maximum capacity of the space.
-  size_t MaximumCapacity() const { return max_capacity_; }
-
-  size_t TotalCapacity() const { return target_capacity_; }
-
-  // Return the address of the first allocatable address in the active
-  // semispace. This may be the address where the first object resides.
-  Address first_allocatable_address() const {
-    return first_page()->area_start();
-  }
-
-  // Reset the allocation pointer.
-  void GarbageCollectionEpilogue() {
-    size_at_last_gc_ = Size();
-    last_lab_page_ = nullptr;
-  }
-
-  NormalPage* InitializePage(MutablePage* chunk) final;
-
-  size_t AddPage(NormalPage* page) final;
-  void RemovePage(NormalPage* page) final;
-  void RemovePageFromSpace(NormalPage* page) final;
-
-#ifdef VERIFY_HEAP
-  void Verify(Isolate* isolate, SpaceVerificationVisitor* visitor) const final;
-#endif  // VERIFY_HEAP
-
-  void MakeIterable() { free_list()->RepairLists(heap()); }
-
-  bool ShouldReleaseEmptyPage() const;
-
-  // Allocates pages as long as current capacity is below the target capacity.
-  void AllocatePageUpToCapacityForTesting();
-
-  bool IsPromotionCandidate(const MutablePage* page) const;
-
-  // Return the available bytes without growing.
-  size_t Available() const final;
-
-  size_t UsableCapacity() const {
-    DCHECK_LE(free_list_->wasted_bytes(), current_capacity_);
-    return current_capacity_ - free_list_->wasted_bytes();
-  }
-
-  AllocatorPolicy* CreateAllocatorPolicy(MainAllocator* allocator) final {
-    UNREACHABLE();
-  }
-
- private:
-  bool AllocatePage();
-
-  const size_t min_capacity_;
-  const size_t max_capacity_;
-  size_t target_capacity_ = 0;
-  size_t current_capacity_ = 0;
-
-  NormalPage* last_lab_page_ = nullptr;
-
-  friend class PagedNewSpaceAllocatorPolicy;
-};
-
-// TODO(v8:12612): PagedNewSpace is a bridge between the NewSpace interface and
-// the PagedSpaceForNewSpace implementation. Once we settle on a single new
-// space implementation, we can merge these 3 classes into 1.
-class V8_EXPORT_PRIVATE PagedNewSpace final : public NewSpace {
- public:
-  static PagedNewSpace* From(NewSpace* space) {
-    DCHECK(v8_flags.minor_ms);
-    return static_cast<PagedNewSpace*>(space);
-  }
-
-  PagedNewSpace(Heap* heap, size_t initial_capacity, size_t min_capacity,
-                size_t max_capacity);
-
-  ~PagedNewSpace() final;
-
-  bool Contains(Tagged<HeapObject> object) const final;
-  bool ContainsSlow(Address a) const final {
-    return paged_space_.ContainsSlow(a);
-  }
-
-  // Grow the capacity of the space.
-  void Grow(size_t new_capacity) final { paged_space_.Grow(new_capacity); }
-
-  // Shrink the capacity of the space.
-  bool StartShrinking(size_t new_target_capacity) {
-    return paged_space_.StartShrinking(new_target_capacity);
-  }
-  void FinishShrinking() { paged_space_.FinishShrinking(); }
-
-  // Return the allocated bytes in the active space.
-  size_t Size() const final { return paged_space_.Size(); }
-
-  size_t SizeOfObjects() const final { return paged_space_.SizeOfObjects(); }
-
-  // Return the allocatable capacity of the space.
-  size_t Capacity() const final { return paged_space_.Capacity(); }
-
-  // Return the current size of the space, allocatable and non-allocatable
-  // memory.
-  size_t TotalCapacity() const final { return paged_space_.TotalCapacity(); }
-
-  // Committed memory for PagedNewSpace.
-  size_t CommittedMemory() const final {
-    return paged_space_.CommittedMemory();
-  }
-
-  // Approximate amount of physical memory committed for this space.
-  size_t CommittedPhysicalMemory() const final {
-    return paged_space_.CommittedPhysicalMemory();
-  }
-
-  // Return the available bytes without growing.
-  size_t Available() const final { return paged_space_.Available(); }
-
-  size_t AllocatedSinceLastGC() const final {
-    return paged_space_.AllocatedSinceLastGC();
-  }
-
-  // Return the maximum capacity of the space.
-  size_t MinimumCapacity() const final {
-    return paged_space_.MinimumCapacity();
-  }
-
-  // Return the maximum capacity of the space.
-  size_t MaximumCapacity() const final {
-    return paged_space_.MaximumCapacity();
-  }
-
-  // Return the address of the first allocatable address in the active
-  // semispace. This may be the address where the first object resides.
-  Address first_allocatable_address() const final {
-    return paged_space_.first_allocatable_address();
-  }
-
-#ifdef VERIFY_HEAP
-  // Verify the active semispace.
-  void Verify(Isolate* isolate, SpaceVerificationVisitor* visitor) const final {
-    paged_space_.Verify(isolate, visitor);
-  }
-#endif
-
-#ifdef DEBUG
-  // Print the active semispace.
-  void Print() final { paged_space_.Print(); }
-#endif
-
-  NormalPage* first_page() final { return paged_space_.first_page(); }
-  NormalPage* last_page() final { return paged_space_.last_page(); }
-
-  const NormalPage* first_page() const final {
-    return paged_space_.first_page();
-  }
-  const NormalPage* last_page() const final { return paged_space_.last_page(); }
-
-  iterator begin() final { return paged_space_.begin(); }
-  iterator end() final { return paged_space_.end(); }
-
-  const_iterator begin() const final { return paged_space_.begin(); }
-  const_iterator end() const final { return paged_space_.end(); }
-
-  std::unique_ptr<ObjectIterator> GetObjectIterator(Heap* heap) final {
-    return paged_space_.GetObjectIterator(heap);
-  }
-
-  void GarbageCollectionEpilogue() final {
-    paged_space_.GarbageCollectionEpilogue();
-  }
-
-  bool IsPromotionCandidate(const MutablePage* page) const final {
-    return paged_space_.IsPromotionCandidate(page);
-  }
-
-  void GrowToMaximumCapacityForTesting() final {
-    paged_space_.GrowToMaximumCapacityForTesting();
-  }
-
-  PagedSpaceForNewSpace* paged_space() { return &paged_space_; }
-  const PagedSpaceForNewSpace* paged_space() const { return &paged_space_; }
-
-  void MakeIterable() override { paged_space_.MakeIterable(); }
-
-  // All operations on `memory_chunk_list_` should go through `paged_space_`.
-  heap::List<MutablePage>& memory_chunk_list() final { UNREACHABLE(); }
-
-  bool ShouldReleaseEmptyPage() {
-    return paged_space_.ShouldReleaseEmptyPage();
-  }
-
-  AllocatorPolicy* CreateAllocatorPolicy(MainAllocator* allocator) final;
-
- private:
-  void RemovePage(NormalPage* page) final { paged_space_.RemovePage(page); }
-
-  PagedSpaceForNewSpace paged_space_;
+  friend class NewSpaceAllocatorPolicy;
 };
 
 // For contiguous spaces, top should be in the space (or at the end) and limit

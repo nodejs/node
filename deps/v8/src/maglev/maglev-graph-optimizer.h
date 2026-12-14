@@ -56,8 +56,11 @@ class V8_EXPORT_PRIVATE MaglevGraphOptimizer {
   KnownNodeAspects& known_node_aspects() {
     return kna_processor_.known_node_aspects();
   }
-  void set_known_node_aspects(KnownNodeAspects* known_node_aspects) {
-    kna_processor_.set_known_node_aspects(known_node_aspects);
+  KnownNodeAspects::Ptr TakeKnownNodeAspects() {
+    return kna_processor_.TakeKnownNodeAspects();
+  }
+  void set_known_node_aspects(KnownNodeAspects::Ptr known_node_aspects) {
+    kna_processor_.set_known_node_aspects(std::move(known_node_aspects));
   }
 
   // GetDeoptFrameForEagerDeopt can only clone an existing eager deopt frame, so
@@ -71,20 +74,6 @@ class V8_EXPORT_PRIVATE MaglevGraphOptimizer {
       bool can_throw);
 
   void AttachExceptionHandlerInfo(NodeBase* node);
-
-  // Called by the reducer for every node emitted while lowering. Such nodes
-  // (e.g. the specific call a generic call is reduced to) bypass
-  // PostProcessNode, so mirror its allocation-folding barrier here: a
-  // side-effecting node must stop folding into the current allocation block.
-  template <typename NodeT>
-  void MarkPossibleSideEffect(NodeT* node) {
-    if constexpr (Node::opcode_of<NodeT> != Opcode::kAllocationBlock &&
-                  (NodeT::kProperties.can_allocate() ||
-                   NodeT::kProperties.can_deopt() ||
-                   NodeT::kProperties.can_throw())) {
-      reducer_.ClearCurrentAllocationBlock();
-    }
-  }
 
   ProcessResult DeoptAndTruncate(DeoptimizeReason reason) {
     ReduceResult result = reducer_.EmitUnconditionalDeopt(reason);
@@ -100,9 +89,18 @@ class V8_EXPORT_PRIVATE MaglevGraphOptimizer {
     CHECK(result.IsDoneWithAbort());
     return ProcessResult::kTruncateBlock;
   }
+  ProcessResult AbortAndTruncate(
+      AbortReason reason = AbortReason::kUnreachable) {
+    ReduceResult result = reducer_.BuildAbort(reason);
+    CHECK(result.IsDoneWithAbort());
+    return ProcessResult::kTruncateBlock;
+  }
 
   bool HasPendingSplice() const { return reducer_.HasPendingSplice(); }
   auto TakePendingSplice() { return reducer_.TakePendingSplice(); }
+
+  auto& new_nodes_at() { return reducer_.new_nodes_at(); }
+  auto& new_nodes_at_end() { return reducer_.new_nodes_at_end(); }
 
   Graph* graph() const { return reducer_.graph(); }
 
@@ -112,9 +110,9 @@ class V8_EXPORT_PRIVATE MaglevGraphOptimizer {
   NodeRanges* ranges_;
   int loop_depth_ = 0;
 
-  // Range analysis doesn't support changing/updating a range in the middle of
-  // the block, it only records entry/exit block ranges. We use a separate map
-  // for refinements done in the middle of the block.
+  // Ranges from range analysis are valid for the whole block. A check in the
+  // middle of a block only narrows them for successor blocks. This map tracks
+  // the narrowed ranges for the rest of the current block.
   ZoneMap<ValueNode*, Range> block_range_refinements_;
 
   // Identities removed from the graph, whose forwarding use is dropped in
@@ -138,7 +136,7 @@ class V8_EXPORT_PRIVATE MaglevGraphOptimizer {
   void UnwrapInputs();
 
   template <typename NodeT>
-  ValueNode* TrySmiTag(Input input);
+  std::optional<ProcessResult> TrySmiTag(ValueNode* input);
 
   ValueNode* GetConstantWithRepresentation(
       ValueNode* node, UseRepresentation repr,
@@ -151,15 +149,11 @@ class V8_EXPORT_PRIVATE MaglevGraphOptimizer {
       std::optional<NodeType> assumed_input_type);
 
   // Returns true if reusing the cached conversion 'alt' safely preserves all
-  // required type checks for 'node'.
+  // required type checks for 'node'. Caller must rule out an empty type on
+  // 'node' when 'assumed_input_type' is set.
   bool CanReuseAlternative(ValueNode* node, ValueNode* alt,
                            UseRepresentation repr,
                            std::optional<NodeType> assumed_input_type);
-
-  // Records the untagged input of a tagging conversion as the matching
-  // untagged alternative of `tagged`, so a later untagging use can reuse it.
-  template <ValueRepresentation kRepresentation>
-  void RegisterUntaggedAlternative(ValueNode* tagged);
 
   void PreProcessNode(Node*, const ProcessingState& state);
   void PostProcessNode(Node*);
@@ -175,8 +169,12 @@ class V8_EXPORT_PRIVATE MaglevGraphOptimizer {
 
   Jump* FoldBranch(BasicBlock* current, BranchControlNode* branch_node,
                    bool if_true);
+  ProcessResult AbortBlock(BasicBlock* block,
+                           AbortReason reason = AbortReason::kUnreachable);
 
   ProcessResult OverwriteWith(Opcode opcode);
+  ProcessResult OverwriteWithIfType(ValueNode* value, NodeType type,
+                                    Opcode opcode);
 
   ProcessResult ReplaceWith(ValueNode* node);
 
@@ -190,6 +188,8 @@ class V8_EXPORT_PRIVATE MaglevGraphOptimizer {
   std::optional<ProcessResult> TryFoldInt32Operation(ValueNode* node);
   template <Operation kOperation>
   std::optional<ProcessResult> TryFoldFloat64Operation(ValueNode* node);
+  std::optional<ProcessResult> TryReduceInt32ModulusToBitwiseAnd(
+      ValueNode* node);
 
   template <typename NodeT>
   ProcessResult ProcessLoadContextSlot(NodeT* node);
@@ -250,7 +250,7 @@ class V8_EXPORT_PRIVATE Subgraph<MaglevGraphOptimizer>
   ZoneVector<BasicBlock*> blocks_;
   BasicBlock* saved_block_;
   BasicBlockPosition saved_position_;
-  KnownNodeAspects* saved_kna_;
+  KnownNodeAspects::Ptr saved_kna_;
   // Enclosing subgraph, or nullptr if this is a top-level subgraph.
   Subgraph<MaglevGraphOptimizer>* parent_;
 

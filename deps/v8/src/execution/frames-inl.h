@@ -147,9 +147,9 @@ inline Address StackFrame::maybe_unauthenticated_pc() const {
     // Here the pc_address() is on the stack and properly authenticated.
     return pc();
   } else {
-    // For fast C calls pc_address() points into IsolateData and the pc in there
-    // is unauthenticated. For the profiler, the pc_address of the first visited
-    // frame is also not written by a call instruction.
+    // For fast C calls pc_address() points into ThreadLocalTop and the pc in
+    // there is unauthenticated. For the profiler, the pc_address of the first
+    // visited frame is also not written by a call instruction.
     // For wasm stacks, the exit frame's pc is stored in the jump buffer
     // unsigned.
     return unauthenticated_pc(pc_address());
@@ -302,17 +302,13 @@ inline Tagged<Object> CommonFrame::GetExpression(int index) const {
   return Tagged<Object>(base::Memory<Address>(GetExpressionAddress(index)));
 }
 
-inline void CommonFrame::SetExpression(int index, Tagged<Object> value) {
-  base::Memory<Address>(GetExpressionAddress(index)) = value.ptr();
-}
-
 inline Address CommonFrame::caller_fp() const {
   return base::Memory<Address>(fp() + StandardFrameConstants::kCallerFPOffset);
 }
 
 inline Address CommonFrame::caller_pc() const {
-  return ReadPC(reinterpret_cast<Address*>(
-      fp() + StandardFrameConstants::kCallerPCOffset));
+  return ReadPC(ResolveReturnAddressLocation(reinterpret_cast<Address*>(
+      fp() + StandardFrameConstants::kCallerPCOffset)));
 }
 
 inline bool CommonFrameWithJSLinkage::IsConstructFrame(Address fp) {
@@ -336,16 +332,6 @@ Address CommonFrameWithJSLinkage::GetParameterSlot(int index) const {
 
 inline uint32_t CommonFrameWithJSLinkage::GetActualArgumentCount() const {
   return 0;
-}
-
-inline void JavaScriptFrame::set_receiver(Tagged<Object> value) {
-  base::Memory<Address>(GetParameterSlot(-1)) = value.ptr();
-}
-
-inline void UnoptimizedJSFrame::SetFeedbackVector(
-    Tagged<FeedbackVector> feedback_vector) {
-  const int offset = InterpreterFrameConstants::kFeedbackVectorFromFp;
-  base::Memory<Address>(fp() + offset) = feedback_vector.ptr();
 }
 
 inline Tagged<Object> JavaScriptFrame::function_slot_object() const {

@@ -26,7 +26,7 @@ namespace v8::internal::torque {
 
 namespace {
 
-constexpr int kSupportedSchemaVersion = 1;
+constexpr int kSupportedSchemaVersion = 2;
 
 using ls::JsonArray;
 using ls::JsonObject;
@@ -114,19 +114,17 @@ constexpr PrimitiveTypeName kPrimitiveTypeNames[] = {
     {"int64_t", "int64"},    {"uint64_t", "uint64"},   {"Address", "RawPtr"},
 };
 
-// Class templates the layout JSON may name a tagged slot by, mapped to the
+// Class templates that can appear as the type of a tagged field, and the
 // Torque type of their instantiations. Torque has no generic class types, so
-// the mapping targets the common base class: every CppGCManaged<T> is a
-// CppGCManagedBase, and T is a C++ payload type rather than a heap object.
-// Must be kept in sync with _CLASS_TEMPLATE_ARGUMENTS in
-// tools/metagen/layout_extract.py; both sides error on an unknown name.
+// this is their common base class: every CppGCManaged<T> is a
+// CppGCManagedBase. T is a plain C++ type, not a heap object. Keep in sync
+// with _CLASS_TEMPLATE_ARGUMENTS in tools/metagen/layout_extract.py.
 constexpr PrimitiveTypeName kClassTemplateNames[] = {
     {"CppGCManaged", "CppGCManagedBase"},
 };
 
-// Instantiations Torque refines past that base class, keyed by the
-// fully-qualified payload. An instantiation with no entry here falls back to
-// kClassTemplateNames.
+// Instantiations with a more specific Torque type, keyed by the
+// fully-qualified template argument. Others use kClassTemplateNames.
 constexpr PrimitiveTypeName kClassTemplateInstantiations[] = {
     {"CppGCManaged<v8::internal::wasm::NativeModule>",
      "ManagedWasmNativeModule"},
@@ -605,7 +603,7 @@ void VerifyConfig(const JsonValue& document_value,
   for (const Expectation& expectation : expectations) {
     size_t actual = RequireSize(config, expectation.key, "config");
     if (actual != expectation.expected) {
-      ReportError("layout JSON ", layout_json_path, " was harvested with ",
+      ReportError("layout JSON ", layout_json_path, " was generated with ",
                   expectation.key, " ", actual, ", but Torque targets ",
                   expectation.expected,
                   ": the layout JSON does not match this build configuration");

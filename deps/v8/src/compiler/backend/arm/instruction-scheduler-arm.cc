@@ -89,7 +89,6 @@ int InstructionScheduler::GetTargetInstructionFlags(
     case kArmVmlaF64:
     case kArmVmlsF64:
     case kArmVdivF64:
-    case kArmVmodF64:
     case kArmVabsF64:
     case kArmVnegF64:
     case kArmVsqrtF64:
@@ -381,6 +380,7 @@ int InstructionScheduler::GetTargetInstructionFlags(
     case kArmDsbIsb:
     case kArmWord32AtomicPairStore:
     case kArmWord32AtomicPairAdd:
+    case kArmVmodF64:
     case kArmWord32AtomicPairSub:
     case kArmWord32AtomicPairAnd:
     case kArmWord32AtomicPairOr:

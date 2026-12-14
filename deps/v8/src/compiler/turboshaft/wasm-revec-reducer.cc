@@ -1712,6 +1712,21 @@ void WasmRevecAnalyzer::Run() {
   }
 }
 
+bool WasmRevecAnalyzer::UseNeedsExtract(OpIndex use) {
+  const PackNode* use_pnode = GetPackNode(use);
+  if (!use_pnode || use_pnode->is_force_packing()) return true;
+  DCHECK_GE(use_pnode->nodes().size(), 2);
+  const Operation& use_op = graph_.Get(use);
+  // Extract128 is needed for the additional Simd128 store before Simd256 store
+  // in case of OOB trap at the higher 128-bit address.
+  const bool is_first_store = use_op.opcode == Opcode::kStore &&
+                              use_pnode->nodes()[0] == use &&
+                              use_pnode->nodes()[0] < use_pnode->nodes()[1];
+  // Packed extension unary/binary ops still use SIMD128 inputs and need an
+  // Extract128 node.
+  return IsExtensionOp(use_op) || is_first_store;
+}
+
 bool WasmRevecAnalyzer::DecideVectorize() {
   TRACE("Entering\n");
   int save = 0, cost = 0;
@@ -1732,31 +1747,36 @@ bool WasmRevecAnalyzer::DecideVectorize() {
           return;
         }
 
+        const Operation& op0 = graph_.Get(nodes[0]);
+        const bool is_const = op0.opcode == Opcode::kSimd128Constant;
         // Splat nodes will not cause a saving as it simply extends itself.
-        if (!IsSplat(nodes)) {
+        // Packing Simd128Constant or Simd128Splat nodes also does not save an
+        // operation: identical constants and packed Simd128Splat pairs (which
+        // always share equal scalar inputs) are deduplicated by GVN, and
+        // distinct constants still materialize both 128-bit halves plus a
+        // vinserti128 on x64.
+        if (!IsSplat(nodes) && !is_const &&
+            op0.opcode != Opcode::kSimd128Splat) {
           save++;
         }
 
 #ifdef V8_TARGET_ARCH_X64
         // On x64 platform, we don't emit extract for lane 0 as the source ymm
         // register is an alias for the corresponding xmm register in its lower
-        // 128 bits.
-        size_t start = 1;
+        // 128 bits. However, MachineOptimizationReducer folds lane-0 extracts
+        // of Simd256Constant into a separate Simd128Constant, which costs an
+        // extra constant materialization.
+        size_t start = is_const ? 0 : 1;
 #else
         size_t start = 0;
 #endif  // V8_TARGET_ARCH_X64
         for (size_t i = start; i < nodes.size(); i++) {
           if (i > 0 && nodes[i] == nodes[0]) continue;
           for (OpIndex use : use_map_->uses(nodes[i])) {
-            const Operation& use_op = graph_.Get(use);
-            const PackNode* use_pnode = GetPackNode(use);
-            if (!use_pnode || use_pnode->is_force_packing() ||
-                // Packed extension unary/binary ops still use SIMD128
-                // inputs that need an extract node.
-                IsExtensionOp(use_op)) {
+            if (UseNeedsExtract(use)) {
               TRACE("External use edge: (%d:%s) -> (%d:%s)\n", use.id(),
-                    OpcodeName(use_op.opcode), nodes[i].id(),
-                    OpcodeName(graph_.Get(nodes[i]).opcode));
+                    OpcodeName(graph_.Get(use).opcode), nodes[i].id(),
+                    OpcodeName(op0.opcode));
               ++cost;
 
               // We only need one Extract node and all other uses can share.

@@ -12,6 +12,7 @@
 #include "include/v8-regexp.h"
 #include "src/base/bit-field.h"
 #include "src/base/vector.h"
+#include "src/objects/bit-field-group.h"
 #include "src/objects/contexts.h"
 #include "src/objects/js-array.h"
 #include "src/objects/trusted-object.h"
@@ -201,6 +202,9 @@ V8_OBJECT class RegExpData : public ExposedTrustedObject {
   // The first-character bitset covers the latin-1 range, one bit per character.
   static constexpr int kQuickCheckBitsetChars = 256;
   static constexpr int kQuickCheckBitsetBitsPerWord = 32;
+  static constexpr int kQuickCheckBitsetBitsPerWordLog2 = 5;
+  static_assert(1 << kQuickCheckBitsetBitsPerWordLog2 ==
+                kQuickCheckBitsetBitsPerWord);
   static constexpr int kQuickCheckBitsetWords =
       kQuickCheckBitsetChars / kQuickCheckBitsetBitsPerWord;
 
@@ -344,15 +348,20 @@ V8_OBJECT class IrRegExpData : public RegExpData {
   inline int backtrack_limit() const;
   inline void set_backtrack_limit(int value);
 
-  inline uint32_t bit_field() const;
-  inline void set_bit_field(uint32_t value);
+  struct Bits : BitFieldGroup<Bits, uint32_t> {
+    using BitFieldGroup::BitFieldGroup;
+
+    using CanBeZeroLengthBit = First<bool, 1>;
+    using IsLinearExecutableBit = CanBeZeroLengthBit::Next<bool, 1>;
+
+    BIT_FIELD_GROUP_ACCESSORS(can_be_zero_length, CanBeZeroLengthBit)
+    BIT_FIELD_GROUP_ACCESSORS(is_linear_executable, IsLinearExecutableBit)
+  };
+
+  inline Bits bit_field() const;
+  inline void set_bit_field(Bits value);
   DECL_BOOLEAN_ACCESSORS(can_be_zero_length)
   DECL_BOOLEAN_ACCESSORS(is_linear_executable)
-
-  struct Bits {
-    using CanBeZeroLengthBit = base::BitField<bool, 0, 1, uint32_t>;
-    using IsLinearExecutableBit = CanBeZeroLengthBit::Next<bool, 1>;
-  };
 
   bool CanTierUp();
   bool MarkedForTierUp();
@@ -382,7 +391,7 @@ V8_OBJECT class IrRegExpData : public RegExpData {
   TaggedMember<Smi> capture_count_;
   TaggedMember<Smi> ticks_until_tier_up_;
   TaggedMember<Smi> backtrack_limit_;
-  TaggedMember<Smi> bit_field_ V8_TQ_TYPE(SmiTagged<IrRegExpDataBitField>);
+  SmiBitFieldMember<Bits> bit_field_;
 } V8_OBJECT_END;
 
 // JSRegExpResult is just a JSArray with a specific initial map.

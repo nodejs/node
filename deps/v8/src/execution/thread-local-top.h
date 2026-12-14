@@ -9,8 +9,8 @@
 #include "include/v8-context.h"
 #include "include/v8-exception.h"
 #include "include/v8-unwinder.h"
+#include "src/base/thread-id.h"
 #include "src/common/globals.h"
-#include "src/execution/thread-id.h"
 #include "src/objects/contexts.h"
 #include "src/utils/utils.h"
 
@@ -30,7 +30,7 @@ class ThreadLocalTop {
   // TODO(all): This is not particularly beautiful. We should probably
   // refactor this to really consist of just Addresses and 32-bit
   // integer fields.
-  static constexpr uint32_t kSizeInBytes = 28 * kSystemPointerSize;
+  static constexpr uint32_t kSizeInBytes = 31 * kSystemPointerSize;
 
   // Does early low-level initialization that does not depend on the
   // isolate being present.
@@ -148,6 +148,18 @@ class ThreadLocalTop {
 
   Tagged<Object> exception_ = Smi::zero();
 
+  // Stores the state of the caller for MacroAssembler::CallCFunction so that
+  // GC, deoptimization, and the sampling CPU profiler can iterate the stack
+  // during such calls.
+  // Note that the PC field is right before FP. This is necessary for simulator
+  // builds for ARM64. This ensures that the PC is written before the FP with
+  // the stp instruction.
+  Address fast_c_call_caller_pc_ = kNullAddress;
+  Address fast_c_call_caller_fp_ = kNullAddress;
+  // The address of the fast API callback right before it's executed from
+  // generated code.
+  Address fast_api_call_target_ = kNullAddress;
+
   // Communication channel between Isolate::FindHandler and the CEntry.
   Tagged<Context> pending_handler_context_;
   Address pending_handler_entrypoint_;
@@ -164,7 +176,7 @@ class ThreadLocalTop {
 
   // These two fields are updated rarely (on every thread restore).
   Isolate* isolate_;
-  std::atomic<ThreadId> thread_id_;
+  std::atomic<base::ThreadId> thread_id_{base::ThreadId::Invalid()};
 
   // TODO(all): Combine into a bitfield.
   uintptr_t num_frames_above_pending_handler_;

@@ -8,16 +8,17 @@ const kHeapObjectTag = 1;
 const kJSPromiseType = Sandbox.getInstanceTypeIdFor('JS_PROMISE_TYPE');
 const kJSPromiseReactionsOrResultOffset = Sandbox.getFieldOffset(
     kJSPromiseType, 'reactions_or_result');
-const kPromiseReaction = Sandbox.getInstanceTypeIdFor('PROMISE_REACTION');
+const kPromiseReaction = Sandbox.getInstanceTypeIdFor('PROMISE_REACTION_TYPE');
 const kPromiseReactionFulfillHandlerOffset = Sandbox.getFieldOffset(
     kPromiseReaction, 'fulfill_handler');
-const kJsFunction = Sandbox.getInstanceTypeIdFor('JS_FUNCTION');
+const kJsFunction = Sandbox.getInstanceTypeIdFor('JS_FUNCTION_TYPE');
 const kJSFunctionSharedFunctionInfoOffset = Sandbox.getFieldOffset(
     kJsFunction, 'shared_function_info');
-const kSharedFunctionInfo = Sandbox.getInstanceTypeIdFor('SHARED_FUNCTION_INFO');
+const kSharedFunctionInfo =
+    Sandbox.getInstanceTypeIdFor('SHARED_FUNCTION_INFO_TYPE');
 const kSharedFunctionInfoFunctionDataOffset = Sandbox.getFieldOffset(
-    kSharedFunctionInfo, 'function_data');
-const kWasmResumeData = Sandbox.getInstanceTypeIdFor('WASM_RESUME_DATA');
+    kSharedFunctionInfo, 'untrusted_function_data');
+const kWasmResumeData = Sandbox.getInstanceTypeIdFor('WASM_RESUME_DATA_TYPE');
 const kWasmResumeDataTrustedSuspenderOffset = Sandbox.getFieldOffset(
     kWasmResumeData, 'trusted_suspender');
 

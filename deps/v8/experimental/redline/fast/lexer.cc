@@ -4,6 +4,7 @@
 
 #include "experimental/redline/fast/lexer.h"
 
+#include <algorithm>
 #include <cstring>
 #include <string_view>
 
@@ -677,6 +678,47 @@ void Lexer::ScanIdentifierOrKeyword(uint32_t first, size_t first_len,
 }
 
 void Lexer::ScanNumber(uint32_t first) {
+  if (first == '0') {
+    const size_t next_pos = pos_ + 1;
+    if (next_pos >= source_.size()) {
+      pos_ = next_pos;
+      token_.number_value = 0.0;
+      return Finish(Tok::kNumber);
+    }
+    const uint8_t nc = static_cast<uint8_t>(source_[next_pos]);
+    if (nc < 0x80 && nc != 'x' && nc != 'X' && nc != 'o' && nc != 'O' &&
+        nc != 'b' && nc != 'B' && nc != '_' && nc != '.' && nc != 'e' &&
+        nc != 'E' && nc != 'n' && nc != '\\' && !IsAsciiIdentifierPart(nc)) {
+      pos_ = next_pos;
+      token_.number_value = 0.0;
+      return Finish(Tok::kNumber);
+    }
+  } else if (first >= '1' && first <= '9') {
+    size_t p = pos_ + 1;
+    uint64_t val = static_cast<uint64_t>(first - '0');
+    int digits_len = 1;
+    while (p < source_.size() && digits_len < 15) {
+      const uint8_t c = static_cast<uint8_t>(source_[p]);
+      if (c < '0' || c > '9') {
+        break;
+      }
+      val = val * 10 + static_cast<uint64_t>(c - '0');
+      p++;
+      digits_len++;
+    }
+    if (p == source_.size()) {
+      pos_ = p;
+      token_.number_value = static_cast<double>(val);
+      return Finish(Tok::kNumber);
+    }
+    const uint8_t nc = static_cast<uint8_t>(source_[p]);
+    if (digits_len < 15 && nc < 0x80 && nc != '_' && nc != '.' && nc != 'e' &&
+        nc != 'E' && nc != 'n' && nc != '\\' && !IsAsciiIdentifierPart(nc)) {
+      pos_ = p;
+      token_.number_value = static_cast<double>(val);
+      return Finish(Tok::kNumber);
+    }
+  }
   size_t start = pos_;
   std::string digits;  // cleaned text for conversion
   auto is_digit = [](uint32_t c) { return c >= '0' && c <= '9'; };
@@ -847,6 +889,125 @@ void Lexer::ScanNumber(uint32_t first) {
   token_.number_value = v8::internal::StringToDouble(
       digits.c_str(), v8::internal::NO_CONVERSION_FLAG);
   Finish(Tok::kNumber);
+}
+
+bool Lexer::TryScanFastWasmBytes(std::vector<uint8_t>* out) {
+  auto fail = [&]() {
+    out->clear();
+    return false;
+  };
+  if (!error_.empty() || token_.type != Tok::kNumber || token_.legacy_octal ||
+      token_.number_value != 0.0 || token_.end != token_.start + 1 ||
+      pos_ != static_cast<size_t>(token_.end)) {
+    return fail();
+  }
+  constexpr uint8_t kMagic[8] = {0x00, 0x61, 0x73, 0x6d,
+                                 0x01, 0x00, 0x00, 0x00};
+  uint8_t header[8];
+  header[0] = 0;
+  size_t count = 1;
+  bool appended_header = false;
+  const char* data = source_.data();
+  const size_t n = source_.size();
+  size_t p = pos_;
+  bool newline_seen = false;
+  auto skip_ws = [&]() -> bool {
+    while (p < n) {
+      const char c = data[p];
+      if (c == ' ' || c == '\t' || c == 0x0B || c == 0x0C) {
+        p++;
+      } else if (c == '\n' || c == '\r') {
+        newline_seen = true;
+        p++;
+      } else if (static_cast<unsigned char>(c) >= 0x80) {
+        return false;
+      } else {
+        break;
+      }
+    }
+    return true;
+  };
+  auto is_ws_or_delim = [](char c) -> bool {
+    return c == ',' || c == ']' || c == ' ' || c == '\t' || c == '\n' ||
+           c == '\r' || c == 0x0B || c == 0x0C;
+  };
+  if (!skip_ws() || p >= n || data[p] != ',') {
+    return fail();
+  }
+  p++;  // consume ',' after initial 0
+  newline_seen = false;
+  while (true) {
+    if (!skip_ws() || p >= n) {
+      return fail();
+    }
+    if (data[p] == ']') {
+      if (!appended_header) {
+        return fail();
+      }
+      pos_ = p + 1;
+      token_start_ = p;
+      token_.type = Tok::kRightBracket;
+      token_.start = static_cast<int32_t>(p);
+      token_.end = static_cast<int32_t>(p + 1);
+      token_.newline_before = newline_seen;
+      token_.has_escape = false;
+      token_.legacy_octal = false;
+      token_.legacy_octal_escape = false;
+      token_.cooked_valid = true;
+      token_.number_value = 0;
+      token_.value.clear();
+      token_.flags.clear();
+      at_line_start_ = false;
+      return true;
+    }
+    const char first_ch = data[p];
+    uint32_t val = 0;
+    if (first_ch == '0') {
+      p++;
+    } else if (first_ch >= '1' && first_ch <= '9') {
+      val = static_cast<uint32_t>(first_ch - '0');
+      p++;
+      while (p < n && data[p] >= '0' && data[p] <= '9') {
+        val = val * 10 + static_cast<uint32_t>(data[p] - '0');
+        if (val > 255) {
+          return fail();
+        }
+        p++;
+      }
+    } else {
+      return fail();
+    }
+    if (p < n && !is_ws_or_delim(data[p])) {
+      return fail();
+    }
+    const uint8_t b = static_cast<uint8_t>(val);
+    if (!appended_header) {
+      if (b != kMagic[count]) {
+        return fail();
+      }
+      header[count++] = b;
+      if (count == 8) {
+        out->reserve(std::min<size_t>(256, 8 + (n - p) / 4));
+        out->assign(header, header + 8);
+        appended_header = true;
+      }
+    } else {
+      out->push_back(b);
+    }
+    newline_seen = false;
+    if (!skip_ws() || p >= n) {
+      return fail();
+    }
+    if (data[p] == ',') {
+      p++;
+      newline_seen = false;
+      continue;
+    }
+    if (data[p] == ']') {
+      continue;
+    }
+    return fail();
+  }
 }
 
 // Scans an escape sequence; pos_ is at the backslash. Appends the cooked

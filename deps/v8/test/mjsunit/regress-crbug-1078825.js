@@ -13,8 +13,6 @@ d8.file.execute('test/mjsunit/test-async.js');
 
   testAsync(assert => {
     assert.plan(1);
-    Promise.any([p1, p2]).then(
-      assert.unreachable,
-      (e) => { assert.equals(true, e instanceof TypeError); });
-    });
+    assert.throwsAsync(Promise.any([p1, p2]), TypeError);
+  });
 })();

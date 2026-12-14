@@ -11,6 +11,7 @@
 #include "src/objects/feedback-vector-inl.h"
 #include "src/objects/feedback-vector.h"
 #include "src/objects/objects-inl.h"
+#include "src/sandbox/check.h"
 
 namespace v8 {
 namespace internal {
@@ -38,10 +39,17 @@ BytecodeArrayIterator::BytecodeArrayIterator(
 BytecodeArrayIterator::BytecodeArrayIterator(
     Handle<BytecodeArray> bytecode_array, int initial_offset,
     DisallowGarbageCollection& no_gc V8_LIFETIME_BOUND)
-    : bytecode_array_(bytecode_array),
+    : BytecodeArrayIterator(*bytecode_array, initial_offset, no_gc) {
+  bytecode_array_ = bytecode_array;
+}
+
+BytecodeArrayIterator::BytecodeArrayIterator(
+    Tagged<BytecodeArray> bytecode_array, int initial_offset,
+    DisallowGarbageCollection& no_gc V8_LIFETIME_BOUND)
+    : bytecode_array_(),
       start_(reinterpret_cast<uint8_t*>(
-          bytecode_array_->GetFirstBytecodeAddress())),
-      end_(start_ + bytecode_array_->length()),
+          bytecode_array->GetFirstBytecodeAddress())),
+      end_(start_ + bytecode_array->length()),
       cursor_(start_),
       operand_scale_(OperandScale::kSingle),
       prefix_size_(0),
@@ -321,7 +329,7 @@ AbortReason BytecodeArrayIterator::GetAbortReasonOperand(
 Tagged<Object> BytecodeArrayIterator::GetConstantAtIndex(int index) const {
   Tagged<TrustedFixedArray> constant_pool = bytecode_array()->constant_pool();
   CHECK_WITH_MSG(
-      base::IsInHalfOpenRange(index, 0u, constant_pool->ulength().value()),
+      base::IsInHalfOpenRange(index, 0u, constant_pool->length().value()),
       "Constant pool index out of bounds");
   return constant_pool->get(index);
 }
@@ -391,18 +399,47 @@ JumpTableTargetOffsets BytecodeArrayIterator::GetJumpTableTargetOffsets()
   return JumpTableTargetOffsets(this, table_start, table_size, case_value_base);
 }
 
+// static
+int BytecodeArrayIterator::GetGeneratorResumeOffset(
+    Tagged<BytecodeArray> bytecode_array, int suspend_id) {
+  static_assert(Bytecodes::kSwitchOnGeneratorStateIsFirstBytecode);
+  DisallowGarbageCollection no_gc;
+  // Every resumable function with at least one suspend point begins with
+  // SwitchOnGeneratorState whose jump table maps each suspend id to the
+  // ResumeGenerator bytecode immediately following the corresponding
+  // SuspendGenerator bytecode.
+  BytecodeArrayIterator it(bytecode_array, 0, no_gc);
+  SBXCHECK_EQ(it.current_bytecode(), Bytecode::kSwitchOnGeneratorState);
+  uint32_t table_start = it.GetConstantPoolIndexOperand(1);
+  uint32_t table_size = it.GetUnsignedImmediateOperand(2);
+  uint32_t index = static_cast<uint32_t>(suspend_id);
+  SBXCHECK_LT(index, table_size);
+  Tagged<TrustedFixedArray> constant_pool = bytecode_array->constant_pool();
+  DCHECK_LE(uint64_t{table_start} + table_size,
+            constant_pool->length().value());
+  Tagged<Object> entry = constant_pool->get(table_start + index);
+  int target_offset = it.GetAbsoluteOffset(Cast<Smi>(entry).value());
+#ifdef DEBUG
+  it.SetOffsetUnchecked(target_offset);
+  DCHECK_EQ(it.current_bytecode(), Bytecode::kResumeGenerator);
+#endif
+  return target_offset;
+}
+
 int BytecodeArrayIterator::GetAbsoluteOffset(int relative_offset) const {
   return current_offset() + relative_offset + prefix_size_;
 }
 
 std::ostream& BytecodeArrayIterator::PrintCurrentBytecodeTo(
     std::ostream& os) const {
+  DCHECK(!bytecode_array_.is_null());
   return BytecodeDecoder::Decode(os, cursor_ - prefix_size_,
                                  bytecode_array_->constant_pool());
 }
 
 void BytecodeArrayIterator::UpdatePointers() {
   DisallowGarbageCollection no_gc;
+  DCHECK(!bytecode_array_.is_null());
   uint8_t* start =
       reinterpret_cast<uint8_t*>(bytecode_array_->GetFirstBytecodeAddress());
   if (start != start_) {

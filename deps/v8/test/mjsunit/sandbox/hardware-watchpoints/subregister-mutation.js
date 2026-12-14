@@ -16,7 +16,7 @@ trigger(s);
 trigger(s);
 
 // Mark string object for corruption on access.
-Sandbox.markForCorruptionOnAccess(s, 12);
+Sandbox.markForCorruptionOnAccess(s, 'chars');
 
 let seen = new Set();
 for (let i = 0; i < 100; i++) {

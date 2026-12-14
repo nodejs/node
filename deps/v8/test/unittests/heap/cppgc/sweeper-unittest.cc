@@ -9,11 +9,13 @@
 #include "include/cppgc/allocation.h"
 #include "include/cppgc/cross-thread-persistent.h"
 #include "include/cppgc/persistent.h"
+#include "src/base/page-allocator.h"
 #include "src/heap/cppgc-internal/globals.h"
 #include "src/heap/cppgc-internal/heap-object-header.h"
 #include "src/heap/cppgc-internal/heap-page.h"
 #include "src/heap/cppgc-internal/heap-visitor.h"
 #include "src/heap/cppgc-internal/heap.h"
+#include "src/heap/cppgc-internal/memory.h"
 #include "src/heap/cppgc-internal/object-view.h"
 #include "src/heap/cppgc-internal/page-memory.h"
 #include "src/heap/cppgc-internal/stats-collector.h"
@@ -389,21 +391,25 @@ TEST_F(SweeperTest, AllocationDuringFinalizationIsNotSwept) {
 }
 
 TEST_F(SweeperTest, DiscardingNormalPageMemory) {
-  if (!Sweeper::CanDiscardMemory()) return;
+  if (!CanPurgeMemory()) return;
+  Heap::From(GetHeap())->set_purge_memory_mode(PurgeMemoryMode::kDiscard);
 
   // Test ensures that free list payload is discarded and accounted for on page
-  // level.
-  auto* holder = MakeGarbageCollected<GCed<1>>(GetAllocationHandle());
+  // level. The object is held by a Persistent as it needs to stay alive across
+  // both GCs below; a raw pointer that is no longer used may not be found by
+  // conservative stack scanning.
+  Persistent<GCed<1>> holder =
+      MakeGarbageCollected<GCed<1>>(GetAllocationHandle());
   ConservativeMemoryDiscardingGC();
-  auto* page = NormalPage::FromPayload(holder);
+  auto* page = NormalPage::From(BasePage::FromPayload(holder.Get()));
   // Assume the `holder` object is the first on the page for simplifying exact
   // discarded count.
   ASSERT_EQ(static_cast<void*>(page->PayloadStart() + sizeof(HeapObjectHeader)),
-            holder);
+            holder.Get());
   // No other object on the page is live.
   Address free_list_payload_start =
       page->PayloadStart() +
-      HeapObjectHeader::FromObject(holder).AllocatedSize() +
+      HeapObjectHeader::FromObject(holder.Get()).AllocatedSize() +
       sizeof(kFreeListEntrySize);
   uintptr_t start =
       RoundUp(reinterpret_cast<uintptr_t>(free_list_payload_start),
@@ -411,8 +417,247 @@ TEST_F(SweeperTest, DiscardingNormalPageMemory) {
   uintptr_t end = RoundDown(reinterpret_cast<uintptr_t>(page->PayloadEnd()),
                             GetPlatform().GetPageAllocator()->CommitPageSize());
   EXPECT_GT(end, start);
-  EXPECT_EQ(page->discarded_memory(), end - start);
-  USE(holder);
+  EXPECT_EQ(page->purged_memory(), end - start);
+  EXPECT_EQ(Heap::From(GetHeap())->stats_collector()->purged_memory_size(),
+            end - start);
+
+  // A repeated memory-reducing GC without new allocations keeps the same
+  // purged memory size.
+  ConservativeMemoryDiscardingGC();
+  EXPECT_EQ(page->purged_memory(), end - start);
+  EXPECT_EQ(Heap::From(GetHeap())->stats_collector()->purged_memory_size(),
+            end - start);
+}
+
+TEST_F(SweeperTest, AllocationOnlyRestoresReusedSystemPages) {
+  if (!CanPurgeMemory()) return;
+  Heap* heap = Heap::From(GetHeap());
+  heap->set_purge_memory_mode(PurgeMemoryMode::kDiscard);
+
+  const size_t commit_page_size =
+      GetPlatform().GetPageAllocator()->CommitPageSize();
+  // The garbage object below needs to cover a full system page and still fit
+  // on a normal page.
+  if (commit_page_size > kLargeObjectSizeThreshold / 4) return;
+
+  // Lay out a page as [first][garbage][second][unused], so that a
+  // memory-reducing GC leaves two free blocks behind that both contain
+  // purged system pages.
+  using Object = GCed<256>;
+  const auto garbage_additional_bytes =
+      static_cast<uint32_t>(2 * commit_page_size);
+  Persistent<Object> first =
+      MakeGarbageCollected<Object>(GetAllocationHandle());
+  MakeGarbageCollected<Object>(GetAllocationHandle(),
+                               AdditionalBytes(garbage_additional_bytes));
+  Persistent<Object> second =
+      MakeGarbageCollected<Object>(GetAllocationHandle());
+  auto* page = NormalPage::From(BasePage::FromPayload(first.Get()));
+  ASSERT_EQ(page, BasePage::FromPayload(second.Get()));
+
+  heap->CollectGarbage({CollectionType::kMajor, StackState::kNoHeapPointers,
+                        GCConfig::MarkingType::kAtomic,
+                        GCConfig::SweepingType::kAtomic,
+                        GCConfig::FreeMemoryHandling::kReleaseMemory});
+  const size_t purged_memory_after_gc = page->purged_memory();
+  EXPECT_GT(purged_memory_after_gc, 0u);
+  EXPECT_EQ(purged_memory_after_gc,
+            heap->stats_collector()->purged_memory_size());
+
+  // The allocation is served from one of the two free blocks. Only the system
+  // pages of that block are in use again.
+  Persistent<Object> third =
+      MakeGarbageCollected<Object>(GetAllocationHandle());
+  ASSERT_EQ(page, BasePage::FromPayload(third.Get()));
+  EXPECT_GT(page->purged_memory(), 0u);
+  EXPECT_LT(page->purged_memory(), purged_memory_after_gc);
+  EXPECT_EQ(page->purged_memory(),
+            heap->stats_collector()->purged_memory_size());
+}
+
+TEST_F(SweeperTest, PurgeMemoryModeOffDoesNotPurgeNormalPageMemory) {
+  Heap* heap = Heap::From(GetHeap());
+  heap->set_purge_memory_mode(PurgeMemoryMode::kOff);
+
+  Persistent<GCed<1>> holder =
+      MakeGarbageCollected<GCed<1>>(GetAllocationHandle());
+  ConservativeMemoryDiscardingGC();
+  auto* page = NormalPage::From(BasePage::FromPayload(holder.Get()));
+  EXPECT_EQ(0u, page->purged_memory());
+  EXPECT_EQ(0u, heap->stats_collector()->purged_memory_size());
+}
+
+TEST_F(SweeperTest, DecommittedNormalPageMemoryIsRecommittedOnAllocation) {
+  if (!CanPurgeMemory()) return;
+  Heap* heap = Heap::From(GetHeap());
+  heap->set_purge_memory_mode(PurgeMemoryMode::kDecommit);
+
+  const size_t commit_page_size =
+      GetPlatform().GetPageAllocator()->CommitPageSize();
+  // The objects with additional bytes below need to cover a full system page
+  // and still fit on a normal page.
+  if (commit_page_size > kLargeObjectSizeThreshold / 4) return;
+
+  // Lay out a page as [first][garbage][second][unused], so that a
+  // memory-reducing GC leaves two free blocks behind that both contain
+  // decommitted system pages.
+  using Object = GCed<256>;
+  const auto additional_bytes = static_cast<uint32_t>(2 * commit_page_size);
+  Persistent<Object> first =
+      MakeGarbageCollected<Object>(GetAllocationHandle());
+  MakeGarbageCollected<Object>(GetAllocationHandle(),
+                               AdditionalBytes(additional_bytes));
+  Persistent<Object> second =
+      MakeGarbageCollected<Object>(GetAllocationHandle());
+  auto* page = NormalPage::From(BasePage::FromPayload(first.Get()));
+  ASSERT_EQ(page, BasePage::FromPayload(second.Get()));
+
+  heap->CollectGarbage({CollectionType::kMajor, StackState::kNoHeapPointers,
+                        GCConfig::MarkingType::kAtomic,
+                        GCConfig::SweepingType::kAtomic,
+                        GCConfig::FreeMemoryHandling::kReleaseMemory});
+  const size_t decommitted_memory_after_gc = page->purged_memory();
+  EXPECT_GT(decommitted_memory_after_gc, 0u);
+
+  // The allocation is served from decommitted memory, which is inaccessible
+  // until it is recommitted. Write to all system pages the object covers.
+  Persistent<Object> third = MakeGarbageCollected<Object>(
+      GetAllocationHandle(), AdditionalBytes(additional_bytes));
+  ASSERT_EQ(page, BasePage::FromPayload(third.Get()));
+  memset(static_cast<void*>(third.Get() + 1), 0xab, additional_bytes);
+  EXPECT_GT(page->purged_memory(), 0u);
+  EXPECT_LT(page->purged_memory(), decommitted_memory_after_gc);
+  EXPECT_EQ(page->purged_memory(),
+            heap->stats_collector()->purged_memory_size());
+}
+
+TEST_F(SweeperTest, EmptyPageWithDecommittedMemoryIsNotPooled) {
+  if (!CanPurgeMemory()) return;
+  Heap* heap = Heap::From(GetHeap());
+  heap->set_purge_memory_mode(PurgeMemoryMode::kDecommit);
+
+  Persistent<GCed<256>> holder =
+      MakeGarbageCollected<GCed<256>>(GetAllocationHandle());
+  heap->CollectGarbage({CollectionType::kMajor, StackState::kNoHeapPointers,
+                        GCConfig::MarkingType::kAtomic,
+                        GCConfig::SweepingType::kAtomic,
+                        GCConfig::FreeMemoryHandling::kReleaseMemory});
+  auto* page = NormalPage::From(BasePage::FromPayload(holder.Get()));
+  ASSERT_GT(page->purged_memory(), 0u);
+  ASSERT_EQ(0u, GetBackend()->page_pool().pooled());
+
+  // The page becomes empty in a GC that retains memory. Empty pages are
+  // pooled, unless they have decommitted memory.
+  holder.Clear();
+  heap->CollectGarbage({CollectionType::kMajor, StackState::kNoHeapPointers,
+                        GCConfig::MarkingType::kAtomic,
+                        GCConfig::SweepingType::kAtomic,
+                        GCConfig::FreeMemoryHandling::kRetainMemory});
+  EXPECT_EQ(0u, GetBackend()->page_pool().pooled());
+  EXPECT_EQ(0u, heap->stats_collector()->purged_memory_size());
+}
+
+TEST_F(SweeperTest, ConservativeGCWithPointerIntoDecommittedMemory) {
+  if (!CanPurgeMemory()) return;
+  Heap* heap = Heap::From(GetHeap());
+  heap->set_purge_memory_mode(PurgeMemoryMode::kDecommit);
+
+  Persistent<GCed<32>> holder =
+      MakeGarbageCollected<GCed<32>>(GetAllocationHandle());
+  heap->CollectGarbage({CollectionType::kMajor, StackState::kNoHeapPointers,
+                        GCConfig::MarkingType::kAtomic,
+                        GCConfig::SweepingType::kAtomic,
+                        GCConfig::FreeMemoryHandling::kReleaseMemory});
+
+  auto* page = NormalPage::From(BasePage::FromPayload(holder.Get()));
+  ASSERT_GT(page->purged_memory(), 0u);
+  const size_t commit_page_size =
+      GetPlatform().GetPageAllocator()->CommitPageSize();
+  const uintptr_t decommitted_end = RoundDown(
+      reinterpret_cast<uintptr_t>(page->PayloadEnd()), commit_page_size);
+  const uintptr_t decommitted_start = decommitted_end - page->purged_memory();
+
+  // Keep a pointer into the decommitted region on the stack during a
+  // conservative GC. Conservative stack scanning must not dereference it.
+  const void* const expected_ptr =
+      reinterpret_cast<const void*>(decommitted_start + commit_page_size / 2);
+  const void* volatile decommitted_ptr = expected_ptr;
+  ConservativeGC();
+  EXPECT_EQ(expected_ptr, decommitted_ptr);
+}
+
+namespace {
+
+class FailingDecommitPageAllocator final : public v8::base::PageAllocator {
+ public:
+  bool DecommitPages(void* address, size_t size) override {
+    ++decommit_calls_;
+    return false;
+  }
+
+  size_t decommit_calls() const { return decommit_calls_; }
+
+ private:
+  size_t decommit_calls_ = 0;
+};
+
+class FailingDecommitPlatform final : public testing::TestPlatform {
+ public:
+  PageAllocator* GetPageAllocator() override { return &page_allocator_; }
+  FailingDecommitPageAllocator& failing_allocator() { return page_allocator_; }
+
+ private:
+  FailingDecommitPageAllocator page_allocator_;
+};
+
+V8_NOINLINE uint8_t ReadByte(volatile const uint8_t* ptr) { return *ptr; }
+
+}  // namespace
+
+TEST_F(SweeperTest, DecommitFailureKeepsMemoryResident) {
+  if (!CanPurgeMemory()) return;
+  auto platform = std::make_shared<FailingDecommitPlatform>();
+  auto custom_heap = cppgc::Heap::Create(platform);
+  Heap* heap = Heap::From(custom_heap.get());
+  heap->set_purge_memory_mode(PurgeMemoryMode::kDecommit);
+
+  Persistent<GCed<256>> holder =
+      MakeGarbageCollected<GCed<256>>(custom_heap->GetAllocationHandle());
+  auto* page = NormalPage::From(BasePage::FromPayload(holder.Get()));
+
+  heap->CollectGarbage({CollectionType::kMajor, StackState::kNoHeapPointers,
+                        GCConfig::MarkingType::kAtomic,
+                        GCConfig::SweepingType::kAtomic,
+                        GCConfig::FreeMemoryHandling::kReleaseMemory});
+  EXPECT_GT(platform->failing_allocator().decommit_calls(), 0u);
+  EXPECT_EQ(0u, page->purged_memory());
+  EXPECT_EQ(0u, heap->stats_collector()->purged_memory_size());
+}
+
+using SweeperDeathTest = SweeperTest;
+
+TEST_F(SweeperDeathTest, DecommittedNormalPageMemoryIsInaccessible) {
+  if (!CanPurgeMemory()) return;
+  Heap* heap = Heap::From(GetHeap());
+  heap->set_purge_memory_mode(PurgeMemoryMode::kDecommit);
+
+  Persistent<GCed<256>> holder =
+      MakeGarbageCollected<GCed<256>>(GetAllocationHandle());
+  heap->CollectGarbage({CollectionType::kMajor, StackState::kNoHeapPointers,
+                        GCConfig::MarkingType::kAtomic,
+                        GCConfig::SweepingType::kAtomic,
+                        GCConfig::FreeMemoryHandling::kReleaseMemory});
+
+  auto* page = NormalPage::From(BasePage::FromPayload(holder.Get()));
+  ASSERT_GT(page->purged_memory(), 0u);
+  const size_t commit_page_size =
+      GetPlatform().GetPageAllocator()->CommitPageSize();
+  const uintptr_t decommitted_end = RoundDown(
+      reinterpret_cast<uintptr_t>(page->PayloadEnd()), commit_page_size);
+  const uintptr_t decommitted_start = decommitted_end - page->purged_memory();
+  const auto* decommitted_byte =
+      reinterpret_cast<volatile const uint8_t*>(decommitted_start);
+  EXPECT_DEATH_IF_SUPPORTED(ReadByte(decommitted_byte), "");
 }
 
 namespace {

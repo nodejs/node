@@ -6,7 +6,7 @@
 // Flags: --allow-natives-syntax
 
 let s = "========================================";
-Sandbox.markForCorruptionOnAccess(s, 12);
+Sandbox.markForCorruptionOnAccess(s, 'chars');
 
 try {
   s.replace(/=/g, "X");

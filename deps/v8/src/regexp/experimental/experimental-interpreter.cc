@@ -64,8 +64,8 @@ base::Vector<Instruction> ToInstructionVector(
     Tagged<TrustedByteArray> raw_bytes,
     const DisallowGarbageCollection& no_gc V8_LIFETIME_BOUND) {
   Instruction* inst_begin = reinterpret_cast<Instruction*>(raw_bytes->begin());
-  uint32_t raw_bytes_len = raw_bytes->ulength().value();
-  uint32_t inst_num = raw_bytes_len / sizeof(Instruction);
+  const uint32_t raw_bytes_len = raw_bytes->length().value();
+  const uint32_t inst_num = raw_bytes_len / sizeof(Instruction);
   DCHECK_EQ(sizeof(Instruction) * inst_num, raw_bytes_len);
   return base::Vector<Instruction>(inst_begin, inst_num);
 }
@@ -360,8 +360,8 @@ class NfaInterpreter {
         input_index_(input_index),
         clock(0),
         pc_last_input_index_(
-            zone->AllocateArray<LastInputIndex>(bytecode->ulength().value()),
-            bytecode->ulength().value()),
+            zone->AllocateArray<LastInputIndex>(bytecode->length().value()),
+            bytecode->length().value()),
         active_threads_(0, zone),
         blocked_threads_(0, zone),
         register_array_allocator_(zone),

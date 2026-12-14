@@ -22,7 +22,24 @@ struct ParseOptions {
   bool allow_natives_syntax = true;
   // Parse as strict code from the start.
   bool strict = false;
+  // Parse as an ECMAScript module (top-level import/export, strict, async).
+  bool is_module = false;
 };
+
+struct RawBundlePart {
+  BundlePartKind kind = BundlePartKind::kScript;
+  std::string name;
+  std::string content;
+};
+
+// Returns true if `source` starts (after whitespace and comments) with a
+// `// JS_BUNDLE_` marker, matching d8's `SplitBundle`.
+bool StartsWithBundleMarker(std::string_view source);
+
+// Splits a `d8 --bundle` source into its parts. Returns false if `source` is
+// not a bundle or contains an unknown `// JS_BUNDLE_` marker.
+bool SplitBundleSource(std::string_view source,
+                       std::vector<RawBundlePart>* parts);
 
 struct ParseError {
   std::string message;
@@ -45,8 +62,19 @@ void ComputeLineColumn(std::string_view source, int32_t position, int* line,
 // program with different semantics than the input.
 class Parser {
  public:
-  // Parses a script. Returns nullptr and fills `error` on failure.
+  // Parses a script (or a `d8 --bundle`). Returns nullptr and fills `error`.
   static std::unique_ptr<Tree> ParseScript(std::string_view source,
+                                           const ParseOptions& options,
+                                           ParseError* error);
+
+  // Parses an ECMAScript module. Returns nullptr and fills `error`.
+  static std::unique_ptr<Tree> ParseModule(std::string_view source,
+                                           const ParseOptions& options,
+                                           ParseError* error);
+
+  // Parses a `d8 --bundle` multi-part source. Returns nullptr and fills
+  // `error`.
+  static std::unique_ptr<Tree> ParseBundle(std::string_view source,
                                            const ParseOptions& options,
                                            ParseError* error);
 
@@ -128,7 +156,15 @@ class Parser {
 
   // --- program & statements ---
   Program* ParseProgram();
+  bool ParseStatements(std::vector<Statement*>* body, bool* strict,
+                       bool is_module);
   bool ParseDirectivePrologue(std::vector<Statement*>* body, bool* strict);
+  Statement* ParseModuleItem();
+  Statement* ParseImportDeclaration();
+  Statement* ParseExportDeclaration();
+  bool ParseImportAttributes(std::vector<ImportAttribute*>* out);
+  bool ParseNamedImports(std::vector<ImportSpecifier*>* out);
+  StringLiteral* ParseModuleSpecifier();
   Statement* ParseStatementListItem();
   Statement* ParseStatement(bool single_statement);
   BlockStatement* ParseBlock();
@@ -147,8 +183,9 @@ class Parser {
   Statement* ParseThrowStatement();
   Statement* ParseTryStatement();
   Statement* ParseExpressionOrLabeledStatement();
-  Statement* ParseFunctionDeclaration(int32_t start, bool is_async);
-  Statement* ParseClassDeclaration();
+  Statement* ParseFunctionDeclaration(int32_t start, bool is_async,
+                                      bool allow_anonymous = false);
+  Statement* ParseClassDeclaration(bool allow_anonymous = false);
 
   // --- functions & classes ---
   bool ParseFunctionRest(FunctionData* fn, int32_t start, bool is_method,
@@ -176,6 +213,7 @@ class Parser {
   Expression* ParsePrimary();
   Expression* ParseParenthesized();
   Expression* ParseArrayLiteral();
+  WasmBytesLiteral* TryParseWasmBytesLiteral(int32_t start);
   Expression* ParseObjectLiteral();
   Node* ParseObjectProperty();
   Expression* ParseTemplateLiteral(bool tagged);

@@ -93,7 +93,9 @@ class MoveOptimizerTest : public InstructionSequenceTest {
         return AllocatedOperand(LocationOperand::STACK_SLOT, rep, op.value_);
       }
       case kFixedRegister: {
-        MachineRepresentation rep = GetCanonicalRep(op);
+        MachineRepresentation rep =
+            op.rep_ == kNoRep ? InstructionSequence::DefaultRepresentation()
+                              : op.rep_;
         CHECK(0 <= op.value_ && op.value_ < GetNumRegs(rep));
         return AllocatedOperand(LocationOperand::REGISTER, rep, op.value_);
       }
@@ -595,6 +597,483 @@ TEST_F(MoveOptimizerTest, VerifierDropsOverlappingMultiSlotStackAssessments) {
   CHECK_NE(assessments.map().end(), slot0_it);
   CHECK_EQ(11, FinalAssessment::cast(slot0_it->second)->virtual_register());
 }
+
+TEST_F(MoveOptimizerTest, NarrowingStackSelfMoveNarrowsPrecedingSpill) {
+  const int kSimd256Slots =
+      ElementSizeInPointers(MachineRepresentation::kSimd256);
+  const int kSimd128Slots =
+      ElementSizeInPointers(MachineRepresentation::kSimd128);
+  CHECK_GT(kSimd256Slots, kSimd128Slots);
+
+  const int top = kSimd256Slots - 1;
+  const int upper_dead_slot = top - kSimd128Slots;
+  const int src_slot = top + kSimd256Slots;
+
+  StartBlock();
+  Instruction* instr = EmitNop();
+  // START gap spills a wide s256 slot.
+  AddMove(instr, Slot(src_slot, MachineRepresentation::kSimd256),
+          Slot(top, MachineRepresentation::kSimd256), Instruction::START);
+  // END gap narrows the anchor slot to s128 while overwriting a dead upper
+  // slot. CompressGaps must narrow the spill to s128 instead of dropping it.
+  AddMove(instr, Slot(top, MachineRepresentation::kSimd256),
+          Slot(top, kSimd128), Instruction::END);
+  AddMove(instr, Reg(0), Slot(upper_dead_slot), Instruction::END);
+  EndBlock(Last());
+
+  Optimize();
+
+  ParallelMove* start_moves = instr->parallel_moves()[0];
+  CHECK_EQ(2, NonRedundantSize(start_moves));
+  CHECK(Contains(start_moves, Slot(src_slot, MachineRepresentation::kSimd256),
+                 Slot(top, kSimd128)));
+  CHECK(Contains(start_moves, Reg(0), Slot(upper_dead_slot)));
+}
+
+TEST_F(MoveOptimizerTest, FinalizeMovesKeepsNarrowingStackSelfMoveInSlot0) {
+  const int kSimd256Slots =
+      ElementSizeInPointers(MachineRepresentation::kSimd256);
+  const int top = kSimd256Slots - 1;
+
+  StartBlock();
+  Instruction* instr = EmitNop();
+  AddMove(instr, Slot(top, MachineRepresentation::kSimd256),
+          FPReg(kS128_1, kSimd128), Instruction::START);
+  AddMove(instr, Slot(top, MachineRepresentation::kSimd256),
+          Slot(top, kSimd128), Instruction::START);
+  EndBlock(Last());
+
+  Optimize();
+
+  ParallelMove* slot0 = instr->parallel_moves()[0];
+  ParallelMove* slot1 = instr->parallel_moves()[1];
+  CHECK_EQ(2, NonRedundantSize(slot0));
+  CHECK(Contains(slot0, Slot(top, MachineRepresentation::kSimd256),
+                 FPReg(kS128_1, kSimd128)));
+  CHECK(Contains(slot0, Slot(top, MachineRepresentation::kSimd256),
+                 Slot(top, kSimd128)));
+  CHECK(slot1 == nullptr || NonRedundantSize(slot1) == 0);
+}
+
+TEST_F(MoveOptimizerTest, VerifierNarrowsMultiSlotStackAssessment) {
+  const int kSimd256Slots =
+      ElementSizeInPointers(MachineRepresentation::kSimd256);
+  const int kSimd128Slots =
+      ElementSizeInPointers(MachineRepresentation::kSimd128);
+  CHECK_GT(kSimd256Slots, kSimd128Slots);
+
+  WireBlocks();
+  BlockAssessments assessments(zone(), 0, sequence());
+
+  const int top = kSimd256Slots - 1;
+  const int upper_dead_slot_idx = top - kSimd128Slots;
+  const int lower_live_slot_idx = top - kSimd128Slots + 1;
+
+  InstructionOperand wide_slot = AllocatedOperand(
+      LocationOperand::STACK_SLOT, MachineRepresentation::kSimd256, top);
+  InstructionOperand narrow_slot =
+      AllocatedOperand(LocationOperand::STACK_SLOT, kSimd128, top);
+  InstructionOperand upper_slot =
+      AllocatedOperand(LocationOperand::STACK_SLOT,
+                       MachineRepresentation::kWord32, upper_dead_slot_idx);
+  InstructionOperand lower_slot =
+      AllocatedOperand(LocationOperand::STACK_SLOT,
+                       MachineRepresentation::kWord32, lower_live_slot_idx);
+  InstructionOperand r0 = AllocatedOperand(LocationOperand::REGISTER,
+                                           MachineRepresentation::kWord32, 0);
+
+  assessments.AddDefinition(wide_slot, 10);
+  assessments.AddDefinition(r0, 11);
+
+  // Narrowing [fp_stack:top|s128] = [fp_stack:top|s256] in parallel with
+  // overwriting a dead upper slot must preserve slot `top` as s128.
+  ParallelMove* pm1 = zone()->New<ParallelMove>(zone());
+  pm1->AddMove(wide_slot, narrow_slot);
+  pm1->AddMove(r0, upper_slot);
+  assessments.PerformParallelMoves(pm1);
+  auto it = assessments.map().find(narrow_slot);
+  CHECK_NE(assessments.map().end(), it);
+  CHECK_EQ(10, FinalAssessment::cast(it->second)->virtual_register());
+  CHECK_EQ(kSimd128, LocationOperand::cast(it->first).representation());
+
+  // A subsequent write to the dead upper slot must still leave s128 intact.
+  ParallelMove* pm2 = zone()->New<ParallelMove>(zone());
+  pm2->AddMove(r0, upper_slot);
+  assessments.PerformParallelMoves(pm2);
+  it = assessments.map().find(narrow_slot);
+  CHECK_NE(assessments.map().end(), it);
+  CHECK_EQ(10, FinalAssessment::cast(it->second)->virtual_register());
+
+  // Writing a slot inside the narrowed s128 range must drop it.
+  ParallelMove* pm3 = zone()->New<ParallelMove>(zone());
+  pm3->AddMove(r0, lower_slot);
+  assessments.PerformParallelMoves(pm3);
+  CHECK_EQ(assessments.map().end(), assessments.map().find(narrow_slot));
+}
+
+TEST_F(MoveOptimizerTest, MixedWidthFPLoadDoesNotRewriteWiderSlotFromNarrower) {
+  if (kFPAliasing == AliasingKind::kCombine) return;
+
+  StartBlock();
+  EndBlock(Last());
+
+  Instruction* gap = LastInstruction();
+  // kSimd128 slot copied to both a kSimd128 stack slot and a narrower FP reg.
+  AddMove(gap, Slot(3, kSimd128), FPReg(kF64_1, kFloat64));
+  AddMove(gap, Slot(3, kSimd128), Slot(7, kSimd128));
+
+  AddMove(gap, Slot(11, kSimd128), FPReg(kF32_1, kFloat32));
+  AddMove(gap, Slot(11, kSimd128), Slot(15, kSimd128));
+
+  // kFloat64 slot copied to both a kFloat64 stack slot and a kFloat32 reg.
+  AddMove(gap, Slot(19, kFloat64), FPReg(kF32_2, kFloat32));
+  AddMove(gap, Slot(19, kFloat64), Slot(23, kFloat64));
+
+  Optimize();
+
+  // None of the wider stack destinations may be rewritten to source from a
+  // narrower FP register, as that would truncate the upper bytes.
+  ParallelMove* slot_0 = gap->parallel_moves()[0];
+  CHECK_EQ(6, NonRedundantSize(slot_0));
+  CHECK(Contains(slot_0, Slot(3, kSimd128), FPReg(kF64_1, kFloat64)));
+  CHECK(Contains(slot_0, Slot(3, kSimd128), Slot(7, kSimd128)));
+  CHECK(Contains(slot_0, Slot(11, kSimd128), FPReg(kF32_1, kFloat32)));
+  CHECK(Contains(slot_0, Slot(11, kSimd128), Slot(15, kSimd128)));
+  CHECK(Contains(slot_0, Slot(19, kFloat64), FPReg(kF32_2, kFloat32)));
+  CHECK(Contains(slot_0, Slot(19, kFloat64), Slot(23, kFloat64)));
+
+  ParallelMove* slot_1 = gap->parallel_moves()[1];
+  CHECK(slot_1 == nullptr || NonRedundantSize(slot_1) == 0);
+}
+
+TEST_F(MoveOptimizerTest, MixedWidthFPLoadPrefersWiderRegAsRepresentative) {
+  if (kFPAliasing == AliasingKind::kCombine) return;
+
+  StartBlock();
+  EndBlock(Last());
+
+  Instruction* gap = LastInstruction();
+  // kF64_1 (0) has a lower register index than kS128_1 (2), so width ordering
+  // must take precedence over register index ordering.
+  AddMove(gap, Slot(3, kSimd128), FPReg(kF64_1, kFloat64));
+  AddMove(gap, Slot(3, kSimd128), FPReg(kS128_1, kSimd128));
+  AddMove(gap, Slot(3, kSimd128), Slot(7, kSimd128));
+  AddMove(gap, Slot(3, kSimd128), Slot(11, kFloat64));
+
+  Optimize();
+
+  ParallelMove* slot_0 = gap->parallel_moves()[0];
+  CHECK_EQ(1, NonRedundantSize(slot_0));
+  CHECK(Contains(slot_0, Slot(3, kSimd128), FPReg(kS128_1, kSimd128)));
+
+  ParallelMove* slot_1 = gap->parallel_moves()[1];
+  CHECK_EQ(3, NonRedundantSize(slot_1));
+  CHECK(Contains(slot_1, FPReg(kS128_1, kSimd128), FPReg(kF64_1, kFloat64)));
+  CHECK(Contains(slot_1, FPReg(kS128_1, kSimd128), Slot(7, kSimd128)));
+  CHECK(Contains(slot_1, FPReg(kS128_1, kSimd128), Slot(11, kFloat64)));
+}
+
+TEST_F(MoveOptimizerTest, MixedWidthFPLoadDoesNotMergeIncompatibleOnCombine) {
+  if (kFPAliasing != AliasingKind::kCombine) return;
+
+  StartBlock();
+  EndBlock(Last());
+
+  Instruction* gap = LastInstruction();
+  // On AliasingKind::kCombine (ARM32), FP moves across representations violate
+  // LocationOperand::IsCompatible, so each FP representation must stay in its
+  // own load group even when sharing a canonicalized stack slot index.
+  AddMove(gap, Slot(3, kSimd128), FPReg(kS128_1, kSimd128));
+  AddMove(gap, Slot(3, kSimd128), Slot(7, kSimd128));
+  AddMove(gap, Slot(3, kFloat64), FPReg(kF64_1, kFloat64));
+  AddMove(gap, Slot(3, kFloat64), Slot(11, kFloat64));
+
+  Optimize();
+
+  ParallelMove* slot_0 = gap->parallel_moves()[0];
+  CHECK_EQ(2, NonRedundantSize(slot_0));
+  CHECK(Contains(slot_0, Slot(3, kSimd128), FPReg(kS128_1, kSimd128)));
+  CHECK(Contains(slot_0, Slot(3, kFloat64), FPReg(kF64_1, kFloat64)));
+
+  ParallelMove* slot_1 = gap->parallel_moves()[1];
+  CHECK_EQ(2, NonRedundantSize(slot_1));
+  CHECK(Contains(slot_1, FPReg(kS128_1, kSimd128), Slot(7, kSimd128)));
+  CHECK(Contains(slot_1, FPReg(kF64_1, kFloat64), Slot(11, kFloat64)));
+}
+
+TEST_F(MoveOptimizerTest, MixedWidthFPLoadSplitsNarrowerGroupAfterWiderSlot) {
+  if (kFPAliasing == AliasingKind::kCombine) return;
+
+  StartBlock();
+  EndBlock(Last());
+
+  Instruction* gap = LastInstruction();
+  AddMove(gap, Slot(3, kSimd128), Slot(7, kSimd128));
+  AddMove(gap, Slot(3, kSimd128), FPReg(kF64_1, kFloat64));
+  AddMove(gap, Slot(3, kSimd128), Slot(11, kFloat64));
+
+  Optimize();
+
+  // The wider stack slot stays in slot 0, while the narrower register can
+  // still serve as representative for the narrower stack slot in slot 1.
+  ParallelMove* slot_0 = gap->parallel_moves()[0];
+  CHECK_EQ(2, NonRedundantSize(slot_0));
+  CHECK(Contains(slot_0, Slot(3, kSimd128), Slot(7, kSimd128)));
+  CHECK(Contains(slot_0, Slot(3, kSimd128), FPReg(kF64_1, kFloat64)));
+
+  ParallelMove* slot_1 = gap->parallel_moves()[1];
+  CHECK_EQ(1, NonRedundantSize(slot_1));
+  CHECK(Contains(slot_1, FPReg(kF64_1, kFloat64), Slot(11, kFloat64)));
+}
+
+TEST_F(MoveOptimizerTest, MixedSourceWidthFPLoadDoesNotTruncateWiderSource) {
+  if (kFPAliasing == AliasingKind::kCombine) return;
+
+  StartBlock();
+  EndBlock(Last());
+
+  Instruction* gap = LastInstruction();
+  // Loading Slot(3, kFloat64) into a kSimd128 register only loads 8 bytes from
+  // memory, so it must not be used as representative for a 16-byte load from
+  // Slot(3, kSimd128).
+  AddMove(gap, Slot(3, kFloat64), FPReg(kS128_1, kSimd128));
+  AddMove(gap, Slot(3, kSimd128), Slot(7, kSimd128));
+
+  // Likewise, an 8-byte load from Slot(11, kFloat64) into kF64_1 (0) must not
+  // serve 16-byte loads from Slot(11, kSimd128) into narrower-typed registers
+  // kF64_2 (1) or kF32_1 (4), whereas kF64_2 (which loads all 16 bytes) may
+  // still serve kF32_1.
+  AddMove(gap, Slot(11, kFloat64), FPReg(kF64_1, kFloat64));
+  AddMove(gap, Slot(11, kSimd128), FPReg(kF64_2, kFloat64));
+  AddMove(gap, Slot(11, kSimd128), FPReg(kF32_1, kFloat32));
+
+  // An 8-byte load into a kSimd128 register must also not serve a 16-byte load
+  // into a kFloat32 register.
+  AddMove(gap, Slot(19, kFloat64), FPReg(kS128_2, kSimd128));
+  AddMove(gap, Slot(19, kSimd128), FPReg(kF32_2, kFloat32));
+
+  Optimize();
+
+  ParallelMove* slot_0 = gap->parallel_moves()[0];
+  CHECK_EQ(6, NonRedundantSize(slot_0));
+  CHECK(Contains(slot_0, Slot(3, kFloat64), FPReg(kS128_1, kSimd128)));
+  CHECK(Contains(slot_0, Slot(3, kSimd128), Slot(7, kSimd128)));
+  CHECK(Contains(slot_0, Slot(11, kFloat64), FPReg(kF64_1, kFloat64)));
+  CHECK(Contains(slot_0, Slot(11, kSimd128), FPReg(kF64_2, kFloat64)));
+  CHECK(Contains(slot_0, Slot(19, kFloat64), FPReg(kS128_2, kSimd128)));
+  CHECK(Contains(slot_0, Slot(19, kSimd128), FPReg(kF32_2, kFloat32)));
+
+  ParallelMove* slot_1 = gap->parallel_moves()[1];
+  CHECK_EQ(1, NonRedundantSize(slot_1));
+  CHECK(Contains(slot_1, FPReg(kF64_2, kFloat64), FPReg(kF32_1, kFloat32)));
+}
+
+TEST_F(MoveOptimizerTest, GPAndFPStackLoadsSameIndexStaySeparate) {
+  StartBlock();
+  EndBlock(Last());
+
+  Instruction* gap = LastInstruction();
+  // GP kWord32 and FP kFloat32 have the same 4-byte source width and share a
+  // canonicalized stack slot value, so they must still be placed in separate
+  // groups without tripping destination compatibility checks.
+  AddMove(gap, Slot(3, MachineRepresentation::kWord32),
+          Reg(0, MachineRepresentation::kWord32));
+  AddMove(gap, Slot(3, kFloat32), FPReg(kF32_1, kFloat32));
+
+  Optimize();
+
+  ParallelMove* slot_0 = gap->parallel_moves()[0];
+  CHECK_EQ(2, NonRedundantSize(slot_0));
+  CHECK(Contains(slot_0, Slot(3, MachineRepresentation::kWord32),
+                 Reg(0, MachineRepresentation::kWord32)));
+  CHECK(Contains(slot_0, Slot(3, kFloat32), FPReg(kF32_1, kFloat32)));
+
+  ParallelMove* slot_1 = gap->parallel_moves()[1];
+  CHECK(slot_1 == nullptr || NonRedundantSize(slot_1) == 0);
+}
+
+#if V8_TARGET_ARCH_X64
+TEST_F(MoveOptimizerTest, MixedWidthSimd256LoadPrefersWiderDestination) {
+  StartBlock();
+  EndBlock(Last());
+
+  Instruction* gap = LastInstruction();
+  // kS128_1 (2) has a lower register index than kS128_2 (3).
+  AddMove(gap, Slot(7, MachineRepresentation::kSimd256),
+          FPReg(kS128_1, kSimd128));
+  AddMove(gap, Slot(7, MachineRepresentation::kSimd256),
+          FPReg(kS128_2, MachineRepresentation::kSimd256));
+  AddMove(gap, Slot(7, MachineRepresentation::kSimd256),
+          Slot(15, MachineRepresentation::kSimd256));
+
+  // A kSimd128 register must not become representative for a kSimd256 slot.
+  AddMove(gap, Slot(23, MachineRepresentation::kSimd256),
+          FPReg(kF64_1, kSimd128));
+  AddMove(gap, Slot(23, MachineRepresentation::kSimd256),
+          Slot(31, MachineRepresentation::kSimd256));
+
+  Optimize();
+
+  ParallelMove* slot_0 = gap->parallel_moves()[0];
+  CHECK_EQ(3, NonRedundantSize(slot_0));
+  CHECK(Contains(slot_0, Slot(7, MachineRepresentation::kSimd256),
+                 FPReg(kS128_2, MachineRepresentation::kSimd256)));
+  CHECK(Contains(slot_0, Slot(23, MachineRepresentation::kSimd256),
+                 FPReg(kF64_1, kSimd128)));
+  CHECK(Contains(slot_0, Slot(23, MachineRepresentation::kSimd256),
+                 Slot(31, MachineRepresentation::kSimd256)));
+
+  ParallelMove* slot_1 = gap->parallel_moves()[1];
+  CHECK_EQ(2, NonRedundantSize(slot_1));
+  CHECK(Contains(slot_1, FPReg(kS128_2, MachineRepresentation::kSimd256),
+                 FPReg(kS128_1, kSimd128)));
+  CHECK(Contains(slot_1, FPReg(kS128_2, MachineRepresentation::kSimd256),
+                 Slot(15, MachineRepresentation::kSimd256)));
+}
+#endif  // V8_TARGET_ARCH_X64
+
+#if V8_TARGET_ARCH_64_BIT
+TEST_F(MoveOptimizerTest, MixedWidthGPLoadPrefersWiderDestination) {
+  StartBlock();
+  EndBlock(Last());
+
+  Instruction* gap = LastInstruction();
+  AddMove(gap, Slot(0, MachineRepresentation::kWord64),
+          Reg(0, MachineRepresentation::kWord32));
+  AddMove(gap, Slot(0, MachineRepresentation::kWord64),
+          Reg(1, MachineRepresentation::kWord64));
+  AddMove(gap, Slot(0, MachineRepresentation::kWord64),
+          Slot(1, MachineRepresentation::kWord64));
+
+  AddMove(gap, Slot(2, MachineRepresentation::kTagged),
+          Reg(2, MachineRepresentation::kCompressed));
+  AddMove(gap, Slot(2, MachineRepresentation::kTagged),
+          Slot(3, MachineRepresentation::kTagged));
+
+  Optimize();
+
+  ParallelMove* slot_0 = gap->parallel_moves()[0];
+  CHECK_EQ(3, NonRedundantSize(slot_0));
+  CHECK(Contains(slot_0, Slot(0, MachineRepresentation::kWord64),
+                 Reg(1, MachineRepresentation::kWord64)));
+  CHECK(Contains(slot_0, Slot(2, MachineRepresentation::kTagged),
+                 Reg(2, MachineRepresentation::kCompressed)));
+  CHECK(Contains(slot_0, Slot(2, MachineRepresentation::kTagged),
+                 Slot(3, MachineRepresentation::kTagged)));
+
+  ParallelMove* slot_1 = gap->parallel_moves()[1];
+  CHECK_EQ(2, NonRedundantSize(slot_1));
+  CHECK(Contains(slot_1, Reg(1, MachineRepresentation::kWord64),
+                 Reg(0, MachineRepresentation::kWord32)));
+  CHECK(Contains(slot_1, Reg(1, MachineRepresentation::kWord64),
+                 Slot(1, MachineRepresentation::kWord64)));
+}
+
+TEST_F(MoveOptimizerTest, MixedWidthGPLoadPreserves64BitSourceFor32BitDest) {
+  StartBlock();
+  EndBlock(Last());
+
+  Instruction* gap = LastInstruction();
+  // Two 64-bit-source loads into 32-bit GP registers must not be rewritten via
+  // a 32-bit register-to-register move (which would emit movl and zero the
+  // upper 32 bits).
+  AddMove(gap, Slot(0, MachineRepresentation::kWord64),
+          Reg(0, MachineRepresentation::kWord32));
+  AddMove(gap, Slot(0, MachineRepresentation::kWord64),
+          Reg(1, MachineRepresentation::kWord32));
+
+  // A 64-bit-source load into Reg(2) (lower register index) must not serve a
+  // 32-bit-source stack-to-stack move (which on x64 would leak non-zero upper
+  // 32 bits via movq instead of zeroing them), while the 32-bit-source load
+  // into Reg(3) still serves Slot(4).
+  AddMove(gap, Slot(2, MachineRepresentation::kWord64),
+          Reg(2, MachineRepresentation::kWord32));
+  AddMove(gap, Slot(2, MachineRepresentation::kWord32),
+          Reg(3, MachineRepresentation::kWord32));
+  AddMove(gap, Slot(2, MachineRepresentation::kWord64),
+          Slot(3, MachineRepresentation::kWord32));
+  AddMove(gap, Slot(2, MachineRepresentation::kWord32),
+          Slot(4, MachineRepresentation::kWord32));
+
+  // Reverse register order: a 32-bit-source load into Reg(4) (lower register
+  // index) must not serve 64-bit-source loads into Reg(5) or Slot(6), while
+  // still serving Slot(7).
+  AddMove(gap, Slot(5, MachineRepresentation::kWord32),
+          Reg(4, MachineRepresentation::kWord32));
+  AddMove(gap, Slot(5, MachineRepresentation::kWord64),
+          Reg(5, MachineRepresentation::kWord32));
+  AddMove(gap, Slot(5, MachineRepresentation::kWord64),
+          Slot(6, MachineRepresentation::kWord32));
+  AddMove(gap, Slot(5, MachineRepresentation::kWord32),
+          Slot(7, MachineRepresentation::kWord32));
+
+  Optimize();
+
+  ParallelMove* slot_0 = gap->parallel_moves()[0];
+  CHECK_EQ(8, NonRedundantSize(slot_0));
+  CHECK(Contains(slot_0, Slot(0, MachineRepresentation::kWord64),
+                 Reg(0, MachineRepresentation::kWord32)));
+  CHECK(Contains(slot_0, Slot(0, MachineRepresentation::kWord64),
+                 Reg(1, MachineRepresentation::kWord32)));
+  CHECK(Contains(slot_0, Slot(2, MachineRepresentation::kWord64),
+                 Reg(2, MachineRepresentation::kWord32)));
+  CHECK(Contains(slot_0, Slot(2, MachineRepresentation::kWord32),
+                 Reg(3, MachineRepresentation::kWord32)));
+  CHECK(Contains(slot_0, Slot(2, MachineRepresentation::kWord64),
+                 Slot(3, MachineRepresentation::kWord32)));
+  CHECK(Contains(slot_0, Slot(5, MachineRepresentation::kWord32),
+                 Reg(4, MachineRepresentation::kWord32)));
+  CHECK(Contains(slot_0, Slot(5, MachineRepresentation::kWord64),
+                 Reg(5, MachineRepresentation::kWord32)));
+  CHECK(Contains(slot_0, Slot(5, MachineRepresentation::kWord64),
+                 Slot(6, MachineRepresentation::kWord32)));
+
+  ParallelMove* slot_1 = gap->parallel_moves()[1];
+  CHECK_EQ(2, NonRedundantSize(slot_1));
+  CHECK(Contains(slot_1, Reg(3, MachineRepresentation::kWord32),
+                 Slot(4, MachineRepresentation::kWord32)));
+  CHECK(Contains(slot_1, Reg(4, MachineRepresentation::kWord32),
+                 Slot(7, MachineRepresentation::kWord32)));
+}
+
+TEST_F(MoveOptimizerTest, MixedWidthGPLoad64BitConstantFor32BitDest) {
+  StartBlock();
+  EndBlock(Last());
+
+  Instruction* gap = LastInstruction();
+  int vreg64 = sequence()->NextVirtualRegister();
+  sequence()->AddConstant(vreg64, Constant(int64_t{0x7123456789ABCDEFLL}));
+  TestOperand c64 = Const(vreg64);
+  // Multi-instruction int32 constant so arm64 also splits reg-to-reg copies.
+  TestOperand c32 = ConstWithValue(0x12345678);
+
+  // Two loads of a 64-bit constant into 32-bit GP registers must not be
+  // rewritten via a 32-bit reg-to-reg move (movl on x64), while a 32-bit stack
+  // destination can still copy from the first register (movq on x64).
+  AddMove(gap, c64, Reg(0, MachineRepresentation::kWord32));
+  AddMove(gap, c64, Reg(1, MachineRepresentation::kWord32));
+  AddMove(gap, c64, Slot(0, MachineRepresentation::kWord32));
+
+  // A 32-bit constant into 32-bit GP registers can still split normally.
+  AddMove(gap, c32, Reg(2, MachineRepresentation::kWord32));
+  AddMove(gap, c32, Reg(3, MachineRepresentation::kWord32));
+
+  Optimize();
+
+  ParallelMove* slot_0 = gap->parallel_moves()[0];
+  CHECK_EQ(3, NonRedundantSize(slot_0));
+  CHECK(Contains(slot_0, c64, Reg(0, MachineRepresentation::kWord32)));
+  CHECK(Contains(slot_0, c64, Reg(1, MachineRepresentation::kWord32)));
+  CHECK(Contains(slot_0, c32, Reg(2, MachineRepresentation::kWord32)));
+
+  ParallelMove* slot_1 = gap->parallel_moves()[1];
+  CHECK_EQ(2, NonRedundantSize(slot_1));
+  CHECK(Contains(slot_1, Reg(0, MachineRepresentation::kWord32),
+                 Slot(0, MachineRepresentation::kWord32)));
+  CHECK(Contains(slot_1, Reg(2, MachineRepresentation::kWord32),
+                 Reg(3, MachineRepresentation::kWord32)));
+}
+#endif  // V8_TARGET_ARCH_64_BIT
 
 }  // namespace compiler
 }  // namespace internal

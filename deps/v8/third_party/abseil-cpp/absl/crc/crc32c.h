@@ -30,6 +30,7 @@
 #include <ostream>
 
 #include "absl/base/config.h"
+#include "absl/crc/internal/crc32_x86_arm_combined_simd.h"
 #include "absl/crc/internal/crc32c_inline.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
@@ -98,8 +99,8 @@ crc32c_t ExtendCrc32cInternal(crc32c_t initial_crc,
 // This operation has a runtime cost of O(`buf_to_add.size()`)
 inline crc32c_t ExtendCrc32c(crc32c_t initial_crc,
                              absl::string_view buf_to_add) {
-  // Approximately 75% of calls have size <= 64.
-  if (buf_to_add.size() <= 64) {
+  // Short inputs are faster to process inline with a simple serial loop.
+  if (buf_to_add.size() < crc_internal::kSmallCutoff) {
     uint32_t crc = static_cast<uint32_t>(initial_crc);
     if (crc_internal::ExtendCrc32cInline(&crc, buf_to_add.data(),
                                          buf_to_add.size())) {
@@ -184,9 +185,7 @@ crc32c_t RemoveCrc32cSuffix(crc32c_t full_string_crc, crc32c_t suffix_crc,
 // operator<<
 //
 // Streams the CRC32C value `crc` to the stream `os`.
-inline std::ostream& operator<<(std::ostream& os, crc32c_t crc) {
-  return os << absl::StreamFormat("%08x", static_cast<uint32_t>(crc));
-}
+std::ostream& operator<<(std::ostream& os, crc32c_t crc);
 
 ABSL_NAMESPACE_END
 }  // namespace absl

@@ -29,8 +29,8 @@ class RegExpBuiltinsAssembler : public CodeStubAssembler {
   // string.
   TNode<JSRegExpResult> AllocateRegExpResult(
       TNode<Context> context, TNode<Smi> length, TNode<Smi> index,
-      TNode<String> input, TNode<JSRegExp> regexp, TNode<Number> last_index,
-      TNode<BoolT> has_indices, TNode<FixedArray>* elements_out = nullptr);
+      TNode<String> input, TNode<Number> last_index, TNode<BoolT> has_indices,
+      TNode<FixedArray>* elements_out = nullptr);
 
   TNode<Object> FastLoadLastIndexBeforeSmiCheck(TNode<JSRegExp> regexp);
   TNode<Smi> FastLoadLastIndex(TNode<JSRegExp> regexp) {
@@ -93,7 +93,7 @@ class RegExpBuiltinsAssembler : public CodeStubAssembler {
   // results via an offsets vector and allows returning multiple matches per
   // call. See RegExpExecInternal_Batched.
   TNode<RegExpMatchInfo> RegExpExecInternal_Single(TNode<Context> context,
-                                                   TNode<JSRegExp> regexp,
+                                                   TNode<RegExpData> data,
                                                    TNode<String> string,
                                                    TNode<Number> last_index,
                                                    Label* if_not_matched);
@@ -112,9 +112,8 @@ class RegExpBuiltinsAssembler : public CodeStubAssembler {
   // - Subtle: The above point requires that all implementations ALWAYS return
   //   the maximum number of matches they can.
   TNode<UintPtrT> RegExpExecInternal(
-      TNode<Context> context, TNode<JSRegExp> regexp, TNode<RegExpData> data,
-      TNode<String> string, TNode<Number> last_index,
-      TNode<RawPtrT> result_offsets_vector,
+      TNode<Context> context, TNode<RegExpData> data, TNode<String> string,
+      TNode<Number> last_index, TNode<RawPtrT> result_offsets_vector,
       TNode<Int32T> result_offsets_vector_length);
 
   TNode<UintPtrT> RegExpExecAtom(TNode<Context> context,
@@ -136,7 +135,7 @@ class RegExpBuiltinsAssembler : public CodeStubAssembler {
       OncePerBatchFunction once_per_batch, OncePerMatchFunction once_per_match);
 
   TNode<JSRegExpResult> ConstructNewResultFromMatchInfo(
-      TNode<Context> context, TNode<JSRegExp> regexp,
+      TNode<Context> context, TNode<RegExpData> data,
       TNode<RegExpMatchInfo> match_info, TNode<String> string,
       TNode<Number> last_index);
 

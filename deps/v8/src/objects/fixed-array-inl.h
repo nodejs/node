@@ -67,13 +67,6 @@ Tagged<ElementT_> TaggedArrayBase<D, ElementT_, P>::get(uint32_t index,
 }
 
 template <class D, class ElementT_, class P>
-Tagged<ElementT_> TaggedArrayBase<D, ElementT_, P>::get(uint32_t index,
-                                                        SeqCstAccessTag) const {
-  DCHECK(IsInBounds(index));
-  return derived()->objects()[index].SeqCst_Load();
-}
-
-template <class D, class ElementT_, class P>
 void TaggedArrayBase<D, ElementT_, P>::set(uint32_t index,
                                            Tagged<ElementT_> value,
                                            WriteBarrierMode mode) {
@@ -124,42 +117,6 @@ void TaggedArrayBase<D, ElementT_, P>::set(uint32_t index, Tagged<Smi> value,
 }
 
 template <class D, class ElementT_, class P>
-void TaggedArrayBase<D, ElementT_, P>::set(uint32_t index,
-                                           Tagged<ElementT_> value,
-                                           SeqCstAccessTag tag,
-                                           WriteBarrierMode mode) {
-  DCHECK(!IsCowArray());
-  DCHECK(IsInBounds(index));
-  derived()->objects()[index].SeqCst_Store(derived(), value, mode);
-}
-
-template <class D, class ElementT_, class P>
-template <typename, typename>
-void TaggedArrayBase<D, ElementT_, P>::set(uint32_t index, Tagged<Smi> value,
-                                           SeqCstAccessTag tag) {
-  set(index, value, tag, SKIP_WRITE_BARRIER);
-}
-
-template <class D, class ElementT_, class P>
-Tagged<ElementT_> TaggedArrayBase<D, ElementT_, P>::swap(
-    uint32_t index, Tagged<ElementT_> value, SeqCstAccessTag,
-    WriteBarrierMode mode) {
-  DCHECK(!IsCowArray());
-  DCHECK(IsInBounds(index));
-  return derived()->objects()[index].SeqCst_Swap(derived(), value, mode);
-}
-
-template <class D, class ElementT_, class P>
-Tagged<ElementT_> TaggedArrayBase<D, ElementT_, P>::compare_and_swap(
-    uint32_t index, Tagged<ElementT_> expected, Tagged<ElementT_> value,
-    SeqCstAccessTag, WriteBarrierMode mode) {
-  DCHECK(!IsCowArray());
-  DCHECK(IsInBounds(index));
-  return derived()->objects()[index].SeqCst_CompareAndSwap(derived(), expected,
-                                                           value, mode);
-}
-
-template <class D, class ElementT_, class P>
 void TaggedArrayBase<D, ElementT_, P>::MoveElements(
     Isolate* isolate, Tagged<D> dst, uint32_t dst_index, Tagged<D> src,
     uint32_t src_index, uint32_t len, WriteBarrierMode mode) {
@@ -167,9 +124,9 @@ void TaggedArrayBase<D, ElementT_, P>::MoveElements(
 
   DCHECK_GE(len, 0);
   DCHECK(dst->IsInBounds(dst_index));
-  DCHECK_LE(dst_index + len, dst->ulength().value());
+  DCHECK_LE(dst_index + len, dst->length().value());
   DCHECK(src->IsInBounds(src_index));
-  DCHECK_LE(src_index + len, src->ulength().value());
+  DCHECK_LE(src_index + len, src->length().value());
 
   DisallowGarbageCollection no_gc;
   SlotType dst_slot(&dst->objects()[dst_index]);
@@ -372,8 +329,6 @@ inline SafeHeapObjectSize WeakArrayList::length() const {
   return SafeHeapObjectSize(length_);
 }
 
-inline SafeHeapObjectSize WeakArrayList::ulength() const { return length(); }
-
 inline void WeakArrayList::set_length(uint32_t value) { length_ = value; }
 
 bool FixedArray::is_the_hole(Isolate* isolate, uint32_t index) {
@@ -528,13 +483,8 @@ Tagged<HeapObject> WeakArrayList::Iterator::Next() {
   return Tagged<HeapObject>();
 }
 
-int ArrayList::length() const {
-  DCHECK_LE(length_, kMaxInt);
-  return static_cast<int>(length_);
-}
-
-SafeHeapObjectSize ArrayList::ulength() const {
-  return SafeHeapObjectSize(static_cast<uint32_t>(length()));
+SafeHeapObjectSize ArrayList::length() const {
+  return SafeHeapObjectSize(length_);
 }
 
 void ArrayList::set_length(uint32_t value) { length_ = value; }

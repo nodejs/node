@@ -12,6 +12,7 @@
 #include "src/__support/CPP/array.h"
 #include "src/__support/CPP/optional.h"
 #include "src/__support/CPP/string_view.h"
+#include "src/__support/macros/attributes.h"
 #include "src/__support/macros/config.h"
 #include <stddef.h>
 
@@ -78,7 +79,7 @@ public:
     }
   }
 
-  cpp::optional<cpp::string_view> get_str(int num) const {
+  cpp::optional<cpp::string_view> get_str(int num) const LIBC_LIFETIMEBOUND {
     if (num >= 0 && static_cast<size_t>(num) < ARR_SIZE &&
         msg_offsets[num] != -1) {
       return {string_array + msg_offsets[num]};

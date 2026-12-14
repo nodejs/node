@@ -1,0 +1,181 @@
+Checks that restart frame fails for constructor frames and succeeds for surrounding frames.
+
+Derived constructor extending Number before super() with Smi argument.
+Paused at (after evaluation):
+      constructor() {
+        #debugger;
+        super(42);
+
+Pause stack:
+  DerivedNumber:4 (canBeRestarted = false)
+
+Restarting function "DerivedNumber" ...
+Failed to restart function "DerivedNumber":
+{
+    code : -32000
+    message : Restarting frame failed
+}
+Result: 43
+
+Derived constructor extending Number after super().
+Paused at (after evaluation):
+        super(42);
+        #debugger;
+      }
+
+Pause stack:
+  DerivedAfterSuper:5 (canBeRestarted = false)
+
+Restarting function "DerivedAfterSuper" ...
+Failed to restart function "DerivedAfterSuper":
+{
+    code : -32000
+    message : Restarting frame failed
+}
+Result: 43
+
+Regular base constructor invoked via super().
+Paused at (after evaluation):
+    function BaseFn(v) {
+      #debugger;
+      this.v = v;
+
+Pause stack:
+  BaseFn:2 (canBeRestarted = false)
+  DerivedFromFn:7 (canBeRestarted = false)
+
+Restarting function "BaseFn" ...
+Failed to restart function "BaseFn":
+{
+    code : -32000
+    message : Restarting frame failed
+}
+Result: 11:true
+
+Base class constructor with private field.
+Paused at (after evaluation):
+      constructor() {
+        #debugger;
+      }
+
+Pause stack:
+  BaseClass:4 (canBeRestarted = false)
+
+Restarting function "BaseClass" ...
+Failed to restart function "BaseClass":
+{
+    code : -32000
+    message : Restarting frame failed
+}
+Result: 7
+
+Ordinary function invoked with new.
+Paused at (after evaluation):
+    function PlainCtor(x) {
+      #debugger;
+      this.x = x;
+
+Pause stack:
+  PlainCtor:2 (canBeRestarted = false)
+
+Restarting function "PlainCtor" ...
+Failed to restart function "PlainCtor":
+{
+    code : -32000
+    message : Restarting frame failed
+}
+Result: 99:true
+
+Ordinary function invoked with Reflect.construct.
+Paused at (after evaluation):
+    function TargetCtor(x) {
+      #debugger;
+      this.x = x;
+
+Pause stack:
+  TargetCtor:2 (canBeRestarted = false)
+
+Restarting function "TargetCtor" ...
+Failed to restart function "TargetCtor":
+{
+    code : -32000
+    message : Restarting frame failed
+}
+Result: 123:true
+
+Synthesized default derived constructor and super() base constructor.
+Paused at (after evaluation):
+      constructor(v) {
+        #debugger;
+        this.v = v;
+
+Pause stack:
+  SuperBase:3 (canBeRestarted = false)
+  DefaultDerived:7 (canBeRestarted = false)
+
+Restarting function "SuperBase" ...
+Failed to restart function "SuperBase":
+{
+    code : -32000
+    message : Restarting frame failed
+}
+Restarting function "DefaultDerived" ...
+Failed to restart function "DefaultDerived":
+{
+    code : -32000
+    message : Restarting frame failed
+}
+Result: 77
+
+Restarting a caller frame below a constructor succeeds.
+Paused at (after evaluation):
+          ctorCalls++;
+          if (ctorCalls === 1) #debugger;
+          super(10);
+
+Pause stack:
+  DerivedCaller:7 (canBeRestarted = false)
+  outer:14 (canBeRestarted = true)
+
+Restarting function "outer" ...
+Paused at (after restart):
+      function outer() {
+        #outerCalls++;
+        return new DerivedCaller().get();
+
+Result: 11,2,2
+
+Restarting a non-constructor callee above a constructor succeeds.
+Paused at (after evaluation):
+        helperCalls++;
+        if (helperCalls === 1) #debugger;
+        return x + 1;
+
+Pause stack:
+  helper:5 (canBeRestarted = true)
+  DerivedWithCallee:12 (canBeRestarted = false)
+
+Restarting function "helper" ...
+Paused at (after restart):
+      function helper(x) {
+        #helperCalls++;
+        if (helperCalls === 1) debugger;
+
+Result: 26,2,1
+
+Restarting a Promise executor inside new Promise() succeeds.
+Paused at (after evaluation):
+        execCalls++;
+        if (execCalls === 1) #debugger;
+        resolvedValue = 42;
+
+Pause stack:
+  executor:5 (canBeRestarted = true)
+
+Restarting function "executor" ...
+Paused at (after restart):
+      new Promise(function executor(resolve) {
+        #execCalls++;
+        if (execCalls === 1) debugger;
+
+Result: 42,2

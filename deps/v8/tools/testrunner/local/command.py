@@ -213,7 +213,7 @@ class DesktopCommand(BaseCommand):
 
 
 # VariantProc cycles through all active variants per test, so keep capacity
-# above the 8 supported unittests variants (standard + ADDITIONAL_VARIANTS in
+# above the 7 supported unittests variants (standard + ADDITIONAL_VARIANTS in
 # test/unittests/testcfg.py) to avoid LRU thrashing. Each cached server is an
 # idle, initialized v8_unittests process, i.e. up to 16 per worker.
 _FORK_SERVERS = {}

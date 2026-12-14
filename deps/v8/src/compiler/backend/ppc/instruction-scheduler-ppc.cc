@@ -70,7 +70,6 @@ int InstructionScheduler::GetTargetInstructionFlags(
     case kPPC_Mod64:
     case kPPC_ModU32:
     case kPPC_ModU64:
-    case kPPC_ModDouble:
     case kPPC_Neg32:
     case kPPC_Neg64:
     case kPPC_NegDouble:
@@ -361,6 +360,7 @@ int InstructionScheduler::GetTargetInstructionFlags(
     case kPPC_StoreDouble:
     case kPPC_StoreSimd128:
     case kPPC_StoreCompressTagged:
+    case kPPC_ModDouble:
     case kPPC_Push:
     case kPPC_PushFrame:
     case kPPC_StoreToStackSlot:

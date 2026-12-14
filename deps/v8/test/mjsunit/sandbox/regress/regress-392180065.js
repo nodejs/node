@@ -26,10 +26,14 @@ function workerFunc() {
 }
 let memory_corruption_worker = new Worker(workerFunc, {type: 'function'});
 
+const kBigIntType = Sandbox.getInstanceTypeIdFor('BIGINT_TYPE');
+const kBigIntBitfieldOffset = Sandbox.getFieldOffset(kBigIntType, 'bitfield');
+const kBigIntDigitsOffset = Sandbox.getFieldOffset(kBigIntType, 'raw_digits');
+
 let memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 function DigitCount(bigint) {
   let addr = Sandbox.getAddressOf(bigint);
-  return memory.getUint32(addr + 4, true) >> 8;
+  return memory.getUint32(addr + kBigIntBitfieldOffset, true) >> 8;
 }
 
 // Matches ToStringFormatter's "chunk_divisor_".
@@ -58,9 +62,9 @@ gc(); gc();
 
 let addr = Sandbox.getAddressOf(bigint);
 // *8: bytes per digit
-// +8: BigInt header size
+// +kBigIntDigitsOffset: BigInt header size
 // -1: get the last in-bounds byte
-let top_byte_offset = digits * 8 + 8 - 1;
+let top_byte_offset = digits * 8 + kBigIntDigitsOffset - 1;
 
 memory_corruption_worker.onmessage = function(e) {
   // Run a couple of times to give the worker a chance to win the race.

@@ -22,6 +22,13 @@ function corrupt(obj) {
   let buffer = new Sandbox.MemoryView(0, 0x100000000);
   let memory = new DataView(buffer);
 
-  let addr = memory.getUint32(Sandbox.getAddressOf(obj) + 16, true) - 1;
-  memory.setUint32(addr + 8, 0x42, true);
+  const kJSFunctionSfiOffset = Sandbox.getFieldOffset(
+      Sandbox.getInstanceTypeIdFor('JS_FUNCTION_TYPE'), 'shared_function_info');
+  const kSfiUntrustedFunctionDataOffset = Sandbox.getFieldOffset(
+      Sandbox.getInstanceTypeIdFor('SHARED_FUNCTION_INFO_TYPE'),
+      'untrusted_function_data');
+
+  let addr =
+      memory.getUint32(Sandbox.getAddressOf(obj) + kJSFunctionSfiOffset, true) - 1;
+  memory.setUint32(addr + kSfiUntrustedFunctionDataOffset, 0x42, true);
 }
