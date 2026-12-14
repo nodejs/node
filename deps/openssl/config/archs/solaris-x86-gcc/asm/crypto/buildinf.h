@@ -11,7 +11,7 @@
  */
 
 #define PLATFORM "platform: solaris-x86-gcc"
-#define DATE "built on: Tue Dec  1 15:46:26 2026 UTC"
+#define DATE "built on: Mon Dec 14 14:21:34 2026 UTC"
 
 /*
  * Generate compiler_flags as an array of individual characters. This is a
