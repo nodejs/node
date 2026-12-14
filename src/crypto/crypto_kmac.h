@@ -65,11 +65,7 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry);
 }  // namespace Kmac
 
 #elif defined(OPENSSL_IS_BORINGSSL)
-// If there is no KMAC support, provide empty namespace functions.
-namespace Kmac {
-void Initialize(Environment* env, v8::Local<v8::Object> target) {}
-void RegisterExternalReferences(ExternalReferenceRegistry* registry) {}
-}  // namespace Kmac
+// KMAC is not supported, and KMAC_NAMESPACE_LIST in node_crypto.cc is empty.
 #else
 #error "Unsupported crypto backend"
 #endif  // NCRYPTO_USE_OPENSSL_PROVIDER
