@@ -38,6 +38,8 @@ on:
       - deps/v8/third_party/abseil-cpp/**
       - deps/v8/third_party/highway/**
       - deps/v8/third_party/simdutf/**
+      - deps/v8/third_party/zlib/**
+      - '!deps/v8/third_party/zlib/google/compression_utils_portable.*'
       - deps/zlib/**
       - deps/zstd/**
       - doc/**
@@ -96,6 +98,8 @@ on:
       - deps/v8/third_party/abseil-cpp/**
       - deps/v8/third_party/highway/**
       - deps/v8/third_party/simdutf/**
+      - deps/v8/third_party/zlib/**
+      - '!deps/v8/third_party/zlib/google/compression_utils_portable.*'
       - deps/zlib/**
       - deps/zstd/**
       - doc/**
