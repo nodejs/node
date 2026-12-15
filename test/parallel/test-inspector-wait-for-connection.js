@@ -2,6 +2,9 @@
 const common = require('../common');
 
 common.skipIfInspectorDisabled();
+if (process.env.NODE_V8_COVERAGE) {
+  common.skip('Test does not work when collecting coverage');
+}
 
 const assert = require('assert');
 const { NodeInstance } = require('../common/inspector-helper.js');
