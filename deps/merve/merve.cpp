@@ -1,4 +1,4 @@
-/* auto-generated on 2026-03-11 12:53:21 -0400. Do not edit! */
+/* auto-generated on 2026-12-08 14:59:44 -0500. Do not edit! */
 #include "merve.h"
 
 /* begin file src/parser.cpp */
@@ -521,6 +521,20 @@ private:
   }
 
   // Parsing utilities
+
+  // STACK_DEPTH slots. A deeper '(' or '{' is a parse error.
+  bool pushOpenToken(char type, const char* tokenPos, bool isClass = false) {
+    if (openTokenDepth >= STACK_DEPTH) {
+      syntaxError(lexer_error::OPEN_TOKEN_OVERFLOW, tokenPos);
+      return false;
+    }
+    if (type == '{')
+      openClassPosStack[openTokenDepth] = isClass;
+    openTokenTypeStack_[openTokenDepth] = type;
+    openTokenPosStack_[openTokenDepth++] = tokenPos;
+    return true;
+  }
+
   void syntaxError(lexer_error code, const char* at = nullptr) {
     if (!last_error) {
       last_error = code;
@@ -632,6 +646,10 @@ private:
         pos++;
         if (templateStackDepth >= STACK_DEPTH) {
           syntaxError(lexer_error::TEMPLATE_NEST_OVERFLOW);
+          return;
+        }
+        if (openTokenDepth >= STACK_DEPTH) {
+          syntaxError(lexer_error::OPEN_TOKEN_OVERFLOW);
           return;
         }
         templateStack_[templateStackDepth++] = templateDepth;
@@ -1683,8 +1701,8 @@ public:
             tryParseObjectDefineOrKeys(openTokenDepth == 0);
           break;
         case '(':
-          openTokenTypeStack_[openTokenDepth] = '(';
-          openTokenPosStack_[openTokenDepth++] = lastTokenPos;
+          if (!pushOpenToken('(', lastTokenPos))
+            return false;
           break;
         case ')':
           if (openTokenDepth == 0) {
@@ -1694,10 +1712,9 @@ public:
           openTokenDepth--;
           break;
         case '{':
-          openClassPosStack[openTokenDepth] = nextBraceIsClass;
+          if (!pushOpenToken('{', lastTokenPos, nextBraceIsClass))
+            return false;
           nextBraceIsClass = false;
-          openTokenTypeStack_[openTokenDepth] = '{';
-          openTokenPosStack_[openTokenDepth++] = lastTokenPos;
           break;
         case '}':
           if (openTokenDepth == 0) {
@@ -1874,6 +1891,7 @@ typedef struct {
 #define MERVE_ERROR_UNEXPECTED_ESM_IMPORT 10
 #define MERVE_ERROR_UNEXPECTED_ESM_EXPORT 11
 #define MERVE_ERROR_TEMPLATE_NEST_OVERFLOW 12
+#define MERVE_ERROR_OPEN_TOKEN_OVERFLOW 13
 
 #ifdef __cplusplus
 extern "C" {
