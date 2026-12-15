@@ -81,6 +81,31 @@ jobs:
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
           cachixBin: ${{ steps.build_cachix.outputs.BIN || '' }}
 
+      - name: Evaluate V8 derivation, check its cache status
+        if: inputs.v8-nar == ''
+        id: cache-status
+        run: |
+          if [ -n "$IS_CACHE_RW" ]; then
+            "$TAR_DIR/tools/nix/check-v8-cache.sh" >> "$GITHUB_OUTPUT"
+          else
+            # Read-only cache, we might as well skip the cache check since we can't push to it anyway.
+            {
+              echo "cached=true"
+              echo "read-only=true"
+            } >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          IS_CACHE_RW: ${{ secrets.CACHIX_AUTH_TOKEN && 'true' || '' }}
+
+      - name: Build V8 to cache it
+        if: inputs.v8-nar == '' && steps.cache-status.outputs.cached != 'true'
+        # Pushing to the cache early to minimize the chance of building the same version on parallel jobs.
+        run: |
+          "${CACHIX_BIN:-cachix}" push nodejs "$(nix-build --no-out-link "$V8_DRV")"
+        env:
+          CACHIX_BIN: ${{ steps.build_cachix.outputs.BIN }}
+          V8_DRV: ${{ steps.cache-status.outputs.V8_DRV }}
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         if: inputs.v8-nar
         with:

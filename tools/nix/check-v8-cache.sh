@@ -1,7 +1,7 @@
 #!/bin/sh
-set -eu
+set -eux
 
-V8_DRV=$(nix-instantiate -E '(import ./tools/nix/ci-shell.nix {}).v8Derivation')
+V8_DRV=$(cd "$(dirname "$0")" && nix-instantiate -E '(import ./ci-shell.nix {}).v8Derivation')
 V8_STORE_PATH=$(nix-store -q --outputs "$V8_DRV")
 name=$(basename "$V8_STORE_PATH")
 status=$(curl -sS -I -o /dev/null -w '%{http_code}' "https://nodejs.cachix.org/${name%%-*}.narinfo") || status="curl exit $?"
