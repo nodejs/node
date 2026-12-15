@@ -125,8 +125,6 @@ declare namespace InternalCryptoBinding {
       algorithm: object | undefined,
       usagesMask: number,
       extractable: boolean,
-      secondaryHandle?: KeyObjectHandle,
-      seedData?: ArrayBuffer | SharedArrayBuffer | ArrayBufferView,
     ): CryptoKey;
   }
   interface CryptoKeyPair {
@@ -328,6 +326,69 @@ declare namespace InternalCryptoBinding {
       mode: CryptoJobWebCryptoMode,
       ...key: PreparedAsymmetricKeyArgs
     ): CryptoJobWebCrypto<EncapsulateResult>;
+  }
+
+  type HpkeSuiteArgs = [kem: number, kdf: number, aead: number];
+
+  type HpkeSealTuple = [
+    enc: Buffer,
+    ciphertext: Buffer,
+  ];
+
+  interface HpkeSealJobConstructor {
+    new<M extends CryptoJobRegularMode>(
+      mode: M,
+      ...args: [
+        ...suite: HpkeSuiteArgs,
+        ...key: PreparedAsymmetricKeyArgs,
+        info: BufferSource,
+        psk: BufferSource,
+        pskId: BufferSource,
+        aad: BufferSource,
+        plaintext: BufferSource,
+      ]
+    ): CryptoJobForMode<M, HpkeSealTuple>;
+  }
+
+  interface HpkeOpenJobConstructor {
+    new<M extends CryptoJobRegularMode>(
+      mode: M,
+      ...args: [
+        ...suite: HpkeSuiteArgs,
+        ...key: PreparedAsymmetricKeyArgs,
+        enc: BufferSource,
+        info: BufferSource,
+        psk: BufferSource,
+        pskId: BufferSource,
+        aad: BufferSource,
+        ciphertext: BufferSource,
+      ]
+    ): CryptoJobForMode<M, Buffer>;
+  }
+
+  interface HpkeContextHandle {
+    setupSender(
+      ...args: [
+        ...suite: HpkeSuiteArgs,
+        ...key: PreparedAsymmetricKeyArgs,
+        info: BufferSource,
+        psk: BufferSource,
+        pskId: BufferSource,
+      ]
+    ): Buffer;
+    setupRecipient(
+      ...args: [
+        ...suite: HpkeSuiteArgs,
+        ...key: PreparedAsymmetricKeyArgs,
+        enc: BufferSource,
+        info: BufferSource,
+        psk: BufferSource,
+        pskId: BufferSource,
+      ]
+    ): void;
+    seal(plaintext: BufferSource, aad: BufferSource): Buffer;
+    open(ciphertext: BufferSource, aad: BufferSource): Buffer;
+    export(exporterContext: BufferSource, length: number): Buffer;
   }
 
   interface KEMDecapsulateJobConstructor {
@@ -649,8 +710,6 @@ declare namespace InternalCryptoBinding {
       algorithm: object | undefined,
       usagesMask: number,
       extractable: boolean,
-      secondaryHandle?: KeyObjectHandle,
-      seedData?: ArrayBuffer | SharedArrayBuffer | ArrayBufferView,
     ): CryptoKey;
   }
 
@@ -665,8 +724,6 @@ declare namespace InternalCryptoBinding {
     algorithm: object,
     usagesMask: number,
     handle: KeyObjectHandle,
-    secondaryHandle: KeyObjectHandle | undefined,
-    seedData: Buffer | undefined,
   ];
 
   type CreateNativeKeyObjectClassCallback =
@@ -908,6 +965,8 @@ export interface CryptoBinding {
   HKDFJob: InternalCryptoBinding.HKDFJobConstructor;
   HashJob: InternalCryptoBinding.HashJobConstructor;
   HmacJob: InternalCryptoBinding.HmacJobConstructor;
+  HpkeOpenJob: InternalCryptoBinding.HpkeOpenJobConstructor;
+  HpkeSealJob: InternalCryptoBinding.HpkeSealJobConstructor;
   KEMDecapsulateJob?: InternalCryptoBinding.KEMDecapsulateJobConstructor;
   KEMEncapsulateJob?: InternalCryptoBinding.KEMEncapsulateJobConstructor;
   KangarooTwelveJob: InternalCryptoBinding.KangarooTwelveJobConstructor;
@@ -948,6 +1007,7 @@ export interface CryptoBinding {
     customization?: InternalCryptoBinding.OptionalBufferSource,
   ) => InternalCryptoBinding.HashHandle;
   Hmac: new () => InternalCryptoBinding.HmacHandle;
+  HpkeContext: new () => InternalCryptoBinding.HpkeContextHandle;
   Mac: new (
     algorithm: string,
     algorithmId: number,
@@ -1066,6 +1126,11 @@ export interface CryptoBinding {
   getFipsCrypto(): 0 | 1;
   getFipsCryptoGeneration(): bigint;
   getHashes(): string[];
+  hpkeDeriveKeyPair(
+    kem: number,
+    ikm: InternalCryptoBinding.BufferSource,
+  ): InternalCryptoBinding.KeyObjectHandle;
+  hpkeIsSupported(kem: number, kdf: number, aead: number): boolean;
   getMacs(): string[];
   getX509CertificateSnapshot(
     certificate: InternalCryptoBinding.X509CertificateHandle,

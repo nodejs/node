@@ -11,7 +11,6 @@
 
 namespace node {
 
-using ncrypto::EVPKeyPointer;
 using v8::Array;
 using v8::FunctionCallbackInfo;
 using v8::Local;
@@ -42,14 +41,21 @@ void KEMConfiguration::MemoryInfo(MemoryTracker* tracker) const {
 namespace {
 
 bool DoKEMDecapsulate(Environment* env,
-                      const EVPKeyPointer& private_key,
+                      const KeyObjectData& private_key,
                       const ByteSource& ciphertext,
                       ByteSource* out,
                       CryptoJobMode mode,
                       CryptoErrorStore* errors) {
-  ncrypto::Buffer<const void> ciphertext_buf{ciphertext.data(),
-                                             ciphertext.size()};
-  auto shared_key = ncrypto::KEM::Decapsulate(private_key, ciphertext_buf);
+  ncrypto::DataPointer shared_key;
+  if (const HybridKemKey* hybrid = private_key.GetHybridKemKey()) {
+    shared_key = hybrid->Decapsulate(
+        {ciphertext.data<unsigned char>(), ciphertext.size()});
+  } else {
+    ncrypto::Buffer<const void> ciphertext_buf{ciphertext.data(),
+                                               ciphertext.size()};
+    shared_key = ncrypto::KEM::Decapsulate(private_key.GetAsymmetricKey(),
+                                           ciphertext_buf);
+  }
   if (!shared_key) {
     errors->Insert(NodeCryptoError::DECAPSULATION_FAILED);
     errors->SetNodeErrorCode("ERR_CRYPTO_OPERATION_FAILED");
@@ -69,8 +75,8 @@ Maybe<void> KEMEncapsulateTraits::AdditionalConfig(
     unsigned int offset,
     KEMConfiguration* params) {
   unsigned int key_offset = offset;
-  auto public_key_data =
-      KeyObjectData::GetPublicOrPrivateKeyFromJs(args, &key_offset);
+  auto public_key_data = KeyObjectData::GetPublicOrPrivateKeyFromJs(
+      args, &key_offset, false, HybridKemKeys::kAccept);
   if (!public_key_data) {
     return Nothing<void>();
   }
@@ -115,7 +121,10 @@ KEMEncapsulateJob::KEMEncapsulateJob(Environment* env,
 void KEMEncapsulateJob::DoThreadPoolWork() {
   ncrypto::ClearErrorOnReturn clear_error_on_return;
   AdditionalParams* params = CryptoJob<KEMEncapsulateTraits>::params();
-  auto result = ncrypto::KEM::Encapsulate(params->key.GetAsymmetricKey());
+  const HybridKemKey* hybrid = params->key.GetHybridKemKey();
+  auto result = hybrid != nullptr
+                    ? hybrid->Encapsulate()
+                    : ncrypto::KEM::Encapsulate(params->key.GetAsymmetricKey());
   if (result) {
     out_.emplace();
     out_->ciphertext = ByteSource::Allocated(result->ciphertext.release());
@@ -196,8 +205,8 @@ Maybe<void> KEMDecapsulateTraits::AdditionalConfig(
   Environment* env = Environment::GetCurrent(args);
 
   unsigned int key_offset = offset;
-  auto private_key_data =
-      KeyObjectData::GetPrivateKeyFromJs(args, &key_offset, true);
+  auto private_key_data = KeyObjectData::GetPrivateKeyFromJs(
+      args, &key_offset, true, HybridKemKeys::kAccept);
   if (!private_key_data) {
     return Nothing<void>();
   }
@@ -220,10 +229,8 @@ bool KEMDecapsulateTraits::DeriveBits(Environment* env,
                                       ByteSource* out,
                                       CryptoJobMode mode,
                                       CryptoErrorStore* errors) {
-  const auto& private_key = params.key.GetAsymmetricKey();
-
   return DoKEMDecapsulate(
-      env, private_key, params.ciphertext, out, mode, errors);
+      env, params.key, params.ciphertext, out, mode, errors);
 }
 
 MaybeLocal<Value> KEMDecapsulateTraits::EncodeOutput(

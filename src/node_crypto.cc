@@ -45,6 +45,7 @@ namespace crypto {
   V(ECDH)                                                                      \
   V(Hash)                                                                      \
   V(HKDFJob)                                                                   \
+  V(HPKE)                                                                      \
   V(Hmac)                                                                      \
   V(KEM)                                                                       \
   V(Keygen)                                                                    \

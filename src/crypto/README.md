@@ -220,6 +220,15 @@ an `EVPKeyPointer` (for Public or Private keys) or a `ByteSource` containing
 a Secret key. It is the shared backing representation used by `KeyObject`,
 `CryptoKey`, and native crypto jobs that operate on key material.
 
+Hybrid KEM keys (`MLKEM768-X25519` and friends) are the exception: they are
+made of two component keys derived from one seed, so `KeyObjectData` holds a
+`HybridKemKey` (see `crypto_hybrid_kem.h`) instead of an `EVPKeyPointer`.
+`GetAsymmetricKey()` must not be called for these keys; use
+`GetHybridKemKey()` first. The helpers that read keys from JavaScript
+arguments (`GetPrivateKeyFromJs()` and `GetPublicOrPrivateKeyFromJs()`)
+reject hybrid KEM keys unless the caller passes `HybridKemKeys::kAccept`,
+so that operations which only understand `EVP_PKEY` never see them.
+
 #### `KeyObjectHandle`
 
 `KeyObjectHandle` is the internal JavaScript-visible C++ handle for a
@@ -244,14 +253,12 @@ cache.
 
 A `CryptoKey` is the Web Crypto API key type. In the Node.js implementation,
 public `CryptoKey` instances are backed by a native `NativeCryptoKey`, not by
-a `KeyObject`. `NativeCryptoKey` stores the same primary `KeyObjectData`
+a `KeyObject`. `NativeCryptoKey` stores the same `KeyObjectData`
 representation as `KeyObject`, plus the Web Crypto internal slots
 (`[[extractable]]`, `[[algorithm]]`, and `[[usages]]`). Normal construction
 primes a private JavaScript slot cache from the constructor arguments.
 Partially initialized transferred keys populate that cache from the native
-slots on first access. For Hybrid KEM `CryptoKey` instances only,
-`NativeCryptoKey` may also store a secondary `KeyObjectData` and `seed_data`
-used to reconstruct the hybrid key material.
+slots on first access.
 
 ### X.509 certificates
 

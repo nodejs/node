@@ -72,6 +72,8 @@
   "HmacKeyGenParams": "webcrypto.html#class-hmackeygenparams",
   "HTTP/2 Headers Object": "http2.html#headers-object",
   "HTTP/2 Raw Headers": "http2.html#raw-headers",
+  "HpkeRecipient": "crypto.html#class-hpkerecipient",
+  "HpkeSender": "crypto.html#class-hpkesender",
   "HTTP/2 Settings Object": "http2.html#settings-object",
   "Http2SecureServer": "http2.html#class-http2secureserver",
   "Http2Server": "http2.html#class-http2server",

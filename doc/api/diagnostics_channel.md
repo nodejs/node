@@ -1676,9 +1676,13 @@ The following methods publish to this channel:
   [`crypto.privateDecrypt()`][], [`crypto.privateEncrypt()`][],
   [`crypto.publicDecrypt()`][], [`crypto.diffieHellman()`][],
   [`crypto.encapsulate()`][], [`crypto.decapsulate()`][],
-  [`crypto.generateKeyPair()`][], [`crypto.generateKeyPairSync()`][], and the
+  [`crypto.generateKeyPair()`][], [`crypto.generateKeyPairSync()`][], the
   `generateKeys()` and `computeSecret()` methods of `DiffieHellman`,
-  `DiffieHellmanGroup` and `ECDH` objects.
+  `DiffieHellmanGroup` and `ECDH` objects, and the `seal()`, `open()`,
+  `createSender()`, `createRecipient()` and `deriveKeyPair()` functions of
+  [`crypto.hpke`][], whose `operation` is prefixed with `'hpke.'`, for example
+  `'hpke.seal'`. The `seal()`, `open()` and `export()` methods of HPKE contexts
+  are not published.
 * Web Crypto: `subtle.generateKey()` for key pairs, and `subtle.sign()`,
   `subtle.verify()`, `subtle.encrypt()`, `subtle.decrypt()`,
   `subtle.wrapKey()`, `subtle.unwrapKey()`, `subtle.deriveBits()`,
@@ -2365,6 +2369,7 @@ use the [`performance.now()`][] timeline. `started - enqueued` is queue time;
 [`crypto.encapsulate()`]: crypto.md#cryptoencapsulatekey-callback
 [`crypto.generateKeyPair()`]: crypto.md#cryptogeneratekeypairtype-options-callback
 [`crypto.generateKeyPairSync()`]: crypto.md#cryptogeneratekeypairsynctype-options
+[`crypto.hpke`]: crypto.md#cryptohpke
 [`crypto.privateDecrypt()`]: crypto.md#cryptoprivatedecryptprivatekey-buffer
 [`crypto.privateEncrypt()`]: crypto.md#cryptoprivateencryptprivatekey-buffer
 [`crypto.publicDecrypt()`]: crypto.md#cryptopublicdecryptkey-buffer

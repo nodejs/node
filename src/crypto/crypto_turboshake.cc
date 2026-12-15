@@ -191,6 +191,8 @@ void TurboSHAKE(const uint8_t* input,
   }
 }
 
+}  // anonymous namespace
+
 // Convenience wrappers
 void TurboSHAKE128(const uint8_t* input,
                    size_t input_len,
@@ -209,6 +211,8 @@ void TurboSHAKE256(const uint8_t* input,
   TurboSHAKE(
       input, input_len, kTurboSHAKE256Rate, domain_sep, output, output_len);
 }
+
+namespace {
 
 // ============================================================================
 // KangarooTwelve tree hashing (RFC 9861 Section 3)

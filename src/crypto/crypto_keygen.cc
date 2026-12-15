@@ -42,6 +42,26 @@ Maybe<void> NamedKeyPairGenTraits::AdditionalConfig(
     NamedKeyPairGenConfig* params) {
   CHECK(args[*offset]->IsString());
   Utf8Value name(args.GetIsolate(), args[*offset]);
+
+  // Web Crypto passes the algorithm name ("MLKEM768-X25519"); the
+  // traditional API passes the asymmetric key type ("mlkem768-x25519").
+  const auto* hybrid_algorithm =
+      mode == kCryptoJobWebCrypto
+          ? HybridKemAlgorithm::FromName(name.ToStringView())
+          : HybridKemAlgorithm::FromKeyTypeName(name.ToStringView());
+  if (hybrid_algorithm != nullptr) {
+    if (mode != kCryptoJobWebCrypto && !hybrid_algorithm->IsAvailable()) {
+      THROW_ERR_INVALID_ARG_VALUE(
+          Environment::GetCurrent(args),
+          "The argument 'type' must be a supported key type. Received '%s'",
+          *name);
+      return Nothing<void>();
+    }
+    params->params.hybrid_kem_algorithm = hybrid_algorithm;
+    *offset += 1;
+    return JustVoid();
+  }
+
   const auto* algorithm = ncrypto::KeyAlgorithm::FromName(*name);
   // Traditional key generation accepts lowercase key types; Web Crypto passes
   // normalized algorithm names and checks availability during normalization.
@@ -60,6 +80,16 @@ Maybe<void> NamedKeyPairGenTraits::AdditionalConfig(
   *offset += 1;
 
   return JustVoid();
+}
+
+std::optional<KeyGenJobStatus> NamedKeyPairGenTraits::GenerateKey(
+    NamedKeyPairGenConfig* params) {
+  const HybridKemAlgorithm* algorithm = params->params.hybrid_kem_algorithm;
+  if (algorithm == nullptr) return std::nullopt;
+  auto key = HybridKemKey::Generate(*algorithm);
+  if (!key) return KeyGenJobStatus::FAILED;
+  params->key = KeyObjectData::CreateHybridKem(kKeyTypePrivate, std::move(key));
+  return KeyGenJobStatus::OK;
 }
 
 EVPKeyCtxPointer NamedKeyPairGenTraits::Setup(NamedKeyPairGenConfig* params) {

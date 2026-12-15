@@ -9,6 +9,19 @@ namespace node::crypto {
 
 enum class TurboShakeVariant { TurboSHAKE128, TurboSHAKE256 };
 
+// TurboSHAKE128 and TurboSHAKE256 (RFC 9861) with domain separation byte
+// `domain_sep`, writing `output_len` bytes to `output`.
+void TurboSHAKE128(const uint8_t* input,
+                   size_t input_len,
+                   uint8_t domain_sep,
+                   uint8_t* output,
+                   size_t output_len);
+void TurboSHAKE256(const uint8_t* input,
+                   size_t input_len,
+                   uint8_t domain_sep,
+                   uint8_t* output,
+                   size_t output_len);
+
 struct TurboShakeConfig final : public MemoryRetainer {
   TurboShakeVariant variant;
   uint32_t output_length;     // Output length in bytes

@@ -113,6 +113,7 @@ PrivateKeyResult UsePrivateKey(SSL_CTX* ctx,
 
 bool UsePrivateKey(SSL_CTX* ctx, const KeyObjectData& key) {
   if (key.GetKeyType() != KeyType::kKeyTypePrivate) return false;
+  if (key.GetHybridKemKey() != nullptr) return false;
   return SSL_CTX_use_PrivateKey(ctx, key.GetAsymmetricKey().get());
 }
 

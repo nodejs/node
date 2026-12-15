@@ -364,10 +364,12 @@ async function testGeneratedRoundTrip(vector) {
   assert.deepStrictEqual(privateKey.usages, ['decapsulateKey', 'decapsulateBits']);
 
   for (const key of [publicKey, privateKey]) {
-    assert.throws(() => KeyObject.from(key), {
-      code: 'ERR_INVALID_ARG_VALUE',
-      message: /cannot be represented by a single KeyObject/,
-    });
+    const keyObject = KeyObject.from(key);
+    assert.strictEqual(keyObject.type, key.type);
+    assert.strictEqual(keyObject.asymmetricKeyType,
+                       algorithm.name.toLowerCase());
+    const roundTripped = keyObject.toCryptoKey(algorithm, true, key.usages);
+    assert.deepStrictEqual(roundTripped, key);
   }
 
   const encapsulated = await subtle.encapsulateBits(algorithm, publicKey);

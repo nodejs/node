@@ -1062,6 +1062,10 @@ void CheckPrivateKey(const FunctionCallbackInfo<Value>& args) {
   KeyObjectHandle* key;
   ASSIGN_OR_RETURN_UNWRAP(&key, args[0]);
   CHECK_EQ(key->Data().GetKeyType(), kKeyTypePrivate);
+  // A certificate never holds a hybrid KEM public key.
+  if (key->Data().GetHybridKemKey() != nullptr) {
+    return args.GetReturnValue().Set(false);
+  }
   switch (cert->view().checkPrivateKey(key->Data().GetAsymmetricKey())) {
     case X509View::CheckKeyResult::MATCH:
       return args.GetReturnValue().Set(true);
@@ -1086,6 +1090,10 @@ void CheckPublicKey(const FunctionCallbackInfo<Value>& args) {
   ASSIGN_OR_RETURN_UNWRAP(&key, args[0]);
   // A Public Key can be derived from a private key, so we allow both.
   CHECK_NE(key->Data().GetKeyType(), kKeyTypeSecret);
+  if (key->Data().GetHybridKemKey() != nullptr) {
+    return THROW_ERR_CRYPTO_INVALID_KEYTYPE(
+        env, "Hybrid KEM keys can only be used for key encapsulation");
+  }
 
   const auto result =
       cert->view().checkPublicKey(key->Data().GetAsymmetricKey());

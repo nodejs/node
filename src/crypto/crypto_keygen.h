@@ -11,6 +11,8 @@
 #include "memory_tracker.h"
 #include "v8.h"
 
+#include <optional>
+
 namespace node::crypto {
 namespace Keygen {
 void Initialize(Environment* env, v8::Local<v8::Object> target);
@@ -252,6 +254,14 @@ struct KeyPairGenTraits final {
   static KeyGenJobStatus DoKeyGen(
       Environment* env,
       AdditionalParameters* params) {
+    // Algorithms whose keys are not produced by a single EVP_PKEY keygen
+    // operation (hybrid KEMs) generate their keys themselves.
+    if constexpr (requires { KeyPairAlgorithmTraits::GenerateKey(params); }) {
+      if (auto status = KeyPairAlgorithmTraits::GenerateKey(params)) {
+        return *status;
+      }
+    }
+
     ncrypto::EVPKeyCtxPointer ctx = KeyPairAlgorithmTraits::Setup(params);
 
     if (!ctx)
@@ -354,6 +364,7 @@ struct KeyPairGenConfig final : public MemoryRetainer {
 
 struct NamedKeyPairParams final : public MemoryRetainer {
   const ncrypto::KeyAlgorithm* algorithm = nullptr;
+  const HybridKemAlgorithm* hybrid_kem_algorithm = nullptr;
   SET_NO_MEMORY_INFO()
   SET_MEMORY_INFO_NAME(NamedKeyPairParams)
   SET_SELF_SIZE(NamedKeyPairParams)
@@ -366,6 +377,8 @@ struct NamedKeyPairGenTraits final {
   static constexpr const char* JobName = "NamedKeyPairGenJob";
 
   static ncrypto::EVPKeyCtxPointer Setup(NamedKeyPairGenConfig* params);
+  static std::optional<KeyGenJobStatus> GenerateKey(
+      NamedKeyPairGenConfig* params);
 
   static v8::Maybe<void> AdditionalConfig(
       CryptoJobMode mode,

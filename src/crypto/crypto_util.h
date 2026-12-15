@@ -70,6 +70,14 @@ constexpr T NumBitsToBytes(T bits) {
 // options were applied successfully.
 std::optional<std::string> ProcessFipsOptions();
 bool IsFipsEnabled();
+
+// Returns whether the digest can actually be used. Unlike
+// ncrypto::Digest::FromName(), this accounts for the loaded OpenSSL providers.
+bool IsDigestAvailable(const char* name);
+
+// Returns whether the cipher can actually be used. Unlike
+// ncrypto::Cipher::FromName(), this accounts for the loaded OpenSSL providers.
+bool IsCipherAvailable(const char* name);
 void InstallFipsIndicatorCallback();
 
 bool InitCryptoOnce(v8::Isolate* isolate);
@@ -115,6 +123,10 @@ void Decode(const v8::FunctionCallbackInfo<v8::Value>& args,
   V(ECDH_FAILED, "ECDH key agreement failed")                                  \
   V(ENCAPSULATION_FAILED, "Encapsulation failed")                              \
   V(HKDF_FAILED, "HKDF derivation failed")                                     \
+  V(HPKE_DECAPSULATION_FAILED, "HPKE decapsulation failed")                    \
+  V(HPKE_ENCAPSULATION_FAILED, "HPKE encapsulation failed")                    \
+  V(HPKE_OPEN_FAILED, "HPKE open failed")                                      \
+  V(HPKE_SEAL_FAILED, "HPKE seal failed")                                      \
   V(INVALID_KEY_TYPE, "Invalid key type")                                      \
   V(KEY_GENERATION_JOB_FAILED, "Key generation job failed")                    \
   V(KMAC_FAILED, "KMAC derivation failed")                                     \

@@ -1967,7 +1967,8 @@ void SecureContext::SetKeylogCallback(KeylogCb cb) {
 }
 
 Maybe<void> SecureContext::UseKey(Environment* env, const KeyObjectData& key) {
-  if (key.GetKeyType() != KeyType::kKeyTypePrivate) {
+  if (key.GetKeyType() != KeyType::kKeyTypePrivate ||
+      key.GetHybridKemKey() != nullptr) {
     THROW_ERR_CRYPTO_INVALID_KEYTYPE(env);
     return Nothing<void>();
   }
