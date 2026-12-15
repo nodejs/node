@@ -27,7 +27,9 @@
 
 #include <math.h>
 
+#include <algorithm>
 #include <iostream>
+#include <type_traits>
 
 #include "src/base/float16.h"
 #include "src/base/utils/random-number-generator.h"
@@ -47,9 +49,75 @@ namespace v8 {
 namespace internal {
 using AssemblerRISCV64Test = TestWithIsolate;
 
-// With 512-bit vectors, there are at most 64 elements.
-static_assert(kMaxRvvVLEN <= 512, "Unsupported VLEN");
-const int kMaxElements = 64;
+// RVV assembler tests were written for at most 512-bit vectors (64 x i8 lanes).
+// Hardware may report VLEN > 512; cap AVL and assertions to this width.
+constexpr int kRvvUnitTestMaxBits = 512;
+static_assert(kMaxRvvVLEN >= kRvvUnitTestMaxBits, "Unsupported VLEN");
+constexpr int kMaxElements = kMaxRvvVLEN / 8;
+
+inline uint32_t RvvUnitTestHardwareVLMaxLanes(VSew sew, Vlmul lmul) {
+  const int32_t sew_bits = 1 << (sew + 3);
+  const uint32_t vlen = CpuFeatures::vlen();
+  if ((lmul & 0b100) != 0) {
+    return (vlen / sew_bits) >> (4 - (lmul & 0b11));
+  }
+  return (vlen << lmul) / sew_bits;
+}
+
+inline uint32_t RvvUnitTestVLMaxLanes(VSew sew, Vlmul lmul) {
+  const int32_t sew_bits = 1 << (sew + 3);
+  uint32_t cap_lanes;
+  if ((lmul & 0b100) != 0) {
+    cap_lanes = (kRvvUnitTestMaxBits / sew_bits) >> (lmul & 0b11);
+  } else {
+    cap_lanes = (kRvvUnitTestMaxBits << lmul) / sew_bits;
+  }
+  return std::min(RvvUnitTestHardwareVLMaxLanes(sew, lmul), cap_lanes);
+}
+
+inline uint32_t RvvUnitTestVLMaxLanes(uint32_t element_width_bits) {
+  VSew sew = E64;
+  if (element_width_bits == 8) {
+    sew = E8;
+  } else if (element_width_bits == 16) {
+    sew = E16;
+  } else if (element_width_bits == 32) {
+    sew = E32;
+  }
+  return RvvUnitTestVLMaxLanes(sew, m1);
+}
+
+// Slide ops need vl == VLMAX on the host; do not apply the 512-bit test cap.
+inline uint32_t RvvUnitTestSlideVLMaxLanes(uint32_t element_width_bits) {
+  VSew sew = E64;
+  if (element_width_bits == 8) {
+    sew = E8;
+  } else if (element_width_bits == 16) {
+    sew = E16;
+  } else if (element_width_bits == 32) {
+    sew = E32;
+  }
+  return std::min(RvvUnitTestHardwareVLMaxLanes(sew, m1),
+                  static_cast<uint32_t>(kMaxElements));
+}
+
+#define RVV_UNITTEST_SET_VL(VSEW, LMUL)                                   \
+  do {                                                                    \
+    __ RV_li(t0, RvvUnitTestVLMaxLanes(VSEW, LMUL));                      \
+    __ VU.set(t0, t0, VSEW, LMUL);                                       \
+  } while (0)
+
+#define RVV_UNITTEST_SET_VL_M1(VSEW, ELEMENT_WIDTH_BITS)                  \
+  RVV_UNITTEST_SET_VL(VSEW, m1)
+
+// Slide tests run at hardware VLMAX (ACTIVE_LANES). tu on vsetvli for the load.
+#define RVV_UNITTEST_PREP_SLIDE_VECTOR_M1(VREG, VSEW, ACTIVE_LANES)      \
+  do {                                                                    \
+    __ RV_li(t0, ACTIVE_LANES);                                           \
+    __ VU.set(t0, t0, VSEW, m1, tu);                                      \
+    __ vl(VREG, a0, 0, VSEW);                                             \
+    __ vmv_vx(v2, zero_reg);                                              \
+  } while (0)
 
 // Define these function prototypes to match JSEntryFunction in execution.cc.
 using F1 = void*(int x, int p1, int p2, int p3, int p4);
@@ -2343,12 +2411,12 @@ TEST_F(AssemblerRISCV64Test, li_estimate) {
     for (size_t i = 0; i < sizeof(src); i++) src[i] = arry[i % arry.size()]; \
     int8_t dst[kMaxElements];                                                \
     auto fn = [](MacroAssembler& assm) {                                     \
-      __ VU.set(t0, zero_reg, SEW, m1);                                      \
+      RVV_UNITTEST_SET_VL_M1(SEW, 8);                                        \
       __ vl(v2, a0, 0, SEW);                                                 \
       __ vs(v2, a1, 0, SEW);                                                 \
     };                                                                       \
     GenAndRunTest<int32_t, int64_t>((int64_t)src, (int64_t)dst, fn);         \
-    CHECK(!memcmp(src, dst, CpuFeatures::vlen() / 8));                       \
+    CHECK(!memcmp(src, dst, RvvUnitTestVLMaxLanes(8)));                      \
   }
 
 UTEST_LOAD_STORE_RVV(vl, vs, E8, compiler::ValueHelper::GetVector<int8_t>())
@@ -2368,13 +2436,13 @@ TEST_F(AssemblerRISCV64Test, RVV_VFMV) {
       ref[i] = a;
     }
     auto fn = [](MacroAssembler& assm) {
-      __ VU.set(t0, zero_reg, VSew::E32, m2);
+      RVV_UNITTEST_SET_VL(VSew::E32, m2);
       __ flw(fa1, a0, 0);
       __ vfmv_vf(v2, fa1);
       __ vs(v2, a1, 0, VSew::E32);
     };
     GenAndRunTest<int32_t, int64_t>((int64_t)&src, (int64_t)dst, fn);
-    CHECK(!memcmp(ref, dst, CpuFeatures::vlen() / 8));
+    CHECK(!memcmp(ref, dst, RvvUnitTestVLMaxLanes(8)));
   }
 }
 
@@ -2384,11 +2452,11 @@ TEST_F(AssemblerRISCV64Test, RVV_VFMV_signaling_NaN) {
   }
 
   {
-    uint32_t n = CpuFeatures::vlen() / 64;
+    uint32_t n = RvvUnitTestVLMaxLanes(64);
     int64_t rs1_fval = 0x7FF4000000000000;
     int64_t dst[kMaxElements] = {0};
     auto fn = [](MacroAssembler& assm) {
-      __ VU.set(t0, zero_reg, VSew::E64, m1);
+      RVV_UNITTEST_SET_VL(VSew::E64, m1);
       __ fmv_d_x(ft0, a0);
       __ vfmv_vf(v1, ft0);
       __ vs(v1, a1, 0, VSew::E64);
@@ -2400,11 +2468,11 @@ TEST_F(AssemblerRISCV64Test, RVV_VFMV_signaling_NaN) {
   }
 
   {
-    uint32_t n = CpuFeatures::vlen() / 32;
+    uint32_t n = RvvUnitTestVLMaxLanes(32);
     int32_t rs1_fval = 0x7F400000;
     int32_t dst[kMaxElements] = {0};
     auto fn = [](MacroAssembler& assm) {
-      __ VU.set(t0, zero_reg, VSew::E32, m1);
+      RVV_UNITTEST_SET_VL(VSew::E32, m1);
       __ fmv_w_x(ft0, a0);
       __ vfmv_vf(v1, ft0);
       __ vs(v1, a1, 0, VSew::E32);
@@ -2422,12 +2490,12 @@ TEST_F(AssemblerRISCV64Test, RVV_VFNEG_signaling_NaN) {
   }
 
   {
-    uint32_t n = CpuFeatures::vlen() / 64;
+    uint32_t n = RvvUnitTestVLMaxLanes(64);
     int64_t rs1_fval = 0x7FF4000000000000;
     int64_t expected_fval = 0xFFF4000000000000;
     int64_t dst[kMaxElements] = {0};
     auto fn = [](MacroAssembler& assm) {
-      __ VU.set(t0, zero_reg, VSew::E64, m1);
+      RVV_UNITTEST_SET_VL(VSew::E64, m1);
       __ fmv_d_x(ft0, a0);
       __ vfmv_vf(v1, ft0);
       __ vfneg_vv(v2, v1);
@@ -2440,12 +2508,12 @@ TEST_F(AssemblerRISCV64Test, RVV_VFNEG_signaling_NaN) {
   }
 
   {
-    uint32_t n = CpuFeatures::vlen() / 32;
+    uint32_t n = RvvUnitTestVLMaxLanes(32);
     int32_t rs1_fval = 0x7F400000;
     int32_t expected_fval = 0xFF400000;
     int32_t dst[kMaxElements] = {0};
     auto fn = [](MacroAssembler& assm) {
-      __ VU.set(t0, zero_reg, VSew::E32, m1);
+      RVV_UNITTEST_SET_VL(VSew::E32, m1);
       __ fmv_w_x(ft0, a0);
       __ vfmv_vf(v1, ft0);
       __ vfneg_vv(v2, v1);
@@ -2539,7 +2607,7 @@ inline int32_t ToImm5(int32_t v) {
     for (int##width##_t rs1_val : array) {                                  \
       for (int##width##_t rs2_val : array) {                                \
         GenAndRunTest<int32_t, int32_t>(rs1_val, rs2_val, fn);              \
-        for (unsigned int i = 0; i < CpuFeatures::vlen() / width; i++)      \
+        for (unsigned int i = 0; i < RvvUnitTestVLMaxLanes(width); i++)     \
           CHECK_EQ(static_cast<int##width##_t>(expect_res), result[i]);     \
       }                                                                     \
     }                                                                       \
@@ -2563,7 +2631,7 @@ inline int32_t ToImm5(int32_t v) {
     for (int##width##_t rs1_val : array) {                                  \
       for (int##width##_t rs2_val : array) {                                \
         GenAndRunTest<int32_t, int32_t>(rs1_val, rs2_val, fn);              \
-        for (unsigned int i = 0; i < CpuFeatures::vlen() / width; i++)      \
+        for (unsigned int i = 0; i < RvvUnitTestVLMaxLanes(width); i++)     \
           CHECK_EQ(static_cast<int##width##_t>(expect_res), result[i]);     \
       }                                                                     \
     }                                                                       \
@@ -2581,14 +2649,14 @@ inline int32_t ToImm5(int32_t v) {
     for (int##width##_t rs1_val : array) {                                  \
       for (int##width##_t rs2_val : array) {                                \
         auto fn = [rs2_val, &result](MacroAssembler& assm) {                \
-          __ VU.set(t0, zero_reg, VSew::E##width, m1);                      \
+          RVV_UNITTEST_SET_VL_M1(VSew::E##width, width);                    \
           __ vmv_vx(v0, a0);                                                \
           __ instr_name(v0, v0, ToImm5(rs2_val));                           \
           __ li(t1, int64_t(result));                                       \
           __ vs(v0, t1, 0, VSew::E##width);                                 \
         };                                                                  \
         GenAndRunTest<int32_t, int32_t>(rs1_val, fn);                       \
-        for (unsigned int i = 0; i < CpuFeatures::vlen() / width; i++)      \
+        for (unsigned int i = 0; i < RvvUnitTestVLMaxLanes(width); i++)     \
           CHECK_EQ(static_cast<int##width##_t>(expect_res), result[i]);     \
       }                                                                     \
     }                                                                       \
@@ -2694,7 +2762,7 @@ UTEST_RVV_VI_VX_FORM_WITH_FN(vminu_vx, 32, ARRAY_INT32, std::min<uint32_t>)
                                                                            \
     float result[kMaxElements] = {0.0};                                    \
     auto fn = [&result](MacroAssembler& assm) {                            \
-      __ VU.set(t0, zero_reg, VSew::E32, m1);                              \
+      RVV_UNITTEST_SET_VL(VSew::E32, m1);                                  \
       __ vfmv_vf(v0, fa0);                                                 \
       __ vfmv_vf(v1, fa1);                                                 \
       __ instr_name(v0, v0, v1);                                           \
@@ -2719,7 +2787,7 @@ UTEST_RVV_VI_VX_FORM_WITH_FN(vminu_vx, 32, ARRAY_INT32, std::min<uint32_t>)
                                                                            \
     double result[kMaxElements] = {0.0};                                   \
     auto fn = [&result](MacroAssembler& assm) {                            \
-      __ VU.set(t0, zero_reg, VSew::E64, m1);                              \
+      RVV_UNITTEST_SET_VL(VSew::E64, m1);                                  \
       __ vfmv_vf(v0, fa0);                                                 \
       __ vfmv_vf(v1, fa1);                                                 \
       __ instr_name(v0, v0, v1);                                           \
@@ -3171,9 +3239,9 @@ static inline uint8_t get_round(int vxrm, uint64_t v, uint8_t shift) {
       for (uint8_t shift = 0; shift < 32; shift++) {                         \
         auto fn = [shift](MacroAssembler& assm) {                            \
           __ VU.set(vxrm);                                                   \
-          __ VU.set(t0, zero_reg, VSew::E32, m2);                            \
+          RVV_UNITTEST_SET_VL(VSew::E32, m2);                                \
           __ vl(v2, a0, 0, VSew::E32);                                       \
-          __ VU.set(t0, zero_reg, VSew::E16, m1);                            \
+          RVV_UNITTEST_SET_VL(VSew::E16, m1);                                \
           __ instr_name(v4, v2, shift);                                      \
           __ vs(v4, a1, 0, VSew::E16);                                       \
         };                                                                   \
@@ -3188,7 +3256,7 @@ static inline uint8_t get_round(int vxrm, uint64_t v, uint8_t shift) {
               (static_cast<sign##int32_t>(x) >> shift) +                     \
               get_round(vxrm, x, shift));                                    \
         GenAndRunTest<int32_t, int64_t>((int64_t)t.src, (int64_t)t.dst, fn); \
-        CHECK(!memcmp(t.dst, t.ref, CpuFeatures::vlen() / 8));               \
+        CHECK(!memcmp(t.dst, t.ref, RvvUnitTestVLMaxLanes(8)));              \
       }                                                                      \
     }                                                                        \
   }
@@ -3279,7 +3347,7 @@ static constexpr float float_sNaN[] = {
         dst[0] = rs1_fval;                                                     \
         for (uint32_t i = 0; i < n; i++) src[i] = i;                           \
         auto fn = [mask](MacroAssembler& assm) {                               \
-          __ VU.set(t0, zero_reg, VSew::E##width, m1);                         \
+          RVV_UNITTEST_SET_VL_M1(VSew::E##width, width);                       \
           __ vl(v1, a0, 0, VSew::E##width);                                    \
           __ vl(v24, a1, 0, VSew::E##width);                                   \
           __ li(t0, mask);                                                     \
@@ -3324,15 +3392,14 @@ UTEST_RVV_VF_VFMERGE_VF_FORM_WITH_RES(4, float, int32_t, 32,
         type src[kMaxElements] = {0};                                        \
         type dst[kMaxElements] = {0};                                        \
         for (uint32_t i = 0; i < n; i++) src[i] = x + i;                     \
-        auto fn = [offset](MacroAssembler& assm) {                           \
-          __ VU.set(t0, zero_reg, VSew::E##width, m1);                       \
-          __ vl(v1, a0, 0, VSew::E##width);                                  \
+        auto fn = [offset, n](MacroAssembler& assm) {                        \
+          RVV_UNITTEST_PREP_SLIDE_VECTOR_M1(v1, VSew::E##width, n);          \
           __ vslidedown_vi(v2, v1, offset);                                  \
           __ vs(v2, a1, 0, VSew::E##width);                                  \
         };                                                                   \
         GenAndRunTest<int64_t, int64_t>((int64_t)src, (int64_t)dst, fn);     \
         for (uint32_t i = 0; i < n; i++) {                                   \
-          CHECK_EQ(i < n - offset ? src[i + offset] : 0, dst[i]);            \
+          CHECK_EQ(i + offset < n ? src[i + offset] : type{0}, dst[i]);      \
         }                                                                    \
       }                                                                      \
     }                                                                        \
@@ -3362,15 +3429,14 @@ UTEST_RVV_VP_VSLIDEDOWN_VI_FORM_WITH_RES(uint8_t, 8, ARRAY(uint8_t), offset)
         type src[kMaxElements] = {0};                                      \
         type dst[kMaxElements] = {0};                                      \
         for (uint32_t i = 0; i < n; i++) src[i] = x + i;                   \
-        auto fn = [offset](MacroAssembler& assm) {                         \
-          __ VU.set(t0, zero_reg, VSew::E##width, m1);                     \
-          __ vl(v1, a0, 0, VSew::E##width);                                \
+        auto fn = [offset, n](MacroAssembler& assm) {                      \
+          RVV_UNITTEST_PREP_SLIDE_VECTOR_M1(v1, VSew::E##width, n);        \
           __ vslideup_vi(v2, v1, offset);                                  \
           __ vs(v2, a1, 0, VSew::E##width);                                \
         };                                                                 \
         GenAndRunTest<int64_t, int64_t>((int64_t)src, (int64_t)dst, fn);   \
         for (uint32_t i = 0; i < n; i++) {                                 \
-          CHECK_EQ(i < offset ? dst[i] : src[i - offset], dst[i]);         \
+          CHECK_EQ(i >= offset ? src[i - offset] : type{0}, dst[i]);       \
         }                                                                  \
       }                                                                    \
     }                                                                      \
@@ -3661,7 +3727,7 @@ TEST_F(AssemblerRISCV64Test, RISCV_UTEST_WasmRvvS128const) {
         __ Push(kScratchReg);
         __ WasmRvvS128const(v10, vals);
         __ li(t1, Operand(int64_t(result)));
-        __ VU.set(t0, zero_reg, VSew::E64, m1);
+        RVV_UNITTEST_SET_VL(VSew::E64, m1);
         __ vs(v10, t1, 0, VSew::E64);
         __ Pop(kScratchReg);
       };
