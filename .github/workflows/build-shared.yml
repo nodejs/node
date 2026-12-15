@@ -172,5 +172,5 @@ jobs:
         if: inputs.coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
         with:
-          working-directory:  ${{ env.TAR_DIR }}
+          working-directory: ${{ env.TAR_DIR }}
           directory: ${{ env.TAR_DIR }}/coverage
