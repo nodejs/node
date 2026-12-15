@@ -12,7 +12,6 @@ on:
       - android-configure.py
       - android-patches/**
       - benchmarks/**
-      - codecov.yml
       - deps/LIEF/**
       - deps/ada/**
       - deps/brotli/**
@@ -55,6 +54,7 @@ on:
       - typings/**
       - vcbuild.bat
       - .**
+      - '!.nycrc'
       - '!.github/workflows/test-shared.yml'
       - '!.github/workflows/build-shared.yml'
     types: [opened, synchronize, reopened, ready_for_review]
@@ -72,7 +72,6 @@ on:
       - android-configure.py
       - android-patches/**
       - benchmarks/**
-      - codecov.yml
       - deps/LIEF/**
       - deps/ada/**
       - deps/brotli/**
@@ -115,6 +114,7 @@ on:
       - typings/**
       - vcbuild.bat
       - .**
+      - '!.nycrc'
       - '!.github/workflows/test-shared.yml'
       - '!.github/workflows/build-shared.yml'
 
@@ -252,6 +252,7 @@ jobs:
     uses: $/.github/workflows/build-shared.yml
     with:
       runner: ubuntu-24.04-arm
+      with-sccache: ${{ github.base_ref == 'main' || github.ref_name == 'main' }}
       v8-nar: ${{ needs.build-aarch64-linux-v8.outputs.local-cache && 'libv8-aarch64-linux.nar' }}
       pkcs11-store-test: ${{ matrix.openssl.attr == 'openssl_3_5' }}
       # Override just the `openssl` attr of the default shared-lib set with
@@ -261,11 +262,22 @@ jobs:
       # release so EOL-with-extended-support cycles evaluate without relaxing
       # nixpkgs' meta check globally.
       extra-nix-flags: |
-        --arg useSeparateDerivationForV8 ${{ needs.build-aarch64-linux-v8.outputs.local-cache && '"$(nix-store --import < libv8-aarch64-linux.nar)"' || 'true' }} \
         --arg sharedLibDeps "(import $TAR_DIR/tools/nix/sharedLibDeps.nix {}) // {
             openssl = builtins.getAttr \"${{
               !contains(matrix.openssl.attr, '$') && !contains(matrix.openssl.attr, '\"') && !contains(matrix.openssl.attr, '\') && !contains(matrix.openssl.attr, '`') && matrix.openssl.attr
             }}\" (import $TAR_DIR/tools/nix/openssl-matrix.nix {});
           }" \
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+  coverage:
+    needs: build-aarch64-linux-v8
+    name: 'aarch64-linux: coverage'
+    uses: $/.github/workflows/build-shared.yml
+    with:
+      runner: ubuntu-24.04-arm
+      coverage: true
+      with-sccache: ${{ github.base_ref == 'main' || github.ref_name == 'main' }}
+      v8-nar: ${{ needs.build-aarch64-linux-v8.outputs.local-cache && 'libv8-aarch64-linux.nar' }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
