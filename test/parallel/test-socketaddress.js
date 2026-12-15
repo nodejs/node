@@ -119,6 +119,13 @@ describe('net.SocketAddress...', () => {
     assert.throws(() => new SocketAddress({ flowlabel: -1 }), {
       code: 'ERR_OUT_OF_RANGE'
     });
+
+    // The flow label is limited to 20 bits.
+    [2 ** 20, 2 ** 31, 2 ** 32 - 1].forEach((flowlabel) => {
+      assert.throws(() => new SocketAddress({ family: 'ipv6', flowlabel }), {
+        code: 'ERR_OUT_OF_RANGE'
+      });
+    });
   });
 
   it('InternalSocketAddress correctly inherits from SocketAddress', () => {
