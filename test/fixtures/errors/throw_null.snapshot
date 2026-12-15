@@ -6,3 +6,6 @@ null
 (Use `<node-exe> --trace-uncaught ...` to show where the exception was thrown)
 
 Node.js <node-version>
+
+
+exit code: 1

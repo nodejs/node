@@ -757,3 +757,6 @@ not ok 68 - invalid subtest fail
 # skipped 10
 # todo 5
 # duration_ms *
+
+
+exit code: 1

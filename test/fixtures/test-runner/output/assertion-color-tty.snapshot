@@ -24,3 +24,6 @@ test at test/fixtures/test-runner/output/assertion-color-tty.mjs:4:1
     operator: [32m'strictEqual'[39m,
     diff: [32m'simple'[39m
   }
+
+
+exit code: 1

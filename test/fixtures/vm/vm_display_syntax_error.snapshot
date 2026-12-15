@@ -15,3 +15,6 @@ SyntaxError: Unexpected number
     at Object.<anonymous> (<project-root>/test/fixtures/vm/vm_display_syntax_error.js:36:4)
 
 Node.js <node-version>
+
+
+exit code: 1

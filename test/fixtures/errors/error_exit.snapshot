@@ -17,3 +17,6 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 }
 
 Node.js <node-version>
+
+
+exit code: 1

@@ -7,3 +7,6 @@ ReferenceError: alert is not defined
     at Object.<anonymous> (<project-root>/test/fixtures/source-map/tabs.coffee:1:14)
 
 Node.js <node-version>
+
+
+exit code: 1

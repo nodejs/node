@@ -682,3 +682,6 @@ ok 25 - test hooks - async
 # skipped 0
 # todo 0
 # duration_ms *
+
+
+exit code: 1

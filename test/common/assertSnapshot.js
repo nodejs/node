@@ -202,10 +202,18 @@ async function spawnAndAssert(filename, transform = (x) => x, { tty = false, ...
   const executable = tty ? (process.env.PYTHON || 'python3') : process.execPath;
   const args =
     tty ?
-      [path.join(__dirname, '../..', 'tools/pseudo-tty.py'), process.execPath, ...flags, filename] :
+      [path.join(__dirname, '../..', 'tools/pseudo-tty.py'), '--propagate-exit-status',
+       process.execPath, ...flags, filename] :
       [...flags, filename];
-  const { stdout, stderr } = await common.spawnPromisified(executable, args, options);
-  await assertSnapshot(transform(`${stdout}${stderr}`), filename);
+  const { stdout, stderr, code, signal } =
+    await common.spawnPromisified(executable, args, options);
+  // Append the exit status after applying the transform so that transforms
+  // which normalize or select parts of the output cannot drop it. Only
+  // non-zero exit codes and signals are recorded, so snapshots of
+  // successful runs are unchanged.
+  const exitCode = code ? `\n\nexit code: ${code}` : '';
+  const exitSignal = signal ? `\n\nexit signal: ${signal}` : '';
+  await assertSnapshot(transform(`${stdout}${stderr}`) + exitCode + exitSignal, filename);
 }
 
 function replaceTestDuration(str) {

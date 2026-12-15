@@ -10,3 +10,6 @@ Error: boo!
     at Object.<anonymous> (<project-root>/test/fixtures/vm/vm_dont_display_runtime_error.js:41:4)
 
 Node.js <node-version>
+
+
+exit code: 1
