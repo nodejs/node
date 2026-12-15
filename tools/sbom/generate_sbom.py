@@ -734,7 +734,7 @@ DEP_CATALOG = [
     'purl_base': 'pkg:github/google/googletest',
     'scope': 'excluded',
     'version_fn': lambda root: version_from_plain_file(
-      root / 'deps/googletest/VERSION'),
+      root / 'deps/googletest/VERSION.txt'),
   },
   {
     'name': 'postject',

@@ -10,7 +10,7 @@ DEPS_DIR="$BASE_DIR/deps"
 # shellcheck disable=SC1091
 . "$BASE_DIR/tools/dep_updaters/utils.sh"
 
-CURRENT_VERSION=$(cat "$DEPS_DIR/googletest/VERSION")
+CURRENT_VERSION=$(cat "$DEPS_DIR/googletest/VERSION.txt")
 
 NODE_OUT=$("$NODE" --input-type=module <<'EOF'
 import assert from 'node:assert';
@@ -89,7 +89,7 @@ EOF
 for p in $FILES_TO_COPY googletest.gyp; do
   replace_dir "$DEPS_DIR/googletest/$(basename "$p")" "$STAGING_DIR/$p"
 done
-echo "$NEW_VERSION" > "$DEPS_DIR/googletest/VERSION"
+echo "$NEW_VERSION" > "$DEPS_DIR/googletest/VERSION.txt"
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need
