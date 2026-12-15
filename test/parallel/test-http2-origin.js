@@ -74,6 +74,18 @@ const ca = fixtures.readKey('fake-startcom-root-cert.pem', 'binary');
         name: 'TypeError'
       }
     );
+
+    // The 2-byte length prefix of each origin entry counts toward the
+    // total payload length of the ORIGIN frame.
+    const manyOrigins = new Array(800).fill('https://example.org');
+    assert.throws(
+      () => session.origin(...manyOrigins),
+      {
+        code: 'ERR_HTTP2_ORIGIN_LENGTH',
+        name: 'TypeError',
+        message: 'HTTP/2 ORIGIN frames are limited to 16384 bytes'
+      }
+    );
   }));
 
   server.listen(0, mustCall(() => {
