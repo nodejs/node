@@ -155,10 +155,10 @@ jobs:
         run: |
           nix-shell \
             -I "nixpkgs=$TAR_DIR/tools/nix/pkgs.nix" \
-            --pure \
+            --pure --keep TAR_DIR \
             --keep SCCACHE_GHA_ENABLED --keep ACTIONS_CACHE_SERVICE_V2 --keep ACTIONS_RESULTS_URL --keep ACTIONS_RUNTIME_TOKEN \
             --run '
-              gcovr --object-directory=out -v --filter src --xml -o ./coverage/coverage-cxx.xml --root=./
+              gcovr --object-directory=out -v --filter src --xml -o ./coverage/coverage-cxx.xml --root="$TAR_DIR"
             ' "$CI_SHELL"
         env:
           CI_SHELL: ${{ steps.nix-shell.outputs.CI_SHELL_DRV }}
@@ -172,4 +172,5 @@ jobs:
         if: inputs.coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
         with:
+          working-directory:  ${{ env.TAR_DIR }}
           directory: ${{ env.TAR_DIR }}/coverage
