@@ -61,12 +61,22 @@ TEST(QuicTokenBucket, BurstCapacity) {
   EXPECT_EQ(count, 3);
 }
 
-TEST(QuicTokenBucket, ZeroRateAlwaysDenies) {
-  TokenBucket bucket(0, 0);
+TEST(QuicTokenBucket, ZeroDisablesLimit) {
   uint64_t now = secs(1000);
-  EXPECT_FALSE(bucket.consume(now));
-  now += secs(10);
-  EXPECT_FALSE(bucket.consume(now));
+
+  TokenBucket zero_both(0, 0);
+  TokenBucket zero_rate(0, 5);
+  TokenBucket zero_burst(10, 0);
+  for (int i = 0; i < 100; i++) {
+    EXPECT_TRUE(zero_both.consume(now));
+    EXPECT_TRUE(zero_rate.consume(now));
+    EXPECT_TRUE(zero_burst.consume(now));
+  }
+
+  TokenBucket lazy;
+  lazy.InitOnce(0, 0, now);
+  EXPECT_TRUE(lazy.disabled);
+  EXPECT_TRUE(lazy.consume(now));
 }
 
 TEST(QuicTokenBucket, HighRateAllowsRapidConsume) {
