@@ -32,3 +32,9 @@ assert.deepStrictEqual(modesIn(viaCpTimestamps), expected);
 const viaCpSync = nextdir();
 cpSync(src, viaCpSync, { recursive: true });
 assert.deepStrictEqual(modesIn(viaCpSync), expected);
+
+// A -0 mode is the same as passing no mode flags, and must not abort
+// the process on its way to the binding.
+const viaCpMinusZero = nextdir();
+await promises.cp(src, viaCpMinusZero, { recursive: true, mode: -0 });
+assert.deepStrictEqual(modesIn(viaCpMinusZero), expected);
