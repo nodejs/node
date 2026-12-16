@@ -76,16 +76,17 @@ const siblingModule = require('./sibling-module');
 added: REPLACEME
 -->
 
-* Type: {Set<string>}
+* Type: {string\[]}
 
-The custom resolution conditions specified by the user. The default Node.js conditions are not included.
+A frozen array of the custom resolution conditions specified by the user. The
+default Node.js conditions are not included.
 
 For example, assuming the following script for `module-customconditions.js`:
 
 ```mjs
 import module from 'node:module';
 
-if (module.customConditions.has('development')) {
+if (module.customConditions.includes('development')) {
   console.warn('warning: running in development mode');
 }
 ```
@@ -93,7 +94,7 @@ if (module.customConditions.has('development')) {
 ```cjs
 const module = require('node:module');
 
-if (module.customConditions.has('development')) {
+if (module.customConditions.includes('development')) {
   console.warn('warning: running in development mode');
 }
 ```
