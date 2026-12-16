@@ -77,6 +77,7 @@ struct QuicAllocState;
   V(allow, "allow")                                                            \
   V(application, "application")                                                \
   V(authoritative, "authoritative")                                            \
+  V(auto_mode, "auto")                                                         \
   V(auto_start, "autoStart")                                                   \
   V(bbr, "bbr")                                                                \
   V(ca, "ca")                                                                  \
@@ -129,6 +130,7 @@ struct QuicAllocState;
   V(max_payload_size, "maxPayloadSize")                                        \
   V(retry_rate, "retryRate")                                                   \
   V(retry_burst, "retryBurst")                                                 \
+  V(retry_threshold, "retryThreshold")                                         \
   V(stateless_reset_rate, "statelessResetRate")                                \
   V(stateless_reset_burst, "statelessResetBurst")                              \
   V(version_negotiation_rate, "versionNegotiationRate")                        \
