@@ -238,8 +238,7 @@ Maybe<Endpoint::Options> Endpoint::Options::From(Environment* env,
       !SET(retry_rate) || !SET(retry_burst) || !SET(stateless_reset_rate) ||
       !SET(stateless_reset_burst) || !SET(version_negotiation_rate) ||
       !SET(version_negotiation_burst) || !SET(immediate_close_rate) ||
-      !SET(immediate_close_burst) || !SET(stateless_response_rate_per_host) ||
-      !SET(stateless_response_burst_per_host) || !SET(session_creation_rate) ||
+      !SET(immediate_close_burst) || !SET(session_creation_rate) ||
       !SET(session_creation_burst) ||
 #ifdef DEBUG
       !SET(rx_loss) || !SET(tx_loss) ||
@@ -356,10 +355,6 @@ std::string Endpoint::Options::ToString() const {
          "immediate close rate: " + std::to_string(immediate_close_rate) + "/s";
   res += prefix +
          "immediate close burst: " + std::to_string(immediate_close_burst);
-  res += prefix + "stateless response rate per host: " +
-         std::to_string(stateless_response_rate_per_host) + "/s";
-  res += prefix + "stateless response burst per host: " +
-         std::to_string(stateless_response_burst_per_host);
   res += prefix +
          "session creation rate: " + std::to_string(session_creation_rate) +
          "/s";
@@ -753,6 +748,7 @@ Endpoint::Endpoint(Environment* env,
                   }),
       addr_validation_lru_(options_.address_lru_size),
       host_lru_(options_.address_lru_size),
+      recent_reset_lru_(options_.address_lru_size),
       retry_bucket_(options_.retry_rate, options_.retry_burst),
       stateless_reset_bucket_(options_.stateless_reset_rate,
                               options_.stateless_reset_burst),
@@ -1107,27 +1103,9 @@ SocketAddress Endpoint::HostKey(const SocketAddress& address) {
   return key;
 }
 
-bool Endpoint::ConsumeStatelessResponseBudget(
-    const SocketAddress& remote_address,
-    TokenBucket* global_bucket,
-    uint64_t now) {
-  auto info = host_lru_.Upsert(HostKey(remote_address), now);
-  info->stateless_response_bucket.InitOnce(
-      options_.stateless_response_rate_per_host,
-      options_.stateless_response_burst_per_host,
-      now);
-  if (!info->stateless_response_bucket.consume(now)) {
-    Debug(
-        this, "Stateless response rate limit exceeded for %s", remote_address);
-    return false;
-  }
-  return global_bucket->consume(now);
-}
-
 void Endpoint::SendRetry(const PathDescriptor& options, uint64_t now) {
   Debug(this, "Sending retry on path %s", options);
-  if (!ConsumeStatelessResponseBudget(
-          options.remote_address, &retry_bucket_, now)) {
+  if (!retry_bucket_.consume(now)) {
     Debug(this, "Retry rate limit exceeded");
     STAT_INCREMENT(Stats, retry_rate_limited);
     return;
@@ -1144,8 +1122,7 @@ void Endpoint::SendRetry(const PathDescriptor& options, uint64_t now) {
 void Endpoint::SendVersionNegotiation(const PathDescriptor& options,
                                       uint64_t now) {
   Debug(this, "Sending version negotiation on path %s", options);
-  if (!ConsumeStatelessResponseBudget(
-          options.remote_address, &version_negotiation_bucket_, now)) {
+  if (!version_negotiation_bucket_.consume(now)) {
     Debug(this, "Version negotiation rate limit exceeded");
     STAT_INCREMENT(Stats, version_negotiation_rate_limited);
     return;
@@ -1169,8 +1146,17 @@ bool Endpoint::SendStatelessReset(const PathDescriptor& options,
         options,
         source_len);
 
-  if (!ConsumeStatelessResponseBudget(
-          options.remote_address, &stateless_reset_bucket_, now)) {
+  auto recent = recent_reset_lru_.Peek(options.remote_address);
+  if (recent != nullptr &&
+      (now - recent->timestamp) < kStatelessResetInterval) {
+    Debug(this,
+          "Stateless reset already sent to %s recently",
+          options.remote_address);
+    STAT_INCREMENT(Stats, stateless_reset_rate_limited);
+    return false;
+  }
+
+  if (!stateless_reset_bucket_.consume(now)) {
     Debug(this, "Stateless reset rate limit exceeded");
     STAT_INCREMENT(Stats, stateless_reset_rate_limited);
     return false;
@@ -1181,6 +1167,7 @@ bool Endpoint::SendStatelessReset(const PathDescriptor& options,
 
   if (packet) {
     Debug(this, "Sending stateless reset packet (%zu bytes)", packet->length());
+    recent_reset_lru_.Upsert(options.remote_address, now);
     STAT_INCREMENT(Stats, stateless_reset_count);
     Send(std::move(packet));
     return true;
@@ -1196,8 +1183,7 @@ void Endpoint::SendImmediateConnectionClose(const PathDescriptor& options,
         "Sending immediate connection close on path %s with reason %s",
         options,
         reason);
-  if (!ConsumeStatelessResponseBudget(
-          options.remote_address, &immediate_close_bucket_, now)) {
+  if (!immediate_close_bucket_.consume(now)) {
     Debug(this, "Immediate connection close rate limit exceeded");
     STAT_INCREMENT(Stats, immediate_close_rate_limited);
     return;
@@ -2040,6 +2026,7 @@ void Endpoint::MemoryInfo(MemoryTracker* tracker) const {
   }
   tracker->TrackField("address LRU", addr_validation_lru_);
   tracker->TrackField("host LRU", host_lru_);
+  tracker->TrackField("recent reset LRU", recent_reset_lru_);
 }
 
 // ======================================================================================
@@ -2065,6 +2052,18 @@ bool Endpoint::HostInfoTraits::CheckExpired(const SocketAddress& address,
 void Endpoint::HostInfoTraits::Touch(const SocketAddress& address,
                                      Type* type,
                                      uint64_t now) {
+  type->timestamp = now;
+}
+
+bool Endpoint::RecentResetTraits::CheckExpired(const SocketAddress& address,
+                                               const Type& type,
+                                               uint64_t now) {
+  return (now - type.timestamp) >= kStatelessResetInterval;
+}
+
+void Endpoint::RecentResetTraits::Touch(const SocketAddress& address,
+                                        Type* type,
+                                        uint64_t now) {
   type->timestamp = now;
 }
 

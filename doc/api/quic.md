@@ -181,13 +181,15 @@ capacity instantly, and tokens refill at the configured rate per second. When
 the bucket is empty, additional responses of that type are silently dropped.
 The defaults (100 per second, burst of 200) are suitable for most deployments.
 
-**Per-host stateless response rate limits** are checked before the global
-limits, so that one host cannot use up a global budget and starve all other
-hosts (for example, by using up the retry budget so that no other client can
-complete address validation). All four response types share one per-host
-budget, configurable via [`endpointOptions.statelessResponseRatePerHost`][] and
-[`endpointOptions.statelessResponseBurstPerHost`][]. The defaults are 10 per
-second with a burst of 20.
+Stateless responses go to addresses that have not been validated, and the
+source address of a QUIC packet can be spoofed. Limiting them per remote
+address would let an attacker deny service to a client by sending packets that
+appear to come from it, so retry, version negotiation and immediate connection
+close packets are only limited globally. The exception is stateless reset: the
+endpoint sends at most one stateless reset per second to each remote address
+(IP address and port), as suggested by [RFC 9000 Section 10.3.3][]. A reset
+withheld this way only means that the peer's connection ends at its idle
+timeout instead of immediately.
 
 **Per-host session creation rate limits** cap how fast a single remote host
 can create new sessions. This prevents a single client from churning through
@@ -3118,8 +3120,6 @@ This limit can also be changed dynamically after construction via
 The maximum number of QUIC retry packets the endpoint will send per second.
 This is a global rate limit that caps the total server-wide retry response
 rate, preventing spoofed-source floods from consuming unbounded resources.
-Retry packets also count against the per-host limit set by
-[`endpointOptions.statelessResponseRatePerHost`][].
 
 #### `endpointOptions.retryBurst`
 
@@ -3134,6 +3134,8 @@ The maximum burst of retry packets allowed before rate limiting takes effect.
 * **Default:** `100`
 
 The maximum number of stateless reset packets the endpoint will send per second.
+This is a global limit. Independently of it, the endpoint sends at most one
+stateless reset per second to each remote address (see [Rate limiting][]).
 
 #### `endpointOptions.statelessResetBurst`
 
@@ -3174,33 +3176,6 @@ send per second.
 
 The maximum burst of immediate connection close packets allowed before rate
 limiting takes effect.
-
-#### `endpointOptions.statelessResponseRatePerHost`
-
-<!-- YAML
-added: REPLACEME
--->
-
-* Type: {number}
-* **Default:** `10`
-
-The maximum number of stateless responses (retry, stateless reset, version
-negotiation and immediate connection close packets combined) the endpoint will
-send to a single remote host per second. This is checked before the global
-limit for each response type, so that a single host cannot use up a global
-budget. See [Rate limiting][] for how hosts are identified.
-
-#### `endpointOptions.statelessResponseBurstPerHost`
-
-<!-- YAML
-added: REPLACEME
--->
-
-* Type: {number}
-* **Default:** `20`
-
-The maximum burst of stateless responses allowed to a single remote host before
-rate limiting takes effect.
 
 #### `endpointOptions.sessionCreationRate`
 
@@ -5228,6 +5203,7 @@ throughput issues caused by flow control.
 [RFC 8879]: https://www.rfc-editor.org/rfc/rfc8879
 [RFC 8999]: https://www.rfc-editor.org/rfc/rfc8999
 [RFC 9000]: https://www.rfc-editor.org/rfc/rfc9000
+[RFC 9000 Section 10.3.3]: https://www.rfc-editor.org/rfc/rfc9000#section-10.3.3
 [RFC 9000 Section 8.1]: https://www.rfc-editor.org/rfc/rfc9000#section-8.1
 [RFC 9001]: https://www.rfc-editor.org/rfc/rfc9001
 [RFC 9002]: https://www.rfc-editor.org/rfc/rfc9002
@@ -5281,8 +5257,6 @@ throughput issues caused by flow control.
 [`endpointOptions.sessionCreationRate`]: #endpointoptionssessioncreationrate
 [`endpointOptions.statelessResetBurst`]: #endpointoptionsstatelessresetburst
 [`endpointOptions.statelessResetRate`]: #endpointoptionsstatelessresetrate
-[`endpointOptions.statelessResponseBurstPerHost`]: #endpointoptionsstatelessresponseburstperhost
-[`endpointOptions.statelessResponseRatePerHost`]: #endpointoptionsstatelessresponserateperhost
 [`endpointOptions.versionNegotiationBurst`]: #endpointoptionsversionnegotiationburst
 [`endpointOptions.versionNegotiationRate`]: #endpointoptionsversionnegotiationrate
 [`error.errorCode`]: #errorerrorcode
