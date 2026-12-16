@@ -885,6 +885,10 @@ struct Session::Impl final : public MemoryRetainer {
     if (stats_slot_) GetSessionStatsArena(binding).ReleaseSlot(stats_slot_);
     if (state_slot_) GetSessionStateArena(binding).ReleaseSlot(state_slot_);
 
+    // A server session destroyed before its handshake completed is no
+    // longer counted as handshaking.
+    endpoint->ServerHandshakeEnded(session_);
+
     // AddSession counted the session against config_.remote_address, so
     // pass that rather than the current, possibly migrated, address.
     endpoint->RemoveSession(config_.scid, config_.remote_address);
@@ -4060,6 +4064,7 @@ bool Session::HandshakeCompleted() {
     HandshakeConfirmed();
 
     auto& ep = endpoint();
+    ep.ServerHandshakeEnded(this);
 
     if (!ep.is_closed() && !ep.is_closing()) {
       auto token = ep.GenerateNewToken(version(), impl_->remote_address_);
