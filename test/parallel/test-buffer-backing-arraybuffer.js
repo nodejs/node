@@ -1,6 +1,6 @@
 // Flags: --expose-internals
 'use strict';
-require('../common');
+const common = require('../common');
 const assert = require('assert');
 const { internalBinding } = require('internal/test/binding');
 const { arrayBufferViewHasBuffer } = internalBinding('util');
@@ -33,5 +33,30 @@ for (const { length, expectOnHeap } of tests) {
     // Consistency check: Accessing .buffer should create it.
     array.buffer; // eslint-disable-line no-unused-expressions
     assert(arrayBufferViewHasBuffer(array));
+  }
+}
+
+{
+  const other = Buffer.alloc(16, 65);
+  const fresh = () => new Uint8Array(16).fill(65);
+
+  const a = fresh();
+  assert.strictEqual(Buffer.compare(a, other), 0);
+  assert.strictEqual(arrayBufferViewHasBuffer(a), false);
+
+  const b = fresh();
+  assert.strictEqual(Buffer.prototype.toString.call(b), 'A'.repeat(16));
+  assert.strictEqual(arrayBufferViewHasBuffer(b), false);
+
+  const c = fresh();
+  assert.strictEqual(new TextDecoder().decode(c), 'A'.repeat(16));
+  assert.strictEqual(arrayBufferViewHasBuffer(c), false);
+
+  // eslint-disable-next-line node-core/crypto-check
+  if (common.hasCrypto) {
+    const crypto = require('crypto');
+    const d = fresh();
+    assert.strictEqual(crypto.timingSafeEqual(d, other), true);
+    assert.strictEqual(arrayBufferViewHasBuffer(d), false);
   }
 }
