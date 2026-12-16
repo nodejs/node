@@ -223,6 +223,7 @@ const decoder = new TextDecoder();
     await assert.rejects(ss.closed, expected);
     serverDone.resolve();
   }), {
+    alpn: ['h3'],
     sni: { '*': { keys: [key], certs: [cert] } },
     onheaders: mustCall(function() {
       this.closed.catch(() => {});
@@ -234,6 +235,7 @@ const decoder = new TextDecoder();
   });
 
   const clientSession = await connect(serverEndpoint.address, {
+    alpn: 'h3',
     servername: 'localhost',
     verifyPeer: 'manual',
   });
