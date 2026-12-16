@@ -385,6 +385,10 @@ inline AliasedInt32Array& Environment::stream_base_state() {
   return stream_base_state_;
 }
 
+inline AliasedUint8Array& Environment::cipher_scratch() {
+  return cipher_scratch_;
+}
+
 ShouldNotAbortOnUncaughtScope::ShouldNotAbortOnUncaughtScope(
     Environment* env)
     : env_(env) {

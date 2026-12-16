@@ -1006,6 +1006,9 @@ Environment::Environment(IsolateData* isolate_data,
       stream_base_state_(isolate_,
                          StreamBase::kNumStreamBaseStateFields,
                          MAYBE_FIELD_PTR(env_info, stream_base_state)),
+      cipher_scratch_(isolate_,
+                      kCipherScratchSize,
+                      MAYBE_FIELD_PTR(env_info, cipher_scratch)),
       time_origin_(performance::performance_process_start),
       time_origin_timestamp_(performance::performance_process_start_timestamp),
       environment_start_(PERFORMANCE_NOW()),
@@ -1316,6 +1319,7 @@ Environment::~Environment() {
 #if HAVE_OPENSSL
     // Provider methods can contain callbacks into native addons. Release the
     // environment-owned methods before unloading any addon DSOs.
+    cipher_meta_cache.reset();
     provider_digest_cache.reset();
     provider_cipher_cache.reset();
 #if !NCRYPTO_USE_BORINGSSL
@@ -2280,6 +2284,7 @@ EnvSerializeInfo Environment::Serialize(SnapshotCreator* creator) {
   info.performance_state = performance_state_->Serialize(ctx, creator);
   info.exit_info = exit_info_.Serialize(ctx, creator);
   info.stream_base_state = stream_base_state_.Serialize(ctx, creator);
+  info.cipher_scratch = cipher_scratch_.Serialize(ctx, creator);
   info.should_abort_on_uncaught_toggle =
       should_abort_on_uncaught_toggle_.Serialize(ctx, creator);
 
@@ -2334,6 +2339,7 @@ void Environment::DeserializeProperties(const EnvSerializeInfo* info) {
   performance_state_->Deserialize(ctx, time_origin_, time_origin_timestamp_);
   exit_info_.Deserialize(ctx);
   stream_base_state_.Deserialize(ctx);
+  cipher_scratch_.Deserialize(ctx);
   should_abort_on_uncaught_toggle_.Deserialize(ctx);
 }
 
@@ -2778,6 +2784,7 @@ void Environment::MemoryInfo(MemoryTracker* tracker) const {
   tracker->TrackField("should_abort_on_uncaught_toggle",
                       should_abort_on_uncaught_toggle_);
   tracker->TrackField("stream_base_state", stream_base_state_);
+  tracker->TrackField("cipher_scratch", cipher_scratch_);
   tracker->TrackField("cleanup_queue", cleanup_queue_);
   tracker->TrackField("async_hooks", async_hooks_);
   tracker->TrackField("immediate_info", immediate_info_);
