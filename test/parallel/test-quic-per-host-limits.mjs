@@ -20,7 +20,7 @@ const { listen, connect } = await import('../common/quic.mjs');
     await serverSession.opened;
     serverSession.close();
   }), {
-    endpoint: { sessionCreationBurst: 1, sessionCreationRate: 0 },
+    endpoint: { sessionCreationBurst: 1, sessionCreationRate: 0.001 },
   });
 
   const client1 = await connect(serverEndpoint.address, {
@@ -40,6 +40,28 @@ const { listen, connect } = await import('../common/quic.mjs');
   await assert.rejects(client2.opened, { code: 'ERR_QUIC_TRANSPORT_ERROR' });
 
   assert.ok(serverEndpoint.stats.sessionCreationRateLimited > 0n);
+
+  await serverEndpoint.close();
+}
+
+// --- A rate of 0 disables the session creation rate limit ---
+{
+  const serverEndpoint = await listen(mustCall(async (serverSession) => {
+    await serverSession.opened;
+    serverSession.close();
+  }, 2), {
+    endpoint: { sessionCreationBurst: 1, sessionCreationRate: 0 },
+  });
+
+  for (let n = 0; n < 2; n++) {
+    const client = await connect(serverEndpoint.address, {
+      reuseEndpoint: false,
+    });
+    await client.opened;
+    await client.closed;
+  }
+
+  assert.strictEqual(serverEndpoint.stats.sessionCreationRateLimited, 0n);
 
   await serverEndpoint.close();
 }

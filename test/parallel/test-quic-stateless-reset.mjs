@@ -137,7 +137,7 @@ const encoder = new TextEncoder();
 }
 
 // Global token bucket rate limits stateless resets.
-// With burst=1 and rate=0, only one reset can be sent.
+// With burst=1 and a negligible rate, only one reset can be sent.
 {
   let sessionCount = 0;
   const serverDestroyed1 = Promise.withResolvers();
@@ -158,7 +158,7 @@ const encoder = new TextEncoder();
       deferred.resolve();
     });
   }, 2), {
-    endpoint: { statelessResetBurst: 1, statelessResetRate: 0 },
+    endpoint: { statelessResetBurst: 1, statelessResetRate: 0.001 },
     onerror: mustNotCall(),
   });
 

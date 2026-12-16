@@ -91,7 +91,11 @@ struct Endpoint::State {
 STAT_STRUCT(Endpoint, ENDPOINT)
 
 TokenBucket::TokenBucket(double rate, double burst)
-    : rate(rate), burst(burst), tokens(burst), last_ts(uv_hrtime()) {}
+    : rate(rate),
+      burst(burst),
+      tokens(burst),
+      last_ts(uv_hrtime()),
+      disabled(rate == 0 || burst == 0) {}
 
 void TokenBucket::InitOnce(double r, double b, uint64_t now) {
   if (last_ts == 0) {
@@ -99,12 +103,14 @@ void TokenBucket::InitOnce(double r, double b, uint64_t now) {
     burst = b;
     tokens = b;
     last_ts = now;
+    disabled = r == 0 || b == 0;
   }
 }
 
 // Try to consume one token. Refills based on elapsed time, then
 // attempts to consume. Returns true if the request is allowed.
 bool TokenBucket::consume(uint64_t now) {
+  if (disabled) return true;
   double elapsed = static_cast<double>(now - last_ts) / 1e9;  // seconds
   last_ts = now;
   tokens = std::min(burst, tokens + elapsed * rate);
