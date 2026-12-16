@@ -124,6 +124,11 @@ const cases = [
     invalid: [],
   },
   {
+    key: 'blockReflectionPorts',
+    valid: [true, false, 0, 1, 'a'],
+    invalid: [],
+  },
+  {
     key: 'disableStatelessReset',
     valid: [true, false, 0, 1, 'a'],
     invalid: [],

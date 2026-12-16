@@ -40,6 +40,7 @@ interface EndpointOptions {
   maxPayloadSize?: number|bigint;
   unacknowledgedPacketThreshold?: number|bigint;
   validateAddress?: boolean;
+  blockReflectionPorts?: boolean;
   disableStatelessReset?: boolean;
   ipv6Only?: boolean;
   udpReceiveBufferSize?: number;
