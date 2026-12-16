@@ -908,6 +908,9 @@ describe('Mock Timers Test Suite', () => {
       const fn = t.mock.fn();
       const timer = setTimeout(fn, 100);
 
+      // Ignore prototype-inheriting objects without the Timeout private brand
+      clearTimeout(Object.create(timer));
+
       // Reschedule pending timeout from t=100 to t=160
       t.mock.timers.tick(60);
       assert.strictEqual(timer.refresh(), timer);
