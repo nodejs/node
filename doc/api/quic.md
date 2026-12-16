@@ -181,11 +181,13 @@ capacity instantly, and tokens refill at the configured rate per second. When
 the bucket is empty, additional responses of that type are silently dropped.
 Setting either the rate or the burst of a limit to `0` disables that limit.
 The defaults (100 per second, burst of 200) are suitable for most deployments.
-Retry packets have a much higher default limit (10000 per second, burst of
-20000): every client that has not been validated is sent a retry packet, so a
-low limit would let a flood of packets with spoofed source addresses stop all
-new clients from connecting. A retry packet is smaller than the packet that
-triggers it, so it cannot be used to amplify an attack.
+Retry packets have a much higher default limit of 10000 per second with a
+burst of 20000. While the endpoint is under load, every client that has not
+been validated is sent a retry packet (see
+[`endpointOptions.validateAddress`][]), so a low limit would let a flood of
+packets with spoofed source addresses stop all new clients from connecting. A
+retry packet is smaller than the packet that triggers it, so it cannot be used
+to amplify an attack.
 
 Stateless responses go to addresses that have not been validated, and the
 source address of a QUIC packet can be spoofed. Limiting them per remote
@@ -211,6 +213,14 @@ limits** via `maxConnectionsPerHost` (disabled by default) and
 [`endpoint.busy`][] that rejects all new connections. Per-host connection
 limits apply to all clients that share an address, which can include many
 users; see [`endpointOptions.maxConnectionsPerHost`][].
+
+By default, new clients that have not been validated are only sent a retry
+packet while the endpoint has many handshakes in progress (see
+[`endpointOptions.retryThreshold`][]). Under normal load they connect without
+the extra round trip; under a flood of connection attempts from spoofed source
+addresses, the endpoint stops creating session state for clients it has not
+validated. Set [`endpointOptions.validateAddress`][] to `true` to send every
+new client that has not been validated a retry packet.
 
 Packets that would get a stateless response or create a session are dropped if
 they come from the source port of a UDP service commonly abused for reflection
@@ -3334,12 +3344,42 @@ added: v23.8.0
 
 <!-- YAML
 added: v23.8.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68226
+    description: Added the `'auto'` value and made it the default.
 -->
 
-* Type: {boolean}
+* Type: {boolean|string}
+* **Default:** `'auto'`
 
-When `true`, requires that the endpoint validate peer addresses using retry packets
-while establishing a new connection.
+Whether the endpoint validates the address of a new client by sending it a
+retry packet before creating a session. A client that presents a valid token
+from an earlier connection is not sent a retry packet.
+
+* `true`: Every client that has not been validated is sent a retry packet.
+  This costs the client one extra round trip on its first connection, but means
+  that no session state is created for a spoofed source address.
+* `'auto'`: Retry packets are only sent while at least
+  [`endpointOptions.retryThreshold`][] server sessions have handshakes in
+  progress. Under normal load clients connect without the extra round trip;
+  under a flood of connection attempts the endpoint falls back to validating
+  every new client.
+* `false`: Clients are never sent retry packets. This should only be used in
+  trusted, closed environments.
+
+#### `endpointOptions.retryThreshold`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number|bigint}
+* **Default:** `100`
+
+When [`endpointOptions.validateAddress`][] is `'auto'`, the number of server
+sessions with handshakes in progress at which the endpoint starts sending retry
+packets to clients that have not been validated. It has no effect otherwise.
 
 ### Type: `SessionOptions`
 
@@ -5325,10 +5365,12 @@ throughput issues caused by flow control.
 [`endpointOptions.maxConnectionsPerHost`]: #endpointoptionsmaxconnectionsperhost
 [`endpointOptions.retryBurst`]: #endpointoptionsretryburst
 [`endpointOptions.retryRate`]: #endpointoptionsretryrate
+[`endpointOptions.retryThreshold`]: #endpointoptionsretrythreshold
 [`endpointOptions.sessionCreationBurst`]: #endpointoptionssessioncreationburst
 [`endpointOptions.sessionCreationRate`]: #endpointoptionssessioncreationrate
 [`endpointOptions.statelessResetBurst`]: #endpointoptionsstatelessresetburst
 [`endpointOptions.statelessResetRate`]: #endpointoptionsstatelessresetrate
+[`endpointOptions.validateAddress`]: #endpointoptionsvalidateaddress
 [`endpointOptions.versionNegotiationBurst`]: #endpointoptionsversionnegotiationburst
 [`endpointOptions.versionNegotiationRate`]: #endpointoptionsversionnegotiationrate
 [`endpointStats.reflectionPacketsBlocked`]: #endpointstatsreflectionpacketsblocked

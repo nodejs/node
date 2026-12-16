@@ -38,7 +38,8 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   // maximum tokens the bucket can hold.
   //
   // The retry limit is much higher than the others. Every unvalidated client
-  // is sent a Retry when address validation is enabled, so a low global
+  // is sent a Retry when address validation is enabled or, with automatic
+  // validation, while the endpoint is under load, so a low global
   // limit would let a flood of spoofed Initial packets stop all new clients
   // from connecting. A Retry is smaller than the Initial that triggers it,
   // so it cannot be used for amplification.
@@ -55,6 +56,10 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   // churning through sessions faster than the server can handle.
   static constexpr double DEFAULT_SESSION_CREATION_RATE = 50;
   static constexpr double DEFAULT_SESSION_CREATION_BURST = 100;
+
+  // Default number of server sessions with handshakes in progress at which
+  // automatic address validation starts sending Retry packets.
+  static constexpr uint64_t DEFAULT_RETRY_THRESHOLD = 100;
 
   // Returns the key that identifies the host a remote address belongs to,
   // for per-host limits: the IP address with the port cleared. For IPv6,
@@ -116,11 +121,23 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
     double session_creation_rate = DEFAULT_SESSION_CREATION_RATE;
     double session_creation_burst = DEFAULT_SESSION_CREATION_BURST;
 
-    // The validate_address parameter instructs the Endpoint to perform explicit
-    // address validation using retry tokens. This is strongly recommended and
-    // should only be disabled in trusted, closed environments as a performance
-    // optimization.
-    bool validate_address = true;
+    // Whether the Endpoint performs explicit address validation using Retry
+    // packets for clients that have not been validated. AUTO (the default)
+    // only sends Retry once retry_threshold server sessions have handshakes
+    // in progress, so that clients do not pay the extra round trip unless the
+    // endpoint is under load. ALWAYS sends Retry to every client that has not
+    // been validated. NEVER should only be used in trusted, closed
+    // environments as a performance optimization.
+    enum class AddressValidation : uint8_t {
+      NEVER,
+      ALWAYS,
+      AUTO,
+    };
+    AddressValidation validate_address = AddressValidation::AUTO;
+
+    // The number of server sessions with handshakes in progress at which an
+    // endpoint using AddressValidation::AUTO starts sending Retry packets.
+    uint64_t retry_threshold = DEFAULT_RETRY_THRESHOLD;
 
     // When true, packets from source ports used by UDP services that are
     // commonly abused for reflection attacks (see IsReflectionSourcePort)
@@ -483,6 +500,18 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   // Drives ref/unref and idle timer logic. The actual session-to-endpoint
   // mapping is maintained by the SessionManager.
   size_t primary_session_count_ = 0;
+
+  // Server sessions whose handshake has not completed. Used to decide
+  // whether AddressValidation::AUTO sends Retry packets.
+  size_t handshaking_session_count_ = 0;
+
+  // Called when a server session counted in handshaking_session_count_
+  // completes its handshake or is destroyed before completing it.
+  void ServerHandshakeEnded(Session* session);
+
+  // Returns true if Initial and 0-RTT packets from addresses that have not
+  // been validated should be answered with a Retry.
+  bool ShouldRetryUnvalidated() const;
 
   // Per-endpoint CID -> SCID mapping for peer-chosen CIDs from connection
   // establishment (config.dcid, config.ocid). These are kept per-endpoint
