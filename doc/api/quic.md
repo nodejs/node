@@ -207,6 +207,10 @@ limits** via `maxConnectionsPerHost` (disabled by default) and
 limits are only useful when the endpoint receives traffic directly from
 clients; see [`endpointOptions.maxConnectionsPerHost`][].
 
+Packets that would get a stateless response or create a session are dropped if
+they come from the source port of a UDP service commonly abused for reflection
+attacks, such as DNS or NTP. See [`endpointOptions.blockReflectionPorts`][].
+
 Rate limiting activity can be monitored through the endpoint's statistics
 object. Each rate limiter has a corresponding counter
 (e.g., `endpoint.stats.retryRateLimited`,
@@ -1001,6 +1005,16 @@ added: v23.8.0
 
 * Type: {bigint} The total number of incoming packets dropped by the
   block list filter. Read only.
+
+### `endpointStats.reflectionPacketsBlocked`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {bigint} The total number of incoming packets dropped because they
+  came from a reflection attack source port. See
+  [`endpointOptions.blockReflectionPorts`][]. Read only.
 
 ## Class: `QuicConnection`
 
@@ -2986,6 +3000,26 @@ Controls how the [`endpointOptions.blockList`][] is interpreted:
   for restricting access to known clients.
 
 If no block list is configured, this option has no effect.
+
+#### `endpointOptions.blockReflectionPorts`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {boolean}
+* **Default:** `true`
+
+When `true`, packets from the source ports of UDP services that are commonly
+abused for reflection attacks are dropped instead of being answered or creating
+a new session. The ports are 0, 17 (Quote of the Day), 19 (Chargen), 53 (DNS),
+111 (Portmap), 123 (NTP), 137 and 138 (NetBIOS), 161 (SNMP), 389 (CLDAP),
+500 (IKE), 1900 (SSDP), 3702 (WS-Discovery), 5353 (mDNS), 5355 (LLMNR) and
+11211 (memcached). QUIC clients do not send from these ports, but a packet with
+a spoofed source address could otherwise make the endpoint send a response to
+one of those services ([RFC 9308 Section 8.1][]). Packets for existing sessions
+are not affected. Dropped packets are counted in
+[`endpointStats.reflectionPacketsBlocked`][].
 
 #### `endpointOptions.addressLRUSize`
 
@@ -5223,6 +5257,7 @@ throughput issues caused by flow control.
 [RFC 9287]: https://www.rfc-editor.org/rfc/rfc9287
 [RFC 9297]: https://www.rfc-editor.org/rfc/rfc9297
 [RFC 9308]: https://www.rfc-editor.org/rfc/rfc9308
+[RFC 9308 Section 8.1]: https://www.rfc-editor.org/rfc/rfc9308#section-8.1
 [RFC 9312]: https://www.rfc-editor.org/rfc/rfc9312
 [RFC 9368]: https://www.rfc-editor.org/rfc/rfc9368
 [RFC 9369]: https://www.rfc-editor.org/rfc/rfc9369
@@ -5256,6 +5291,7 @@ throughput issues caused by flow control.
 [`endpoint.maxConnectionsTotal`]: #endpointmaxconnectionstotal
 [`endpointOptions.blockListPolicy`]: #endpointoptionsblocklistpolicy
 [`endpointOptions.blockList`]: #endpointoptionsblocklist
+[`endpointOptions.blockReflectionPorts`]: #endpointoptionsblockreflectionports
 [`endpointOptions.immediateCloseBurst`]: #endpointoptionsimmediatecloseburst
 [`endpointOptions.immediateCloseRate`]: #endpointoptionsimmediatecloserate
 [`endpointOptions.maxConnectionsPerHost`]: #endpointoptionsmaxconnectionsperhost
@@ -5267,6 +5303,7 @@ throughput issues caused by flow control.
 [`endpointOptions.statelessResetRate`]: #endpointoptionsstatelessresetrate
 [`endpointOptions.versionNegotiationBurst`]: #endpointoptionsversionnegotiationburst
 [`endpointOptions.versionNegotiationRate`]: #endpointoptionsversionnegotiationrate
+[`endpointStats.reflectionPacketsBlocked`]: #endpointstatsreflectionpacketsblocked
 [`error.errorCode`]: #errorerrorcode
 [`fs.promises.open(path, 'r')`]: fs.md#fspromisesopenpath-flags-mode
 [`http3session.connection`]: #http3sessionconnection
