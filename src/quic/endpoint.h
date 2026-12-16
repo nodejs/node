@@ -57,6 +57,14 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   // IPv6 addresses (from dual-stack sockets) keep the full IPv4 address.
   static SocketAddress HostKey(const SocketAddress& address);
 
+  // Returns true if the address's port is the source port of a UDP service
+  // that is commonly abused for reflection attacks (DNS, NTP, SSDP,
+  // memcached and others). A QUIC client does not send from these ports,
+  // but a spoofed packet from one could make the endpoint send a response
+  // to that service. The list matches the one used by other QUIC servers
+  // (see RFC 9308 Section 8.1).
+  static bool IsReflectionSourcePort(const SocketAddress& address);
+
   // Endpoint configuration options
   struct Options final : public MemoryRetainer {
     // The local socket address to which the UDP port will be bound. The port
@@ -107,6 +115,11 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
     // should only be disabled in trusted, closed environments as a performance
     // optimization.
     bool validate_address = true;
+
+    // When true, packets from source ports used by UDP services that are
+    // commonly abused for reflection attacks (see IsReflectionSourcePort)
+    // are dropped instead of being answered or creating a session.
+    bool block_reflection_ports = true;
 
     // The stateless reset mechanism can be disabled. This should rarely ever be
     // needed, and should only ever be done in trusted, closed environments as a
