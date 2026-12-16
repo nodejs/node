@@ -373,6 +373,12 @@
         '<(ABSEIL_ROOT)/absl/utility/utility.h',
       ],
       'conditions': [
+        # Match the NDEBUG setting that features.gypi gives V8 and node.
+        # absl's hash tables differ with NDEBUG, so code built with it
+        # must not link against an abseil built without it.
+        ['dcheck_always_on==0', {
+          'defines': ['NDEBUG'],
+        }],
         ['OS=="win"', {
           'sources': [
             '<(ABSEIL_ROOT)/absl/time/internal/cctz/src/time_zone_name_win.h',
