@@ -99,24 +99,34 @@ const localToken = shortHeaderPacket(tokens[0]);
 const control = shortHeaderPacket(randomBytes(16));
 
 const { address, family, port } = serverEndpoint.address;
-const socket = createSocket(family === 'ipv6' ? 'udp6' : 'udp4');
 const replies = [];
 const controlAnswered = Promise.withResolvers();
-socket.on('message', (msg) => {
+function onMessage(msg) {
   const token = msg.subarray(msg.length - 16);
   replies.push(token);
   if (token.equals(control.replyToken)) controlAnswered.resolve();
+}
+// The endpoint sends at most one stateless reset per second to each remote
+// address, so each packet goes out on its own socket.
+const sockets = [0, 1].map(() => {
+  const socket = createSocket(family === 'ipv6' ? 'udp6' : 'udp4');
+  socket.on('message', onMessage);
+  return socket;
 });
 
-// Both packets go out on one socket, so the server receives and answers
-// them in order: by the time the control packet is answered, the reply
-// to the packet ending in a locally issued token has arrived as well.
-socket.send(localToken.packet, port, address);
-socket.send(control.packet, port, address);
+// The control packet is only sent once the first packet has been handed to
+// the kernel, so on loopback the server receives and answers them in order:
+// by the time the control packet is answered, the reply to the packet
+// ending in a locally issued token has arrived as well.
+await new Promise((resolve, reject) => {
+  sockets[0].send(localToken.packet, port, address,
+                  (err) => (err ? reject(err) : resolve()));
+});
+sockets[1].send(control.packet, port, address);
 await controlAnswered.promise;
 
 assert.ok(replies.some((token) => token.equals(localToken.replyToken)),
           'Packet ending in a local token should get a stateless reset');
 
-socket.close();
+for (const socket of sockets) socket.close();
 await serverEndpoint.close();
