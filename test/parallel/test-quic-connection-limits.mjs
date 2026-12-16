@@ -24,9 +24,9 @@ const endpoint = new QuicEndpoint({ maxConnectionsTotal: 1 });
 
 // Verify the limits are readable and mutable.
 assert.strictEqual(endpoint.maxConnectionsTotal, 1);
-// The default maxConnectionsPerHost is 100 — a non-zero default that
-// prevents a single host from exhausting server resources.
-assert.strictEqual(endpoint.maxConnectionsPerHost, 100);
+// maxConnectionsPerHost is disabled by default, since many clients can share
+// one address behind a load balancer or NAT.
+assert.strictEqual(endpoint.maxConnectionsPerHost, 0);
 endpoint.maxConnectionsPerHost = 50;
 assert.strictEqual(endpoint.maxConnectionsPerHost, 50);
 endpoint.maxConnectionsPerHost = 0;

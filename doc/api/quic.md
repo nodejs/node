@@ -198,8 +198,11 @@ of 100) are generous enough for legitimate traffic patterns. For benchmarking
 scenarios where traffic comes from a single source, increase these values.
 
 In addition to rate limiting, the endpoint supports **concurrent connection
-limits** via `maxConnectionsPerHost` and `maxConnectionsTotal`, and a
-**busy mode** via [`endpoint.busy`][] that rejects all new connections.
+limits** via `maxConnectionsPerHost` (disabled by default) and
+`maxConnectionsTotal` (`10000` by default), and a **busy mode** via
+[`endpoint.busy`][] that rejects all new connections. Per-host connection
+limits apply to all clients that share an address, which can include many
+users; see [`endpointOptions.maxConnectionsPerHost`][].
 
 Rate limiting activity can be monitored through the endpoint's statistics
 object. Each rate limiter has a corresponding counter
@@ -771,15 +774,18 @@ True if the endpoint is actively listening for incoming connections. Read only.
 added:
  - v26.2.0
  - v24.20.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68226
+    description: The default changed from `100` to `0` (unlimited).
 -->
 
 * Type: {number}
 
 The maximum number of concurrent connections allowed per remote host (see
-[Rate limiting][] for how hosts are identified). `0` means unlimited. The
-default is `100`. Can be set at construction time via the
-`maxConnectionsPerHost` option and changed dynamically at any time.
-The valid range is `0` to `65535`.
+[Rate limiting][] for how hosts are identified). `0` means unlimited
+(default). Can be set at construction time via the `maxConnectionsPerHost`
+option and changed dynamically at any time. The valid range is `0` to `65535`.
 
 ### `endpoint.maxConnectionsTotal`
 
@@ -792,9 +798,9 @@ added:
 * Type: {number}
 
 The maximum total number of concurrent connections across all remote
-addresses. `0` means unlimited (default). Can be set at construction time via
-the `maxConnectionsTotal` option and changed dynamically at any time.
-The valid range is `0` to `65535`.
+addresses. `0` means unlimited. The default is `10000`. Can be set at
+construction time via the `maxConnectionsTotal` option and changed dynamically
+at any time. The valid range is `0` to `65535`.
 
 ### `endpoint.setSNIContexts(entries[, options])`
 
@@ -3057,16 +3063,30 @@ bind will fail with an error.
 
 <!-- YAML
 added: v23.8.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68226
+    description: The default changed from `100` to `0` (unlimited).
 -->
 
 * Type: {number}
-* Default: `100`
+* Default: `0` (unlimited)
 
 Specifies the maximum number of concurrent sessions allowed per remote host:
 the IP address regardless of port and, for IPv6, the address's `/64` prefix
 (see [Rate limiting][]). When the limit is reached, new connections from the
 same host are refused with `CONNECTION_REFUSED`. A value of `0` disables the
 limit. The maximum value is `65535`.
+
+The limit is disabled by default because many clients can share one address.
+Behind a load balancer or proxy that does not preserve the client address,
+every connection appears to come from a few addresses. Even when clients
+connect to the endpoint directly, carrier-grade NAT and other shared networks
+put many users behind a single address, and the endpoint cannot tell when that
+is the case. Any value is therefore a limit on all users that share an
+address, not on a single client: choose it with that in mind, and expect some
+legitimate connections to be refused. To deny specific addresses or ranges,
+use [`endpointOptions.blockList`][], which can be updated at any time.
 
 This limit can also be changed dynamically after construction via
 [`endpoint.maxConnectionsPerHost`][].
@@ -3078,7 +3098,7 @@ added: v23.8.0
 -->
 
 * Type: {number}
-* Default: `0` (unlimited)
+* Default: `10000`
 
 Specifies the maximum total number of concurrent sessions across all remote
 addresses. When the limit is reached, new connections are refused with
@@ -5252,6 +5272,7 @@ throughput issues caused by flow control.
 [`endpointOptions.blockList`]: #endpointoptionsblocklist
 [`endpointOptions.immediateCloseBurst`]: #endpointoptionsimmediatecloseburst
 [`endpointOptions.immediateCloseRate`]: #endpointoptionsimmediatecloserate
+[`endpointOptions.maxConnectionsPerHost`]: #endpointoptionsmaxconnectionsperhost
 [`endpointOptions.retryBurst`]: #endpointoptionsretryburst
 [`endpointOptions.retryRate`]: #endpointoptionsretryrate
 [`endpointOptions.sessionCreationBurst`]: #endpointoptionssessioncreationburst
