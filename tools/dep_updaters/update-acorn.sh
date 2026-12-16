@@ -36,21 +36,17 @@ cleanup () {
 
 trap cleanup INT TERM EXIT
 
-cd "$WORKSPACE"
-
 echo "Fetching acorn source archive..."
 
-"$NODE" "$NPM" pack "acorn@$NEW_VERSION"
+ACORN_TGZ=$WORKSPACE/$(cd "$WORKSPACE" && "$NODE" "$NPM" pack "acorn@$NEW_VERSION")
 
-ACORN_TGZ="acorn-$NEW_VERSION.tgz"
-
+# npm pack already verifies the integrity; logging the shasum in case it needs to be manually verified later.
 log_and_verify_sha256sum "acorn" "$ACORN_TGZ"
 
-rm -r "$DEPS_DIR/acorn/acorn"/*
+tar -C "$WORKSPACE" -xzf "$ACORN_TGZ"
 
-tar -xf "$ACORN_TGZ"
-
-mv package/* "$DEPS_DIR/acorn/acorn"
+rm -r "$DEPS_DIR/acorn/acorn"
+mv "$WORKSPACE/package" "$DEPS_DIR/acorn/acorn"
 
 # update version information in src/acorn_version.h
 cat > "$BASE_DIR/src/acorn_version.h" <<EOF

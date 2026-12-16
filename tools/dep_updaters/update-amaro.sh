@@ -23,8 +23,6 @@ CURRENT_VERSION=$("$NODE" -p "require('./deps/amaro/package.json').version")
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "amaro" "$NEW_VERSION" "$CURRENT_VERSION"
 
-cd "$( dirname "$0" )/../.." || exit
-
 echo "Making temporary workspace..."
 
 WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
@@ -37,27 +35,17 @@ cleanup () {
 
 trap cleanup INT TERM EXIT
 
-cd "$WORKSPACE"
-
 echo "Fetching amaro source archive..."
 
-"$NODE" "$NPM" pack "amaro@$NEW_VERSION"
+AMARO_TGZ=$WORKSPACE/$(cd "$WORKSPACE" && "$NODE" "$NPM" pack "amaro@$NEW_VERSION")
 
-amaro_TGZ="amaro-$NEW_VERSION.tgz"
+# npm pack already verifies the integrity; logging the shasum in case it needs to be manually verified later.
+log_and_verify_sha256sum "amaro" "$AMARO_TGZ"
 
-log_and_verify_sha256sum "amaro" "$amaro_TGZ"
+tar -C "$WORKSPACE" -xzf "$AMARO_TGZ" --exclude='package/node_modules/*'
 
-cp ./* "$DEPS_DIR/amaro/LICENSE"
-
-rm -r "$DEPS_DIR/amaro"/*
-
-tar -xf "$amaro_TGZ"
-
-cd package
-
-rm -rf node_modules
-
-mv ./* "$DEPS_DIR/amaro"
+rm -rf "$DEPS_DIR/amaro"
+mv "$WORKSPACE/package" "$DEPS_DIR/amaro"
 
 # update version information in src/undici_version.h
 cat > "$BASE_DIR/src/amaro_version.h" <<EOF
