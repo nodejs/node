@@ -26,8 +26,8 @@ namespace node::quic {
 // client and server simultaneously.
 class Endpoint final : public AsyncWrap, public Packet::Listener {
  public:
-  // Maximum size of each of the two LRU caches: validated remote addresses,
-  // and per-host rate limiting state.
+  // Maximum size of each of the LRU caches: validated remote addresses,
+  // per-host rate limiting state, and recent stateless resets.
   static constexpr uint64_t DEFAULT_MAX_SOCKETADDRESS_LRU_SIZE = 1024;
 
   // Default rate limits for stateless responses. These are global token
@@ -44,13 +44,6 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   static constexpr double DEFAULT_VERSION_NEGOTIATION_BURST = 200;
   static constexpr double DEFAULT_IMMEDIATE_CLOSE_RATE = 100;
   static constexpr double DEFAULT_IMMEDIATE_CLOSE_BURST = 200;
-
-  // Per-host limit shared by all four stateless response types, checked
-  // before the global limits above. Without it, a single host could use up
-  // a global budget and starve every other host (for example, exhausting
-  // the retry budget so no other client can complete address validation).
-  static constexpr double DEFAULT_STATELESS_RESPONSE_RATE_PER_HOST = 10;
-  static constexpr double DEFAULT_STATELESS_RESPONSE_BURST_PER_HOST = 20;
 
   // Per-host session creation rate limit, preventing a single host from
   // churning through sessions faster than the server can handle.
@@ -106,10 +99,6 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
     // Per-host session creation rate limit. Tracked per validated remote
     // address in the address LRU. Set to high values for benchmarking
     // where traffic comes from a single source.
-    double stateless_response_rate_per_host =
-        DEFAULT_STATELESS_RESPONSE_RATE_PER_HOST;
-    double stateless_response_burst_per_host =
-        DEFAULT_STATELESS_RESPONSE_BURST_PER_HOST;
     double session_creation_rate = DEFAULT_SESSION_CREATION_RATE;
     double session_creation_burst = DEFAULT_SESSION_CREATION_BURST;
 
@@ -492,13 +481,6 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
 
   SessionManager& session_manager() const;
 
-  // Returns true if a stateless response to remote_address is within both
-  // the per-host budget and the given global budget, consuming a token
-  // from each.
-  bool ConsumeStatelessResponseBudget(const SocketAddress& remote_address,
-                                      TokenBucket* global_bucket,
-                                      uint64_t now);
-
   // Validated remote addresses, keyed by the full address (IP and port).
   // Entries are only added once an address has been validated, so a
   // peer cannot evict them without completing address validation.
@@ -523,7 +505,6 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
     struct Type final {
       uint64_t timestamp;
       TokenBucket session_creation_bucket;
-      TokenBucket stateless_response_bucket;
     };
 
     static bool CheckExpired(const SocketAddress& address,
@@ -533,6 +514,28 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   };
 
   SocketAddressLRU<HostInfoTraits> host_lru_;
+
+  // Remote addresses (IP and port) recently sent a stateless reset, so that
+  // at most one is sent to each address per kStatelessResetInterval
+  // (RFC 9000 Section 10.3.3). Only stateless resets are limited per
+  // address: they go to unvalidated addresses, but a reset withheld because
+  // of a spoofed packet only means the real peer's connection waits for its
+  // idle timeout. Retry, version negotiation and immediate close are not
+  // limited per address, since a spoofed packet could then deny service to
+  // the real peer. Keyed by IP and port, not by host, so that peers behind
+  // the same NAT or load balancer do not share a limit.
+  struct RecentResetTraits final {
+    struct Type final {
+      uint64_t timestamp;
+    };
+
+    static bool CheckExpired(const SocketAddress& address,
+                             const Type& type,
+                             uint64_t now);
+    static void Touch(const SocketAddress& address, Type* type, uint64_t now);
+  };
+
+  SocketAddressLRU<RecentResetTraits> recent_reset_lru_;
 
   // Global token buckets for stateless response rate limiting.
   // These cap the total server-wide rate of each response type,
