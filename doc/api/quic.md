@@ -178,7 +178,8 @@ responses are independently rate-limited:
 
 Each rate limit uses a token bucket: the endpoint can send up to the burst
 capacity instantly, and tokens refill at the configured rate per second. When
-the bucket is empty, additional responses of that type are silently dropped.
+the bucket is empty, additional responses of that type are silently dropped. Setting
+either the rate or the burst of a limit to `0` disables that limit.
 The defaults (100 per second, burst of 200) are suitable for most deployments.
 
 Stateless responses go to addresses that have not been validated, and the
@@ -3118,6 +3119,7 @@ This limit can also be changed dynamically after construction via
 The maximum number of QUIC retry packets the endpoint will send per second.
 This is a global rate limit that caps the total server-wide retry response
 rate, preventing spoofed-source floods from consuming unbounded resources.
+Setting this or [`endpointOptions.retryBurst`][] to `0` disables the limit.
 
 #### `endpointOptions.retryBurst`
 
@@ -3125,6 +3127,7 @@ rate, preventing spoofed-source floods from consuming unbounded resources.
 * **Default:** `200`
 
 The maximum burst of retry packets allowed before rate limiting takes effect.
+Setting this or [`endpointOptions.retryRate`][] to `0` disables the limit.
 
 #### `endpointOptions.statelessResetRate`
 
@@ -3134,6 +3137,7 @@ The maximum burst of retry packets allowed before rate limiting takes effect.
 The maximum number of stateless reset packets the endpoint will send per second.
 This is a global limit. Independently of it, the endpoint sends at most one
 stateless reset per second to each remote address (see [Rate limiting][]).
+Setting this or [`endpointOptions.statelessResetBurst`][] to `0` disables the limit.
 
 #### `endpointOptions.statelessResetBurst`
 
@@ -3142,6 +3146,7 @@ stateless reset per second to each remote address (see [Rate limiting][]).
 
 The maximum burst of stateless reset packets allowed before rate limiting
 takes effect.
+Setting this or [`endpointOptions.statelessResetRate`][] to `0` disables the limit.
 
 #### `endpointOptions.versionNegotiationRate`
 
@@ -3150,6 +3155,7 @@ takes effect.
 
 The maximum number of version negotiation packets the endpoint will send per
 second.
+Setting this or [`endpointOptions.versionNegotiationBurst`][] to `0` disables the limit.
 
 #### `endpointOptions.versionNegotiationBurst`
 
@@ -3158,6 +3164,7 @@ second.
 
 The maximum burst of version negotiation packets allowed before rate limiting
 takes effect.
+Setting this or [`endpointOptions.versionNegotiationRate`][] to `0` disables the limit.
 
 #### `endpointOptions.immediateCloseRate`
 
@@ -3166,6 +3173,7 @@ takes effect.
 
 The maximum number of immediate connection close packets the endpoint will
 send per second.
+Setting this or [`endpointOptions.immediateCloseBurst`][] to `0` disables the limit.
 
 #### `endpointOptions.immediateCloseBurst`
 
@@ -3174,6 +3182,7 @@ send per second.
 
 The maximum burst of immediate connection close packets allowed before rate
 limiting takes effect.
+Setting this or [`endpointOptions.immediateCloseRate`][] to `0` disables the limit.
 
 #### `endpointOptions.sessionCreationRate`
 
@@ -3185,6 +3194,7 @@ second (see [Rate limiting][] for how hosts are identified). It prevents a host
 from churning through sessions (rapidly opening and abandoning connections)
 faster than the server can handle. For benchmarking where traffic comes from a
 single source, set this to a high value.
+Setting this or [`endpointOptions.sessionCreationBurst`][] to `0` disables the limit.
 
 #### `endpointOptions.sessionCreationBurst`
 
@@ -3193,6 +3203,7 @@ single source, set this to a high value.
 
 The maximum burst of new session creations allowed from a single remote host
 before rate limiting takes effect.
+Setting this or [`endpointOptions.sessionCreationRate`][] to `0` disables the limit.
 
 #### `endpointOptions.retryTokenExpiration`
 

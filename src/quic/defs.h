@@ -362,8 +362,12 @@ struct TokenBucket final {
   double burst;      // maximum tokens (bucket capacity)
   double tokens;     // current token count
   uint64_t last_ts;  // last refill timestamp (nanoseconds, uv_hrtime)
+  // True when the bucket was configured with a rate or burst of 0, which
+  // disables the limit. A default-constructed bucket that has not been
+  // configured is not disabled, and denies every request.
+  bool disabled;
 
-  TokenBucket() : rate(0), burst(0), tokens(0), last_ts(0) {}
+  TokenBucket() : rate(0), burst(0), tokens(0), last_ts(0), disabled(false) {}
   TokenBucket(double rate, double burst);
 
   // Reinitialize the bucket with new rate/burst parameters if it
@@ -373,7 +377,8 @@ struct TokenBucket final {
   void InitOnce(double r, double b, uint64_t now);
 
   // Try to consume one token. Refills based on elapsed time, then
-  // attempts to consume. Returns true if the request is allowed.
+  // attempts to consume. Returns true if the request is allowed, which
+  // is always the case when disabled.
   // The caller provides the current timestamp to avoid redundant
   // uv_hrtime() calls in hot paths.
   bool consume(uint64_t now);
