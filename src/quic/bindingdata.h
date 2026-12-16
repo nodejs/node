@@ -134,8 +134,6 @@ struct QuicAllocState;
   V(version_negotiation_burst, "versionNegotiationBurst")                      \
   V(immediate_close_rate, "immediateCloseRate")                                \
   V(immediate_close_burst, "immediateCloseBurst")                              \
-  V(stateless_response_rate_per_host, "statelessResponseRatePerHost")          \
-  V(stateless_response_burst_per_host, "statelessResponseBurstPerHost")        \
   V(session_creation_rate, "sessionCreationRate")                              \
   V(session_creation_burst, "sessionCreationBurst")                            \
   V(block_list, "blockList")                                                   \

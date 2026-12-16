@@ -44,44 +44,31 @@ const { listen, connect } = await import('../common/quic.mjs');
   await serverEndpoint.close();
 }
 
-// --- Stateless response rate limit ---
-// Version negotiation stands in for all stateless responses, which share
-// the per-host budget. The global version negotiation budget is left at
-// its default, so only the per-host budget can stop the second response.
+// --- Stateless responses are not limited per host ---
+// Stateless responses go to unvalidated, possibly spoofed, addresses, so a
+// per-host limit would let an attacker deny service to a client. Version
+// negotiation stands in for retry and immediate close: with the global
+// budget left at its default, each client gets its response.
 {
   const bogusVersion = 0x1a1a1a1a;
-  const serverEndpoint = await listen(mustCall(0), {
-    endpoint: {
-      statelessResponseBurstPerHost: 1,
-      statelessResponseRatePerHost: 0,
-    },
-  });
+  const serverEndpoint = await listen(mustCall(0));
 
-  const client1 = await connect(serverEndpoint.address, {
-    reuseEndpoint: false,
-    version: bogusVersion,
-    onversionnegotiation: mustCall(),
-    onerror: mustCall((err) => {
-      assert.strictEqual(err.code, 'ERR_QUIC_VERSION_NEGOTIATION_ERROR');
-    }),
-  });
-  await assert.rejects(client1.closed, {
-    code: 'ERR_QUIC_VERSION_NEGOTIATION_ERROR',
-  });
+  for (let n = 0; n < 2; n++) {
+    const client = await connect(serverEndpoint.address, {
+      reuseEndpoint: false,
+      version: bogusVersion,
+      onversionnegotiation: mustCall(),
+      onerror: mustCall((err) => {
+        assert.strictEqual(err.code, 'ERR_QUIC_VERSION_NEGOTIATION_ERROR');
+      }),
+    });
+    await assert.rejects(client.closed, {
+      code: 'ERR_QUIC_VERSION_NEGOTIATION_ERROR',
+    });
+  }
 
-  // No version negotiation packet comes back, so this client times out.
-  const client2 = await connect(serverEndpoint.address, {
-    reuseEndpoint: false,
-    version: bogusVersion,
-    handshakeTimeout: 500,
-    onerror: mustCall((err) => {
-      assert.strictEqual(err.code, 'ERR_QUIC_TRANSPORT_ERROR');
-    }),
-  });
-  await assert.rejects(client2.opened, { code: 'ERR_QUIC_TRANSPORT_ERROR' });
-
-  assert.strictEqual(serverEndpoint.stats.versionNegotiationCount, 1n);
-  assert.ok(serverEndpoint.stats.versionNegotiationRateLimited > 0n);
+  assert.strictEqual(serverEndpoint.stats.versionNegotiationCount, 2n);
+  assert.strictEqual(serverEndpoint.stats.versionNegotiationRateLimited, 0n);
 
   await serverEndpoint.close();
 }

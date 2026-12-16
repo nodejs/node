@@ -99,16 +99,6 @@ const cases = [
     invalid: [-1, 'a', null, false, true, {}, [], () => {}]
   },
   {
-    key: 'statelessResponseRatePerHost',
-    valid: [0, 1, 10, 100.5, 1000],
-    invalid: [-1, 'a', null, false, true, {}, [], () => {}]
-  },
-  {
-    key: 'statelessResponseBurstPerHost',
-    valid: [0, 1, 10, 100.5, 1000],
-    invalid: [-1, 'a', null, false, true, {}, [], () => {}]
-  },
-  {
     key: 'sessionCreationRate',
     valid: [0, 1, 10, 100.5, 1000, Infinity],
     invalid: [-1, 'a', null, false, true, {}, [], () => {}]
