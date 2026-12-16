@@ -36,8 +36,14 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   // per-host limits (which are trivially defeated by rotating spoofed
   // addresses). The rate is in responses per second and the burst is the
   // maximum tokens the bucket can hold.
-  static constexpr double DEFAULT_RETRY_RATE = 100;
-  static constexpr double DEFAULT_RETRY_BURST = 200;
+  //
+  // The retry limit is much higher than the others. Every unvalidated client
+  // is sent a Retry when address validation is enabled, so a low global
+  // limit would let a flood of spoofed Initial packets stop all new clients
+  // from connecting. A Retry is smaller than the Initial that triggers it,
+  // so it cannot be used for amplification.
+  static constexpr double DEFAULT_RETRY_RATE = 10000;
+  static constexpr double DEFAULT_RETRY_BURST = 20000;
   static constexpr double DEFAULT_STATELESS_RESET_RATE = 100;
   static constexpr double DEFAULT_STATELESS_RESET_BURST = 200;
   static constexpr double DEFAULT_VERSION_NEGOTIATION_RATE = 100;
