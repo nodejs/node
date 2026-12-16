@@ -27,7 +27,7 @@ function writeFixture(name, source, snapshot) {
   const failing = writeFixture(
     'failing',
     "console.log('hello');\nprocess.exitCode = 3;\n",
-    'hello\n\n\nexit code: 3',
+    'hello\n\n\nexit code: 3\n',
   );
   await spawnAndAssert(failing);
 
@@ -45,7 +45,7 @@ function writeFixture(name, source, snapshot) {
     writeFixture(
       'failing-transformed',
       "console.log('hello');\nprocess.exitCode = 3;\n",
-      'transformed\n\nexit code: 3',
+      'transformed\n\nexit code: 3\n',
     ),
     () => 'transformed',
   );
@@ -54,7 +54,7 @@ function writeFixture(name, source, snapshot) {
     const signalled = writeFixture(
       'signalled',
       "console.log('bye');\nprocess.kill(process.pid, 'SIGTERM');\n",
-      'bye\n\n\nexit signal: SIGTERM',
+      'bye\n\n\nexit signal: SIGTERM\n',
     );
     await spawnAndAssert(signalled);
 

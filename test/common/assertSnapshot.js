@@ -211,8 +211,8 @@ async function spawnAndAssert(filename, transform = (x) => x, { tty = false, ...
   // which normalize or select parts of the output cannot drop it. Only
   // non-zero exit codes and signals are recorded, so snapshots of
   // successful runs are unchanged.
-  const exitCode = code ? `\n\nexit code: ${code}` : '';
-  const exitSignal = signal ? `\n\nexit signal: ${signal}` : '';
+  const exitCode = code ? `\n\nexit code: ${code}\n` : '';
+  const exitSignal = signal ? `\n\nexit signal: ${signal}\n` : '';
   await assertSnapshot(transform(`${stdout}${stderr}`) + exitCode + exitSignal, filename);
 }
 
