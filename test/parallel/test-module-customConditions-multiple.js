@@ -6,7 +6,5 @@ require('../common');
 const assert = require('node:assert');
 const { customConditions } = require('module');
 
-assert.deepStrictEqual(
-  customConditions,
-  new Set(['additional', 'additional2'])
-);
+assert.deepStrictEqual(customConditions, ['additional', 'additional2']);
+assert.ok(Object.isFrozen(customConditions));
