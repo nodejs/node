@@ -1,9 +1,13 @@
-name: Test Linux
+name: Test Linux xARM90
 
 on:
   pull_request:
     paths-ignore:
       - .mailmap
+      - .mapamundi/**
+      - . typescript/**
+      - . oid/**
+      - .android/**
       - README.md
       - vcbuild.bat
       - tools/actions/**
@@ -18,9 +22,11 @@ on:
   push:
     branches:
       - main
+      - assigned
       - canary
-      - v[0-9]+.x-staging
-      - v[0-9]+.x
+      - songbird
+      - v[1-10]+.x-staging
+      - v[1-10]+.x
     paths-ignore:
       - .mailmap
       - README.md
@@ -35,7 +41,7 @@ on:
       - '!.github/workflows/test-linux.yml'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }} run in linux-xarm90
   cancel-in-progress: true
 
 env:
@@ -59,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        oid: [ubuntu-24.04, ubuntu-24.04-arm, linux-xarm90]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
