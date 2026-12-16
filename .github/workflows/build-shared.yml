@@ -41,6 +41,7 @@ permissions: {}
 
 env:
   FLAKY_TESTS: keep_retrying
+  V8_CCACHE_DIR: /nix/var/cache/v8-ccache
 
 jobs:
   build:
@@ -60,9 +61,16 @@ jobs:
 
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877  # v32.1.0
         with:
-          extra_nix_config: sandbox = true
+          extra_nix_config: |
+            sandbox = true
+            ${{ runner.os == 'macOS' && format('extra-sandbox-paths = {0}', env.V8_CCACHE_DIR) || '' }}
           install_url: ${{ inputs.runner == 'macos-15-intel' && 'https://releases.nixos.org/nix/nix-2.35.6/install' || '' }}
           install_sha256: ${{ inputs.runner == 'macos-15-intel' && '6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e' || '' }}
+
+      # The sandbox path must exist before the first Nix build.
+      - name: Prepare the V8 compiler cache
+        if: runner.os == 'macOS'
+        run: sudo install -d -o "$(id -u)" -g nixbld -m 0770 "$V8_CCACHE_DIR"
 
       - name: Build Cachix
         if: ${{ inputs.runner == 'macos-15-intel' }}
@@ -85,6 +93,68 @@ jobs:
         if: inputs.v8-nar
         with:
           name: ${{ inputs.v8-nar }}
+
+      - name: Check for a prebuilt V8 on Cachix
+        if: runner.os == 'macOS'
+        id: v8-drv
+        working-directory: ${{ env.TAR_DIR }}
+        run: ./tools/nix/check-v8-cache.sh >> "$GITHUB_OUTPUT"
+
+      # On main, refresh the last access time even when Cachix has V8.
+      - name: Look up or restore the V8 compiler cache
+        if: >-
+          steps.v8-drv.outputs.cached == 'false' ||
+          (steps.v8-drv.outputs.cached == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main')
+        continue-on-error: ${{ steps.v8-drv.outputs.cached == 'true' }}
+        id: v8-ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ env.V8_CCACHE_DIR }}
+          key: v8-ccache-${{ runner.arch }}-${{ steps.v8-drv.outputs.V8_DRV }}
+          restore-keys: v8-ccache-${{ runner.arch }}-
+          lookup-only: ${{ steps.v8-drv.outputs.cached == 'true' }}
+
+      # Populate the cache before building Node.js, even if that build later fails.
+      - name: Build V8 and report ccache statistics
+        if: steps.v8-drv.outputs.cached == 'false'
+        id: build-v8
+        shell: bash
+        env:
+          V8_DRV: ${{ steps.v8-drv.outputs.V8_DRV }}
+          CCACHE_DIR: ${{ env.V8_CCACHE_DIR }}
+          CCACHE_MAXSIZE: 1G
+        run: |
+          ccache=$(nix-build --no-out-link -I "nixpkgs=$TAR_DIR/tools/nix/pkgs.nix" -E '(import <nixpkgs> {}).ccache')/bin/ccache
+          "$ccache" --zero-stats
+          # Both the restored files and the new counters must be writable by Nix builders.
+          sudo chgrp -R nixbld "$CCACHE_DIR"
+          sudo chmod -R g+rwX "$CCACHE_DIR"
+
+          status=0
+          nix-build --no-out-link "$V8_DRV" || status=$?
+
+          {
+            echo '### V8 ccache statistics'
+            echo '```'
+            "$ccache" --show-stats
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          "$ccache" --print-stats | awk '
+            $1 == "local_storage_write" { print "writes=" $2 }
+            $1 == "local_storage_hit" || $1 == "local_storage_miss" { calls += $2 }
+            END { if (!calls) print "::warning::No cacheable V8 compiler calls recorded" > "/dev/stderr" }
+          ' >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - name: Save the V8 compiler cache
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.build-v8.outputs.writes > 0 && steps.v8-ccache.outputs.cache-primary-key &&
+          steps.v8-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ env.V8_CCACHE_DIR }}
+          key: ${{ steps.v8-ccache.outputs.cache-primary-key }}
 
       - name: Configure sccache
         if: inputs.with-sccache
