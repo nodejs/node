@@ -41,7 +41,7 @@ const {
     isListening: false,
     isClosing: false,
     isBusy: false,
-    maxConnectionsPerHost: 100,
+    maxConnectionsPerHost: 0,
     maxConnectionsTotal: 10_000,
     pendingCallbacks: 0,
   });
