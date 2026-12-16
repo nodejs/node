@@ -38,16 +38,16 @@ void TimingSafeEqual(const FunctionCallbackInfo<Value>& args) {
     return;
   }
 
-  ArrayBufferOrViewContents<char> buf1(args[0]);
-  ArrayBufferOrViewContents<char> buf2(args[1]);
+  ArrayBufferViewContents<uint8_t> buf1(args[0]);
+  ArrayBufferViewContents<uint8_t> buf2(args[1]);
 
-  if (buf1.size() != buf2.size()) {
+  if (buf1.length() != buf2.length()) {
     THROW_ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH(env);
     return;
   }
 
   return args.GetReturnValue().Set(
-      CRYPTO_memcmp(buf1.data(), buf2.data(), buf1.size()) == 0);
+      CRYPTO_memcmp(buf1.data(), buf2.data(), buf1.length()) == 0);
 }
 
 bool FastTimingSafeEqual(Local<Value> receiver,
