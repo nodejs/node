@@ -212,6 +212,12 @@ limits** via `maxConnectionsPerHost` (disabled by default) and
 limits are only useful when the endpoint receives traffic directly from
 clients; see [`endpointOptions.maxConnectionsPerHost`][].
 
+By default, every new client that has not been validated is sent a retry
+packet, so that the endpoint creates no session state for a spoofed source
+address. With [`endpointOptions.validateAddress`][] set to `'auto'`, retry
+packets are only sent while the endpoint has many handshakes in progress (see
+[`endpointOptions.retryThreshold`][]).
+
 Packets that would get a stateless response or create a session are dropped if
 they come from the source port of a UDP service commonly abused for reflection
 attacks, such as DNS or NTP. See [`endpointOptions.blockReflectionPorts`][].
@@ -3325,12 +3331,42 @@ added: v23.8.0
 
 <!-- YAML
 added: v23.8.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68226
+    description: Added the `'auto'` value.
 -->
 
-* Type: {boolean}
+* Type: {boolean|string}
+* **Default:** `true`
 
-When `true`, requires that the endpoint validate peer addresses using retry packets
-while establishing a new connection.
+Whether the endpoint validates the address of a new client by sending it a
+retry packet before creating a session. A client that presents a valid token
+from an earlier connection is not sent a retry packet.
+
+* `true`: Every client that has not been validated is sent a retry packet.
+  This costs the client one extra round trip on its first connection, but means
+  that no session state is created for a spoofed source address.
+* `'auto'`: Retry packets are only sent while at least
+  [`endpointOptions.retryThreshold`][] server sessions have handshakes in
+  progress. Under normal load clients connect without the extra round trip;
+  under a flood of connection attempts the endpoint falls back to validating
+  every new client.
+* `false`: Clients are never sent retry packets. This should only be used in
+  trusted, closed environments.
+
+#### `endpointOptions.retryThreshold`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number|bigint}
+* **Default:** `100`
+
+When [`endpointOptions.validateAddress`][] is `'auto'`, the number of server
+sessions with handshakes in progress at which the endpoint starts sending retry
+packets to clients that have not been validated. It has no effect otherwise.
 
 ### Type: `SessionOptions`
 
@@ -5316,10 +5352,12 @@ throughput issues caused by flow control.
 [`endpointOptions.maxConnectionsPerHost`]: #endpointoptionsmaxconnectionsperhost
 [`endpointOptions.retryBurst`]: #endpointoptionsretryburst
 [`endpointOptions.retryRate`]: #endpointoptionsretryrate
+[`endpointOptions.retryThreshold`]: #endpointoptionsretrythreshold
 [`endpointOptions.sessionCreationBurst`]: #endpointoptionssessioncreationburst
 [`endpointOptions.sessionCreationRate`]: #endpointoptionssessioncreationrate
 [`endpointOptions.statelessResetBurst`]: #endpointoptionsstatelessresetburst
 [`endpointOptions.statelessResetRate`]: #endpointoptionsstatelessresetrate
+[`endpointOptions.validateAddress`]: #endpointoptionsvalidateaddress
 [`endpointOptions.versionNegotiationBurst`]: #endpointoptionsversionnegotiationburst
 [`endpointOptions.versionNegotiationRate`]: #endpointoptionsversionnegotiationrate
 [`endpointStats.reflectionPacketsBlocked`]: #endpointstatsreflectionpacketsblocked
