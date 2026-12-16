@@ -178,9 +178,14 @@ responses are independently rate-limited:
 
 Each rate limit uses a token bucket: the endpoint can send up to the burst
 capacity instantly, and tokens refill at the configured rate per second. When
-the bucket is empty, additional responses of that type are silently dropped. Setting
-either the rate or the burst of a limit to `0` disables that limit.
+the bucket is empty, additional responses of that type are silently dropped.
+Setting either the rate or the burst of a limit to `0` disables that limit.
 The defaults (100 per second, burst of 200) are suitable for most deployments.
+Retry packets have a much higher default limit (10000 per second, burst of
+20000): every client that has not been validated is sent a retry packet, so a
+low limit would let a flood of packets with spoofed source addresses stop all
+new clients from connecting. A retry packet is smaller than the packet that
+triggers it, so it cannot be used to amplify an attack.
 
 Stateless responses go to addresses that have not been validated, and the
 source address of a QUIC packet can be spoofed. Limiting them per remote
@@ -3155,8 +3160,15 @@ This limit can also be changed dynamically after construction via
 
 #### `endpointOptions.retryRate`
 
+<!-- YAML
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68226
+    description: The default changed from `100` to `10000`.
+-->
+
 * Type: {number}
-* **Default:** `100`
+* **Default:** `10000`
 
 The maximum number of QUIC retry packets the endpoint will send per second.
 This is a global rate limit that caps the total server-wide retry response
@@ -3165,8 +3177,15 @@ Setting this or [`endpointOptions.retryBurst`][] to `0` disables the limit.
 
 #### `endpointOptions.retryBurst`
 
+<!-- YAML
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68226
+    description: The default changed from `200` to `20000`.
+-->
+
 * Type: {number}
-* **Default:** `200`
+* **Default:** `20000`
 
 The maximum burst of retry packets allowed before rate limiting takes effect.
 Setting this or [`endpointOptions.retryRate`][] to `0` disables the limit.
