@@ -718,8 +718,8 @@ DEP_CATALOG = [
     'description': 'Google C++ testing and mocking framework, used by cctest',
     'purl_base': 'pkg:github/google/googletest',
     'scope': 'excluded',
-    # The vendored copy carries no version file.
-    'version_fn': lambda root: UNKNOWN,
+    'version_fn': lambda root: version_from_plain_file(
+      root / 'deps/googletest/VERSION.txt'),
   },
   {
     'name': 'postject',
