@@ -240,7 +240,7 @@ Maybe<Endpoint::Options> Endpoint::Options::From(Environment* env,
       env, &options, params, state.name##_string())
 
   if (!SET(retry_token_expiration) || !SET(token_expiration) ||
-      !SET(address_lru_size) || !SET(validate_address) ||
+      !SET(address_lru_size) || !SET(retry_threshold) ||
       !SET(block_reflection_ports) || !SET(disable_stateless_reset) ||
       !SET(ipv6_only) || !SET(reuse_port) || !SET(retry_rate) ||
       !SET(retry_burst) || !SET(stateless_reset_rate) ||
@@ -306,6 +306,22 @@ Maybe<Endpoint::Options> Endpoint::Options::From(Environment* env,
     options.block_list = wrap->blocklist();
   }
 
+  // Parse address validation mode: true, false or 'auto'.
+  Local<Value> validate_val;
+  if (!params->Get(env->context(), state.validate_address_string())
+           .ToLocal(&validate_val)) {
+    return Nothing<Options>();
+  }
+  if (!validate_val->IsUndefined()) {
+    if (validate_val->StrictEquals(state.auto_mode_string())) {
+      options.validate_address = Options::AddressValidation::AUTO;
+    } else if (validate_val->BooleanValue(env->isolate())) {
+      options.validate_address = Options::AddressValidation::ALWAYS;
+    } else {
+      options.validate_address = Options::AddressValidation::NEVER;
+    }
+  }
+
   // Parse block list policy.
   Local<Value> policy_val;
   if (!params->Get(env->context(), state.block_list_policy_string())
@@ -368,7 +384,18 @@ std::string Endpoint::Options::ToString() const {
          "/s";
   res += prefix +
          "session creation burst: " + std::to_string(session_creation_burst);
-  res += prefix + "validate address: " + boolToString(validate_address);
+  switch (validate_address) {
+    case AddressValidation::NEVER:
+      res += prefix + "validate address: never";
+      break;
+    case AddressValidation::ALWAYS:
+      res += prefix + "validate address: always";
+      break;
+    case AddressValidation::AUTO:
+      res += prefix + "validate address: auto";
+      break;
+  }
+  res += prefix + "retry threshold: " + std::to_string(retry_threshold);
   res += prefix +
          "block reflection ports: " + boolToString(block_reflection_ports);
   res += prefix +
@@ -862,6 +889,8 @@ void Endpoint::AddSession(const CID& cid, BaseObjectPtr<Session> session) {
   }
   if (session->is_server()) {
     STAT_INCREMENT(Stats, server_sessions);
+    handshaking_session_count_++;
+    session->counted_as_handshaking_ = true;
     // Note that we don't emit new sessions here - that's deferred until the
     // ClientHello has been processed (see Session::ReadPacket), so the
     // session is exposed to JS only once its SNI/ALPN are known and invalid
@@ -894,6 +923,25 @@ void Endpoint::RemoveSession(const CID& cid,
   }
   session_manager().RemoveSession(cid);
   if (state_->closing == 1) MaybeDestroy();
+}
+
+void Endpoint::ServerHandshakeEnded(Session* session) {
+  if (!session->counted_as_handshaking_) return;
+  session->counted_as_handshaking_ = false;
+  DCHECK_GT(handshaking_session_count_, 0);
+  handshaking_session_count_--;
+}
+
+bool Endpoint::ShouldRetryUnvalidated() const {
+  switch (options_.validate_address) {
+    case Options::AddressValidation::NEVER:
+      return false;
+    case Options::AddressValidation::ALWAYS:
+      return true;
+    case Options::AddressValidation::AUTO:
+      return handshaking_session_count_ >= options_.retry_threshold;
+  }
+  UNREACHABLE();
 }
 
 BaseObjectPtr<Session> Endpoint::FindSession(const CID& cid) {
@@ -1720,99 +1768,88 @@ void Endpoint::Receive(const uint8_t* data,
     // been validated yet (no LRU hit and no retry token above).
     if (!is_remote_address_validated && !config.retry_scid) {
       Debug(this, "Remote address %s is not validated", remote_address);
+      const PathDescriptor retry_path{
+          version,
+          dcid,
+          scid,
+          local_address,
+          remote_address,
+      };
+      // With AddressValidation::AUTO this depends on load, so a client
+      // without a valid token is either sent a Retry or accepted without
+      // validation.
+      const bool retry_unvalidated = ShouldRetryUnvalidated();
       switch (hd.type) {
         case NGTCP2_PKT_INITIAL:
-          if (options_.validate_address) {
-            if (hd.tokenlen == 0) {
+          if (options_.validate_address == Options::AddressValidation::NEVER) {
+            if (hd.tokenlen > 0) {
+              Debug(this,
+                    "Ignoring initial packet from %s with unexpected token",
+                    remote_address);
+              return;
+            }
+            break;
+          }
+
+          if (hd.tokenlen == 0) {
+            if (retry_unvalidated) {
               Debug(this,
                     "Initial packet has no token. Sending retry to %s to start "
                     "validation",
                     remote_address);
-              SendRetry(
-                  PathDescriptor{
-                      version,
-                      dcid,
-                      scid,
-                      local_address,
-                      remote_address,
-                  },
-                  now);
+              SendRetry(retry_path, now);
               STAT_INCREMENT(Stats, packets_received);
               return;
             }
-
-            // Non-retry tokens (regular tokens).
-            switch (hd.token[0]) {
-              case RegularToken::kTokenMagic: {
-                RegularToken token(hd.token, hd.tokenlen);
-                Debug(this,
-                      "Initial packet from %s has regular token %s",
-                      remote_address,
-                      token);
-                if (!token.Validate(
-                        version,
-                        remote_address,
-                        options_.token_secret,
-                        options_.token_expiration * NGTCP2_SECONDS)) {
-                  Debug(this,
-                        "Regular token from %s is invalid.",
-                        remote_address);
-                  SendRetry(
-                      PathDescriptor{
-                          version,
-                          dcid,
-                          scid,
-                          local_address,
-                          remote_address,
-                      },
-                      now);
-                  STAT_INCREMENT(Stats, packets_received);
-                  return;
-                }
-                Debug(this, "Regular token from %s is valid.", remote_address);
-                config.set_token(token);
-                break;
-              }
-              default: {
-                Debug(this,
-                      "Initial packet from %s has unknown token type",
-                      remote_address);
-                SendRetry(
-                    PathDescriptor{
-                        version,
-                        dcid,
-                        scid,
-                        local_address,
-                        remote_address,
-                    },
-                    now);
-                STAT_INCREMENT(Stats, packets_received);
-                return;
-              }
-            }
-
-            Debug(this, "Remote address %s is validated", remote_address);
-            addr_validation_lru_.Upsert(remote_address, now)->validated = true;
-          } else if (hd.tokenlen > 0) {
             Debug(this,
-                  "Ignoring initial packet from %s with unexpected token",
+                  "Accepting initial packet from %s without address "
+                  "validation",
                   remote_address);
+            break;
+          }
+
+          // Non-retry tokens (regular tokens).
+          if (hd.token[0] == RegularToken::kTokenMagic) {
+            RegularToken token(hd.token, hd.tokenlen);
+            Debug(this,
+                  "Initial packet from %s has regular token %s",
+                  remote_address,
+                  token);
+            if (token.Validate(version,
+                               remote_address,
+                               options_.token_secret,
+                               options_.token_expiration * NGTCP2_SECONDS)) {
+              Debug(this, "Regular token from %s is valid.", remote_address);
+              config.set_token(token);
+              Debug(this, "Remote address %s is validated", remote_address);
+              addr_validation_lru_.Upsert(remote_address, now)->validated =
+                  true;
+              break;
+            }
+            Debug(this, "Regular token from %s is invalid.", remote_address);
+          } else {
+            Debug(this,
+                  "Initial packet from %s has unknown token type",
+                  remote_address);
+          }
+
+          // The token is invalid or of an unknown type, which is treated the
+          // same as no token.
+          if (retry_unvalidated) {
+            SendRetry(retry_path, now);
+            STAT_INCREMENT(Stats, packets_received);
             return;
           }
+          Debug(this,
+                "Accepting initial packet from %s without address "
+                "validation",
+                remote_address);
           break;
         case NGTCP2_PKT_0RTT:
-          if (options_.validate_address) {
+          if (retry_unvalidated) {
             Debug(
                 this, "Sending retry to %s due to 0RTT packet", remote_address);
-            SendRetry(
-                PathDescriptor{
-                    version,
-                    dcid,
-                    scid,
-                    local_address,
-                    remote_address,
-                },
-                now);
+            SendRetry(retry_path, now);
             STAT_INCREMENT(Stats, packets_received);
             return;
           }
