@@ -89,6 +89,7 @@ struct QuicAllocState;
   V(cubic, "cubic")                                                            \
   V(datagram_drop_policy, "datagramDropPolicy")                                \
   V(deny, "deny")                                                              \
+  V(block_reflection_ports, "blockReflectionPorts")                            \
   V(disable_stateless_reset, "disableStatelessReset")                          \
   V(draining_period_multiplier, "drainingPeriodMultiplier")                    \
   V(enable_connect_protocol, "enableConnectProtocol")                          \

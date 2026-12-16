@@ -80,7 +80,8 @@ namespace quic {
   V(IMMEDIATE_CLOSE_COUNT, immediate_close_count)                              \
   V(IMMEDIATE_CLOSE_RATE_LIMITED, immediate_close_rate_limited)                \
   V(SESSION_CREATION_RATE_LIMITED, session_creation_rate_limited)              \
-  V(PACKETS_BLOCKED, packets_blocked)
+  V(PACKETS_BLOCKED, packets_blocked)                                          \
+  V(REFLECTION_PACKETS_BLOCKED, reflection_packets_blocked)
 
 struct Endpoint::State {
 #define V(_, name, type) type name;
@@ -240,8 +241,9 @@ Maybe<Endpoint::Options> Endpoint::Options::From(Environment* env,
 
   if (!SET(retry_token_expiration) || !SET(token_expiration) ||
       !SET(address_lru_size) || !SET(validate_address) ||
-      !SET(disable_stateless_reset) || !SET(ipv6_only) || !SET(reuse_port) ||
-      !SET(retry_rate) || !SET(retry_burst) || !SET(stateless_reset_rate) ||
+      !SET(block_reflection_ports) || !SET(disable_stateless_reset) ||
+      !SET(ipv6_only) || !SET(reuse_port) || !SET(retry_rate) ||
+      !SET(retry_burst) || !SET(stateless_reset_rate) ||
       !SET(stateless_reset_burst) || !SET(version_negotiation_rate) ||
       !SET(version_negotiation_burst) || !SET(immediate_close_rate) ||
       !SET(immediate_close_burst) || !SET(session_creation_rate) ||
@@ -367,6 +369,8 @@ std::string Endpoint::Options::ToString() const {
   res += prefix +
          "session creation burst: " + std::to_string(session_creation_burst);
   res += prefix + "validate address: " + boolToString(validate_address);
+  res += prefix +
+         "block reflection ports: " + boolToString(block_reflection_ports);
   res += prefix +
          "disable stateless reset: " + boolToString(disable_stateless_reset);
 #ifdef DEBUG
@@ -1141,6 +1145,30 @@ void Endpoint::SendVersionNegotiation(const PathDescriptor& options,
   }
 }
 
+bool Endpoint::IsReflectionSourcePort(const SocketAddress& address) {
+  switch (address.port()) {
+    case 0:      // Invalid
+    case 17:     // Quote of the Day
+    case 19:     // Chargen
+    case 53:     // DNS
+    case 111:    // Portmap
+    case 123:    // NTP
+    case 137:    // NetBIOS Name Service
+    case 138:    // NetBIOS Datagram Service
+    case 161:    // SNMP
+    case 389:    // CLDAP
+    case 500:    // IKE
+    case 1900:   // SSDP
+    case 3702:   // WS-Discovery
+    case 5353:   // mDNS
+    case 5355:   // LLMNR
+    case 11211:  // memcached
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool Endpoint::SendStatelessReset(const PathDescriptor& options,
                                   size_t source_len,
                                   uint64_t now) {
@@ -1433,6 +1461,21 @@ void Endpoint::Receive(const uint8_t* data,
       return;
     }
   }
+
+  // Packets that would get a stateless response or create a session are
+  // dropped if they come from a reflection source port. Packets for an
+  // existing session are not checked, so that a connection whose NAT
+  // binding changes to one of these ports keeps working.
+  const auto is_blocked_reflection_source = [&] {
+    if (!options_.block_reflection_ports ||
+        !IsReflectionSourcePort(remote_address)) {
+      return false;
+    }
+    Debug(
+        this, "Packet from %s dropped: reflection source port", remote_address);
+    STAT_INCREMENT(Stats, reflection_packets_blocked);
+    return true;
+  };
 
   const auto receive = [&](Session* session,
                            const uint8_t* pkt_data,
@@ -1885,6 +1928,7 @@ void Endpoint::Receive(const uint8_t* data,
               "ignoring");
         return;
       }
+      if (is_blocked_reflection_source()) return;
       Debug(this,
             "Packet version %d is not supported, sending version negotiation",
             pversion_cid.version);
@@ -1963,6 +2007,8 @@ void Endpoint::Receive(const uint8_t* data,
       Debug(this, "Packet was a stateless reset");
       return;  // Stateless reset! Don't do any further processing.
     }
+
+    if (is_blocked_reflection_source()) return;
 
     // If this is a short header packet for an unknown DCID, send a
     // stateless reset so the peer knows the session is gone. Short header
