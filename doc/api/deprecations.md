@@ -4965,6 +4965,21 @@ deprecated. The `prependListener` method has been available on EventEmitter
 since Node.js v6.0.0. The internal fallback code that manually manipulates
 the `_events` object will be removed in a future version.
 
+### DEP0217: `MessagePort` `'close'` event
+
+<!-- YAML
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68247
+    description: Documentation-only deprecation.
+-->
+
+Type: Documentation-only
+
+The [`MessagePort` `'close'` event][] was [removed from the HTML Standard][].
+Node.js still emits the event, but portable code should avoid relying on it.
+The [`port.close()`][] method is not deprecated.
+
 [DEP0142]: #dep0142-repl_builtinlibs
 [DEP0156]: #dep0156-aborted-property-and-abort-aborted-event-in-http
 [NIST SP 800-38D]: https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38d.pdf
@@ -4990,6 +5005,7 @@ the `_events` object will be removed in a future version.
 [`Duplex.toWeb()`]: stream.md#streamduplextowebstreamduplex-options
 [`Error.isError`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Error/isError
 [`KeyObject.from()`]: crypto.md#static-method-keyobjectfromkey
+[`MessagePort` `'close'` event]: worker_threads.md#event-close
 [`NODE_EXTRA_CA_CERTS`]: cli.md#node_extra_ca_certsfile
 [`REPLServer.clearBufferedCommand()`]: repl.md#replserverclearbufferedcommand
 [`ReadStream.open()`]: fs.md#class-fsreadstream
@@ -5066,6 +5082,7 @@ the `_events` object will be removed in a future version.
 [`module.registerHooks()`]: module.md#moduleregisterhooksoptions
 [`os.networkInterfaces()`]: os.md#osnetworkinterfaces
 [`os.tmpdir()`]: os.md#ostmpdir
+[`port.close()`]: worker_threads.md#portclose
 [`process.env`]: process.md#processenv
 [`process.exit()`]: process.md#processexitcode
 [`process.exitCode`]: process.md#processexitcode_1
@@ -5129,6 +5146,7 @@ the `_events` object will be removed in a future version.
 [legacy URL API]: url.md#legacy-url-api
 [legacy `urlObject`]: url.md#legacy-urlobject
 [permission model]: permissions.md#permission-model
+[removed from the HTML Standard]: https://github.com/whatwg/html/pull/13016
 [static methods of `crypto.Certificate()`]: crypto.md#class-certificate
 [subpath exports]: packages.md#subpath-exports
 [subpath imports]: packages.md#subpath-imports
