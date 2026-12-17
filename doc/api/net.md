@@ -1009,6 +1009,13 @@ server.listen(8000);
 
 A listening [`net.Server`][] can be transferred the same way, which moves the
 listening socket itself (and its pending accept queue) to the receiving thread.
+The receiving server retains `maxConnections`, but its connection count starts
+at 0. Connections already accepted by the source server are not counted, so
+the limit applies per server rather than globally. Event listeners are not
+transferred. Subclasses such as `http.Server` and `tls.Server` are
+deserialized as plain `net.Server` instances, without their request
+handling. In particular, a transferred `tls.Server` accepts plaintext
+connections.
 
 An un-adopted TCP [`BoundSocket`][] can also be transferred, which moves the
 bound (but not yet listening or connected) socket. This allows a port to be
