@@ -103,7 +103,6 @@ describe('require(\'node:test\').run coverage settings', { concurrency: true }, 
       stream.on('test:fail', common.mustNotCall());
       stream.on('test:pass', common.mustCall());
       stream.on('test:coverage', common.mustCall());
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
     });
 
@@ -115,7 +114,6 @@ describe('require(\'node:test\').run coverage settings', { concurrency: true }, 
         const filesPaths = files.map(({ path }) => path);
         assert.strictEqual(filesPaths.some((path) => path.includes(`test-runner${sep}invalid-tap.js`)), false);
       }));
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
     });
 
@@ -132,7 +130,6 @@ describe('require(\'node:test\').run coverage settings', { concurrency: true }, 
         const filesPaths = files.map(({ path }) => path);
         assert.strictEqual(filesPaths.some((path) => path.includes(`v8-coverage${sep}throw.js`)), true);
       }));
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
     });
 
@@ -150,7 +147,6 @@ describe('require(\'node:test\').run coverage settings', { concurrency: true }, 
         assert.strictEqual(filesPaths.every((path) => !path.includes(`test-runner${sep}invalid-tap.js`)), true);
         assert.strictEqual(filesPaths.some((path) => path.includes(`test-runner${sep}coverage.js`)), true);
       }));
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
     });
 
@@ -177,7 +173,6 @@ describe('require(\'node:test\').run coverage settings', { concurrency: true }, 
           thresholdErrors.push(match[1]);
         }
       });
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
       assert.deepStrictEqual(thresholdErrors.sort(), ['branch', 'function', 'line']);
       assert.strictEqual(process.exitCode, 1);

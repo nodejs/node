@@ -166,20 +166,12 @@ void BindingData::Deserialize(Local<Context> context,
                               int index,
                               InternalFieldInfoBase* info) {
   DCHECK_IS_SNAPSHOT_SLOT(index);
-  HandleScope scope(Isolate::GetCurrent());
-  Realm* realm = Realm::GetCurrent(context);
-  // Recreate the buffer in the constructor.
-  InternalFieldInfo* casted_info = static_cast<InternalFieldInfo*>(info);
-  BindingData* binding =
-      realm->AddBindingData<BindingData>(holder, casted_info);
-  CHECK_NOT_NULL(binding);
+  Realm::DeserializeBindingData<BindingData>(
+      context, holder, static_cast<InternalFieldInfo*>(info));
 }
 
 InternalFieldInfoBase* BindingData::Serialize(int index) {
-  DCHECK_IS_SNAPSHOT_SLOT(index);
-  InternalFieldInfo* info = internal_field_info_;
-  internal_field_info_ = nullptr;
-  return info;
+  return TakeInternalFieldInfo(index, &internal_field_info_);
 }
 
 void BindingData::MemoryInfo(MemoryTracker* tracker) const {
@@ -323,12 +315,12 @@ void StartHeapProfile(const FunctionCallbackInfo<Value>& args) {
 void StopHeapProfile(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
   Isolate* isolate = env->isolate();
-  std::ostringstream out_stream;
-  bool success = node::SerializeHeapProfile(isolate, out_stream);
+  std::string profile;
+  bool success = node::SerializeHeapProfile(isolate, profile);
   if (success) {
     isolate->GetHeapProfiler()->StopSamplingHeapProfiler();
     Local<Value> result;
-    if (ToV8Value(env->context(), out_stream.str(), isolate).ToLocal(&result)) {
+    if (ToV8Value(env->context(), profile, isolate).ToLocal(&result)) {
       args.GetReturnValue().Set(result);
     }
   } else {

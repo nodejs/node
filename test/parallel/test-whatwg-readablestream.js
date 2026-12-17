@@ -1308,7 +1308,7 @@ class Source {
 
   async function read(stream) {
     for await (const _ of stream.values({ preventCancel: true }))
-      return;
+      break;
   }
 
   read(stream).then(common.mustCall((data) => {
@@ -1322,7 +1322,7 @@ class Source {
 
   async function read(stream) {
     for await (const _ of stream.values({ preventCancel: false }))
-      return;
+      break;
   }
 
   read(stream).then(common.mustCall((data) => {
@@ -1337,7 +1337,6 @@ class Source {
   const error = new Error('boom');
 
   async function read(stream) {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream.values({ preventCancel: true }))
       throw error;
   }
@@ -1354,7 +1353,6 @@ class Source {
   const error = new Error('boom');
 
   async function read(stream) {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream.values({ preventCancel: false }))
       throw error;
   }

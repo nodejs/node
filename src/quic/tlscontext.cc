@@ -189,10 +189,10 @@ OSSLContext::~OSSLContext() {
 
 void OSSLContext::reset() {
   if (ctx_) {
-    // The SSL object inside the ngtcp2 ctx may not have been set if
-    // SSL creation failed. Guard against null before clearing app data.
-    if (SSL* ssl = *this; ssl != nullptr) {
-      SSL_set_app_data(ssl, nullptr);
+    if (ssl_) {
+      SSL_set_app_data(ssl_.get(), nullptr);
+      ngtcp2_crypto_ossl_ctx_set_ssl(ctx_, nullptr);
+      ssl_.reset();
     }
     // connection_ is set during Initialize(). If Initialize() was
     // never called (e.g. SSL creation failed), it's still nullptr.
@@ -206,19 +206,20 @@ void OSSLContext::reset() {
 }
 
 OSSLContext::operator SSL*() const {
-  return ngtcp2_crypto_ossl_ctx_get_ssl(ctx_);
+  return ssl_.get();
 }
 
 OSSLContext::operator ngtcp2_crypto_ossl_ctx*() const {
   return ctx_;
 }
 
-void OSSLContext::Initialize(SSL* ssl,
+void OSSLContext::Initialize(SSLPointer ssl,
                              ngtcp2_crypto_conn_ref* ref,
                              ngtcp2_conn* connection,
                              SSL_CTX* ssl_ctx) {
   CHECK(ssl);
-  ngtcp2_crypto_ossl_ctx_set_ssl(ctx_, ssl);
+  ssl_ = std::move(ssl);
+  ngtcp2_crypto_ossl_ctx_set_ssl(ctx_, ssl_.get());
   SSL_set_app_data(*this, ref);
   // TODO(@jasnell): Later when BoringSSL is also supported, the native
   // handle will be different. The ngtcp2_crypto_ossl.h impl requires
@@ -276,8 +277,8 @@ bool OSSLContext::set_verify_hostname(std::string_view hostname) const {
   }
 }
 
-bool OSSLContext::set_early_data_enabled() const {
-  return SSL_set_quic_tls_early_data_enabled(*this, 1) == 1;
+bool OSSLContext::set_early_data_enabled(bool enabled) const {
+  return SSL_set_quic_tls_early_data_enabled(*this, enabled) == 1;
 }
 
 bool OSSLContext::set_transport_params(const ngtcp2_vec& tp) const {
@@ -302,10 +303,10 @@ bool OSSLContext::set_session_ticket(const ncrypto::SSLSessionPointer& ticket) {
   return SSL_SESSION_get_max_early_data(ticket.get()) != 0;
 }
 
-bool OSSLContext::ConfigureServer() const {
+bool OSSLContext::ConfigureServer(bool enable_early_data) const {
   if (ngtcp2_crypto_ossl_configure_server_session(*this) != 0) return false;
   SSL_set_accept_state(*this);
-  return set_early_data_enabled();
+  return set_early_data_enabled(enable_early_data);
 }
 
 bool OSSLContext::ConfigureClient() const {
@@ -899,11 +900,12 @@ void TLSSession::Initialize(
     EnableTrace(session_->env(), &bio_trace_, ssl);
   }
 
-  ossl_context_.Initialize(ssl.release(), &ref_, session(), ctx);
+  ossl_context_.Initialize(std::move(ssl), &ref_, session(), ctx);
 
   switch (ctx.side()) {
     case Side::SERVER: {
-      if (!ossl_context_.ConfigureServer()) [[unlikely]] {
+      if (!ossl_context_.ConfigureServer(options.enable_early_data))
+          [[unlikely]] {
         validation_error_ = "Failed to configure server session";
         ossl_context_.reset();
         return;
@@ -951,7 +953,7 @@ void TLSSession::Initialize(
             ngtcp2_vec rtp = sessionTicket.transport_params();
             if (ngtcp2_conn_decode_and_set_0rtt_transport_params(
                     *session_, rtp.base, rtp.len) == 0) {
-              if (!ossl_context_.set_early_data_enabled()) {
+              if (!ossl_context_.set_early_data_enabled(true)) {
                 validation_error_ = "Failed to enable early data";
                 ossl_context_.reset();
                 return;

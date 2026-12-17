@@ -33,6 +33,7 @@ tmpdir.refresh();
   assert.throws(() => {
     process.report.writeReport('./secret.txt');
   }, common.expectsError({
+    message: 'Access to this API has been restricted. Use --allow-fs-write to manage permissions.',
     code: 'ERR_ACCESS_DENIED',
     permission: 'FileSystemWrite',
     resource: './secret.txt',
@@ -43,6 +44,7 @@ tmpdir.refresh();
   assert.throws(() => {
     process.report.writeReport();
   }, common.expectsError({
+    message: 'Access to this API has been restricted. Use --allow-fs-write to manage permissions.',
     code: 'ERR_ACCESS_DENIED',
     permission: 'FileSystemWrite',
     resource: process.cwd(),
@@ -50,7 +52,7 @@ tmpdir.refresh();
 }
 
 {
-  const reportPath = path.join(tmpdir.path, 'report.json');
+  const reportPath = tmpdir.resolve('report.json');
   spawnSyncAndExitWithoutError(
     process.execPath,
     [
@@ -76,8 +78,8 @@ spawnSyncAndExitWithoutError(
 );
 
 {
-  const allowedDir = path.join(tmpdir.path, 'report-allowed');
-  const deniedDir = path.join(tmpdir.path, 'report-denied');
+  const allowedDir = tmpdir.resolve('report-allowed');
+  const deniedDir = tmpdir.resolve('report-denied');
   fs.mkdirSync(allowedDir);
   fs.mkdirSync(deniedDir);
 
@@ -96,6 +98,7 @@ spawnSyncAndExitWithoutError(
       assert.throws(() => {
         process.report.writeReport('report.json');
       }, {
+        message: 'Access to this API has been restricted. Use --allow-fs-write to manage permissions.',
         code: 'ERR_ACCESS_DENIED',
         permission: 'FileSystemWrite',
         resource: ${JSON.stringify(deniedFile)},
@@ -108,8 +111,8 @@ spawnSyncAndExitWithoutError(
 }
 
 {
-  const allowedDir = path.join(tmpdir.path, 'report-filename-allowed');
-  const deniedDir = path.join(tmpdir.path, 'report-filename-denied');
+  const allowedDir = tmpdir.resolve('report-filename-allowed');
+  const deniedDir = tmpdir.resolve('report-filename-denied');
   fs.mkdirSync(allowedDir);
   fs.mkdirSync(deniedDir);
 
@@ -128,6 +131,7 @@ spawnSyncAndExitWithoutError(
       assert.throws(() => {
         process.report.writeReport();
       }, {
+        message: 'Access to this API has been restricted. Use --allow-fs-write to manage permissions.',
         code: 'ERR_ACCESS_DENIED',
         permission: 'FileSystemWrite',
         resource: ${JSON.stringify(deniedFile)},

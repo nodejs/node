@@ -64,7 +64,7 @@ const cs2 = await connect(serverEndpoint.address, {
 });
 
 // Send datagram BEFORE the handshake completes — true 0-RTT.
-await cs2.sendDatagram(new Uint8Array([0xCA, 0xFE]));
+cs2.sendDatagram(new Uint8Array([0xCA, 0xFE]));
 
 const info2 = await cs2.opened;
 assert.strictEqual(info2.earlyDataAttempted, true);

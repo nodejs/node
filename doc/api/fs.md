@@ -265,7 +265,8 @@ added: v16.11.0
   * `emitClose` {boolean} **Default:** `true`
   * `start` {integer}
   * `end` {integer} **Default:** `Infinity`
-  * `highWaterMark` {integer} **Default:** `64 * 1024`
+  * `highWaterMark` {integer} **Default:** `64 * 1024`, or the value set with
+    [`stream.setDefaultHighWaterMark()`][]
   * `signal` {AbortSignal|undefined} **Default:** `undefined`
 * Returns: {fs.ReadStream}
 
@@ -775,7 +776,8 @@ added: v18.11.0
   * `emitClose` {boolean} **Default:** `true`
   * `start` {integer}
   * `end` {integer} **Default:** `Infinity`
-  * `highWaterMark` {integer} **Default:** `64 * 1024`
+  * `highWaterMark` {integer} **Default:** `64 * 1024`, or the value set with
+    [`stream.setDefaultHighWaterMark()`][]
 * Returns: {readline.InterfaceConstructor}
 
 Convenience method to create a `readline` interface and stream over the file.
@@ -3078,7 +3080,8 @@ changes:
   * `emitClose` {boolean} **Default:** `true`
   * `start` {integer}
   * `end` {integer} **Default:** `Infinity`
-  * `highWaterMark` {integer} **Default:** `64 * 1024`
+  * `highWaterMark` {integer} **Default:** `64 * 1024`, or the value set with
+    [`stream.setDefaultHighWaterMark()`][]
   * `fs` {Object|null} **Default:** `null`
   * `signal` {AbortSignal|null} **Default:** `null`
   * `windowsHandle` {bigint} A raw Win32 `HANDLE` value to read from, in place
@@ -7933,6 +7936,9 @@ i.e. before the `'ready'` event is emitted.
 <!-- YAML
 added: v0.1.21
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67716
+    description: Added `Stats.isStats` static method.
   - version: v26.2.0
     pr-url: https://github.com/nodejs/node/pull/60789
     description: Added `Temporal.Instant` support.
@@ -8021,6 +8027,44 @@ BigIntStats {
   ctimeInstant: 2011-10-10T23:24:11Z,
   birthtimeInstant: 2011-10-10T23:24:11Z
 }
+```
+
+### Static method: `Stats.isStats(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {boolean}
+
+Returns `true` if `value` is a `fs.Stats` object, including objects returned
+when `bigint` option was set to `true`. Returns `false` otherwise.
+
+Prefer this method over `value instanceof fs.Stats`.
+
+```mjs
+import { statSync, Stats } from 'node:fs';
+
+const stats = statSync('/etc/hosts');
+const statsBigInt = statSync('/etc/hosts', { bigint: true });
+
+Stats.isStats(stats); // true
+Stats.isStats(statsBigInt); // true
+stats instanceof Stats; // true
+statsBigInt instanceof Stats; // false
+```
+
+```cjs
+const { statSync, Stats } = require('node:fs');
+
+const stats = statSync('/etc/hosts');
+const statsBigInt = statSync('/etc/hosts', { bigint: true });
+
+Stats.isStats(stats); // true
+Stats.isStats(statsBigInt); // true
+stats instanceof Stats; // true
+statsBigInt instanceof Stats; // false
 ```
 
 #### `stats.isBlockDevice()`
@@ -9632,6 +9676,7 @@ the file contents.
 [`node:stream/iter`]: stream_iter.md
 [`statfs.bsize`]: #statfsbsize
 [`stream.getDefaultHighWaterMark()`]: stream.md#streamgetdefaulthighwatermarkobjectmode
+[`stream.setDefaultHighWaterMark()`]: stream.md#streamsetdefaulthighwatermarkobjectmode-value
 [`stream/iter pipeTo()`]: stream_iter.md#pipetosource-transforms-writer-options
 [`stream/iter pull()`]: stream_iter.md#pullsource-transforms-options
 [`stream/iter pullSync()`]: stream_iter.md#pullsyncsource-transforms

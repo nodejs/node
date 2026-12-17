@@ -130,7 +130,9 @@ void ffi_prep_args(void* stack, extended_cif* ecif)
 			case FFI_TYPE_UINT64:
 			case FFI_TYPE_DOUBLE:
 			default:
-				memcpy(addr, value, aligned_size);
+				/* the slot is word aligned but the caller's object is
+				 * only "size" bytes long (e.g. struct { char c[5]; }) */
+				memcpy(addr, value, size);
 		}
 	}
 }

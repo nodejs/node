@@ -491,7 +491,7 @@ import { Buffer } from 'node:buffer';
 const enc = new TextEncoder();
 const alpn = 'foo';
 const client = await connect('123.123.123.123:8888', { alpn });
-await client.createUnidirectionalStream({
+client.createUnidirectionalStream({
   body: enc.encode('hello world'),
 });
 ```
@@ -1329,6 +1329,11 @@ added: v23.8.0
     will buffer before `writeSync()` returns `false`. When the buffered
     data exceeds this limit, the caller should wait for drain before
     writing more. **Default:** `65536` (64 KB).
+  * `waitUntilAvailable` {boolean} When `true`, a stream that cannot be
+    opened immediately (because the handshake has not yet completed or the
+    peer's stream limit has been reached) is returned as a pending stream,
+    and is opened once that becomes possible. When `false`, an error is
+    thrown instead of creating a pending stream. **Default:** `true`.
   * `onheaders` {Function} Callback for received initial response headers.
     Called with `(headers)`.
   * `ontrailers` {Function} Callback for received trailing headers.
@@ -1338,7 +1343,7 @@ added: v23.8.0
   * `onwanttrailers` {Function} Callback when trailers should be sent.
     Called with no arguments; use [`stream.sendTrailers()`][] within the
     callback.
-* Returns: {Promise} for a {quic.QuicStream}
+* Returns: {quic.QuicStream}
 
 Open a new bidirectional stream. If the `body` option is not specified,
 the stream's outgoing side remains writable and no FIN is sent
@@ -1346,6 +1351,10 @@ immediately. The `priority` and `incremental`
 options are only used when the session supports priority (e.g. HTTP/3).
 The `headers`, `onheaders`, `ontrailers`, `oninfo`, and `onwanttrailers`
 options are only used when the session supports headers (e.g. HTTP/3).
+
+The stream is returned synchronously. If it cannot be opened immediately, it
+is returned as a pending stream, with further operations queued until the
+stream opens. See [`stream.pending`][].
 
 ### `session.createUnidirectionalStream([options])`
 
@@ -1370,6 +1379,11 @@ added: v23.8.0
     will buffer before `writeSync()` returns `false`. When the buffered
     data exceeds this limit, the caller should wait for drain before
     writing more. **Default:** `65536` (64 KB).
+  * `waitUntilAvailable` {boolean} When `true`, a stream that cannot be
+    opened immediately (because the handshake has not yet completed or the
+    peer's stream limit has been reached) is returned as a pending stream,
+    and is opened once that becomes possible. When `false`, an error is
+    thrown instead of creating a pending stream. **Default:** `true`.
   * `onheaders` {Function} Callback for received initial response headers.
     Called with `(headers)`.
   * `ontrailers` {Function} Callback for received trailing headers.
@@ -1377,12 +1391,15 @@ added: v23.8.0
   * `oninfo` {Function} Callback for received informational (1xx) headers.
     Called with `(headers)`.
   * `onwanttrailers` {Function} Callback when trailers should be sent.
-* Returns: {Promise} for a {quic.QuicStream}
+* Returns: {quic.QuicStream}
 
 Open a new unidirectional stream. If the `body` option is not specified,
 the stream's outgoing side remains writable and no FIN is sent
 immediately. The `priority` and `incremental`
 options are only used when the session supports priority (e.g. HTTP/3).
+
+As with [`session.createBidirectionalStream()`][], the stream is returned
+synchronously and may be pending.
 
 ### `session.path`
 
@@ -1415,10 +1432,10 @@ only.
 added: v23.8.0
 -->
 
-* `datagram` {string|ArrayBufferView|Promise}
+* `datagram` {string|ArrayBufferView}
 * `encoding` {string} The encoding to use if `datagram` is a string.
   **Default:** `'utf8'`.
-* Returns: {Promise} for a {bigint} datagram ID.
+* Returns: a {bigint} datagram ID.
 
 Sends an unreliable datagram to the remote peer, returning a promise for
 the datagram ID.
@@ -1431,10 +1448,6 @@ or mutated immediately after the call returns. Callers that want to ensure
 their source cannot be mutated after the call (for example, when handing
 the buffer off to another async consumer) can call
 `ArrayBuffer.prototype.transfer()` themselves before passing the buffer.
-
-If `datagram` is a `Promise`, it will be awaited before sending. If the
-session closes while awaiting, `0n` is returned silently (datagrams are
-inherently unreliable).
 
 If the datagram payload is zero-length (empty string after encoding, detached
 buffer, or zero-length view), `0n` is returned and no datagram is sent.
@@ -1886,9 +1899,25 @@ added: v26.10.0
 * Type: {Promise}
 
 A promise that is immediately fulfilled, if the stream fits within
-flow control limits or fulfilled when the pending stream is created.
+flow control limits or fulfilled when the pending stream is opened.
 It rejects, if a pending stream is closed with an error before being
-created.
+opened.
+
+### `stream.pending`
+
+<!-- YAML
+added: v23.8.0
+-->
+
+* Type: {boolean}
+
+`true` if the stream has been created locally but not yet opened, either
+because the handshake has not yet completed or because the peer's stream limit
+has been reached. Read only.
+
+While a stream is pending, [`stream.id`][] is `null`. Once it is opened,
+[`stream.opened`][] is fulfilled. A pending stream can be used like any other
+stream; its body and headers are queued until it is opened.
 
 ### `stream.closed`
 
@@ -1899,10 +1928,10 @@ added: v23.8.0
 * Type: {Promise}
 
 A promise that is fulfilled when the stream is fully closed. It resolves
-when the stream closes cleanly (including idle timeout). It rejects with
+when the stream closes without a QUIC error, including idle timeout and a
+`RESET_STREAM` whose application code represents no error. It rejects with
 an `ERR_QUIC_APPLICATION_ERROR` or `ERR_QUIC_TRANSPORT_ERROR` when the
-stream is closed due to a QUIC error (e.g., stream reset by the peer,
-CONNECTION\_CLOSE with a non-zero error code).
+stream is closed due to a QUIC error.
 
 ### `stream.destroy([error[, options]])`
 
@@ -3174,8 +3203,10 @@ added: v23.8.0
 -->
 
 * Type: {bigint|number}
+* **Default:** `1200`
 
-Specifies the maximum UDP packet payload size.
+Specifies the maximum UDP packet payload size. The valid range is `1200` to
+`65527`.
 
 #### `sessionOptions.maxStreamWindow`
 
@@ -3368,10 +3399,11 @@ selects how the stream's async iterator reports this:
 
 * `'ignore'` - The truncation itself is ignored: only a stream or connection
   error is reported, and any clean abort/cancellation or similar simply ends
-  the stream. A non-zero peer reset, non-zero local stop-sending or connection
-  error still fails, but a truncation with no error at all (an idle timeout,
-  a graceful close, or a plain `stopSending()`) ends the read cleanly with the
-  data received. This matches `stream.closed`, which rejects only on an error.
+  the stream. A peer reset or local stop-sending with an application code that
+  represents an error, or a connection error, still fails, but a truncation
+  with no error at all (an idle timeout, a graceful close, or a plain
+  `stopSending()`) ends the read cleanly with the data received. This matches
+  `stream.closed`, which rejects only on an error.
 
 #### `sessionOptions.verifyPeer` (client only)
 
@@ -3946,7 +3978,7 @@ added: v23.8.0
 -->
 
 * `this` {quic.QuicStream}
-* `error` {any}
+* `error` {Error}
 
 ### Callback: `OnHeadersCallback`
 
@@ -4042,7 +4074,7 @@ const session = await connect('example.com:443', {
 });
 await session.opened;
 
-const stream = await session.createBidirectionalStream({
+const stream = session.createBidirectionalStream({
   headers: {
     ':method': 'GET',
     ':path': '/',
@@ -4608,7 +4640,7 @@ added: v26.2.0
 
 * `stream` {quic.QuicStream}
 * `session` {quic.QuicSession}
-* `error` {any} The QUIC error associated with the reset.
+* `error` {Error} The QUIC error associated with the reset.
 
 Published when a stream receives a RESET\_STREAM frame from the peer,
 indicating the peer has aborted its sending direction. This is a key signal
@@ -4712,9 +4744,12 @@ throughput issues caused by flow control.
 [`sessionOptions.truncatedReads`]: #sessionoptionstruncatedreads
 [`stream.destroy()`]: #streamdestroyerror-options
 [`stream.headers`]: #streamheaders
+[`stream.id`]: #streamid
 [`stream.onerror`]: #streamonerror
 [`stream.onwanttrailers`]: #streamonwanttrailers
+[`stream.opened`]: #streamopened
 [`stream.pendingTrailers`]: #streampendingtrailers
+[`stream.pending`]: #streampending
 [`stream.priority`]: #streampriority
 [`stream.resetStream()`]: #streamresetstreamcode
 [`stream.sendHeaders()`]: #streamsendheadersheaders-options
