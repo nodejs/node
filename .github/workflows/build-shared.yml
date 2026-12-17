@@ -127,6 +127,25 @@ jobs:
         env:
           CI_SHELL: ${{ steps.nix-shell.outputs.CI_SHELL_DRV }}
 
+      - name: Get cache stats
+        if: inputs.with-sccache
+        run: |
+          nix-shell \
+            -I "nixpkgs=$TAR_DIR/tools/nix/pkgs.nix" \
+            --pure \
+            --keep SCCACHE_GHA_ENABLED --keep ACTIONS_CACHE_SERVICE_V2 --keep ACTIONS_RESULTS_URL --keep ACTIONS_RUNTIME_TOKEN \
+            --run '
+              echo "<details><summary><code>sccache --show-stats</code></summary>"
+              echo
+              echo '"'"'```'"'"'
+              sccache --show-stats | tee /dev/stderr
+              echo '"'"'```'"'"'
+              echo
+              echo "</details>"
+            ' "$CI_SHELL" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          CI_SHELL: ${{ steps.nix-shell.outputs.CI_SHELL_DRV }}
+
       - name: Run tests
         run: |
           nix-shell \
