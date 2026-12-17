@@ -208,7 +208,9 @@ changes:
   * `timeout` {number} Socket timeout in milliseconds.
     This will set the timeout when the socket is created.
   * `proxyEnv` {Object|undefined} Environment variables for proxy configuration.
-    See [Built-in Proxy Support][] for details. **Default:** `undefined`
+    See [Built-in Proxy Support][] for details. **Default:** `undefined`; when
+    Node.js is configured to use the environment proxy, defaults to `process.env`
+    unless a falsy value (such as `null`) is passed to opt out.
     * `HTTP_PROXY` {string|undefined} URL for the proxy server that HTTP requests should use.
       If undefined, no proxy is used for HTTP requests.
     * `HTTPS_PROXY` {string|undefined} URL for the proxy server that HTTPS requests should use.
@@ -353,7 +355,10 @@ An object which contains arrays of sockets currently awaiting use by
 the agent when `keepAlive` is enabled. Do not modify.
 
 Sockets in the `freeSockets` list will be automatically destroyed and
-removed from the array on `'timeout'`.
+removed from the array on `'timeout'`. When a request would reuse a free
+socket whose timeout has passed, for example because the event loop was blocked
+and `'timeout'` could not be emitted in time, the agent destroys that socket
+instead.
 
 ### `agent.getName([options])`
 
@@ -1752,11 +1757,14 @@ stream. If required, you can access the raw connection underlying the request
 via [`request.socket`][], which is guaranteed to be an instance of {net.Socket}
 unless the user specified another socket type.
 
-### `server.close([callback])`
+### `server.close([options][, callback])`
 
 <!-- YAML
 added: v0.1.90
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67851
+    description: Added the `options` argument with the `timeout` option.
   - version:
       - v19.0.0
     pr-url: https://github.com/nodejs/node/pull/43522
@@ -1764,12 +1772,24 @@ changes:
 
 -->
 
+* `options` {Object}
+  * `timeout` {integer} The number of milliseconds to wait for the remaining
+    connections to end before destroying them. Must be greater than `0`.
+    **Default:** no timeout.
 * `callback` {Function}
 
 Stops the server from accepting new connections and closes all connections
 connected to this server which are not sending a request or waiting for
 a response.
 See [`net.Server.close()`][].
+
+By default, the server waits indefinitely for the remaining connections to
+end. If `options.timeout` is set, connections that are still open when it
+elapses are destroyed with [`server.closeAllConnections()`][], which interrupts
+any request in progress. Sockets upgraded to a different protocol, such as
+WebSocket or HTTP/2, are not destroyed. Calling [`server.listen()`][] again
+before the timeout elapses cancels it. If `server.close()` is called more than
+once, the timeout that elapses first applies.
 
 ```js
 const http = require('node:http');
@@ -2089,6 +2109,64 @@ Emitted when the response has been sent. More specifically, this event is
 emitted when the last segment of the response headers and body have been
 handed off to the operating system for transmission over the network. It
 does not imply that the client has received anything yet.
+
+### Event: `'sendingHeaders'`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Emitted synchronously, exactly once, immediately before the status line and
+response headers are serialized and sent to the client. The listener is called
+with `this` bound to the response.
+
+This is the moment at which the response is about to become committed: when the
+event fires, [`response.headersSent`][] is still `false`, so a listener may make
+final changes to the outgoing message. From inside the listener it is valid to:
+
+* read headers with [`response.getHeader()`][] / [`response.getHeaders()`][];
+* add, replace, or remove headers with [`response.setHeader()`][],
+  [`outgoingMessage.appendHeader()`][], and [`response.removeHeader()`][];
+* change [`response.statusCode`][] and [`response.statusMessage`][].
+
+The event is emitted regardless of how the headers are flushed: an explicit call
+to [`response.writeHead()`][], implicit headers triggered by the first
+[`response.write()`][] or [`response.end()`][], or [`response.flushHeaders()`][].
+Because it is a single emission point, multiple independent listeners (for
+example logging, session, and content-negotiation middleware) can each register
+without coordinating with one another. Listeners run in registration order.
+
+Node.js calls listeners synchronously and does not wait for promises they
+return. Header and status changes must happen during the synchronous part of
+the listener: work deferred past an `await` runs after the headers are already
+sent, so only synchronous changes take effect.
+
+```js
+const server = http.createServer((req, res) => {
+  const startTime = Date.now();
+
+  res.on('sendingHeaders', function() {
+    // Set a header at the last possible moment, based on final state.
+    this.setHeader('X-Response-Time', `${Date.now() - startTime}ms`);
+    if (!this.getHeader('Content-Type')) {
+      this.setHeader('Content-Type', 'text/plain');
+    }
+  });
+
+  res.end('hello');
+});
+```
+
+A header passed inline to `response.writeHead()` is visible to the listener and
+can be modified there, including the array form:
+
+```js
+res.on('sendingHeaders', function() {
+  // 'X-Inline' was passed to writeHead() below; it can still be removed here.
+  this.removeHeader('X-Inline');
+});
+res.writeHead(200, ['X-Inline', 'value', 'Content-Type', 'text/plain']);
+```
 
 ### `response.addTrailers(headers)`
 
@@ -2568,11 +2646,14 @@ Returns `true` if the entire data was flushed successfully to the kernel
 buffer. Returns `false` if all or part of the data was queued in user memory.
 `'drain'` will be emitted when the buffer is free again.
 
-### `response.writeContinue()`
+### `response.writeContinue([callback])`
 
 <!-- YAML
 added: v0.3.0
 -->
+
+* `callback` {Function} Optional, called once the message has been written
+  to the socket.
 
 Sends an HTTP/1.1 100 Continue message to the client, indicating that
 the request body should be sent. See the [`'checkContinue'`][] event on
@@ -2704,7 +2785,7 @@ been transmitted are equal or not.
 Attempting to set a header field name or value that contains invalid characters
 will result in a [`TypeError`][] being thrown.
 
-### `response.writeInformation(statusCode[, headers][, callback])`
+### `response.writeInformation(statusCode[, headers[, callback]])`
 
 <!-- YAML
 added: v26.2.0
@@ -2733,14 +2814,18 @@ event on `http.ClientRequest`.
 response.writeInformation(110, { 'X-Progress': '50%' });
 ```
 
-### `response.writeProcessing()`
+### `response.writeProcessing([callback])`
 
 <!-- YAML
 added: v10.0.0
 -->
 
+* `callback` {Function} Optional, called once the message has been written
+  to the socket.
+
 Sends an HTTP/1.1 102 Processing message to the client, indicating that
-the request body should be sent.
+the request has been received and is still being processed. This is
+equivalent to `response.writeInformation(102, null, callback)`.
 
 ## Class: `http.IncomingMessage`
 
@@ -3741,15 +3826,18 @@ changes:
     `readableHighWaterMark` and `writableHighWaterMark`. This affects
     `highWaterMark` property of both `IncomingMessage` and `ServerResponse`.
     **Default:** See [`stream.getDefaultHighWaterMark()`][].
-  * `httpValidation` {string} Controls HTTP header value validation strictness
-    for incoming requests. Accepted values are:
-    * `'strict'`: Strictest validation; rejects any non-ASCII or control
-      characters in header values.
-    * `'relaxed'`: Allows a limited set of non-ASCII characters in header
-      values, aligning with the
-      [Fetch specification](https://fetch.spec.whatwg.org/).
-    * `'insecure'`: Disables all header value validation (equivalent to
-      `insecureHTTPParser: true`).
+  * `httpValidation` {string} Controls how strictly HTTP header values are
+    validated, both in incoming requests and in outgoing responses. Accepted
+    values are:
+    * `'strict'`: Rejects control characters other than horizontal tab, and
+      characters outside the `latin1` range.
+    * `'relaxed'`: Also allows control characters other than NUL, CR, and LF,
+      aligning with the [Fetch specification](https://fetch.spec.whatwg.org/).
+    * `'insecure'`: Equivalent to `insecureHTTPParser: true`. Incoming
+      requests are parsed with all [`--insecure-http-parser`][] leniency
+      flags, which disables their header value validation. Outgoing header
+      values are validated as in `'relaxed'` mode, so NUL, CR, and LF are
+      still rejected.
       Cannot be used together with `insecureHTTPParser`. **Default:** `'strict'`.
   * `insecureHTTPParser` {boolean} If set to `true`, it will use an HTTP parser
     with leniency flags enabled. Using the insecure parser should be avoided.
@@ -4069,15 +4157,18 @@ changes:
     request to. **Default:** `'localhost'`.
   * `hostname` {string} Alias for `host`. To support [`url.parse()`][],
     `hostname` will be used if both `host` and `hostname` are specified.
-  * `httpValidation` {string} Controls HTTP header value validation strictness
-    for outgoing requests. Accepted values are:
-    * `'strict'`: Strictest validation; rejects any non-ASCII or control
-      characters in header values.
-    * `'relaxed'`: Allows a limited set of non-ASCII characters in header
-      values, aligning with the
-      [Fetch specification](https://fetch.spec.whatwg.org/).
-    * `'insecure'`: Disables all header value validation (equivalent to
-      `insecureHTTPParser: true`).
+  * `httpValidation` {string} Controls how strictly HTTP header values are
+    validated, both in outgoing requests and in incoming responses. Accepted
+    values are:
+    * `'strict'`: Rejects control characters other than horizontal tab, and
+      characters outside the `latin1` range.
+    * `'relaxed'`: Also allows control characters other than NUL, CR, and LF,
+      aligning with the [Fetch specification](https://fetch.spec.whatwg.org/).
+    * `'insecure'`: Equivalent to `insecureHTTPParser: true`. Incoming
+      responses are parsed with all [`--insecure-http-parser`][] leniency
+      flags, which disables their header value validation. Outgoing header
+      values are validated as in `'relaxed'` mode, so NUL, CR, and LF are
+      still rejected.
       Cannot be used together with `insecureHTTPParser`. **Default:** `'strict'`.
   * `insecureHTTPParser` {boolean} If set to `true`, it will use an HTTP parser
     with leniency flags enabled. Using the insecure parser should be avoided.
@@ -4725,12 +4816,22 @@ When Node.js creates the global agent, if the `NODE_USE_ENV_PROXY` environment v
 set to `1` or `--use-env-proxy` is enabled, the global agent will be constructed
 with `proxyEnv: process.env`, enabling proxy support based on the environment variables.
 
+The same fallback applies to any agent constructed without an explicit `proxyEnv`
+option, not just the global agent. To opt a specific agent out, pass a falsy
+`proxyEnv` value such as `null`:
+
+```js
+// Never uses the environment proxy, regardless of --use-env-proxy or NODE_USE_ENV_PROXY.
+const agent = new Agent({ proxyEnv: null });
+```
+
 To enable proxy support dynamically and globally, use [`http.setGlobalProxyFromEnv()`][].
 
 Custom agents can also be created with proxy support by passing a
 `proxyEnv` option when constructing the agent. The value can be `process.env`
 if they just want to inherit the configuration from the environment variables,
-or an object with specific setting overriding the environment.
+or an object with specific setting overriding the environment, or null
+to explicitly disable proxy support.
 
 The following properties of the `proxyEnv` are checked to configure proxy
 support.
@@ -4956,6 +5057,7 @@ const agent2 = new http.Agent({ proxyEnv: process.env });
 [`net.Socket`]: net.md#class-netsocket
 [`net.createConnection()`]: net.md#netcreateconnectionoptions-connectlistener
 [`new URL()`]: url.md#new-urlinput-base
+[`outgoingMessage.appendHeader()`]: #outgoingmessageappendheadername-value
 [`outgoingMessage.setHeader(name, value)`]: #outgoingmessagesetheadername-value
 [`outgoingMessage.setHeaders()`]: #outgoingmessagesetheadersheaders
 [`outgoingMessage.socket`]: #outgoingmessagesocket
@@ -4973,19 +5075,26 @@ const agent2 = new http.Agent({ proxyEnv: process.env });
 [`request.writableFinished`]: #requestwritablefinished
 [`request.write(data, encoding)`]: #requestwritechunk-encoding-callback
 [`response.end()`]: #responseenddata-encoding-callback
+[`response.flushHeaders()`]: #responseflushheaders
 [`response.getHeader()`]: #responsegetheadername
+[`response.getHeaders()`]: #responsegetheaders
+[`response.headersSent`]: #responseheaderssent
+[`response.removeHeader()`]: #responseremoveheadername
 [`response.setHeader()`]: #responsesetheadername-value
 [`response.socket`]: #responsesocket
+[`response.statusCode`]: #responsestatuscode
+[`response.statusMessage`]: #responsestatusmessage
 [`response.strictContentLength`]: #responsestrictcontentlength
 [`response.writableEnded`]: #responsewritableended
 [`response.writableFinished`]: #responsewritablefinished
 [`response.write()`]: #responsewritechunk-encoding-callback
 [`response.write(data, encoding)`]: #responsewritechunk-encoding-callback
-[`response.writeContinue()`]: #responsewritecontinue
+[`response.writeContinue()`]: #responsewritecontinuecallback
 [`response.writeEarlyHints()`]: #responsewriteearlyhintshints-callback
 [`response.writeHead()`]: #responsewriteheadstatuscode-statusmessage-headers
-[`response.writeProcessing()`]: #responsewriteprocessing
-[`server.close()`]: #serverclosecallback
+[`response.writeProcessing()`]: #responsewriteprocessingcallback
+[`server.close()`]: #servercloseoptions-callback
+[`server.closeAllConnections()`]: #servercloseallconnections
 [`server.headersTimeout`]: #serverheaderstimeout
 [`server.keepAliveTimeoutBuffer`]: #serverkeepalivetimeoutbuffer
 [`server.keepAliveTimeout`]: #serverkeepalivetimeout

@@ -147,6 +147,7 @@ class EnvironmentOptions : public Options {
   std::string heap_snapshot_signal;
   std::string redirect_warnings;
   std::string diagnostic_dir;
+  std::string bench_gc;
   std::string bench_isolation = "process";
   std::string bench_name_pattern;
   std::string test_rerun_failures_path;
@@ -157,6 +158,7 @@ class EnvironmentOptions : public Options {
   std::string unhandled_rejections;
   std::string watch_mode_kill_signal = "SIGTERM";
   std::string eval_string;
+  std::string tls_groups = "auto";
   std::string tls_keylog;
   std::string config_file_path;
   std::string experimental_package_map_path;
@@ -214,6 +216,7 @@ class EnvironmentOptions : public Options {
   DEFINE_BOOL_FIELD(print_required_tla) = false;
   DEFINE_BOOL_FIELD(require_module) = true;
   DEFINE_BOOL_FIELD(enable_source_maps) = false;
+  DEFINE_BOOL_FIELD(hide_internal_stack_frames) = false;
   DEFINE_BOOL_FIELD(experimental_addon_modules) = true;
   DEFINE_BOOL_FIELD(experimental_bench) = EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(experimental_eventsource) = EXPERIMENTALS_DEFAULT_VALUE;
@@ -222,14 +225,15 @@ class EnvironmentOptions : public Options {
   DEFINE_BOOL_FIELD(experimental_websocket) = true;
   DEFINE_BOOL_FIELD(experimental_sqlite) = HAVE_SQLITE;
   DEFINE_BOOL_FIELD(experimental_stream_iter) = EXPERIMENTALS_DEFAULT_VALUE;
-  DEFINE_BOOL_FIELD(experimental_vfs) = EXPERIMENTALS_DEFAULT_VALUE;
+  DEFINE_BOOL_FIELD(experimental_vfs) = true;
   DEFINE_BOOL_FIELD(vfs_load) = false;
+  DEFINE_BOOL_FIELD(sea_vfs) = false;
   DEFINE_BOOL_FIELD(webstorage) = HAVE_SQLITE;
   DEFINE_BOOL_FIELD(experimental_dtls) = EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(experimental_quic) = EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(experimental_global_navigator) = true;
   DEFINE_BOOL_FIELD(experimental_global_web_crypto) = true;
-  DEFINE_BOOL_FIELD(experimental_import_text) = EXPERIMENTALS_DEFAULT_VALUE;
+  DEFINE_BOOL_FIELD(experimental_import_text) = true;
   DEFINE_BOOL_FIELD(experimental_import_meta_resolve) =
       EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(entry_is_url) = false;
@@ -461,6 +465,7 @@ class PerProcessOptions : public Options {
   DEFINE_BOOL_FIELD(disable_wasm_trap_handler) = false;
   DEFINE_BOOL_FIELD(report_on_fatalerror) = false;
   DEFINE_BOOL_FIELD(report_on_process_timeout) = false;
+  DEFINE_BOOL_FIELD(process_timeout_worker_stacks) = false;
   DEFINE_BOOL_FIELD(report_compact) = false;
   DEFINE_BOOL_FIELD(trace_sigint) = false;
   // Tracks whether `--run` was passed, since an empty `run` is ambiguous

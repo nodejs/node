@@ -223,9 +223,9 @@ am__depfiles_remade = src/$(DEPDIR)/closures.Plo \
 	src/mips/$(DEPDIR)/n32.Plo src/mips/$(DEPDIR)/o32.Plo \
 	src/moxie/$(DEPDIR)/eabi.Plo src/moxie/$(DEPDIR)/ffi.Plo \
 	src/or1k/$(DEPDIR)/ffi.Plo src/or1k/$(DEPDIR)/sysv.Plo \
-	src/pa/$(DEPDIR)/ffi.Plo src/pa/$(DEPDIR)/hpux32.Plo \
-	src/pa/$(DEPDIR)/hpux64.Plo src/pa/$(DEPDIR)/linux.Plo \
-	src/powerpc/$(DEPDIR)/aix.Plo \
+	src/pa/$(DEPDIR)/ffi.Plo src/pa/$(DEPDIR)/ffi64.Plo \
+	src/pa/$(DEPDIR)/hpux32.Plo src/pa/$(DEPDIR)/hpux64.Plo \
+	src/pa/$(DEPDIR)/linux.Plo src/powerpc/$(DEPDIR)/aix.Plo \
 	src/powerpc/$(DEPDIR)/aix_closure.Plo \
 	src/powerpc/$(DEPDIR)/darwin.Plo \
 	src/powerpc/$(DEPDIR)/darwin_closure.Plo \
@@ -596,7 +596,8 @@ EXTRA_libffi_la_SOURCES = src/aarch64/ffi.c src/aarch64/sysv.S		\
 	src/microblaze/sysv.S src/mips/ffi.c src/mips/o32.S		\
 	src/mips/n32.S src/moxie/ffi.c src/moxie/eabi.S			\
 	src/or1k/ffi.c			\
-	src/or1k/sysv.S src/pa/ffi.c src/pa/linux.S src/pa/hpux32.S	\
+	src/or1k/sysv.S src/pa/ffi.c src/pa/ffi64.c src/pa/linux.S	\
+	src/pa/hpux32.S							\
 	src/pa/hpux64.S src/powerpc/ffi.c src/powerpc/ffi_sysv.c	\
 	src/powerpc/ffi_linux64.c src/powerpc/sysv.S			\
 	src/powerpc/linux64.S src/powerpc/linux64_closure.S		\
@@ -936,6 +937,8 @@ src/pa/$(DEPDIR)/$(am__dirstamp):
 	@$(MKDIR_P) src/pa/$(DEPDIR)
 	@: >>src/pa/$(DEPDIR)/$(am__dirstamp)
 src/pa/ffi.lo: src/pa/$(am__dirstamp) src/pa/$(DEPDIR)/$(am__dirstamp)
+src/pa/ffi64.lo: src/pa/$(am__dirstamp) \
+	src/pa/$(DEPDIR)/$(am__dirstamp)
 src/pa/linux.lo: src/pa/$(am__dirstamp) \
 	src/pa/$(DEPDIR)/$(am__dirstamp)
 src/pa/hpux32.lo: src/pa/$(am__dirstamp) \
@@ -1235,6 +1238,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@src/or1k/$(DEPDIR)/ffi.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@src/or1k/$(DEPDIR)/sysv.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@src/pa/$(DEPDIR)/ffi.Plo@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@src/pa/$(DEPDIR)/ffi64.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@src/pa/$(DEPDIR)/hpux32.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@src/pa/$(DEPDIR)/hpux64.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@src/pa/$(DEPDIR)/linux.Plo@am__quote@ # am--include-marker
@@ -1871,6 +1875,7 @@ distclean: distclean-recursive
 	-rm -f src/or1k/$(DEPDIR)/ffi.Plo
 	-rm -f src/or1k/$(DEPDIR)/sysv.Plo
 	-rm -f src/pa/$(DEPDIR)/ffi.Plo
+	-rm -f src/pa/$(DEPDIR)/ffi64.Plo
 	-rm -f src/pa/$(DEPDIR)/hpux32.Plo
 	-rm -f src/pa/$(DEPDIR)/hpux64.Plo
 	-rm -f src/pa/$(DEPDIR)/linux.Plo
@@ -2011,6 +2016,7 @@ maintainer-clean: maintainer-clean-recursive
 	-rm -f src/or1k/$(DEPDIR)/ffi.Plo
 	-rm -f src/or1k/$(DEPDIR)/sysv.Plo
 	-rm -f src/pa/$(DEPDIR)/ffi.Plo
+	-rm -f src/pa/$(DEPDIR)/ffi64.Plo
 	-rm -f src/pa/$(DEPDIR)/hpux32.Plo
 	-rm -f src/pa/$(DEPDIR)/hpux64.Plo
 	-rm -f src/pa/$(DEPDIR)/linux.Plo

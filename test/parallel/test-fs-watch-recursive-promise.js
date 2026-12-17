@@ -61,7 +61,6 @@ tmpdir.refresh();
   const error = new Error();
   const watcher = fs.watch(testsubdir, { recursive: true, signal: AbortSignal.abort(error) });
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of watcher);
   }, { code: 'ABORT_ERR', cause: error });
 })().then(common.mustCall());

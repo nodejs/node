@@ -629,6 +629,20 @@ Maybe<Session::Options> Session::Options::From(Environment* env,
 
 #undef SET
 
+  // ngtcp2 only asserts this range. With assertions compiled out, a value
+  // below the minimum gives the congestion controller an initial window it
+  // cannot work with: zero makes it divide by zero as soon as the connection
+  // is created.
+  if (options.max_payload_size < NGTCP2_MAX_UDP_PAYLOAD_SIZE ||
+      options.max_payload_size > NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE) {
+    THROW_ERR_INVALID_ARG_VALUE(env,
+                                "The maxPayloadSize option must be between "
+                                "%d and %d",
+                                NGTCP2_MAX_UDP_PAYLOAD_SIZE,
+                                NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE);
+    return Nothing<Options>();
+  }
+
   // RFC 9000 Section 10.2 requires the draining period to be at least 3x PTO.
   static const uint8_t kMinDrainingPeriodMultiplier = 3;
   options.draining_period_multiplier = std::max(
@@ -1167,17 +1181,26 @@ struct Session::Impl final : public MemoryRetainer {
     }
 
     DCHECK(args[0]->IsUint32());
+    DCHECK(args[1]->IsBoolean());
+
+    auto direction = FromV8Value<Direction>(args[0]);
+    if (!args[1].As<v8::Boolean>()->Value()) {
+      // This is waitUntilAvailable
+      if (!session->CanImmediatelyOpenStream(direction)) {
+        return THROW_ERR_INVALID_STATE(
+            env, "No new stream available within flow control");
+      }
+    }
 
     // GetDataQueueFromSource handles type validation.
     std::shared_ptr<DataQueue> data_source;
-    if (!Stream::GetDataQueueFromSource(env, args[1]).To(&data_source))
+    if (!Stream::GetDataQueueFromSource(env, args[2]).To(&data_source))
         [[unlikely]] {
       return THROW_ERR_INVALID_ARG_VALUE(env, "Invalid data source");
     }
 
     session->impl_->handshake_deferred_ = false;
     SendPendingDataScope send_scope(session);
-    auto direction = FromV8Value<Direction>(args[0]);
     Local<Object> stream;
     if (session->OpenStream(direction, std::move(data_source)).ToLocal(&stream))
         [[likely]] {
@@ -1355,6 +1378,14 @@ struct Session::Impl final : public MemoryRetainer {
     if (auto* stream = Stream::From(stream_user_data)) {
       session->application().ExtendMaxStreamData(stream, max_data);
     }
+    return NGTCP2_SUCCESS;
+  }
+
+  static int on_extend_max_data(ngtcp2_conn* conn,
+                                uint64_t max_data,
+                                void* user_data) {
+    NGTCP2_CALLBACK_SCOPE(session)
+    session->ExtendMaxData(max_data);
     return NGTCP2_SUCCESS;
   }
 
@@ -1705,10 +1736,10 @@ struct Session::Impl final : public MemoryRetainer {
       on_receive_stream_stop_sending,
 #ifdef NGTCP2_CALLBACKS_V5
       nullptr,  // stream_close2
-#endif
 #ifdef NGTCP2_CALLBACKS_V6
-      nullptr,  // extend_max_data
+      on_extend_max_data,
 #endif
+#endif  // NGTCP2_CALLBACKS_V5
   };
 
   static constexpr ngtcp2_callbacks SERVER = {
@@ -1760,10 +1791,10 @@ struct Session::Impl final : public MemoryRetainer {
       on_receive_stream_stop_sending,
 #ifdef NGTCP2_CALLBACKS_V5
       nullptr,  // stream_close2
-#endif
 #ifdef NGTCP2_CALLBACKS_V6
-      nullptr,  // extend_max_data
+      on_extend_max_data,
 #endif
+#endif  // NGTCP2_CALLBACKS_V5
   };
 };
 
@@ -1779,7 +1810,7 @@ Session::SendPendingDataScope::SendPendingDataScope(Session* session)
 
 Session::SendPendingDataScope::SendPendingDataScope(
     const BaseObjectPtr<Session>& session)
-    : session(session.get()) {
+    : session(session) {
   CHECK_NOT_NULL(session);
   CHECK(!session->is_destroyed());
   ++session->impl_->send_scope_depth_;
@@ -1788,7 +1819,8 @@ Session::SendPendingDataScope::SendPendingDataScope(
 Session::SendPendingDataScope::~SendPendingDataScope() {
   if (session->is_destroyed()) return;
   DCHECK_GE(session->impl_->send_scope_depth_, 1);
-  Debug(session, "Send Scope Depth %zu", session->impl_->send_scope_depth_);
+  Debug(
+      session.get(), "Send Scope Depth %zu", session->impl_->send_scope_depth_);
   if (--session->impl_->send_scope_depth_ == 0 &&
       session->impl_->application_ && !session->impl_->handshake_deferred_) {
     session->SendPendingData();
@@ -1845,7 +1877,11 @@ ssize_t Session::TryWritePendingDatagram(PathStorage* path,
           "Datagram %" PRIu64 " abandoned after %u attempts",
           front.id,
           front.send_attempts);
+    // DatagramStatus -> EmitDatagramStatus can call into JS and destroy the
+    // session. Bail out before touching impl_ again.
     DatagramStatus(front.id, DatagramStatus::ABANDONED);
+    if (is_destroyed()) [[unlikely]]
+      return 0;
     PopPendingDatagram();
   }
 
@@ -1906,7 +1942,11 @@ ssize_t Session::TryWritePendingDatagram(PathStorage* path,
       // Non-fatal error cases. Peer either does not support datagrams
       // or the datagram is too large for the peer's max.
       // Abandon the datagram and signal skip by returning std::nullopt.
+      // DatagramStatus -> EmitDatagramStatus can call into JS and destroy the
+      // session. Bail out before touching impl_ again.
       DatagramStatus(dg.id, DatagramStatus::ABANDONED);
+      if (is_destroyed()) [[unlikely]]
+        return 0;
       PopPendingDatagram();
       return 0;
     }
@@ -1930,6 +1970,13 @@ ssize_t Session::TryWritePendingDatagram(PathStorage* path,
 // and make sure to test thoroughly. When in doubt... don't change it.
 void Session::SendPendingData() {
   DCHECK(!is_destroyed());
+  // Pin the session for the duration of this method. The session is detached
+  // from JS ownership (SessionManager holds the sole BaseObjectPtr<Session>)
+  // and the synchronous JS callbacks below (StreamCommit, StreamDataBlocked,
+  // DatagramStatus, ...) can destroy and free it. Pinning keeps the Session
+  // object alive so the is_destroyed() guards and the update_stats scope-exit
+  // lambda never touch freed heap memory.
+  BaseObjectPtr<Session> self(this);
   if (!can_send_packets()) [[unlikely]] {
     return;
   }
@@ -2083,27 +2130,26 @@ void Session::SendPendingData() {
         closed = true;
         return;
       }
-    } else if (stream_data.id >= 0) {
+    } else if (ndatalen < 0 && nwrite >= 0 && stream_data.id >= 0) {
       Debug(this,
             "Session did not accept any bytes from stream %" PRIi64
             " into packet",
             stream_data.id);
+      // ndatalen < 0 means this stream's frame (data or FIN) was left out of
+      // the packet, due to congestion/pacing (nwrite == 0) or because other
+      // frames filled it. Reschedule the stream so it is retried later.
+      // This calls Application::ResumeStream directly (not
+      // Session::ResumeStream) to avoid creating a SendPendingDataScope -
+      // we're already inside SendPendingData.
+      if (stream_data.count > 0 || stream_data.fin) {
+        application().ResumeStream(stream_data.id);
+      }
     }
 
     // When nwrite is zero, it means we are congestion limited or it is
-    // just not our turn to send something. Re-schedule the stream if it
-    // had unsent data (payload or FIN) so the next timer-triggered
-    // SendPendingData retries it. Without this, a FIN-only send that
-    // hits nwrite=0 is lost forever — the stream already returned EOS
-    // from Pull and won't be re-scheduled by anyone else.
-    // We call Application::ResumeStream directly (not Session::ResumeStream)
-    // to avoid creating a SendPendingDataScope — we're already inside
-    // SendPendingData and re-entering would just hit nwrite=0 again.
+    // just not our turn to send something.
     if (nwrite == 0 && (stream_data.id >= 0 || !HasPendingDatagrams())) {
       Debug(this, "Congestion or not our turn to send");
-      if (stream_data.id >= 0 && (stream_data.count > 0 || stream_data.fin)) {
-        application().ResumeStream(stream_data.id);
-      }
       return;
     }
 
@@ -2121,7 +2167,14 @@ void Session::SendPendingData() {
           // We should only have received this error if there was an actual
           // stream identified in the stream data, but let's double check.
           DCHECK_GE(stream_data.id, 0);
+          // StreamDataBlocked -> BlockStream -> EmitBlocked can call into JS
+          // and destroy the session. Bail out before continuing the loop; the
+          // next iteration would dereference the (now null) impl_.
           StreamDataBlocked(stream_data.id);
+          if (is_destroyed()) [[unlikely]] {
+            closed = true;
+            return;
+          }
           continue;
         }
         case NGTCP2_ERR_STREAM_SHUT_WR: {
@@ -2151,6 +2204,12 @@ void Session::SendPendingData() {
           if (HasPendingDatagrams()) {
             auto result = TryWritePendingDatagram(
                 &path, packet->data(), packet->length(), ts);
+            // TryWritePendingDatagram -> DatagramStatus can call into JS and
+            // destroy the session.
+            if (is_destroyed()) [[unlikely]] {
+              closed = true;
+              return;
+            }
             // When result is 0, either the datagram was congestion controlled,
             // didn't fit in the packet, or was abandoned. Skip and continue.
 
@@ -2212,6 +2271,12 @@ void Session::SendPendingData() {
       }
       auto result =
           TryWritePendingDatagram(&path, packet->data(), packet->length(), ts);
+      // TryWritePendingDatagram -> DatagramStatus can call into JS and destroy
+      // the session.
+      if (is_destroyed()) [[unlikely]] {
+        closed = true;
+        return;
+      }
       if (result > 0) {
         Debug(this, "Sending datagram packet with %zd bytes", result);
         enqueue_packet(packet, static_cast<size_t>(result), PacketInfo());
@@ -2776,6 +2841,24 @@ void Session::SetLastError(QuicError&& error) {
   impl_->last_error_ = std::move(error);
 }
 
+bool Session::IsNoError(const QuicError& error) const {
+  switch (error.type()) {
+    case QuicError::Type::TRANSPORT:
+      return error.code() == NGTCP2_NO_ERROR;
+    case QuicError::Type::APPLICATION:
+      return has_application() && application().IsNoErrorCode(error.code());
+    case QuicError::Type::IDLE_CLOSE:
+      return true;
+    default:
+      return false;
+  }
+}
+
+MaybeLocal<Value> Session::ToV8ErrorValue(const QuicError& error) const {
+  if (IsNoError(error)) return Undefined(env()->isolate());
+  return error.ToV8Value(env());
+}
+
 bool Session::Receive(const uint8_t* data,
                       size_t len,
                       const SocketAddress& local_address,
@@ -3100,6 +3183,10 @@ void Session::Send(Packet::Ptr packet, const PathStorage& path) {
 
 datagram_id Session::SendDatagram(Store&& data) {
   DCHECK(!is_destroyed());
+  // Pin the session. DatagramStatus below can call into JS and destroy the
+  // session; the pin keeps the Session object alive so is_destroyed() guards
+  // and trailing impl_ accesses are safe.
+  BaseObjectPtr<Session> self(this);
 
   // Sending a datagram is best effort. If we cannot send it for any reason,
   // we just return 0 to indicate that the datagram was not sent an the
@@ -3146,12 +3233,16 @@ datagram_id Session::SendDatagram(Store&& data) {
             "Datagram queue full, dropping oldest datagram %" PRIu64,
             oldest.id);
       DatagramStatus(oldest.id, DatagramStatus::ABANDONED);
+      if (is_destroyed()) [[unlikely]]
+        return 0;
       impl_->pending_datagrams_.pop_front();
     } else {
       // DROP_NEWEST: reject the incoming datagram.
       Debug(
           this, "Datagram queue full, dropping newest datagram %" PRIu64, did);
       DatagramStatus(did, DatagramStatus::ABANDONED);
+      if (is_destroyed()) [[unlikely]]
+        return 0;
       return did;
     }
   }
@@ -3206,6 +3297,14 @@ BaseObjectPtr<Stream> Session::CreateStream(
     return stream;
   }
   return {};
+}
+
+bool Session::CanImmediatelyOpenStream(Direction direction) {
+  if (direction == Direction::BIDIRECTIONAL) {
+    return max_local_streams_bidi() > 0;
+  } else {
+    return max_local_streams_uni() > 0;
+  }
 }
 
 MaybeLocal<Object> Session::OpenStream(Direction direction,
@@ -3502,6 +3601,15 @@ void Session::ExtendMaxStreams(stream_id id) {
   }
 }
 
+// Called when the Session determines that the flow control window for the
+// session has been expanded.
+void Session::ExtendMaxData(uint64_t max_data) {
+  for (auto& [id, stream] : streams()) {
+    if (is_destroyed()) break;
+    stream->UpdateWriteDesiredSize();
+  }
+}
+
 void Session::Consume(stream_id id, size_t len) {
   ExtendStreamOffset(id, len);
   ExtendOffset(len);
@@ -3513,13 +3621,12 @@ void Session::SetApplicationError(error_code app_error_code) {
 
 uint64_t Session::max_local_streams_uni() const {
   DCHECK(!is_destroyed());
-  return ngtcp2_conn_get_streams_uni_left(*this);
+  return ngtcp2_conn_get_streams_uni_left2(*this);
 }
 
 uint64_t Session::max_local_streams_bidi() const {
   DCHECK(!is_destroyed());
-  return ngtcp2_conn_get_local_transport_params(*this)
-      ->initial_max_streams_bidi;
+  return ngtcp2_conn_get_streams_bidi_left2(*this);
 }
 
 void Session::set_wrapped() {
@@ -3838,10 +3945,12 @@ void Session::GenerateNewConnectionId(ngtcp2_cid* cid,
   DCHECK(!is_destroyed());
   CID cid_ = impl_->config_.options.cid_factory->GenerateInto(cid, len);
   Debug(this, "Generated new connection id %s", cid_);
-  StatelessResetToken new_token(
-      token, endpoint().options().reset_token_secret, cid_);
+  // Fills in the token sent to the peer in the NEW_CONNECTION_ID frame. It is
+  // intentionally not associated with this session: the endpoint's token map
+  // holds only tokens issued by the peer, and nothing would remove a locally
+  // issued token from it when this session is destroyed.
+  StatelessResetToken(token, endpoint().options().reset_token_secret, cid_);
   endpoint().AssociateCID(cid_, impl_->config_.scid);
-  endpoint().AssociateStatelessResetToken(new_token, this);
 }
 
 bool Session::HandshakeCompleted() {
@@ -4018,27 +4127,9 @@ void Session::EmitClose(const QuicError& error) {
 
   CallbackScope<Session> cb_scope(this);
 
-  Local<Value> argv[] = {
-      Integer::New(env()->isolate(), static_cast<int>(error.type())),
-      BigInt::NewFromUnsigned(env()->isolate(), error.code()),
-      Undefined(env()->isolate()),
-      Undefined(env()->isolate()),
-  };
-  if (error.reason().length() > 0 &&
-      !ToV8Value(env()->context(), error.reason()).ToLocal(&argv[2])) {
-    return;
-  }
-
-  // Attach a human-readable name for known wire codes (RFC 9000 sec. 20.1
-  // names and OpenSSL TLS alert descriptions for CRYPTO_ERROR). Unknown
-  // codes leave the slot as undefined. See QuicError::name() for the
-  // matching path on stream-level errors.
-  if (const char* n = error.name()) {
-    argv[3] = BindingData::Get(env()).error_name_string(n);
-  }
-
-  MakeCallback(
-      BindingData::Get(env()).session_close_callback(), arraysize(argv), argv);
+  Local<Value> err;
+  if (!ToV8ErrorValue(error).ToLocal(&err)) return;
+  MakeCallback(BindingData::Get(env()).session_close_callback(), 1, &err);
 
   // Importantly, the session instance itself should have been destroyed!
   CHECK(is_destroyed());

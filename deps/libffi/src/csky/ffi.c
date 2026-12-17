@@ -178,13 +178,17 @@ void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue)
 {
   extended_cif ecif;
 
-  int small_struct = (cif->flags == FFI_TYPE_INT
-        && cif->rtype->type == FFI_TYPE_STRUCT);
+  /* A struct returned in r0, or in r0 and r1.  ffi_call_SYSV stores the
+     whole registers, which may be more than the struct's size, so receive
+     it in a local and copy out only cif->rtype->size bytes.  */
+  int small_struct = (cif->flags != FFI_TYPE_STRUCT
+        && cif->rtype->type == FFI_TYPE_STRUCT
+        && rvalue != NULL);
 
   ecif.cif = cif;
   ecif.avalue = avalue;
 
-  unsigned int temp;
+  unsigned int temp[2];
 
   /* If the return value is a struct and we don't have a return */
   /* value address then we need to make one          */
@@ -195,7 +199,7 @@ void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue)
       ecif.rvalue = alloca(cif->rtype->size);
     }
   else if (small_struct)
-    ecif.rvalue = &temp;
+    ecif.rvalue = temp;
   else
     ecif.rvalue = rvalue;
 
@@ -211,9 +215,11 @@ void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue)
     }
   if (small_struct)
 #ifdef __CSKYBE__
-    memcpy (rvalue, ((unsigned char *)&temp + (4 - cif->rtype->size)), cif->rtype->size);
+    memcpy (rvalue, ((unsigned char *)temp
+                     + (cif->rtype->size < 4 ? 4 - cif->rtype->size : 0)),
+            cif->rtype->size);
 #else
-    memcpy (rvalue, &temp, cif->rtype->size);
+    memcpy (rvalue, temp, cif->rtype->size);
 #endif
 }
 

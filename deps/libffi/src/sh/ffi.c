@@ -53,6 +53,22 @@ simple_type (ffi_type *arg)
   return simple_type (arg->elements[0]);
 }
 
+/* gcc gives a structure no machine mode, and so returns it in memory,
+   if one of its members is a structure whose size is not that of an
+   integer mode or which has such a member itself.  */
+static int
+has_modeless_member (ffi_type *arg)
+{
+  ffi_type **e;
+
+  for (e = arg->elements; *e; e++)
+    if ((*e)->type == FFI_TYPE_STRUCT
+	&& (((*e)->size & ((*e)->size - 1)) != 0 || has_modeless_member (*e)))
+      return 1;
+
+  return 0;
+}
+
 static int
 return_type (ffi_type *arg)
 {
@@ -72,6 +88,7 @@ return_type (ffi_type *arg)
 	case FFI_TYPE_UINT16:
 	case FFI_TYPE_SINT32:
 	case FFI_TYPE_UINT32:
+	case FFI_TYPE_POINTER:
 	  return FFI_TYPE_INT;
 
 	default:
@@ -80,7 +97,7 @@ return_type (ffi_type *arg)
     }
 
   /* gcc uses r0/r1 pair for some kind of structures.  */
-  if (arg->size <= 2 * sizeof (int))
+  if (arg->size <= 2 * sizeof (int) && ! has_modeless_member (arg))
     {
       int i = 0;
       ffi_type *e;
@@ -94,6 +111,7 @@ return_type (ffi_type *arg)
 	    case FFI_TYPE_UINT32:
 	    case FFI_TYPE_INT:
 	    case FFI_TYPE_FLOAT:
+	    case FFI_TYPE_POINTER:
 	      return FFI_TYPE_UINT64;
 
 	    default:
@@ -168,7 +186,8 @@ void ffi_prep_args(char *stack, extended_cif *ecif)
 	      break;
   
 	    case FFI_TYPE_STRUCT:
-	      *(unsigned int *) argp = (unsigned int)*(UINT32 *)(* p_argv);
+	      /* Only (*p_arg)->size (1 to 3) bytes are readable.  */
+	      memcpy (argp, *p_argv, (*p_arg)->size);
 	      break;
 
 	    default:
@@ -257,7 +276,8 @@ void ffi_prep_args(char *stack, extended_cif *ecif)
 	      break;
   
 	    case FFI_TYPE_STRUCT:
-	      *(unsigned int *) argp = (unsigned int)*(UINT32 *)(* p_argv);
+	      /* Only (*p_arg)->size (1 to 3) bytes are readable.  */
+	      memcpy (argp, *p_argv, (*p_arg)->size);
 	      break;
 
 	    default:

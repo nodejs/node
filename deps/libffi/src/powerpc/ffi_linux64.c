@@ -134,8 +134,14 @@ discover_homogeneous_aggregate (ffi_abi abi,
 
     case FFI_TYPE_STRUCT:;
       {
-	unsigned int base_elt = 0, total_elnum = 0;
+	unsigned int base_elt = 0, max_elnum = 0;
+	size_t total_elnum = 0, elt_size, size, count;
 	ffi_type **el = t->elements;
+#if _CALL_ELF == 2
+	/* At most eight elements, none larger than an IEEE long double.  */
+	if (t->size > 8 * sizeof (float128))
+	  return 0;
+#endif
 	while (*el)
 	  {
 	    unsigned int el_elt, el_elnum = 0;
@@ -145,16 +151,56 @@ discover_homogeneous_aggregate (ffi_abi abi,
 	      return 0;
 	    base_elt = el_elt;
 	    total_elnum += el_elnum;
-#if _CALL_ELF == 2
-	    if (total_elnum > 8)
-	      return 0;
-#else
-	    if (total_elnum > 1)
+	    if (el_elnum > max_elnum)
+	      max_elnum = el_elnum;
+#if _CALL_ELF != 2
+	    /* ELFv1 has no homogeneous aggregates, but the compiler gives
+	       a struct with a single floating-point member the mode of
+	       that member and passes it like the scalar.  That includes a
+	       single IBM long double, which counts as two elements.  */
+	    if (el != t->elements
+		|| (total_elnum > 1
+		    && !(el_elt == FFI_TYPE_LONGDOUBLE && total_elnum == 2)))
 	      return 0;
 #endif
 	    el++;
 	  }
-	*elnum = total_elnum;
+	if (base_elt == 0)
+	  return 0;
+
+	/* A homogeneous aggregate has no padding, so its size says how
+	   many elements it has.  The element list alone does not: a union
+	   is described as a struct with the size and alignment of the
+	   union, and with either its largest member or all of its members
+	   as elements.  The members of a struct add up to its size; of the
+	   members of a union, the largest has that size.  */
+	if (base_elt == FFI_TYPE_FLOAT)
+	  elt_size = sizeof (float);
+#if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	else if (base_elt == FFI_TYPE_LONGDOUBLE
+		 && (abi & FFI_LINUX_LONG_DOUBLE_IEEE128) != 0)
+	  elt_size = sizeof (float128);
+#endif
+	else
+	  /* An IBM long double counts as two doubles.  */
+	  elt_size = sizeof (double);
+	if (t->size == 0)
+	  /* A nested struct that ffi_prep_cif has not laid out, because
+	     the type it is in came with a size.  */
+	  count = total_elnum;
+	else
+	  {
+	    size = FFI_ALIGN (t->size, t->alignment);
+	    count = size / elt_size;
+	    if (size != count * elt_size
+		|| (count != total_elnum && count != max_elnum))
+	      return 0;
+	  }
+#if _CALL_ELF == 2
+	if (count > 8)
+	  return 0;
+#endif
+	*elnum = count;
 	return base_elt;
       }
 
@@ -166,25 +212,24 @@ discover_homogeneous_aggregate (ffi_abi abi,
 
 /* Whether a struct argument is subject to the FFI_LINUX_STRUCT_ALIGN
    quadword alignment in the parameter save area.  ELT is what
-   discover_homogeneous_aggregate returned for it.  Under ELFv2 a
-   homogeneous aggregate of float, double or IBM long double occupies
-   the doublewords its members would as separate arguments, so it is
-   only doubleword aligned even though the struct's alignment is 16
-   (IBM long double).  IEEE128 aggregates are passed in vector
-   registers and keep the quadword alignment.  */
+   discover_homogeneous_aggregate returned for it.  A struct that is
+   passed as float, double or IBM long double elements (a homogeneous
+   aggregate under ELFv2, a struct with a single such member under
+   ELFv1) occupies the doublewords its members would as separate
+   arguments, so it is only doubleword aligned even though the struct's
+   alignment is 16 (IBM long double).  IEEE128 aggregates are passed in
+   vector registers and keep the quadword alignment.  */
 static int
 struct_align_applies (ffi_abi abi, unsigned int elt)
 {
   if ((abi & FFI_LINUX_STRUCT_ALIGN) == 0)
     return 0;
-#if _CALL_ELF == 2
   if (elt == FFI_TYPE_FLOAT || elt == FFI_TYPE_DOUBLE)
     return 0;
 #if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
   if (elt == FFI_TYPE_LONGDOUBLE
       && (abi & FFI_LINUX_LONG_DOUBLE_IEEE128) == 0)
     return 0;
-#endif
 #endif
   return 1;
 }
@@ -385,6 +430,16 @@ homogeneous:
 	      if (align > 1)
 		intarg_count = FFI_ALIGN (intarg_count, align);
 	    }
+#if _CALL_ELF == 2 && FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	  /* Like the scalar, a homogeneous aggregate of IEEE-128 long
+	     doubles is quadword aligned whatever FFI_LINUX_STRUCT_ALIGN
+	     or its alignment field says: ffi_prep_args64 steps through it
+	     16 bytes at a time and only meets gpr_end from an aligned
+	     start.  */
+	  if (elt == FFI_TYPE_LONGDOUBLE
+	      && (cif->abi & FFI_LINUX_LONG_DOUBLE_IEEE128) != 0)
+	    intarg_count = FFI_ALIGN (intarg_count, 2);
+#endif
 	  intarg_count += ((*ptr)->size + 7) / 8;
 #if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
           if (elt == FFI_TYPE_LONGDOUBLE &&
@@ -738,6 +793,9 @@ ffi_prep_args64 (extended_cif *ecif, unsigned long *const stack)
             }
 	  if ((ecif->cif->abi & FFI_LINUX_LONG_DOUBLE_128) != 0)
 	    {
+# if _CALL_ELF != 2
+	    do_ibm_longdouble:
+# endif
 	      double_tmp = (*p_argv.d)[0];
 	      if (fparg_count < NUM_FPR_ARG_REGISTERS64 && i < nfixedargs)
 		{
@@ -992,6 +1050,14 @@ ffi_prep_args64 (extended_cif *ecif, unsigned long *const stack)
               if (elt == FFI_TYPE_LONGDOUBLE &&
                   (ecif->cif->abi & FFI_LINUX_LONG_DOUBLE_IEEE128) != 0)
                 {
+		  /* Quadword aligned like the scalar, whatever
+		     FFI_LINUX_STRUCT_ALIGN says: the 16-byte steps below
+		     only meet gpr_end from an aligned start, and from an
+		     odd doubleword they would run off the GPR image into
+		     the saved registers above it.  */
+		  next_arg.p = FFI_ALIGN (next_arg.p, 16);
+		  if (next_arg.ul == gpr_end.ul)
+		    next_arg.ul = rest.ul;
                   do
                     {
                       if (vecarg_count < NUM_VEC_ARG_REGISTERS64
@@ -1042,6 +1108,10 @@ ffi_prep_args64 (extended_cif *ecif, unsigned long *const stack)
 #else
 	      if (elt == FFI_TYPE_FLOAT)
 		goto do_float;
+# if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	      else if (elt == FFI_TYPE_LONGDOUBLE && elnum == 2)
+		goto do_ibm_longdouble;
+# endif
 	      else
 		goto do_double;
 #endif
@@ -1287,6 +1357,9 @@ ffi_closure_helper_LINUX64 (ffi_cif *cif,
               if (elt == FFI_TYPE_LONGDOUBLE &&
                   (cif->abi & FFI_LINUX_LONG_DOUBLE_IEEE128) != 0)
                 {
+		  /* Quadword aligned like the scalar, whatever
+		     FFI_LINUX_STRUCT_ALIGN says; see ffi_prep_args64.  */
+		  pst = (unsigned long *) FFI_ALIGN ((size_t) pst, 16);
                   if (pvec + elnum <= end_pvec)
                     to.v = pvec;
                   else
@@ -1362,6 +1435,10 @@ ffi_closure_helper_LINUX64 (ffi_cif *cif,
 #else
 	      if (elt == FFI_TYPE_FLOAT)
 		goto do_float;
+# if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	      else if (elt == FFI_TYPE_LONGDOUBLE && elnum == 2)
+		goto do_ibm_longdouble;
+# endif
 	      else
 		goto do_double;
 #endif
@@ -1395,6 +1472,9 @@ ffi_closure_helper_LINUX64 (ffi_cif *cif,
             }
           else if ((cif->abi & FFI_LINUX_LONG_DOUBLE_128) != 0)
 	    {
+# if _CALL_ELF != 2
+	    do_ibm_longdouble:
+# endif
 	      if (pfr + 1 < end_pfr && i + 1 < nfixedargs)
 		{
 		  avalue[i] = pfr;

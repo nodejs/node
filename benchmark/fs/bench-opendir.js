@@ -20,8 +20,7 @@ async function main({ n, dir, mode, bufferSize }) {
   for (let i = 0; i < n; i++) {
     if (mode === 'async') {
       const dir = await fs.promises.opendir(fullPath, { bufferSize });
-      // eslint-disable-next-line no-unused-vars
-      for await (const entry of dir)
+      for await (const _ of dir)
         counter++;
     } else if (mode === 'callback') {
       const dir = await fs.promises.opendir(fullPath, { bufferSize });

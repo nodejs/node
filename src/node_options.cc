@@ -195,6 +195,10 @@ void PerProcessOptions::CheckProcessTimeoutOptions(
       errors->push_back(
           "--report-on-process-timeout must be used with --process-timeout");
     }
+    if (process_timeout_worker_stacks) {
+      errors->push_back("--process-timeout-worker-stacks must be used with "
+                        "--process-timeout");
+    }
     return;
   }
 
@@ -318,6 +322,15 @@ void EnvironmentOptions::CheckOptions(std::vector<std::string>* errors,
     errors->push_back("either --check or --eval can be used, not both");
   }
 
+#ifndef DISABLE_SINGLE_EXECUTABLE_APPLICATION
+  sea_vfs = sea::IsSingleExecutable() &&
+            sea::FindSingleExecutableResource().use_vfs();
+  if (!vfs_load_source.empty() && sea::IsSingleExecutable()) {
+    errors->push_back(
+        "--vfs-load cannot be used in a single executable application");
+  }
+#endif  // DISABLE_SINGLE_EXECUTABLE_APPLICATION
+
   if (!unhandled_rejections.empty() &&
       unhandled_rejections != "warn-with-error-code" &&
       unhandled_rejections != "throw" &&
@@ -365,6 +378,10 @@ void EnvironmentOptions::CheckOptions(std::vector<std::string>* errors,
       }
 
       debug_options_.allow_attaching_debugger = false;
+    }
+    if (!bench_gc.empty() && bench_gc != "none" && bench_gc != "once" &&
+        bench_gc != "sample") {
+      errors->push_back("invalid value for --bench-gc");
     }
     if (has_bench_samples && bench_samples == 0) {
       errors->push_back("--bench-samples must be greater than 0");
@@ -799,7 +816,8 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
   AddOption("--experimental-vfs",
             "experimental node:vfs module",
             BOOL_FIELD(experimental_vfs),
-            kAllowedInEnvvar);
+            kAllowedInEnvvar,
+            true);
   // Choosing the entry point is the command line's alone: an environment
   // variable must not be able to redirect what a `node <args>` invocation runs,
   // so this is rejected in NODE_OPTIONS. The source and whether to run from it
@@ -808,11 +826,12 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
   AddOption("--vfs-load",
             "mount a directory or archive as a virtual file system and run the "
             "entry point and module resolution against it instead of the real "
-            "file system (may be given once; requires --experimental-vfs)",
+            "file system (may be given once)",
             &EnvironmentOptions::vfs_load_source,
             kDisallowedInEnvvar);
   AddOption("[vfs_load_set]", "", BOOL_FIELD(vfs_load));
   Implies("--vfs-load", "[vfs_load_set]");
+  AddOption("[sea_vfs]", "", BOOL_FIELD(sea_vfs));
   AddOption("--experimental-quic",
 #ifndef OPENSSL_NO_QUIC
             "experimental QUIC support",
@@ -850,7 +869,8 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             "experimental support for importing source as text with import "
             "attributes",
             BOOL_FIELD(experimental_import_text),
-            kAllowedInEnvvar);
+            kAllowedInEnvvar,
+            true);
   AddOption("--experimental-import-meta-resolve",
             "experimental ES Module import.meta.resolve() parentURL support",
             BOOL_FIELD(experimental_import_meta_resolve),
@@ -955,6 +975,10 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
   AddOption("--frozen-intrinsics",
             "experimental frozen intrinsics support",
             BOOL_FIELD(frozen_intrinsics),
+            kAllowedInEnvvar);
+  AddOption("--hide-internal-stack-frames",
+            "omit node:internal frames from stack traces",
+            BOOL_FIELD(hide_internal_stack_frames),
             kAllowedInEnvvar);
   AddOption("--heapsnapshot-signal",
             "Generate heap snapshot on specified signal",
@@ -1136,6 +1160,12 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             false,
             OptionNamespaces::kBenchRunnerNamespace);
   Implies("--bench", "[has_bench_options]");
+  AddOption("--bench-gc",
+            "run garbage collection before measured benchmark samples",
+            &EnvironmentOptions::bench_gc,
+            kAllowedInEnvvar,
+            OptionNamespaces::kBenchRunnerNamespace);
+  Implies("--bench-gc", "[has_bench_options]");
   AddOption("--bench-isolation",
             "configures the type of benchmark isolation used in the benchmark "
             "runner",
@@ -1486,6 +1516,11 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
 
   AddOption("--napi-modules", "", NoOp{}, kAllowedInEnvvar);
 
+  AddOption("--tls-groups",
+            "set the default TLS key exchange group list (default: auto)",
+            &EnvironmentOptions::tls_groups,
+            kAllowedInEnvvar);
+
   AddOption("--tls-keylog",
             "log TLS decryption keys to named file for traffic analysis",
             &EnvironmentOptions::tls_keylog,
@@ -1805,6 +1840,10 @@ PerProcessOptionsParser::PerProcessOptionsParser(
             "print why the process is still running and exit with code 124 "
             "if it has not exited after the given duration (e.g. 30s)",
             &PerProcessOptions::process_timeout);
+  AddOption("--process-timeout-worker-stacks",
+            "also print the JavaScript stacks of Worker threads when "
+            "--process-timeout expires",
+            BOOL_FIELD(process_timeout_worker_stacks));
 
   Insert(iop, &PerProcessOptions::get_per_isolate_options);
 

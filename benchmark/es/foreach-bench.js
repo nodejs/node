@@ -12,8 +12,7 @@ function useFor(n, items, count) {
   bench.start();
   for (let i = 0; i < n; i++) {
     for (let j = 0; j < count; j++) {
-      // eslint-disable-next-line no-unused-vars
-      const item = items[j];
+      const _ = items[j];
     }
   }
   bench.end(n);
@@ -22,8 +21,8 @@ function useFor(n, items, count) {
 function useForOf(n, items) {
   bench.start();
   for (let i = 0; i < n; i++) {
-    // eslint-disable-next-line no-unused-vars, no-empty
-    for (const item of items) {}
+    // eslint-disable-next-line no-empty
+    for (const _ of items) {}
   }
   bench.end(n);
 }
@@ -32,8 +31,7 @@ function useForIn(n, items) {
   bench.start();
   for (let i = 0; i < n; i++) {
     for (const j in items) {
-      // eslint-disable-next-line no-unused-vars
-      const item = items[j];
+      const _ = items[j];
     }
   }
   bench.end(n);

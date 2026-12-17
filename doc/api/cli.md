@@ -289,7 +289,7 @@ so mounting one is gated on its own flag rather than on `--allow-fs-read` or
 `--allow-fs-write`.
 
 ```console
-$ node --experimental-vfs --permission --allow-fs-vfs app.js
+$ node --permission --allow-fs-vfs app.js
 ```
 
 ### `--allow-fs-write`
@@ -501,6 +501,25 @@ details.
 
 This flag cannot be combined with `--test`, `--watch`, `--watch-path`,
 `--check`, `--eval`, or `--interactive`.
+
+### `--bench-gc=mode`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1 - Experimental
+
+Overrides the garbage collection mode for every selected benchmark. When `mode`
+is `'once'`, a full garbage collection runs before the first measured sample.
+When `mode` is `'sample'`, a full garbage collection runs before every measured
+sample. When `mode` is `'none'`, no garbage collection is forced. Without this
+option, each benchmark uses its own `gc` value, which defaults to `'none'`.
+
+Forcing garbage collection requires the `--expose-gc` flag. With process
+isolation, `--expose-gc` is added to benchmark child processes automatically
+when `mode` is `'once'` or `'sample'`. With `--bench-isolation=none`,
+`--expose-gc` must be passed explicitly.
 
 ### `--bench-isolation=mode`
 
@@ -1434,18 +1453,6 @@ passing a second `parentURL` argument for contextual resolution.
 
 Previously gated the entire `import.meta.resolve` feature.
 
-### `--experimental-import-text`
-
-<!-- YAML
-added:
-  - v26.5.0
--->
-
-> Stability: 1.0 - Early development
-
-Enable experimental support for importing modules with
-`with { type: 'text' }`.
-
 ### `--experimental-inspector-network-resource`
 
 <!-- YAML
@@ -1668,16 +1675,6 @@ with AND, so a test must satisfy every expression to run.
 
 A malformed expression causes the test runner to exit with a non-zero status
 before running any tests.
-
-### `--experimental-vfs`
-
-<!-- YAML
-added: v26.4.0
--->
-
-> Stability: 1 - Experimental
-
-Enable the experimental [`node:vfs`][] module.
 
 ### `--experimental-vm-modules`
 
@@ -1950,6 +1947,41 @@ added: v0.1.3
 
 Print node command-line options.
 The output of this option is less detailed than this document.
+
+### `--hide-internal-stack-frames`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Collapse stack frames that originate from Node.js internal modules (those
+whose file name starts with `node:internal/`), and from the wrapper scripts
+Node.js generates around [`--eval`][] and stdin input, in printed stack
+traces. Each
+run of consecutive internal frames is replaced with a single
+`at <node:internal> (N frames hidden)` line. Frames from user code and from
+public built-in modules such as `node:fs` are kept.
+
+```console
+$ node --hide-internal-stack-frames -e "require('node:fs').readFileSync('missing')"
+...
+Error: ENOENT: no such file or directory, open 'missing'
+    at Object.openSync (node:fs:779:18)
+    at Object.readFileSync (node:fs:625:35)
+    at [eval]:1:20
+    at <node:internal> (7 frames hidden) {
+...
+```
+
+This applies to `error.stack` and to the stack traces Node.js prints itself,
+such as those from [`--trace-uncaught`][], [`--trace-exit`][],
+[`--trace-sync-io`][], [`--process-timeout`][], and the JavaScript stack in a
+[diagnostic report][].
+
+Frames are collapsed after V8 collects them, so a trace still contains at most
+[`Error.stackTraceLimit`][] frames. The flag affects only the default
+formatter: an `Error.prepareStackTrace` function set by the user still
+receives every frame, and [`util.getCallSites()`][] is unaffected.
 
 ### `--icu-data-dir=file`
 
@@ -2293,6 +2325,18 @@ added: v21.2.0
 
 Disable exposition of [Navigator API][] on the global scope.
 
+### `--no-experimental-import-text`
+
+<!-- YAML
+added: v26.5.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67778
+    description: Text imports are unflagged but still experimental.
+-->
+
+Disable importing modules with `with { type: 'text' }`.
+
 ### `--no-experimental-repl-await`
 
 <!-- YAML
@@ -2337,7 +2381,19 @@ changes:
     description: SQLite is unflagged but still experimental.
 -->
 
-Disable the experimental [`node:sqlite`][] module.
+Disable the [`node:sqlite`][] module.
+
+### `--no-experimental-vfs`
+
+<!-- YAML
+added: v26.4.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/66318
+    description: VFS is unflagged but still experimental.
+-->
+
+Disable the experimental [`node:vfs`][] module and `--vfs-load`.
 
 ### `--no-experimental-websocket`
 
@@ -2667,13 +2723,59 @@ changes:
 
 Identical to `-e` but prints the result.
 
+### `--process-timeout-worker-stacks`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.1 - Active development
+
+When [`--process-timeout`][] expires, also prints what each [`Worker`][] thread,
+including Workers created by other Workers, was doing and which resources were
+keeping its event loop alive to stderr, after the summary for the main thread:
+
+```console
+$ node --process-timeout=5s --process-timeout-worker-stacks app.js
+(node:25418) Process timed out after 5s (--process-timeout). Exiting with code 124.
+Main thread was not executing JavaScript.
+Resources keeping the event loop alive:
+    Worker (thread 2, name 'WorkerThread')
+    Worker (thread 1, name 'compute')
+Worker thread 1 (name 'compute') was executing JavaScript:
+    at spin (/home/user/compute.js:3:3)
+    at /home/user/compute.js:6:1
+    at node:internal/modules/cjs/loader:1989:14
+    at node:internal/modules/cjs/loader:2129:10
+    at node:internal/modules/cjs/loader:1711:32
+    at node:internal/modules/cjs/loader:1501:12
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at executeUserEntryPoint (node:internal/modules/run_main:166:5)
+    at node:internal/main/worker_thread:247:26
+    at [nodejs.internal.kHybridDispatch] (node:internal/event_target:876:20)
+No resources keeping its event loop alive were found.
+Worker thread 2 (name 'WorkerThread') was not executing JavaScript.
+Resources keeping its event loop alive:
+    Timeout (next due in 28ms)
+```
+
+Worker threads that do not respond within two seconds, for example because
+they are blocked in a synchronous operation such as
+[`child_process.execSync()`][], are listed without a stack trace or
+resources. Requires
+[`--process-timeout`][].
+
 ### `--process-timeout=duration`
 
 <!-- YAML
 added: v26.11.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67506
+    description: The flag is no longer experimental.
 -->
 
-> Stability: 1.1 - Active development
+> Stability: 2 - Stable
 
 Exits the process with code `124` if it is still running after `duration`,
 measured from the start of the process. `duration` is a positive integer
@@ -2693,7 +2795,9 @@ Resources keeping the event loop alive:
 ```
 
 If the main thread was executing JavaScript, its stack trace is printed instead.
-Use [`--report-on-process-timeout`][] to also generate a [diagnostic report][].
+Use [`--process-timeout-worker-stacks`][] to also print the stack traces of
+Worker threads, and [`--report-on-process-timeout`][] to also generate a
+[diagnostic report][].
 
 The process exits without emitting the `'beforeExit'` and `'exit'` events, as
 the JavaScript code may be what keeps the process running. Code coverage and
@@ -2851,9 +2955,13 @@ error.
 
 <!-- YAML
 added: v26.11.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67506
+    description: The flag is no longer experimental.
 -->
 
-> Stability: 1.1 - Active development
+> Stability: 2 - Stable
 
 Enables the report to be generated when [`--process-timeout`][] expires, in
 addition to the summary printed to stderr. Useful to inspect the JavaScript
@@ -2956,6 +3064,9 @@ forked processes, or clustered processes.
 <!-- YAML
 added: v22.0.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67736
+    description: Forwards signals to the script and propagates its exit status.
   - version: v26.9.0
     pr-url: https://github.com/nodejs/node/pull/64606
     description: Passing `--run` without a command lists the available scripts.
@@ -3031,6 +3142,21 @@ The following environment variables are set when running a script with `--run`:
 
 Environment variables loaded from a file with [`--env-file`][] are not applied
 to the command executed by `--run`.
+
+#### Signals and exit codes
+
+`node --run` exits with the exit code of the script, or with the signal that
+terminated it. If the script was terminated by a signal whose default action
+dumps core (such as `SIGSEGV` or `SIGABRT`), `node --run` instead exits with
+code 128 plus the signal number.
+
+On POSIX, `node --run` forwards `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT`
+to the script and waits for it to exit. In a terminal, <kbd>Ctrl</kbd>+<kbd>C</kbd> already reaches the script, so `node --run` does
+not forward it a second time.
+
+The script runs in a shell, which forwarded signals reach. For a compound
+command such as `build && start`, the signal may not reach `start`. Use `exec`
+(`build && exec start`) so that it does.
 
 ### `--secure-heap-min=n`
 
@@ -3467,6 +3593,15 @@ added: v4.0.0
 Specify an alternative default TLS cipher list. Requires Node.js to be built
 with crypto support (default).
 
+### `--tls-groups=list`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Set [`tls.DEFAULT_ECDH_CURVE`][], the default colon-separated list of TLS
+groups used for key agreement. **Default:** `'auto'`.
+
 ### `--tls-keylog=file`
 
 <!-- YAML
@@ -3895,11 +4030,13 @@ added: v26.10.0
 
 * `source` {string} A directory or an archive file to mount and run.
 
-Requires [`--experimental-vfs`][]. May be given at most once.
+May be given at most once.
 
 Mounts `source` as a virtual file system ([`node:vfs`][]), and runs the entry
 point and all subsequent `require()`/`import` resolution against that mount
-rather than the real file system. The mount is placed at a reserved mount point
+rather than the real file system. This option is unavailable when
+`--no-experimental-vfs` disables [`node:vfs`][]. The mount is placed at a
+reserved mount point
 assigned by Node.js, so it never shadows real paths and no target can be
 chosen. The entry point is taken from the mount the same way `node <directory>`
 takes one: the mount's own `package.json` `"main"`, or `index.js`. Any
@@ -3930,18 +4067,21 @@ same thing in all of them.
 
 A worker created with its own `execArgv` inherits none of the parent's options,
 and so does not mount the source at all. To run a script from the mount, such a
-worker must be given the same options again, `--experimental-vfs` and
-`--vfs-load`; without them, that thread has no mount for the script to come
-from, and the worker fails to load it. `--experimental-vfs` is also what makes
-[`node:vfs`][] available to the worker's own code. A worker whose script comes
-from anywhere else, such as the real file system, needs nothing added.
+worker must be given `--vfs-load` again; without it, that thread has no mount
+for the script to come from, and the worker fails to load it. [`node:vfs`][] is
+available to worker code without an experimental flag. A worker whose script
+comes from anywhere else, such as the real file system, needs nothing added.
 
 `--vfs-load` is not permitted in [`NODE_OPTIONS`][]: which entry point runs is
 the command line's decision, and the environment must not be able to redirect
 it.
 
+`--vfs-load` cannot be used in a [single executable application][]: its entry
+point is the `"main"` it was built with, and with `"useVfs"` its own virtual
+file system is mounted at the mount point reserved for `--vfs-load`.
+
 ```console
-$ node --experimental-vfs --vfs-load=app.zip
+$ node --vfs-load=app.zip
 ```
 
 ### `--watch`
@@ -4218,6 +4358,7 @@ one is included in the list below.
 * `--allow-openssl-store`
 * `--allow-wasi`
 * `--allow-worker`
+* `--bench-gc`
 * `--bench-isolation`
 * `--bench-name-pattern`
 * `--bench-reporter-destination`
@@ -4247,7 +4388,6 @@ one is included in the list below.
 * `--experimental-dtls`
 * `--experimental-eventsource`
 * `--experimental-import-meta-resolve`
-* `--experimental-import-text`
 * `--experimental-json-modules`
 * `--experimental-loader`
 * `--experimental-modules`
@@ -4261,7 +4401,6 @@ one is included in the list below.
 * `--experimental-strip-private-modules`
 * `--experimental-test-isolation`
 * `--experimental-top-level-await`
-* `--experimental-vfs`
 * `--experimental-vm-modules`
 * `--experimental-wasi-unstable-preview1`
 * `--experimental-web-worker`
@@ -4275,6 +4414,7 @@ one is included in the list below.
 * `--heap-prof`
 * `--heapsnapshot-near-heap-limit`
 * `--heapsnapshot-signal`
+* `--hide-internal-stack-frames`
 * `--http-parser`
 * `--icu-data-dir`
 * `--import`
@@ -4294,9 +4434,11 @@ one is included in the list below.
 * `--no-deprecation`
 * `--no-experimental-ffi`
 * `--no-experimental-global-navigator`
+* `--no-experimental-import-text`
 * `--no-experimental-repl-await`
 * `--no-experimental-sqlite`
 * `--no-experimental-strip-types`
+* `--no-experimental-vfs`
 * `--no-experimental-websocket`
 * `--no-experimental-webstorage`
 * `--no-extra-info-on-fatal-exception`
@@ -4353,6 +4495,7 @@ one is included in the list below.
 * `--throw-deprecation`
 * `--title`
 * `--tls-cipher-list`
+* `--tls-groups`
 * `--tls-keylog`
 * `--tls-max-v1.2`
 * `--tls-max-v1.3`
@@ -4895,8 +5038,8 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [`--enable-fips`]: #--enable-fips
 [`--env-file-if-exists`]: #--env-file-if-existsfile
 [`--env-file`]: #--env-filefile
+[`--eval`]: #-e---eval-script
 [`--experimental-sea-config`]: single-executable-applications.md#1-generating-single-executable-preparation-blobs
-[`--experimental-vfs`]: #--experimental-vfs
 [`--heap-prof-dir`]: #--heap-prof-dir
 [`--import`]: #--importmodule
 [`--no-require-module`]: #--no-require-module
@@ -4904,10 +5047,14 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [`--openssl-config`]: #--openssl-configfile
 [`--preserve-symlinks`]: #--preserve-symlinks
 [`--print`]: #-p---print-script
+[`--process-timeout-worker-stacks`]: #--process-timeout-worker-stacks
 [`--process-timeout`]: #--process-timeoutduration
 [`--redirect-warnings`]: #--redirect-warningsfile
 [`--report-on-process-timeout`]: #--report-on-process-timeout
 [`--require`]: #-r---require-module
+[`--trace-exit`]: #--trace-exit
+[`--trace-sync-io`]: #--trace-sync-io
+[`--trace-uncaught`]: #--trace-uncaught
 [`--use-env-proxy`]: #--use-env-proxy
 [`--use-system-ca`]: #--use-system-ca
 [`--watch`]: #--watch
@@ -4919,12 +5066,14 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`]: errors.md#err_unsupported_node_modules_type_stripping
 [`ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`]: errors.md#err_unsupported_typescript_syntax
 [`ERR_WEBASSEMBLY_NOT_SUPPORTED`]: errors.md#err_webassembly_not_supported
+[`Error.stackTraceLimit`]: errors.md#errorstacktracelimit
 [`NODE_OPTIONS`]: #node_optionsoptions
 [`NODE_USE_ENV_PROXY=1`]: #node_use_env_proxy1
 [`NODE_V8_COVERAGE=dir`]: #node_v8_coveragedir
 [`NO_COLOR`]: https://no-color.org
 [`RealFSProvider`]: vfs.md#class-realfsprovider
 [`Web Storage`]: https://developer.mozilla.org/en-US/docs/Web/API/Web_Storage_API
+[`Worker`]: worker_threads.md#class-worker
 [`YoungGenerationSizeFromSemiSpaceSize`]: https://chromium.googlesource.com/v8/v8.git/+/refs/tags/10.3.129/src/heap/heap.cc#328
 [`ZipProvider`]: vfs.md#class-zipprovider
 [`child_process.execSync()`]: child_process.md#child_processexecsynccommand-options
@@ -4944,9 +5093,11 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [`permission.drop()`]: permissions.md#permissiondropscope-reference
 [`process.setUncaughtExceptionCaptureCallback()`]: process.md#processsetuncaughtexceptioncapturecallbackfn
 [`session.connectToMainThread()`]: inspector.md#sessionconnecttomainthread
+[`tls.DEFAULT_ECDH_CURVE`]: tls.md#tlsdefault_ecdh_curve
 [`tls.DEFAULT_MAX_VERSION`]: tls.md#tlsdefault_max_version
 [`tls.DEFAULT_MIN_VERSION`]: tls.md#tlsdefault_min_version
 [`unhandledRejection`]: process.md#event-unhandledrejection
+[`util.getCallSites()`]: util.md#utilgetcallsitesframecount-options
 [`v8.startupSnapshot.addDeserializeCallback()`]: v8.md#v8startupsnapshotadddeserializecallbackcallback-data
 [`v8.startupSnapshot.setDeserializeMainFunction()`]: v8.md#v8startupsnapshotsetdeserializemainfunctioncallback-data
 [`v8.startupSnapshot` API]: v8.md#startup-snapshot-api

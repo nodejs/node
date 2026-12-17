@@ -75,7 +75,7 @@ const windowCaps = {
   const clientSession = await connect(serverEndpoint.address);
   await clientSession.opened;
 
-  const stream = await clientSession.createBidirectionalStream();
+  const stream = clientSession.createBidirectionalStream();
 
   // Assert the sender actually hit the window. Without this the test could
   // pass trivially if the windows were silently widened, and we would lose
@@ -84,7 +84,7 @@ const windowCaps = {
 
   stream.setBody(payload);
 
-  for await (const _ of stream) { /* drain */ } // eslint-disable-line no-unused-vars
+  for await (const _ of stream) { /* drain */ }
   await Promise.all([stream.closed, serverDone.promise]);
   await clientSession.close();
   await serverEndpoint.close();
@@ -111,7 +111,7 @@ const windowCaps = {
   const clientSession = await connect(serverEndpoint.address);
   await clientSession.opened;
 
-  const stream = await clientSession.createUnidirectionalStream();
+  const stream = clientSession.createUnidirectionalStream();
   stream.onblocked = mustCallAtLeast(1);
   stream.setBody(payload);
 
