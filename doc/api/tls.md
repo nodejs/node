@@ -872,6 +872,15 @@ added: v0.5.3
 The `server.addContext()` method adds a secure context that will be used if
 the client request's SNI name matches the supplied `hostname` (or wildcard).
 
+If the context includes a certificate, it uses its own CA trust store instead
+of the server's. If `ca` is omitted, the default trusted CAs are used. Set
+`ca` (and `crl` if needed) on the context itself to authenticate client
+certificates against a private CA; the server's `ca` and `crl` options are not
+inherited. If the context has no certificate, a `ca` still replaces the trust
+store, while a `crl` without a `ca` is added to the current trust store, as
+for [`tlsSocket.setKeyCert()`][]. A context with no certificate, `ca`, or `crl`
+leaves the trust store unchanged.
+
 When there are multiple matching contexts, the most recently added one is
 used.
 
@@ -2442,6 +2451,8 @@ changes:
     If `callback` is called with a falsy `ctx` argument, the default secure
     context of the server will be used. If `SNICallback` wasn't provided the
     default callback with high-level API will be used (see below).
+    See [`server.addContext()`][] for how the returned context's CA trust store
+    is used.
   * `ticketKeys` {Buffer} 48-bytes of cryptographically strong pseudorandom
     data. See [Session Resumption][] for more information.
   * `pskCallback` {Function} For TLS-PSK negotiation, see [Pre-shared keys][].
@@ -2838,6 +2849,7 @@ added: v0.11.3
 [`tlsSocket.getEphemeralKeyInfo()`]: #tlssocketgetephemeralkeyinfo
 [`tlsSocket.getNegotiatedGroup()`]: #tlssocketgetnegotiatedgroup
 [`tlsSocket.renegotiate()`]: #tlssocketrenegotiateoptions-callback
+[`tlsSocket.setKeyCert()`]: #tlssocketsetkeycertcontext
 [`x509.checkHost()`]: crypto.md#x509checkhostname-options
 [asn1.js]: https://www.npmjs.com/package/asn1.js
 [certificate object]: #certificate-object
