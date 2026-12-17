@@ -554,6 +554,13 @@ bool CipherBase::InitAuthenticated(const char* cipher_type,
 #ifdef EVP_CHACHAPOLY_TLS_TAG_LEN
     } else if (ctx_.isChaCha20Poly1305()) {
       auth_tag_len = EVP_CHACHAPOLY_TLS_TAG_LEN;
+      // The provider needs the expected length to detect a missing tag at
+      // final(): https://github.com/nodejs/node/issues/45874.
+      if (!ctx_.setAeadTagLength(auth_tag_len)) {
+        THROW_ERR_CRYPTO_INVALID_AUTH_TAG(
+            env(), "Invalid authentication tag length: %u", auth_tag_len);
+        return false;
+      }
 #endif
     } else {
       THROW_ERR_CRYPTO_INVALID_AUTH_TAG(
