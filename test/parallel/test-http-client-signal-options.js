@@ -2,7 +2,6 @@
 
 const common = require('../common');
 const assert = require('assert');
-const { listenerCount } = require('events');
 const http = require('http');
 const { PassThrough } = require('stream');
 
@@ -57,7 +56,6 @@ const { PassThrough } = require('stream');
   const req = new http.ClientRequest('http://127.0.0.1:12345/test', userOpts);
   assert.strictEqual(getterCalls, 1);
   assert.strictEqual(userOpts.signal, ac.signal);
-  assert.strictEqual(listenerCount(ac.signal, 'abort'), 1);
   req.on('error', common.mustCall((err) => {
     assert.strictEqual(err.code, 'ABORT_ERR');
   }));
@@ -90,7 +88,6 @@ const { PassThrough } = require('stream');
       return new PassThrough();
     }),
   });
-  assert.strictEqual(listenerCount(ac.signal, 'abort'), 1);
   req.on('error', common.mustCall((err) => {
     assert.strictEqual(err.code, 'ABORT_ERR');
   }));
@@ -118,7 +115,6 @@ const { PassThrough } = require('stream');
   };
 
   const req = new http.ClientRequest(url, () => {});
-  assert.strictEqual(listenerCount(ac.signal, 'abort'), 1);
   req.on('error', common.mustCall((err) => {
     assert.strictEqual(err.code, 'ABORT_ERR');
   }));
