@@ -1867,10 +1867,21 @@ def host_arch_cc():
 
 
 def host_arch_win():
-  """Host architecture check using environ vars (better way to do this?)"""
-
   observed_arch = os.environ.get('PROCESSOR_ARCHITECTURE', 'AMD64')
   arch = os.environ.get('PROCESSOR_ARCHITEW6432', observed_arch)
+
+  if arch == 'AMD64':
+    # An emulated x64 Python on Windows on Arm also reports AMD64.
+    import ctypes
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    query = getattr(kernel32, 'IsWow64Process2', None)
+    if query is not None:
+      process_machine, native_machine = ctypes.c_ushort(), ctypes.c_ushort()
+      current_process = ctypes.c_void_p(-1)  # GetCurrentProcess() pseudo-handle.
+      if not query(current_process, ctypes.byref(process_machine), ctypes.byref(native_machine)):
+        raise ctypes.WinError(ctypes.get_last_error())
+      if native_machine.value == 0xAA64:  # IMAGE_FILE_MACHINE_ARM64
+        return 'arm64'
 
   matchup = {
     'AMD64'  : 'x64',
