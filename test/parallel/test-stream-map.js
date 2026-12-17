@@ -328,7 +328,6 @@ function createDependentPromises(n) {
         return item;
       }, { concurrency: 2 })
       .map((item) => {
-        // eslint-disable-next-line no-unused-vars
         for (const [_, resolve] of promises) {
           resolve();
         }
@@ -357,4 +356,14 @@ function createDependentPromises(n) {
   // Test result is a Readable
   const stream = Readable.from([1, 2, 3, 4, 5]).map((x) => x);
   assert.strictEqual(stream.readable, true);
+}
+
+{
+  // Already aborted AbortSignal on an empty stream
+  const stream = Readable.from([]).map(common.mustNotCall(), {
+    signal: AbortSignal.abort(),
+  });
+  assert.rejects(stream.toArray(), {
+    name: 'AbortError',
+  }).then(common.mustCall());
 }

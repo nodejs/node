@@ -1,4 +1,4 @@
-// Flags: --experimental-vfs --expose-internals
+// Flags: --disable-warning=ExperimentalWarning --expose-internals
 'use strict';
 
 // RealFileHandle: sync and async file-handle operations, plus EBADF
@@ -13,7 +13,7 @@ const vfs = require('node:vfs');
 const { getVirtualFd } = require('internal/vfs/fd');
 
 tmpdir.refresh();
-const root = path.join(tmpdir.path, 'real-handle');
+const root = tmpdir.resolve('real-handle');
 fs.mkdirSync(root, { recursive: true });
 const myVfs = vfs.create(new vfs.RealFSProvider(root));
 

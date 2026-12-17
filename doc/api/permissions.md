@@ -121,6 +121,8 @@ API call to drop permissions at runtime. This operation is **irreversible**.
 
 When called without a reference, the entire scope is dropped. When called
 with a reference, only the permission for that specific resource is revoked.
+The reference must not be an empty string or an empty `Uint8Array`; otherwise
+an `ERR_INVALID_ARG_VALUE` error is thrown.
 Dropping a permission only affects future access checks. It does not close or
 revoke access to resources that are already open, such as file descriptors,
 network sockets, child processes, or worker threads. Applications are
@@ -282,6 +284,13 @@ both to the top-level `node:fs` functions and to the equivalent
 `FileHandle` methods, and currently includes `fsync`/`fdatasync`,
 `fchmod`, `fchown`, and `futimes` (and their synchronous variants).
 
+Creating symbolic links with `fs.symlink()`, `fs.symlinkSync()`, or
+`fsPromises.symlink()` fails with `ERR_ACCESS_DENIED` unless both
+`--allow-fs-read=*` and `--allow-fs-write=*` are granted, because a symbolic
+link can point outside the granted paths. Granting a specific directory to both
+flags is not enough. `fs.symlinkSync()` throws the error, `fs.symlink()` passes
+it to its callback, and `fsPromises.symlink()` rejects with it.
+
 #### Configuration file support
 
 In addition to passing permission flags on the command line, they can also be
@@ -388,7 +397,12 @@ There are constraints you need to know before using this system:
 * OpenSSL engines cannot be requested at runtime when the Permission
   Model is enabled, affecting the built-in crypto, https, and tls modules.
 * Run-Time Loadable Extensions cannot be loaded when the Permission Model is
-  enabled, affecting the sqlite module.
+  enabled, affecting the sqlite module. In [audit mode](#audit-mode) they can
+  be enabled and loaded, and `database.loadExtension()` publishes a message
+  when the extension path is not covered by `--allow-fs-read`.
+* SQLite [URI filenames][] are disabled when the Permission Model is enabled.
+  The `node:sqlite` module rejects {URL} objects and paths starting with
+  `file:`, and `ATTACH DATABASE` treats such names as plain file paths.
 * Using existing file descriptors via the `node:fs` module bypasses the
   Permission Model.
 
@@ -425,6 +439,7 @@ Developers relying on --permission to sandbox untrusted code should be aware tha
   been granted contain relative symbolic links.
 
 [Security Policy]: https://github.com/nodejs/node/blob/main/SECURITY.md
+[URI filenames]: https://www.sqlite.org/uri.html
 [`--allow-addons`]: cli.md#--allow-addons
 [`--allow-child-process`]: cli.md#--allow-child-process
 [`--allow-ffi`]: cli.md#--allow-ffi

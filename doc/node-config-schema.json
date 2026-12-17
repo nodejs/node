@@ -54,6 +54,10 @@
               "type": "boolean",
               "description": "launch benchmark runner on startup"
             },
+            "bench-gc": {
+              "type": "string",
+              "description": "run garbage collection before measured benchmark samples"
+            },
             "bench-isolation": {
               "type": "string",
               "description": "configures the type of benchmark isolation used in the benchmark runner"
@@ -194,6 +198,10 @@
             "async-context-frame": {
               "type": "boolean",
               "description": "Improve AsyncLocalStorage performance with AsyncContextFrame"
+            },
+            "bench-gc": {
+              "type": "string",
+              "description": "run garbage collection before measured benchmark samples"
             },
             "bench-isolation": {
               "type": "string",
@@ -477,6 +485,10 @@
             "heapsnapshot-signal": {
               "type": "string",
               "description": "Generate heap snapshot on specified signal"
+            },
+            "hide-internal-stack-frames": {
+              "type": "boolean",
+              "description": "omit node:internal frames from stack traces"
             },
             "icu-data-dir": {
               "type": "string",
@@ -809,6 +821,10 @@
             "tls-cipher-list": {
               "type": "string",
               "description": "use an alternative default TLS cipher list"
+            },
+            "tls-groups": {
+              "type": "string",
+              "description": "set the default TLS key exchange group list (default: auto)"
             },
             "tls-keylog": {
               "type": "string",

@@ -1,5 +1,5 @@
 
-libffi-3.8.2 was released on November 25, 2026.
+libffi-3.8.3 was released on December 4, 2026.
 
 
 What is libffi?
@@ -200,6 +200,78 @@ History
 =======
 
 See the git log for details at http://github.com/libffi/libffi.
+
+    3.8.3 December-4-2026
+        Closures: harden the static trampoline and dual-mapped
+          allocators against file substitution, descriptor reuse, fork,
+          exec and unbounded growth.  ffi_closure_alloc now fails under
+          descriptor or memory shortage rather than fall back to writable
+          and executable memory (GHSA-26w4-x7cp-hqrf, GHSA-c53h-r358-jq5p,
+          GHSA-crmr-jj5p-g9m9, GHSA-jcw7-j6f7-7f6c, GHSA-jrcv-gw2r-69p2,
+          GHSA-p4qf-9qp5-wr7m, GHSA-vxrh-9x7w-f873, GHSA-x484-2v5q-wpf4).
+        ffi_prep_cif, ffi_get_struct_offsets and the raw API: return
+          FFI_BAD_TYPEDEF for structs nested more than 256 deep and for
+          degenerate nested aggregates; fix union layout and raw argument
+          sizes (GHSA-rg7h-586f-j3jq, GHSA-r9g2-p4xg-w9rm,
+          GHSA-jv63-53jg-w9c4, GHSA-93cv-5wh7-x97j, GHSA-8m94-mxq7-rgvq).
+        ffi_call: stop leaking stale stack bytes into struct results
+          through unused argument registers (GHSA-vw6q-85pv-vhgp).
+        x86: fix __int128 closure arguments on x86-64, raw calls and raw
+          closures on i386, fastcall under MSVC, and small struct returns
+          on Darwin and the BSDs (GHSA-x75f-6hch-vwvj,
+          GHSA-658h-m3hx-82cw, GHSA-6j85-qw7c-jx5m, GHSA-vvfm-pfc8-2v7c,
+          GHSA-q9m4-8x8q-7j2h, GHSA-3wq2-9wh7-q55f).
+        AArch64 and ARM: fix variadic calls on arm64_32 and Windows, Go
+          closures with pointer authentication, VFP arguments that
+          overflow to the stack, and struct returns on 32-bit iOS and
+          watchOS (GHSA-h52h-3759-xqm4, GHSA-jcm7-p6wr-hfvc,
+          GHSA-r95v-2vw6-fhgg, GHSA-vp66-qmjw-4c67, GHSA-4wcj-4jp8-2hcj,
+          GHSA-j5wr-9gx4-wfvp, GHSA-jjr5-g9h2-6rg9, GHSA-h8mr-643h-pxv2).
+        PowerPC: fix struct alignment, homogeneous aggregates and long
+          double handling on Linux; map ELFv1 closures non-executable
+          (GHSA-2px9-vcxp-8vvf, GHSA-722c-22fv-c8c2, GHSA-77cv-g7wq-956w,
+          GHSA-m77m-mfq6-4q44, GHSA-qmw4-fc8v-qhp2).
+        PowerPC Darwin and AIX: fix struct layout and sizing, long
+          double and nested float struct arguments (GHSA-3c69-f74q-6j4w,
+          GHSA-mc4m-mrcj-873f, GHSA-65pg-wjv4-hcg8, GHSA-fmx6-3569-fxwp,
+          GHSA-phv8-5583-cpm7, GHSA-3768-f4h6-mc9f, GHSA-5q3x-q3j3-crqq,
+          GHSA-j448-7jm3-3646, GHSA-h6m9-v87c-hv9x).
+        MIPS and SPARC64: fix long double, integer complex and aligned
+          struct arguments, and closure struct padding
+          (GHSA-4rw4-cjgp-f67q, GHSA-7h77-7p98-xvjp, GHSA-fc52-fqjv-qgxf,
+          GHSA-p3p7-wm2f-8x9h, GHSA-xxmg-fqfm-rc76, GHSA-rp9f-q7gw-h768).
+        RISC-V and LoongArch: fix emulated unions, discarded results,
+          float+int struct results and struct argument copies
+          (GHSA-32vc-xp8w-c7g4, GHSA-7j9f-98wq-3q69, GHSA-2x2m-r343-wq32,
+          GHSA-mj95-3cxf-vh6w, GHSA-rxq3-66x8-h25f).
+        WebAssembly: fix variadic argument layout and padded unions
+          (GHSA-496g-xr45-r65g, GHSA-529m-c54w-f2mx).
+        m68k: fix small struct and floating-point returns from calls and
+          closures (GHSA-3364-pfq9-hr35, GHSA-73rr-g5cx-9vv5,
+          GHSA-7pm3-9p5h-6jx2, GHSA-mfj5-g22f-8hr6, GHSA-rp3f-3774-6cw8).
+        Other ports (ARC, AVR32, CRIS, C-SKY, FR-V, IA-64, KVX, Meta,
+          MicroBlaze, OpenRISC, PA-RISC, SH, SH-5, Xtensa): fix
+          out-of-bounds reads and writes in argument and result
+          marshalling (GHSA-4h3f-ccxx-93fj, GHSA-rh9g-99qh-jqh7,
+          GHSA-p5g4-rcpp-fmxr, GHSA-6mqv-f389-qqfp, GHSA-vhp7-44f9-gp2g,
+          GHSA-p5vv-6gc6-g2qm, GHSA-4974-p6mw-j6c4, GHSA-836r-pf7m-9h2g,
+          GHSA-8vw3-2vmw-q49v, GHSA-c9q4-86gv-65mm, GHSA-vrg6-8crj-fj5h,
+          GHSA-qmvf-hpvp-9c7m, GHSA-35xq-j76p-6xxr, GHSA-fqmg-5fgh-qxh8,
+          GHSA-gr8m-rp95-5qgx, GHSA-gh7f-rmhg-8xfp, GHSA-jff3-c46r-53v3).
+        Static trampolines: find libffi's file through the dynamic
+          loader when the /proc/self/maps path is unusable (#1084).
+        hppa: fix closures in static executables that export symbols.
+        i386: give closures aligned copies of under-aligned arguments
+          (#1088).
+        LoongArch: fix over-aligned aggregate arguments (#1089).
+        x86-64: return a struct of one binary128 long double in %xmm0
+          (#1076).
+        x86: fix raw closures built with MSVC (#1074).
+        aarch64: fix ffi_call in MSVC /RTC1 debug builds (#1059).
+        MIPS N32/N64: fix struct and complex returns and arguments
+          (#1071).
+        powerpc64 ELFv1: pass a struct of one IBM long double like the
+          scalar.
 
     3.8.2 November-25-2026
         x86-64: reject vector types under the Win64 ABIs on non-Windows

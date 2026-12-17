@@ -109,6 +109,10 @@
 #define FFI_TYPE_STRUCT_DF     189
 #define FFI_TYPE_STRUCT_SMALL  93
 #define FFI_TYPE_STRUCT_SMALL2 109
+/* A struct of one 128-bit long double is returned in $f0 and $f1, not in
+   $f0 and $f2 like a long double: (FFI_TYPE_LONGDOUBLE << 4) +
+   FFI_TYPE_STRUCT.  */
+#define FFI_TYPE_STRUCT_LD     77
 
 #define FFI_TYPE_COMPLEX_SMALL    95
 #define FFI_TYPE_COMPLEX_SMALL2   111
