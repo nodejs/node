@@ -881,6 +881,14 @@ store, while a `crl` without a `ca` is added to the current trust store, as
 for [`tlsSocket.setKeyCert()`][]. A context with no certificate, `ca`, or `crl`
 leaves the trust store unchanged.
 
+Apart from the CA trust store behavior described above, only the certificate,
+private key, certificate chain, and `certificateCompression` of a context
+selected through SNI are used. Other options, such as `ciphers`, `sigalgs`,
+`ecdhCurve`, `dhparam`, `minVersion`, `maxVersion`, `secureOptions`,
+`honorCipherOrder`, `ticketKeys`, `sessionTimeout`, and `sessionIdContext`,
+are taken from the server's own context, so set them in the options passed to
+[`tls.createServer()`][].
+
 When there are multiple matching contexts, the most recently added one is
 used.
 
@@ -2451,6 +2459,7 @@ changes:
     If `callback` is called with a falsy `ctx` argument, the default secure
     context of the server will be used. If `SNICallback` wasn't provided the
     default callback with high-level API will be used (see below).
+    Only some options of `ctx` are used (see [`server.addContext()`][]).
     See [`server.addContext()`][] for how the returned context's CA trust store
     is used.
   * `ticketKeys` {Buffer} 48-bytes of cryptographically strong pseudorandom
