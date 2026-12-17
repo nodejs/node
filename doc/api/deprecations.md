@@ -927,6 +927,7 @@ changes:
 Type: Documentation-only
 
 The [`require.extensions`][] property is deprecated.
+Use [`module.registerHooks()`][] to customize module loading instead.
 
 ### DEP0040: `node:punycode` module
 
@@ -4738,6 +4739,86 @@ Type: Documentation-only
 `node:sqlite`'s `StatementSync` class was renamed to `Statement`.
 `StatementSync` is kept as a deprecated alias. Use `Statement` instead.
 
+### DEP0212: `util.TextDecoder` and `util.TextEncoder`
+
+<!-- YAML
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67461
+    description: Documentation-only deprecation.
+-->
+
+Type: Documentation-only
+
+`node:util`'s `util.TextDecoder` and `util.TextEncoder` are deprecated.
+Use global `TextDecoder` and `TextEncoder` instead.
+
+### DEP0213: TLS renegotiation
+
+<!-- YAML
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67532
+    description: Documentation-only deprecation
+                 with `--pending-deprecation` support.
+-->
+
+Type: Documentation-only (supports [`--pending-deprecation`][])
+
+TLS renegotiation is deprecated and will be disabled by default in future.
+This functionality will be largely removed in a subsequent release. Only a
+client accepting server-initiated renegotiation requests is expected to
+remain supported, and on an opt-in basis for legacy server compatibility.
+
+This only affects TLS 1.2. TLS 1.3 removed renegotiation from the standard,
+and so this has never been supported.
+
+Avoid using TLS renegotiation. A server that needs a client certificate should
+request it in the initial configuration, with the `requestCert` option of
+[`tls.createServer()`][]. A client that needs to change the configuration of
+an existing connection should create a new connection.
+
+This affects multiple TLS APIs:
+
+* Node.js TLS clients needing to initiate renegotiation locally, or accept
+  renegotiation requested by the server, should opt in by setting the
+  `allowRenegotiation` option of [`tls.connect()`][].
+* Node.js TLS servers needing to initiate renegotiation locally, or accept
+  renegotiation requested by the client, should opt in by setting the
+  `allowRenegotiation` option of [`tls.createServer()`][].
+  If renegotiation by clients is removed in future, setting this option to
+  `true` on a server will throw an error.
+* In either case, initiating renegotiation ([`tlsSocket.renegotiate()`][])
+  should be avoided by using alternative mechanisms. When renegotiation is
+  disabled by default this method will only work on connections created
+  with the `allowRenegotiation` option, and will throw an error if not.
+  If initiating renegotiation is removed in future, this method will throw
+  an error.
+* Using [`tlsSocket.disableRenegotiation()`][] to disable renegotiation will
+  no longer be necessary when it is disabled by default. This will become a
+  no-op in most configurations.
+* The `tls.CLIENT_RENEG_LIMIT` and `tls.CLIENT_RENEG_WINDOW` properties which
+  limit renegotiation will become unused in default configurations.
+  If renegotiation by clients is removed in future these are likely to be
+  removed.
+
+### DEP0214: `tls.rootCertificates`
+
+<!-- YAML
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67827
+    description: Documentation-only deprecation.
+-->
+
+Type: Documentation-only
+
+[`tls.rootCertificates`][] only holds the bundled Mozilla CA store. It doesn't
+reflect the CA certificates that Node.js TLS clients use by default, such as
+certificates added with [`--use-system-ca`][] or [`NODE_EXTRA_CA_CERTS`][].
+Use [`tls.getCACertificates('default')`][] to get the default CA certificates,
+or `tls.getCACertificates('bundled')` to get the bundled Mozilla CA store.
+
 [DEP0142]: #dep0142-repl_builtinlibs
 [NIST SP 800-38D]: https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38d.pdf
 [RFC 6066]: https://tools.ietf.org/html/rfc6066#section-3
@@ -4750,6 +4831,7 @@ Type: Documentation-only
 [`--pending-deprecation`]: cli.md#--pending-deprecation
 [`--throw-deprecation`]: cli.md#--throw-deprecation
 [`--unhandled-rejections`]: cli.md#--unhandled-rejectionsmode
+[`--use-system-ca`]: cli.md#--use-system-ca
 [`Buffer.allocUnsafeSlow(size)`]: buffer.md#static-method-bufferallocunsafeslowsize-alignment
 [`Buffer.from(array)`]: buffer.md#static-method-bufferfromarray
 [`Buffer.from(buffer)`]: buffer.md#static-method-bufferfrombuffer
@@ -4760,6 +4842,7 @@ Type: Documentation-only
 [`Duplex.toWeb()`]: stream.md#streamduplextowebstreamduplex-options
 [`Error.isError`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Error/isError
 [`KeyObject.from()`]: crypto.md#static-method-keyobjectfromkey
+[`NODE_EXTRA_CA_CERTS`]: cli.md#node_extra_ca_certsfile
 [`REPLServer.clearBufferedCommand()`]: repl.md#replserverclearbufferedcommand
 [`ReadStream.open()`]: fs.md#class-fsreadstream
 [`Server.getConnections()`]: net.md#servergetconnectionscallback
@@ -4876,8 +4959,13 @@ Type: Documentation-only
 [`tls.SecureContext`]: tls.md#tlscreatesecurecontextoptions
 [`tls.TLSSocket`]: tls.md#class-tlstlssocket
 [`tls.checkServerIdentity()`]: tls.md#tlscheckserveridentityhostname-cert
+[`tls.connect()`]: tls.md#tlsconnectoptions-callback
 [`tls.createSecureContext()`]: tls.md#tlscreatesecurecontextoptions
 [`tls.createServer()`]: tls.md#tlscreateserveroptions-secureconnectionlistener
+[`tls.getCACertificates('default')`]: tls.md#tlsgetcacertificatestype
+[`tls.rootCertificates`]: tls.md#tlsrootcertificates
+[`tlsSocket.disableRenegotiation()`]: tls.md#tlssocketdisablerenegotiation
+[`tlsSocket.renegotiate()`]: tls.md#tlssocketrenegotiateoptions-callback
 [`url.format()`]: url.md#urlformaturlobject
 [`url.format(urlString)`]: url.md#urlformaturlstring
 [`url.parse()`]: url.md#urlparseurlstring-parsequerystring-slashesdenotehost

@@ -10,6 +10,19 @@
 
 namespace v8::internal {
 
+#ifdef __SSE2__
+V8_INLINE uint64_t Low64Bits(__m128i x) {
+#if V8_HOST_ARCH_IA32
+  // GCC doesn't provide _mm_cvtsi128_si64 on ia32.
+  uint64_t result;
+  _mm_storel_epi64(reinterpret_cast<__m128i*>(&result), x);
+  return result;
+#else
+  return _mm_cvtsi128_si64(x);
+#endif
+}
+#endif
+
 struct ConvertTo8BitHashReader {
   static constexpr unsigned kCompressionFactor = 2;
   static constexpr unsigned kExpansionFactor = 1;
@@ -26,7 +39,7 @@ struct ConvertTo8BitHashReader {
     DCHECK_LE(p[7], 0xff);
 #ifdef __SSE2__
     __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
-    return _mm_cvtsi128_si64(_mm_packus_epi16(x, x));
+    return Low64Bits(_mm_packus_epi16(x, x));
 #elif defined(__ARM_NEON__)
     uint16x8_t x;
     memcpy(&x, p, sizeof(x));
@@ -47,7 +60,7 @@ struct ConvertTo8BitHashReader {
     DCHECK_LE(p[3], 0xff);
 #ifdef __SSE2__
     __m128i x = _mm_loadu_si64(reinterpret_cast<const __m128i*>(p));
-    return _mm_cvtsi128_si64(_mm_packus_epi16(x, x));
+    return Low64Bits(_mm_packus_epi16(x, x));
 #elif defined(__ARM_NEON__)
     uint16x4_t x;
     memcpy(&x, p, sizeof(x));

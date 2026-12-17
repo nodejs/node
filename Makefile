@@ -180,16 +180,26 @@ endif
 with-code-cache test-code-cache:
 	$(warning '$@' target is a noop)
 
-out/Makefile: config.gypi common.gypi node.gyp \
+# config.status writes out/Makefile together with config.gypi, but make may
+# still see out/Makefile as stale right after that. Rerun it only when
+# out/Makefile is missing (as after `make clean`) or not newer. Shells with
+# whole-second -nt then rerun on a tie instead of leaving it stale.
+out/Makefile: config.gypi
+	@if [ "$@" -nt "$<" ]; then :; \
+	elif [ -x config.status ]; then \
+		export PATH="$(NO_BIN_OVERRIDE_PATH)" && ./config.status; \
+	else \
+		echo Missing or stale $@, please run ./configure; \
+		exit 1; \
+	fi
+
+# node_version.h is listed because the N-API version is taken from there
+# and included in config.gypi
+config.gypi: configure configure.py src/node_version.h common.gypi node.gyp \
 	deps/*/*.gyp \
 	tools/v8_gypfiles/toolchain.gypi \
 	tools/v8_gypfiles/features.gypi \
 	tools/v8_gypfiles/inspector.gypi tools/v8_gypfiles/v8.gyp
-	$(PYTHON) tools/gyp_node.py -f make -Dpython=$(PYTHON)
-
-# node_version.h is listed because the N-API version is taken from there
-# and included in config.gypi
-config.gypi: configure configure.py src/node_version.h
 	@if [ -x config.status ]; then \
 		export PATH="$(NO_BIN_OVERRIDE_PATH)" && ./config.status; \
 	else \
@@ -1717,8 +1727,8 @@ cpplint: lint-cpp
 # Try with '--system' if it fails without; the system may have set '--user'
 lint-py-build: ## Build resources needed to lint python files.
 	$(info Pip installing ruff on $(shell $(PYTHON) --version)...)
-	$(PYTHON) -m pip install --upgrade --target tools/pip/site-packages ruff==0.13.1 || \
-		$(PYTHON) -m pip install --upgrade --system --target tools/pip/site-packages ruff==0.13.1
+	$(PYTHON) -m pip install --upgrade --target tools/pip/site-packages ruff==0.17.6 || \
+		$(PYTHON) -m pip install --upgrade --system --target tools/pip/site-packages ruff==0.17.6
 
 .PHONY: lint-py lint-py-fix lint-py-fix-unsafe
 ifneq ("","$(wildcard $(RUFF))")

@@ -570,9 +570,13 @@ static Local<Object> createImportAttributesContainer(
     Local<FixedArray> raw_attributes,
     const int elements_per_attribute) {
   CHECK_EQ(raw_attributes->Length() % elements_per_attribute, 0);
-  size_t num_attributes = raw_attributes->Length() / elements_per_attribute;
-  LocalVector<Name> names(isolate, num_attributes);
-  LocalVector<Value> values(isolate, num_attributes);
+  Local<Context> context = realm->context();
+
+  // v8::Object::New() with a prototype argument always creates the object in
+  // dictionary mode. Null the prototype of an ordinary object instead, so that
+  // the attributes, which the loader reads for every import, get a fast map.
+  Local<Object> attributes = Object::New(isolate);
+  attributes->SetPrototypeV2(context, Null(isolate)).Check();
 
   for (int i = 0; i < raw_attributes->Length(); i += elements_per_attribute) {
     Local<Data> key = raw_attributes->Get(i);
@@ -580,15 +584,12 @@ static Local<Object> createImportAttributesContainer(
     DCHECK(DataIsString(key));
     DCHECK(DataIsString(value));
 
-    int idx = i / elements_per_attribute;
-    names[idx] = key.As<String>();
-    values[idx] = value.As<String>();
+    attributes
+        ->CreateDataProperty(context, key.As<String>(), value.As<String>())
+        .Check();
   }
 
-  Local<Object> attributes = Object::New(
-      isolate, Null(isolate), names.data(), values.data(), num_attributes);
-  attributes->SetIntegrityLevel(realm->context(), v8::IntegrityLevel::kFrozen)
-      .Check();
+  attributes->SetIntegrityLevel(context, v8::IntegrityLevel::kFrozen).Check();
   return attributes;
 }
 
@@ -1233,23 +1234,32 @@ void ModuleWrap::SetImportMetaResolveInitializer(
   realm->set_host_import_meta_resolve_initializer(initializer);
 }
 
+// The import.meta lazy getters have no JavaScript function representation and
+// are not invoked in the creation context. When they are invoked in a vm
+// context, `Realm::GetCurrent(info)` returns nullptr, so retrieve the creation
+// context via the holder object instead. Throws and returns false on failure.
+static bool GetHolderCreationContext(const PropertyCallbackInfo<Value>& info,
+                                     Local<Context>* context) {
+  Local<Value> receiver_val = info.HolderV2();
+  if (!receiver_val->IsObject() ||
+      !receiver_val.As<Object>()->GetCreationContext().ToLocal(context)) {
+    THROW_ERR_INVALID_INVOCATION(info.GetIsolate());
+    return false;
+  }
+  return true;
+}
+
 static void ImportMetaResolveLazyGetter(
     Local<v8::Name> name, const PropertyCallbackInfo<Value>& info) {
   Isolate* isolate = info.GetIsolate();
-  Local<Value> receiver_val = info.HolderV2();
-  if (!receiver_val->IsObject()) {
-    THROW_ERR_INVALID_INVOCATION(isolate);
-    return;
-  }
-  Local<Object> receiver = receiver_val.As<Object>();
   Local<Context> context;
-  if (!receiver->GetCreationContext().ToLocal(&context)) {
-    THROW_ERR_INVALID_INVOCATION(isolate);
+  if (!GetHolderCreationContext(info, &context)) {
     return;
   }
   Realm* realm = Realm::GetCurrent(context);
   if (realm == nullptr) {
     THROW_ERR_INVALID_INVOCATION(isolate);
+    return;
   }
   Local<Function> initializer = realm->host_import_meta_resolve_initializer();
   if (initializer.IsEmpty()) {
@@ -1272,20 +1282,8 @@ static void ImportMetaResolveLazyGetter(
 static void PathHelpersLazyGetter(Local<v8::Name> name,
                                   const PropertyCallbackInfo<Value>& info) {
   Isolate* isolate = info.GetIsolate();
-  // This getter has no JavaScript function representation and is not
-  // invoked in the creation context.
-  // When this getter is invoked in a vm context, the `Realm::GetCurrent(info)`
-  // returns a nullptr and retrieve the creation context via `this` object and
-  // get the creation Realm.
-  Local<Value> receiver_val = info.HolderV2();
-  if (!receiver_val->IsObject()) {
-    THROW_ERR_INVALID_INVOCATION(isolate);
-    return;
-  }
-  Local<Object> receiver = receiver_val.As<Object>();
   Local<Context> context;
-  if (!receiver->GetCreationContext().ToLocal(&context)) {
-    THROW_ERR_INVALID_INVOCATION(isolate);
+  if (!GetHolderCreationContext(info, &context)) {
     return;
   }
   Environment* env = Environment::GetCurrent(context);
@@ -1510,8 +1508,6 @@ void ModuleWrap::CreateCachedData(const FunctionCallbackInfo<Value>& args) {
   CHECK(!obj->synthetic_);
 
   Local<Module> module = obj->module_.Get(isolate);
-
-  CHECK_LT(module->GetStatus(), Module::Status::kEvaluating);
 
   Local<UnboundModuleScript> unbound_module_script =
       module->GetUnboundModuleScript();

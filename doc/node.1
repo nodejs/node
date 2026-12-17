@@ -178,7 +178,7 @@ A mounted VFS serves paths that the file system permissions do not describe,
 so mounting one is gated on its own flag rather than on \fB--allow-fs-read\fR or
 \fB--allow-fs-write\fR.
 .Bd -literal
-$ node --experimental-vfs --permission --allow-fs-vfs app.js
+$ node --permission --allow-fs-vfs app.js
 .Ed
 .
 .It Fl -allow-fs-write
@@ -312,6 +312,17 @@ call \fBrun()\fR themselves. See the benchmark runner documentation for more
 details.
 This flag cannot be combined with \fB--test\fR, \fB--watch\fR, \fB--watch-path\fR,
 \fB--check\fR, \fB--eval\fR, or \fB--interactive\fR.
+.
+.It Fl -bench-gc Ns = Ns Ar mode
+Overrides the garbage collection mode for every selected benchmark. When \fBmode\fR
+is \fB'once'\fR, a full garbage collection runs before the first measured sample.
+When \fBmode\fR is \fB'sample'\fR, a full garbage collection runs before every measured
+sample. When \fBmode\fR is \fB'none'\fR, no garbage collection is forced. Without this
+option, each benchmark uses its own \fBgc\fR value, which defaults to \fB'none'\fR.
+Forcing garbage collection requires the \fB--expose-gc\fR flag. With process
+isolation, \fB--expose-gc\fR is added to benchmark child processes automatically
+when \fBmode\fR is \fB'once'\fR or \fB'sample'\fR. With \fB--bench-isolation=none\fR,
+\fB--expose-gc\fR must be passed explicitly.
 .
 .It Fl -bench-isolation Ns = Ns Ar mode
 Configures benchmark file isolation. When \fBmode\fR is \fB'process'\fR, each matching
@@ -829,10 +840,6 @@ Enable experimental \fBimport.meta.resolve()\fR parent URL support, which allows
 passing a second \fBparentURL\fR argument for contextual resolution.
 Previously gated the entire \fBimport.meta.resolve\fR feature.
 .
-.It Fl -experimental-import-text
-Enable experimental support for importing modules with
-\fBwith { type: 'text' }\fR.
-.
 .It Fl -experimental-inspector-network-resource
 Enable experimental support for inspector network resources.
 .
@@ -910,9 +917,6 @@ The flag may be specified more than once; multiple expressions are combined
 with AND, so a test must satisfy every expression to run.
 A malformed expression causes the test runner to exit with a non-zero status
 before running any tests.
-.
-.It Fl -experimental-vfs
-Enable the experimental \fBnode:vfs\fR module.
 .
 .It Fl -experimental-vm-modules
 Enable experimental ES Module support in the \fBnode:vm\fR module.
@@ -1042,6 +1046,33 @@ Heap.20190718.133405.15554.0.001.heapsnapshot
 .It Fl h , Fl -help
 Print node command-line options.
 The output of this option is less detailed than this document.
+.
+.It Fl -hide-internal-stack-frames
+Collapse stack frames that originate from Node.js internal modules (those
+whose file name starts with \fBnode:internal/\fR), and from the wrapper scripts
+Node.js generates around \fB--eval\fR and stdin input, in printed stack
+traces. Each
+run of consecutive internal frames is replaced with a single
+\fBat <node:internal> (N frames hidden)\fR line. Frames from user code and from
+public built-in modules such as \fBnode:fs\fR are kept.
+.Bd -literal
+$ node --hide-internal-stack-frames -e "require('node:fs').readFileSync('missing')"
+...
+Error: ENOENT: no such file or directory, open 'missing'
+    at Object.openSync (node:fs:779:18)
+    at Object.readFileSync (node:fs:625:35)
+    at [eval]:1:20
+    at <node:internal> (7 frames hidden) {
+...
+.Ed
+This applies to \fBerror.stack\fR and to the stack traces Node.js prints itself,
+such as those from \fB--trace-uncaught\fR, \fB--trace-exit\fR,
+\fB--trace-sync-io\fR, \fB--process-timeout\fR, and the JavaScript stack in a
+diagnostic report.
+Frames are collapsed after V8 collects them, so a trace still contains at most
+\fBError.stackTraceLimit\fR frames. The flag affects only the default
+formatter: an \fBError.prepareStackTrace\fR function set by the user still
+receives every frame, and \fButil.getCallSites()\fR is unaffected.
 .
 .It Fl -icu-data-dir Ns = Ns Ar file
 Specify ICU data load path. (Overrides \fBNODE_ICU_DATA\fR.)
@@ -1215,6 +1246,9 @@ This flag is only available in builds with FFI support.
 .It Fl -no-experimental-global-navigator
 Disable exposition of Navigator API on the global scope.
 .
+.It Fl -no-experimental-import-text
+Disable importing modules with \fBwith { type: 'text' }\fR.
+.
 .It Fl -no-experimental-repl-await
 Use this flag to disable top-level await in REPL.
 .
@@ -1222,7 +1256,10 @@ Use this flag to disable top-level await in REPL.
 Legacy alias for \fB--no-require-module\fR.
 .
 .It Fl -no-experimental-sqlite
-Disable the experimental \fBnode:sqlite\fR module.
+Disable the \fBnode:sqlite\fR module.
+.
+.It Fl -no-experimental-vfs
+Disable the experimental \fBnode:vfs\fR module and \fB--vfs-load\fR.
 .
 .It Fl -no-experimental-websocket
 Disable exposition of \fB<WebSocket>\fR on the global scope.
@@ -1382,6 +1419,39 @@ See \fB--preserve-symlinks\fR for more information.
 .It Fl p , Fl -print Ar "script"
 Identical to \fB-e\fR but prints the result.
 .
+.It Fl -process-timeout-worker-stacks
+When \fB--process-timeout\fR expires, also prints what each \fBWorker\fR thread,
+including Workers created by other Workers, was doing and which resources were
+keeping its event loop alive to stderr, after the summary for the main thread:
+.Bd -literal
+$ node --process-timeout=5s --process-timeout-worker-stacks app.js
+(node:25418) Process timed out after 5s (--process-timeout). Exiting with code 124.
+Main thread was not executing JavaScript.
+Resources keeping the event loop alive:
+    Worker (thread 2, name 'WorkerThread')
+    Worker (thread 1, name 'compute')
+Worker thread 1 (name 'compute') was executing JavaScript:
+    at spin (/home/user/compute.js:3:3)
+    at /home/user/compute.js:6:1
+    at node:internal/modules/cjs/loader:1989:14
+    at node:internal/modules/cjs/loader:2129:10
+    at node:internal/modules/cjs/loader:1711:32
+    at node:internal/modules/cjs/loader:1501:12
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at executeUserEntryPoint (node:internal/modules/run_main:166:5)
+    at node:internal/main/worker_thread:247:26
+    at [nodejs.internal.kHybridDispatch] (node:internal/event_target:876:20)
+No resources keeping its event loop alive were found.
+Worker thread 2 (name 'WorkerThread') was not executing JavaScript.
+Resources keeping its event loop alive:
+    Timeout (next due in 28ms)
+.Ed
+Worker threads that do not respond within two seconds, for example because
+they are blocked in a synchronous operation such as
+\fBchild_process.execSync()\fR, are listed without a stack trace or
+resources. Requires
+\fB--process-timeout\fR.
+.
 .It Fl -process-timeout Ns = Ns Ar duration
 Exits the process with code \fB124\fR if it is still running after \fBduration\fR,
 measured from the start of the process. \fBduration\fR is a positive integer
@@ -1398,7 +1468,9 @@ Resources keeping the event loop alive:
     Timeout x2 (next due in 2931ms)
 .Ed
 If the main thread was executing JavaScript, its stack trace is printed instead.
-Use \fB--report-on-process-timeout\fR to also generate a diagnostic report.
+Use \fB--process-timeout-worker-stacks\fR to also print the stack traces of
+Worker threads, and \fB--report-on-process-timeout\fR to also generate a
+diagnostic report.
 The process exits without emitting the \fB'beforeExit'\fR and \fB'exit'\fR events, as
 the JavaScript code may be what keeps the process running. Code coverage and
 profiles, such as those enabled with \fBNODE_V8_COVERAGE=dir\fR or
@@ -1720,6 +1792,10 @@ Set \fBprocess.title\fR on startup.
 Specify an alternative default TLS cipher list. Requires Node.js to be built
 with crypto support (default).
 .
+.It Fl -tls-groups Ns = Ns Ar list
+Set \fBtls.DEFAULT_ECDH_CURVE\fR, the default colon-separated list of TLS
+groups used for key agreement. \fBDefault:\fR \fB'auto'\fR.
+.
 .It Fl -tls-keylog Ns = Ns Ar file
 Log TLS key material to a file. The key material is in NSS \fBSSLKEYLOGFILE\fR
 format and can be used by software (such as Wireshark) to decrypt the TLS
@@ -1975,10 +2051,12 @@ Print node's version.
 .It
 \fBsource\fR \fB<string>\fR A directory or an archive file to mount and run.
 .El
-Requires \fB--experimental-vfs\fR. May be given at most once.
+May be given at most once.
 Mounts \fBsource\fR as a virtual file system (\fBnode:vfs\fR), and runs the entry
 point and all subsequent \fBrequire()\fR/\fBimport\fR resolution against that mount
-rather than the real file system. The mount is placed at a reserved mount point
+rather than the real file system. This option is unavailable when
+\fB--no-experimental-vfs\fR disables \fBnode:vfs\fR. The mount is placed at a
+reserved mount point
 assigned by Node.js, so it never shadows real paths and no target can be
 chosen. The entry point is taken from the mount the same way \fBnode <directory>\fR
 takes one: the mount's own \fBpackage.json\fR \fB"main"\fR, or \fBindex.js\fR. Any
@@ -2006,16 +2084,18 @@ mounts it, whatever else that thread mounts, so a path into the mount means the
 same thing in all of them.
 A worker created with its own \fBexecArgv\fR inherits none of the parent's options,
 and so does not mount the source at all. To run a script from the mount, such a
-worker must be given the same options again, \fB--experimental-vfs\fR and
-\fB--vfs-load\fR; without them, that thread has no mount for the script to come
-from, and the worker fails to load it. \fB--experimental-vfs\fR is also what makes
-\fBnode:vfs\fR available to the worker's own code. A worker whose script comes
-from anywhere else, such as the real file system, needs nothing added.
+worker must be given \fB--vfs-load\fR again; without it, that thread has no mount
+for the script to come from, and the worker fails to load it. \fBnode:vfs\fR is
+available to worker code without an experimental flag. A worker whose script
+comes from anywhere else, such as the real file system, needs nothing added.
 \fB--vfs-load\fR is not permitted in \fBNODE_OPTIONS\fR: which entry point runs is
 the command line's decision, and the environment must not be able to redirect
 it.
+\fB--vfs-load\fR cannot be used in a single executable application: its entry
+point is the \fB"main"\fR it was built with, and with \fB"useVfs"\fR its own virtual
+file system is mounted at the mount point reserved for \fB--vfs-load\fR.
 .Bd -literal
-$ node --experimental-vfs --vfs-load=app.zip
+$ node --vfs-load=app.zip
 .Ed
 .
 .It Fl -watch
@@ -2182,6 +2262,8 @@ one is included in the list below.
 .It
 \fB--allow-worker\fR
 .It
+\fB--bench-gc\fR
+.It
 \fB--bench-isolation\fR
 .It
 \fB--bench-name-pattern\fR
@@ -2240,8 +2322,6 @@ one is included in the list below.
 .It
 \fB--experimental-import-meta-resolve\fR
 .It
-\fB--experimental-import-text\fR
-.It
 \fB--experimental-json-modules\fR
 .It
 \fB--experimental-loader\fR
@@ -2268,8 +2348,6 @@ one is included in the list below.
 .It
 \fB--experimental-top-level-await\fR
 .It
-\fB--experimental-vfs\fR
-.It
 \fB--experimental-vm-modules\fR
 .It
 \fB--experimental-wasi-unstable-preview1\fR
@@ -2295,6 +2373,8 @@ one is included in the list below.
 \fB--heapsnapshot-near-heap-limit\fR
 .It
 \fB--heapsnapshot-signal\fR
+.It
+\fB--hide-internal-stack-frames\fR
 .It
 \fB--http-parser\fR
 .It
@@ -2334,11 +2414,15 @@ one is included in the list below.
 .It
 \fB--no-experimental-global-navigator\fR
 .It
+\fB--no-experimental-import-text\fR
+.It
 \fB--no-experimental-repl-await\fR
 .It
 \fB--no-experimental-sqlite\fR
 .It
 \fB--no-experimental-strip-types\fR
+.It
+\fB--no-experimental-vfs\fR
 .It
 \fB--no-experimental-websocket\fR
 .It
@@ -2451,6 +2535,8 @@ one is included in the list below.
 \fB--title\fR
 .It
 \fB--tls-cipher-list\fR
+.It
+\fB--tls-groups\fR
 .It
 \fB--tls-keylog\fR
 .It

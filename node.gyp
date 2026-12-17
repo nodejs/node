@@ -34,6 +34,7 @@
     'node_shared_ffi%': 'false',
     'node_shared_temporal_capi%': 'false',
     'node_shared_uvwasi%': 'false',
+    'node_shared_v8_zlib%': 'false',
     'node_shared_zlib%': 'false',
     'node_shared_zstd%': 'false',
     'node_shared%': 'false',
@@ -476,6 +477,7 @@
       'test/cctest/test_quic_tokens.cc',
     ],
     'node_cctest_inspector_sources': [
+      'test/cctest/inspector/test_main_thread_interface.cc',
       'test/cctest/inspector/test_network_requests_buffer.cc',
       'test/cctest/inspector/test_node_protocol.cc',
       'test/cctest/test_inspector_socket.cc',
@@ -483,8 +485,10 @@
     ],
     'node_sqlite_sources': [
       'src/node_sqlite.cc',
+      'src/node_sqlite_vfs.cc',
       'src/node_webstorage.cc',
       'src/node_sqlite.h',
+      'src/node_sqlite_vfs.h',
       'src/node_webstorage.h',
     ],
     'node_ffi_sources': [
@@ -500,6 +504,7 @@
       'src/ffi/data.h',
       'src/ffi/fast.cc',
       'src/ffi/fast.h',
+      'src/ffi/platforms/scalar_trampoline.h',
       'src/ffi/jit_memory.cc',
       'src/ffi/jit_memory.h',
       'src/ffi/types.cc',
@@ -544,6 +549,9 @@
     'conditions': [
       ['clang==0 and OS!="win"', {
         'cflags': [ '-Wno-restrict', ],
+        'cflags_cc': [
+          '-Wno-invalid-constexpr',
+        ],
       }],
       # TODO(joyeecheung): investigate if it breaks addons.
       # ['OS=="mac"', {
@@ -653,6 +661,12 @@
             },
           },
         }],
+        ['node_shared=="true" and OS in "aix os400"', {
+          'dependencies': ['generate_node_exp'],
+          'ldflags': [
+            '-Wl,-bE:<(PRODUCT_DIR)/<(node_core_target_name).exp',
+          ],
+        }],
         [ 'node_shared=="false"', {
           # Keep this whole-archive section in sync with the `node_lib` target below.
           'xcode_settings': {
@@ -693,6 +707,24 @@
             }],
             [ 'OS=="win"', {
               'sources': [ 'src/res/node.rc' ],
+              # These system DLLs are only needed by less common code paths
+              # (system certificate store, network interface queries,
+              # diagnostic reports and so on). Loading them on first use
+              # instead of at process start-up saves about 2.5 ms per process.
+              'libraries': [ 'delayimp.lib' ],
+              'msvs_settings': {
+                'VCLinkerTool': {
+                  'DelayLoadDLLs': [
+                    'crypt32.dll',
+                    'dbghelp.dll',
+                    'iphlpapi.dll',
+                    'ole32.dll',
+                    'shell32.dll',
+                    'userenv.dll',
+                    'winmm.dll',
+                  ],
+                },
+              },
             }],
           ],
         }],
@@ -1220,6 +1252,23 @@
           'direct_dependent_settings': {
             'ldflags': [ '-Wl,-brtl' ],
           },
+        }],
+        ['OS in "aix os400"', {
+          'conditions': [
+            ['node_use_node_snapshot=="true"', {
+              'variables': {
+                'expfile_extra_inputs': [
+                  '<(obj_dir)/<(node_lib_target_name)/gen/node_snapshot.o',
+                ],
+              },
+            }, {
+              'variables': {
+                'expfile_extra_inputs': [
+                  '<(obj_dir)/<(node_lib_target_name)/src/node_snapshot_stub.o',
+                ],
+              },
+            }],
+          ],
         }],
         [ 'node_shared=="true" and OS=="win"', {
           'sources': [
@@ -1768,6 +1817,33 @@
   ], # end targets
 
   'conditions': [
+    ['OS in "aix os400" and node_shared=="true"', {
+      'targets': [
+        {
+          'target_name': 'generate_node_exp',
+          'type': 'none',
+          'dependencies': [
+            '<(node_lib_target_name)',
+          ],
+          'actions': [
+            {
+              'action_name': 'generate_node_exp_action',
+              'inputs': [
+                '<(PRODUCT_DIR)/<(node_lib_target_name).exp',
+              ],
+              'outputs': [
+                '<(PRODUCT_DIR)/<(node_core_target_name).exp',
+              ],
+              'action': [
+                '<(python)', 'tools/copyfile.py',
+                '<@(_inputs)',
+                '<@(_outputs)',
+              ],
+            },
+          ],
+        },
+      ],
+    }],
     ['OS=="win" and node_shared=="true"', {
      'targets': [
        {

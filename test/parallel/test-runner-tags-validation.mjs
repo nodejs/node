@@ -133,12 +133,10 @@ test('run() accepts a bare-string testTagFilters and normalizes it', async () =>
   // The string form is converted to a single-element array internally and
   // must not throw.
   const stream = run({ files: [], testTagFilters: 'db' });
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of stream);
 });
 
 test('run() treats an empty testTagFilters array as a no-op', async () => {
   const stream = run({ files: [], testTagFilters: [] });
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of stream);
 });

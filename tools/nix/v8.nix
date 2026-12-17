@@ -28,6 +28,7 @@ let
   useSharedPerfetto = builtins.elem "--shared-perfetto" configureFlags;
   useSharedSimdutf = builtins.elem "--shared-simdutf" configureFlags;
   useSharedTemporal = builtins.elem "--shared-temporal_capi" configureFlags;
+  useSharedZlib = builtins.elem "--shared-zlib" configureFlags;
 
   src =
     let
@@ -50,6 +51,7 @@ let
       ++ lib.optional (!useSharedAbseil) ../../tools/v8_gypfiles/abseil.gyp
       ++ lib.optional (!useSharedHighway) ../../tools/v8_gypfiles/highway.gyp
       ++ lib.optional (!useSharedSimdutf) ../../tools/v8_gypfiles/simdutf.gyp
+      ++ lib.optional useSharedZlib ../../tools/v8_gypfiles/shared_zlib
       ++ lib.optional (
         if useSharedTemporal then
           icu == null

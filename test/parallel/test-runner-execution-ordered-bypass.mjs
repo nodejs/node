@@ -58,7 +58,6 @@ test('execution-ordered events bypass FileTest declaration-order buffer', {
     events.push(`log:${data.message}`);
   });
 
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of stream);
 
   const completeFast = events.indexOf('complete:fast-fail');

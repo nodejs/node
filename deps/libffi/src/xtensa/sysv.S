@@ -28,6 +28,38 @@
 #include <fficonfig.h>
 #include <ffi.h>
 
+/* ffi_cacheflush below has to know whether the core has caches, and
+   nothing included above says so.  Take XCHAL_DCACHE_SIZE and
+   XCHAL_ICACHE_SIZE from the compiler (GCC 13 and later predefine the
+   core configuration as __XCHAL_*), else from the core's HAL header
+   where the toolchain installs one.  If the configuration is still
+   unknown, assume that there are caches: without the flush a new
+   closure may execute stale memory instead of its trampoline.  For a
+   core without caches and a toolchain that provides neither, build
+   with CPPFLAGS="-DXCHAL_DCACHE_SIZE=0 -DXCHAL_ICACHE_SIZE=0".  */
+
+#if !defined(XCHAL_DCACHE_SIZE) && defined(__XCHAL_DCACHE_SIZE)
+# define XCHAL_DCACHE_SIZE __XCHAL_DCACHE_SIZE
+#endif
+#if !defined(XCHAL_ICACHE_SIZE) && defined(__XCHAL_ICACHE_SIZE)
+# define XCHAL_ICACHE_SIZE __XCHAL_ICACHE_SIZE
+#endif
+
+#if !defined(XCHAL_DCACHE_SIZE) && !defined(XCHAL_ICACHE_SIZE)
+# ifdef __has_include
+#  if __has_include(<xtensa/config/core-isa.h>)
+#   include <xtensa/config/core-isa.h>
+#  endif
+# endif
+#endif
+
+#ifndef XCHAL_DCACHE_SIZE
+# define XCHAL_DCACHE_SIZE 1
+#endif
+#ifndef XCHAL_ICACHE_SIZE
+# define XCHAL_ICACHE_SIZE 1
+#endif
+
 #define ENTRY(name) .text; .globl name; .type  name,@function; .align 4; name:
 #define END(name) .size name , . - name
 

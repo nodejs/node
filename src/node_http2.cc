@@ -848,19 +848,22 @@ void Http2Session::Close(uint32_t code, bool socket_closed) {
     return;
   set_closing();
 
+  pending_close_code_ = code;
+  pending_close_socket_closed_ = socket_closed;
+
   // Do not flush GOAWAY from inside nghttp2_session_mem_recv() callbacks.
   // ConsumeHTTP2Data() finishes the close once mem_recv returns.
   if (is_receiving()) {
     set_close_pending();
-    pending_close_code_ = code;
-    pending_close_socket_closed_ = socket_closed;
     return;
   }
 
   FinishClose(code, socket_closed);
 }
 
-void Http2Session::FinishClose(uint32_t code, bool socket_closed) {
+void Http2Session::FinishClose(uint32_t code,
+                               bool socket_closed,
+                               int write_status) {
   CHECK(is_closing());
 
   // Stop reading on the i/o stream
@@ -869,15 +872,20 @@ void Http2Session::FinishClose(uint32_t code, bool socket_closed) {
     stream_->ReadStop();
   }
 
-  // If the socket is not closed, then attempt to send a closing GOAWAY
+  // If the socket is still writable, attempt to send a closing GOAWAY
   // frame. There is no guarantee that this GOAWAY will be received by
   // the peer but the HTTP/2 spec recommends sending it anyway. We'll
   // make a best effort.
-  if (!socket_closed) {
+  if (!socket_closed && write_status == 0) {
     Debug(this, "terminating session with code %d", code);
     CHECK_EQ(nghttp2_session_terminate_session(session_.get(), code), 0);
-    SendPendingData();
-  } else if (stream_ != nullptr) {
+    if (SendPendingData() != 0) {
+      // An earlier write still owns the outgoing buffers. Keep the session
+      // alive until its completion lets us flush the terminal GOAWAY.
+      set_close_pending();
+      return;
+    }
+  } else if (socket_closed && stream_ != nullptr) {
     // so that the previous listener of the socket, typically, JS code of a
     // (tls) socket will be notified of any activity later
     stream_->RemoveStreamListener(this);
@@ -912,10 +920,12 @@ void Http2Session::FinishClose(uint32_t code, bool socket_closed) {
   EmitStatistics();
 }
 
-void Http2Session::MaybeFinishPendingClose() {
-  if (!is_close_pending() || is_destroyed()) return;
+void Http2Session::MaybeFinishPendingClose(int status) {
+  if (!is_close_pending() || is_destroyed() || is_receiving() || is_sending()) {
+    return;
+  }
   set_close_pending(false);
-  FinishClose(pending_close_code_, pending_close_socket_closed_);
+  FinishClose(pending_close_code_, pending_close_socket_closed_, status);
 }
 
 // Locates an existing known stream by ID. nghttp2 has a similar method
@@ -1327,6 +1337,9 @@ int Http2Session::OnFrameNotSent(nghttp2_session* handle,
   Debug(session, "frame type %d was not sent, code: %d",
         frame->hd.type, error_code);
 
+  if (frame->hd.type == NGHTTP2_HEADERS)
+    session->HandleInfoHeadersFrame(frame, UV_ECANCELED);
+
   if (error_code == NGHTTP2_ERR_SESSION_CLOSING ||
       error_code == NGHTTP2_ERR_STREAM_CLOSED ||
       error_code == NGHTTP2_ERR_STREAM_CLOSING) {
@@ -1367,6 +1380,9 @@ int Http2Session::OnFrameSent(nghttp2_session* handle,
                               void* user_data) {
   Http2Session* session = static_cast<Http2Session*>(user_data);
   session->statistics_.frame_sent += 1;
+
+  if (frame->hd.type == NGHTTP2_HEADERS)
+    session->HandleInfoHeadersFrame(frame, 0);
 
   // If nghttp2 has internally terminated the session (e.g. due to a protocol
   // error like oversized frames, padding errors, or HPACK compression
@@ -1916,8 +1932,15 @@ void Http2Session::OnStreamAfterWrite(WriteWrap* w, int status) {
   CHECK(is_write_in_progress());
   set_write_in_progress(false);
 
+  // ClearOutgoing() may synchronously finish a pending close.
+  const bool close_pending = is_close_pending();
   // Inform all pending writes about their completion.
   ClearOutgoing(status);
+
+  if (close_pending || is_close_pending()) {
+    MaybeFinishPendingClose(status);
+    return;
+  }
 
   MaybeStartReading();
 
@@ -2027,6 +2050,12 @@ void Http2Session::ClearOutgoing(int status) {
 
   set_sending(false);
 
+  // Completing a request can start the next write. Take the requests that
+  // belong to the write that has just finished before completing any of them,
+  // so that the ones of the next write are left alone.
+  std::vector<OutgoingInfoReq> info_reqs;
+  info_reqs.swap(outgoing_info_reqs_);
+
   if (!outgoing_buffers_.empty()) {
     outgoing_storage_.clear();
     outgoing_length_ = 0;
@@ -2044,9 +2073,14 @@ void Http2Session::ClearOutgoing(int status) {
     }
   }
 
+  for (const OutgoingInfoReq& req : info_reqs) {
+    WriteWrap::FromObject(req.req_wrap)
+        ->Done(req.status != 0 ? req.status : status);
+  }
+
   // Now that we've finished sending queued data, if there are any pending
   // RstStreams we should try sending again and then flush them one by one.
-  if (!pending_rst_streams_.empty()) {
+  if (status == 0 && !pending_rst_streams_.empty()) {
     std::vector<int32_t> current_pending_rst_streams;
     pending_rst_streams_.swap(current_pending_rst_streams);
 
@@ -2058,6 +2092,24 @@ void Http2Session::ClearOutgoing(int status) {
         stream->FlushRstStream();
       }
     }
+  }
+}
+
+// Called when nghttp2 has serialized a HEADERS frame, or has given up on
+// sending it. Informational HEADERS frames are always sent before any other
+// HEADERS frame of the same stream, and in the order they were submitted in,
+// so if the stream still has informational headers pending, this frame is the
+// oldest of them. Its request is completed in ClearOutgoing(), once the
+// current write to the underlying stream has finished.
+void Http2Session::HandleInfoHeadersFrame(const nghttp2_frame* frame,
+                                          int status) {
+  BaseObjectPtr<Http2Stream> stream = FindStream(frame->hd.stream_id);
+  if (!stream || stream->info_reqs_.empty()) return;
+  BaseObjectPtr<AsyncWrap> req_wrap = std::move(stream->info_reqs_.front());
+  stream->info_reqs_.pop();
+  if (req_wrap) {
+    outgoing_info_reqs_.push_back(
+        {std::move(req_wrap), std::move(stream), status});
   }
 }
 
@@ -2163,6 +2215,7 @@ uint8_t Http2Session::SendPendingData() {
     set_write_in_progress(false);
     ClearOutgoing(res.err);
     MaybeNotifyGracefulCloseComplete();
+    MaybeFinishPendingClose(res.err);
   }
 
   MaybeStopReading();
@@ -2332,6 +2385,9 @@ bool Http2Session::HasWritesOnSocketForStream(Http2Stream* stream) {
   for (const NgHttp2StreamWrite& wr : outgoing_buffers_) {
     if (wr.stream.get() == stream) return true;
   }
+  for (const OutgoingInfoReq& req : outgoing_info_reqs_) {
+    if (req.stream.get() == stream) return true;
+  }
   return false;
 }
 
@@ -2435,6 +2491,7 @@ void Http2Stream::MemoryInfo(MemoryTracker* tracker) const {
   tracker->TrackField("current_headers", current_headers_);
   tracker->TrackField("inbound_data_chunks", inbound_data_chunks_);
   tracker->TrackField("queue", queue_);
+  tracker->TrackField("info_reqs", info_reqs_);
 }
 
 std::string Http2Stream::diagnostic_name() const {
@@ -2559,6 +2616,7 @@ void Http2Stream::CompleteDestroyCleanup() {
           WriteWrap::FromObject(head.req_wrap)->Done(UV_ECANCELED);
         queue_.pop();
       }
+      CancelPendingInfoRequests();
 
       // We can destroy the stream now if there are no writes for it
       // already on the socket. Otherwise, we'll wait for the garbage collector
@@ -2603,7 +2661,15 @@ int Http2Stream::SubmitResponse(const Http2Headers& headers, int options) {
 
 
 // Submit informational headers for a stream.
-int Http2Stream::SubmitInfo(const Http2Headers& headers) {
+void Http2Stream::CancelPendingInfoRequests() {
+  while (!info_reqs_.empty()) {
+    BaseObjectPtr<AsyncWrap> req_wrap = std::move(info_reqs_.front());
+    info_reqs_.pop();
+    if (req_wrap) WriteWrap::FromObject(req_wrap)->Done(UV_ECANCELED);
+  }
+}
+
+int Http2Stream::SubmitInfo(const Http2Headers& headers, WriteWrap* req_wrap) {
   CHECK(!this->is_destroyed());
   Http2Scope h2scope(this);
   Debug(this, "sending %d informational headers", headers.length());
@@ -2616,6 +2682,12 @@ int Http2Stream::SubmitInfo(const Http2Headers& headers) {
       headers.length(),
       nullptr);
   CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
+  if (ret == 0) {
+    info_reqs_.emplace(req_wrap != nullptr ? req_wrap->GetAsyncWrap()
+                                           : nullptr);
+  } else if (req_wrap != nullptr) {
+    req_wrap->Dispose();
+  }
   return ret;
 }
 
@@ -3190,6 +3262,19 @@ void Http2Session::Request(const FunctionCallbackInfo<Value>& args) {
     return;
   }
 
+  // maxSessionMemory is documented to reject new streams while the limit is
+  // exceeded. CanAddStream() enforces that for peer-initiated streams; apply
+  // the same memory check to locally initiated requests so that a session
+  // whose socket is not draining cannot queue frames without bound. Like the
+  // response header check, queued request bodies are not counted, so large
+  // uploads do not prevent unrelated requests on the same session.
+  if (!session->has_available_session_memory(sizeof(Http2Stream),
+                                             /* exclude_outbound */ true))
+      [[unlikely]] {
+    Debug(session, "not submitting request: session memory limit exceeded");
+    return args.GetReturnValue().Set(false);
+  }
+
   Debug(session, "request submitted");
 
   int32_t ret = 0;
@@ -3326,7 +3411,16 @@ void Http2Stream::Info(const FunctionCallbackInfo<Value>& args) {
 
   Local<Array> headers = args[0].As<Array>();
 
-  args.GetReturnValue().Set(stream->SubmitInfo(Http2Headers(env, headers)));
+  // The optional request object is completed once the HEADERS frame has been
+  // written to the socket.
+  WriteWrap* req_wrap = nullptr;
+  if (args[1]->IsObject()) {
+    AsyncHooks::DefaultTriggerAsyncIdScope trigger_scope(stream);
+    req_wrap = stream->CreateWriteWrap(args[1].As<Object>());
+  }
+
+  args.GetReturnValue().Set(
+      stream->SubmitInfo(Http2Headers(env, headers), req_wrap));
 }
 
 // Submits trailing headers on the Http2Stream

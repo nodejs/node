@@ -67,7 +67,7 @@ clientSession.maxPendingDatagrams = 2;
 // Send 5 datagrams. With drop-newest, the 3rd/4th/5th are rejected
 // (the queue holds the 1st and 2nd).
 for (let i = 0; i < 5; i++) {
-  await clientSession.sendDatagram(new Uint8Array([i]));
+  clientSession.sendDatagram(new Uint8Array([i]));
 }
 
 await Promise.all([allReceived.promise, allStatusReceived.promise]);

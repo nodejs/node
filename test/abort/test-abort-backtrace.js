@@ -30,6 +30,9 @@ function getPrintedStackTrace(stderr) {
       case 'native-stack':
         if (line.includes('JavaScript stack trace')) {
           state = 'js-stack';
+        } else if (line.startsWith('Symbols for ')) {
+          // Printed after the frames on Windows when node's .pdb is missing.
+          result.missingSymbolsHint = line;
         } else {
           result.nativeStack.push(line);
         }

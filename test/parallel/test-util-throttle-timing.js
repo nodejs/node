@@ -3,6 +3,7 @@
 
 const common = require('../common');
 const assert = require('node:assert');
+const { listenerCount } = require('node:events');
 const { mock } = require('node:test');
 const { setImmediate } = require('node:timers/promises');
 const { internalBinding } = require('internal/test/binding');
@@ -166,5 +167,20 @@ process.on('unhandledRejection', common.mustNotCall());
     mock.timers.tick(1);
     assert.deepStrictEqual(await Promise.all([first, recursive]), [1, 2]);
     assert.deepStrictEqual(values, [1, 2]);
+  }
+
+  {
+    const { signal } = new AbortController();
+    const throttled = throttle(common.mustCall((value) => value, 2), 1, 10, {
+      signal,
+    });
+    assert.strictEqual(listenerCount(signal, 'abort'), 0);
+    const first = throttled(1);
+    assert.strictEqual(listenerCount(signal, 'abort'), 0);
+    const second = throttled(2);
+    assert.strictEqual(listenerCount(signal, 'abort'), 1);
+    mock.timers.tick(10);
+    assert.deepStrictEqual(await Promise.all([first, second]), [1, 2]);
+    assert.strictEqual(listenerCount(signal, 'abort'), 0);
   }
 })().then(common.mustCall()).finally(() => mock.reset());
