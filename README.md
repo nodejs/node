@@ -923,6 +923,8 @@ releases on a rotation basis as outlined in the
 * [Platformatic](https://platformatic.dev/)
   * [mcollina](https://github.com/mcollina) - OpenJS Slack handle: `mcollina`
     **Matteo Collina** <<matteo.collina@gmail.com>> (he/him)
+  * [aduh95](https://github.com/aduh95) - OpenJS Slack handle: `aduh95`
+    **Antoine du Hamel** <<duhamelantoine1995@gmail.com>> (he/him)
 * [Red Hat](https://redhat.com) / [IBM](https://ibm.com)
   * [BethGriggs](https://github.com/BethGriggs) -
     **Beth Griggs** <<bethanyngriggs@gmail.com>> (she/her)

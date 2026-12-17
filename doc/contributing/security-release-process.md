@@ -44,6 +44,7 @@ The current security stewards are documented in the main Node.js
 | NodeSource                  | Rafael           | 2026-Jul-29  |
 | NodeSource and Platformatic | Rafael / Antoine | 2026-Oct-21  |
 | Platformatic                | Antoine          | 2026-Nov-11  |
+| Platformatic                | Antoine          | 2026-Dec-09  |
 | Datadog                     | Bryan            |              |
 | IBM                         | Joe              |              |
 | Platformatic                | Matteo           |              |
