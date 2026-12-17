@@ -238,7 +238,6 @@ class MessagePortData : public TransferData {
   // overhead that is only necessary for BroadcastChannel.
   std::deque<std::shared_ptr<Message>> incoming_messages_;
   bool GetWorkerExitNotification(WorkerExitNotification* notification);
-  std::deque<WorkerExitNotification> worker_exit_notifications_;
   MessagePort* owner_ = nullptr;
   std::shared_ptr<SiblingGroup> group_;
   friend class MessagePort;

@@ -17,12 +17,14 @@ using v8::ArrayBuffer;
 using v8::BackingStore;
 using v8::CompiledWasmModule;
 using v8::Context;
+using v8::DictionaryTemplate;
 using v8::EscapableHandleScope;
 using v8::Function;
 using v8::FunctionCallbackInfo;
 using v8::FunctionTemplate;
 using v8::Global;
 using v8::HandleScope;
+using v8::Integer;
 using v8::Isolate;
 using v8::Just;
 using v8::JustVoid;
@@ -31,6 +33,7 @@ using v8::LocalVector;
 using v8::Maybe;
 using v8::MaybeLocal;
 using v8::Nothing;
+using v8::Number;
 using v8::Object;
 using v8::ObjectTemplate;
 using v8::SharedArrayBuffer;
@@ -848,6 +851,7 @@ void MessagePort::OnMessage(MessageProcessingMode mode) {
   HandleScope handle_scope(env()->isolate());
   Local<Context> context =
       object(env()->isolate())->GetCreationContextChecked();
+
   size_t processing_limit;
   if (mode == MessageProcessingMode::kNormalOperation) {
     Mutex::ScopedLock lock(data_->mutex_);
@@ -874,6 +878,7 @@ void MessagePort::OnMessage(MessageProcessingMode mode) {
       return;
     }
 
+    HandleScope handle_scope(env()->isolate());
     Context::Scope context_scope(context);
     Local<Function> emit_message = PersistentToLocal::Strong(emit_message_fn_);
 
@@ -910,21 +915,25 @@ void MessagePort::OnMessage(MessageProcessingMode mode) {
             "Worker exited: thread_id=%d, exit_code=%d",
             static_cast<int>(notification.thread_id),
             static_cast<int>(notification.exit_code));
-      Local<Object> exit_info = Object::New(env()->isolate());
 
-      exit_info
-          ->Set(context,
-                FIXED_ONE_BYTE_STRING(env()->isolate(), "threadId"),
-                v8::Number::New(env()->isolate(),
-                                static_cast<double>(notification.thread_id)))
-          .Check();
+      Local<DictionaryTemplate> tmpl = env()->worker_exit_template();
+      if (tmpl.IsEmpty()) {
+        static constexpr std::string_view names[] = {
+            "threadId",
+            "exitCode",
+        };
+        tmpl = DictionaryTemplate::New(env()->isolate(), names);
+        env()->set_worker_exit_template(tmpl);
+      }
 
-      exit_info
-          ->Set(context,
-                FIXED_ONE_BYTE_STRING(env()->isolate(), "exitCode"),
-                v8::Integer::New(env()->isolate(),
-                                 static_cast<int>(notification.exit_code)))
-          .Check();
+      MaybeLocal<Value> values[] = {
+          Number::New(env()->isolate(),
+                      static_cast<double>(notification.thread_id)),
+          Integer::New(env()->isolate(),
+                       static_cast<int>(notification.exit_code)),
+      };
+      Local<Object> exit_info = tmpl->NewInstance(context, values);
+
       argv[0] = exit_info;
       argv[1] = Undefined(env()->isolate());
       argv[2] = FIXED_ONE_BYTE_STRING(env()->isolate(), "workerexited");
