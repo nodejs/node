@@ -192,7 +192,7 @@ console.log('DTLS server listening on', endpoint.address);
 <!-- YAML
 added: v26.9.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.4.0
     pr-url: https://github.com/nodejs/node/pull/68039
     description: The handshake starts on the next tick, so handlers set on
                  the returned session see errors from the first flight.
@@ -1006,7 +1006,7 @@ promise is observed. `endpoint.closed` is reported unless
 <!-- YAML
 added: v26.9.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.4.0
     pr-url: https://github.com/nodejs/node/pull/68039
     description: A rejection is no longer always treated as handled; setting
                  `endpoint.onerror` marks it as handled.
@@ -1238,7 +1238,7 @@ Immediately destroys the session without sending `close_notify`.
 <!-- YAML
 added: v26.9.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.4.0
     pr-url: https://github.com/nodejs/node/pull/68039
     description: A rejection is no longer always treated as handled; setting
                  `session.onerror` marks it as handled.
@@ -1262,7 +1262,7 @@ session or its endpoint, or destroyed either without an error. See
 <!-- YAML
 added: v26.9.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.4.0
     pr-url: https://github.com/nodejs/node/pull/68039
     description: Rejects with the session's error when the session fails,
                  where it used to resolve. A rejection is no longer always
@@ -1465,7 +1465,7 @@ Set to receive application data from the peer.
 <!-- YAML
 added: v26.9.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.4.0
     pr-url: https://github.com/nodejs/node/pull/68039
     description: Setting a handler marks `session.opened` and
                  `session.closed` as handled. Without one, an unobserved

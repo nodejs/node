@@ -204,7 +204,7 @@ compatibility with the class's previous name. See
 <!-- YAML
 added: v22.5.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.4.0
     pr-url: https://github.com/nodejs/node/pull/68097
     description: Add the `wal` option.
   - version:

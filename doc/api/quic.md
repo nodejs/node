@@ -985,7 +985,7 @@ added: v23.8.0
 <!-- YAML
 added: v23.8.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.4.0
     pr-url: https://github.com/nodejs/node/pull/65993
     description: Renamed from `QuicSession`, which is now the raw QUIC session
                  started on a connection.
@@ -1004,7 +1004,7 @@ instead using [`connection.destroy()`][].
 ### Starting a session
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 By default [`sessionOptions.autoStart`][] is `true`, and sessions are started
@@ -1445,7 +1445,7 @@ QUIC APIs so that custom application protocols can be implemented on top.
 ### `QuicSession.start(connection)`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 * `connection` {quic.QuicConnection} The connection to start the session on.
@@ -1457,7 +1457,7 @@ Starts a raw QUIC session on a connection that has no session yet. See
 ### `QuicSession` members forwarded to the connection
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 Each of the following behaves exactly as the member of the same name on the
@@ -1470,7 +1470,7 @@ as `this`.
 ### `session.connection`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 * Type: {quic.QuicConnection}
@@ -3295,7 +3295,7 @@ await listen((session) => { /* ... */ }, {
 #### `sessionOptions.autoStart`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 * Type: {boolean}
@@ -4480,7 +4480,7 @@ Server-side notes:
 ## Class: `Http3Session`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 An HTTP/3 session, started on a [`QuicConnection`][]. HTTP/3 interprets the
@@ -4498,7 +4498,7 @@ updates) are on the QUIC connection, accessible as
 ### `Http3Session.start(connection[, options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 * `connection` {quic.QuicConnection} The connection to start HTTP/3 on.
@@ -4516,7 +4516,7 @@ Starts HTTP/3 on a connection that has no session yet. See
 ### `Http3Session` members forwarded to the connection
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 Each of the following behaves exactly as the member of the same name on the
@@ -4532,7 +4532,7 @@ HTTP/3-specific ones below - is invoked with the `Http3Session` as `this`.
 ### `http3session.onerror`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 * Type: {Function|undefined}
@@ -4543,7 +4543,7 @@ destroyed with. It behaves as [`session.onerror`][]. Read/write.
 ### `http3session.close([options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 * `options` {Object} The same options as [`session.close()`][].
@@ -4557,7 +4557,7 @@ returned promise behaves as for [`session.close()`][].
 ### `http3session.createBidirectionalStream([options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 * Returns: {quic.QuicStream}
@@ -4571,7 +4571,7 @@ session throws `ERR_INVALID_STATE`.
 ### `http3session.ongoaway`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 * Type: {Function}
@@ -4594,7 +4594,7 @@ complete or the session closes. Read/write.
 ### `http3session.onorigin`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 * Type: {quic.OnOriginCallback}
@@ -4606,7 +4606,7 @@ Read/write.
 ### `http3session.onstream`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 * Type: {Function}
@@ -4618,7 +4618,7 @@ session. See [`session.onstream`][]. Read/write.
 ### `http3session.onsettings`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 * Type: {quic.OnApplicationCallback}
@@ -4629,7 +4629,7 @@ after the session opens. See [`http3session.settings`][]. Read/write.
 ### `http3session.connection`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 * Type: {quic.QuicConnection}
@@ -4639,7 +4639,7 @@ The QUIC connection on which this HTTP/3 session is running.
 ### `http3session.settings`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.4.0
 -->
 
 * Type: {quic.ApplicationOptions|null}
