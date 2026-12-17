@@ -86,6 +86,10 @@ class TestDepCatalog(unittest.TestCase):
     self.assertEqual(missing, [],
       'deps/ subdirectories with no DEP_CATALOG entry: %r' % missing)
 
+  def test_v8_version_includes_patch_level(self):
+    v8 = next(dep for dep in sbom.DEP_CATALOG if dep['name'] == 'v8')
+    self.assertRegex(v8['version_fn'](sbom.REPO_ROOT), r'^\d+(\.\d+){3}$')
+
 
 class TestVersionExtractors(unittest.TestCase):
   """Smoke-test the version extractors against real files in the repo."""
