@@ -1147,7 +1147,7 @@ See also: [`child_process.exec()`][] and [`child_process.fork()`][].
 The [`child_process.spawnSync()`][], [`child_process.execSync()`][], and
 [`child_process.execFileSync()`][] methods are synchronous and will block the
 Node.js event loop, pausing execution of any additional code until the spawned
-process exits.
+process exits and its piped stdio streams reach EOF.
 
 Blocking calls like these are mostly useful for simplifying general-purpose
 scripting tasks and for simplifying the loading/processing of application
@@ -1440,6 +1440,14 @@ and `killSignal` is sent, the method won't return until the process has
 completely exited. If the process intercepts and handles the `SIGTERM` signal
 and doesn't exit, the parent process will wait until the child process has
 exited.
+
+Waiting for the child to fully close includes waiting for piped `stdout` and
+`stderr` streams to reach EOF, not just for the child process to exit. If the
+child spawns a descendant process (for example, with `detached: true`) that
+inherits an open write end of a piped stdio file descriptor,
+`child_process.spawnSync()` (as well as [`child_process.execSync()`][] and
+[`child_process.execFileSync()`][]) continues to block after the direct child
+exits until those file descriptors are closed or `timeout` expires.
 
 **If the `shell` option is enabled, do not pass unsanitized user input to this
 function. Any input containing shell metacharacters may be used to trigger
