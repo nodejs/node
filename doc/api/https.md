@@ -102,7 +102,11 @@ changes:
 
 Requests that specify a custom `checkServerIdentity` option are not eligible
 for connection reuse or TLS session reuse by an `https.Agent`, unless the
-`checkServerIdentity` option was specified when constructing the Agent.
+`checkServerIdentity` option was specified when constructing the Agent. If the
+Agent has its own `checkServerIdentity`, the per-request function is ignored
+even on a new connection. To use a per-request identity check, use an Agent
+without its own `checkServerIdentity` or a separate Agent configured with the
+desired check.
 
 #### Event: `'keylog'`
 
