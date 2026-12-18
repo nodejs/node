@@ -257,6 +257,50 @@ void V8ProfilerConnection::WriteProfile(std::string_view profile) {
   WriteResult(env_, path.c_str(), profile);
 }
 
+// The test runner sets NODE_TEST_COVERAGE_FILTER when it reads the coverage
+// files itself and would skip these scripts anyway: Node.js internals (and
+// any other non-file: URL) and node_modules. They hold most of the data.
+static bool IsSkippedByTestRunner(std::string_view url) {
+  return !url.starts_with("file:") ||
+         url.find("/node_modules/") != std::string_view::npos;
+}
+
+// Returns the profile without the scripts skipped by the test runner, or
+// nothing if it cannot be parsed, in which case it is written as it is.
+static std::optional<std::string> FilterCoverageForTestRunner(
+    std::string_view profile) {
+  simdjson::padded_string json(profile);
+  simdjson::ondemand::parser parser;
+  simdjson::ondemand::document document;
+  simdjson::ondemand::array scripts;
+  if (parser.iterate(json).get(document) ||
+      document["result"].get_array().get(scripts)) {
+    return std::nullopt;
+  }
+  std::string filtered = R"({"result":[)";
+  bool empty = true;
+  for (auto element : scripts) {
+    simdjson::ondemand::object script;
+    std::string_view url;
+    std::string_view raw;
+    if (element.get_object().get(script) ||
+        script["url"].get_string().get(url)) {
+      return std::nullopt;
+    }
+    bool skip = IsSkippedByTestRunner(url);
+    // raw_json() returns the whole script object, from its opening brace.
+    if (script.raw_json().get(raw)) {
+      return std::nullopt;
+    }
+    if (skip) continue;
+    if (!empty) filtered += ',';
+    filtered += raw;
+    empty = false;
+  }
+  filtered += "]}";
+  return filtered;
+}
+
 void V8CoverageConnection::WriteProfile(std::string_view profile) {
   Isolate* isolate = env_->isolate();
   HandleScope handle_scope(isolate);
@@ -302,6 +346,12 @@ void V8CoverageConnection::WriteProfile(std::string_view profile) {
   std::string filename = GetFilename();
   DCHECK(!filename.empty());
   std::string path = directory + kPathSeparator + filename;
+
+  std::optional<std::string> filtered;
+  if (env_->env_vars()->Get("NODE_TEST_COVERAGE_FILTER").has_value()) {
+    filtered = FilterCoverageForTestRunner(profile);
+    if (filtered.has_value()) profile = *filtered;
+  }
 
   // Only insert source map cache when there's source map data at all.
   if (!source_map_cache_v->IsUndefined()) {
