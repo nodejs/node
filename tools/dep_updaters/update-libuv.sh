@@ -48,21 +48,18 @@ cleanup () {
 
 trap cleanup INT TERM EXIT
 
-cd "$WORKSPACE"
-
-LIBUV_TARBALL="libuv-v$NEW_VERSION.tar.gz"
+LIBUV_TARBALL="$WORKSPACE/out.tgz"
 
 echo "Fetching libuv source archive..."
-curl -sL -o "$LIBUV_TARBALL" "https://api.github.com/repos/libuv/libuv/tarball/v$NEW_VERSION"
+curl -fsSLo "$LIBUV_TARBALL" "https://api.github.com/repos/libuv/libuv/tarball/v$NEW_VERSION"
 log_and_verify_sha256sum "libuv" "$LIBUV_TARBALL"
-gzip -dc "$LIBUV_TARBALL" | tar xf -
-rm "$LIBUV_TARBALL"
-mv libuv-libuv-* uv
+
+tar -C "$WORKSPACE" -xzf "$LIBUV_TARBALL" --wildcards --exclude='*/.*' --exclude='*/AUTHORS' --exclude='*/docs/*' --exclude='*/test/*'
+LOCAL_COPY="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 
 echo "Replacing existing libuv (except GYP and GN build files)"
-mv "$DEPS_DIR/uv/"*.gyp "$DEPS_DIR/uv/"*.gypi "$DEPS_DIR/uv/"*.gn "$DEPS_DIR/uv/"*.gni "$WORKSPACE/uv/"
-rm -rf "$DEPS_DIR/uv"
-mv "$WORKSPACE/uv" "$DEPS_DIR/"
+mv "$DEPS_DIR/uv/"*.gyp "$DEPS_DIR/uv/"*.gypi "$DEPS_DIR/uv/"*.gn "$DEPS_DIR/uv/"*.gni "$LOCAL_COPY"
+replace_dir "$DEPS_DIR/uv" "$LOCAL_COPY"
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need
