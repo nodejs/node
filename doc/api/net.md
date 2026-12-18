@@ -1672,7 +1672,8 @@ added:
 Close the TCP connection by sending an RST packet and destroy the stream.
 If this TCP socket is in connecting status, it will send an RST packet and destroy this TCP socket once it is connected.
 Otherwise, it will call `socket.destroy` with an `ERR_SOCKET_CLOSED` Error.
-If this is not a TCP socket (for example, a pipe), calling this method will immediately throw an `ERR_INVALID_HANDLE_TYPE` Error.
+This also works on a [`tls.TLSSocket`][] backed by a TCP socket.
+If the underlying transport is not TCP (for example, a pipe), calling this method will immediately throw an `ERR_INVALID_HANDLE_TYPE` Error.
 
 ### `socket.resume()`
 
@@ -2707,6 +2708,7 @@ console.log('listening on', server.address().port);
 [`socket.setTimeout(timeout)`]: #socketsettimeouttimeout-callback
 [`stream.getDefaultHighWaterMark()`]: stream.md#streamgetdefaulthighwatermarkobjectmode
 [`subprocess.send()`]: child_process.md#subprocesssendmessage-sendhandle-options-callback
+[`tls.TLSSocket`]: tls.md#class-tlstlssocket
 [`worker_threads`]: worker_threads.md
 [`writable.destroy()`]: stream.md#writabledestroyerror
 [`writable.destroyed`]: stream.md#writabledestroyed
