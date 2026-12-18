@@ -678,6 +678,12 @@ async function testWriteSyncLargeChunk() {
   const exactChunk = Buffer.alloc(131072, 'y');
   assert.strictEqual(w.writeSync(exactChunk), true);
 
+  // A chunk larger than the binding's signed 32-bit write limit is
+  // rejected instead of aborting the process.
+  assert.throws(() => w.writeSync(Buffer.allocUnsafeSlow(2 ** 31)), {
+    code: 'ERR_OUT_OF_RANGE',
+  });
+
   await w.end();
   await fh.close();
 

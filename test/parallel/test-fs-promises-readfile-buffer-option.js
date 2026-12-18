@@ -141,4 +141,13 @@ async function withFstatSizeZero(fn) {
       });
     }
   }));
+  // A user buffer larger than the binding's signed 32-bit read limit is
+  // read in chunks instead of being passed to the binding in one piece.
+  {
+    const empty = tmpdir.resolve('fs-promises-readfile-buffer-option-empty.txt');
+    fs.writeFileSync(empty, '');
+    const buffer = Buffer.allocUnsafeSlow(2 ** 31);
+    const data = await readFile(empty, { buffer });
+    assert.strictEqual(data.length, 0);
+  }
 })().then(common.mustCall());
