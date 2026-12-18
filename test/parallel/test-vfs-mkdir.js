@@ -6,6 +6,8 @@
 
 const common = require('../common');
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const vfs = require('node:vfs');
 
 // mkdirSync({ recursive: true }) returns the path of the first newly-
@@ -105,3 +107,92 @@ const vfs = require('node:vfs');
   assert.strictEqual(result, '/link/subdir');
   assert.strictEqual(myVfs.existsSync('/target/subdir/deep'), true);
 })().then(common.mustCall());
+
+// Non-recursive mkdir does not follow a final symlink, like mkdir(2). An
+// existing link throws EEXIST and is kept, even when its target does not
+// resolve.
+{
+  const links = {
+    '/dangling': '/missing',
+    '/loop': '/loop',
+    '/below-file': '/file/sub',
+    '/dir-link': '/dir',
+    '/dir-link/nested': '/missing',
+  };
+
+  function createVfs() {
+    const myVfs = vfs.create();
+    myVfs.writeFileSync('/file', 'x');
+    myVfs.mkdirSync('/dir');
+    for (const [link, target] of Object.entries(links)) {
+      myVfs.symlinkSync(target, link);
+    }
+    return myVfs;
+  }
+
+  function assertLinkKept(myVfs, link) {
+    assert.strictEqual(myVfs.lstatSync(link).isSymbolicLink(), true);
+    assert.strictEqual(myVfs.readlinkSync(link), links[link]);
+  }
+
+  for (const link of Object.keys(links)) {
+    {
+      const myVfs = createVfs();
+      assert.throws(() => myVfs.mkdirSync(link), { code: 'EEXIST' });
+      assertLinkKept(myVfs, link);
+    }
+
+    {
+      const myVfs = createVfs();
+      assert.rejects(myVfs.promises.mkdir(link), { code: 'EEXIST' })
+        .then(common.mustCall(() => {
+          assertLinkKept(myVfs, link);
+        }));
+    }
+
+    {
+      const myVfs = createVfs();
+      assert.throws(() => fs.mkdirSync(path.join(myVfs.mount(), link)),
+                    { code: 'EEXIST' });
+      myVfs.unmount();
+      assertLinkKept(myVfs, link);
+    }
+
+    {
+      const myVfs = createVfs();
+      fs.mkdir(path.join(myVfs.mount(), link), common.mustCall((err) => {
+        assert.strictEqual(err.code, 'EEXIST');
+        myVfs.unmount();
+        assertLinkKept(myVfs, link);
+      }));
+    }
+
+    {
+      const myVfs = createVfs();
+      assert.rejects(fs.promises.mkdir(path.join(myVfs.mount(), link)),
+                     { code: 'EEXIST' })
+        .then(common.mustCall(() => {
+          myVfs.unmount();
+          assertLinkKept(myVfs, link);
+        }));
+    }
+  }
+
+  // Recursive mkdir still follows a final symlink, like native fs.
+  {
+    const myVfs = createVfs();
+    assert.strictEqual(myVfs.mkdirSync('/dir-link', { recursive: true }),
+                       undefined);
+    assert.throws(() => myVfs.mkdirSync('/dangling', { recursive: true }),
+                  { code: 'ENOENT' });
+    assertLinkKept(myVfs, '/dir-link');
+    assertLinkKept(myVfs, '/dangling');
+  }
+
+  // A symlink earlier in the path is still followed.
+  {
+    const myVfs = createVfs();
+    myVfs.mkdirSync('/dir-link/new');
+    assert.strictEqual(myVfs.statSync('/dir/new').isDirectory(), true);
+  }
+}
