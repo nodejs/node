@@ -115,6 +115,65 @@ async function listenAgainCancelsTimeout() {
   await promise;
 }
 
+// Closing again after listening again, before 'listening' is emitted, cancels
+// the timeout.
+async function closeBeforeListeningCancelsTimeout() {
+  const server = net.createServer(common.mustCall((socket) => {
+    const baseline = server.listenerCount('close');
+    server.close({ timeout: common.platformTimeout(10) });
+    assert.strictEqual(server.listenerCount('close'), baseline + 1);
+
+    server.listen(0);
+    assert.strictEqual(server.listening, true);
+    server.close();
+    assert.strictEqual(server.listenerCount('close'), baseline);
+
+    setTimeout(common.mustCall(() => {
+      assert.strictEqual(socket.destroyed, false);
+      socket.end('ok');
+    }), common.platformTimeout(50));
+  }));
+
+  await listen(server);
+
+  const { promise, resolve } = Promise.withResolvers();
+  server.on('close', resolve);
+
+  let body = '';
+  const client = net.connect(server.address().port);
+  client.setEncoding('utf8');
+  client.on('data', (chunk) => { body += chunk; });
+  client.on('end', common.mustCall(() => {
+    assert.strictEqual(body, 'ok');
+  }));
+
+  await promise;
+}
+
+// A timeout passed when closing again after listening again replaces the
+// previous one.
+async function closeAfterRelistenUsesNewTimeout() {
+  const server = net.createServer(common.mustCall((socket) => {
+    socket.on('close', common.mustCall());
+    const baseline = server.listenerCount('close');
+    server.close({ timeout: common.platformTimeout(60_000) });
+
+    server.listen(0);
+    server.close({ timeout: common.platformTimeout(100) });
+    assert.strictEqual(server.listenerCount('close'), baseline + 1);
+  }));
+
+  await listen(server);
+
+  const { promise, resolve } = Promise.withResolvers();
+  server.on('close', resolve);
+
+  const client = connect(server);
+  client.on('close', common.mustCall());
+
+  await promise;
+}
+
 // Options are validated before the server stops listening.
 async function validatesOptions() {
   const server = net.createServer(common.mustNotCall());
@@ -167,6 +226,8 @@ async function notRunning() {
   await earliestTimeoutWins(common.platformTimeout(60_000),
                             common.platformTimeout(100));
   await listenAgainCancelsTimeout();
+  await closeBeforeListeningCancelsTimeout();
+  await closeAfterRelistenUsesNewTimeout();
   await validatesOptions();
   await notRunning();
 })().then(common.mustCall());
