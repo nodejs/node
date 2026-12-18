@@ -82,6 +82,8 @@ const knownFsConstantNames = [
   'COPYFILE_FICLONE',
   'UV_FS_COPYFILE_FICLONE_FORCE',
   'COPYFILE_FICLONE_FORCE',
+  'UTIME_NOW',
+  'UTIME_OMIT',
 ];
 const fsConstantNames = Object.keys(fs.constants);
 const unknownFsConstantNames = fsConstantNames.filter((constant) => {
