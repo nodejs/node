@@ -3100,6 +3100,17 @@ bool Session::AfterNgtcp2Read(int err) {
       }
       return false;
     }
+    case NGTCP2_ERR_CALLBACK_FAILURE: {
+      Debug(this, "Receiving packet failed: Callback failure");
+      if (!is_destroyed()) [[likely]] {
+        if (!flags_.application_missing &&
+            impl_->last_error_.type() != QuicError::Type::APPLICATION) {
+          SetLastError(QuicError::ForNgtcp2Error(err));
+        }
+        Close();
+      }
+      return false;
+    }
   }
 
   // Shouldn't happen but just in case... handle other unknown errors
