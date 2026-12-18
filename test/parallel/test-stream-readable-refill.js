@@ -57,3 +57,18 @@ const { Readable } = require('stream');
   }));
   stream.push('b');
 }
+
+{
+  const stream = new Readable({ read() {} });
+  const chunk = Buffer.from('abc');
+  stream.push(chunk);
+  const pop = Array.prototype.pop;
+  let result;
+  try {
+    Array.prototype.pop = common.mustNotCall();
+    result = stream.read();
+  } finally {
+    Array.prototype.pop = pop;
+  }
+  assert.strictEqual(result, chunk);
+}
