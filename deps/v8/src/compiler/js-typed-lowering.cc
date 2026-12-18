@@ -1344,6 +1344,9 @@ Reduction JSTypedLowering::ReduceJSToObject(Node* node) {
     return Replace(receiver);
   }
 
+  Type node_type = NodeProperties::GetType(node);
+  DCHECK(node_type.Is(Type::Receiver()));
+
   // Check whether {receiver} is a spec object.
   Node* check = graph()->NewNode(simplified()->ObjectIsReceiver(), receiver);
   Node* branch =
@@ -1351,7 +1354,10 @@ Reduction JSTypedLowering::ReduceJSToObject(Node* node) {
 
   Node* if_true = graph()->NewNode(common()->IfTrue(), branch);
   Node* etrue = effect;
-  Node* rtrue = receiver;
+  // Preserve {node}'s receiver type on the true branch so collapsing the
+  // resulting Phi cannot widen the type back to {receiver}.
+  Node* rtrue = etrue = graph()->NewNode(common()->TypeGuard(node_type),
+                                         receiver, etrue, if_true);
 
   Node* if_false = graph()->NewNode(common()->IfFalse(), branch);
   Node* efalse = effect;
@@ -1368,10 +1374,10 @@ Reduction JSTypedLowering::ReduceJSToObject(Node* node) {
                          jsgraph()->HeapConstantNoHole(callable.code()),
                          receiver, context, frame_state, efalse, if_false);
 
-    // We preserve the type of {node}. This is generally useful (to  enable
+    // We preserve the type of {node}. This is generally useful (to enable
     // type-based optimizations), and is also required in order to help
     // verification of TypeGuards.
-    NodeProperties::SetType(call, NodeProperties::GetType(node));
+    NodeProperties::SetType(call, node_type);
   }
 
   // Update potential {IfException} uses of {node} to point to the above

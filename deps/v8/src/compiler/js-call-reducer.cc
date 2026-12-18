@@ -4421,13 +4421,16 @@ Reduction JSCallReducer::ReduceCallWasmFunction(
 
   // Keep the instance data (and thus the NativeModule) alive via a GC root.
   broker()->CanonicalPersistentHandle(instance_data);
+  Handle<WasmInternalFunction> internal_function =
+      broker()->CanonicalPersistentHandle(function_data->internal());
 
   // TODO(mliedtke): We should be able to remove module, signature, native
   // module and function index from the SharedFunctionInfoRef. However, for some
   // reason I may dereference the SharedFunctionInfoRef here but not in
   // JSInliningHeuristic later on.
-  const Operator* op = javascript()->CallWasm(
-      native_module, wasm_function_index, shared, p.feedback());
+  const Operator* op =
+      javascript()->CallWasm(native_module, wasm_function_index, shared,
+                             p.feedback(), internal_function);
 
   size_t actual_arity = n.ArgumentCount();
   DCHECK(JSCallNode::kFeedbackVectorIsLastInput);

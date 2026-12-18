@@ -529,31 +529,6 @@ void StraightForwardRegisterAllocator::AllocateRegisters() {
                                         << phi->result().operand() << std::endl;
               }
             }
-          } else if (phi->owner().is_parameter() &&
-                     phi->owner().is_receiver() && !block->is_inline()) {
-            // The receiver is a special case for a fairly silly reason:
-            // OptimizedJSFrame::Summarize requires the receiver (and the
-            // function) to be in a stack slot, since its value must be
-            // available even though we're not deoptimizing (and thus register
-            // states are not available).
-            //
-            // Note that this is skipped for inlined functions / nested graph
-            // generation, since this a) wouldn't work (there's no receiver
-            // stack slot); and b) isn't necessary (Summarize only looks at
-            // noninlined functions).
-            phi->regalloc_info()->Spill(compiler::AllocatedOperand(
-                compiler::AllocatedOperand::STACK_SLOT,
-                MachineRepresentation::kTagged,
-                (StandardFrameConstants::kExpressionsOffset -
-                 UnoptimizedFrameConstants::kRegisterFileFromFp) /
-                        kSystemPointerSize +
-                    interpreter::Register::receiver().index()));
-            phi->result().SetAllocated(phi->regalloc_info()->spill_slot());
-#ifdef V8_COMPRESS_POINTERS
-            phi->SetTaggedResultNeedsDecompress();
-#endif
-            // Break once both accumulator and receiver have been processed.
-            break;
           }
         }
       }

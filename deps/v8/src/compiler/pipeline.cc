@@ -983,6 +983,11 @@ struct JSWasmInliningPhase {
     DCHECK(data->has_js_wasm_calls());
     DCHECK_NOT_NULL(data->wasm_native_module_for_inlining());
 
+    // Unpark the LocalHeap because JSInliner::ReduceJSWasmCall dereferences
+    // `internal_function` and creates a canonical persistent handle for its
+    // `implicit_arg`.
+    UnparkedScopeIfNeeded scope(data->broker());
+
     OptimizedCompilationInfo* info = data->info();
     GraphReducer graph_reducer(temp_zone, data->graph(), &info->tick_counter(),
                                data->broker(), data->jsgraph()->Dead());

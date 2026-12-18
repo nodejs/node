@@ -685,6 +685,9 @@ Handle<JSObject> ErrorUtils::MakeGenericError(
     Isolate* isolate, DirectHandle<JSFunction> constructor,
     MessageTemplate index, base::Vector<const DirectHandle<Object>> args,
     FrameSkipMode mode) {
+  // No JS execution may happen here as the message is already a string, and
+  // callers rely on this for sandbox guarantees.
+  DisallowJavascriptExecution no_js(isolate);
   if (v8_flags.clear_exceptions_on_js_entry) {
     // This function used to be implemented in JavaScript, and JSEntry
     // clears any exceptions - so whenever we'd call this from C++,

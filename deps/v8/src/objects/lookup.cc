@@ -1429,9 +1429,6 @@ template <bool is_element>
 LookupIterator::State LookupIterator::LookupInRegularHolder(
     Tagged<Map> const map, Tagged<JSReceiver> const holder) {
   DisallowGarbageCollection no_gc;
-  if (interceptor_state_ == InterceptorState::kProcessNonMasking) {
-    return NOT_FOUND;
-  }
   DCHECK(!IsWasmObject(holder));
   if (is_element && IsElement(holder)) {
     Tagged<JSObject> js_object = Cast<JSObject>(holder);
