@@ -1298,6 +1298,12 @@ parser.add_argument('--clang-cl',
     default=None,
     help='Configure for clang-cl on Windows. This flag sets the GYP "clang" ' +
          'variable to 1 and "llvm_version" to the specified value.')
+parser.add_argument('--llvm-dir',
+    action='store',
+    dest='llvm_dir',
+    default=None,
+    help='Path to a standalone LLVM installation used for the clang-cl build ' +
+         'on Windows, instead of the LLVM toolset bundled with Visual Studio.')
 parser.add_argument('--use-ccache-win',
     action='store_true',
     dest='use_ccache_win',
@@ -2112,7 +2118,7 @@ def configure_node(o):
   o['variables']['enable_pgo_generate'] = b(options.enable_pgo_generate)
   o['variables']['enable_pgo_use']      = b(options.enable_pgo_use)
 
-  if flavor == 'win' and (options.enable_pgo_generate or options.enable_pgo_use):
+  if flavor == 'win' and options.enable_pgo_generate:
     lib_suffix = 'aarch64' if target_arch == 'arm64' else 'x86_64'
     lib_name = f'clang_rt.profile-{lib_suffix}.lib'
     msvc_dir = target_arch  # 'x64' or 'arm64'
@@ -2122,11 +2128,20 @@ def configure_node(o):
       raise Exception(
         'VCToolsInstallDir not set. Run from a Visual Studio command prompt.')
 
-    # Primary location: VS2026 and VS2022 x64
-    candidates = [os.path.join(vc_tools_dir, 'lib', msvc_dir, lib_name)]
-
-    # Secondary location: VS2022 arm64 fallback
     clang_major = options.clang_cl.split('.', 1)[0]
+
+    candidates = []
+
+    # Standalone LLVM installation, if one is used
+    if options.llvm_dir:
+      candidates.append(os.path.join(
+        options.llvm_dir, 'lib', 'clang', clang_major,
+        'lib', 'windows', lib_name))
+
+    # Primary VS location: VS2026 and VS2022 x64
+    candidates.append(os.path.join(vc_tools_dir, 'lib', msvc_dir, lib_name))
+
+    # Secondary VS location: VS2022 arm64 fallback
     candidates.append(os.path.normpath(os.path.join(
       vc_tools_dir, '..', '..', 'Llvm', msvc_dir,
       'lib', 'clang', clang_major, 'lib', 'windows', lib_name)))
