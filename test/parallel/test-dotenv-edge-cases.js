@@ -11,6 +11,7 @@ const validEnvFilePath = '../fixtures/dotenv/valid.env';
 const nodeOptionsEnvFilePath = '../fixtures/dotenv/node-options.env';
 const noFinalNewlineEnvFilePath = '../fixtures/dotenv/no-final-newline.env';
 const noFinalNewlineSingleQuotesEnvFilePath = '../fixtures/dotenv/no-final-newline-single-quotes.env';
+const bomEnvFilePath = '../fixtures/dotenv/bom.env';
 
 describe('.env supports edge cases', () => {
   it('supports multiple declarations, including optional ones', async () => {
@@ -260,6 +261,23 @@ describe('.env supports edge cases', () => {
       KEY_WITH_EXPORT: 'export value',
       KEY_WITH_EXPORT_AND_SPACES: 'value',
     });
+  });
+
+  it('should strip a leading UTF-8 BOM from --env-file', async () => {
+    // Ref: https://github.com/nodejs/node/issues/67102
+    const code = `
+      assert.strictEqual(process.env.BOM_FIRST_KEY, 'first');
+      assert.strictEqual(process.env.BOM_SECOND_KEY, 'second');
+      assert.strictEqual(process.env['\\uFEFFBOM_FIRST_KEY'], undefined);
+    `.trim();
+    const child = await common.spawnPromisified(
+      process.execPath,
+      [ `--env-file=${bomEnvFilePath}`, '--eval', code ],
+      { cwd: __dirname },
+    );
+    assert.strictEqual(child.stdout, '');
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.code, 0);
   });
 
   it('should handle a comment in a valid value', () => {

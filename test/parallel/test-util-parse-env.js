@@ -88,6 +88,20 @@ assert.deepStrictEqual(util.parseEnv([
   'F=f',
 ].join('\n')), { __proto__: null, A: 'a', B: 'b', C: 'c', D: '', E: '', F: 'f' });
 
+// A leading UTF-8 BOM is stripped, but only at the very start of the input.
+// Ref: https://github.com/nodejs/node/issues/67102
+assert.deepStrictEqual(util.parseEnv('\uFEFFA=1\nB=2'),
+                       { __proto__: null, A: '1', B: '2' });
+assert.deepStrictEqual(util.parseEnv('\uFEFFA=1\r\nB=2\r\n'),
+                       { __proto__: null, A: '1', B: '2' });
+assert.deepStrictEqual(Object.keys(util.parseEnv('A=1\n\uFEFFB=2')),
+                       ['A', '\uFEFFB']);
+assert.deepStrictEqual(Object.keys(util.parseEnv('\uFEFF\uFEFFA=1')),
+                       ['\uFEFFA']);
+assert.deepStrictEqual(
+  util.parseEnv(fs.readFileSync(fixtures.path('dotenv/bom.env'), 'utf8')),
+  { __proto__: null, BOM_FIRST_KEY: 'first', BOM_SECOND_KEY: 'second' });
+
 // Test for invalid input.
 assert.throws(() => {
   for (const value of [null, undefined, {}, []]) {
