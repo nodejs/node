@@ -822,6 +822,19 @@ class Parser : public AsyncWrap, public StreamListener {
     parser->stream_->RemoveStreamListener(parser);
   }
 
+  // llhttp treats a request as an upgrade based on its headers alone, stops
+  // parsing once that message is complete and leaves the rest of the stream to
+  // the new protocol. A server may ignore the Upgrade header field and keep
+  // using HTTP/1.1 on the connection (RFC 9110, Section 7.8). Clearing the flag
+  // makes llhttp parse the message and whatever follows it as ordinary HTTP.
+  // To be called from the on_headers_complete callback, which runs before
+  // llhttp acts on the flag.
+  static void IgnoreUpgrade(const FunctionCallbackInfo<Value>& args) {
+    Parser* parser;
+    ASSIGN_OR_RETURN_UNWRAP(&parser, args.This());
+
+    parser->parser_.upgrade = 0;
+  }
 
   static void GetCurrentBuffer(const FunctionCallbackInfo<Value>& args) {
     Parser* parser;
@@ -1514,6 +1527,7 @@ void CreatePerIsolateProperties(IsolateData* isolate_data,
   SetProtoMethod(isolate, t, "resume", Parser::Pause<false>);
   SetProtoMethod(isolate, t, "consume", Parser::Consume);
   SetProtoMethod(isolate, t, "unconsume", Parser::Unconsume);
+  SetProtoMethod(isolate, t, "ignoreUpgrade", Parser::IgnoreUpgrade);
   SetProtoMethod(isolate, t, "getCurrentBuffer", Parser::GetCurrentBuffer);
 
   SetConstructorFunction(isolate, target, "HTTPParser", t);
@@ -1583,6 +1597,7 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(Parser::Pause<false>);
   registry->Register(Parser::Consume);
   registry->Register(Parser::Unconsume);
+  registry->Register(Parser::IgnoreUpgrade);
   registry->Register(Parser::GetCurrentBuffer);
   registry->Register(ConnectionsList::New);
   registry->Register(ConnectionsList::All);
