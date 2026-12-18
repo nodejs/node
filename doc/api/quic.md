@@ -1154,7 +1154,9 @@ If the handshake has not yet completed, the `connection.opened` promise rejects
 too: with `error` if provided, or otherwise with an `ERR_INVALID_STATE` error.
 
 If `options` is provided, the `CONNECTION_CLOSE` frame sent to the peer will
-include the specified error code, type, and reason.
+include the specified error code, type, and reason. The `CONNECTION_CLOSE` ends
+the streams that are still open along with the connection, so no
+`RESET_STREAM` or `STOP_SENDING` frame is sent for them.
 
 ### `connection.destroyed`
 
