@@ -621,10 +621,10 @@ was not open when it was closed.
 
 By default, the server waits indefinitely for the remaining connections to
 end. If `options.timeout` is set, connections that are still open when it
-elapses are destroyed with [`server.closeAllConnections()`][]. Calling
-[`server.listen()`][] again before the timeout elapses cancels it. If
-`server.close()` is called more than once, the timeout that elapses first
-applies.
+elapses are destroyed with [`server.closeAllConnections()`][]. If a subsequent
+call to [`server.listen()`][] succeeds before the timeout elapses, the timeout
+is canceled. If `server.close()` is called more than once, the timeout that
+elapses first applies.
 
 ### `server.closeAllConnections()`
 
