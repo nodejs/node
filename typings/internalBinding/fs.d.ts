@@ -56,6 +56,21 @@ declare namespace InternalFSBinding {
     onchange: (status: number, eventType: string, filename: string | Buffer) => void;
   }
 
+  class FileLockWaiter {
+    constructor();
+    start(fd: number, exclusive: boolean): number;
+    cancel(): boolean;
+    getAsyncId(): number;
+    close(): void;
+    ref(): void;
+    unref(): void;
+    oncomplete: (status: number) => void;
+  }
+
+  function lock(fd: number, exclusive: boolean): void;
+  function tryLock(fd: number, exclusive: boolean): boolean;
+  function unlock(fd: number): void;
+
   function access(path: StringOrBuffer, mode: number, req: FSReqCallback): void;
   function access(path: StringOrBuffer, mode: number): void;
   function access(path: StringOrBuffer, mode: number, usePromises: typeof kUsePromises): Promise<void>;
@@ -259,6 +274,7 @@ export interface FsBinding {
 
   kFsStatsFieldsNumber: number;
   StatWatcher: typeof InternalFSBinding.StatWatcher;
+  FileLockWaiter: typeof InternalFSBinding.FileLockWaiter;
 
   access: typeof InternalFSBinding.access;
   chmod: typeof InternalFSBinding.chmod;
@@ -278,6 +294,7 @@ export interface FsBinding {
   internalModuleStat: typeof InternalFSBinding.internalModuleStat;
   lchown: typeof InternalFSBinding.lchown;
   link: typeof InternalFSBinding.link;
+  lock: typeof InternalFSBinding.lock;
   lstat: typeof InternalFSBinding.lstat;
   lutimes: typeof InternalFSBinding.lutimes;
   mkdtemp: typeof InternalFSBinding.mkdtemp;
@@ -296,7 +313,9 @@ export interface FsBinding {
   rmSync: typeof InternalFSBinding.rmSync;
   stat: typeof InternalFSBinding.stat;
   symlink: typeof InternalFSBinding.symlink;
+  tryLock: typeof InternalFSBinding.tryLock;
   unlink: typeof InternalFSBinding.unlink;
+  unlock: typeof InternalFSBinding.unlock;
   utimes: typeof InternalFSBinding.utimes;
   writeBuffer: typeof InternalFSBinding.writeBuffer;
   writeBuffers: typeof InternalFSBinding.writeBuffers;

@@ -38,6 +38,7 @@ namespace node {
   V(ELDHISTOGRAM)                                                              \
   V(FILEHANDLE)                                                                \
   V(FILEHANDLECLOSEREQ)                                                        \
+  V(FILELOCKWAITER)                                                            \
   V(BLOBREADER)                                                                \
   V(FSEVENTWRAP)                                                               \
   V(FSREQCALLBACK)                                                             \
