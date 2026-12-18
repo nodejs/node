@@ -11,6 +11,12 @@ DEPS_DIR="$BASE_DIR/deps"
 # shellcheck disable=SC1091
 . "$BASE_DIR/tools/dep_updaters/utils.sh"
 
+VERSION_H="$DEPS_DIR/brotli/c/common/version.h"
+CURRENT_MAJOR_VERSION=$(sed -n 's/^#define BROTLI_VERSION_MAJOR //p' "$VERSION_H")
+CURRENT_MINOR_VERSION=$(sed -n 's/^#define BROTLI_VERSION_MINOR //p' "$VERSION_H")
+CURRENT_PATCH_VERSION=$(sed -n 's/^#define BROTLI_VERSION_PATCH //p' "$VERSION_H")
+CURRENT_VERSION="$CURRENT_MAJOR_VERSION.$CURRENT_MINOR_VERSION.$CURRENT_PATCH_VERSION"
+
 NEW_VERSION="$("$NODE" --input-type=module <<'EOF'
 const res = await fetch('https://api.github.com/repos/google/brotli/releases/latest',
   process.env.GITHUB_TOKEN && {
@@ -20,14 +26,9 @@ const res = await fetch('https://api.github.com/repos/google/brotli/releases/lat
   });
 if (!res.ok) throw new Error(`FetchError: ${res.status} ${res.statusText}`, { cause: res });
 const { tag_name } = await res.json();
-console.log(tag_name.replace('v', ''));
+console.log(tag_name.replace(/^v/, ''));
 EOF
 )"
-
-CURRENT_MAJOR_VERSION=$(grep "#define BROTLI_VERSION_MAJOR" ./deps/brotli/c/common/version.h | sed -n "s/^.*MAJOR \(.*\)/\1/p")
-CURRENT_MINOR_VERSION=$(grep "#define BROTLI_VERSION_MINOR" ./deps/brotli/c/common/version.h | sed -n "s/^.*MINOR \(.*\)/\1/p")
-CURRENT_PATCH_VERSION=$(grep "#define BROTLI_VERSION_PATCH" ./deps/brotli/c/common/version.h | sed -n "s/^.*PATCH \(.*\)/\1/p")
-CURRENT_VERSION="$CURRENT_MAJOR_VERSION.$CURRENT_MINOR_VERSION.$CURRENT_PATCH_VERSION"
 
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "brotli" "$NEW_VERSION" "$CURRENT_VERSION"
@@ -38,13 +39,13 @@ WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
 trap cleanup INT TERM EXIT
 
-BROTLI_TARBALL="$WORKSPACE/out.tar.gz"
+BROTLI_TARBALL="$WORKSPACE/out.tgz"
 
 echo "Fetching brotli source archive"
 curl -fsSLo "$BROTLI_TARBALL" "https://github.com/google/brotli/archive/v$NEW_VERSION.tar.gz"
@@ -56,12 +57,11 @@ FILES_TO_COPY="LICENSE c"
   for p in $FILES_TO_COPY; do
     set -- "$@" "*/$p"
   done
-  tar -C "$WORKSPACE" -xzf "$BROTLI_TARBALL" --wildcards "$@"
+  tar -C "$WORKSPACE" -xzf "$BROTLI_TARBALL" --wildcards --no-wildcards-match-slash "$@"
 )
 LOCAL_COPY="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 for p in $FILES_TO_COPY; do
-  rm -rf "$DEPS_DIR/brotli/$p"
-  mv "$LOCAL_COPY/$p" "$DEPS_DIR/brotli/."
+  replace_dir "$DEPS_DIR/brotli/$p" "$LOCAL_COPY/$p"
 done
 
 # Update the version number on maintaining-dependencies.md

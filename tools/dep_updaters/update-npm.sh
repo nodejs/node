@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update npm in the source tree to a specific version
 
 BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
@@ -25,27 +25,21 @@ WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
 trap cleanup INT TERM EXIT
 
-cd "$WORKSPACE"
+NPM_TGZ="$WORKSPACE/$(cd "$WORKSPACE" && "$NODE" "$NPM" pack "npm@$NPM_VERSION")"
 
-NPM_TGZ="npm-v$NPM_VERSION.tar.gz"
-
-NPM_TARBALL="$($NODE "$NPM" view npm@"$NPM_VERSION" dist.tarball)"
-
-curl -s "$NPM_TARBALL" > "$NPM_TGZ"
-
+# npm pack already verifies the integrity; logging the shasum in case it needs to be manually verified later.
 log_and_verify_sha256sum "npm" "$NPM_TGZ"
 
-rm -rf "$DEPS_DIR/npm"
+tar -xzf "$NPM_TGZ" -C "$WORKSPACE"
+STAGING_DIR="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 
-mkdir "$DEPS_DIR/npm"
-
-tar zxvf "$NPM_TGZ" --strip-component=1 -C "$DEPS_DIR/npm"
+replace_dir "$DEPS_DIR/npm" "$STAGING_DIR"
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need

@@ -31,11 +31,11 @@ compare_dependency_version "nbytes" "$NEW_VERSION" "$CURRENT_VERSION"
 echo "Making temporary workspace..."
 
 WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
-NBYTES_TARBALL=$WORKSPACE/out.tgz
+NBYTES_TARBALL="$WORKSPACE/out.tgz"
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update simdjson in the source tree to a specific version
 
 BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
@@ -10,19 +10,37 @@ DEPS_DIR="$BASE_DIR/deps"
 # shellcheck disable=SC1091
 . "$BASE_DIR/tools/dep_updaters/utils.sh"
 
-NEW_VERSION="$("$NODE" --input-type=module <<'EOF'
-const res = await fetch('https://api.github.com/repos/simdjson/simdjson/releases/latest');
+CURRENT_VERSION=$(sed -n 's/^#define SIMDJSON_VERSION "\(.*\)"/\1/p' "$DEPS_DIR/simdjson/simdjson.h")
+
+NODE_OUT="$("$NODE" --input-type=module <<'EOF'
+import assert from 'node:assert';
+const res = await fetch('https://api.github.com/repos/simdjson/simdjson/releases/latest',
+  process.env.GITHUB_TOKEN && {
+    headers: {
+      "Authorization": `Bearer ${process.env.GITHUB_TOKEN}`
+    },
+  });
 if (!res.ok) throw new Error(`FetchError: ${res.status} ${res.statusText}`, { cause: res });
-const { tag_name } = await res.json();
-console.log(tag_name.replace('v', ''));
+const { tag_name, assets } = await res.json();
+const { browser_download_url, digest } = assets.find(({ name }) => name === 'singleheader.zip');
+assert.match(digest, /^sha256:/);
+console.log(tag_name.replace(/^v/, ''));
+console.log(browser_download_url);
+console.log(digest.slice('sha256:'.length));
+console.log(tag_name);
 EOF
 )"
-CURRENT_VERSION=$(grep "#define SIMDJSON_VERSION" "$DEPS_DIR/simdjson/simdjson.h" | sed -n "s/^.*VERSION \"\(.*\)\"/\1/p")
+{
+  IFS= read -r NEW_VERSION
+  IFS= read -r TARBALL_URL
+  IFS= read -r TARBALL_SHA256
+  IFS= read -r UPSTREAM_TAG
+} <<EOF
+$NODE_OUT
+EOF
 
-if [ "$NEW_VERSION" = "$CURRENT_VERSION" ]; then
-  echo "Skipped because simdjson is on the latest version."
-  exit 0
-fi
+# This function exit with 0 if new version and current version are the same
+compare_dependency_version "simdjson" "$NEW_VERSION" "$CURRENT_VERSION"
 
 echo "Making temporary workspace..."
 
@@ -30,24 +48,28 @@ WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
 trap cleanup INT TERM EXIT
 
-SIMDJSON_REF="v$NEW_VERSION"
-SIMDJSON_ZIP="simdjson-$NEW_VERSION.zip"
-
-cd "$WORKSPACE"
+SIMDJSON_ZIP="$WORKSPACE/out.zip"
+STAGING_DIR="$WORKSPACE/simdjson"
 
 echo "Fetching simdjson source archive..."
-curl -sL -o "$SIMDJSON_ZIP" "https://github.com/simdjson/simdjson/archive/refs/tags/$SIMDJSON_REF.zip"
-unzip "$SIMDJSON_ZIP"
-cd "simdjson-$NEW_VERSION"
-mv "singleheader/simdjson.h" "$DEPS_DIR/simdjson"
-mv "singleheader/simdjson.cpp" "$DEPS_DIR/simdjson"
-mv "LICENSE" "$DEPS_DIR/simdjson"
+curl -fsSLo "$SIMDJSON_ZIP" "$TARBALL_URL"
+log_and_verify_sha256sum "simdjson" "$SIMDJSON_ZIP" "$TARBALL_SHA256  $SIMDJSON_ZIP"
+unzip "$SIMDJSON_ZIP" -d "$STAGING_DIR"
+
+(
+  cd "$STAGING_DIR"
+  curl -fsSLO "https://raw.githubusercontent.com/simdjson/simdjson/refs/tags/${UPSTREAM_TAG}/LICENSE"
+)
+
+echo "Replacing existing simdjson (except GYP and GN build files)"
+mv "$DEPS_DIR/simdjson/"*.gyp "$DEPS_DIR/simdjson/"*.gn "$DEPS_DIR/simdjson/"*.gni "$STAGING_DIR/."
+replace_dir "$DEPS_DIR/simdjson" "$STAGING_DIR"
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need
