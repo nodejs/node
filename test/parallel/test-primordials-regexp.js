@@ -41,6 +41,10 @@ Object.defineProperties(RegExp.prototype, {
     get: mustNotCall('get %RegExp.prototype%[@@split]'),
     set: mustNotCall('set %RegExp.prototype%[@@split]'),
   },
+  constructor: {
+    get: mustNotCall('get %RegExp.prototype%.constructor'),
+    set: mustNotCall('set %RegExp.prototype%.constructor'),
+  },
   dotAll: {
     get: mustNotCall('get %RegExp.prototype%.dotAll'),
     set: mustNotCall('set %RegExp.prototype%.dotAll'),
@@ -89,6 +93,9 @@ Object.defineProperties(RegExp.prototype, {
     get: mustNotCall('get %RegExp.prototype%.unicode'),
     set: mustNotCall('set %RegExp.prototype%.unicode'),
   },
+});
+Object.defineProperty(RegExp, Symbol.species, {
+  get: mustNotCall('get %RegExp%[@@species]'),
 });
 
 hardenRegExp(hardenRegExp(/1/));
