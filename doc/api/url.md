@@ -737,18 +737,16 @@ against a pattern.
 const myPattern = new URLPattern('https://nodejs.org/docs/latest/api/*.html');
 console.log(myPattern.exec('https://nodejs.org/docs/latest/api/dns.html'));
 // Prints:
-// {
-//  "hash": { "groups": {  "0": "" },  "input": "" },
-//  "hostname": { "groups": {}, "input": "nodejs.org" },
-//  "inputs": [
-//    "https://nodejs.org/docs/latest/api/dns.html"
-//  ],
-//  "password": { "groups": { "0": "" }, "input": "" },
-//  "pathname": { "groups": { "0": "dns" }, "input": "/docs/latest/api/dns.html" },
-//  "port": { "groups": {}, "input": "" },
-//  "protocol": { "groups": {}, "input": "https" },
-//  "search": { "groups": { "0": "" }, "input": "" },
-//  "username": { "groups": { "0": "" }, "input": "" }
+// [Object: null prototype] {
+//   hash: { groups: { '0': '' }, input: '' },
+//   hostname: { groups: {}, input: 'nodejs.org' },
+//   inputs: [ 'https://nodejs.org/docs/latest/api/dns.html' ],
+//   password: { groups: { '0': '' }, input: '' },
+//   pathname: { groups: { '0': 'dns' }, input: '/docs/latest/api/dns.html' },
+//   port: { groups: {}, input: '' },
+//   protocol: { groups: {}, input: 'https' },
+//   search: { groups: { '0': '' }, input: '' },
+//   username: { groups: { '0': '' }, input: '' }
 // }
 
 console.log(myPattern.test('https://nodejs.org/docs/latest/api/dns.html'));
@@ -813,18 +811,16 @@ matched input and matched groups.
 const myPattern = new URLPattern('https://nodejs.org/docs/latest/api/*.html');
 console.log(myPattern.exec('https://nodejs.org/docs/latest/api/dns.html'));
 // Prints:
-// {
-//  "hash": { "groups": {  "0": "" },  "input": "" },
-//  "hostname": { "groups": {}, "input": "nodejs.org" },
-//  "inputs": [
-//    "https://nodejs.org/docs/latest/api/dns.html"
-//  ],
-//  "password": { "groups": { "0": "" }, "input": "" },
-//  "pathname": { "groups": { "0": "dns" }, "input": "/docs/latest/api/dns.html" },
-//  "port": { "groups": {}, "input": "" },
-//  "protocol": { "groups": {}, "input": "https" },
-//  "search": { "groups": { "0": "" }, "input": "" },
-//  "username": { "groups": { "0": "" }, "input": "" }
+// [Object: null prototype] {
+//   hash: { groups: { '0': '' }, input: '' },
+//   hostname: { groups: {}, input: 'nodejs.org' },
+//   inputs: [ 'https://nodejs.org/docs/latest/api/dns.html' ],
+//   password: { groups: { '0': '' }, input: '' },
+//   pathname: { groups: { '0': 'dns' }, input: '/docs/latest/api/dns.html' },
+//   port: { groups: {}, input: '' },
+//   protocol: { groups: {}, input: 'https' },
+//   search: { groups: { '0': '' }, input: '' },
+//   username: { groups: { '0': '' }, input: '' }
 // }
 ```
 
