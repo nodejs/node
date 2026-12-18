@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update uvwasi in the source tree to a specific version
 
 BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
@@ -11,7 +11,12 @@ DEPS_DIR="$BASE_DIR/deps"
 # shellcheck disable=SC1091
 . "$BASE_DIR/tools/dep_updaters/utils.sh"
 
-NEW_VERSION="$("$NODE" --input-type=module <<'EOF'
+CURRENT_MAJOR_VERSION=$(sed -nE 's/^#define UVWASI_VERSION_MAJOR +([0-9]+).*$/\1/p' "$DEPS_DIR/uvwasi/include/uvwasi.h")
+CURRENT_MINOR_VERSION=$(sed -nE 's/^#define UVWASI_VERSION_MINOR +([0-9]+).*$/\1/p' "$DEPS_DIR/uvwasi/include/uvwasi.h")
+CURRENT_PATCH_VERSION=$(sed -nE 's/^#define UVWASI_VERSION_PATCH +([0-9]+).*$/\1/p' "$DEPS_DIR/uvwasi/include/uvwasi.h")
+CURRENT_VERSION="$CURRENT_MAJOR_VERSION.$CURRENT_MINOR_VERSION.$CURRENT_PATCH_VERSION"
+
+NODE_OUT="$("$NODE" --input-type=module <<'EOF'
 const res = await fetch('https://api.github.com/repos/nodejs/uvwasi/releases/latest',
   process.env.GITHUB_TOKEN && {
     headers: {
@@ -19,15 +24,17 @@ const res = await fetch('https://api.github.com/repos/nodejs/uvwasi/releases/lat
     },
   });
 if (!res.ok) throw new Error(`FetchError: ${res.status} ${res.statusText}`, { cause: res });
-const { tag_name } = await res.json();
-console.log(tag_name.replace('v', ''));
+const { tag_name, tarball_url } = await res.json();
+console.log(tag_name.replace(/^v/, ''));
+console.log(tarball_url);
 EOF
 )"
-
-CURRENT_MAJOR_VERSION=$(grep "#define UVWASI_VERSION_MAJOR" "$DEPS_DIR/uvwasi/include/uvwasi.h" | sed -n "s/^.*MAJOR \(.*\)/\1/p")
-CURRENT_MINOR_VERSION=$(grep "#define UVWASI_VERSION_MINOR" "$DEPS_DIR/uvwasi/include/uvwasi.h" | sed -n "s/^.*MINOR \(.*\)/\1/p")
-CURRENT_PATCH_VERSION=$(grep "#define UVWASI_VERSION_PATCH" "$DEPS_DIR/uvwasi/include/uvwasi.h" | sed -n "s/^.*PATCH \(.*\)/\1/p")
-CURRENT_VERSION="$CURRENT_MAJOR_VERSION.$CURRENT_MINOR_VERSION.$CURRENT_PATCH_VERSION"
+{
+  IFS= read -r NEW_VERSION
+  IFS= read -r TARBALL_URL
+} <<EOF
+$NODE_OUT
+EOF
 
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "uvwasi" "$NEW_VERSION" "$CURRENT_VERSION"
@@ -35,7 +42,8 @@ compare_dependency_version "uvwasi" "$NEW_VERSION" "$CURRENT_VERSION"
 echo "Making temporary workspace"
 
 WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
-echo "$WORKSPACE"
+UVWASI_TARBALL="$WORKSPACE/out.tgz"
+
 cleanup () {
   EXIT_CODE=$?
   [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
@@ -44,34 +52,16 @@ cleanup () {
 
 trap cleanup INT TERM EXIT
 
-UVWASI_ZIP="uvwasi-$NEW_VERSION"
-cd "$WORKSPACE"
-
 echo "Fetching UVWASI source archive..."
-curl -sL -o "$UVWASI_ZIP.zip" "https://github.com/nodejs/uvwasi/archive/refs/tags/v$NEW_VERSION.zip"
+curl -fsSLo "$UVWASI_TARBALL" "$TARBALL_URL"
+log_and_verify_sha256sum "uvwasi" "$UVWASI_TARBALL"
 
-log_and_verify_sha256sum "uvwasi" "$UVWASI_ZIP.zip"
-
-echo "Moving existing GYP build file"
-mv "$DEPS_DIR/uvwasi/"*.gyp "$WORKSPACE/"
-
-echo "Moving existing GN build file"
-mv "$DEPS_DIR/uvwasi/"*.gn "$DEPS_DIR/uvwasi/"*.gni "$WORKSPACE/"
-
-rm -rf "$DEPS_DIR/uvwasi/"
-
-echo "Unzipping..."
-unzip "$UVWASI_ZIP.zip" -d "$DEPS_DIR/uvwasi/"
-rm "$UVWASI_ZIP.zip"
-
-mv "$WORKSPACE/"*.gyp "$WORKSPACE/"*.gn "$WORKSPACE/"*.gni "$DEPS_DIR/uvwasi/"
-cd "$DEPS_DIR/uvwasi/"
-
-echo "Copying new files to deps folder"
-replace_dir "$DEPS_DIR/uvwasi/include" "$UVWASI_ZIP/include"
-replace_dir "$DEPS_DIR/uvwasi/src" "$UVWASI_ZIP/src"
-cp "$UVWASI_ZIP/LICENSE" "$DEPS_DIR/uvwasi/"
-rm -rf "$UVWASI_ZIP"
+tar -C "$WORKSPACE" -xzf "$UVWASI_TARBALL" --wildcards '*/LICENSE' '*/include' '*/src'
+LOCAL_COPY=$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)
+for p in LICENSE include src; do
+  rm -rf "$DEPS_DIR/uvwasi/$p"
+  mv "$LOCAL_COPY/$p" "$DEPS_DIR/uvwasi/."
+done
 
 echo "Make sure to update the deps/uvwasi/uvwasi.gyp if any significant changes have occurred upstream"
 echo ""
