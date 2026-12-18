@@ -780,7 +780,7 @@ Packet::Ptr Endpoint::CreatePacket(const SocketAddress& destination,
 }
 
 SocketAddress Endpoint::local_address() const {
-  DCHECK(!is_closed() && !is_closing());
+  DCHECK(!is_closed());
   return udp_.local_address();
 }
 
