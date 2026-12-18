@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update nghttp2 in the source tree to specific version
 
 BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
@@ -11,7 +11,10 @@ DEPS_DIR="$BASE_DIR/deps"
 # shellcheck disable=SC1091
 . "$BASE_DIR/tools/dep_updaters/utils.sh"
 
-NEW_VERSION="$("$NODE" --input-type=module <<'EOF'
+CURRENT_VERSION=$(sed -n 's/^#define NGHTTP2_VERSION "\(.*\)"/\1/p' "$DEPS_DIR/nghttp2/lib/includes/nghttp2/nghttp2ver.h")
+
+NODE_OUT="$("$NODE" --input-type=module <<'EOF'
+import assert from 'node:assert';
 const res = await fetch('https://api.github.com/repos/nghttp2/nghttp2/releases/latest',
   process.env.GITHUB_TOKEN && {
     headers: {
@@ -19,12 +22,24 @@ const res = await fetch('https://api.github.com/repos/nghttp2/nghttp2/releases/l
     },
   });
 if (!res.ok) throw new Error(`FetchError: ${res.status} ${res.statusText}`, { cause: res });
-const { tag_name } = await res.json();
-console.log(tag_name.replace('v', ''));
+const { tag_name, assets } = await res.json();
+const { browser_download_url, digest } = assets.find(({ name }) => name.endsWith('.tar.xz'));
+const { browser_download_url: asc_url } = assets.find(({ name }) => name.endsWith('.tar.xz.asc'));
+assert.match(digest, /^sha256:/);
+console.log(tag_name.replace(/^v/, ''));
+console.log(browser_download_url);
+console.log(digest.slice('sha256:'.length));
+console.log(asc_url);
 EOF
 )"
-
-CURRENT_VERSION=$(grep "#define NGHTTP2_VERSION" ./deps/nghttp2/lib/includes/nghttp2/nghttp2ver.h | sed -n "s/^.*VERSION \"\(.*\)\"/\1/p")
+{
+  IFS= read -r NEW_VERSION
+  IFS= read -r TARBALL_URL
+  IFS= read -r TARBALL_SHA256
+  IFS= read -r ASC_URL
+} <<EOF
+$NODE_OUT
+EOF
 
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "nghttp2" "$NEW_VERSION" "$CURRENT_VERSION"
@@ -35,52 +50,38 @@ WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
 trap cleanup INT TERM EXIT
 
-NGHTTP2_REF="v$NEW_VERSION"
-NGHTTP2_TARBALL="nghttp2-$NEW_VERSION.tar.xz"
-
-cd "$WORKSPACE"
+NGHTTP2_TARBALL="$WORKSPACE/out.tar.xz"
 
 echo "Fetching nghttp2 source archive"
-curl -sL -o "$NGHTTP2_TARBALL" "https://github.com/nghttp2/nghttp2/releases/download/$NGHTTP2_REF/$NGHTTP2_TARBALL"
+curl -fsSLo "$NGHTTP2_TARBALL" "$TARBALL_URL"
+log_and_verify_sha256sum "nghttp2" "$NGHTTP2_TARBALL" "$TARBALL_SHA256  $NGHTTP2_TARBALL"
 
 echo "Verifying PGP signature"
-curl -sL -o "${NGHTTP2_TARBALL}.asc" "https://github.com/nghttp2/nghttp2/releases/download/${NGHTTP2_REF}/${NGHTTP2_TARBALL}.asc"
-gpgv --keyring "$BASE_DIR/tools/dep_updaters/nghttp.kbx" "${NGHTTP2_TARBALL}.asc" "${NGHTTP2_TARBALL}"
+curl -fsSL "$ASC_URL" \
+| gpgv --keyring "$BASE_DIR/tools/dep_updaters/nghttp.kbx" - "$NGHTTP2_TARBALL"
 
-echo "Unpacking archive"
-tar xJf "$NGHTTP2_TARBALL"
-rm "$NGHTTP2_TARBALL"
-rm "${NGHTTP2_TARBALL}.asc"
-mv "nghttp2-$NEW_VERSION" nghttp2
-
-echo "Removing everything, except lib/ and COPYING"
-cd nghttp2
-for dir in *; do
-  if [ "$dir" = "lib" ] || [ "$dir" = "COPYING" ]; then
-    continue
-  fi
-  rm -rf "$dir"
-done
+echo "Unpacking archive (keeping only lib/ and COPYING)"
+tar -C "$WORKSPACE" -xJf "$NGHTTP2_TARBALL" --wildcards --no-wildcards-match-slash '*/lib' '*/COPYING'
+STAGING_DIR="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 
 # Refs: https://github.com/nodejs/node/issues/45572
 echo "Copying config.h file"
-cp "$DEPS_DIR/nghttp2/lib/includes/config.h" "$WORKSPACE/nghttp2/lib/includes"
+cp "$DEPS_DIR/nghttp2/lib/includes/config.h" "$STAGING_DIR/lib/includes"
 
 echo "Copying existing gyp files"
-cp "$DEPS_DIR/nghttp2/nghttp2.gyp" "$WORKSPACE/nghttp2"
+cp "$DEPS_DIR/nghttp2/nghttp2.gyp" "$STAGING_DIR"
 
 echo "Copying existing GN files"
-cp "$DEPS_DIR/nghttp2/"*.gn "$DEPS_DIR/nghttp2/"*.gni "$WORKSPACE/nghttp2"
+cp "$DEPS_DIR/nghttp2/"*.gn "$DEPS_DIR/nghttp2/"*.gni "$STAGING_DIR"
 
 echo "Replacing existing nghttp2"
-rm -rf "$DEPS_DIR/nghttp2"
-mv "$WORKSPACE/nghttp2" "$DEPS_DIR/"
+replace_dir "$DEPS_DIR/nghttp2" "$STAGING_DIR"
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need

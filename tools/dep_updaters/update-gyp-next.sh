@@ -41,7 +41,7 @@ WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
@@ -53,7 +53,7 @@ curl -fsSLo "$GYP_NEXT_TARBALL" "$TARBALL_URL"
 
 log_and_verify_sha256sum "gyp-next" "$GYP_NEXT_TARBALL" "$TARBALL_SHA256  $GYP_NEXT_TARBALL"
 
-tar -C "$WORKSPACE" -xzf "$GYP_NEXT_TARBALL" --wildcards --exclude='*.egg-info' --exclude='*/setup.cfg'
+tar -C "$WORKSPACE" -xzf "$GYP_NEXT_TARBALL" --wildcards --no-wildcards-match-slash --exclude='*.egg-info' --exclude='*/setup.cfg'
 LOCAL_COPY=$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)
 
 replace_dir "$BASE_DIR/tools/gyp" "$LOCAL_COPY"

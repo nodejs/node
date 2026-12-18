@@ -16,13 +16,11 @@ DEPS_DIR="$BASE_DIR/deps"
 # shellcheck disable=SC1091
 . "$BASE_DIR/tools/dep_updaters/utils.sh"
 
+CURRENT_VERSION=$("$NODE" -p "require(process.argv[1]).version" "$DEPS_DIR/acorn/acorn-walk/package.json")
 NEW_VERSION=$("$NODE" "$NPM" view acorn-walk dist-tags.latest)
-CURRENT_VERSION=$("$NODE" -p "require('./deps/acorn/acorn-walk/package.json').version")
 
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "acorn-walk" "$NEW_VERSION" "$CURRENT_VERSION"
-
-cd "$( dirname "$0" )/../.." || exit
 
 echo "Making temporary workspace..."
 
@@ -30,7 +28,7 @@ WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
@@ -38,15 +36,15 @@ trap cleanup INT TERM EXIT
 
 echo "Fetching acorn-walk source archive..."
 
-ACORN_WALK_TGZ=$WORKSPACE/$(cd "$WORKSPACE" && "$NODE" "$NPM" pack "acorn-walk@$NEW_VERSION")
+ACORN_WALK_TGZ="$WORKSPACE/$(cd "$WORKSPACE" && "$NODE" "$NPM" pack "acorn-walk@$NEW_VERSION")"
 
 # npm pack already verifies the integrity; logging the shasum in case it needs to be manually verified later.
 log_and_verify_sha256sum "acorn-walk" "$ACORN_WALK_TGZ"
 
 tar -C "$WORKSPACE" -xzf "$ACORN_WALK_TGZ"
+STAGING_DIR="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 
-rm -r "$DEPS_DIR/acorn/acorn-walk"
-mv "$WORKSPACE/package" "$DEPS_DIR/acorn/acorn-walk"
+replace_dir "$DEPS_DIR/acorn/acorn-walk" "$STAGING_DIR"
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need

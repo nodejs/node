@@ -43,7 +43,7 @@ compare_dependency_version "googletest" "$NEW_VERSION" "$CURRENT_VERSION"
 echo "Creating temporary work tree"
 
 WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
-LOCAL_TARBALL=$WORKSPACE/out.tgz
+LOCAL_TARBALL="$WORKSPACE/out.tgz"
 
 cleanup () {
   EXIT_CODE=$?
@@ -62,7 +62,7 @@ FILES_TO_COPY="LICENSE googletest/include googletest/src"
   for p in $FILES_TO_COPY; do
     set -- "$@" "*/$p"
   done
-  tar -C "$WORKSPACE" -xzf "$LOCAL_TARBALL" --wildcards "$@"
+  tar -C "$WORKSPACE" -xzf "$LOCAL_TARBALL" --wildcards --no-wildcards-match-slash "$@"
 )
 STAGING_DIR="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 

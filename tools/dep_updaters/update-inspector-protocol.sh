@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update inspector_protocol in the source tree to the version same with V8's.
 
 BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
@@ -10,13 +10,17 @@ DEPS_DIR="$BASE_DIR/deps"
 
 echo "Making temporary workspace..."
 
-WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
+INSPECTOR_PROTOCOL_DIR=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
 
-cd "$WORKSPACE"
+cleanup () {
+  EXIT_CODE=$?
+  rm -rf "$INSPECTOR_PROTOCOL_DIR"
+  exit $EXIT_CODE
+}
 
-git clone https://chromium.googlesource.com/deps/inspector_protocol.git
+trap cleanup INT TERM EXIT
 
-INSPECTOR_PROTOCOL_DIR="$WORKSPACE/inspector_protocol"
+git clone https://chromium.googlesource.com/deps/inspector_protocol.git "$INSPECTOR_PROTOCOL_DIR"
 
 echo "Comparing latest upstream with current revision"
 
@@ -37,7 +41,7 @@ python "$BASE_DIR/tools/inspector_protocol/roll.py" \
   --node_src_downstream "$BASE_DIR" \
   --force
 
-NEW_VERSION=$(grep "Revision:" "$DEPS_DIR/inspector_protocol/README.node" | sed -n 's/^Revision: \([[:xdigit:]]\{36\}\).*$/\1/p')
+NEW_VERSION=$(sed -n 's/^Revision: \([[:xdigit:]]\{36\}\).*$/\1/p' "$DEPS_DIR/inspector_protocol/README.node")
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need

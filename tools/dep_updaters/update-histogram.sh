@@ -37,7 +37,7 @@ WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
@@ -50,7 +50,7 @@ curl -fsSLo "$HISTOGRAM_TARBALL" "$TARBALL_URL"
 
 log_and_verify_sha256sum "histogram" "$HISTOGRAM_TARBALL"
 
-tar -C "$WORKSPACE" -xzf "$HISTOGRAM_TARBALL" --wildcards \
+tar -C "$WORKSPACE" -xzf "$HISTOGRAM_TARBALL" --wildcards --no-wildcards-match-slash \
   '*/include/hdr/hdr_histogram_version.h' \
   '*/include/hdr/hdr_histogram.h' \
   '*/src/hdr_atomic.h' \

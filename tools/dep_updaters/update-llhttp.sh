@@ -14,6 +14,12 @@ NPM="$NPM_DIR/npm-cli.js"
 # shellcheck disable=SC1091
 . "$BASE_DIR/tools/dep_updaters/utils.sh"
 
+VERSION_H="$DEPS_DIR/llhttp/include/llhttp.h"
+CURRENT_MAJOR_VERSION=$(sed -n 's/^#define LLHTTP_VERSION_MAJOR //p' "$VERSION_H")
+CURRENT_MINOR_VERSION=$(sed -n 's/^#define LLHTTP_VERSION_MINOR //p' "$VERSION_H")
+CURRENT_PATCH_VERSION=$(sed -n 's/^#define LLHTTP_VERSION_PATCH //p' "$VERSION_H")
+CURRENT_VERSION="$CURRENT_MAJOR_VERSION.$CURRENT_MINOR_VERSION.$CURRENT_PATCH_VERSION"
+
 if [ -n "$LOCAL_COPY" ]; then
   NEW_VERSION=$(PACKAGE_JSON="$LOCAL_COPY/package.json" node -p "require(process.env.PACKAGE_JSON).version")
 else
@@ -31,17 +37,12 @@ EOF
 )"
 fi
 
-CURRENT_MAJOR_VERSION=$(grep "#define LLHTTP_VERSION_MAJOR" ./deps/llhttp/include/llhttp.h | sed -n "s/^.*MAJOR \(.*\)/\1/p")
-CURRENT_MINOR_VERSION=$(grep "#define LLHTTP_VERSION_MINOR" ./deps/llhttp/include/llhttp.h | sed -n "s/^.*MINOR \(.*\)/\1/p")
-CURRENT_PATCH_VERSION=$(grep "#define LLHTTP_VERSION_PATCH" ./deps/llhttp/include/llhttp.h | sed -n "s/^.*PATCH \(.*\)/\1/p")
-CURRENT_VERSION="$CURRENT_MAJOR_VERSION.$CURRENT_MINOR_VERSION.$CURRENT_PATCH_VERSION"
-
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "llhttp" "$NEW_VERSION" "$CURRENT_VERSION"
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
@@ -56,8 +57,6 @@ if [ -z "$LOCAL_COPY" ]; then
   LOCAL_COPY="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 fi
 
-echo "Replacing existing llhttp (except GYP and GN build files)"
-mv "$DEPS_DIR/llhttp/"*.gn "$DEPS_DIR/llhttp/"*.gni "$WORKSPACE/"
 
 echo "Building llhttp ..."
 (
@@ -67,11 +66,8 @@ echo "Building llhttp ..."
   RELEASE=$NEW_VERSION make release
 )
 
-echo "Overwriting vendored files..."
-rm -rf "$DEPS_DIR/llhttp"
-cp -a "$LOCAL_COPY/release" "$DEPS_DIR/llhttp"
-
-mv "$WORKSPACE/"*.gn "$WORKSPACE/"*.gni "$DEPS_DIR/llhttp"
+mv "$DEPS_DIR/llhttp/"*.gn "$DEPS_DIR/llhttp/"*.gni "$LOCAL_COPY/release/"
+replace_dir "$DEPS_DIR/llhttp" "$LOCAL_COPY/release"
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need

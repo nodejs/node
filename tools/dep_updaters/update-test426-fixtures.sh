@@ -24,7 +24,7 @@ compare_dependency_version "test426-fixtures" "$CURRENT_SHA" "$SHA"
 
 rm -rf "$TARGET_DIR"
 mkdir "$TARGET_DIR"
-curl -f "$TARBALL_URL" | tar -xz --strip-components 1 -C "$TARGET_DIR" --wildcards --exclude='*/.github'
+curl -f "$TARBALL_URL" | tar -xz --strip-components 1 -C "$TARGET_DIR" --wildcards --no-wildcards-match-slash --exclude='*/.github'
 
 TMP_FILE=$(mktemp)
 sed "s/$CURRENT_SHA/$SHA/" "$README" > "$TMP_FILE"

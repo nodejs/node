@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update lief in the source tree to a specific version
 
 BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
@@ -21,7 +21,7 @@ const res = await fetch('https://api.github.com/repos/lief-project/LIEF/releases
   });
 if (!res.ok) throw new Error(`FetchError: ${res.status} ${res.statusText}`, { cause: res });
 const { tag_name } = await res.json();
-console.log(tag_name.replace('v', ''));
+console.log(tag_name.replace(/^v/, ''));
 EOF
 )"
 
@@ -31,11 +31,11 @@ compare_dependency_version "lief" "$NEW_VERSION" "$CURRENT_VERSION"
 echo "Making temporary workspace..."
 
 WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
-LOCAL_TARBALL=$WORKSPACE/out.tgz
+LOCAL_TARBALL="$WORKSPACE/out.tgz"
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 

@@ -12,15 +12,15 @@ DEPS_DIR="$BASE_DIR/deps"
 
 echo "Comparing latest upstream with current revision"
 
-git fetch --no-tags https://chromium.googlesource.com/chromium/src/third_party/zlib.git HEAD
+git -C "$BASE_DIR" fetch --no-tags https://chromium.googlesource.com/chromium/src/third_party/zlib.git HEAD
 
 # Revert zconf.h changes before checking diff
 perl -i -pe 's|^//#include "chromeconf.h"|#include "chromeconf.h"|' "$DEPS_DIR/zlib/zconf.h"
-git stash -- "$DEPS_DIR/zlib/zconf.h"
+git -C "$BASE_DIR" stash -- "$DEPS_DIR/zlib/zconf.h"
 
-DIFF_TREE=$(git diff --quiet --diff-filter=d 'stash@{0}:deps/zlib' FETCH_HEAD || echo "Changes detected")
+DIFF_TREE=$(git -C "$BASE_DIR" diff --quiet --diff-filter=d 'stash@{0}:deps/zlib' FETCH_HEAD || echo "Changes detected")
 
-git stash drop
+git -C "$BASE_DIR" stash drop
 
 if [ -z "$DIFF_TREE" ]; then
   echo "Skipped because zlib is on the latest version."
@@ -34,7 +34,7 @@ fi
 # wait for the next week's update. If no commits have been pushed in the last
 # two days, we assume that the most recent commit is stable enough to be
 # pulled in.
-LAST_CHANGE_DATE=$(git log -1 --format=%ct FETCH_HEAD)
+LAST_CHANGE_DATE=$(git -C "$BASE_DIR" log -1 --format=%ct FETCH_HEAD)
 TWO_DAYS_AGO=$(date -d '2 days ago' '+%s' 2>/dev/null || date -v-2d '+%s')
 
 if [ "$LAST_CHANGE_DATE" -gt "$TWO_DAYS_AGO" ]; then
@@ -42,7 +42,7 @@ if [ "$LAST_CHANGE_DATE" -gt "$TWO_DAYS_AGO" ]; then
   exit 0
 fi
 
-LATEST_COMMIT=$(git rev-parse --short=7 FETCH_HEAD)
+LATEST_COMMIT=$(git -C "$BASE_DIR" rev-parse --short=7 FETCH_HEAD)
 
 echo "Making temporary workspace..."
 
@@ -59,7 +59,7 @@ trap cleanup INT TERM EXIT
 ZLIB_TARBALL="zlib-$LATEST_COMMIT.tar"
 
 echo "Packing zlib source archive"
-git archive --prefix=zlib/ -o "$WORKSPACE/$ZLIB_TARBALL" --format=tar FETCH_HEAD
+git -C "$BASE_DIR" archive --prefix=zlib/ -o "$WORKSPACE/$ZLIB_TARBALL" --format=tar FETCH_HEAD
 
 log_and_verify_sha256sum "zlib" "$WORKSPACE/$ZLIB_TARBALL"
 
@@ -76,7 +76,7 @@ mv "$WORKSPACE/zlib.def" "$DEPS_DIR/zlib/win32/."
 
 perl -i -pe 's|^#include "chromeconf.h"|//#include "chromeconf.h"|' "$DEPS_DIR/zlib/zconf.h"
 
-VERSION_NUMBER=$(grep "#define ZLIB_VERSION" "$DEPS_DIR/zlib/zlib.h" | sed -n "s/^.*VERSION \"\(.*\)\"/\1/p")
+VERSION_NUMBER=$(sed -n 's/^#define ZLIB_VERSION "\(.*\)"/\1/p' "$DEPS_DIR/zlib/zlib.h")
 
 NEW_VERSION="$VERSION_NUMBER-$LATEST_COMMIT"
 

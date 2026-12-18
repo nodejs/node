@@ -46,7 +46,7 @@ UVWASI_TARBALL="$WORKSPACE/out.tgz"
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
@@ -56,7 +56,7 @@ echo "Fetching UVWASI source archive..."
 curl -fsSLo "$UVWASI_TARBALL" "$TARBALL_URL"
 log_and_verify_sha256sum "uvwasi" "$UVWASI_TARBALL"
 
-tar -C "$WORKSPACE" -xzf "$UVWASI_TARBALL" --wildcards '*/LICENSE' '*/include' '*/src'
+tar -C "$WORKSPACE" -xzf "$UVWASI_TARBALL" --wildcards --no-wildcards-match-slash '*/LICENSE' '*/include' '*/src'
 LOCAL_COPY=$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)
 for p in LICENSE include src; do
   rm -rf "$DEPS_DIR/uvwasi/$p"

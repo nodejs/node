@@ -46,11 +46,11 @@ compare_dependency_version "c-ares" "$NEW_VERSION" "$CURRENT_VERSION"
 echo "Making temporary workspace"
 
 WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
-ARES_TARBALL="$WORKSPACE/c-ares.tgz"
+ARES_TARBALL="$WORKSPACE/out.tgz"
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
@@ -64,7 +64,7 @@ curl -fsSLo "$ARES_TARBALL.asc" "$TARBALL_ASC_URL"
 gpgv --keyring "$BASE_DIR/tools/dep_updaters/c-ares.kbx" "${ARES_TARBALL}.asc" "${ARES_TARBALL}"
 
 log_and_verify_sha256sum "c-ares" "$ARES_TARBALL" "$TARBALL_SHA256  $ARES_TARBALL"
-tar -C "$WORKSPACE" -xzf "$ARES_TARBALL" --wildcards --exclude='*/test/*'
+tar -C "$WORKSPACE" -xzf "$ARES_TARBALL" --wildcards --no-wildcards-match-slash --exclude='*/test/*'
 
 ARES_FOLDER=$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)
 
