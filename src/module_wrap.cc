@@ -930,8 +930,12 @@ Maybe<void> ThrowIfPromiseRejected(Realm* realm, Local<Promise> promise) {
   }
   Local<Value> exception = promise->Result();
   Local<Message> message = Exception::CreateMessage(isolate, exception);
-  AppendExceptionLine(
-      realm->env(), exception, message, ErrorHandlingMode::MODULE_ERROR);
+  // If exception is not an object, AppendExceptionLine() will print the
+  // source line and the arrow to stderr no matter whether exception is caught.
+  if (exception->IsObject()) {
+    AppendExceptionLine(
+        realm->env(), exception, message, ErrorHandlingMode::MODULE_ERROR);
+  }
   isolate->ThrowException(exception);
   return Nothing<void>();
 }
