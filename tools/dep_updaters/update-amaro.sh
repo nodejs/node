@@ -47,7 +47,7 @@ tar -C "$WORKSPACE" -xzf "$AMARO_TGZ" --exclude='package/node_modules/*'
 rm -rf "$DEPS_DIR/amaro"
 mv "$WORKSPACE/package" "$DEPS_DIR/amaro"
 
-# update version information in src/undici_version.h
+# update version information in src/amaro_version.h
 cat > "$BASE_DIR/src/amaro_version.h" <<EOF
 // This is an auto generated file, please do not edit.
 // Refer to tools/dep_updaters/update-amaro.sh
@@ -56,14 +56,6 @@ cat > "$BASE_DIR/src/amaro_version.h" <<EOF
 #define AMARO_VERSION "$NEW_VERSION"
 #endif  // SRC_AMARO_VERSION_H_
 EOF
-
-echo "All done!"
-echo ""
-echo "Please git add amaro, commit the new version:"
-echo ""
-echo "$ git add -A deps/amaro"
-echo "$ git commit -m \"deps: update amaro to $NEW_VERSION\""
-echo ""
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need
