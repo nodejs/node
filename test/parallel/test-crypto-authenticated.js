@@ -515,7 +515,7 @@ for (const test of TEST_CASES) {
                                            authTagLength: 10
                                          });
 
-    for (const plaintextLength of [-1, true, false, NaN, 5.5]) {
+    for (const plaintextLength of [-1, true, false, NaN, 5.5, 2 ** 31, 2 ** 32 - 1]) {
       assert.throws(() => {
         cipher.setAAD(Buffer.from('0123456789', 'hex'), { plaintextLength });
       }, {
