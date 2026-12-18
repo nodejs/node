@@ -1003,7 +1003,9 @@ changes:
   * `SNICallback`: See [`tls.createServer()`][]
   * `ALPNCallback`: See [`tls.createServer()`][]
   * `allowRenegotiation`: See [`tls.createServer()`][]
-  * `session` {Buffer} A `Buffer` instance containing a TLS session.
+  * `session` {Buffer} A `Buffer` instance containing a TLS session. If the
+    original session was not authorized, the `authorized` property of the
+    socket remains `false` after the session is resumed.
   * `requestOCSP` {boolean} If `true`, specifies that the OCSP status request
     extension will be added to the client hello and an `'OCSPResponse'` event
     will be emitted on the socket before establishing a secure communication
