@@ -69,3 +69,6 @@ not ok 2 - after each timeout
 # skipped 0
 # todo 0
 # duration_ms *
+
+
+exit code: 1

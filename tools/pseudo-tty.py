@@ -47,6 +47,15 @@ def pipe(sfd, dfd):
 if __name__ == '__main__':
   argv = sys.argv[1:]
 
+  # Opt-in: exit with the child's exit status (re-raising its terminating
+  # signal) instead of always exiting with status 0. Used by
+  # test/common/assertSnapshot.js so snapshot tests can assert on the
+  # exit code/signal of the process running under the pseudo-tty.
+  propagate_exit_status = False
+  if argv and argv[0] == '--propagate-exit-status':
+    propagate_exit_status = True
+    argv = argv[1:]
+
   # Make select() interruptible by SIGCHLD.
   signal.signal(signal.SIGCHLD, lambda nr, _: None)
 
@@ -85,6 +94,7 @@ if __name__ == '__main__':
 
   os.close(child_fd)
 
+  child_status = None
   fds = [STDIN, parent_fd]
   while fds:
     try:
@@ -92,7 +102,9 @@ if __name__ == '__main__':
     except select.error as e:
       if e[0] != errno.EINTR:
         raise
-      if pid == os.waitpid(pid, os.WNOHANG)[0]:
+      waited_pid, status = os.waitpid(pid, os.WNOHANG)
+      if pid == waited_pid:
+        child_status = status
         break
 
     if STDIN in rfds:
@@ -102,3 +114,14 @@ if __name__ == '__main__':
     if parent_fd in rfds:
       if pipe(parent_fd, STDOUT):
         break
+
+  if propagate_exit_status:
+    if child_status is None:
+      _, child_status = os.waitpid(pid, 0)
+    if os.WIFEXITED(child_status):
+      sys.exit(os.WEXITSTATUS(child_status))
+    if os.WIFSIGNALED(child_status):
+      terminating_signal = os.WTERMSIG(child_status)
+      signal.signal(terminating_signal, signal.SIG_DFL)
+      os.kill(os.getpid(), terminating_signal)
+      sys.exit(128 + terminating_signal)

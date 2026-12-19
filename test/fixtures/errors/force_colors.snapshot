@@ -7,3 +7,6 @@ Error: Should include grayed stack trace
 [90m    at <node-internal-frames>[39m
 
 Node.js <node-version>
+
+
+exit code: 1

@@ -9,3 +9,6 @@ ReferenceError: foo is not defined
     at Object.<anonymous> (<project-root>/test/fixtures/errors/undefined_reference_in_new_context.js:29:4)
 
 Node.js <node-version>
+
+
+exit code: 1

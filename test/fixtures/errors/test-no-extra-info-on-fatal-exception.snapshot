@@ -4,3 +4,6 @@ throw new Error('foo');
 
 Error: foo
     at Object.<anonymous> (<project-root>/test/fixtures/errors/test-no-extra-info-on-fatal-exception.js:7:7)
+
+
+exit code: 1
