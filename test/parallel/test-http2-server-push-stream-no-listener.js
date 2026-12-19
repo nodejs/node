@@ -43,3 +43,30 @@ for (const code of [NGHTTP2_INTERNAL_ERROR, NGHTTP2_CANCEL, NGHTTP2_NO_ERROR]) {
     req.end();
   }));
 }
+
+{
+  const server = http2.createServer();
+  let client;
+  server.on('stream', common.mustCall((stream) => {
+    stream.pushStream({ ':path': '/style.css' }, common.mustSucceed((push) => {
+      push.on('error', common.mustNotCall());
+      push.on('close', common.mustCall(() => {
+        assert.strictEqual(push.rstCode, NGHTTP2_CANCEL);
+        client.close();
+        server.close();
+      }));
+      push.setTimeout(common.platformTimeout(5000),
+                      common.mustNotCall('Client did not cancel the pushed stream'));
+      push.respond({ ':status': 200 });
+      stream.respond({ ':status': 200 });
+      stream.end('hello');
+    }));
+  }));
+
+  server.listen(0, common.mustCall(() => {
+    client = http2.connect(`http://localhost:${server.address().port}`);
+    const req = client.request({ ':path': '/' });
+    req.resume();
+    req.end();
+  }));
+}
