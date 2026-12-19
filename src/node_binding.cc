@@ -71,6 +71,7 @@
   V(fs_dir)                                                                    \
   V(fs_event_wrap)                                                             \
   V(glob)                                                                      \
+  V(json5)                                                                     \
   V(heap_utils)                                                                \
   V(http2)                                                                     \
   V(http_parser)                                                               \
