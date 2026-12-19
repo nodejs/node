@@ -13,10 +13,11 @@ emits an `ExperimentalWarning`.
 The implementation is shared with the [`@nodejs/collections`][] package,
 which provides the same modules to versions of Node.js without them.
 
-| Module                        | Data structures                         |
-| ----------------------------- | --------------------------------------- |
-| `node:collections/ringbuffer` | Double-ended queues and bounded windows |
-| `node:collections/cache`      | LRU and SIEVE caches                    |
+| Module                        | Data structures                           |
+| ----------------------------- | ----------------------------------------- |
+| `node:collections/ringbuffer` | Double-ended queues and bounded windows   |
+| `node:collections/cache`      | LRU and SIEVE caches                      |
+| `node:collections/range`      | Range sums, interval trees and range sets |
 
 The modules follow these conventions:
 
@@ -1074,19 +1075,1094 @@ added: REPLACEME
 
 * Returns: {Iterator} The values, from the oldest to the newest.
 
+## Range queries
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+<!-- source_link=lib/collections/range.js -->
+
+The `node:collections/range` module provides structures that answer questions
+about ranges of values faster than looping over them:
+
+* [`FenwickTree`][] keeps sums of a sequence of numbers. Changing a number
+  and computing the sum of a range both take O(log n) time, and it can find
+  where a running total reaches a target, for picking an item at random in
+  proportion to its weight.
+* [`SegmentTree`][] combines a range of values with any associative
+  function, such as a minimum or a greatest common divisor, in O(log n)
+  time. [`Float64SegmentTree`][] does the same for sums, minimums and
+  maximums of numbers, without calling a function for each step.
+* [`IntervalTree`][] holds intervals of numbers, such as time ranges, and
+  finds the intervals that overlap an interval or contain a point in
+  O(log n + k) time for k results. [`BigIntIntervalTree`][] does the same for
+  bigints.
+* [`RangeSet`][] is a set of integers that is stored as ranges, which are joined
+  when they touch, such as the parts of a file that have been received. It finds
+  which parts of a range are in the set, and which are missing.
+  [`BigIntRangeSet`][] does the same for bigints.
+
+```mjs
+import { FenwickTree, IntervalTree } from 'node:collections/range';
+
+const weights = FenwickTree.from([5, 1, 4]);
+const total = weights.prefixSum(weights.size);
+// Picks 0, 1 or 2 with probabilities 0.5, 0.1 and 0.4.
+const index = weights.upperBound(Math.random() * total);
+
+const bookings = new IntervalTree({ bounds: 'half-open' });
+bookings.add(9, 11, 'Alice');
+bookings.add(10, 12, 'Bob');
+for (const [start, end, name] of bookings.overlapping(11, 13)) {
+  console.log(start, end, name); // 10 12 'Bob'
+}
+```
+
+```cjs
+const { FenwickTree, IntervalTree } = require('node:collections/range');
+
+const weights = FenwickTree.from([5, 1, 4]);
+const total = weights.prefixSum(weights.size);
+// Picks 0, 1 or 2 with probabilities 0.5, 0.1 and 0.4.
+const index = weights.upperBound(Math.random() * total);
+
+const bookings = new IntervalTree({ bounds: 'half-open' });
+bookings.add(9, 11, 'Alice');
+bookings.add(10, 12, 'Bob');
+for (const [start, end, name] of bookings.overlapping(11, 13)) {
+  console.log(start, end, name); // 10 12 'Bob'
+}
+```
+
+A `FenwickTree`, `SegmentTree` or `Float64SegmentTree` has a fixed number of
+values, at the indices from `0` to `size - 1`. Ranges of indices are given as
+a `start` index, which is included, and an `end` index, which is not. An
+index that is not an integer in range throws [`ERR_OUT_OF_RANGE`][], or
+[`ERR_INVALID_ARG_TYPE`][] when it is not a number. Iterating over one of
+these structures reads each value when the iterator reaches it.
+
+### Class: `FenwickTree`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A Fenwick tree, or binary indexed tree, of finite numbers, stored in a
+{Float64Array}. Values that are not finite numbers, and changes that would
+make a value or a sum infinite, throw [`ERR_OUT_OF_RANGE`][].
+
+Sums are computed from partial sums that are kept up to date as values
+change, so they can differ from summing the values in order by rounding
+errors, which grow as the values are changed. Use integers, or numbers of
+similar magnitude, where exact sums matter.
+
+#### `new FenwickTree(size)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `size` {integer} The number of values, from `0` to `2 ** 30`. All values
+  start at `0`.
+
+#### Static method: `FenwickTree.from(iterable)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} Finite numbers.
+* Returns: {FenwickTree}
+
+Creates a Fenwick tree that holds the numbers of `iterable`, in O(n) time.
+
+#### `fenwickTree.add(index, delta)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {integer}
+* `delta` {number}
+
+Adds `delta` to the value at `index`, in O(log n) time.
+
+#### `fenwickTree.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} `[index, value]` pairs.
+
+#### `fenwickTree.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {number}
+  * `index` {integer}
+  * `fenwickTree` {FenwickTree}
+* `thisArg` {any}
+
+Calls `callback` for each value, in order of index.
+
+#### `fenwickTree.get(index)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {integer}
+* Returns: {number}
+
+Returns the value at `index`, in O(1) time. The value is exact: it is not
+computed from the partial sums.
+
+#### `fenwickTree.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The indices.
+
+#### `fenwickTree.lowerBound(target)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `target` {number}
+* Returns: {integer}
+
+Returns the smallest `index` for which `fenwickTree.prefixSum(index + 1)` is
+greater than or equal to `target`, or `size` when there is none. Throws
+[`ERR_INVALID_ARG_VALUE`][] when `target` is `NaN`.
+
+While no value is negative, the running totals never decrease, and this takes
+O(log n) time. While any value is negative, this takes O(n) time, but still
+returns the smallest such index.
+
+#### `fenwickTree.prefixSum(end)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `end` {integer} From `0` to `size`.
+* Returns: {number}
+
+Returns the sum of the values at the indices from `0` up to, but not
+including, `end`, in O(log n) time.
+
+#### `fenwickTree.set(index, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {integer}
+* `value` {number}
+
+Replaces the value at `index`, in O(log n) time.
+
+#### `fenwickTree.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of values.
+
+#### `fenwickTree.sum(start, end)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `start` {integer} From `0` to `end`.
+* `end` {integer} From `0` to `size`.
+* Returns: {number}
+
+Returns the sum of the values at the indices from `start` up to, but not
+including, `end`, in O(log n) time.
+
+#### `fenwickTree.toArray()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {number\[]} The values.
+
+#### `fenwickTree.toFloat64Array()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Float64Array} A copy of the values.
+
+#### `fenwickTree.upperBound(target)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `target` {number}
+* Returns: {integer}
+
+Returns the smallest `index` for which `fenwickTree.prefixSum(index + 1)` is
+greater than `target`, or `size` when there is none. It takes the same time
+as [`fenwickTree.lowerBound()`][].
+
+To pick an index at random in proportion to the values, call
+`fenwickTree.upperBound(Math.random() * total)`, where `total` is
+`fenwickTree.prefixSum(fenwickTree.size)`. Unlike `lowerBound()`, this never
+picks an index whose value is `0`.
+
+#### `fenwickTree.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values, in order of index.
+
+`fenwickTree[Symbol.iterator]()` is the same function.
+
+### Class: `SegmentTree`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A segment tree that holds any values and combines them with a function.
+
+The `combine` function must be associative: `combine(a, combine(b, c))` must
+equal `combine(combine(a, b), c)`. It does not need to be commutative, as
+values are always combined in order of index. `identity` must be a value for
+which `combine(identity, x)` and `combine(x, identity)` both equal `x`. For
+example, use `Math.min` with `Infinity`, or string concatenation with `''`.
+`combine` is called without a `this` value. When it throws, the tree is left
+in an inconsistent state.
+
+```mjs
+import { SegmentTree } from 'node:collections/range';
+
+function gcd(a, b) {
+  while (b !== 0) [a, b] = [b, a % b];
+  return a;
+}
+const tree = SegmentTree.from([12, 18, 27, 9], { combine: gcd, identity: 0 });
+console.log(tree.query(0, 2)); // 6
+console.log(tree.query(1, 4)); // 9
+```
+
+```cjs
+const { SegmentTree } = require('node:collections/range');
+
+function gcd(a, b) {
+  while (b !== 0) [a, b] = [b, a % b];
+  return a;
+}
+const tree = SegmentTree.from([12, 18, 27, 9], { combine: gcd, identity: 0 });
+console.log(tree.query(0, 2)); // 6
+console.log(tree.query(1, 4)); // 9
+```
+
+#### `new SegmentTree(options)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `size` {integer} The number of values, from `0` to `2 ** 30`. All values
+    start as `identity`.
+  * `combine` {Function} Combines two values.
+    * `a` {any}
+    * `b` {any}
+    * Returns: {any}
+  * `identity` {any}
+
+#### Static method: `SegmentTree.from(iterable, options)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable}
+* `options` {Object}
+  * `combine` {Function}
+  * `identity` {any}
+* Returns: {SegmentTree}
+
+Creates a segment tree that holds the values of `iterable`, in O(n) time.
+
+#### `segmentTree.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} `[index, value]` pairs.
+
+#### `segmentTree.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {any}
+  * `index` {integer}
+  * `segmentTree` {SegmentTree}
+* `thisArg` {any}
+
+Calls `callback` for each value, in order of index.
+
+#### `segmentTree.get(index)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {integer}
+* Returns: {any}
+
+Returns the value at `index`.
+
+#### `segmentTree.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The indices.
+
+#### `segmentTree.query(start, end)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `start` {integer} From `0` to `end`.
+* `end` {integer} From `0` to `size`.
+* Returns: {any}
+
+Combines the values at the indices from `start` up to, but not including,
+`end`, in order, calling `combine` O(log n) times. Returns `identity` without
+calling `combine` when `start` equals `end`.
+
+#### `segmentTree.set(index, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {integer}
+* `value` {any}
+
+Replaces the value at `index`, calling `combine` O(log n) times.
+
+#### `segmentTree.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of values.
+
+#### `segmentTree.toArray()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Array} The values.
+
+#### `segmentTree.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values, in order of index.
+
+`segmentTree[Symbol.iterator]()` is the same function.
+
+### Class: `Float64SegmentTree`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A segment tree of numbers, stored in a {Float64Array}, that computes sums,
+minimums or maximums. It has the same methods as [`SegmentTree`][], but the
+operation is built in rather than given as a function, `set()` throws
+[`ERR_INVALID_ARG_TYPE`][] for a value that is not a number and
+[`ERR_INVALID_ARG_VALUE`][] for `NaN`, and it has an `operation` property and
+a `toFloat64Array()` method. Infinities are allowed.
+
+The values start as the identity of the operation: `0` for `'sum'`,
+`Infinity` for `'min'` and `-Infinity` for `'max'`, and `query()` returns the
+identity for an empty range.
+
+#### `new Float64SegmentTree(options)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `size` {integer} The number of values, from `0` to `2 ** 30`.
+  * `operation` {string} One of `'sum'`, `'min'` or `'max'`.
+    **Default:** `'sum'`.
+
+#### Static method: `Float64SegmentTree.from(iterable[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} Numbers.
+* `options` {Object}
+  * `operation` {string} One of `'sum'`, `'min'` or `'max'`.
+    **Default:** `'sum'`.
+* Returns: {Float64SegmentTree}
+
+Creates a segment tree that holds the numbers of `iterable`, in O(n) time.
+
+#### `float64SegmentTree.operation`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {string} `'sum'`, `'min'` or `'max'`.
+
+#### `float64SegmentTree.toFloat64Array()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Float64Array} A copy of the values.
+
+### Class: `IntervalTree`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A collection of intervals of numbers, each with a value. An interval has a
+`low` and a `high` bound, with `low <= high`. The bounds can be `-Infinity`
+or `Infinity`, and a bound that is `NaN` throws [`ERR_INVALID_ARG_VALUE`][].
+The same interval can be added more than once, with the same or different
+values.
+
+Whether intervals include their `high` bound is set by the `bounds` option,
+and applies both to the intervals in the tree and to the intervals given to
+[`intervalTree.overlapping()`][]:
+
+* With `'closed'`, an interval includes both of its bounds, so `[1, 3]` and
+  `[3, 5]` overlap, and `[4, 4]` contains the point `4`.
+* With `'half-open'`, an interval includes `low` but not `high`, so `[1, 3)`
+  and `[3, 5)` do not overlap, and an interval whose bounds are equal is
+  empty: it neither overlaps anything nor contains any point.
+
+Intervals are kept in order of `low`, then of `high`, then of when they were
+added. Iteration, including the iterators returned by `overlapping()` and
+`containing()`, is in this order. Iterators are live, but not quite as for
+{Map}, because the intervals are sorted: an interval that is added before
+the iterator reaches the end is visited if it sorts after the interval that
+the iterator returned last, and an interval that is removed before the
+iterator reaches it is not visited.
+
+#### `new IntervalTree([options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `bounds` {string} `'closed'` or `'half-open'`. **Default:** `'closed'`.
+
+#### Static method: `IntervalTree.from(iterable[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} `[low, high, value]` entries.
+* `options` {Object} As for [`new IntervalTree()`][].
+* Returns: {IntervalTree}
+
+Creates an interval tree and adds each entry of `iterable` to it.
+
+#### `intervalTree.add(low, high[, value])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `low` {number}
+* `high` {number}
+* `value` {any}
+* Returns: {IntervalTree} The interval tree.
+
+Adds the interval from `low` to `high` with `value`, in O(log n) time. An
+interval that is already in the tree is added again. Throws
+[`ERR_OUT_OF_RANGE`][] when `low` is greater than `high`.
+
+#### `intervalTree.bounds`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {string} `'closed'` or `'half-open'`.
+
+#### `intervalTree.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all intervals.
+
+#### `intervalTree.containing(point)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `point` {number}
+* Returns: {Iterator} `[low, high, value]` entries.
+
+Returns the intervals that contain `point`. Finding each result takes
+O(log n) time at most, and the whole query takes O(log n + k) time for k
+results.
+
+#### `intervalTree.delete(low, high[, value])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `low` {number}
+* `high` {number}
+* `value` {any}
+* Returns: {boolean} Whether an interval was removed.
+
+Removes the interval from `low` to `high` whose value is the same as `value`.
+When there are several, removes the one that was added first. Finding it
+takes time in proportion to the number of intervals from `low` to `high`.
+
+#### `intervalTree.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} `[low, high, value]` entries.
+
+`intervalTree[Symbol.iterator]()` is the same function.
+
+#### `intervalTree.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {any}
+  * `low` {number}
+  * `high` {number}
+  * `intervalTree` {IntervalTree}
+* `thisArg` {any}
+
+Calls `callback` for each interval, in order.
+
+#### `intervalTree.has(low, high[, value])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `low` {number}
+* `high` {number}
+* `value` {any}
+* Returns: {boolean}
+
+Returns whether the tree holds the interval from `low` to `high` with a value
+that is the same as `value`. With `value`, this takes time in proportion to
+the number of intervals from `low` to `high`.
+
+#### `intervalTree.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} `[low, high]` pairs.
+
+#### `intervalTree.overlapping(low, high)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `low` {number}
+* `high` {number}
+* Returns: {Iterator} `[low, high, value]` entries.
+
+Returns the intervals that overlap the interval from `low` to `high`, which
+has the same kind of bounds as the intervals in the tree. The query takes
+O(log n + k) time for k results. Throws [`ERR_OUT_OF_RANGE`][] when `low` is
+greater than `high`.
+
+#### `intervalTree.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of intervals.
+
+#### `intervalTree.toArray()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Array} `[low, high, value]` entries, in order.
+
+#### `intervalTree.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values of the intervals, in order.
+
+### Class: `RangeSet`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A set of integers that is stored as ranges. Adding a range joins it with the
+ranges that it overlaps or touches, and removing one splits the ranges that it
+is part of, so the memory that a set takes depends on the number of separate
+ranges, and not on the number of integers. An [`IntervalTree`][] keeps every
+interval that is added to it instead.
+
+A range has a `start`, which is included, and an `end`, which is not. Both are
+[safe integers][], so the largest integer that a set can hold is
+`Number.MAX_SAFE_INTEGER - 1`. When `end` is less than `start`, or either is not
+an integer, methods that take a range throw [`ERR_OUT_OF_RANGE`][]. When they
+are equal, the range is empty.
+
+```mjs
+import { RangeSet } from 'node:collections/range';
+
+// The parts of a file that have been downloaded.
+const received = new RangeSet();
+received.addRange(0, 100).addRange(200, 300).addRange(100, 150);
+console.log(received.toArray()); // [ [ 0, 150 ], [ 200, 300 ] ]
+console.log(received.has(120)); // true
+
+// The parts that are still missing.
+console.log([...received.gaps(0, 400)]); // [ [ 150, 200 ], [ 300, 400 ] ]
+```
+
+```cjs
+const { RangeSet } = require('node:collections/range');
+
+// The parts of a file that have been downloaded.
+const received = new RangeSet();
+received.addRange(0, 100).addRange(200, 300).addRange(100, 150);
+console.log(received.toArray()); // [ [ 0, 150 ], [ 200, 300 ] ]
+console.log(received.has(120)); // true
+
+// The parts that are still missing.
+console.log([...received.gaps(0, 400)]); // [ [ 150, 200 ], [ 300, 400 ] ]
+```
+
+Finding a range takes O(log n) time for n ranges. Adding or removing one also
+moves up to 128 others, and takes time in proportion to the number of ranges
+that it replaces.
+
+Iterating over a set returns its ranges, as `[start, end]` pairs in ascending
+order, and not each integer. Iterators are live, and continue after the last
+integer that they returned: when a range has become longer since it was
+returned, the added part is returned as a range of its own, and a range that is
+added before that integer is not returned.
+
+#### `new RangeSet()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Creates an empty set.
+
+#### Static method: `RangeSet.from(iterable)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} `[start, end]` ranges, in any order. Another `RangeSet`
+  is one.
+* Returns: {RangeSet}
+
+Creates a set and adds each range of `iterable` to it.
+
+#### `rangeSet.add(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {integer}
+* Returns: {RangeSet} The set.
+
+Adds an integer.
+
+#### `rangeSet.addRange(start, end)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `start` {integer}
+* `end` {integer}
+* Returns: {RangeSet} The set.
+
+Adds the integers from `start` up to, but not including, `end`.
+
+#### `rangeSet.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all integers.
+
+#### `rangeSet.count()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {integer} The number of integers in the set.
+
+This takes time in proportion to the number of ranges. The result is exact up to
+`Number.MAX_SAFE_INTEGER`. For the number of ranges, use
+[`rangeSet.size`][].
+
+#### `rangeSet.delete(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {integer}
+* Returns: {boolean} `true` if `value` was in the set.
+
+Removes an integer. Returns `false` for a value that can't be in the set.
+
+#### `rangeSet.deleteRange(start, end)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `start` {integer}
+* `end` {integer}
+* Returns: {RangeSet} The set.
+
+Removes the integers from `start` up to, but not including, `end`.
+
+#### `rangeSet.difference(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {RangeSet}
+* Returns: {RangeSet} A new set with the integers that are in this set but not
+  in `other`.
+
+This and the other operations on two sets take time in proportion to the number
+of ranges in both.
+
+#### `rangeSet.first()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {integer\[]|undefined} The first `[start, end]` range, or `undefined`
+  if the set is empty.
+
+#### `rangeSet.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `start` {integer}
+  * `end` {integer}
+  * `rangeSet` {RangeSet}
+* `thisArg` {any}
+
+Calls `callback` for each range, in order.
+
+#### `rangeSet.gaps(start, end)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `start` {integer}
+* `end` {integer}
+* Returns: {Iterator} `[start, end]` ranges.
+
+Returns the parts of the range from `start` to `end` that are not in the set.
+Together with the results of [`rangeSet.ranges()`][], they cover the whole
+range.
+
+To find the lowest integer from `start` that is not in the set, take the start
+of the first gap.
+
+#### `rangeSet.has(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {integer}
+* Returns: {boolean} `true` if `value` is in the set.
+
+#### `rangeSet.hasRange(start, end)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `start` {integer}
+* `end` {integer}
+* Returns: {boolean} `true` if every integer from `start` up to, but not
+  including, `end` is in the set. This is always so for an empty range.
+
+#### `rangeSet.intersection(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {RangeSet}
+* Returns: {RangeSet} A new set with the integers that are in both sets.
+
+#### `rangeSet.isDisjointFrom(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {RangeSet}
+* Returns: {boolean} `true` if the sets have no integers in common.
+
+#### `rangeSet.isSubsetOf(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {RangeSet}
+* Returns: {boolean} `true` if every integer in this set is in `other`.
+
+#### `rangeSet.isSupersetOf(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {RangeSet}
+* Returns: {boolean} `true` if every integer in `other` is in this set.
+
+#### `rangeSet.last()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {integer\[]|undefined} The last `[start, end]` range, or `undefined`
+  if the set is empty.
+
+#### `rangeSet.overlaps(start, end)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `start` {integer}
+* `end` {integer}
+* Returns: {boolean} `true` if any integer from `start` up to, but not including,
+  `end` is in the set.
+
+#### `rangeSet.rangeOf(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {integer}
+* Returns: {integer\[]|undefined} The `[start, end]` range that `value` is in, or
+  `undefined` if it is not in the set.
+
+#### `rangeSet.ranges(start, end)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `start` {integer}
+* `end` {integer}
+* Returns: {Iterator} `[start, end]` ranges.
+
+Returns the parts of the range from `start` to `end` that are in the set. A range
+that is only partly between them is cut off there.
+
+#### `rangeSet.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of ranges. For the number of integers, use [`rangeSet.count()`][].
+
+#### `rangeSet.symmetricDifference(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {RangeSet}
+* Returns: {RangeSet} A new set with the integers that are in exactly one of the
+  sets.
+
+#### `rangeSet.toArray()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Array} The `[start, end]` ranges, in order.
+
+#### `rangeSet.union(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {RangeSet}
+* Returns: {RangeSet} A new set with the integers that are in either set.
+
+#### `rangeSet.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The `[start, end]` ranges, in order.
+
+`rangeSet[Symbol.iterator]()` is the same function.
+
+### Class: `BigIntIntervalTree`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+An [`IntervalTree`][] whose bounds are bigints of any size. It has the same
+methods, options and behavior, but its methods only take bigints as bounds and
+points, and throw [`ERR_INVALID_ARG_TYPE`][] for anything else, including
+`Infinity`.
+
+### Class: `BigIntRangeSet`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A [`RangeSet`][] of bigints of any size, such as IPv6 addresses. It has the same
+methods and behavior, but its methods only take and return bigints, except that
+`size` is a number. It can only be combined with another `BigIntRangeSet`.
+
+```mjs
+import { BigIntRangeSet } from 'node:collections/range';
+
+const networks = new BigIntRangeSet();
+networks.addRange(0x20010db8n << 96n, 0x20010db9n << 96n); // 2001:db8::/32
+console.log(networks.has((0x20010db8n << 96n) + 1n)); // true
+```
+
+```cjs
+const { BigIntRangeSet } = require('node:collections/range');
+
+const networks = new BigIntRangeSet();
+networks.addRange(0x20010db8n << 96n, 0x20010db9n << 96n); // 2001:db8::/32
+console.log(networks.has((0x20010db8n << 96n) + 1n)); // true
+```
+
 [SIEVE]: https://www.usenix.org/conference/nsdi24/presentation/zhang-yazhuo
 [SameValueZero]: https://tc39.es/ecma262/#sec-samevaluezero
 [`--experimental-collections`]: cli.md#--experimental-collections
 [`@nodejs/collections`]: https://github.com/jasnell/node-collections
 [`Array.prototype.at()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/at
+[`BigIntIntervalTree`]: #class-bigintintervaltree
+[`BigIntRangeSet`]: #class-bigintrangeset
 [`ERR_INVALID_ARG_TYPE`]: errors.md#err_invalid_arg_type
+[`ERR_INVALID_ARG_VALUE`]: errors.md#err_invalid_arg_value
 [`ERR_INVALID_STATE`]: errors.md#err_invalid_state
 [`ERR_OUT_OF_RANGE`]: errors.md#err_out_of_range
+[`FenwickTree`]: #class-fenwicktree
+[`Float64SegmentTree`]: #class-float64segmenttree
+[`IntervalTree`]: #class-intervaltree
 [`LRUCache`]: #class-lrucache
+[`RangeSet`]: #class-rangeset
 [`RingBuffer`]: #class-ringbuffer
+[`SegmentTree`]: #class-segmenttree
 [`SieveCache`]: #class-sievecache
 [`SlidingWindow`]: #class-slidingwindow
+[`fenwickTree.lowerBound()`]: #fenwicktreelowerboundtarget
+[`intervalTree.overlapping()`]: #intervaltreeoverlappinglow-high
 [`lruCache.set()`]: #lrucachesetkey-value-options
+[`new IntervalTree()`]: #new-intervaltreeoptions
 [`new LRUCache()`]: #new-lrucacheoptions
 [`new RingBuffer()`]: #new-ringbufferoptions
 [`new SlidingWindow()`]: #new-slidingwindowoptions
+[`rangeSet.count()`]: #rangesetcount
+[`rangeSet.ranges()`]: #rangesetrangesstart-end
+[`rangeSet.size`]: #rangesetsize
+[safe integers]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/isSafeInteger
