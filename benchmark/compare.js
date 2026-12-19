@@ -7,6 +7,14 @@ const path = require('path');
 const CLI = require('./_cli.js');
 const BenchmarkProgress = require('./_benchmark_progress.js');
 
+module.exports = {
+  formatMemoryAnalysis,
+};
+
+if (require.main !== module) {
+  return;
+}
+
 //
 // Parse arguments
 //
@@ -36,13 +44,15 @@ const cli = new CLI(`usage: ./node compare.js [options] [--] <category> ...
   --max-regression  N           exit with code 1 if any statistically
                                  significant regression exceeds N% (implies
                                  --analyze)
+  --memory                      track per-operation V8 main-isolate heap
+                                 allocations (B/op) and process peak RSS
 
   Examples:
     --set CPUSET=0            Runs benchmarks on CPU core 0.
     --set CPUSET=0-2          Specifies that benchmarks should run on CPU cores 0 to 2.
 
   Note: The CPUSET format should match the specifications of the 'taskset' command
-`, { arrayArgs: ['set', 'filter', 'exclude'], boolArgs: ['no-progress', 'analyze'] });
+`, { arrayArgs: ['set', 'filter', 'exclude'], boolArgs: ['no-progress', 'analyze', 'memory'] });
 
 if (!cli.optional.new || !cli.optional.old) {
   cli.abort(cli.usage);
@@ -53,6 +63,7 @@ const runs = cli.optional.runs ? parseInt(cli.optional.runs, 10) : 30;
 const maxRegression = cli.optional['max-regression'] ?
   parseFloat(cli.optional['max-regression']) :
   0;
+const trackMemory = !!cli.optional.memory;
 const analyze = !!cli.optional.analyze || maxRegression > 0;
 const scale = cli.optional.scale ? parseInt(cli.optional.scale, 10) : 1000;
 const benchmarks = cli.benchmarks();
@@ -75,6 +86,7 @@ function writeCsv(line) {
 
 // When --analyze is set, collect results for statistical analysis.
 const results = analyze ? new Map() : null;
+const memoryResults = analyze && trackMemory ? new Map() : null;
 
 // Create queue from the benchmarks list such both node versions are tested
 // `runs` amount of times each.
@@ -93,7 +105,8 @@ for (const filename of benchmarks) {
 
 // Print csv header unless only analyzing inline.
 if (outputCsv) {
-  writeCsv('"binary","filename","configuration","rate","time"');
+  writeCsv('"binary","filename","configuration","rate","time"' +
+           (trackMemory ? ',"bytes_per_op","max_rss_kb"' : ''));
 }
 
 const kStartOfQueue = 0;
@@ -107,6 +120,14 @@ if (showProgress) {
   progress.startQueue(kStartOfQueue);
 }
 
+let childEnv = process.env;
+if (trackMemory) {
+  childEnv = { ...process.env, NODE_BENCHMARK_MEMORY: '1' };
+} else if (process.env.NODE_BENCHMARK_MEMORY !== undefined) {
+  childEnv = { ...process.env };
+  delete childEnv.NODE_BENCHMARK_MEMORY;
+}
+
 (function recursive(i) {
   const job = queue[i];
   const resolvedPath = path.resolve(__dirname, job.filename);
@@ -116,12 +137,13 @@ if (showProgress) {
   if (cpuCore !== null) {
     const spawnArgs = ['-c', cpuCore, cli.optional[job.binary], resolvedPath, ...cli.optional.set];
     child = spawn('taskset', spawnArgs, {
-      env: process.env,
+      env: childEnv,
       stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
     });
   } else {
     child = fork(resolvedPath, cli.optional.set, {
       execPath: cli.optional[job.binary],
+      env: childEnv,
     });
   }
 
@@ -141,13 +163,34 @@ if (showProgress) {
           results.set(name, { old: [], new: [] });
         }
         results.get(name)[job.binary].push(data.rate);
+
+        if (trackMemory && data.memory !== undefined) {
+          if (!memoryResults.has(name)) {
+            memoryResults.set(name, {
+              old: { bytesPerOp: [], maxRssKB: [] },
+              new: { bytesPerOp: [], maxRssKB: [] },
+            });
+          }
+          const bucket = memoryResults.get(name)[job.binary];
+          if (Number.isFinite(data.memory.bytesPerOp)) {
+            bucket.bytesPerOp.push(data.memory.bytesPerOp);
+          }
+          if (Number.isFinite(data.memory.maxRssKB)) {
+            bucket.maxRssKB.push(data.memory.maxRssKB);
+          }
+        }
       }
 
       if (outputCsv) {
         // Escape quotes (") for correct csv formatting
         const csvConf = conf.replace(/"/g, '""');
-        writeCsv(`"${job.binary}","${job.filename}","${csvConf}",` +
-                 `${data.rate},${data.time}`);
+        let line = `"${job.binary}","${job.filename}","${csvConf}",${data.rate},${data.time}`;
+        if (trackMemory) {
+          const bpo = Number.isFinite(data.memory?.bytesPerOp) ? data.memory.bytesPerOp : '';
+          const rss = Number.isFinite(data.memory?.maxRssKB) ? data.memory.maxRssKB : '';
+          line += `,${bpo},${rss}`;
+        }
+        writeCsv(line);
       }
       if (showProgress) {
         // One item in the subqueue has been completed.
@@ -172,10 +215,39 @@ if (showProgress) {
       recursive(i + 1);
     } else {
       if (csvFd !== null) closeSync(csvFd);
-      if (analyze) printAnalysis(results, scale, maxRegression);
+      if (analyze) {
+        printAnalysis(results, scale, maxRegression);
+        if (trackMemory) {
+          printMemoryAnalysis(memoryResults);
+        }
+      }
     }
   });
 })(kStartOfQueue);
+
+function pad(s, n) {
+  return s + ' '.repeat(Math.max(0, n - s.length));
+}
+
+function rpad(s, n) {
+  return ' '.repeat(Math.max(0, n - s.length)) + s;
+}
+
+function starsForPValue(pValue) {
+  if (pValue < 0.001) return '***';
+  if (pValue < 0.01) return ' **';
+  if (pValue < 0.05) return '  *';
+  return '';
+}
+
+function welchSummary(hOld, hNew) {
+  const w95 = hOld.welchTest(hNew, { confidence: 0.95 });
+  const w99 = hOld.welchTest(hNew, { confidence: 0.99 });
+  const w999 = hOld.welchTest(hNew, { confidence: 0.999 });
+  const half = (w) =>
+    (w.confidenceInterval.upper - w.confidenceInterval.lower) / 2;
+  return { w95, half95: half(w95), half99: half(w99), half999: half(w999) };
+}
 
 // Holm-Bonferroni step-down adjustment. Controls the probability of *any*
 // false positive across the whole comparison set, which is what a pass/fail
@@ -226,30 +298,17 @@ function printAnalysis(results, scale, maxRegression) {
     // Query the three confidence levels. The p-value and t-statistic
     // are the same regardless of the confidence level, so we extract
     // them from the first result.
-    const w95 = hOld.welchTest(hNew, { confidence: 0.95 });
-    const w99 = hOld.welchTest(hNew, { confidence: 0.99 });
-    const w999 = hOld.welchTest(hNew, { confidence: 0.999 });
-
-    // Significance stars matching compare.R convention.
-    let stars = '';
-    if (w95.pValue < 0.001) stars = '***';
-    else if (w95.pValue < 0.01) stars = ' **';
-    else if (w95.pValue < 0.05) stars = '  *';
-
-    // Confidence intervals expressed as percentage of the old mean.
-    const ciPct = (w) => {
-      const half =
-        (w.confidenceInterval.upper - w.confidenceInterval.lower) / 2;
-      return (half / (oldMean * scale)) * 100;
-    };
+    const { w95, half95, half99, half999 } = welchSummary(hOld, hNew);
+    const stars = starsForPValue(w95.pValue);
+    const toPct = (half) => (half / (oldMean * scale)) * 100;
 
     rows.push({
       name,
       stars,
       improvement,
-      ci95: ciPct(w95),
-      ci99: ciPct(w99),
-      ci999: ciPct(w999),
+      ci95: toPct(half95),
+      ci99: toPct(half99),
+      ci999: toPct(half999),
       pValue: w95.pValue,
     });
 
@@ -276,9 +335,6 @@ function printAnalysis(results, scale, maxRegression) {
   }
 
   // Print header.
-  const pad = (s, n) => s + ' '.repeat(Math.max(0, n - s.length));
-  const rpad = (s, n) => ' '.repeat(Math.max(0, n - s.length)) + s;
-
   writeSync(process.stdout.fd, `${pad('', maxNameLen)}  confidence` +
               `   improvement   accuracy (*)    (**)   (***)\n`);
 
@@ -391,8 +447,6 @@ function printChart(rows, maxNameLen) {
   }
   if (maxAbs === 0) maxAbs = 1;
 
-  const pad = (s, n) => s + ' '.repeat(Math.max(0, n - s.length));
-
   // Scale axis labels.
   const axisLeft = `-${maxAbs.toFixed(1)}%`;
   const axisRight = `+${maxAbs.toFixed(1)}%`;
@@ -441,4 +495,201 @@ function printChart(rows, maxNameLen) {
     const sig = row.stars.trim();
     writeSync(process.stdout.fd, `${pad(row.name, maxNameLen)}  ${chars.join('')}  ${label} ${sig}\n`);
   }
+}
+
+function formatBytes(bytes) {
+  const abs = Math.abs(bytes);
+  if (abs >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (abs >= 1024) return `${(bytes / 1024).toFixed(2)} KB`;
+  return `${bytes.toFixed(1)} B`;
+}
+
+function summarize(values) {
+  let sum = 0;
+  let min = Infinity;
+  let max = -Infinity;
+  for (const v of values) {
+    sum += v;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  return { mean: sum / values.length, min, max };
+}
+
+function fillShiftedHistogram(createHistogram, values, rowScale) {
+  const h = createHistogram({ figures: 5 });
+  for (const v of values) {
+    const scaled = Math.round((v + 1) * rowScale);
+    if (!Number.isSafeInteger(scaled) || scaled < 1) return null;
+    h.record(scaled);
+  }
+  return h;
+}
+
+function compareAllocSamples(oldValues, newValues, createHistogram) {
+  const oldStats = summarize(oldValues);
+  const newStats = summarize(newValues);
+  let changePct = 0;
+  let stars = '';
+  let ci95 = 0;
+  let ci99 = 0;
+  let ci999 = 0;
+  let ci95Abs = 0;
+  let pValue = 1;
+
+  if (oldStats.min === oldStats.max && newStats.min === newStats.max) {
+    // Constant samples: HdrHistogram.welchTest returns pValue=1 when se=0.
+    if (oldStats.mean !== newStats.mean) {
+      pValue = 0;
+      stars = '***';
+      changePct = oldStats.mean > 0 ?
+        ((newStats.mean - oldStats.mean) / oldStats.mean) * 100 : Infinity;
+    }
+  } else {
+    // Shift by +1 before scaling so 0 B/op maps to a positive integer
+    // without clamping; Welch's t-test is shift-invariant.
+    const maxVal = Math.max(oldStats.max, newStats.max);
+    const rowScale = Math.max(
+      1, Math.min(1e6, Math.floor(1e12 / Math.max(1, maxVal + 1))));
+    const hOld = fillShiftedHistogram(createHistogram, oldValues, rowScale);
+    const hNew = hOld && fillShiftedHistogram(createHistogram, newValues, rowScale);
+    if (!hNew) return null;
+
+    const { w95, half95, half99, half999 } = welchSummary(hOld, hNew);
+    if (w95.df === 0 && w95.t === 0 && oldStats.mean !== newStats.mean) {
+      pValue = 0;
+      stars = '***';
+    } else {
+      pValue = w95.pValue;
+      stars = starsForPValue(pValue);
+    }
+
+    ci95Abs = half95 / rowScale;
+    if (oldStats.mean > 0) {
+      changePct = ((newStats.mean - oldStats.mean) / oldStats.mean) * 100;
+      const denom = oldStats.mean * rowScale;
+      ci95 = (half95 / denom) * 100;
+      ci99 = (half99 / denom) * 100;
+      ci999 = (half999 / denom) * 100;
+    } else {
+      changePct = Infinity;
+    }
+  }
+
+  return {
+    stars, oldMean: oldStats.mean, newMean: newStats.mean,
+    changePct, ci95, ci99, ci999, ci95Abs, pValue,
+  };
+}
+
+function formatAllocTable(allocRows, maxNameLen) {
+  const adjusted = holmAdjust(allocRows.map((r) => r.pValue));
+  let out = `${pad('', maxNameLen)}  confidence` +
+            `      old B/op      new B/op       change` +
+            `   accuracy (*)    (**)   (***)\n`;
+
+  for (const row of allocRows) {
+    const chg = Number.isFinite(row.changePct) ?
+      `${row.changePct >= 0 ? '+' : ''}${row.changePct.toFixed(2)} %` : '+Inf %';
+    const acc = Number.isFinite(row.changePct) ?
+      `   ±${row.ci95.toFixed(2)}%  ±${row.ci99.toFixed(2)}%  ±${row.ci999.toFixed(2)}%` :
+      `   ±${formatBytes(row.ci95Abs)}`;
+    out += `${pad(row.name, maxNameLen)}  ${pad(row.stars, 10)}` +
+           `  ${rpad(formatBytes(row.oldMean), 12)}` +
+           `  ${rpad(formatBytes(row.newMean), 12)}` +
+           `  ${rpad(chg, 11)}${acc}\n`;
+  }
+
+  const anyFamilyWise = adjusted.filter((p) => p < 0.05).length;
+  out += `\nB/op measures V8 main-isolate heap allocations per op ` +
+         `(v8.getHeapStatistics().total_allocated_bytes).\n` +
+         `Adjusting for ${allocRows.length} comparison${allocRows.length === 1 ? '' : 's'} ` +
+         `(Holm-Bonferroni), ${anyFamilyWise} remain${anyFamilyWise === 1 ? 's' : ''} ` +
+         `significant at 5%.\n`;
+  return out;
+}
+
+function formatRssTable(rssRows, maxNameLen) {
+  const toMB = (kb) => (kb / 1024).toFixed(1);
+  let out = `\n${pad('', maxNameLen)}  old maxRSS MB (min..max)` +
+            `     new maxRSS MB (min..max)       delta\n`;
+  for (const r of rssRows) {
+    const oldStr = `${toMB(r.oldRss.mean)} (${toMB(r.oldRss.min)}..${toMB(r.oldRss.max)})`;
+    const newStr = `${toMB(r.newRss.mean)} (${toMB(r.newRss.min)}..${toMB(r.newRss.max)})`;
+    const deltaStr = `${r.rssPct >= 0 ? '+' : ''}${r.rssPct.toFixed(2)} %`;
+    out += `${pad(r.name, maxNameLen)}  ${rpad(oldStr, 24)}` +
+           `  ${rpad(newStr, 27)}  ${rpad(deltaStr, 10)}\n`;
+  }
+  return out;
+}
+
+function formatMemoryAnalysis(memResults) {
+  const { createHistogram } = require('node:perf_hooks');
+
+  let out = '\n--- Memory analysis ---\n\n';
+  if (memResults.size === 0) {
+    return `${out}Note: No memory data was reported by the benchmarks.\n`;
+  }
+
+  const allocRows = [];
+  const rssRows = [];
+  let skippedRuns = 0;
+  let skippedUnavailable = 0;
+
+  for (const [name, { old: oldMem, new: newMem }] of memResults) {
+    if (oldMem.bytesPerOp.length >= 2 && newMem.bytesPerOp.length >= 2) {
+      const stats = compareAllocSamples(
+        oldMem.bytesPerOp, newMem.bytesPerOp, createHistogram);
+      if (stats !== null) {
+        allocRows.push({ name, ...stats });
+      } else {
+        skippedUnavailable++;
+      }
+    } else if (oldMem.bytesPerOp.length === 0 || newMem.bytesPerOp.length === 0) {
+      skippedUnavailable++;
+    } else {
+      skippedRuns++;
+    }
+
+    if (oldMem.maxRssKB.length >= 1 && newMem.maxRssKB.length >= 1) {
+      const oldRss = summarize(oldMem.maxRssKB);
+      const newRss = summarize(newMem.maxRssKB);
+      const rssPct = oldRss.mean > 0 ?
+        ((newRss.mean - oldRss.mean) / oldRss.mean) * 100 : 0;
+      rssRows.push({ name, oldRss, newRss, rssPct });
+    }
+  }
+
+  let maxNameLen = 0;
+  for (const r of allocRows) {
+    if (r.name.length > maxNameLen) maxNameLen = r.name.length;
+  }
+  for (const r of rssRows) {
+    if (r.name.length > maxNameLen) maxNameLen = r.name.length;
+  }
+
+  if (allocRows.length > 0) {
+    out += formatAllocTable(allocRows, maxNameLen);
+  }
+
+  if (skippedRuns > 0) {
+    out += `\nNote: ${skippedRuns} B/op comparison${skippedRuns === 1 ? ' was' : 's were'}` +
+           ` skipped because Welch's t-test requires at least 2 samples per binary.` +
+           ` Use --runs 2 or higher.\n`;
+  }
+  if (skippedUnavailable > 0) {
+    out += `\nNote: ${skippedUnavailable} B/op comparison` +
+           `${skippedUnavailable === 1 ? ' was' : 's were'} skipped because per-op` +
+           ` allocation data was unavailable (e.g. HTTP/cluster benchmark or older binary).\n`;
+  }
+
+  if (rssRows.length > 0) {
+    out += formatRssTable(rssRows, maxNameLen);
+  }
+
+  return out;
+}
+
+function printMemoryAnalysis(memResults) {
+  writeSync(process.stdout.fd, formatMemoryAnalysis(memResults));
 }

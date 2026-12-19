@@ -3,6 +3,9 @@
 const child_process = require('child_process');
 const http_benchmarkers = require('./_http-benchmarkers.js');
 
+const trackMemory = process.env.NODE_BENCHMARK_MEMORY === '1';
+const v8 = trackMemory ? require('node:v8') : null;
+
 function allow() {
   return true;
 }
@@ -17,6 +20,9 @@ class Benchmark {
 
     // Holds process.hrtime value
     this._time = 0n;
+
+    // Memory tracking baseline (only populated when NODE_BENCHMARK_MEMORY=1)
+    this._startAllocatedBytes = null;
 
     // Use the file name as the name of the benchmark
     this.name = require.main.filename.slice(__dirname.length + 1);
@@ -192,7 +198,10 @@ class Benchmark {
           process.exit(code || 1);
         }
         this.config.benchmarker = used_benchmarker;
-        this.report(result, elapsed);
+        const memory = trackMemory ?
+          { bytesPerOp: null, maxRssKB: process.resourceUsage().maxRSS } :
+          undefined;
+        this.report(result, elapsed, memory);
       },
     );
   }
@@ -284,12 +293,19 @@ class Benchmark {
       throw new Error('Called start more than once in a single benchmark');
     }
     this._started = true;
+    if (trackMemory) {
+      const allocated = v8.getHeapStatistics().total_allocated_bytes;
+      this._startAllocatedBytes = Number.isFinite(allocated) ? allocated : null;
+    }
     this._time = process.hrtime.bigint();
   }
 
   end(operations) {
-    // Get elapsed time now and do error checking later for accuracy.
+    // Get elapsed time and raw memory counters now, before error checking.
     const time = process.hrtime.bigint();
+    const endAllocated = trackMemory ?
+      v8.getHeapStatistics().total_allocated_bytes : null;
+    const maxRssKB = trackMemory ? process.resourceUsage().maxRSS : null;
 
     if (!this._started) {
       throw new Error('called end without start');
@@ -305,27 +321,35 @@ class Benchmark {
     }
 
     this._ended = true;
+    const memory = trackMemory ? {
+      bytesPerOp: this._startAllocatedBytes !== null &&
+        Number.isFinite(endAllocated) && operations > 0 ?
+        Math.max(0, endAllocated - this._startAllocatedBytes) / operations :
+        null,
+      maxRssKB,
+    } : undefined;
 
     if (time === this._time) {
       if (!process.env.NODEJS_BENCHMARK_ZERO_ALLOWED)
         throw new Error('insufficient clock precision for short benchmark');
       // Avoid dividing by zero
-      this.report(operations && Number.MAX_VALUE, 0n);
+      this.report(operations && Number.MAX_VALUE, 0n, memory);
       return;
     }
 
     const elapsed = time - this._time;
     const rate = operations / (Number(elapsed) / 1e9);
-    this.report(rate, elapsed);
+    this.report(rate, elapsed, memory);
   }
 
-  report(rate, elapsed) {
+  report(rate, elapsed, memory) {
     sendResult({
       name: this.name,
       conf: this.config,
       rate,
       time: nanoSecondsToString(elapsed),
       type: 'report',
+      ...(memory && { memory }),
     });
   }
 }
@@ -349,7 +373,20 @@ function formatResult(data) {
   let rate = data.rate.toString().split('.');
   rate[0] = rate[0].replace(/(\d)(?=(?:\d\d\d)+(?!\d))/g, '$1,');
   rate = (rate[1] ? rate.join('.') : rate[0]);
-  return `${data.name}${conf}: ${rate}\n`;
+  let suffix = '';
+  if (data.memory !== undefined) {
+    const parts = [];
+    if (Number.isFinite(data.memory.bytesPerOp)) {
+      parts.push(`${data.memory.bytesPerOp.toFixed(1)} B/op`);
+    }
+    if (Number.isFinite(data.memory.maxRssKB)) {
+      parts.push(`maxRSS ${(data.memory.maxRssKB / 1024).toFixed(1)} MB`);
+    }
+    if (parts.length > 0) {
+      suffix = ` (${parts.join(', ')})`;
+    }
+  }
+  return `${data.name}${conf}: ${rate}${suffix}\n`;
 }
 
 function sendResult(data) {
