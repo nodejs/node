@@ -213,6 +213,7 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
       "collections/pool",
       "collections/range",
       "collections/ringbuffer",
+      "collections/sketch",
       "collections/sortedmap",
   };
 
