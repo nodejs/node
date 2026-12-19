@@ -13,17 +13,18 @@ emits an `ExperimentalWarning`.
 The implementation is shared with the [`@nodejs/collections`][] package,
 which provides the same modules to versions of Node.js without them.
 
-| Module                         | Data structures                           |
-| ------------------------------ | ----------------------------------------- |
-| `node:collections/ringbuffer`  | Double-ended queues and bounded windows   |
-| `node:collections/cache`       | LRU and SIEVE caches                      |
-| `node:collections/range`       | Range sums, interval trees and range sets |
-| `node:collections/heap`        | Priority queues                           |
-| `node:collections/disjointset` | Disjoint sets (union-find)                |
-| `node:collections/persistent`  | Persistent (immutable) maps, sets, lists  |
-| `node:collections/sortedmap`   | Sorted maps and sets                      |
-| `node:collections/linkedlist`  | Doubly linked lists                       |
-| `node:collections/pool`        | Object pools                              |
+| Module                         | Data structures                            |
+| ------------------------------ | ------------------------------------------ |
+| `node:collections/ringbuffer`  | Double-ended queues and bounded windows    |
+| `node:collections/cache`       | LRU and SIEVE caches                       |
+| `node:collections/range`       | Range sums, interval trees and range sets  |
+| `node:collections/heap`        | Priority queues                            |
+| `node:collections/disjointset` | Disjoint sets (union-find)                 |
+| `node:collections/persistent`  | Persistent (immutable) maps, sets, lists   |
+| `node:collections/sortedmap`   | Sorted maps and sets                       |
+| `node:collections/linkedlist`  | Doubly linked lists                        |
+| `node:collections/pool`        | Object pools                               |
+| `node:collections/multimap`    | Multimaps, bidirectional maps and counters |
 
 The modules follow these conventions:
 
@@ -4755,6 +4756,966 @@ added: REPLACEME
 Releases the object to the pool, as [`objectPool.release()`][] does. Calling
 it again does nothing.
 
+## Multimaps, bidirectional maps and counters
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+<!-- source_link=lib/collections/multimap.js -->
+
+The `node:collections/multimap` module provides five variations on {Map}:
+
+* [`MultiMap`][] maps each key to a list of values, in place of a
+  `Map` whose values are arrays.
+* [`SetMultiMap`][] maps each key to a set of distinct values, in place of a
+  `Map` whose values are `Set`s.
+* [`BiMap`][] is a one-to-one map that can be looked up by key and by value,
+  in place of two `Map`s that are kept in sync.
+* [`Counter`][] counts how many times each key was added (a multiset), in
+  place of a `Map` whose values are numbers.
+* [`KeyIndex`][] gives each distinct key an integer from `0`, and finds the key
+  of an integer, in place of a `Map` and an array that are kept in sync.
+
+```mjs
+import { MultiMap, Counter } from 'node:collections/multimap';
+
+const routes = new MultiMap();
+routes.add('GET', '/a').add('GET', '/b').add('POST', '/a');
+console.log(routes.get('GET')); // [ '/a', '/b' ]
+
+const words = Counter.from('the cat and the hat'.split(' '));
+console.log(words.mostCommon(1)); // [ [ 'the', 2 ] ]
+```
+
+```cjs
+const { MultiMap, Counter } = require('node:collections/multimap');
+
+const routes = new MultiMap();
+routes.add('GET', '/a').add('GET', '/b').add('POST', '/a');
+console.log(routes.get('GET')); // [ '/a', '/b' ]
+
+const words = Counter.from('the cat and the hat'.split(' '));
+console.log(words.mostCommon(1)); // [ [ 'the', 2 ] ]
+```
+
+Keys, and the values of a `BiMap`, are compared as by `Map`. The module has no
+map with a default value, because
+[`Map.prototype.getOrInsertComputed()`][] provides one.
+
+### Class: `MultiMap`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A map from each key to a list of values. The values of a key are kept in the
+order they were added, and a key can have the same value more than once.
+Values are compared with the [SameValueZero][] algorithm.
+
+`multiMap.has(key, value)` and `multiMap.delete(key, value)` look at the values
+of the key one by one. When a key can't have the same value twice, or when keys
+have many values that are looked up or removed, use a [`SetMultiMap`][].
+
+Iteration visits the keys in the order they were first added, as `Map` does,
+and the values of each key in the order they were added, so the
+`[key, value]` pairs are grouped by key. Iterators are live: a value that is
+removed before the iterator reaches it is not visited, removing the value an
+iterator returned last does not make it skip the next one, and a key that is
+added before the iterator reaches the end is visited. A value added to a key
+that the iterator has already passed is not visited. An iterator that is
+paused while more than 8192 values are removed can no longer find its
+position, and its `next()` method throws [`ERR_INVALID_STATE`][]. An iterator
+that is not run to the end should be closed with `return()`, as `for...of`
+does on `break`; until it is, the multimap does a little extra work for each
+removal of a single value.
+
+#### `new MultiMap()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Creates an empty multimap.
+
+#### Static method: `MultiMap.from(iterable)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} `[key, value]` pairs.
+* Returns: {MultiMap}
+
+Creates a multimap and adds each pair of `iterable` to it.
+
+#### `multiMap.add(key, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `value` {any}
+* Returns: {MultiMap} `this`.
+
+Adds `value` after the values that `key` already has.
+
+#### `multiMap.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all keys and values.
+
+#### `multiMap.count(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {integer} The number of values of `key`.
+
+#### `multiMap.delete(key[, value])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `value` {any}
+* Returns: {boolean} Whether anything was removed.
+
+With only `key`, removes `key` and all its values. With `value`, removes the
+first (oldest) occurrence of `value` from the values of `key`, and removes
+`key` when it has no values left. Passing `undefined` as `value` removes an
+`undefined` value. Removing a value takes time in proportion to the number of
+values of `key`; when keys have many values that are removed one at a time,
+use a [`SetMultiMap`][] instead.
+
+#### `multiMap.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The `[key, value]` pairs.
+
+`multiMap[Symbol.iterator]()` is the same function.
+
+#### `multiMap.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {any}
+  * `key` {any}
+  * `multiMap` {MultiMap}
+* `thisArg` {any}
+
+Calls `callback` for each `[key, value]` pair.
+
+#### `multiMap.get(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {Array} A new array of the values of `key`, in the order they were
+  added. It is empty when `key` has no values.
+
+Changing the array does not change the multimap. Use
+[`multiMap.count()`][], [`multiMap.has()`][] and [`multiMap.valuesOf()`][] to
+inspect the values of a key without copying them.
+
+#### `multiMap.has(key[, value])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `value` {any}
+* Returns: {boolean}
+
+With only `key`, returns whether `key` has any values. With `value`, returns
+whether `value` is one of the values of `key`, in time in proportion to the
+number of values of `key`.
+
+#### `multiMap.keyCount`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of distinct keys.
+
+#### `multiMap.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The distinct keys. It follows the rules for `Map`
+  iterators exactly.
+
+#### `multiMap.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of `[key, value]` pairs.
+
+#### `multiMap.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values, grouped by key.
+
+#### `multiMap.valuesOf(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {Iterator} The values of `key`, in the order they were added.
+
+Unlike [`multiMap.get()`][], does not copy the values. The iterator is live, as
+described above, and ends when `key` is removed, which removing its last value
+also does, even if `key` is added again.
+
+### Class: `SetMultiMap`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A map from each key to a set of values. The values of a key are kept in the
+order they were added, and a key has each value at most once. Keys are compared
+as by `Map`, and values as by `Set`. Adding, finding and removing a value take
+constant time.
+
+```mjs
+import { SetMultiMap } from 'node:collections/multimap';
+
+const topics = new SetMultiMap();
+topics.add('news', 'alice').add('news', 'bob').add('news', 'alice');
+console.log(topics.size); // 2
+
+for (const user of topics.valuesOf('news')) {
+  console.log(user); // 'alice', then 'bob'
+}
+
+topics.delete('news', 'alice');
+topics.delete('news', 'bob');
+console.log(topics.has('news')); // false
+```
+
+```cjs
+const { SetMultiMap } = require('node:collections/multimap');
+
+const topics = new SetMultiMap();
+topics.add('news', 'alice').add('news', 'bob').add('news', 'alice');
+console.log(topics.size); // 2
+
+for (const user of topics.valuesOf('news')) {
+  console.log(user); // 'alice', then 'bob'
+}
+
+topics.delete('news', 'alice');
+topics.delete('news', 'bob');
+console.log(topics.has('news')); // false
+```
+
+Iteration visits the keys in the order they were first added, and the values of
+each key in the order they were added, so the `[key, value]` pairs are grouped
+by key. Iterators are live, and follow the rules for `Map` and `Set` iterators:
+a pair that is removed before the iterator reaches it is not visited, and a
+pair that is added is visited unless the iterator has already passed its key.
+Unlike an iterator of a [`MultiMap`][], one that is paused can always continue,
+and one that is not run to the end does not have to be closed.
+
+#### `new SetMultiMap()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Creates an empty multimap.
+
+#### Static method: `SetMultiMap.from(iterable)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} `[key, value]` pairs.
+* Returns: {SetMultiMap}
+
+Creates a multimap and adds each pair of `iterable` to it.
+
+#### `setMultiMap.add(key, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `value` {any}
+* Returns: {SetMultiMap} `this`.
+
+Adds `value` after the values that `key` already has. Does nothing if `key`
+already has `value`.
+
+#### `setMultiMap.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all keys and values.
+
+#### `setMultiMap.count(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {integer} The number of values of `key`.
+
+#### `setMultiMap.delete(key[, value])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `value` {any}
+* Returns: {boolean} Whether anything was removed.
+
+With only `key`, removes `key` and all its values. With `value`, removes
+`value` from the values of `key`, and removes `key` when it has no values left.
+Passing `undefined` as `value` removes an `undefined` value.
+
+#### `setMultiMap.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The `[key, value]` pairs.
+
+`setMultiMap[Symbol.iterator]()` is the same function.
+
+#### `setMultiMap.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {any}
+  * `key` {any}
+  * `setMultiMap` {SetMultiMap}
+* `thisArg` {any}
+
+Calls `callback` for each `[key, value]` pair.
+
+#### `setMultiMap.get(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {Set} A new `Set` of the values of `key`, in the order they were
+  added. It is empty when `key` has no values.
+
+Changing the returned `Set` does not change the multimap. Use
+[`setMultiMap.count()`][], [`setMultiMap.has()`][] and
+[`setMultiMap.valuesOf()`][] to inspect the values of a key without copying
+them.
+
+#### `setMultiMap.has(key[, value])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `value` {any}
+* Returns: {boolean}
+
+With only `key`, returns whether `key` has any values. With `value`, returns
+whether `value` is one of the values of `key`.
+
+#### `setMultiMap.keyCount`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of distinct keys.
+
+#### `setMultiMap.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The distinct keys.
+
+#### `setMultiMap.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of `[key, value]` pairs.
+
+#### `setMultiMap.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values, grouped by key.
+
+#### `setMultiMap.valuesOf(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {Iterator} The values of `key`, in the order they were added.
+
+Unlike [`setMultiMap.get()`][], does not copy the values. The iterator is live,
+and ends when `key` is removed, which removing its last value also does, even
+if `key` is added again.
+
+### Class: `BiMap`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A one-to-one map: each key has one value, each value has one key, and both
+can be looked up in constant time. Iteration visits the pairs in the order
+their keys were first added, and follows the rules for `Map` iterators
+exactly.
+
+#### `new BiMap()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Creates an empty bidirectional map.
+
+#### Static method: `BiMap.from(iterable)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} `[key, value]` pairs.
+* Returns: {BiMap}
+
+Creates a bidirectional map and sets each pair of `iterable` in it.
+
+#### `biMap.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all pairs.
+
+#### `biMap.delete(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {boolean} Whether `key` was present.
+
+Removes `key` and its value.
+
+#### `biMap.deleteValue(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {boolean} Whether `value` was present.
+
+Removes `value` and its key.
+
+#### `biMap.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The `[key, value]` pairs.
+
+`biMap[Symbol.iterator]()` is the same function.
+
+#### `biMap.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {any}
+  * `key` {any}
+  * `biMap` {BiMap}
+* `thisArg` {any}
+
+Calls `callback` for each pair.
+
+#### `biMap.get(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {any} The value of `key`, or `undefined`.
+
+#### `biMap.getKey(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {any} The key of `value`, or `undefined`.
+
+#### `biMap.has(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {boolean}
+
+#### `biMap.hasValue(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {boolean}
+
+#### `biMap.inverse()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {BiMap}
+
+Returns a view of the map with keys and values swapped. It shares the
+storage of this map, so changes to either are visible in both, and creating
+it takes constant time. `biMap.inverse().inverse()` returns `biMap`. The
+inverse iterates in the order its keys (the values of `biMap`) were first
+added, which can differ from the order of `biMap`.
+
+#### `biMap.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The keys.
+
+#### `biMap.set(key, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `value` {any}
+* Returns: {BiMap} `this`.
+
+Pairs `key` with `value`. If `key` already had a value, that pairing is
+removed, and if `value` already had a key, that pairing is removed too, so
+the size can decrease. A key that is already present keeps its position in
+the iteration order.
+
+```mjs
+import { BiMap } from 'node:collections/multimap';
+
+const users = BiMap.from([['alice', 1], ['bob', 2]]);
+users.set('carol', 1); // Removes 'alice', whose value was 1.
+console.log([...users]); // [ [ 'bob', 2 ], [ 'carol', 1 ] ]
+```
+
+```cjs
+const { BiMap } = require('node:collections/multimap');
+
+const users = BiMap.from([['alice', 1], ['bob', 2]]);
+users.set('carol', 1); // Removes 'alice', whose value was 1.
+console.log([...users]); // [ [ 'bob', 2 ], [ 'carol', 1 ] ]
+```
+
+#### `biMap.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of pairs.
+
+#### `biMap.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values.
+
+### Class: `Counter`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A multiset that counts how many times each key was added. Only keys with a
+count above zero are present. Iteration visits `[key, count]` pairs in the
+order the keys were first added, and follows the rules for `Map` iterators
+exactly.
+
+#### `new Counter()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Creates an empty counter.
+
+#### Static method: `Counter.from(iterable)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable}
+* Returns: {Counter}
+
+Creates a counter and adds each item of `iterable` to it once.
+
+#### `counter.add(key[, count])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `count` {integer} An integer `>= 0`. **Default:** `1`.
+* Returns: {integer} The new count of `key`.
+
+Adds `count` to the count of `key`. Adding `0` does not add `key`.
+
+#### `counter.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all keys.
+
+#### `counter.count(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {integer} The count of `key`, or `0` when it is absent.
+
+#### `counter.delete(key[, count])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `count` {integer} An integer `>= 0`.
+* Returns: {boolean} Whether `key` was present.
+
+Without `count`, removes `key`. With `count`, subtracts `count` from the
+count of `key`, and removes `key` when its count reaches `0`.
+
+#### `counter.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The `[key, count]` pairs.
+
+`counter[Symbol.iterator]()` is the same function.
+
+#### `counter.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `count` {integer}
+  * `key` {any}
+  * `counter` {Counter}
+* `thisArg` {any}
+
+Calls `callback` for each key.
+
+#### `counter.has(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {boolean}
+
+#### `counter.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The keys.
+
+#### `counter.mostCommon([n])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `n` {integer} An integer `>= 0`. **Default:** the number of keys.
+* Returns: {Array} Up to `n` `[key, count]` pairs.
+
+Returns the `n` keys with the highest counts, from the highest count to the
+lowest. Keys with the same count are in iteration order.
+It takes time proportional to `size * log(n)`, so finding a few of the most
+common keys is faster than sorting all of them.
+
+#### `counter.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of distinct keys.
+
+#### `counter.total`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The sum of the counts of all keys.
+
+#### `counter.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The counts.
+
+### Class: `KeyIndex`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Gives each distinct key an integer: `0` to the first one, `1` to the second, and
+so on. This lets any keys be used with structures that are indexed by integers,
+such as typed arrays, a `DisjointSet` or a [`FenwickTree`][].
+
+Keys can't be removed, so the index of a key never changes, and the indices are
+always the integers from `0` to `size - 1`. Iteration visits `[key, index]` pairs
+in order of index, and follows the rules for `Map` iterators exactly.
+
+```mjs
+import { KeyIndex } from 'node:collections/multimap';
+
+const requests = [['us-east', 12], ['eu-west', 30], ['us-east', 18]];
+const regions = KeyIndex.from(requests.map(([region]) => region));
+console.log(regions.keyOf(1)); // 'eu-west'
+
+// Sum the durations for each region, without another map.
+const sums = new Float64Array(regions.size);
+for (const [region, duration] of requests) {
+  sums[regions.indexOf(region)] += duration;
+}
+console.log(sums); // Float64Array(2) [ 30, 30 ]
+```
+
+```cjs
+const { KeyIndex } = require('node:collections/multimap');
+
+const requests = [['us-east', 12], ['eu-west', 30], ['us-east', 18]];
+const regions = KeyIndex.from(requests.map(([region]) => region));
+console.log(regions.keyOf(1)); // 'eu-west'
+
+// Sum the durations for each region, without another map.
+const sums = new Float64Array(regions.size);
+for (const [region, duration] of requests) {
+  sums[regions.indexOf(region)] += duration;
+}
+console.log(sums); // Float64Array(2) [ 30, 30 ]
+```
+
+#### `new KeyIndex()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Creates an empty index.
+
+#### Static method: `KeyIndex.from(iterable)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} Keys.
+* Returns: {KeyIndex}
+
+Creates an index and adds each item of `iterable` to it. To copy a `KeyIndex`,
+pass its `keys()`.
+
+#### `keyIndex.add(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {integer} The index of `key`.
+
+Adds `key`, unless it is present. A new key gets the index that `size` was before
+the call.
+
+#### `keyIndex.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The `[key, index]` pairs, in order of index.
+
+`keyIndex[Symbol.iterator]()` is the same function.
+
+#### `keyIndex.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `index` {integer}
+  * `key` {any}
+  * `keyIndex` {KeyIndex}
+* `thisArg` {any}
+
+Calls `callback` for each key, in order of index.
+
+#### `keyIndex.has(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {boolean}
+
+#### `keyIndex.indexOf(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {integer} The index of `key`, or `-1` when it is absent.
+
+#### `keyIndex.keyOf(index)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {integer}
+* Returns: {any} The key with that index, or `undefined` when there is none.
+
+Throws [`ERR_INVALID_ARG_TYPE`][] when `index` is not a number, and
+[`ERR_OUT_OF_RANGE`][] when it is not an integer.
+
+#### `keyIndex.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The keys, in order of index.
+
+#### `keyIndex.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of keys, which is also the index that the next new key gets.
+
+#### `keyIndex.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The indices, in ascending order.
+
 [SIEVE]: https://www.usenix.org/conference/nsdi24/presentation/zhang-yazhuo
 [SameValueZero]: https://tc39.es/ecma262/#sec-samevaluezero
 [Sorted map ordering]: #sorted-map-ordering
@@ -4763,8 +5724,10 @@ it again does nothing.
 [`@nodejs/collections`]: https://github.com/jasnell/node-collections
 [`Array.prototype.at()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/at
 [`Array.prototype.sort()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/sort
+[`BiMap`]: #class-bimap
 [`BigIntIntervalTree`]: #class-bigintintervaltree
 [`BigIntRangeSet`]: #class-bigintrangeset
+[`Counter`]: #class-counter
 [`ERR_INVALID_ARG_TYPE`]: errors.md#err_invalid_arg_type
 [`ERR_INVALID_ARG_VALUE`]: errors.md#err_invalid_arg_value
 [`ERR_INVALID_STATE`]: errors.md#err_invalid_state
@@ -4773,8 +5736,11 @@ it again does nothing.
 [`Float64SegmentTree`]: #class-float64segmenttree
 [`IndexedPriorityQueue`]: #class-indexedpriorityqueue
 [`IntervalTree`]: #class-intervaltree
+[`KeyIndex`]: #class-keyindex
 [`KeyedDisjointSet`]: #class-keyeddisjointset
 [`LRUCache`]: #class-lrucache
+[`Map.prototype.getOrInsertComputed()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/getOrInsertComputed
+[`MultiMap`]: #class-multimap
 [`Object.is()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Object/is
 [`PersistentList`]: #class-persistentlist
 [`PersistentMapBuilder`]: #class-persistentmapbuilder
@@ -4786,6 +5752,7 @@ it again does nothing.
 [`RangeSet`]: #class-rangeset
 [`RingBuffer`]: #class-ringbuffer
 [`SegmentTree`]: #class-segmenttree
+[`SetMultiMap`]: #class-setmultimap
 [`SieveCache`]: #class-sievecache
 [`SlidingWindow`]: #class-slidingwindow
 [`SortedMap`]: #class-sortedmap
@@ -4794,6 +5761,10 @@ it again does nothing.
 [`intervalTree.overlapping()`]: #intervaltreeoverlappinglow-high
 [`linkedList.has()`]: #linkedlisthashandle
 [`lruCache.set()`]: #lrucachesetkey-value-options
+[`multiMap.count()`]: #multimapcountkey
+[`multiMap.get()`]: #multimapgetkey
+[`multiMap.has()`]: #multimaphaskey-value
+[`multiMap.valuesOf()`]: #multimapvaluesofkey
 [`new Float64PriorityQueue()`]: #new-float64priorityqueueoptions
 [`new IndexedPriorityQueue()`]: #new-indexedpriorityqueueoptions
 [`new IntervalTree()`]: #new-intervaltreeoptions
@@ -4810,6 +5781,10 @@ it again does nothing.
 [`rangeSet.count()`]: #rangesetcount
 [`rangeSet.ranges()`]: #rangesetrangesstart-end
 [`rangeSet.size`]: #rangesetsize
+[`setMultiMap.count()`]: #setmultimapcountkey
+[`setMultiMap.get()`]: #setmultimapgetkey
+[`setMultiMap.has()`]: #setmultimaphaskey-value
+[`setMultiMap.valuesOf()`]: #setmultimapvaluesofkey
 [`sortedMap.keysBetween()`]: #sortedmapkeysbetweenlow-high-options
 [`sortedSet.values()`]: #sortedsetvalues
 [safe integers]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/isSafeInteger
