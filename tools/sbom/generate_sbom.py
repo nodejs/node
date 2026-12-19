@@ -443,8 +443,8 @@ def version_from_openssl(root):
 #
 # When adding a bundled dependency to deps/, add an entry here and point
 # version_fn at whichever file in the dependency records its version. Set
-# use_flag and shared_flag to match the variable names declared in the
-# 'variables' block of node.gyp.
+# use_flag and shared_flag to match the variable names that configure.py
+# writes to config.gypi.
 #
 # JavaScript files under lib/ do not need an entry: they are listed
 # automatically from node_library_files in config.gypi.
@@ -486,7 +486,26 @@ DEP_CATALOG = [
     'use_flag': 'node_use_bundled_v8',
     'version_fn': lambda root: version_from_c_macros(
       root / 'deps/v8/include/v8-version.h',
-      'V8_MAJOR_VERSION', 'V8_MINOR_VERSION', 'V8_BUILD_NUMBER'),
+      'V8_MAJOR_VERSION', 'V8_MINOR_VERSION', 'V8_BUILD_NUMBER',
+      'V8_PATCH_LEVEL'),
+  },
+  {
+    'name': 'abseil-cpp',
+    'description': 'Abseil C++ common libraries',
+    'purl_base': 'pkg:github/abseil/abseil-cpp',
+    'use_flag': 'node_use_bundled_v8',
+    'shared_flag': 'node_shared_abseil',
+    'version_fn': lambda root: version_from_readme_node(
+      root / 'deps/v8/third_party/abseil-cpp/README.chromium', 'Revision'),
+  },
+  {
+    'name': 'simdutf',
+    'description': 'SIMD-accelerated Unicode transcoding and base64 library',
+    'purl_base': 'pkg:github/simdutf/simdutf',
+    'use_flag': 'node_use_bundled_v8',
+    'shared_flag': 'node_shared_simdutf',
+    'version_fn': lambda root: version_from_string_macro(
+      root / 'deps/v8/third_party/simdutf/simdutf.h', 'SIMDUTF_VERSION'),
   },
   {
     'name': 'brotli',
@@ -658,6 +677,7 @@ DEP_CATALOG = [
     'name': 'ncrypto',
     'description': 'Node.js cryptography helper library',
     'purl_base': 'pkg:generic/nodejs/ncrypto',
+    'use_flag': 'node_use_openssl',
     # ncrypto is maintained in this repository and released with Node.js.
     'version_fn': get_node_version,
   },
@@ -700,10 +720,17 @@ DEP_CATALOG = [
   },
   {
     'name': 'acorn',
-    'description': 'JavaScript AST parser, including acorn-walk',
+    'description': 'JavaScript parser',
     'purl_base': 'pkg:npm/acorn',
     'version_fn': lambda root: version_from_package_json(
       root / 'deps/acorn/acorn/package.json'),
+  },
+  {
+    'name': 'acorn-walk',
+    'description': 'JavaScript AST walker for acorn',
+    'purl_base': 'pkg:npm/acorn-walk',
+    'version_fn': lambda root: version_from_package_json(
+      root / 'deps/acorn/acorn-walk/package.json'),
   },
   {
     'name': 'logger',
