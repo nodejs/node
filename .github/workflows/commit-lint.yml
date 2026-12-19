@@ -37,7 +37,8 @@ jobs:
               throw new Error('No commits found in pull request');
             }
             const { exitCode, stdout, stderr } = await exec.getExecOutput('npx', [
-              '-q', '--yes', '--ignore-scripts', 'core-validate-commit@6.0.0',
+              '-q', '--yes', '--ignore-scripts', '--omit=dev',
+              'core-validate-commit@6.0.0',
               '--no-validate-metadata', '--tap', '-',
             ], {
               cwd: process.env.RUNNER_TEMP,
