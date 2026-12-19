@@ -189,13 +189,6 @@ impl Calendar {
             .map_err(|_| TemporalError::range().with_message("unknown calendar"))?;
         let calendar_kind = match AnyCalendarKind::try_from(algorithm) {
             Ok(c) => c,
-            // Handle `islamic` calendar idenitifier.
-            //
-            // This should be updated depending on `icu_calendar` support and
-            // intl-era-monthcode.
-            Err(()) if algorithm == CalendarAlgorithm::Hijri(None) => {
-                AnyCalendarKind::HijriTabularTypeIIFriday
-            }
             Err(()) => return Err(TemporalError::range().with_message("unknown calendar")),
         };
         Ok(calendar_kind)

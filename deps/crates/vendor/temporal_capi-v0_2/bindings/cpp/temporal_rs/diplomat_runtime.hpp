@@ -97,12 +97,12 @@ MAKE_SLICES_AND_OPTIONS(Strings16, DiplomatString16View)
 } // extern "C"
 } // namespace capi
 
-extern "C" inline void _flush(capi::DiplomatWrite* w) {
+extern "C" inline void temporal_rs_diplomat_write_flush(capi::DiplomatWrite* w) {
   std::string* string = reinterpret_cast<std::string*>(w->context);
   string->resize(w->len);
 }
 
-extern "C" inline bool _grow_impl(capi::DiplomatWrite* w, uintptr_t requested) {
+extern "C" inline bool temporal_rs_diplomat_write_grow_impl(capi::DiplomatWrite* w, uintptr_t requested) {
   std::string* string = reinterpret_cast<std::string*>(w->context);
   string->resize(requested);
   w->cap = string->length();
@@ -110,8 +110,8 @@ extern "C" inline bool _grow_impl(capi::DiplomatWrite* w, uintptr_t requested) {
   return true;
 }
 
-extern "C" inline bool _grow(capi::DiplomatWrite* w, size_t requested) {
-  return _grow_impl(w, static_cast<uintptr_t>(requested));
+extern "C" inline bool temporal_rs_diplomat_write_grow(capi::DiplomatWrite* w, size_t requested) {
+  return temporal_rs_diplomat_write_grow_impl(w, static_cast<uintptr_t>(requested));
 }
 
 inline capi::DiplomatWrite WriteFromString(std::string& string) {
@@ -120,10 +120,10 @@ inline capi::DiplomatWrite WriteFromString(std::string& string) {
   w.buf = &string[0];
   w.len = string.length();
   w.cap = string.length();
-  // Will never become true, as _grow is infallible.
+  // Will never become true, as temporal_rs_diplomat_write_grow is infallible.
   w.grow_failed = false;
-  w.flush = _flush;
-  w.grow = _grow;
+  w.flush = temporal_rs_diplomat_write_flush;
+  w.grow = temporal_rs_diplomat_write_grow;
   return w;
 }
 
