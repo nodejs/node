@@ -10,7 +10,7 @@ const {
   RegExpPrototypeSymbolSearch,
   RegExpPrototypeSymbolSplit,
   SafeStringPrototypeSearch,
-  hardenRegExp,
+  SafeRegExp,
 } = require('internal/test/binding').primordials;
 
 const {
@@ -91,15 +91,13 @@ Object.defineProperties(RegExp.prototype, {
   },
 });
 
-hardenRegExp(hardenRegExp(/1/));
-
 // IMO there are no valid use cases in node core to use RegExpPrototypeSymbolMatch
 // or RegExpPrototypeSymbolMatchAll, they are inherently unsafe.
 
 assert.strictEqual(RegExpPrototypeExec(/foo/, 'bar'), null);
-assert.strictEqual(RegExpPrototypeExec(hardenRegExp(/foo/), 'bar'), null);
+assert.strictEqual(RegExpPrototypeExec(new SafeRegExp(/foo/), 'bar'), null);
 assert.strictEqual(SideEffectFreeRegExpPrototypeExec(/foo/, 'bar'), null);
-assert.strictEqual(SideEffectFreeRegExpPrototypeExec(hardenRegExp(/foo/), 'bar'), null);
+assert.strictEqual(SideEffectFreeRegExpPrototypeExec(new SafeRegExp(/foo/), 'bar'), null);
 {
   const expected = ['bar'];
   Object.defineProperties(expected, {
@@ -121,15 +119,19 @@ assert.strictEqual(SideEffectFreeRegExpPrototypeExec(hardenRegExp(/foo/), 'bar')
   }
 }
 {
-  const myRegex = hardenRegExp(/a/);
+  const myRegex = new SafeRegExp(/a/);
   assert.strictEqual(RegExpPrototypeSymbolReplace(myRegex, 'baar', 'e'), 'bear');
+}
+{
+  const myRegex = new SafeRegExp(/a/);
+  assert.strictEqual(RegExpPrototypeSymbolReplace(new SafeRegExp(myRegex), 'baar', 'e'), 'bear');
 }
 {
   const myRegex = /a/;
   assert.strictEqual(SideEffectFreeRegExpPrototypeSymbolReplace(myRegex, 'baar', 'e'), 'bear');
 }
 {
-  const myRegex = hardenRegExp(/a/g);
+  const myRegex = new SafeRegExp(/a/g);
   assert.strictEqual(RegExpPrototypeSymbolReplace(myRegex, 'baar', 'e'), 'beer');
 }
 {
@@ -137,7 +139,7 @@ assert.strictEqual(SideEffectFreeRegExpPrototypeExec(hardenRegExp(/foo/), 'bar')
   assert.strictEqual(SideEffectFreeRegExpPrototypeSymbolReplace(myRegex, 'baar', 'e'), 'beer');
 }
 {
-  const myRegex = hardenRegExp(/a/);
+  const myRegex = new SafeRegExp(/a/);
   assert.strictEqual(RegExpPrototypeSymbolSearch(myRegex, 'baar'), 1);
 }
 {
@@ -145,7 +147,7 @@ assert.strictEqual(SideEffectFreeRegExpPrototypeExec(hardenRegExp(/foo/), 'bar')
   assert.strictEqual(SafeStringPrototypeSearch('baar', myRegex), 1);
 }
 {
-  const myRegex = hardenRegExp(/a/);
+  const myRegex = new SafeRegExp(/a/);
   assert.deepStrictEqual(RegExpPrototypeSymbolSplit(myRegex, 'baar', 0), []);
 }
 {
@@ -165,10 +167,10 @@ assert.strictEqual(SideEffectFreeRegExpPrototypeExec(hardenRegExp(/foo/), 'bar')
   }
 }
 {
-  const myRegex = hardenRegExp(/a/);
+  const myRegex = new SafeRegExp(/a/);
   assert.deepStrictEqual(RegExpPrototypeSymbolSplit(myRegex, 'baar', 1), ['b']);
 }
 {
-  const myRegex = hardenRegExp(/a/);
+  const myRegex = new SafeRegExp(/a/);
   assert.deepStrictEqual(RegExpPrototypeSymbolSplit(myRegex, 'baar'), ['b', '', 'r']);
 }
