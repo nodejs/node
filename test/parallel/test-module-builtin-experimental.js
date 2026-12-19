@@ -20,6 +20,7 @@ const experimentalBuiltins = [
   ['collections/ringbuffer', '--experimental-collections', true],
   ['collections/sketch', '--experimental-collections', true],
   ['collections/sortedmap', '--experimental-collections', true],
+  ['collections/trie', '--experimental-collections', true],
   ['dtls', '--experimental-dtls', common.hasDtls],
   ['formats/jsonc', '--experimental-jsonc', true],
   ['formats/yaml', '--experimental-yaml', common.hasYAML],

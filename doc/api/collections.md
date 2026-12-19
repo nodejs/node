@@ -28,6 +28,7 @@ which provides the same modules to versions of Node.js without them.
 | `node:collections/bitset`      | Sets of small integers                     |
 | `node:collections/filter`      | Bloom and binary fuse filters              |
 | `node:collections/sketch`      | Distinct counts, key counts, top keys      |
+| `node:collections/trie`        | Prefix trees and pattern matching          |
 
 The modules follow these conventions:
 
@@ -7374,6 +7375,833 @@ added: REPLACEME
 
 The sum of all counts that have been added.
 
+## Tries
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+<!-- source_link=lib/collections/trie.js -->
+
+The `node:collections/trie` module provides maps with string keys that can
+find the keys that are prefixes of a string, and the keys that start with a
+prefix. Use a trie for routing tables, longest-prefix matching and
+autocompletion, instead of testing every key with `startsWith()`. It also
+provides [`PatternTrie`][], which finds the pattern with wildcards that
+matches a path, such as a URL route or an MQTT topic filter.
+
+```mjs
+import { Trie } from 'node:collections/trie';
+
+const routes = new Trie();
+routes.set('/api', 'api');
+routes.set('/api/users', 'users');
+routes.set('/static', 'static');
+console.log(routes.longestPrefixEntry('/api/users/42')); // [ '/api/users', 'users' ]
+console.log([...routes.keysWithPrefix('/api')]); // [ '/api', '/api/users' ]
+```
+
+```cjs
+const { Trie } = require('node:collections/trie');
+
+const routes = new Trie();
+routes.set('/api', 'api');
+routes.set('/api/users', 'users');
+routes.set('/static', 'static');
+console.log(routes.longestPrefixEntry('/api/users/42')); // [ '/api/users', 'users' ]
+console.log([...routes.keysWithPrefix('/api')]); // [ '/api', '/api/users' ]
+```
+
+Keys must be strings, and every method that takes a key, text or prefix
+throws [`ERR_INVALID_ARG_TYPE`][] for any other value. Keys are compared by
+their UTF-16 code units, one at a time, so a prefix can end between the two
+code units of a surrogate pair. The empty string is a valid key, and it is a
+prefix of every string.
+
+Unlike a {Map}, a trie iterates over its keys in ascending order of their
+UTF-16 code units, the order of the default [`Array.prototype.sort()`][],
+rather than in insertion order. A key comes before the longer keys that it is
+a prefix of. Iterators of a [`Trie`][] are live, with the rules of {Map}
+iterators adapted to that order: a key that is added before the iterator
+passes its place in the order is visited, a key that is added before the
+current position is not, and a key that is deleted before it is reached is
+not visited.
+
+A [`FrozenTrie`][] is an immutable trie that is more compact and faster to
+search. Create one with [`trie.freeze()`][] or [`FrozenTrie.from()`][]:
+
+```mjs
+import { FrozenTrie } from 'node:collections/trie';
+
+const words = FrozenTrie.from([['car', 1], ['card', 2], ['care', 3], ['cat', 4]]);
+console.log([...words.keysWithPrefix('car')]); // [ 'car', 'card', 'care' ]
+console.log(words.longestPrefixOf('cards')); // 'card'
+```
+
+```cjs
+const { FrozenTrie } = require('node:collections/trie');
+
+const words = FrozenTrie.from([['car', 1], ['card', 2], ['care', 3], ['cat', 4]]);
+console.log([...words.keysWithPrefix('car')]); // [ 'car', 'card', 'care' ]
+console.log(words.longestPrefixOf('cards')); // 'card'
+```
+
+Looking up an exact key in a trie takes time proportional to the length of
+the key, but a {Map} is faster for exact lookups. Use a trie when prefix
+operations are needed.
+
+### Class: `Trie`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A mutable radix trie that maps string keys to values.
+
+#### `new Trie([entries])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `entries` {Iterable} `[key, value]` pairs to add, as for
+  [`new Map()`][]. When a key appears more than once, the last value is kept.
+
+#### `trie.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all keys.
+
+#### `trie.delete(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string}
+* Returns: {boolean} `true` if the trie had the key.
+
+Removes `key`.
+
+#### `trie.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} `[key, value]` pairs, in key order.
+
+`trie[Symbol.iterator]()` is the same function.
+
+#### `trie.entriesWithPrefix(prefix)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `prefix` {string}
+* Returns: {Iterator} `[key, value]` pairs for the keys that start with
+  `prefix`, in key order.
+
+#### `trie.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {any}
+  * `key` {string}
+  * `trie` {Trie}
+* `thisArg` {any}
+
+Calls `callback` for each key, in key order.
+
+#### `trie.freeze()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {FrozenTrie}
+
+Returns a [`FrozenTrie`][] with the same entries. Later changes to the trie
+do not affect it.
+
+#### `trie.get(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string}
+* Returns: {any} The value, or `undefined` when the trie does not have `key`.
+
+#### `trie.has(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string}
+* Returns: {boolean}
+
+#### `trie.hasPrefix(prefix)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `prefix` {string}
+* Returns: {boolean} `true` if any key starts with `prefix`.
+
+#### `trie.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The keys, in key order.
+
+#### `trie.keysWithPrefix(prefix)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `prefix` {string}
+* Returns: {Iterator} The keys that start with `prefix`, in key order.
+
+The iterator is lazy: it finds each key when it is asked for it.
+
+#### `trie.longestPrefixEntry(text)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `text` {string}
+* Returns: {Array|undefined} The longest key that is a prefix of `text` and
+  its value, as a `[key, value]` pair, or `undefined` when no key is a prefix
+  of `text`.
+
+#### `trie.longestPrefixOf(text)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `text` {string}
+* Returns: {string|undefined} The longest key that is a prefix of `text`, or
+  `undefined` when no key is a prefix of `text`.
+
+A key that is equal to `text` is a prefix of it.
+
+#### `trie.set(key, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string}
+* `value` {any}
+* Returns: {Trie} The trie.
+
+Sets the value for `key`.
+
+#### `trie.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The number of keys.
+
+#### `trie.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values, in key order.
+
+#### `trie.valuesWithPrefix(prefix)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `prefix` {string}
+* Returns: {Iterator} The values of the keys that start with `prefix`, in
+  key order.
+
+### Class: `FrozenTrie`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+An immutable trie. It has the same read methods as [`Trie`][], and no
+`set()`, `delete()` or `clear()`. The keys that start with a prefix are
+stored together, so `keysWithPrefix()` and the other prefix iterators do not
+need to search for each key.
+
+#### `new FrozenTrie([entries])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `entries` {Iterable} `[key, value]` pairs. When a key appears more than
+  once, the last value is kept.
+
+The same as [`FrozenTrie.from()`][].
+
+#### Static method: `FrozenTrie.from(entries)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `entries` {Iterable} `[key, value]` pairs. When a key appears more than
+  once, the last value is kept.
+* Returns: {FrozenTrie}
+
+#### `frozenTrie.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} `[key, value]` pairs, in key order.
+
+`frozenTrie[Symbol.iterator]()` is the same function.
+
+#### `frozenTrie.entriesWithPrefix(prefix)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `prefix` {string}
+* Returns: {Iterator} `[key, value]` pairs for the keys that start with
+  `prefix`, in key order.
+
+#### `frozenTrie.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {any}
+  * `key` {string}
+  * `frozenTrie` {FrozenTrie}
+* `thisArg` {any}
+
+Calls `callback` for each key, in key order.
+
+#### `frozenTrie.get(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string}
+* Returns: {any} The value, or `undefined` when the trie does not have `key`.
+
+#### `frozenTrie.has(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string}
+* Returns: {boolean}
+
+#### `frozenTrie.hasPrefix(prefix)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `prefix` {string}
+* Returns: {boolean} `true` if any key starts with `prefix`.
+
+#### `frozenTrie.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The keys, in key order.
+
+#### `frozenTrie.keysWithPrefix(prefix)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `prefix` {string}
+* Returns: {Iterator} The keys that start with `prefix`, in key order.
+
+#### `frozenTrie.longestPrefixEntry(text)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `text` {string}
+* Returns: {Array|undefined} The longest key that is a prefix of `text` and
+  its value, as a `[key, value]` pair, or `undefined`.
+
+#### `frozenTrie.longestPrefixOf(text)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `text` {string}
+* Returns: {string|undefined} The longest key that is a prefix of `text`, or
+  `undefined`.
+
+#### `frozenTrie.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The number of keys.
+
+#### `frozenTrie.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values, in key order.
+
+#### `frozenTrie.valuesWithPrefix(prefix)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `prefix` {string}
+* Returns: {Iterator} The values of the keys that start with `prefix`, in
+  key order.
+
+### Class: `PatternTrie`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A map from patterns with wildcards to values, which finds the pattern that
+matches a path. Use it to route URL paths to handlers, or message topics to
+subscribers, instead of testing every pattern or regular expression in turn.
+
+```mjs
+import { PatternTrie } from 'node:collections/trie';
+
+const routes = new PatternTrie();
+routes.set('/users', 'list');
+routes.set('/users/:id', 'show');
+routes.set('/users/:id/posts/:post', 'post');
+routes.set('/static/*', 'file');
+
+const captures = [];
+console.log(routes.match('/users/42/posts/7', captures)); // 'post'
+console.log(captures); // [ '42', '7' ]
+console.log(routes.lookup('/static/css/site.css'));
+// {
+//   pattern: '/static/*',
+//   value: 'file',
+//   params: Object <[Object: null prototype] {}> { '*': 'css/site.css' }
+// }
+```
+
+```cjs
+const { PatternTrie } = require('node:collections/trie');
+
+const routes = new PatternTrie();
+routes.set('/users', 'list');
+routes.set('/users/:id', 'show');
+routes.set('/users/:id/posts/:post', 'post');
+routes.set('/static/*', 'file');
+
+const captures = [];
+console.log(routes.match('/users/42/posts/7', captures)); // 'post'
+console.log(captures); // [ '42', '7' ]
+console.log(routes.lookup('/static/css/site.css'));
+// {
+//   pattern: '/static/*',
+//   value: 'file',
+//   params: Object <[Object: null prototype] {}> { '*': 'css/site.css' }
+// }
+```
+
+Patterns and paths are split into segments by a separator, `'/'` by default.
+There are two built-in syntaxes for wildcards, in which a wildcard always
+stands for whole segments:
+
+* `'path'` (the default), as in URL routers: a segment `:name` matches one
+  segment that is not empty, captured as `name`. A last segment `*` matches
+  the rest of the path, including separators, and is captured as `'*'`. It
+  matches when the path has the separator before it, so `'/static/*'`
+  matches `'/static/'` but not `'/static'`. The names of the parameters of a
+  pattern must differ. `:` after the start of a segment, and `*` with other
+  characters in its segment, are literal.
+* `'mqtt'`, as in [MQTT topic filters][]: a level `+` matches one level,
+  which can be empty. A last level `#` matches any number of levels, including
+  none, so `'sport/#'` matches `'sport'`, `'sport/'` and
+  `'sport/tennis/player1'`. `+` and `#` can only be whole levels. Captures are
+  keyed `'0'`, `'1'` and so on for `+`, and `'#'` for `#`. A `#` that matches
+  no levels captures `undefined`. A pattern that starts with a wildcard does not
+  match a path that starts with `$`, such as `'$SYS/uptime'`.
+
+For any other syntax, such as one with parameters that must match a regular
+expression or several parameters in one segment, give the trie a function
+that parses patterns. See [Pattern syntax functions][].
+
+When more than one pattern matches a path, [`patternTrie.match()`][] returns
+the most specific one. Comparing the segments of the patterns from the start,
+at the first position where they differ, a literal segment comes before a
+parameter, which comes before a tail wildcard. A pattern that ends there comes
+before a tail wildcard that matches no levels. For example, `'/users/new'`
+comes before `'/users/:id'`, which comes before `'/users/*'`. Matching follows
+the path through the trie, and goes back to try a wildcard when a literal
+branch fails, but it never visits a part of the trie twice. A `select`
+function given to `match()` or `lookup()` can reject a pattern that matches,
+such as a route for another host, to go on to the next one.
+
+With the `caseFolding: 'ascii'` option, the literal parts of patterns match
+the ASCII letters `A` to `Z` in either case. Captures keep the case of the
+path, and parameter patterns test it as it is. Other letters are compared
+exactly.
+
+Two patterns that differ only in the names of their parameters, such as
+`'/users/:id'` and `'/users/:name'`, would match the same paths. Adding the
+second one throws [`ERR_INVALID_ARG_VALUE`][].
+
+Patterns are kept in insertion order, and iteration follows the rules for
+{Map} iterators. Setting a pattern that is already in the trie changes its
+value and keeps its place.
+
+#### `new PatternTrie([entries[, options]])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `entries` {Iterable} `[pattern, value]` pairs to add. When a pattern
+  appears more than once, the last value is kept.
+* `options` {Object}
+  * `separator` {string} A single UTF-16 code unit that separates segments.
+    It can't be a wildcard character of a built-in syntax, or an ASCII letter
+    when `caseFolding` is `'ascii'`. **Default:** `'/'`.
+  * `syntax` {string|Function} `'path'`, `'mqtt'`, or a function that parses
+    patterns. See [Pattern syntax functions][]. **Default:** `'path'`.
+  * `caseFolding` {string} `'none'`, or `'ascii'` to match the ASCII letters
+    in literals in either case. **Default:** `'none'`.
+
+#### `patternTrie.caseFolding`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {string} `'none'` or `'ascii'`.
+
+#### `patternTrie.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all patterns.
+
+#### `patternTrie.delete(pattern)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `pattern` {string}
+* Returns: {boolean} `true` if the trie had the pattern.
+
+Removes `pattern`.
+
+#### `patternTrie.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} `[pattern, value]` pairs, in insertion order.
+
+`patternTrie[Symbol.iterator]()` is the same function.
+
+#### `patternTrie.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {any}
+  * `pattern` {string}
+  * `patternTrie` {PatternTrie}
+* `thisArg` {any}
+
+Calls `callback` for each pattern, in insertion order.
+
+#### `patternTrie.get(pattern)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `pattern` {string}
+* Returns: {any} The value of `pattern`, or `undefined`.
+
+Looks up a pattern by its text. Use [`patternTrie.match()`][] to find the
+pattern that matches a path.
+
+#### `patternTrie.has(pattern)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `pattern` {string}
+* Returns: {boolean}
+
+#### `patternTrie.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The patterns, in insertion order.
+
+#### `patternTrie.lookup(path[, select])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `path` {string}
+* `select` {Function} See [`patternTrie.match()`][].
+* Returns: {Object|undefined}
+  * `pattern` {string} The pattern that matched.
+  * `value` {any} Its value, or what `select` returned for it.
+  * `params` {Object} An object that maps the key of each wildcard to the text
+    that it matched. It inherits no properties: its prototype is an empty,
+    frozen object.
+
+Finds the pattern that matches `path`, like [`patternTrie.match()`][], or
+returns `undefined` if none does.
+
+#### `patternTrie.match(path[, captures[, select]])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `path` {string}
+* `captures` {string\[]} If a pattern matches, this array is set to the text
+  that each wildcard of the pattern matched, in order.
+* `select` {Function} Called for the patterns that match, from the most
+  specific, until it returns a value other than `undefined`.
+  * `value` {any} The value of the pattern.
+  * `pattern` {string} The pattern.
+  * Returns: {any} `undefined` to go on to the next pattern, or the result.
+* Returns: {any} The value of the pattern that matches `path`, or what
+  `select` returned for it, or `undefined` if no pattern matches.
+
+`match()` does not allocate anything but the captured strings, so it is
+faster than [`patternTrie.lookup()`][]. Reuse one `captures` array for many
+calls.
+
+A `select` function lets the values of patterns hold more than one candidate,
+such as handlers for different hosts or versions, and still fall back to a less
+specific pattern when none of them applies. It can match paths, in this trie or
+others, but changing the trie while it runs throws [`ERR_INVALID_STATE`][].
+
+#### `patternTrie.matchAll(path)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `path` {string}
+* Returns: {Array} `[pattern, value]` pairs for all the patterns that match
+  `path`, most specific first.
+
+Use this to deliver a message to every subscriber whose topic filter matches.
+
+#### `patternTrie.separator`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {string}
+
+#### `patternTrie.set(pattern, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `pattern` {string}
+* `value` {any}
+* Returns: {PatternTrie} The trie.
+
+Adds `pattern`, or changes its value if the trie already has it. Throws
+[`ERR_INVALID_ARG_VALUE`][] if the pattern is not valid in the syntax of the
+trie, or if the trie has a different pattern that differs from it only in the
+names of its parameters.
+
+#### `patternTrie.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of patterns.
+
+#### `patternTrie.syntax`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {string|Function} `'path'`, `'mqtt'`, or the syntax function.
+
+#### `patternTrie.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values, in insertion order.
+
+### Pattern syntax functions
+
+A function given as the `syntax` option of a [`PatternTrie`][] is called with
+each pattern that is added, and returns the pattern as an array of tokens:
+
+* A string is literal text, which can include separators. Strings next to each
+  other are joined.
+* `{ type: 'param', ... }` is a parameter, which matches the text from its
+  position to the next separator, or to the end of the path. It can start in
+  the middle of a segment, after a literal.
+  * `name` {string} The key of the capture, which is the whole text.
+  * `names` {string\[]} The keys of the captures, which are the capture groups
+    of `pattern`, instead of `name`. `pattern` must have one group for each
+    name, and a group that does not take part in the match captures
+    `undefined`.
+  * `pattern` {RegExp} If given, the text must match it, as by
+    [`RegExp.prototype.exec()`][]. It is not anchored, so add `^` and `$` to
+    match the whole text. The trie keeps a copy without the `g` and `y` flags,
+    so later changes to `pattern` have no effect.
+  * `minLength` {integer} The minimum length of each capture. **Default:**
+    `1`.
+  * `maxLength` {integer} The maximum length of each capture. **Default:**
+    `Infinity`.
+  * `priority` {integer} A 32-bit integer. **Default:** `0`.
+* `{ type: 'tail', name, minSegments }` is a tail wildcard, which matches the
+  rest of the path, including separators, and must be the last token.
+  * `name` {string} The key of the capture.
+  * `minSegments` {integer} `1`, or `0` to also match when the path ends just
+    before the separator in front of the tail, which must then be the last
+    code unit of the literal before it. **Default:** `1`.
+
+The keys of the captures of a pattern must differ. The built-in syntaxes are
+equivalent to these functions: in `'path'` syntax, `:id` is
+`{ type: 'param', name: 'id' }` and `*` is `{ type: 'tail', name: '*' }`, and
+in `'mqtt'` syntax, `+` is `{ type: 'param', name: '0', minLength: 0 }` and `#`
+is `{ type: 'tail', name: '#', minSegments: 0 }`.
+
+At each position, a literal comes before the parameters, which come before a
+tail. The parameters are tried from the highest `priority` down, and with equal
+priorities, those with a `pattern` before those without, and otherwise in the
+order in which they were added. Parameters with the same `pattern` (source and
+flags), number of captures, bounds and priority are the same parameter, so two
+patterns that differ only in their keys conflict, and adding the second throws
+[`ERR_INVALID_ARG_VALUE`][]. So does a token that is not valid. If the function
+does not return an array, [`ERR_INVALID_RETURN_VALUE`][] is thrown, and for a
+token property of the wrong type, [`ERR_INVALID_RETURN_PROPERTY_VALUE`][].
+
+```mjs
+import { PatternTrie } from 'node:collections/trie';
+
+// '{name}' matches a segment, and '{name:regex}' one that matches the
+// regular expression.
+function syntax(pattern) {
+  return pattern.split(/(\{[^}]+\})/).filter(Boolean).map((part) => {
+    if (part[0] !== '{') return part;
+    const [name, source] = part.slice(1, -1).split(':');
+    if (source === undefined) return { type: 'param', name };
+    return { type: 'param', name, pattern: new RegExp(`^${source}$`) };
+  });
+}
+
+const routes = new PatternTrie(undefined, { syntax });
+routes.set('/users/me', 'me');
+routes.set('/users/{id:\\d+}', 'user');
+routes.set('/users/{name}', 'profile');
+const captures = [];
+console.log(routes.match('/users/42', captures)); // 'user'
+console.log(captures); // [ '42' ]
+console.log(routes.match('/users/ada')); // 'profile'
+console.log(routes.match('/users/me')); // 'me'
+```
+
+```cjs
+const { PatternTrie } = require('node:collections/trie');
+
+// '{name}' matches a segment, and '{name:regex}' one that matches the
+// regular expression.
+function syntax(pattern) {
+  return pattern.split(/(\{[^}]+\})/).filter(Boolean).map((part) => {
+    if (part[0] !== '{') return part;
+    const [name, source] = part.slice(1, -1).split(':');
+    if (source === undefined) return { type: 'param', name };
+    return { type: 'param', name, pattern: new RegExp(`^${source}$`) };
+  });
+}
+
+const routes = new PatternTrie(undefined, { syntax });
+routes.set('/users/me', 'me');
+routes.set('/users/{id:\\d+}', 'user');
+routes.set('/users/{name}', 'profile');
+const captures = [];
+console.log(routes.match('/users/42', captures)); // 'user'
+console.log(captures); // [ '42' ]
+console.log(routes.match('/users/ada')); // 'profile'
+console.log(routes.match('/users/me')); // 'me'
+```
+
+To match several parameters in one segment, such as `/:from-:to`, use one
+parameter with `names` and a `pattern` with a group for each, such as
+`/^(.+?)-(.+)$/`.
+
+[MQTT topic filters]: https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html
+[Pattern syntax functions]: #pattern-syntax-functions
 [Roaring bitmap]: https://roaringbitmap.org/
 [Roaring format specification]: https://github.com/RoaringBitmap/RoaringFormatSpec
 [SIEVE]: https://www.usenix.org/conference/nsdi24/presentation/zhang-yazhuo
@@ -7396,10 +8224,14 @@ The sum of all counts that have been added.
 [`Counter`]: #class-counter
 [`ERR_INVALID_ARG_TYPE`]: errors.md#err_invalid_arg_type
 [`ERR_INVALID_ARG_VALUE`]: errors.md#err_invalid_arg_value
+[`ERR_INVALID_RETURN_PROPERTY_VALUE`]: errors.md#err_invalid_return_property_value
+[`ERR_INVALID_RETURN_VALUE`]: errors.md#err_invalid_return_value
 [`ERR_INVALID_STATE`]: errors.md#err_invalid_state
 [`ERR_OUT_OF_RANGE`]: errors.md#err_out_of_range
 [`FenwickTree`]: #class-fenwicktree
 [`Float64SegmentTree`]: #class-float64segmenttree
+[`FrozenTrie.from()`]: #static-method-frozentriefromentries
+[`FrozenTrie`]: #class-frozentrie
 [`HyperLogLog`]: #class-hyperloglog
 [`IndexedPriorityQueue`]: #class-indexedpriorityqueue
 [`IntervalTree`]: #class-intervaltree
@@ -7409,6 +8241,7 @@ The sum of all counts that have been added.
 [`Map.prototype.getOrInsertComputed()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/getOrInsertComputed
 [`MultiMap`]: #class-multimap
 [`Object.is()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Object/is
+[`PatternTrie`]: #class-patterntrie
 [`PersistentList`]: #class-persistentlist
 [`PersistentMapBuilder`]: #class-persistentmapbuilder
 [`PersistentMap`]: #class-persistentmap
@@ -7418,6 +8251,7 @@ The sum of all counts that have been added.
 [`PriorityQueue`]: #class-priorityqueue
 [`ProgressiveSketch`]: #class-progressivesketch
 [`RangeSet`]: #class-rangeset
+[`RegExp.prototype.exec()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/RegExp/exec
 [`RingBuffer`]: #class-ringbuffer
 [`SegmentTree`]: #class-segmenttree
 [`SetMultiMap`]: #class-setmultimap
@@ -7426,6 +8260,7 @@ The sum of all counts that have been added.
 [`SortedMap`]: #class-sortedmap
 [`Symbol.for()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Symbol/for
 [`TopK`]: #class-topk
+[`Trie`]: #class-trie
 [`binaryFuseFilter.toUint8Array()`]: #binaryfusefiltertouint8array
 [`bitSet.add()`]: #bitsetaddindex
 [`bitSet.union()`]: #bitsetunionother
@@ -7451,6 +8286,7 @@ The sum of all counts that have been added.
 [`new IndexedPriorityQueue()`]: #new-indexedpriorityqueueoptions
 [`new IntervalTree()`]: #new-intervaltreeoptions
 [`new LRUCache()`]: #new-lrucacheoptions
+[`new Map()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/Map
 [`new PriorityQueue()`]: #new-priorityqueueoptions
 [`new RingBuffer()`]: #new-ringbufferoptions
 [`new SlidingWindow()`]: #new-slidingwindowoptions
@@ -7459,6 +8295,8 @@ The sum of all counts that have been added.
 [`objectPool.acquire()`]: #objectpoolacquire
 [`objectPool.acquireDisposable()`]: #objectpoolacquiredisposable
 [`objectPool.release()`]: #objectpoolreleaseobject
+[`patternTrie.lookup()`]: #patterntrielookuppath-select
+[`patternTrie.match()`]: #patterntriematchpath-captures-select
 [`persistentList.asMutable()`]: #persistentlistasmutable
 [`persistentMap.asMutable()`]: #persistentmapasmutable
 [`progressiveSketch.exact`]: #progressivesketchexact
@@ -7476,4 +8314,5 @@ The sum of all counts that have been added.
 [`sortedSet.values()`]: #sortedsetvalues
 [`topK.maxError`]: #topkmaxerror
 [`topK.top()`]: #topktopn
+[`trie.freeze()`]: #triefreeze
 [safe integers]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/isSafeInteger
