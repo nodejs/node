@@ -256,6 +256,7 @@ class Database : public BaseObject {
   static void CustomFunction(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void AggregateFunction(
       const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void CreateCollation(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void CreateSession(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void ApplyChangeset(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void EnableLoadExtension(
@@ -310,6 +311,36 @@ class Database : public BaseObject {
   // enable that use case.
   void SetIgnoreNextSQLiteError(bool ignore);
   bool ShouldIgnoreSQLiteError();
+
+  // Collations have no way to report an error to SQLite, so an exception
+  // thrown by one is stored here and rethrown once the SQL that called it
+  // returns. It belongs to the innermost running RunningSQLScope, so SQL run
+  // from a callback in the meantime leaves it alone.
+  void EnterRunningSQL(bool writes) {
+    ++running_sql_depth_;
+    if (writes) ++running_writes_;
+  }
+  void ExitRunningSQL(bool writes) {
+    --running_sql_depth_;
+    if (writes) --running_writes_;
+  }
+  // True after the SQL that is running right now called a compare that threw.
+  // Callbacks then return an error instead of calling into JavaScript.
+  bool IsFailingFromCollation() const {
+    return !collation_error_.IsEmpty() &&
+           collation_error_depth_ == running_sql_depth_;
+  }
+  // True if the SQL that just returned called a compare that threw.
+  bool HasCollationError() const {
+    return !collation_error_.IsEmpty() &&
+           collation_error_depth_ == running_sql_depth_ + 1;
+  }
+  void SetCollationError(v8::Isolate* isolate, v8::Local<v8::Value> error);
+  void InterruptForCollation();
+  bool ThrowCollationError(v8::Isolate* isolate);
+  void ResetCollationState();
+  static int CommitHook(void* db);
+  static void RollbackHook(void* db);
   void EnableTracing();
   void DisableTracing();
 
@@ -367,6 +398,13 @@ class Database : public BaseObject {
   bool enable_load_extension_;
   ConnectionPtr connection_;
   bool ignore_next_sqlite_error_;
+  v8::Global<v8::Value> collation_error_;
+  int collation_error_depth_ = 0;
+  int running_sql_depth_ = 0;
+  int running_writes_ = 0;
+  // Set when a collation fails while a statement that writes is running. The
+  // commit hook refuses to commit until the transaction has been rolled back.
+  bool collation_rollback_pending_ = false;
   int callback_depth_ = 0;
   int destructor_depth_ = 0;
   int authorizer_depth_ = 0;
@@ -385,6 +423,7 @@ class Database : public BaseObject {
   BaseObjectWeakPtr<diagnostics_channel::Channel> trace_channel_;
 
   friend class UserDefinedFunction;
+  friend class UserDefinedCollation;
   friend class CustomAggregate;
   friend class DatabaseLimits;
   friend class Session;
@@ -614,6 +653,24 @@ class TraceEventSuppressionGuard {
   Database* db_;
 };
 
+// Marks SQL that Node.js runs on the connection: a step, exec(), or a
+// session or changeset function. |writes| is for operations that write as a
+// whole, even if the statement running at the time only reads.
+class RunningSQLScope {
+ public:
+  explicit RunningSQLScope(Database* db, bool writes = false)
+      : db_(db), writes_(writes) {
+    db_->EnterRunningSQL(writes_);
+  }
+  ~RunningSQLScope() { db_->ExitRunningSQL(writes_); }
+  RunningSQLScope(const RunningSQLScope&) = delete;
+  RunningSQLScope& operator=(const RunningSQLScope&) = delete;
+
+ private:
+  Database* db_;
+  bool writes_;
+};
+
 class SteppingStatementGuard {
  public:
   SteppingStatementGuard(Database* db, sqlite3_stmt* stmt) : db_(db) {
@@ -655,6 +712,24 @@ class UserDefinedFunction {
   v8::Global<v8::Function> fn_;
   BaseObjectWeakPtr<Database> db_;
   bool use_bigint_args_;
+};
+
+class UserDefinedCollation {
+ public:
+  UserDefinedCollation(Environment* env,
+                       v8::Local<v8::Function> fn,
+                       BaseObjectWeakPtr<Database> db);
+  ~UserDefinedCollation();
+  static int xCompare(
+      void* self, int a_length, const void* a, int b_length, const void* b);
+  static void xDestroy(void* self);
+
+ private:
+  int Compare(std::string_view a, std::string_view b);
+
+  Environment* env_;
+  v8::Global<v8::Function> fn_;
+  BaseObjectWeakPtr<Database> db_;
 };
 
 class DatabaseLimits : public BaseObject {
