@@ -738,7 +738,7 @@ test-wpt-report: ## Run the Web Platform Tests and generate a report.
 	'$(NODE)' "$$PWD/tools/merge-wpt-reports.mjs"
 
 .PHONY: test-internet
-test-internet: all ## Run internet tests.
+test-internet: all $(TRACE_PROCESSOR_SHELL_PATH) ## Run internet tests.
 	$(PYTHON) tools/test.py $(PARALLEL_ARGS) internet
 
 .PHONY: test-tick-processor
