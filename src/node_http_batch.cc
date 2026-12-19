@@ -2296,7 +2296,7 @@ void BatchServer::ApplyResponses(const uint8_t* data,
       } else if (value->IsArrayBufferView()) {
         Local<ArrayBufferView> view = value.As<ArrayBufferView>();
         CHECK_EQ(view->ByteLength(), body_length);
-        body.store = view->Buffer()->GetBackingStore();
+        body.store = view->GetBuffer()->GetBackingStore();
         body.data = static_cast<const uint8_t*>(body.store->Data()) +
                     view->ByteOffset();
       } else {
@@ -2608,7 +2608,7 @@ void BatchServer::New(const FunctionCallbackInfo<Value>& args) {
   CHECK(args[1]->IsFunction());
   CHECK(args[2]->IsArrayBufferView());
   Local<ArrayBufferView> shared = args[2].As<ArrayBufferView>();
-  std::shared_ptr<BackingStore> store = shared->Buffer()->GetBackingStore();
+  std::shared_ptr<BackingStore> store = shared->GetBuffer()->GetBackingStore();
   char* data = static_cast<char*>(store->Data()) + shared->ByteOffset();
   new BatchServer(env,
                   args.This(),
